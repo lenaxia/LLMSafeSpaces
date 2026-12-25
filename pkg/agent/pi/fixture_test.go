@@ -62,6 +62,14 @@ type fixtureTransport struct {
 	// roundtrip reads exactly this fold).
 	appliedModels map[string][2]string // session → {provider, modelID}
 	promptCount   int
+	// Open-class counters (the tsk-early-podium-feels pins): which
+	// SessionClient open the adapter rode — the monitoring open
+	// (Stream) must ride EventsNoAttach; the prompted open (Send's
+	// subscribe-before-prompt settle gate) must ride the attaching
+	// Events. The wire-level `?attach=0` distinction is pinned on the
+	// real transport (podtransport_test.go).
+	eventsOpens         int
+	eventsNoAttachOpens int
 }
 
 type fixtureSub struct {
@@ -457,8 +465,28 @@ func (fc *fixtureClient) replaySessionEnvelope(path string) (json.RawMessage, er
 
 func (fc *fixtureClient) Events(ctx context.Context) (<-chan EventRecord, error) {
 	fc.ft.mu.Lock()
+	fc.ft.eventsOpens++
 	streamErr := fc.ft.streamError
 	fc.ft.mu.Unlock()
+	return fc.events(ctx, streamErr)
+}
+
+// EventsNoAttach is the fixture's monitoring open: the same replay
+// subscription (the fixture spawns no child to skip), provided so the
+// SessionClient contract's monitoring surface is implemented — the
+// wire-level `?attach=0` distinction is pinned on the real transport.
+func (fc *fixtureClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	fc.ft.mu.Lock()
+	fc.ft.eventsNoAttachOpens++
+	streamErr := fc.ft.streamError
+	fc.ft.mu.Unlock()
+	return fc.events(ctx, streamErr)
+}
+
+// events is the shared subscription body behind both opens; the open
+// class is observable only through the counters above (the attach is a
+// no-op on this surface).
+func (fc *fixtureClient) events(ctx context.Context, streamErr error) (<-chan EventRecord, error) {
 	// 128-slot buffer: the 1.10.0 capture's recorded script is 69
 	// records (the fuller single-run lifecycle) and the replay is
 	// synchronous non-blocking — the buffer must hold the whole script

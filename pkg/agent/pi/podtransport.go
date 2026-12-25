@@ -537,12 +537,38 @@ func (c *bridgeSessionClient) Call(ctx context.Context, command map[string]any) 
 // server-side; N subscribers = N streams, the HTTP analog of the
 // in-process fan-out). Records carry the injected sessionId (the S4
 // transport contract — ContextUsageFromEvent's non-empty-sessionID
-// guarantee).
+// guarantee). The bridge's attaching default rides this open: the
+// default attach is the PROMPTED caller's contract (Send's
+// subscribe-before-prompt settle gate).
 func (c *bridgeSessionClient) Events(ctx context.Context) (<-chan EventRecord, error) {
+	return c.events(ctx, true)
+}
+
+// EventsNoAttach is the MONITORING open (tsk-early-podium-feels): the
+// identical subscription opened with `?attach=0` — the bridge never
+// spawns or attaches a child for it. The API's SSE machinery holds
+// per-session event streams for the sessions it monitors and
+// RECONNECTS them on its own cadence; a default-attach on that
+// reconnect was the incident's inflow leak (batches of
+// `pi rpc child started` every ~15s, ~70 children steady-state).
+// A monitoring open spawns no child — the aggregator's fan-out (the
+// hub) needs no child, and every prompt path attaches its own.
+func (c *bridgeSessionClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	return c.events(ctx, false)
+}
+
+// events is the shared SSE pump behind Events and EventsNoAttach; the
+// attach flag is the ONLY divergence — it selects the bridge's
+// default-attach open versus the `?attach=0` opt-out (#2165).
+func (c *bridgeSessionClient) events(ctx context.Context, attach bool) (<-chan EventRecord, error) {
 	if c.control {
 		return nil, errors.New("pi control client carries no event stream")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.tgt.baseURL+"/v1/pi/sessions/"+c.sessionID+"/events", nil)
+	url := c.tgt.baseURL + "/v1/pi/sessions/" + c.sessionID + "/events"
+	if !attach {
+		url += "?attach=0"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

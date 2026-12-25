@@ -525,14 +525,24 @@ func (b *piBridge) handleSessionFile(w http.ResponseWriter, r *http.Request, id 
 // while a turn runs (the admission path's own attach), so a pump that
 // attached proactively would hold one ~79 MiB child per persisted
 // session row just to receive records that only exist mid-turn.
-// API-side consumers (the podtransport path) keep the attaching
-// default unchanged — the default attach is BOUNDED by the idle-child
-// reap sweep (pi_reap.go): a child this subscribe spawns that no
-// active turn needs is released after the never-prompted grace, and
-// the archived-set release (pi_fleet_release.go) retires archived
-// sessions' children while this stream stays open for reads (the
-// #1627 reversible contract: the hub fans out from the aggregator,
-// which needs no child).
+//
+// The API's MONITORING open rides the same opt-out
+// (tsk-early-podium-feels): the podtransport's EventsNoAttach
+// (Adapter.Stream — the SSE machinery for session events) carries
+// `?attach=0`, because a held monitoring stream RECONNECTS on its own
+// cadence and a default-attach on each reconnect is an inflow leak —
+// the 2026-12-12 incident's signature: batches of
+// `pi rpc child started` every ~15s for the sessions the API believed
+// active, ~70 children steady-state against the 16-cap fleet. The
+// attaching default REMAINS the prompted caller's contract: Send's
+// subscribe-before-prompt settle gate (the prompt's own /rpc attach
+// needs the live child), and the default keeps BOUNDED by the
+// idle-child reap sweep (pi_reap.go): a child a default-attach spawns
+// that no active turn needs is released after the never-prompted
+// grace, and the archived-set release (pi_fleet_release.go) retires
+// archived sessions' children while a stream stays open for reads
+// (the #1627 reversible contract: the hub fans out from the
+// aggregator, which needs no child).
 func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, id string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {

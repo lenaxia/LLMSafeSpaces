@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,4 +204,140 @@ func TestPodTransport_ClientTimeoutSplit(t *testing.T) {
 		"the SSE client MUST carry no client-wide Timeout — a live event stream is unbounded; the 120s client killed every stream mid-turn")
 	require.Equal(t, agentd.AgentPort, prod.port,
 		"production construction targets the harness port")
+}
+
+// --- the no-attach monitoring open (tsk-early-podium-feels) ---------------
+
+// attachCountingBridge is the stub bridge whose events endpoint models
+// the bridge's attaching default (pi_bridge.go's handleSessionEvents
+// attaches the session's child unless the open carries `?attach=0`) —
+// the child-start counter is the test-scale analog of the pod log's
+// `pi rpc child started` lines.
+type attachCountingBridge struct {
+	mu          sync.Mutex
+	childStarts int
+	queries     []string // the RawQuery of every events open, in order
+}
+
+func (b *attachCountingBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasSuffix(r.URL.Path, "/events") {
+		http.NotFound(w, r)
+		return
+	}
+	b.mu.Lock()
+	b.queries = append(b.queries, r.URL.RawQuery)
+	if r.URL.Query().Get("attach") != "0" {
+		b.childStarts++ // the bridge's default attach (the leak driver)
+	}
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_update\",\"text\":\"hi\"}\n\n")
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	<-r.Context().Done() // stream until the subscriber leaves
+}
+
+func (b *attachCountingBridge) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.childStarts
+}
+
+// holdOneRecord opens one subscription generation of the given class
+// and returns after the generation has streamed its first record and
+// been released (the held-stream shape: open, deliver, cancel, join —
+// the pump closes the channel on ctx.Done).
+func holdOneRecord(t *testing.T, sc SessionClient, open func(context.Context) (<-chan EventRecord, error)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, err := open(ctx)
+	require.NoError(t, err)
+	select {
+	case rec, ok := <-ch:
+		require.True(t, ok, "the open must deliver records")
+		require.NoError(t, rec.Err)
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatalf("the open delivered no record within 5s")
+	}
+	cancel()
+	for range ch { //nolint:revive // the join drains until the pump's ctx.Done close
+	}
+}
+
+// TestPodTransport_EventsNoAttach_WireCarriesAttachZero — the wire
+// pin: the monitoring open carries `?attach=0` (#2165's no-attach
+// opt-out) and the bridge spawns NO child for it — an API stream-open
+// for a monitored session spawns no child (the born-red pin). The
+// teeth ride the same stub: the attaching open's child-start IS
+// counted, so an open-class collapse redds the pin.
+func TestPodTransport_EventsNoAttach_WireCarriesAttachZero(t *testing.T) {
+	b := &attachCountingBridge{}
+	tr, _ := bridgeServer(t, b)
+	sc, err := tr.Session(context.Background(), "u", "ws-x", "sess-9")
+	require.NoError(t, err)
+
+	// THE MONITORED OPEN: `?attach=0` on the wire, zero child starts.
+	holdOneRecord(t, sc, sc.EventsNoAttach)
+	b.mu.Lock()
+	require.Equal(t, []string{"attach=0"}, b.queries,
+		"the monitoring open must carry the bridge's ?attach=0 no-attach opt-out (#2165)")
+	b.mu.Unlock()
+	require.Zero(t, b.count(),
+		"an API stream-open for a monitored session spawns NO child — the default-attach was the incident's inflow leak (tsk-early-podium-feels)")
+
+	// THE TEETH: the attaching open (the prompted caller's contract)
+	// rides the bare path and its attach IS counted.
+	holdOneRecord(t, sc, sc.Events)
+	b.mu.Lock()
+	require.Equal(t, []string{"attach=0", ""}, b.queries,
+		"the attaching open keeps the bare path (the bridge's default attach)")
+	b.mu.Unlock()
+	require.Equal(t, 1, b.count(),
+		"the attaching open's attach is counted — the counter has teeth")
+}
+
+// TestPodTransport_ReconnectCycle_MonitoringOpensSpawnNoChildren — the
+// 15-second reconnect signature, pinned at test scale: the incident's
+// loop was batches of 3-4 default-attach opens every ~15s (one per
+// monitored active session, per reconnect) — ~14 children/minute of
+// inflow against the 5-minute never-prompted TTL, ~70 children
+// steady-state. The healed shape: the SAME reconnect cadence over
+// monitored opens holds ZERO children across the whole window — every
+// generation still streams (records deliver; the no-attach open is the
+// SAME subscription minus the attach), and the control leg's attaching
+// open proves the counter would have caught the old behavior.
+func TestPodTransport_ReconnectCycle_MonitoringOpensSpawnNoChildren(t *testing.T) {
+	b := &attachCountingBridge{}
+	tr, _ := bridgeServer(t, b)
+	sc, err := tr.Session(context.Background(), "u", "ws-x", "sess-9")
+	require.NoError(t, err)
+
+	const (
+		reconnectCycles = 3 // the 60-second log window's compressed analog
+		batchSize       = 4 // the incident's per-reconnect batch ("3-4")
+	)
+	for cycle := 0; cycle < reconnectCycles; cycle++ {
+		for i := 0; i < batchSize; i++ {
+			// One reconnect generation: open, stream, release. Test
+			// scale — no 15-second sleeps; the cadence is the caller's,
+			// the per-open childlessness is the pin.
+			holdOneRecord(t, sc, sc.EventsNoAttach)
+		}
+		require.Zero(t, b.count(),
+			"cycle %d: a 60-second window of active API streams holds ZERO `pi rpc child started` batches — monitoring opens attach nothing", cycle+1)
+	}
+
+	b.mu.Lock()
+	require.Len(t, b.queries, reconnectCycles*batchSize)
+	for _, q := range b.queries {
+		require.Equal(t, "attach=0", q)
+	}
+	b.mu.Unlock()
+
+	// THE TEETH (one attaching open — the pre-fix signature's shape).
+	holdOneRecord(t, sc, sc.Events)
+	require.Equal(t, 1, b.count(),
+		"the default-attach open IS counted — the pin sees the incident's inflow if the monitoring open regresses")
 }

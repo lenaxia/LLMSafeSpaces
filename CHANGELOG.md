@@ -81,6 +81,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the harness-native session's first observation mints the row and the next
   pull resolves the phrase).
 
+- The monitored-stream no-attach split (tsk-early-podium-feels, the
+  structural leg of the 2026-12-12 fleet incident): the API's held
+  per-session event streams reconnect on their own cadence, and the
+  bridge's events endpoint spawns the session's child by default
+  (attach so a session nobody prompted yet has a live child to prompt)
+  — so every reconnect re-attached: batches of `pi rpc child started`
+  every ~15s, ~14 children/minute of inflow against the 5-minute
+  never-prompted reap TTL, the measured ~70-child steady state
+  saturating the 16-cap fleet. The reap was working; the inflow was
+  the leak (the phantom-active driver itself is #2288's heal, already
+  shipped — the roll-through clears the monitored set and closes the
+  streams). The fix is the SessionClient contract's open class:
+  `Events` stays the ATTACHING open (the prompted caller's contract —
+  Send's subscribe-before-prompt settle gate wants the live child its
+  prompt attaches) and the new `EventsNoAttach` is the MONITORING open
+  — the identical subscription opened with `?attach=0` (#2165's
+  no-attach opt-out), spawning no child. `Adapter.Stream` (the
+  platform's held observation surface) rides the no-attach open;
+  `Adapter.Send` keeps the attaching one. Pins (pkg/agent/pi):
+  the wire carries `?attach=0` and a monitoring open spawns no child
+  (an attach-counting stub bridge — the test-scale analog of the
+  `pi rpc child started` log line), the reconnect-cycle signature (3
+  cycles × a 4-open batch, zero children across the whole window),
+  the adapter's open class both ways, and the attaching open's teeth
+  (its attach is counted, so an open-class collapse reddens). Born-red
+  A/B: dropping the `?attach=0` reddens both wire pins; flipping
+  Stream to the attaching open reddens the adapter pin. The same pins
+  hold against the REAL wiring pod-side (cmd/workspace-agentd — the real
+  bridge + supervisor + per-session policy + fake pi child through the
+  shared wire client, the reap UNARMED so no release leg rescues a
+  count): a monitoring open holds a live stream with ZERO spawns
+  (the boot log AND the supervisor's literal `pi rpc child started`
+  line via an observer), the incident's reconnect geometry at test
+  scale (3 sessions × 4 reconnects over the window) holds zero spawns,
+  and the red arm (the default-attach cycle) spawns — the detector.
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed

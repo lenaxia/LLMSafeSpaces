@@ -737,6 +737,15 @@ func (c *scriptedSessionClient) Events(ctx context.Context) (<-chan EventRecord,
 	return ch, nil
 }
 
+// EventsNoAttach is the scripted session client's monitoring open: the
+// same subscription (the scripted harness spawns no child to skip —
+// the wire-level `?attach=0` distinction is pinned on the real
+// transport), provided so the SessionClient contract's monitoring
+// open is implementable everywhere the interface is.
+func (c *scriptedSessionClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	return c.Events(ctx)
+}
+
 // responseLostError mirrors the production response-lost shape (the
 // prompt delivered, the response never arrived — the adapter's
 // transport-break class).
