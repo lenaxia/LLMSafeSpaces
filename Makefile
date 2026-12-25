@@ -728,6 +728,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118|TestBoardWakeWorker_AttemptLeaseSerializesReplicas'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
 	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
+	@echo "-- the pending_input lifecycle (the 2026-12-16 owner directive 'what about questions/callbacks?'): the question/answer/resume legs + the wait-freeze + the slot/lease interaction, the REAL board.Service over the PG board lane (skips typed when TEST_DATABASE_URL is absent — the suite runs on the CI PG lane)"
+	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/questioncallback/
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
