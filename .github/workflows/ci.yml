@@ -580,6 +580,9 @@ jobs:
         # matched nothing would still print ok).
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_)' ./pkg/board/
 
+      - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
+        run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
+
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
 

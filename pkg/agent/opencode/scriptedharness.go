@@ -86,6 +86,14 @@ type ScriptedHarness struct {
 	script   func(attempt int) ScriptedTurn
 	attempts atomic.Int32
 	bodies   []string
+
+	// The scripted ask registry (the pending-input surface): the question
+	// and permission lists the production ListPending polls (GET /question
+	// + GET /permission, the V1 dialect). nil = the endpoint is not
+	// implemented on this scripted pod — the documented authoritative-empty
+	// 404, never a fake quiet over armed entries.
+	pendingQuestions   []string
+	pendingPermissions []string
 }
 
 // NewScriptedHarness boots the fake at the V1 dialect. sessionID is the
@@ -103,6 +111,25 @@ func (h *ScriptedHarness) ArmTurns(script func(attempt int) ScriptedTurn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.script = script
+}
+
+// ArmPendingAsks scripts the harness's pending-input registry: the
+// question and permission lists the production ListPending consults
+// (GET /question + GET /permission, the V1 dialect paths). Each entry
+// is the wire JSON the Dialect's question/permission request parsers
+// consume — an ask carries its own sessionID (the pod's registry is
+// global; the consult filters by session). Arming nil/empty clears the
+// side's registry: the ask RESOLVED (the answer routed through the
+// harness's own ask flow — the callback leg the pending-input coupling
+// reads). The endpoints answer 404 only while a side has never been
+// armed (the "endpoint not implemented" authoritative empty the adapter
+// contract names); once armed, a cleared registry answers an EMPTY list
+// — a resolved ask, never a not-implemented pod.
+func (h *ScriptedHarness) ArmPendingAsks(questions, permissions []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pendingQuestions = questions
+	h.pendingPermissions = permissions
 }
 
 // MessageBodies returns every POST /session/:id/message body in order
@@ -166,6 +193,24 @@ func (h *ScriptedHarness) serve(w http.ResponseWriter, r *http.Request) {
 			turn = script(n)
 		}
 		writeJSONWire(w, http.StatusOK, h.messageWire(n, turn))
+	case r.Method == http.MethodGet && r.URL.Path == "/question":
+		h.mu.Lock()
+		armed, asks := h.pendingQuestions != nil, h.pendingQuestions
+		h.mu.Unlock()
+		if !armed {
+			writeJSONWire(w, http.StatusNotFound, `{"name":"RouteNotFound","data":{"message":"not found"}}`)
+			return
+		}
+		writeJSONWire(w, http.StatusOK, "["+strings.Join(asks, ",")+"]")
+	case r.Method == http.MethodGet && r.URL.Path == "/permission":
+		h.mu.Lock()
+		armed, asks := h.pendingPermissions != nil, h.pendingPermissions
+		h.mu.Unlock()
+		if !armed {
+			writeJSONWire(w, http.StatusNotFound, `{"name":"RouteNotFound","data":{"message":"not found"}}`)
+			return
+		}
+		writeJSONWire(w, http.StatusOK, "["+strings.Join(asks, ",")+"]")
 	case r.Method == http.MethodGet && r.URL.Path == "/session/"+h.session+"/message":
 		// The V1 store shape: a BARE array (the sync response message is
 		// the same shape the store walks carry).

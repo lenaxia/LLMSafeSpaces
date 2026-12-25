@@ -5,6 +5,42 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The pending_input lifecycle's completing suite (the 2026-12-16 owner
+  directive "what about questions/callbacks?" — the platform's
+  question/callback mechanism asserted at behavior level):
+  `tests/harness/questioncallback` `TestHarnessQuestionCallbackLifecycle`
+  — the question leg (the question renders for the manager on every
+  surface: the row read, board_health's Waiting section, the
+  persist-then-publish event plane — the wake's silent-hole class
+  born-red), the answer leg (the answer wakes the waiting worker — the
+  re-claim's fresh-claim spawn with the interrupt arm, the coupling's
+  resolution resume — the silent-drop class born-red), the resume leg
+  (the retraction's no-mint preserve-case, the coupling's in-place
+  resume — no re-charter, no ledger reset beyond the ONE documented
+  attempts reset), the timeout/wait semantics (board_wait's documented
+  refusal classes incl. the in_review wedge class, the #2203
+  wait-freeze against full sweeps, the event-wait grammar + the two
+  conversion directions, the parked row's slot release + suspended
+  lease — the 2026-12-14 lease-wedge class), as ONE class matrix:
+  question type (block-on-answer / fire-and-forget / multi-question) ×
+  answer timing (immediate / delayed / never) × both harness legs — 45
+  cells, zero per-leg test bodies. The pending source is the production
+  `board.NewAdapterPendingInputSource` (moved from api/internal/app as
+  the exported constructor) over the legs' REAL adapters; pi's
+  authoritative-empty ask registry is the DOCUMENTED capability absence
+  (its registry-path cells skip naming the flag, §5 rule 5). The
+  production wiring is unchanged (the app composes the same source
+  through a delegating wrapper). Born-red A/B: four scratch mutations
+  (the plane publication muted, the #2203 prefix guard dropped, the
+  retraction neutered, the exit's spawn muted) each redden exactly
+  their class's cells — the record in the worklog. Rides the tier-1
+  battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
+  lane as its own -v step.
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed
