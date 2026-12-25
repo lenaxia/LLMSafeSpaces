@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The B6 ssereconnect suite's world-level born-red pin
+  (`tests/harness/ssereconnect`):
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` drives the
+  2026-12-14 stale-busy-after-reconnect shape THROUGH the real
+  machinery — the scripted `markDefect` suppresses ONE state mark (the
+  turn-open BUSY mark / the turn-end IDLE declaration) while the
+  harness's actual phase (the busy-truth oracle) advances regardless —
+  and the defect SURVIVES the pipeline (the production
+  `sessionstate.Authority`, its REAL ABI surface, the REAL client
+  fold) into the surfaces the suite asserts: the reconnecting fold
+  reads stale-idle mid-turn across a forced disconnect + honored
+  resume (the owner-observed "not properly reconnect its sse stream to
+  show busy status" class — the live path trusts the harness-attested
+  mark by contract; the authority's busy-from-data arm independently
+  covers its own surface), and a suppressed idle declaration reads
+  phantom-busy on ALL three surfaces (the 2026-12-18 storm shape).
+  Both arms red with the named diagnosis on every registered harness;
+  the episode's fold accounting still verifies clean (the defect
+  suppresses a MARK, never the ledger). Comparator-only born-red
+  evidence (the assertion-layer pins + the ledger red matrix) is
+  unchanged.
 - The pending_input lifecycle's completing suite (the 2026-12-16 owner
   directive "what about questions/callbacks?" — the platform's
   question/callback mechanism asserted at behavior level):
@@ -40,6 +61,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their class's cells — the record in the worklog. Rides the tier-1
   battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
   lane as its own -v step.
+
+- The B6 `HarnessSSEReconnectBusyTruth` suite's world-level born-red
+  pin: `tests/harness/ssereconnect`
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` — the
+  2026-12-14 stale-busy-after-reconnect shape (the owner-observed
+  "opencode not properly reconnect its sse stream to show busy
+  status" class) driven THROUGH the suite's real machinery (the
+  production `sessionstate.Authority`, its REAL ABI HTTP surface, the
+  REAL `abiclient` fold — not merely at the comparator layer, where
+  `TestBusyTruthPin_StaleBusyAfterReconnectGoesRed` already pinned
+  it): the scripted `markDefect` suppresses ONE state mark while the
+  harness's ACTUAL phase — the busy-truth oracle — advances
+  regardless (the incident substrate: a harness whose truth the
+  stream's consumers never learn). Arm 1 (the suppressed turn-open
+  BUSY mark): the reconnecting fold reads stale-idle across a forced
+  mid-turn disconnect + honored replay while the turn runs; the
+  suite's own busy-truth contract names the violation
+  ("stale-idle-after-reconnect", the live-turn never-idle guard) on
+  both registered harness handles. Arm 2 (the suppressed turn-end
+  IDLE declaration — the 2026-12-18 storm shape): the settle witness
+  lands, the harness's ACTUAL phase settles, and every surface (the
+  reconnecting fold, the authority projection, a fresh GetSnapshot)
+  still answers busy — phantom busy named on all three. Born-red A/B
+  recorded first-hand in the suite's verification worklog: the honest
+  harness (defect off) reds the pin at exactly the violation-naming
+  assertions on both handles — the green is defect-driven, the
+  defects demonstrably SURVIVE the pipeline into the surfaces the
+  suite asserts.
 
 ### Fixed
 
