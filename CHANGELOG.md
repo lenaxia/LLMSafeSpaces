@@ -5,92 +5,29 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.44.73] - 2026-12-24
-
-### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
-
-- Merged from PR #2465 (originally from an earlier worker, never
-  previously released): a read-only status view for the platform's
-  Bedrock-via-IRSA admin credential, across every surface —
-  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
-  MCP tool, matching Go/TypeScript/Python SDK methods, and a
-  `BedrockStatusPanel` in the admin settings UI. Reports whether
-  `credentials.bedrockEnabled` is on, whether the credential is
-  actually seeded, the region, the IAM role ARN, and the current model
-  allowlist. Enable/disable stays on the existing generic
-  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
-  separate write tool for that one boolean, by design.
-- Merged 13 commits ahead onto current `main` (which already carries
-  #2468's write-side configurability work on the same files) rather
-  than merged stale — real file-level overlap existed (28 shared
-  files) and was resolved by combining both features' additions,
-  not by discarding either. Caught and fixed 5 real file-interleaving
-  mistakes from an early mechanical resolution pass (Python/TypeScript
-  syntax errors from two separate conflict regions in the same file
-  merging into each other) by re-verifying every touched file's real
-  syntax/build/test status before trusting any resolution, not just
-  the files `tsc`/`go build` happened to catch.
-- Re-confirmed fully green after the merge: Go (`go test ./... -short
-  -timeout 850s`, every package including `cmd/workspace-agentd`),
-  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
-  venv), and the full frontend suite (270 files, 3014 tests) — zero
-  regressions anywhere.
-
+## [0.44.74] - 2026-12-24
 
 ### Fixed
 
-- **opencode sessions: the live streaming render — the render-plane delta join (#2469, iteration 2).** The reopened owner symptom (responses appear only once completed, after the #2471 id-join fix) root-caused first-hand by the runtime trace over the REAL pinned binaries (2.4.5 AND 2.5.1) through the production chain: the real 2.x wire's text stream is the flat `session.text.started/delta/ended` family addressing events by assistant message + ordinal with **no part id** — its PART_DELTA frames carried an empty PartId and the text part was never announced, so BOTH folds (the server projection and the frontend/reference fold) dropped every delta: nothing rendered live, the text appearing only via the boundary's MESSAGE_END + history. The translator now reconstructs the part lifecycle (`session.text.started` → the announcing PART_START, the deltas keyed by the derived identity `derivedTextPartID` (assistantMessageID + ordinal — deterministic across the family), `session.text.ended` → the authoritative PART_END with the full text); the fold's join is unchanged. Born-red pins: the translator lifecycle pins + the reference-fold render pins (RED on the pre-fix tree, first-hand A/B) and the **real-binary livestream pin** (`cmd/workspace-agentd/livestream_real_binary_2469_test.go`, the origin-pin CI job): the pinned binary's own event stream through the production chain with the render asserted MID-TURN — 0 distinct text states pre-fix, 8 post-fix, over the real 2.5.1 wire. The deciding evidence also refuted the remaining candidates (the #1313 held-POST window and an emission-path filter): the deltas arrive live and phrase-keyed through Authority.Events AND the /contract-events proxy mid-turn; the e2e streaming fixtures now carry the frames the production translator actually emits (the announced part, keyed deltas, the authoritative ended).
-
-
-
-### Fixed — board workers register in the session index at the mint (#2470)
-- The spawner registers the freshly-minted worker session AT THE MINT — immediately after the session is created, before the claim is recorded and before any surface reads it.
-
-- Root-caused the raw-ID-claim cascade (#2470): board workers were
-  created inside the workspace pod with nothing registering them in the
-  platform's session index — the index is what mints the 3-word name
-  (`EnsureSessionRegistered`), the spawner never called it, and the
-  background cleanup only fixed sessions already indexed
-  (`proxy_session_index.go`'s `backfillShortIDs` walks
-  `ListByWorkspace`, which cannot see a session with no row). A worker
-  got a name only by accident, when an unrelated path happened to see
-  it (the pod's context-usage updates, `proxy_usagestream.go` — the
-  accident the #2367 lane tears kill), making the cascade constant:
-  raw-ID claims + the `assignee_session_deprecated` flag, unroutable
-  `send_message`, the `generation_unhealthy` spam, ghost claims
-  blocking every manager verb, and a missing Workers group (the
-  sidebar is built from the index).
-  (`board_spawner.go`, via the sessionindex service's best-effort
-  `Register` wrapper over the design-0066 mint) — immediately after
-  the session is created, before the claim is recorded and before any
-  surface reads it (the origin mark included). Best-effort by
-  contract: a failed registration logs and the spawn still succeeds.
-- The reconciler's sweep gains the session-index gap arm
-  (`pkg/board/session_index_sweep.go`): the reconciler knows the
-  claims (the tasks' assignee ids), so the index gap for exactly those
-  ids is repaired by the sweep (budgeted, idempotent, both identity
-  forms mirroring the phantom reap's resolution, deleted rows never
-  resurrected) — the eventual leg beneath the mint-time
-  registration, running BEFORE the phantom phase so a repairable gap
-  heals instead of reaping a live worker.
-- Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
-  (the mint-time registration, the origin-mark ordering, the
-  best-effort degradation, the A8-degraded final session, the
-  session-less arms register nothing incl. the #1470 preserved-id arm
-  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
-  post-fix) and
-  `pkg/board/session_index_sweep_integration_test.go` (the real-PG
-  tier: the sweep repairs exactly the board-claimed gap and is
-  idempotent; a registered claim resolves to a 3-word name with no
-  deprecation flag while the raw+flag shape stays the pinned pre-fix
-  contrast; the repaired row is listable — the Workers group's shape;
-  a registered claim survives the phantom verdict while a deleted row
-  is never resurrected and stays the reap's jurisdiction; the
-  phrase-form guards pinned both ways — a rowless phrase-form claim is
-  never minted for (#1817) and a resolving phrase-form assignee is not
-  a gap), wired into the CI PG lane's run filter.
-
-## [Unreleased]
+- PR #2499 — the boot-replay credential/SSE-connect race (the #2469-class):
+  confirmed live on a real workspace pod on v0.44.73 that agentd's boot-time
+  turn-replay could fire opencode's first-ever LLM call before the AWS SDK's
+  own credential chain had resolved IRSA (`AI.Error.Authentication: Missing
+  auth credential: value`, at the exact second the boot replay's own log line
+  fired) — ruled out as an IRSA/network problem directly (a manual
+  `sts:AssumeRoleWithWebIdentity` against the same pod's same token succeeded
+  in well under 100ms, every time). A second, independent race compounded it:
+  the SSE subscriber's own startup backoff could lose the resulting
+  `session.execution.failed` event before anything was subscribed to receive
+  it. Two new, bounded, disableable gates close both
+  (`cmd/workspace-agentd/credential_readiness.go`'s `waitForCredentialsVerified`,
+  a new startup gate independent of opencode's self-reported
+  `providers_connected`; `session_tracker.go`'s `sessionStatusTracker.
+  WaitConnected`), wired into both boot paths (`main.go`'s opencode flow and
+  `sidecar_mode.go`'s flow, which is where pi's own turn-resume supervisor
+  boots — confirmed a genuinely separate, previously-unprotected code path).
+  Added to `docs/harness-behavior-contract.md`'s B7 (lifecycle-edge recovery)
+  with 14 new pins, each confirmed born-red before being counted.
 
 ### Changed
 
@@ -281,6 +218,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **opencode sessions' titles never synced to the platform records — the title-bearing session-record family was dropped at every translation seam (#2495).** The defect was asymmetric by harness: the pi leg syncs titles (pkg/agent/pi/adapter.go:254's `s.Title = sum.title()` and the EventSessionUpdated{Title} contract emission), while the opencode adapters carried ZERO title handling in their event translations — the 2.x wire fires a title change as `session.renamed` (`{sessionID, title}`, the 2.4.5 spec's bus taxonomy; there was no case arm at all) and the V1 store surface version-suffixes the record pair (`session.updated.1`, which the literal case arms missed), so the auto-generated titles stayed stale/placeholder forever on the platform records while the harness knew them. Fixed at the owning seams, the pi's pattern mirrored on the opencode leg: the ABI translator's session-record family (`session.created`/`session.updated`/`session.renamed`, suffix-tolerant via the wire seam's new `IsSessionCreated`/`IsSessionRenamed`) now maps every title-bearing frame onto the ONE ABI session-update event whose `Session.Title` the projection records and the API's SessionTitle bridge (the session index's UpsertTitle — the platform record's title) consume; the adapter's contract-stream translations (translateSSEEvent V1 info-wrapper, translateSSEEventV2 flat/renamed, clientEventsFromSessionRecord generation-neutral) now extract the title (and the child-session parent link) into the contract event so the frontend fold joins it into the sidebar's live name without a reload (the #2469 repaired plane); and the sync's seam's read half stopped dropping the title — `SessionSeed.Title` (NEW) seeds the projection record from BOTH legs' store reads (opencode's list arms and pi's file scan), so a reseeded record is never title-less while the harness knows the title, and the projection's title fold never wipes a known title with a title-less update (the stale-title survival rule, matching the API-side bridge's own guard). Born-red pins per #2416, A/B first-hand (RED on pristine origin/main → GREEN post-fix): the stale-title shape (`TestPin_2495_SessionRenamed_TitleReachesTheABIEvent` — the 2.x rename frame dropped pre-fix), the title-less record shape (`TestPin_2495_StoreSuffixedSessionRecord_TitleReachesTheABIEvent`, `TestPin_2495_OpencodeStoreReader_SeedsTitle_V1/V2Arm`, `TestPin_2495_SeedTitleLandsOnTheRecord` — the latter two do not even compile pre-fix: the seed had no Title field, which IS the shape), the adapter surfaces (`TestPin_2495_V1SSETranslate/V2SSETranslate_TitleRidesTheContractEvent`, `TestPin_2495_ClientEvents_SessionRecordFamily`), the fold's end-to-end title truth (`TestPin_2495_Ingest_RenamedFrameUpdatesTheRecordTitle`, `TestPin_2495_Ingest_ReseededTitleSurvivesTheLiveUpdate`, `TestPin_2495_Fold_TitleSurvivesTitlelessSessionUpdate`), and the pi mirror (`TestPiStoreReaderSeedsAndPresence` extended).
+
+## [0.44.73] - 2026-12-24
+
+### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
+
+- Merged from PR #2465 (originally from an earlier worker, never
+  previously released): a read-only status view for the platform's
+  Bedrock-via-IRSA admin credential, across every surface —
+  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
+  MCP tool, matching Go/TypeScript/Python SDK methods, and a
+  `BedrockStatusPanel` in the admin settings UI. Reports whether
+  `credentials.bedrockEnabled` is on, whether the credential is
+  actually seeded, the region, the IAM role ARN, and the current model
+  allowlist. Enable/disable stays on the existing generic
+  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
+  separate write tool for that one boolean, by design.
+- Merged 13 commits ahead onto current `main` (which already carries
+  #2468's write-side configurability work on the same files) rather
+  than merged stale — real file-level overlap existed (28 shared
+  files) and was resolved by combining both features' additions,
+  not by discarding either. Caught and fixed 5 real file-interleaving
+  mistakes from an early mechanical resolution pass (Python/TypeScript
+  syntax errors from two separate conflict regions in the same file
+  merging into each other) by re-verifying every touched file's real
+  syntax/build/test status before trusting any resolution, not just
+  the files `tsc`/`go build` happened to catch.
+- Re-confirmed fully green after the merge: Go (`go test ./... -short
+  -timeout 850s`, every package including `cmd/workspace-agentd`),
+  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
+  venv), and the full frontend suite (270 files, 3014 tests) — zero
+  regressions anywhere.
+
+
+### Fixed
+
+- **opencode sessions: the live streaming render — the render-plane delta join (#2469, iteration 2).** The reopened owner symptom (responses appear only once completed, after the #2471 id-join fix) root-caused first-hand by the runtime trace over the REAL pinned binaries (2.4.5 AND 2.5.1) through the production chain: the real 2.x wire's text stream is the flat `session.text.started/delta/ended` family addressing events by assistant message + ordinal with **no part id** — its PART_DELTA frames carried an empty PartId and the text part was never announced, so BOTH folds (the server projection and the frontend/reference fold) dropped every delta: nothing rendered live, the text appearing only via the boundary's MESSAGE_END + history. The translator now reconstructs the part lifecycle (`session.text.started` → the announcing PART_START, the deltas keyed by the derived identity `derivedTextPartID` (assistantMessageID + ordinal — deterministic across the family), `session.text.ended` → the authoritative PART_END with the full text); the fold's join is unchanged. Born-red pins: the translator lifecycle pins + the reference-fold render pins (RED on the pre-fix tree, first-hand A/B) and the **real-binary livestream pin** (`cmd/workspace-agentd/livestream_real_binary_2469_test.go`, the origin-pin CI job): the pinned binary's own event stream through the production chain with the render asserted MID-TURN — 0 distinct text states pre-fix, 8 post-fix, over the real 2.5.1 wire. The deciding evidence also refuted the remaining candidates (the #1313 held-POST window and an emission-path filter): the deltas arrive live and phrase-keyed through Authority.Events AND the /contract-events proxy mid-turn; the e2e streaming fixtures now carry the frames the production translator actually emits (the announced part, keyed deltas, the authoritative ended).
+
+
+
+### Fixed — board workers register in the session index at the mint (#2470)
+- The spawner registers the freshly-minted worker session AT THE MINT — immediately after the session is created, before the claim is recorded and before any surface reads it.
+
+- Root-caused the raw-ID-claim cascade (#2470): board workers were
+  created inside the workspace pod with nothing registering them in the
+  platform's session index — the index is what mints the 3-word name
+  (`EnsureSessionRegistered`), the spawner never called it, and the
+  background cleanup only fixed sessions already indexed
+  (`proxy_session_index.go`'s `backfillShortIDs` walks
+  `ListByWorkspace`, which cannot see a session with no row). A worker
+  got a name only by accident, when an unrelated path happened to see
+  it (the pod's context-usage updates, `proxy_usagestream.go` — the
+  accident the #2367 lane tears kill), making the cascade constant:
+  raw-ID claims + the `assignee_session_deprecated` flag, unroutable
+  `send_message`, the `generation_unhealthy` spam, ghost claims
+  blocking every manager verb, and a missing Workers group (the
+  sidebar is built from the index).
+  (`board_spawner.go`, via the sessionindex service's best-effort
+  `Register` wrapper over the design-0066 mint) — immediately after
+  the session is created, before the claim is recorded and before any
+  surface reads it (the origin mark included). Best-effort by
+  contract: a failed registration logs and the spawn still succeeds.
+- The reconciler's sweep gains the session-index gap arm
+  (`pkg/board/session_index_sweep.go`): the reconciler knows the
+  claims (the tasks' assignee ids), so the index gap for exactly those
+  ids is repaired by the sweep (budgeted, idempotent, both identity
+  forms mirroring the phantom reap's resolution, deleted rows never
+  resurrected) — the eventual leg beneath the mint-time
+  registration, running BEFORE the phantom phase so a repairable gap
+  heals instead of reaping a live worker.
+- Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
+  (the mint-time registration, the origin-mark ordering, the
+  best-effort degradation, the A8-degraded final session, the
+  session-less arms register nothing incl. the #1470 preserved-id arm
+  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
+  post-fix) and
+  `pkg/board/session_index_sweep_integration_test.go` (the real-PG
+  tier: the sweep repairs exactly the board-claimed gap and is
+  idempotent; a registered claim resolves to a 3-word name with no
+  deprecation flag while the raw+flag shape stays the pinned pre-fix
+  contrast; the repaired row is listable — the Workers group's shape;
+  a registered claim survives the phantom verdict while a deleted row
+  is never resurrected and stays the reap's jurisdiction; the
+  phrase-form guards pinned both ways — a rowless phrase-form claim is
+  never minted for (#1817) and a resolving phrase-form assignee is not
+  a gap), wired into the CI PG lane's run filter.
 
 ## [0.44.72] - 2026-12-23
 
