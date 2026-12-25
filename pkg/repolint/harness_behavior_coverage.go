@@ -29,10 +29,12 @@ import (
 // other, bidirectionally, at PR time:
 //
 //   - the contract (docs/harness-behavior-contract.md) — the enumerated
-//     behaviors (`### B<n> —` headings + the `**B<n> —` statement of
-//     the meta-rule), the vocabulary's single source of truth; and
+//     inventories (`### B<n> —` headings + the `**B<n> —` statement of
+//     the meta-rule, the §2.10 render-class statements `**RC-n —`, and
+//     the §2.11 meta-action class statements `**MA-n —`), the
+//     vocabulary's single source of truth; and
 //   - the pins manifest (docs/harness-behavior-pins.json) — one row per
-//     enumerated behavior declaring the pin FILES that carry its
+//     enumerated item declaring the pin FILES that carry its
 //     assertions and the LANE that executes them at PR time (the
 //     tier-1/tier-2 battery in the Makefile, the CI frontend lanes,
 //     the origin-pin job's real-binary step, the PG board lane).
@@ -146,6 +148,17 @@ var behaviorStatement = regexp.MustCompile(`\*\*(B[0-9]+) —`)
 // violate).
 var renderClassStatement = regexp.MustCompile(`\*\*(RC-[0-9]+) —`)
 
+// metaActionStatement matches the §2.11 meta-action class inventory's
+// statement lines (`**MA-1 — the edit-execution class: …**`, contract
+// rev 7's #2503 lane) — the meta-action classes are the contract's
+// THIRD enumerated inventory, and the same machine-holding rule
+// applies: the compact/model-switch/restart classes were covered
+// (B5, RC-5/B2, B7) while the edit-execution / undo / archive-delete
+// / clear classes lived enumerated-nowhere — an MA class entering the
+// contract must bring its manifest row in the same PR, or the gate
+// reddens.
+var metaActionStatement = regexp.MustCompile(`\*\*(MA-[0-9]+) —`)
+
 // goTestFuncName matches a Go top-level test function
 // (`func TestX(`) — the suite RUNNER class (a `Suite/(...)` filter's
 // first component addresses exactly these).
@@ -196,6 +209,9 @@ func HarnessBehaviorCoverageCheck(root string) (BehaviorCoverageReport, error) {
 		enum[m[1]] = true
 	}
 	for _, m := range renderClassStatement.FindAllStringSubmatch(string(contractRaw), -1) {
+		enum[m[1]] = true
+	}
+	for _, m := range metaActionStatement.FindAllStringSubmatch(string(contractRaw), -1) {
 		enum[m[1]] = true
 	}
 	if len(enum) == 0 {
