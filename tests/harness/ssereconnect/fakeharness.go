@@ -146,6 +146,11 @@ func newFakeHarness(t *testing.T, h Handle, auth *sessionstate.Authority, ledger
 		h:      h,
 		auth:   auth,
 		ledger: ledger,
+		// defect is the HONEST harness by default (markDefectNone — no
+		// state mark suppressed): every matrix cell runs it; the born-red
+		// world pin (TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite)
+		// is the only driver that swaps it for a scripted defect.
+		defect: markDefectNone,
 		phases: map[string]Phase{},
 		turns:  map[string]int{},
 	}
