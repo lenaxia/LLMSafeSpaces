@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -188,3 +189,73 @@ func TestPin_ResumeWithID_CallsTheRuntimeCredentialGate(t *testing.T) {
 }
 
 var _ = context.Background // silence unused import if the above tests are trimmed later
+
+// TestPin_PiResume_CallsTheRuntimeCredentialGate is pi's twin of
+// TestPin_ResumeWithID_CallsTheRuntimeCredentialGate -- the real
+// wiring proof piTurnResumeSupervisor.resume actually invokes
+// awaitRuntimeCredentialReadiness before firing the SendAsync prompt,
+// using the reusable credentialGateProbe harness
+// (credential_gate_probe_test.go) rather than the heavier
+// bridge/HTTP/poller integration fixture turn_resume_pi_2222_test.go
+// builds for its own, different purpose.
+//
+// Confirmed born-red the same way the opencode pin was: commenting
+// out the awaitRuntimeCredentialReadiness(ctx) call in resume drops
+// probe.GateCallCount() to 0 while this test still requires it > 0
+// and GateRanBeforeFire() to be true.
+func TestPin_PiResume_CallsTheRuntimeCredentialGate(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	probe := newCredentialGateProbe()
+	transport := &credentialGateProbePiTransport{probe: probe}
+
+	seam := &piAuthoritySeam{
+		adapter: pi.NewAdapter(transport, nil),
+	}
+	// A real *pi.StatusClient pointed at an address nothing listens
+	// on, so GetSessionStatuses fails fast (connection refused) and
+	// resume's fire-time busy re-check takes its "err != nil" ->
+	// proceed branch, exactly like a genuinely offline bridge would.
+	statusClient := pi.NewStatusClient("http://127.0.0.1:1", "unused", nil)
+
+	sup := newPiTurnResumeSupervisor(seam, "unused-bridge-password")
+	sup.status = statusClient
+	sup.credResolver = probe.Resolver()
+	sup.credGetenv = fakeGetenv(nil)
+
+	sup.resume(context.Background(), "sess-pi-wiring-check")
+
+	require.Greater(t, probe.GateCallCount(), 0,
+		"pi's resume must call the runtime credential gate before firing the prompt")
+	// pi.Adapter.SendAsync makes more than one Transport.Call: the
+	// actual prompt delivery, then a best-effort newestUserEntryID
+	// correlation lookup (adapter.go) -- both land on this fake
+	// transport's single Call method, so >=1 (not ==1) is the real,
+	// implementation-correct shape to assert. What matters for this
+	// pin is ORDER (the gate ran before the FIRST one), not the exact
+	// count of an unrelated internal adapter detail.
+	require.GreaterOrEqual(t, probe.FireCount(), 1, "the resume itself must still fire after the gate check")
+	require.True(t, probe.GateRanBeforeFire(),
+		"the gate's first check must happen no later than the first fire -- order matters, not just presence")
+}
+
+// TestPin_OpencodeResume_UsesTheSameReusableGateHarness re-proves
+// TestPin_ResumeWithID_CallsTheRuntimeCredentialGate's property
+// through the SAME credentialGateProbe harness pi's wiring test
+// above uses, rather than fakeResumePrompter's own bespoke counting --
+// confirming one reusable harness genuinely covers both resume paths,
+// not two parallel, slightly-different ones that happen to test the
+// same thing.
+func TestPin_OpencodeResume_UsesTheSameReusableGateHarness(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	probe := newCredentialGateProbe()
+	prompter := &credentialGateProbePrompter{probe: probe}
+	s := newTurnResumeSupervisor(prompter)
+	s.credResolver = probe.Resolver()
+	s.credGetenv = fakeGetenv(nil)
+
+	s.resumeWithID("sess-opencode-shared-harness-check", "resume-id-shared")
+
+	require.Greater(t, probe.GateCallCount(), 0)
+	require.Equal(t, 1, probe.FireCount())
+	require.True(t, probe.GateRanBeforeFire())
+}
