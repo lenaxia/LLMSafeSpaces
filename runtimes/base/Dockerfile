@@ -85,7 +85,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Source: https://github.com/cli/cli/releases
 # Asset naming: gh_{version}_linux_{arch}.tar.gz  (amd64/arm64 — matches Docker TARGETARCH).
 # Pinned to 2.74.1 (June 2026) — validated against API surface used by sandbox agents.
-RUN set -eux; \
+#
+# GitHub auth (the 12-21/12-22 nightly 403 class): on shared-hosted runners
+# the egress IP is anonymous to github.com — 60 API req/hr and asset-download
+# throttles are per-IP, and two consecutive nightlies died here (run
+# 51114720536: `curl: (22) The requested URL returned error: 403` on this
+# tarball, 6/6 retries) and in the mise attestation layer below (run
+# 50875779497). CI passes GITHUB_TOKEN as a build secret so these downloads
+# authenticate; local builds without the secret keep the anonymous path,
+# byte-for-byte the old behavior. The token rides a curl config file, never
+# argv, and the printf is x-trace-suppressed so the value never reaches a
+# build log line even under set -x.
+RUN --mount=type=secret,id=github_token \
+    set -eux; \
+    GH_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
+    GH_CURL_CFG="/dev/null"; \
+    if [ -n "${GH_TOKEN}" ]; then \
+        set +x; printf 'header = "Authorization: Bearer %s"\n' "${GH_TOKEN}" > /tmp/gh_curl.cfg; set -x; \
+        GH_CURL_CFG="/tmp/gh_curl.cfg"; \
+    fi; \
     GH_VERSION="${GH_VERSION:-2.74.1}"; \
     case "${TARGETARCH}" in \
         amd64) GH_ARCH=amd64 ;; \
@@ -93,13 +111,13 @@ RUN set -eux; \
         *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1; \
     esac; \
     GH_TARBALL="gh_${GH_VERSION}_linux_${GH_ARCH}.tar.gz"; \
-    curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
+    curl --fail -K "${GH_CURL_CFG}" --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_TARBALL}" \
         -o /tmp/gh.tar.gz; \
 # G9: Verify the gh CLI checksum. GitHub publishes a consolidated
 # checksums.txt per release (not per-asset .sha256). We download it,
 # extract the hash for our specific tarball, and compare.
-    curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
+    curl --fail -K "${GH_CURL_CFG}" --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
         -o /tmp/gh_checksums.txt; \
     EXPECTED_HASH="$(grep "  ${GH_TARBALL}$" /tmp/gh_checksums.txt | cut -d' ' -f1)"; \
@@ -115,7 +133,7 @@ RUN set -eux; \
     tar -xzf /tmp/gh.tar.gz -C /tmp/; \
     cp "/tmp/gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh" /usr/local/bin/gh; \
     chmod +x /usr/local/bin/gh; \
-    rm -rf "/tmp/gh_${GH_VERSION}_linux_${GH_ARCH}" /tmp/gh.tar.gz /tmp/gh_checksums.txt
+    rm -rf "/tmp/gh_${GH_VERSION}_linux_${GH_ARCH}" /tmp/gh.tar.gz /tmp/gh_checksums.txt /tmp/gh_curl.cfg
 
 # Install mise (polyglot runtime manager) so sandbox users can install
 # language runtimes (Python, Node.js, Go, etc.) without root access.
@@ -123,20 +141,30 @@ RUN set -eux; \
 # Source: https://github.com/jdx/mise/releases
 # Asset naming: mise-v{version}-linux-{x64,arm64}.tar.gz
 #   (x64, NOT amd64 — upstream mise uses the x64 naming.)
-RUN set -eux; \
+# Same GitHub-auth pattern as the gh layer above: the mise release download
+# authenticates when CI mounts the github_token secret (the 12-21/12-22
+# nightly 403 class); anonymous without it.
+RUN --mount=type=secret,id=github_token \
+    set -eux; \
     TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${TARGETARCH}" in \
         amd64) MISE_ARCH=x64 ;; \
         arm64) MISE_ARCH=arm64 ;; \
         *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
+    MISE_DL_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
+    MISE_CURL_CFG="/dev/null"; \
+    if [ -n "${MISE_DL_TOKEN}" ]; then \
+        set +x; printf 'header = "Authorization: Bearer %s"\n' "${MISE_DL_TOKEN}" > /tmp/mise_curl.cfg; set -x; \
+        MISE_CURL_CFG="/tmp/mise_curl.cfg"; \
+    fi; \
+    curl --fail -K "${MISE_CURL_CFG}" --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
         "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${MISE_ARCH}.tar.gz" \
         -o /tmp/mise.tar.gz; \
     tar -xzf /tmp/mise.tar.gz -C /tmp/; \
     cp /tmp/mise/bin/mise /usr/local/bin/mise; \
     chmod +x /usr/local/bin/mise; \
-    rm -rf /tmp/mise /tmp/mise.tar.gz
+    rm -rf /tmp/mise /tmp/mise.tar.gz /tmp/mise_curl.cfg
 
 # Install AWS CLI v2 from the official AWS-signed tarball.
 #
@@ -245,13 +273,24 @@ COPY --chmod=755 runtimes/base/git-templates/hooks/pre-push /usr/share/git-core/
 #                               reach Sigstore + GitHub OIDC; CI
 #                               runners with restricted egress need
 #                               to allow-list those endpoints.
-RUN mkdir -p /etc/mise \
+#
+# GITHUB_TOKEN (the 12-21 nightly 403 class, run 50875779497): the
+# attestation checks hit api.github.com UNAUTHENTICATED, and the shared
+# runner egress IP's anonymous 60 req/hr ceiling was already burned —
+# `mise ERROR ... API error: GitHub API returned 403 Forbidden: API rate
+# limit exceeded for 3.42.157.114` on all 3 retries, FATAL, image build
+# dead. CI mounts the github_token secret; mise reads GITHUB_TOKEN for its
+# GitHub API calls (authenticated = 1k+ req/hr per token instead of the
+# shared anonymous IP budget). Absent locally: unchanged anonymous path.
+RUN --mount=type=secret,id=github_token \
+    GH_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" \
+    && mkdir -p /etc/mise \
     && ARCH=$(uname -m) \
     && echo "Building for architecture: $ARCH" \
     && for tool in python@3.12.13 node@lts rust@stable go@1.26.6; do \
         echo "Installing $tool..." \
         && for attempt in 1 2 3; do \
-            MISE_YES=1 MISE_GITHUB_ATTESTATIONS=1 \
+            MISE_YES=1 MISE_GITHUB_ATTESTATIONS=1 MISE_GITHUB_TOKEN="${GH_TOKEN}" GITHUB_TOKEN="${GH_TOKEN}" \
             mise install --system "$tool" && break; \
             echo "Retry $attempt for $tool..." && sleep 5; \
             [ "$attempt" = "3" ] && { echo "FATAL: failed to install $tool after 3 attempts on $ARCH"; exit 1; }; \
@@ -259,7 +298,7 @@ RUN mkdir -p /etc/mise \
     done \
     && for tool in python@3.13 java@lts maven@latest gradle@latest; do \
         echo "Installing $tool..." \
-        && MISE_YES=1 MISE_GITHUB_ATTESTATIONS=1 \
+        && MISE_YES=1 MISE_GITHUB_ATTESTATIONS=1 MISE_GITHUB_TOKEN="${GH_TOKEN}" GITHUB_TOKEN="${GH_TOKEN}" \
         mise install --system "$tool" \
         || echo "WARN: $tool failed on $ARCH, skipping (will be available via mise at runtime)"; \
     done \

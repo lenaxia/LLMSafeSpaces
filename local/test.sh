@@ -9,7 +9,9 @@
 #   2. CRDs are installed (workspaces, sandboxes, sandboxprofiles, runtimeenvironments)
 #   3. A Workspace can be created and reaches Phase=Active (PVC binds)
 #   4. A Workspace created and reaches Phase=Active (pod schedules,
-#      opencode serve responds to /global/health on port 4096 inside the pod)
+#      opencode serve responds to its generation's readiness route on port
+#      4096 inside the pod: /api/info on the 2.4.5 pin, /global/health on
+#      1.x)
 #   5. Sandbox CRUD endpoints (Create / List / Get / Status / Delete) work via API
 #   6. API proxy: session create + list + prompt round-trip with assistant reply
 #   7. Verbose flag (?verbose=true) preserves "patch" parts; default strips them
@@ -228,11 +230,21 @@ POD=$(kc -n "${NS}" get workspace "${WORKSPACE_NAME}" -o jsonpath='{.status.podN
 [[ -n "${POD}" ]] || die "Workspace.status.podName is empty"
 ok "Workspace pod: ${POD}"
 
-# Hit /global/health on the workspace pod's opencode server (port 4096) via
-# kubectl exec + curl. opencode requires HTTP basic auth — username is
-# always "opencode", password lives in the workspace-pw-<name> Secret that
-# the controller's credential-setup init container mounts at
+# Hit the workspace pod's opencode server (port 4096) health/readiness
+# surface via kubectl exec + curl. opencode requires HTTP basic auth —
+# username is always "opencode", password lives in the workspace-pw-<name>
+# Secret that the controller's credential-setup init container mounts at
 # /workspace-cfg/password. We pull it from the K8s API for the test.
+#
+# GENERATION DISPATCH (the 12-23/12-24 nightly 403-free red class, cells
+# runs 51384336140/51625545452): the readiness route is generation-locked.
+# 2.x retired /global/health — the SPA's HTML catch-all answers it (200,
+# non-JSON — the silent-200 trap, pkg/agent/opencode/integration_harness.go
+# documents the same discovery), and the 2.x readiness route is /api/info
+# (JSON with a version string; the supervisor's probeServerGeneration
+# dispatches identically). 1.x serves {"healthy":true} on /global/health.
+# The probe tries the 2.x surface first, falls back to the 1.x route —
+# both generations boot this test.
 log "  verifying opencode serve responds inside the workspace pod"
 PW_SECRET="workspace-pw-${WORKSPACE_NAME}"
 OC_PASSWORD=$(kc -n "${NS}" get secret "${PW_SECRET}" -o jsonpath='{.data.password}' 2>/dev/null \
@@ -241,15 +253,27 @@ OC_PASSWORD=$(kc -n "${NS}" get secret "${PW_SECRET}" -o jsonpath='{.data.passwo
 
 HEALTH=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
     curl -sfm 5 -u "opencode:${OC_PASSWORD}" \
-    http://127.0.0.1:4096/global/health 2>&1 || true)
+    http://127.0.0.1:4096/api/info 2>&1 || true)
 case "${HEALTH}" in
-    *healthy*true*)
-        ok "opencode /global/health: ${HEALTH}"
+    *'"version"'*)
+        ok "opencode /api/info (2.x readiness): ${HEALTH}"
         ;;
     *)
-        warn "opencode /global/health unexpected response: ${HEALTH}"
-        kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
-        die "opencode serve did not respond healthy"
+        # Not the 2.x surface: probe the 1.x readiness route before failing —
+        # a 1.x-generation pin answers /global/health with {"healthy":true}.
+        HEALTH=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
+            curl -sfm 5 -u "opencode:${OC_PASSWORD}" \
+            http://127.0.0.1:4096/global/health 2>&1 || true)
+        case "${HEALTH}" in
+            *healthy*true*)
+                ok "opencode /global/health (1.x readiness): ${HEALTH}"
+                ;;
+            *)
+                warn "opencode readiness unexpected response (/api/info then /global/health): ${HEALTH}"
+                kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
+                die "opencode serve did not respond healthy"
+                ;;
+        esac
         ;;
 esac
 
