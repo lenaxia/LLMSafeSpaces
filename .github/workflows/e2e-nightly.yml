@@ -82,6 +82,21 @@ jobs:
           fi
 
       - name: Build and load images
+        # GITHUB_TOKEN (the 12-21/12-22 nightly 403 class): the workspace
+        # base image's GitHub-touching layers (gh CLI + mise release
+        # downloads, mise attestation API calls) hit github.com/api.github.com
+        # UNAUTHENTICATED from a shared runner egress IP — anonymous rate
+        # limits are per-IP, two nightlies died in this step (runs
+        # 50875779497, 51114720536). The token mounts as a build SECRET
+        # (never an env/arg — no image-layer persistence); runtimes/base
+        # mounts it via RUN --mount=type=secret and authenticates both the
+        # downloads and mise's GITHUB_TOKEN-honoring API calls. The other
+        # builds on this step don't touch GitHub mid-build; the artifact
+        # builds below download releases and inherit the same exposure, but
+        # only the failing cell (runtimes/base) is wired here — extend the
+        # same --secret pattern if those start tripping the 403 class.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Stamp build versions so the e2e cluster's healthz/platform-info
           # surfaces report the e2e build identity (semver-style tag name
@@ -89,7 +104,9 @@ jobs:
           E2E_VERSION="${{ env.IMAGE_TAG }}"
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f api/Dockerfile -t llmsafespaces/api:$IMAGE_TAG .
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f controller/Dockerfile -t llmsafespaces/controller:$IMAGE_TAG .
-          docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
+          docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" \
+            --secret id=github_token,env=GITHUB_TOKEN \
+            -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
 
           # agentd delivery artifact → local registry (digest-pinned ref +
           # binary sha for the entrypoint/supervisor verify pins).

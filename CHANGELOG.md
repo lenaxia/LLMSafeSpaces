@@ -5,6 +5,17 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The E2E Nightly (kind) lane's 12-21/12-22 bootstrap failures (runs 50875779497, 51114720536): the workspace base image's GitHub-touching layers (gh CLI release download, mise release download, mise's `MISE_GITHUB_ATTESTATIONS=1` attestation API calls) fetched UNAUTHENTICATED from the shared runner egress IP — anonymous GitHub budgets are per-IP and two consecutive nightlies died in "Build and load images" (`curl: (22) ... error: 403` ×6 on the gh tarball; `mise ERROR ... API rate limit exceeded for 3.42.157.114` ×3 on python@3.12.13). The three RUN layers now take an optional `github_token` build secret (curl config file — never argv, `set +x`-suppressed; `GITHUB_TOKEN`/`MISE_GITHUB_TOKEN` for mise's API calls) and e2e-nightly.yml passes `secrets.GITHUB_TOKEN` into the runtime-base build via `--secret`. Secret absent (local builds, other lanes): the anonymous path, byte-for-byte unchanged; the `TestRuntimeDockerfiles_ReleaseFetchesRetry` floor pin intact.
+- The nightly's Test 5/9 health probe (runs 51384336140/51625545452 and every test-stage red since at least 11-30): `local/test.sh` curled the 1.x-era `/global/health` route; opencode 2.4.5 answers it with the SPA's HTML catch-all (200, non-JSON — the silent-200 trap `integration_harness.go` documents) and the test could never pass on the pin. The probe now dispatches by generation — `/api/info` (2.x, JSON `version`) first, `/global/health` (1.x, `healthy...true`) as the fallback — the same dispatch the supervisor's `probeServerGeneration` owns; both generations boot the test.
+
+### Known issues
+
+- The nightly's AC-1b secret-delivery row (`registry_admits` → `GET /api/model`) stays deliberately RED: opencode 2.4.5 omits config-declared custom-provider models from its model registry (`/api/model` `data:[]`, `opencode models` alike) while the provider itself loads and activates — first-hand reproduced seven config variants deep on the pinned binary (see the filed issue; the platform's own `ListModelsV2` catalog seam reads the same surface, so production workspace registries are equally empty for credential-bound models). The row is the #1300-class canary and is not weakened while model-level truth is unobtainable.
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed
