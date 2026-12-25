@@ -589,6 +589,13 @@ jobs:
       - name: The AC8 cross-layer chaos chain (dead gateway → breaker → store → probe → wake)
         run: go test -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
 
+      - name: The session-warm integration (the #2470 user-session convergence at first observation + the #2469 register arm)
+        # The #2411 executor-restoration pattern - the changed behaviour's
+        # real-state pin executes here over the job's postgres (it skips
+        # loudly everywhere else, naming the gate). -v is the r1 rule's
+        # own evidence - the family's tests must appear in the output.
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
+
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04 and the

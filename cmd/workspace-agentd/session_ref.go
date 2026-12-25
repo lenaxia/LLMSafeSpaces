@@ -128,6 +128,41 @@ func registerSessionShortIDs(ctx context.Context, sessionID string) bool {
 	return err == nil
 }
 
+// registerFreshSessionAtMint is the #2470 user-session variant's
+// CREATION-PATH registration: a seam that just minted a harness session
+// asks the control plane to register it immediately (the single mint
+// owner behind POST /internal/v1/session-register → EnsureSessionRegistered,
+// short_session_ids.go:88 — the #2474 spawner fix's shape mirrored at the
+// pod's creation seams) and installs the returned phrase into the replica
+// so the FIRST surface read already resolves. The verified gap: sessions
+// created outside the platform's own CRUD (the owner's chat sessions
+// driven on the harness directly, the harness's own subagent spawns) had
+// NO registration moment at all — they stayed invisible to every
+// phrase-keyed join until an accident minted them (the #2469 streaming
+// join's root cause on those sessions). Returns (phrase, true) when the
+// platform confirmed the registration; best-effort by contract — a
+// failed register degrades to the heal window (the warm worker's #2469
+// register arm converges later; the harness-observation arm in
+// session_tracker.go re-enqueues), and it must never fail the creation
+// it rides.
+func registerFreshSessionAtMint(ctx context.Context, sessionID string) (string, bool) {
+	if sessionID == "" {
+		return "", false
+	}
+	client, saToken, workspaceID, err := podPlatformClient()
+	if err != nil {
+		return "", false
+	}
+	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	phrase, err := client.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID)
+	if err != nil || phrase == "" {
+		return "", false
+	}
+	currentSessionShortIDs().put(phrase, sessionID)
+	return phrase, true
+}
+
 // Emission-path warm worker (#1817 r6 findings 1-4). The per-emission
 // goroutine and its in-flight CAS could not bound a hot stream: every
 // unresolved frame forked a goroutine, an overlapping id was dropped, and
