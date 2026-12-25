@@ -145,7 +145,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame wins over the resolved await, the failure arriving after the await
   still wins through the bounded drain, the clean turn reports no failure,
   another session's failure frame is ignored, the vocabulary constant is
-  pinned).
+  pinned). Review round 1 hardened the fix: the watch rides the NO-TIMEOUT
+  client posture (`newTunedHTTPClient` — a client-level Timeout covers body
+  reads, so the production seam client's 10m bound would have killed the
+  subscription silently and reinstated the false success past the mark; the
+  timeout pin drives a 1s client with the frame at 1.5s and still surfaces),
+  the connect moved inside the watch goroutine (the await's select enters at
+  once — the drain window's arrival-order semantics are real), and the
+  production publisher binding is observed by a REAL-WIRING pin
+  (`cmd/workspace-agentd/compact_wiring_2515_test.go`: newStateAuthority
+  binds the real PublishNotice, a failing compactSession drives the busy
+  branch, the compact-failure frame must land on the authority's real
+  Stream; born-red verified — deleting the wiring assignment reddens the
+  pin). The compact consumer's no-probe contract pin is amended to the new
+  recorded posture: the single-wire-call rationale yields to the
+  failure-visibility charter.
 
 ## [0.44.74] - 2026-12-24
 
