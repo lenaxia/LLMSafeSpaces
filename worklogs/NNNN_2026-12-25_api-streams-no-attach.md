@@ -194,3 +194,25 @@ inflow is what this split removes.
   checker already reads).
 - tsk-primal-rodeo-mines' ctx-honoring + watchdog fixes stay as hygiene
   (hardening); the live incident's cause is this loop, per the charter.
+
+## The full cmd/workspace-agentd suite — the baseline classification (first-hand)
+
+The full package run (2389 passes) carries 8 failures — ALL in the charter's
+known-unrelated families, and ALL reproduce on PRISTINE origin/main @
+04b22596d in the same sandbox (the baseline worktree run, same command):
+
+- `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce`,
+  `TestSupervisePiSubprocess_GracefulShutdown` — the charter's named class
+  (the sandbox's process-signal/shutdown environment).
+- `TestPiRefreshEnv_AppliesDeltaToChildEnv`, `TestPiRefreshEnv_EmptyDeltaIsRevocation`,
+  `TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades`,
+  `TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev` — the charter's named
+  `TestPiRefreshEnv*` class.
+- `TestPiSupervisor_SetSpawnEnvStores`, `TestPiChildCmd_ParentWinsOnDeltaConflict`
+  — the same env-delta family (the RefreshEnv family's supervisor/cmd
+  neighbors; they fail identically on the baseline).
+
+The branch-vs-baseline FAILURE DELTA IS EMPTY: every failure is main-carried
+environment-dependent; nothing in this PR's diff fails. The PR's CI run is
+the authoritative full-suite green (the sandbox's process families are the
+recorded deviation).
