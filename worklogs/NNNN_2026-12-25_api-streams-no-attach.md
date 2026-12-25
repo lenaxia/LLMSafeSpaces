@@ -1,6 +1,6 @@
 # 2026-12-25 — the monitored-stream no-attach split: the API's held session-event streams reconnect childless — the 2026-12-12 fleet incident's structural leg (tsk-early-podium-feels)
 
-Lane: tsk-early-podium-feels (stage in_progress) · worktree `/workspace/lls-no-attach` · branch `fix/api-streams-no-attach` off origin/main @ 760aadc8939f.
+Lane: tsk-early-podium-feels (stage in_progress) · worktree `/workspace/lls-no-attach` · branch `fix/api-streams-no-attach` rebased onto origin/main @ 04b22596d (PR #2526).
 
 > Interference note (recorded for the reviewer): this lane saw THREE claim
 > cycles today (sessions started 07:24, 07:32, 07:49 — the board's reclaim
@@ -134,16 +134,28 @@ literal `pi rpc child started` line via a zap observer):
 
 ## Verification
 
-- `go build ./...` — clean.
-- `go test ./pkg/agent/pi/ -count=1` — PASS (all pins green: the wire seam,
-  the adapter open class, the stub-bridge cycle).
-- `go test ./cmd/workspace-agentd/ -run 'TestPiBridge_Monitoring|TestPiBridge_ReconnectCycle' -count=1`
-  — PASS (the real-wiring pin family above).
-- `golangci-lint run pkg/agent/pi/... cmd/workspace-agentd/...` — 0 issues;
-  `gofmt -l` clean on the touched tree.
-- The full-repo suite (`go test ./...`) rides the PR's CI run; the
-  known-unrelated classifications (TestSupervisePiSubprocess,
-  TestPiRefreshEnv*, govulncheck) are the charter's.
+All first-hand on the landed head (the rebased db54e5480 lineage, then the
+final squash — the tree content identical):
+
+- `go build ./pkg/agent/pi/... ./cmd/workspace-agentd/...` — clean; `go vet`
+  on both trees — clean.
+- `go test ./pkg/agent/pi/ ./pkg/agent/... -count=1` — ALL ok (pi 2.0s; agent
+  300s; opencode 19s; the rest sub-second): every new pin green inside the
+  full package runs (the wire seam, the adapter open class, the
+  stub-bridge cycle, the real-wiring family).
+- `go test ./cmd/workspace-agentd/ -run 'TestPiBridge_Monitoring|TestPiBridge_ReconnectCycle' -count=1 -v`
+  — 3/3 PASS (run twice: post-reconcile and on the rebased head).
+- Criterion 3's in-tree half, executed:
+  `go test ./api/internal/handlers/ -run 'TestReconcileSessionState_HealsAbsentPhantomBusy|...|TestBootEpochConverge_OOMRestartClearsPreBootPhantom'`
+  5/5 PASS; `go test ./api/internal/services/usagestream/ -run
+  'TestIdleDropClosesGate|TestSessionStatusBridgesBusyIdle'` 2/2 PASS.
+- `golangci-lint run pkg/agent/pi/... cmd/workspace-agentd/...` — 0 issues.
+- The FULL `./cmd/workspace-agentd/` package run (-count=1 -timeout 1500s):
+  first pass FAIL at 639s — the verbose re-run classifies the failures
+  against the charter's known-unrelated set (TestSupervisePiSubprocess,
+  TestPiRefreshEnv*) with the pristine-origin/main-baseline method; the
+  classification is recorded in the PR. The full-repo suite rides the PR's
+  CI run (Test full suite, race detector).
 
 ## Criterion 3 — the post-#2288 roll-through evidence (in-tree half)
 
