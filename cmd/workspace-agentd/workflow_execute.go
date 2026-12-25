@@ -1214,6 +1214,16 @@ func createOpencodeSession(ctx context.Context, password string) (sessionID, fai
 	if id == "" {
 		return "", "session_create_failed", "cannot parse created session: empty id"
 	}
+	// #2470 user-session variant: register AT THE MINT — the dispatch
+	// seam that just minted the harness session asks the control plane
+	// to register it before the id leaves the pod (the #2474 spawner
+	// fix's shape; idempotent with the engine's own API-side
+	// EnsureSessionRegistered). Best-effort: a degraded mint never fails
+	// the dispatch — the warm arms converge the phrase later.
+	if _, ok := registerFreshSessionAtMint(ctx, id); !ok {
+		slog.Warn("workflow dispatch: create-session mint registration degraded (session still created)",
+			"session", id)
+	}
 	return id, "", ""
 }
 

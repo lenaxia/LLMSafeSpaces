@@ -344,6 +344,21 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	res.Resumes = resumed
 	res.AskLoopEscalations = askLoop
 
+	// --- standing user-wait re-delivery (the 12-20 freeze class) -------
+	// A worker-declared waitOn:'user' freezes the ladder and asks a
+	// human a question; the ask's ENTRY wake is the only event it ever
+	// emits, and an absent human means silence for as long as the wait
+	// stands (the 2026-12-20 freeze: five days, zero events reaching
+	// the manager lane). This leg re-delivers the standing question to
+	// the subscription surface per window bucket — notify-only, the row
+	// untouched, the exit stays the human's (the timeout bound is a
+	// separate story's scope).
+	rewakes, err := s.userWaitRewakes(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.UserWaitRewakes = rewakes
+
 	// --- dispatch drive (§4.4, r1-C2): the sweep backstop ---------------
 	// "Event-driven with a sweep backstop": RC1's reclaims (and any work
 	// the event path missed) are re-fed to workers HERE — a reclaimed

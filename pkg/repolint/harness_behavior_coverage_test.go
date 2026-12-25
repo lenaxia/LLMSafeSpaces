@@ -595,6 +595,27 @@ func TestHarnessBehaviorCoverage_RenderClassEnumerationReddens(t *testing.T) {
 	assert.Contains(t, strings.Join(rep.Violations, "\n"), "behavior RC-1")
 }
 
+func TestHarnessBehaviorCoverage_MetaActionClassEnumerationReddens(t *testing.T) {
+	// The §2.11 meta-action class inventory (contract rev 7's #2503
+	// lane) is the contract's THIRD enumerated inventory — the same
+	// enumeration-late mist in its own domain: the edit-execution /
+	// undo / archive-delete / clear classes lived enumerated-nowhere
+	// while their sibling classes (compact, model switch, restart)
+	// were covered. The gate parses the `**MA-n —` statements and
+	// reddens when a meta-action class has no manifest row — an MA
+	// class enters the contract ONLY with its pins, in the same PR.
+	dir := coverageFixture(t)
+	contractPath := filepath.Join(dir, "docs/harness-behavior-contract.md")
+	contract, err := os.ReadFile(contractPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(contractPath, append(contract, []byte("\n**MA-1 — the edit-execution class: an edit tool call applies, renders the diff, and surfaces the failure typed.**\n")...), 0o644))
+	rep, err := HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a meta-action class enumerated without a manifest row must redden")
+	assert.Contains(t, strings.Join(rep.Violations, "\n"), "behavior MA-1")
+	assert.Contains(t, rep.EnumBehaviors, "MA-1", "the gate's parsed enumeration carries the MA class")
+}
+
 func TestHarnessBehaviorCoverage_UnknownLaneReddens(t *testing.T) {
 	dir := coverageFixture(t)
 	manifestPath := filepath.Join(dir, "docs/harness-behavior-pins.json")
