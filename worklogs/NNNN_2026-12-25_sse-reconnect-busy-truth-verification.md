@@ -74,6 +74,12 @@ As written by the verification leg: none (verification-only). **Correction (the 
 - This worklog (`worklogs/NNNN_2026-12-25_sse-reconnect-busy-truth-verification.md`, NEW), `COORDINATE.md` (the task's row, NEW).
 - Branch `test/harness-sse-reconnect-busy-state` (records commit), PR opened from it — the review lane owns the merge; never self-merge.
 
+## Post-landing CI round (the same session, 08:0x–08:2xZ)
+
+- The first PR-head CI round caught a real defect the local wall missed: **golangci-lint's `unused` checker reddened on `markDefectNone`** — the honest-harness constant was declared but never referenced by NAME (the honest default rode the zero value). Fixed in 3faea406e by naming the default EXPLICITLY at `newFakeHarness` (every matrix cell runs the honest harness by construction; only the born-red world pin swaps the defect); the local golangci run then reports 0 issues on the package and `-short` stays green (9.753s). Lesson recorded: the local wall had gofmt+vet but no golangci-lint (the tool wasn't installed and GOPATH/bin is read-only in this sandbox) — CI is the golangci gate.
+- The **Origin plugin freeze pin** lane red on both PR rounds is classified INFRA, not this lane's: "Playwright does not support chromium on ubuntu26.04-x64" (the runner image drifted to ubuntu 26.04; the browser install can't resolve) — the SAME failure on PR 2524, PR 2521, and main's latest CI run. A repo-wide runner-image drift, zero relation to a Go test addition.
+- The review lane on the final head: **APPROVED** (rounds: CHANGES_REQUESTED on the docs-only head, APPROVED on 74097cba8, APPROVED on 3faea406e).
+
 ## Hand-off
 
 PR open → review lane → APPROVED. The task moves to in_review with the PR as `evidenceUrl`; the AC evidence lives in this worklog + the nightly run 51572587158 + the runs recorded above.
