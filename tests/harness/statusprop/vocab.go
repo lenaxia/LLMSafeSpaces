@@ -68,6 +68,18 @@ const (
 	EdgeReclaim Edge = "re-claim"
 	// EdgeUpgrade is the harness-upgrade generation boundary (B7).
 	EdgeUpgrade Edge = "upgrade"
+	// EdgeConcurrent is the charter's sixth lifecycle edge: two live
+	// sessions on ONE harness at the same time. The edge has no phase
+	// axis of its own — it drives sessions in DIFFERENT phases
+	// simultaneously and asserts each truth row answers its OWN phase
+	// (one session's truth bleeding into another session's projection
+	// is the 2026-12-14 pod-wide delivery ledger's pollution class at
+	// the truth read). It runs as the dedicated concurrent leg
+	// (concurrent.go), not a matrix cell: the 15-cell matrix is B3's
+	// edge×phase contract; concurrency is the rows' ISOLATION contract
+	// on top of it — both ride the same ONE implementation over the
+	// handle.
+	EdgeConcurrent Edge = "concurrent"
 	// EdgeScript labels the fake's own scripted awaits (a breach there
 	// names the script's edge context, never a lifecycle edge).
 	EdgeScript Edge = "script"

@@ -41,6 +41,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
   lane as its own -v step.
 
+- The status-propagation suite's charter-completion leg
+  (tsk-torrid-poncho-verifies): the charter's SIXTH lifecycle edge —
+  concurrent sessions — closed beside the landed 15-cell matrix in
+  `tests/harness/statusprop/concurrent.go`: TWO live sessions on ONE
+  harness, each truth row answering its OWN phase (the 2026-12-14
+  pod-wide delivery ledger's cross-session pollution class pinned at
+  the truth plane). ONE implementation over the harness handle, zero
+  per-harness vocabulary: tier-1 `TestHarnessStatusPropagationEdges
+  _ConcurrentSessions` over every registry harness (the per-PR
+  battery), tier-2/3 a `t.Run("concurrent")` subtest in the real-LLM
+  matrix over the registry-built adapter (budget- + janitor-accounted
+  like every matrix leg). Arms: spawn ×2 (both rows at rest),
+  both-live (two turns in flight, each row busy for its OWN session),
+  cross-phase (A settled while B live — B's activity never
+  manufactures phantom busy on A's row; one sampled point carries B
+  busy + A not-busy simultaneously), both-settled, the per-session
+  turn-ledger arm, the transcript oracle (exactly-once per session,
+  ZERO cross-session entries — the pod-wide replay class's durable
+  witness), release ×2 (no phantom busy across the fold window on
+  either row). Born-red A/B: two scratch mutations (the cross-row
+  bleed, the transcript replay) each redden exactly their class's arm
+  on both harnesses — the record in the worklog.
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed

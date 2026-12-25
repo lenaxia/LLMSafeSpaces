@@ -43,6 +43,13 @@
 //	           (OrphanSweepReason), post-boundary events order after the
 //	           flush, and the session continues coherently.
 //
+// The charter's SIXTH lifecycle edge rides beside the matrix as the
+// dedicated concurrent leg (concurrent.go): two live sessions on ONE
+// harness, each truth row answering its OWN phase — the 2026-12-14
+// pod-wide delivery ledger's cross-session pollution class pinned at
+// the truth plane (no cross-row bleed, no cross-session transcript
+// replay, no phantom busy post-release on either row).
+//
 // Each cell asserts B3's interface-level statement: the platform truth
 // (the sessionstate authority's projection — Status, Busy, BusyComponents)
 // matches the harness's ACTUAL phase within the cell's bounded window,
