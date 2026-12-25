@@ -125,12 +125,20 @@ The registry mirror (`newSessionWarmRegistryFull`, extending the file's
 existing pull-only mirror) gains the REGISTER endpoint — the contract mirror
 of PodSessionRegistryHandler.Register over the REAL Postgres: INSERT INTO
 session_index … ON CONFLICT DO NOTHING, minting a real 3-word phrase via
-pkg/shortid, returning {"shortID"} — plus a "fail register" arm. The born-red
-assertions: the first observation leaves the replica cold (the flagged raw
-id), the DB has no row; after the warm cycle the DB row EXISTS with a minted
-phrase, the replica resolves it, and the listing shape is green (phrase,
-unflagged). A degraded-register arm pin (the mint fails → the replica stays
-cold, the state is the heal window, no panic) rides beside it.
+pkg/shortid, returning {"shortID"} (the surviving row's read-back
+arbitrates a fresh mint and an idempotent re-register — the real seam's
+read-back leg; the mirror serves no separate fail-register arm — the pull's
+`fail` bool gates the registry GET only, and the register branch's 500 is
+unreachable-by-test error handling). The born-red assertions: the
+pre-convergence listing shape is the flagged raw id (emitIDFields' red
+contrast — the shape the owner's session rendered; the test asserts the
+REPLICA's absence via that shape, never a direct DB-row-absence read);
+after the warm cycle the DB row EXISTS with a minted phrase, the replica
+resolves it, and the listing shape is green (phrase, unflagged). The
+degraded-mint contract is pinned UNIT-tier
+(`TestRegisterFreshSessionAtMint_DegradedPlatformLeavesCreationAlone` — a
+failing mint reports degraded, installs nothing into the replica, never
+fails the caller); no integration-tier degraded-register pin ships.
 
 ## Verification gate
 

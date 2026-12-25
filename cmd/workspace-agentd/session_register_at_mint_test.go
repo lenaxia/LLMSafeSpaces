@@ -48,14 +48,18 @@ import (
 // registerCapturePlatform is the platform stand-in answering the
 // PodSessionRegistryHandler.Register contract (POST /internal/v1/
 // session-register → {"shortID": ...}) while recording every register
-// body. The mint is idempotent on the platform side; this fake returns
-// the requested session's fixed phrase.
+// body, and serving the registry pull as whatever has been registered
+// (the register mints into the index the pull reads — the real
+// platform's contract, the pull alone cannot repair an unregistered
+// session).
 func registerCapturePlatform(t *testing.T) (*httptest.Server, *[]string) {
 	t.Helper()
 	var mu sync.Mutex
 	registered := make([]string, 0, 4)
+	rows := map[string]string{} // session_id → short_id (the index)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/internal/v1/session-register" && r.Method == http.MethodPost {
+		switch {
+		case r.URL.Path == "/internal/v1/session-register" && r.Method == http.MethodPost:
 			var req struct {
 				WorkspaceID string `json:"workspaceID"`
 				SessionID   string `json:"sessionID"`
@@ -66,12 +70,22 @@ func registerCapturePlatform(t *testing.T) (*httptest.Server, *[]string) {
 			}
 			mu.Lock()
 			registered = append(registered, req.SessionID)
+			rows[req.SessionID] = "coral-mint-tides"
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"shortID":"coral-mint-tides"}`))
-			return
+		case r.URL.Path == "/internal/v1/session-registry" && r.Method == http.MethodGet:
+			mu.Lock()
+			list := make([]map[string]string, 0, len(rows))
+			for sid, phrase := range rows {
+				list = append(list, map[string]string{"sessionID": sid, "shortID": phrase})
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": list})
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &registered
@@ -254,4 +268,75 @@ func TestSessionMetadata_ListingRendersFlaggedRawID(t *testing.T) {
 	phrase, flag := emitIDFields("ses_registered")
 	require.Equal(t, "quiet-elm-braces", phrase, "the registered session's phrase")
 	require.False(t, flag, "the phrase ships unflagged (the green shape)")
+}
+
+// TestOpencodeActor_CreateSession_V1RegistersAtMint pins the V1
+// GENERATION arm's mint-time registration (review r0 finding
+// wiring1526): the bare actor construction (nil gen — the pre-port V1
+// arm) rides POST /session, and the created session still reaches the
+// control plane (the register POST carries the created harness id) with
+// the replica resolving the phrase — a dropped or miswired V1-arm call
+// regresses V1-generation pods' user-created sessions to exactly the
+// raw-id + id_deprecated defect this seam closes, and this pin reddens
+// for it.
+func TestOpencodeActor_CreateSession_V1RegistersAtMint(t *testing.T) {
+	stub := withStubHarness(t, nil)
+	stub.bodyByPrefix = map[string]string{"/session": `{"id":"ses_v1_created"}`}
+	srv, registered := registerCapturePlatform(t)
+	setupPodSessionEnv(t, srv)
+	t.Setenv("WORKSPACE_ID", "ws-mint-v1")
+	store := withShortIDStore(t)
+
+	// The bare construction is the V1 arm (the pre-port posture — the
+	// same shape TestOpencodeActor_CreateSession_TranslatesFixture pins).
+	actor := opencodeActor{password: mcpTestPassword, agentKey: "agentID"}
+	res, err := actor.Act(context.Background(), "", &abiv1.ActionRequest{
+		Action: &abiv1.ActionRequest_CreateSession{CreateSession: &abiv1.CreateSessionAction{Title: "user chat v1"}},
+	})
+	require.NoError(t, err, "the V1 POST /session create (the rollback state's wire)")
+	sid := res.GetCreateSession().GetSession().GetId()
+	require.Equal(t, "ses_v1_created", sid)
+
+	require.Eventually(t, func() bool {
+		return len(registeredSessions(registered)) > 0
+	}, 5*time.Second, 10*time.Millisecond,
+		"the V1 arm must register the fresh session with the control plane (both generations)")
+	require.Equal(t, []string{"ses_v1_created"}, registeredSessions(registered),
+		"the register POST carries the created harness session id")
+	require.Equal(t, "coral-mint-tides", store.shortIDFor("ses_v1_created"),
+		"the replica learned the minted phrase from the V1 arm's register round trip")
+}
+
+// TestCreateOpencodeSession_SuccessRegistersAtMint pins the engine
+// dispatch leg's mint-time registration (review r0 finding workflow1223):
+// createOpencodeSession — the dispatch seam the engine's routine/board
+// sessions ride — registers the fresh session before the id leaves the
+// pod (idempotent with the engine's own API-side registration). RED
+// pre-fix: the dispatch created the session and returned; no register
+// POST left the pod, and routine sessions silently stayed in the
+// unindexed class.
+func TestCreateOpencodeSession_SuccessRegistersAtMint(t *testing.T) {
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"ses_created_1"}`))
+	}))
+	defer stub.Close()
+	withStubAgentAddr(t, stub.URL)
+	srv, registered := registerCapturePlatform(t)
+	setupPodSessionEnv(t, srv)
+	t.Setenv("WORKSPACE_ID", "ws-dispatch")
+	store := withShortIDStore(t)
+
+	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+	require.Equal(t, "ses_created_1", id, "the parsed session ID")
+	require.Empty(t, code)
+	require.Empty(t, detail)
+
+	require.Eventually(t, func() bool {
+		return len(registeredSessions(registered)) > 0
+	}, 5*time.Second, 10*time.Millisecond,
+		"the dispatch seam must register the fresh session with the control plane")
+	require.Equal(t, []string{"ses_created_1"}, registeredSessions(registered),
+		"the register POST carries the created harness session id")
+	require.Equal(t, "coral-mint-tides", store.shortIDFor("ses_created_1"),
+		"the replica learned the minted phrase from the dispatch's register round trip")
 }

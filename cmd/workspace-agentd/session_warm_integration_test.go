@@ -151,6 +151,7 @@ func newSessionWarmRegistryFull(t *testing.T, pool *pgxpool.Pool, pulls *int32, 
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"shortID": existing})
+			return
 		}
 		if r.URL.Path != "/internal/v1/session-registry" {
 			w.WriteHeader(http.StatusNotFound)
