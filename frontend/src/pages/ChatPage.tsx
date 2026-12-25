@@ -38,7 +38,7 @@ import { TruthRecoveryStrip } from "../components/workspace/TruthRecoveryStrip";
 import { Spinner } from "../components/ui/Spinner";
 import { Button } from "../components/ui/Button";
 import { HarnessPickerDialog } from "../components/workspace/HarnessPickerDialog";
-import { FALLBACK_HARNESS_OPTIONS } from "../components/workspace/harnessMeta";
+import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../components/workspace/harnessMeta";
 import { KebabMenu } from "../components/ui/KebabMenu";
 import type { KebabMenuItem } from "../components/ui/KebabMenu";
 import type { Message, WorkspaceStreamEvent, WorkspaceAlertEvent } from "../api/types";
@@ -1445,7 +1445,12 @@ export function ChatPage() {
         </div>
         <div className="flex items-center gap-2">
           <KebabMenu items={kebabItems} footer={[
-            ...(status?.agentHealth?.agentVersion ? [`opencode v${status.agentHealth.agentVersion}`] : []),
+            // #2501: the badge reads the workspace's actual harness (the
+            // same field the Sidebar kebab badge and the HarnessBadge
+            // consume) — never a hardcoded name.
+            ...(status?.agentHealth?.agentVersion
+              ? [`${activeWorkspaceData?.harness ?? DEFAULT_HARNESS} v${status.agentHealth.agentVersion}`]
+              : []),
             ...(status?.imageTag ? [`image: ${status.imageTag}`] : []),
           ]} />
         </div>

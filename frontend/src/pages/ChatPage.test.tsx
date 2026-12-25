@@ -608,3 +608,82 @@ describe("ChatPage — session delete", () => {
     alertSpy.mockRestore();
   });
 });
+
+describe("ChatPage — header kebab version badge reads the workspace's harness (#2501)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedContractOptions = null;
+    contractState = { seq: 0n, sessions: new Map() };
+    (workspacesApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ items: [], pagination: { limit: 20, offset: 0, total: 0 } });
+    (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
+      messages: await (messagesApi.getHistory as ReturnType<typeof vi.fn>)(),
+      nextCursor: undefined,
+    }));
+    (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({
+      phase: "Active",
+      agentHealth: { status: "ok", agentVersion: "0.44.50" },
+    });
+  });
+
+  // Born-red pin per #2416 — the wrong-harness shape. The header kebab's
+  // version footer hardcoded the name
+  // (`opencode v${status.agentHealth.agentVersion}`), so a pi workspace
+  // read "opencode v0.44.50" in the chat view too. The badge must read
+  // the workspace's own harness (the same WorkspaceListItem field the
+  // Sidebar kebab badge and the HarnessBadge consume) and never a
+  // hardcoded name. Pre-fix this test reddens on BOTH assertions.
+  it("a pi workspace's header kebab badge reads 'pi v{agentdVersion}' — never the hardcoded name", async () => {
+    (workspacesApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({
+      items: [{ id: "ws-1", name: "Pi Workspace", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "", phase: "Active", harness: "pi" }],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+
+    renderChatPage("/chat/ws-1");
+    await waitFor(() => expect(screen.getByLabelText("Actions")).toBeInTheDocument());
+
+    const kebab = screen.getByLabelText("Actions");
+    await userEvent.click(kebab);
+
+    // The badge reads the workspace's actual harness.
+    expect(await screen.findByText("pi v0.44.50")).toBeInTheDocument();
+    // …and NEVER the hardcoded name — this is the shape that reddens.
+    expect(screen.queryByText("opencode v0.44.50")).not.toBeInTheDocument();
+  });
+
+  // Contrast: an opencode workspace is unchanged — the badge reads
+  // "opencode v…" because the workspace IS opencode, not because the
+  // string was hardcoded.
+  it("an opencode workspace's header kebab badge reads 'opencode v{agentdVersion}'", async () => {
+    (workspacesApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({
+      items: [{ id: "ws-1", name: "OC Workspace", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "", phase: "Active", harness: "opencode" }],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+
+    renderChatPage("/chat/ws-1");
+    await waitFor(() => expect(screen.getByLabelText("Actions")).toBeInTheDocument());
+
+    const kebab = screen.getByLabelText("Actions");
+    await userEvent.click(kebab);
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
+  });
+
+  // The degrade arm: the workspace listing predates the harness field
+  // (harness unset) → the platform default constant, not a hardcoded
+  // string.
+  it("a workspace whose listing predates the harness field degrades to the platform default", async () => {
+    (workspacesApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({
+      items: [{ id: "ws-1", name: "Legacy Workspace", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "", phase: "Active" }],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+
+    renderChatPage("/chat/ws-1");
+    await waitFor(() => expect(screen.getByLabelText("Actions")).toBeInTheDocument());
+
+    const kebab = screen.getByLabelText("Actions");
+    await userEvent.click(kebab);
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
+  });
+});
