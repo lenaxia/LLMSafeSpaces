@@ -136,3 +136,69 @@ func waitForCredentialsVerified(ctx context.Context, resolver awsCredentialsReso
 func credentialReadinessGetenv(key string) string {
 	return os.Getenv(key)
 }
+
+// runtimeCredentialCheckTimeout bounds the FAST, non-blocking-ish check
+// runtimeCredentialsLikelyReady performs before a LIVE (post-boot) turn
+// resume fires. Deliberately much shorter than credentialReadinessTimeout:
+// this runs synchronously on the SSE tracker's read loop (turn_resume.go's
+// Observe), which must stay responsive to other events, not block for a
+// boot-style multi-attempt retry loop.
+var runtimeCredentialCheckTimeout = 750 * time.Millisecond
+
+// runtimeCredentialsLikelyReady reports whether the AWS SDK's default
+// credential chain resolves right now, for the LIVE (post-boot) turn
+// auto-resume path (turn_resume.go's Observe -> resume ->
+// resumeWithIDCtx), which fires for the entire lifetime of the agentd
+// process -- not just once at boot.
+//
+// Confirmed live (2026-12-25, a real workspace pod on v0.44.74, well
+// after a clean boot where waitForCredentialsVerified had already
+// passed): the SAME "AI.Error.Authentication: Missing auth credential:
+// value" failure recurred on a turn resumed by Observe's runtime
+// classification path, roughly 6 minutes after boot, triggered by a
+// browser reconnect mid-generation (a roll-classified "lane torn"
+// event, not anything boot-related). waitForCredentialsVerified's own
+// gate only covers the ONE-TIME boot replay
+// (turn_resume_boot_replay.go); this runtime path has no credential
+// gate at all -- confirmed via direct code search (zero references to
+// "credential" anywhere in the runtime resume call chain before this
+// change).
+//
+// This is deliberately NOT "trust the boot-time result forever": a
+// long-lived pod's credentials can expire, rotate, or the STS
+// endpoint can have a transient blip well after boot, so this
+// re-checks live rather than caching waitForCredentialsVerified's
+// outcome. It is also deliberately NOT a multi-attempt retry loop like
+// the boot gate: Observe's caller (the SSE tracker's own read loop)
+// must not be stalled waiting out a credential-chain retry budget, so
+// this takes exactly one bounded attempt and reports true/false
+// immediately.
+//
+// Disabled by AGENTD_CREDENTIAL_READINESS_GATE=0 (the same switch
+// waitForCredentialsVerified honors), in which case this always
+// reports ready -- the runtime resume then fires exactly as it did
+// before this gate existed.
+//
+// ctx threads the caller's own context (pi's resume(ctx, ...) has a
+// real one; opencode's resumeWithID genuinely does not -- Observe is
+// event-driven off the tracker's read loop with no caller ctx to
+// thread, the same shape resumeWithIDCtx's own //nolint:contextcheck
+// already documents, so that call site passes context.Background()
+// explicitly rather than fabricate a context this function would
+// then silently own).
+func runtimeCredentialsLikelyReady(ctx context.Context, resolver awsCredentialsResolver, getenv func(string) string) bool {
+	if getenv("AGENTD_CREDENTIAL_READINESS_GATE") == "0" {
+		return true
+	}
+	if resolver == nil {
+		resolver = awsSDKCredentialsResolver{}
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, runtimeCredentialCheckTimeout)
+	defer cancel()
+	err := resolver.ResolveOnce(checkCtx)
+	if err != nil && log != nil {
+		log.Warn("runtime credential check: AWS SDK credential chain not resolving — deferring this live turn resume rather than risk the #2499-class race",
+			zap.Error(err))
+	}
+	return err == nil
+}

@@ -748,6 +748,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness|TestV2TurnResume'
 	@echo "-- B7 boot-readiness leg (2026-12-24): the credential-resolution gate + the SSE-connect gate that close the boot-replay race the bounded re-arm's own decision couldn't prevent (confirmed live: a correctly-decided re-drive still failed on opencode's unresolved credential chain and a not-yet-subscribed event stream)"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_CredReady_|TestPin_SSEConnected_'
+	@echo "-- B7 runtime credential gate (2026-12-25): the SAME credential race recurring post-boot, for the entire pod lifetime, via the live event-driven auto-resume path (Observe) the #2499 boot gate never covered -- confirmed live on a real v0.44.74 pod ~6 minutes after a clean boot"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_RuntimeCredReady_|TestPin_AwaitRuntimeCredentialReadiness_|TestPin_RuntimeGate_|TestPin_ResumeWithID_|TestPin_PiResume_|TestPin_OpencodeResume_UsesTheSameReusableGateHarness'
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"

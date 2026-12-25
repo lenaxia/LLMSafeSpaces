@@ -143,6 +143,12 @@ type piTurnResumeSupervisor struct {
 	mu    sync.Mutex
 	state map[string]*piTurnResumeSession
 	memo  map[string]piTurnTailMemo
+
+	// credResolver/credGetenv: same credential-readiness seam as
+	// turnResumeSupervisor's (turn_resume.go) -- nil uses the real AWS
+	// SDK chain and the real os.Getenv binding. Injectable for tests.
+	credResolver awsCredentialsResolver
+	credGetenv   func(string) string
 }
 
 // piTurnResumeSession is one session's resume ledger (the #1732
@@ -348,6 +354,35 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 	s.mu.Unlock()
 }
 
+// awaitRuntimeCredentialReadiness is resume's credential gate, the
+// pi twin of turnResumeSupervisor.awaitRuntimeCredentialReadiness
+// (turn_resume.go) -- same seam, same one-short-wait-then-fire-anyway
+// contract. Kept as a separate method (not shared) because the two
+// supervisors have no common embedding and this is the simplest form
+// that avoids a wider refactor for a two-line check.
+//
+// Unlike opencode's twin, pi's resume(ctx, sessionID) genuinely owns a
+// real caller ctx (the scan pass's own budget) -- threaded through
+// rather than fabricating a background one.
+func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Context) {
+	getenv := s.credGetenv
+	if getenv == nil {
+		getenv = credentialReadinessGetenv
+	}
+	if runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
+		return
+	}
+	log.Warn("pi turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
+	select {
+	case <-time.After(runtimeCredentialGraceDelay):
+	case <-ctx.Done():
+		return
+	}
+	if !runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
+		log.Warn("pi turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own failure ledger is the backstop)")
+	}
+}
+
 // resume fires the single bounded re-prompt (the #1732 shape:
 // admit-and-schedule — a success stamps the resume ledger, a failure
 // stamps the backoff + attempt ledger). The fire-time live-status
@@ -356,7 +391,15 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 // subscription BEFORE the prompt so the resumed turn's records reach
 // the authority's ordered ABI stream — the user-visible surface —
 // from the first line.
+//
+// Credential gate: pi's poll loop calls this for the entire lifetime
+// of the agentd process (every scan cadence tick, not just at boot) —
+// the same #2499-class race opencode's resumeWithID (turn_resume.go)
+// was found to still have post-boot applies here identically. One
+// short, bounded check before firing; never drops the resume on a
+// failed check.
 func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
+	s.awaitRuntimeCredentialReadiness(ctx)
 	now := s.now()
 	s.mu.Lock()
 	st := s.stateForLocked(sessionID)
