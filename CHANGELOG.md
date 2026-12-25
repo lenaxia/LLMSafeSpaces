@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The pending_input lifecycle's completing suite (the 2026-12-16 owner
+  directive "what about questions/callbacks?" — the platform's
+  question/callback mechanism asserted at behavior level):
+  `tests/harness/questioncallback` `TestHarnessQuestionCallbackLifecycle`
+  — the question leg (the question renders for the manager on every
+  surface: the row read, board_health's Waiting section, the
+  persist-then-publish event plane — the wake's silent-hole class
+  born-red), the answer leg (the answer wakes the waiting worker — the
+  re-claim's fresh-claim spawn with the interrupt arm, the coupling's
+  resolution resume — the silent-drop class born-red), the resume leg
+  (the retraction's no-mint preserve-case, the coupling's in-place
+  resume — no re-charter, no ledger reset beyond the ONE documented
+  attempts reset), the timeout/wait semantics (board_wait's documented
+  refusal classes incl. the in_review wedge class, the #2203
+  wait-freeze against full sweeps, the event-wait grammar + the two
+  conversion directions, the parked row's slot release + suspended
+  lease — the 2026-12-14 lease-wedge class), as ONE class matrix:
+  question type (block-on-answer / fire-and-forget / multi-question) ×
+  answer timing (immediate / delayed / never) × both harness legs — 45
+  cells, zero per-leg test bodies. The pending source is the production
+  `board.NewAdapterPendingInputSource` (moved from api/internal/app as
+  the exported constructor) over the legs' REAL adapters; pi's
+  authoritative-empty ask registry is the DOCUMENTED capability absence
+  (its registry-path cells skip naming the flag, §5 rule 5). The
+  production wiring is unchanged (the app composes the same source
+  through a delegating wrapper). Born-red A/B: four scratch mutations
+  (the plane publication muted, the #2203 prefix guard dropped, the
+  retraction neutered, the exit's spawn muted) each redden exactly
+  their class's cells — the record in the worklog. Rides the tier-1
+  battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
+  lane as its own -v step.
+
+### Fixed
+
+- Issue #2470 (the user-session variant) + #2469 — the user-created sessions'
+  index registration: the session-creation seams that minted harness sessions
+  with NO platform registration are closed at the mint. The #2474 fix
+  registered the spawner's worker sessions; the user-created class (the chat's
+  session-create flow riding the agentd's session-creation seam, and the
+  harness-native creations — the owner's chat sessions driven on the harness
+  directly, the harness's own subagent spawns) never registered at all, so the
+  session index had no row to mint a phrase from: every phrase-keyed join
+  missed and the streaming render could not reach the user's view (the #2469
+  streaming defect's root cause on exactly those sessions — verified first-hand
+  Dec 25, the owner's session `gilded-cadet-feels` rendering the raw harness id
+  + `id_deprecated` on session_metadata's listing because the index had no
+  row). Three seams now register at creation, all through the single mint
+  owner (`EnsureSessionRegistered`, `short_session_ids.go:88`, behind POST
+  `/internal/v1/session-register` — the #2474 spawner fix's shape): (1) the
+  agentd's session-creation seam (`opencodeActor.Act`'s `CreateSession` case,
+  both the 2.x and the V1 arms — the seam the API's session-create rides);
+  (2) the engine dispatch's creation (`createOpencodeSession` — idempotent
+  with the engine's own API-side registration); (3) the MCP `create_session`
+  round trip (refactored onto the shared `registerFreshSessionAtMint` seam).
+  Beyond the creation seams, the pod's FIRST OBSERVATION of a harness-native
+  session now enqueues it for the warm worker's #2469 register arm
+  (`sessionStatusTracker.noteActivity` — any SSE event carrying an unknown
+  session's id), so a session no creation seam ever minted converges at its
+  first observed event instead of waiting on the emission translator (which
+  only fires on contract-stream frames) or the usage bridge's accident path.
+  Born-red pins per #2416 (the raw-id + deprecated-flag shape reddens, the
+  registered session's phrase resolution greens): the mint-time registration
+  pin (`TestOpencodeActor_CreateSession_RegistersAtMint`), the observation-arm
+  pin (`TestSessionTracker_ObservationEnqueuesUnknownSessionForRegistration`),
+  the flagged-raw-id resolution pin
+  (`TestSessionMetadata_ListingRendersFlaggedRawID`), the degraded-mint
+  best-effort pin (`TestRegisterFreshSessionAtMint_DegradedPlatformLeavesCreationAlone`),
+  and the real-PG integration pin
+  (`TestIntegrationSessionWarm_UserCreatedSessionConvergesAtFirstObservation` —
+  the harness-native session's first observation mints the row and the next
+  pull resolves the phrase).
+
 ### Fixed
 
 - Issue #2469 (the /compact family) — two user-invisible compaction defects
@@ -728,6 +802,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The backend** — the sessions list carries the additive recovery headers (`X-Workspace-Truth-Recovering` / `X-Workspace-Truth-Unknown-Fresh`): the boot re-derivation's backlog (the fresh UNKNOWN presence rows) means the workspace is RECOVERING FROM A FAULT — computed per list read, the array contract preserved byte-for-byte. `Health.TruthPlane` gains `UnknownFresh` + `Recovering` (the drain in flight is visible on the board's health surface too).
 - **The frontend** — `TruthRecoveryStrip`: the workspace-level banner ("recovering from a fault — session states are syncing (N remaining); busy badges may be stale until the sync completes"), rendered ONLY while the drain is in flight (the #1686 rule); the headers ride a headers-preserving client variant (`getWithMeta`) and `getSessionsWithTruthState`. Pins: the render matrix (the drain count, the not-recovering absence, the count-less shape) + the typecheck clean.
+
+### Fixed — the standing user-wait's manager-lane re-delivery: a frozen waitOn:user row is no longer a five-day silence
+
+- **The freeze class (live, 2026-12-20 → 12-25):** a worker that declares `waitOn:user` parks its row with the ladder FROZEN (no nudge, no reclaim) and asks a human a question; the ask's ENTRY wakes the story's subscribers ONCE (`pending_input_flag`, the question exception) and then — for as long as the human is absent — the row emits NOTHING: the worker session ends (a waiting worker is not a busy-hung one, so the D6 session-hung sweep never fires), and a manager who missed the single entry wake learns nothing. Five days live-observed. The notify-only defect class again: a question nobody hears is a row nobody acts on.
+- **The delivery leg (notify-only, engine-side)** — `pkg/board/user_wait_rewake.go`: the reconciler sweep re-records ONE `user_wait_rewake` event per (task, claim, 30-minute window bucket) for worker-DECLARED user-waits whose wait has stood at least one window — the SAME subscription surface every story transition uses, classified as the question exception (`SubEventQuestion`, `wakeException`) so the wake fans out to the story's own subscribers AND every containing epic's/project's (the manager lane, the #2311 semantics, filter-immune), carrying the story identity, the declaring session, the wait's honest age, and the ask (the rendered detail — compose-verbatim, no board read to act). Deterministic event id: concurrent replicas dedup to ONE wake per window; the next window re-wakes. Deliberately NO state change: the ladder stays frozen, the claim stays, no attempt burn, the task row untouched (not even `updated_at` — the age is the delivery's evidence); the wait's EXIT stays the human's (the waitOn:user timeout BOUND is a separate story's scope), and coupling-staged parks are out of scope (the pendingCoupling owns their lifecycle — the reserved-prefix discriminator, #2203). The sweep result carries the publish truth (`user_wait_rewakes`): a dedup no-op publishes nothing and counts nothing (the lying-log class does not re-enter).
+- **Born-red pins** — `pkg/board/user_wait_rewake_internal_test.go` (the facts/row-untouched pin, the per-window dedup + fresh-window re-wake pin, the fresh-ask floor pin, the coupling-park out-of-scope pin, the Sweep counter pin riding the reconciler's real publisher) + the matcher battery (`UserWaitRewakeFansOutToContainingEdges`, `UserWaitRewakeExceptionNeverExcludable`, `UserWaitRewakeNonTaskAckedUnread`); born-red verified first-hand: the sweep leg neutered ⇒ the Sweep pin RED (zero re-wakes, zero publications — the 2026-12-20 freeze posture reproduced); restored ⇒ GREEN.
 
 ### Added — the storm's E2E battery, the truth-plane health line, and the FailureAccounting model: the unhappy paths ARE the coverage
 

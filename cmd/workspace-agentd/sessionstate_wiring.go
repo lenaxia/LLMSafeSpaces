@@ -1496,6 +1496,16 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err != nil {
 				return nil, seamErrToConnect(err)
 			}
+			// #2470 user-session variant: register AT THE MINT — the
+			// creation seam that just minted the harness session asks
+			// the control plane to register it before returning (the
+			// #2474 spawner fix's shape; idempotent with the caller's
+			// own API-side registration). Best-effort: a degraded mint
+			// logs, the warm arms converge, creation never fails.
+			if _, ok := registerFreshSessionAtMint(ctx, sid); !ok {
+				log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+					zap.String("session", sid))
+			}
 			s := &session.Session{ID: sid, WorkspaceID: "", Title: title, Status: session.StatusIdle}
 			return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 				CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
@@ -1516,6 +1526,12 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		s, perr := opencode.ParseSessionWire(raw, "")
 		if perr != nil {
 			return nil, connect.NewError(connect.CodeInternal, perr)
+		}
+		// #2470 user-session variant: the V1 arm registers at the mint
+		// exactly like the 2.x arm above (one seam, both generations).
+		if _, ok := registerFreshSessionAtMint(ctx, s.ID); !ok {
+			log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+				zap.String("session", s.ID))
 		}
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},

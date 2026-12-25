@@ -746,6 +746,25 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		// wake propagates to every containing entity, filter-immune.
 		cls.class = wakeException
 		return cls
+	case board.ActionUserWaitRewake:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The standing user-wait's re-delivery (the 2026-12-20 freeze
+		// class: a worker-declared waitOn='user' emits ONE question wake
+		// at entry and then silence for as long as the human is absent —
+		// five days live-observed, zero events reaching the manager
+		// lane). The re-wake re-delivers the SAME standing question per
+		// window bucket: the vocabulary stays the question exception,
+		// propagating, NOT terminal (the wait's exit stays the human's —
+		// the timeout bound is another story's scope), and a persistent
+		// freeze re-wakes next window. The story identity rides the mint
+		// (short_id); the declaring session, the wait's age, and the ask
+		// ride the payload's rendered detail line.
+		cls.event = board.SubEventQuestion
+		cls.class = wakeException
+		cls.to = "question"
+		return cls
 	case board.ActionSessionHung:
 		if evt.ItemKind != "task" {
 			return boardWakeClass{}

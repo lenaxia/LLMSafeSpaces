@@ -718,6 +718,7 @@ type SweepResult struct {
 	PendingStaged       int `json:"pending_staged"`        // pending-input auto-stage (worker origin)
 	Resumes             int `json:"resumes"`               // pending-input resolutions (lease re-armed)
 	AskLoopEscalations  int `json:"ask_loop_escalations"`  // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	UserWaitRewakes     int `json:"user_wait_rewakes"`     // the standing user-wait's manager-lane re-delivery (one per window bucket, publish truth)
 	EpicCompletions     int `json:"epic_completions"`      // RC4 net
 	SessionArchives     int `json:"session_archives"`      // RC6: terminal rows' sessions ARCHIVED (verb successes, not candidates examined — the census may defer; #2265 M1)
 }
