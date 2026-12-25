@@ -85,6 +85,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Source: https://github.com/cli/cli/releases
 # Asset naming: gh_{version}_linux_{arch}.tar.gz  (amd64/arm64 — matches Docker TARGETARCH).
 # Pinned to 2.74.1 (June 2026) — validated against API surface used by sandbox agents.
+#
+# Download hardening (2026-12-25, the e2e-nightly bootstrap red 12-21/12-22
+# runs 50875779497/51114720536): GitHub's release-asset CDN intermittently
+# answers hosted-runner egress IPs with HTTP 403 for MINUTES at a time —
+# curl's fixed --retry 5 --retry-delay 3 window (~15s) exhausted while the
+# CDN incident was still live, killing the image build four nights in
+# December (12-08/12-17/12-21/12-22). The fetch now walks a bounded
+# exponential-backoff loop (~3.5 min ceiling) — the same mitigation shape
+# the workflow lanes use for flaky upstreams — WITHOUT touching the
+# integrity contract: the checksums.txt comparison below still gates the
+# install, and every attempt still rejects non-2xx via --fail.
 RUN set -eux; \
     GH_VERSION="${GH_VERSION:-2.74.1}"; \
     case "${TARGETARCH}" in \
@@ -93,15 +104,29 @@ RUN set -eux; \
         *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1; \
     esac; \
     GH_TARBALL="gh_${GH_VERSION}_linux_${GH_ARCH}.tar.gz"; \
-    curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
+    gh_fetch() { \
+        gh_url="$1"; gh_out="$2"; gh_delay=1; \
+        for gh_attempt in 1 2 3 4 5 6 7 8; do \
+            if curl --fail --show-error --location --retry-all-errors \
+                "${gh_url}" -o "${gh_out}"; then \
+                return 0; \
+            fi; \
+            echo "gh download attempt ${gh_attempt}/8 failed (HTTP/transport); backing off ${gh_delay}s" >&2; \
+            sleep "${gh_delay}"; \
+            gh_delay=$(( gh_delay < 60 ? gh_delay * 2 : 60 )); \
+        done; \
+        echo "FATAL: gh download exhausted 8 attempts over ~3.5 min: ${gh_url}" >&2; \
+        return 1; \
+    }; \
+    gh_fetch \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_TARBALL}" \
-        -o /tmp/gh.tar.gz; \
+        /tmp/gh.tar.gz; \
 # G9: Verify the gh CLI checksum. GitHub publishes a consolidated
 # checksums.txt per release (not per-asset .sha256). We download it,
 # extract the hash for our specific tarball, and compare.
-    curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
+    gh_fetch \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
-        -o /tmp/gh_checksums.txt; \
+        /tmp/gh_checksums.txt; \
     EXPECTED_HASH="$(grep "  ${GH_TARBALL}$" /tmp/gh_checksums.txt | cut -d' ' -f1)"; \
     if [ -z "${EXPECTED_HASH}" ]; then \
         echo "FATAL: gh CLI checksum not found for ${GH_TARBALL} in checksums.txt" >&2; \

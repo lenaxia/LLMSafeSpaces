@@ -121,147 +121,16 @@ fi
 ok "AC-1 PASS"
 
 # -----------------------------------------------------------------------------
-# AC-1b — llm-provider credential bound before first Active → the model
-#         REGISTRY admits the provider's model (the #1300 contract)
+# The mock OpenAI-compatible upstream deploys HERE — before AC-1b — so the
+# three registry rows (AC-1b/1c/1d) share one live catalog. It originally
+# lived in the AC-1d section; the 2026-12-25 nightly triage (runs
+# 51384336140/51625545452) moved it up when AC-1b's stub moved to the
+# reachable-catalog shape (the #1575 port, below).
 #
-# #1300 regression row: /config/providers (the config-service view)
-# showed credential-backed providers as healthy while
-# model.available() — the registry SessionRunnerModel.resolve searches —
-# admitted NOTHING, because the OPENCODE_CONFIG file never feeds the V2
-# catalog. This row pins the real contract end-to-end:
-#   1. create a user provider credential (openai_compatible stub),
-#   2. bind it BEFORE the pod exists (same cold-create shape as AC-1),
-#   3. assert the XDG registry-layer COPY the supervisor installs and
-#      keeps writable (the post-1d0e5be1/#1310 mechanism: opencode writes
-#      to the XDG path, so a symlink at the read-only /agentd-config mount
-#      broke model-selection persistence),
-#   4. assert the provider's allowlisted model appears in GET /api/model
-#      (the registry), NOT merely in /config/providers (the lying view).
-# The stub baseURL is unreachable on purpose — the enricher's /models
-# fetch fails and the allowlist render is the model source, which is
-# exactly the production shape for allowlisted credentials.
+# #1541 property preserved: this step still creates the mock-llm Service
+# the epic-72 drill depends on — the apply moved earlier WITHIN this step,
+# not out of it.
 # -----------------------------------------------------------------------------
-WS1B=$(ws_id 90)
-log "AC-1b — llm-provider credential bound before Active → registry admits the model (#1300)"
-
-CRED_ID=$(create_stub_credential "ac1b-stub" "stub-model-1")
-ok "provider credential created (${CRED_ID})"
-
-seed_workspace "${WS1B}"
-BIND_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
-    -H "Authorization: Bearer ${AUTH_TOKEN}" \
-    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED_ID}/bind/${WS1B}")
-[[ "${BIND_CODE}" == 2* ]] || die "AC-1b: credential bind failed: HTTP ${BIND_CODE}"
-ok "credential bound before pod creation"
-
-wait_phase "${WS1B}" Active 240 || die "AC-1b: workspace never Active"
-secrets_converged "${WS1B}" 120 || die "AC-1b: secretsDelivery not converged"
-
-POD1B=$(pod_of "${WS1B}")
-[[ -n "${POD1B}" ]] || die "AC-1b: no pod name on CR"
-
-# (3) The XDG registry-layer contract (#1300 fix, as-built post-#1310:
-#     COPY, not symlink — opencode WRITES to the XDG path (model-selection
-#     persistence), so the 0.27.5 symlink at the read-only /agentd-config
-#     mount broke those writes; the watcher re-copies on sidecar version
-#     changes, commit 1d0e5be1). The pinned relationship is layered, not
-#     byte-equality (opencode's own writes legitimately diverge the
-#     copy): the XDG path is a regular-file copy seeded from the live
-#     config (carries the credential's provider block), the child's
-#     OPENCODE_CONFIG carries it too, and assertion (4) below proves the
-#     registry actually admits the model — the check that caught #1300's
-#     lying view.
-OC_PID=$(kc exec "${POD1B}" -c workspace -- pgrep -f 'opencode serve' | head -1)
-[[ -n "${OC_PID}" ]] || die "AC-1b: opencode process not found"
-OC_CFG=$(kc exec "${POD1B}" -c workspace -- sh -c "tr '\\0' '\\n' < /proc/${OC_PID}/environ | grep '^OPENCODE_CONFIG=' | cut -d= -f2-")
-[[ -n "${OC_CFG}" ]] || die "AC-1b: opencode child has no OPENCODE_CONFIG env"
-XDG_CFG=/home/sandbox/.config/opencode/opencode.json
-# r13/r30: diagnostics never die — a transient kc exec failure must not
-# kill the leg; capture under a guard and die with full context instead.
-if ! XDG_KIND=$(kc exec "${POD1B}" -c workspace -- sh -c "if [ -L '${XDG_CFG}' ]; then echo symlink; elif [ -f '${XDG_CFG}' ] && [ -w '${XDG_CFG}' ]; then echo file; elif [ -f '${XDG_CFG}' ]; then echo readonly; else echo missing; fi" 2>&1); then
-    die "AC-1b: kc exec failed probing the XDG layer at ${XDG_CFG}: ${XDG_KIND}"
-fi
-case "${XDG_KIND}" in
-    file) ;;
-    readonly)
-        die "AC-1b: XDG registry layer at ${XDG_CFG} is a READ-ONLY regular file — the copy exists but opencode cannot write model-selection persistence (the exact EACCES class 1d0e5be1 exists to close, xdg_config_layer.go:88-91)";;
-    symlink)
-        die "AC-1b: XDG registry layer is a SYMLINK at ${XDG_CFG} — the 0.27.5-era mechanism; the copy-not-symlink design landed with 1d0e5be1/#1310 and the legacy-symlink removal runs at boot";;
-    missing)
-        die "AC-1b: XDG registry layer MISSING at ${XDG_CFG} — the supervisor never installed the copy";;
-    *)
-        die "AC-1b: XDG layer probe returned unexpected '${XDG_KIND}' at ${XDG_CFG}";;
-esac
-# Distinguish exec failure from content mismatch (r13): grep exits 1 on
-# ZERO matches, so the remote command appends `; true` to normalize its
-# exit — a transport/exec failure is the only nonzero path, and the
-# count itself decides seeded-vs-not.
-if ! XDG_SEED=$(kc exec "${POD1B}" -c workspace -- sh -c "grep -c 'ac1b-stub' '${XDG_CFG}'; true" 2>&1); then
-    die "AC-1b: kc exec failed grepping the XDG copy at ${XDG_CFG}: ${XDG_SEED}"
-fi
-[[ "${XDG_SEED}" =~ ^[0-9]+$ && "${XDG_SEED}" -ge 1 ]] \
-    || die "AC-1b: XDG copy lacks the ac1b-stub provider block (not seeded from the live config; grep said '${XDG_SEED}')"
-
-# The rendered config must contain the credential's provider block.
-kc exec "${POD1B}" -c workspace -- grep -q 'ac1b-stub' "${OC_CFG}" \
-    || die "AC-1b: agent-config.json lacks the ac1b-stub provider block"
-ok "XDG registry layer: regular-file copy seeded from the live config (child reads ${OC_CFG})"
-
-# (4) THE REGISTRY: opencode's model.available() via GET /api/model —
-# the endpoint that lied by omission in #1300.
-if registry_admits "${WS1B}" "ac1b-stub" "stub-model-1" 120; then
-    ok "AC-1b PASS: registry admits ac1b-stub/stub-model-1 (model.available(), not just /config/providers)"
-else
-    die "AC-1b FAIL: ac1b-stub/stub-model-1 NOT in the model registry (model.available()) after 120s — the #1300 failure mode"
-fi
-
-# -----------------------------------------------------------------------------
-# AC-1c — mid-life llm-provider bind → reconcile re-push → registry
-#         admission (the #1300 heal path, fix-design item 3(c))
-#
-# A credential bound to an ALREADY-RUNNING workspace must converge the
-# registry: reconcile re-push → sidecar materialize rewrites
-# agent-config → the supervisor's config watcher restarts opencode
-# (session-aware in single-container, grace in sidecar) → the model
-# appears in GET /api/model. This is the exact mid-life reload that
-# previously left the V2 registry stale until pod recreation.
-# -----------------------------------------------------------------------------
-WS1C=$(ws_id 91)
-log "AC-1c — mid-life credential bind → registry converges (the heal path)"
-
-seed_workspace "${WS1C}"
-wait_phase "${WS1C}" Active 240 || die "AC-1c: workspace never Active"
-secrets_converged "${WS1C}" 120 || die "AC-1c: secretsDelivery not converged"
-
-CRED1C=$(create_stub_credential "ac1c-stub" "late-model-1")
-BIND1C=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
-    -H "Authorization: Bearer ${AUTH_TOKEN}" \
-    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED1C}/bind/${WS1C}")
-[[ "${BIND1C}" == 2* ]] || die "AC-1c: credential bind failed: HTTP ${BIND1C}"
-ok "credential bound to the RUNNING workspace (mid-life)"
-
-# Budget: reconcile interval (5s) + push + materialize + watcher tick
-# (5s) + opencode restart (~10s) + registry settle — 360s is generous.
-if registry_admits "${WS1C}" "ac1c-stub" "late-model-1" 360; then
-    ok "AC-1c PASS: mid-life bind converged the registry (reconcile → materialize → watcher restart)"
-else
-    die "AC-1c FAIL: mid-life bind never reached the registry within 360s — the stale-registry class"
-fi
-
-# -----------------------------------------------------------------------------
-# AC-1d — a TURN resolves through a credential-backed provider
-#         (fix-design item 4: "V2 provider turn resolves through real
-#         opencode serve")
-#
-# Registry admission alone (AC-1b/1c) does not prove a turn executes;
-# this row drives a real session-model-pinned turn (the platform's
-# synchronous V1 first-turn route) against a mock OpenAI-compatible
-# upstream deployed in the pool cluster, and asserts the assistant
-# reply arrives. This is the row that would have caught both #1292b
-# and #1300 as user-visible failures.
-# -----------------------------------------------------------------------------
-log "AC-1d — credential-backed TURN resolves against a mock upstream (synchronous V1 route)"
-
 kubectl --context "${CTX}" apply -f - >/dev/null <<'MOCK'
 apiVersion: v1
 kind: ConfigMap
@@ -272,6 +141,14 @@ data:
   serve.py: |
     import json, sys, datetime
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    # The live catalog the model enricher vouches against (#1575): GET
+    # {baseURL}/models must list every id an AC-1b/1c/1d credential
+    # allowlists. The 2026-12-25 triage added this handler — the mock
+    # previously handled POST only, so the enricher's catalog fetch
+    # failed and the registry could never admit anything (the rows
+    # then depended on the pre-#1575 allowlist-synthesis that no longer
+    # exists).
+    MOCK_MODELS = ["mock-model-1", "stub-model-1", "late-model-1"]
     def chunk(delta, finish=None):
         return json.dumps({
             "id": "chatcmpl-mock", "object": "chat.completion.chunk",
@@ -279,6 +156,18 @@ data:
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         })
     class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.rstrip("/").endswith("/models"):
+                body = json.dumps({"data": [{"id": m} for m in MOCK_MODELS]}).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"not found\n")
         def do_POST(self):
             n = int(self.headers.get("content-length", 0))
             body = self.rfile.read(n)
@@ -380,6 +269,171 @@ spec:
 MOCK
 kubectl --context "${CTX}" -n "${NS}" rollout status deployment/mock-llm --timeout=180s >/dev/null \
     || die "AC-1d: mock upstream failed to deploy"
+
+# -----------------------------------------------------------------------------
+# AC-1b — llm-provider credential bound before first Active → the model
+#         REGISTRY admits the provider's model (the #1300 contract)
+#
+# #1300 regression row: /config/providers (the config-service view)
+# showed credential-backed providers as healthy while
+# model.available() — the registry SessionRunnerModel.resolve searches —
+# admitted NOTHING, because the OPENCODE_CONFIG file never feeds the V2
+# catalog. This row pins the real contract end-to-end:
+#   1. create a user provider credential (openai_compatible stub) whose
+#      live catalog vouches for the allowlisted id,
+#   2. bind it BEFORE the pod exists (same cold-create shape as AC-1),
+#   3. assert the XDG registry-layer COPY the supervisor installs and
+#      keeps writable (the post-1d0e5be1/#1310 mechanism: opencode writes
+#      to the XDG path, so a symlink at the read-only /agentd-config mount
+#      broke model-selection persistence),
+#   4. assert the provider's allowlisted model appears in GET /api/model
+#      (the registry), NOT merely in the config-service view — the
+#      lying-view distinction #1300 turned up is unchanged.
+#
+# The stub baseURL points at the mock upstream — REACHABLE, serving a
+# live catalog that vouches for stub-model-1. The row previously used an
+# unreachable baseURL (http://127.0.0.1:9/v1) on the premise that "the
+# enricher's /models fetch fails and the allowlist render is the model
+# source" — the PRE-#1575 contract. #1575 (2026-10-06, r2/r3) replaced
+# that: a custom-endpoint credential's model is delivered iff the
+# provider's LIVE CATALOG vouches for it — no synthesis on fetch failure
+# (a fetch failure leaves the provider with an EMPTY model list by
+# design, and a stored model list would SUPPRESS the pod-side fetch;
+# pkg/secrets/injection.go applyModelAllowlist). The old premise made
+# this row deterministically red on every nightly since 2026-10-06
+# (observed live 11-14→12-24 across the 1.18.15/1.18.35/2.4.5/2.5.1
+# pins): the enricher logged its degrade, opencode registered the
+# provider with NO models, and the registry could never admit
+# stub-model-1. Ground truth on a live opencode 2.5.1 serve (2026-12-25
+# sandbox probe): a config-fed provider block IS admitted by GET
+# /api/model once the config carries the model — the registry side of
+# the contract is intact; only the catalog-vouching was missing.
+# -----------------------------------------------------------------------------
+WS1B=$(ws_id 90)
+log "AC-1b — llm-provider credential bound before Active → registry admits the model (#1300)"
+
+CRED_ID=$(create_stub_credential "ac1b-stub" "stub-model-1" "http://mock-llm.${NS}.svc/v1")
+ok "provider credential created (${CRED_ID})"
+
+seed_workspace "${WS1B}"
+BIND_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer ${AUTH_TOKEN}" \
+    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED_ID}/bind/${WS1B}")
+[[ "${BIND_CODE}" == 2* ]] || die "AC-1b: credential bind failed: HTTP ${BIND_CODE}"
+ok "credential bound before pod creation"
+
+wait_phase "${WS1B}" Active 240 || die "AC-1b: workspace never Active"
+secrets_converged "${WS1B}" 120 || die "AC-1b: secretsDelivery not converged"
+
+POD1B=$(pod_of "${WS1B}")
+[[ -n "${POD1B}" ]] || die "AC-1b: no pod name on CR"
+
+# (3) The XDG registry-layer contract (#1300 fix, as-built post-#1310:
+#     COPY, not symlink — opencode WRITES to the XDG path (model-selection
+#     persistence), so the 0.27.5 symlink at the read-only /agentd-config
+#     mount broke those writes; the watcher re-copies on sidecar version
+#     changes, commit 1d0e5be1). The pinned relationship is layered, not
+#     byte-equality (opencode's own writes legitimately diverge the
+#     copy): the XDG path is a regular-file copy seeded from the live
+#     config (carries the credential's provider block), the child's
+#     OPENCODE_CONFIG carries it too, and assertion (4) below proves the
+#     registry actually admits the model — the check that caught #1300's
+#     lying view.
+OC_PID=$(kc exec "${POD1B}" -c workspace -- pgrep -f 'opencode serve' | head -1)
+[[ -n "${OC_PID}" ]] || die "AC-1b: opencode process not found"
+OC_CFG=$(kc exec "${POD1B}" -c workspace -- sh -c "tr '\\0' '\\n' < /proc/${OC_PID}/environ | grep '^OPENCODE_CONFIG=' | cut -d= -f2-")
+[[ -n "${OC_CFG}" ]] || die "AC-1b: opencode child has no OPENCODE_CONFIG env"
+XDG_CFG=/home/sandbox/.config/opencode/opencode.json
+# r13/r30: diagnostics never die — a transient kc exec failure must not
+# kill the leg; capture under a guard and die with full context instead.
+if ! XDG_KIND=$(kc exec "${POD1B}" -c workspace -- sh -c "if [ -L '${XDG_CFG}' ]; then echo symlink; elif [ -f '${XDG_CFG}' ] && [ -w '${XDG_CFG}' ]; then echo file; elif [ -f '${XDG_CFG}' ]; then echo readonly; else echo missing; fi" 2>&1); then
+    die "AC-1b: kc exec failed probing the XDG layer at ${XDG_CFG}: ${XDG_KIND}"
+fi
+case "${XDG_KIND}" in
+    file) ;;
+    readonly)
+        die "AC-1b: XDG registry layer at ${XDG_CFG} is a READ-ONLY regular file — the copy exists but opencode cannot write model-selection persistence (the exact EACCES class 1d0e5be1 exists to close, xdg_config_layer.go:88-91)";;
+    symlink)
+        die "AC-1b: XDG registry layer is a SYMLINK at ${XDG_CFG} — the 0.27.5-era mechanism; the copy-not-symlink design landed with 1d0e5be1/#1310 and the legacy-symlink removal runs at boot";;
+    missing)
+        die "AC-1b: XDG registry layer MISSING at ${XDG_CFG} — the supervisor never installed the copy";;
+    *)
+        die "AC-1b: XDG layer probe returned unexpected '${XDG_KIND}' at ${XDG_CFG}";;
+esac
+# Distinguish exec failure from content mismatch (r13): grep exits 1 on
+# ZERO matches, so the remote command appends `; true` to normalize its
+# exit — a transport/exec failure is the only nonzero path, and the
+# count itself decides seeded-vs-not.
+if ! XDG_SEED=$(kc exec "${POD1B}" -c workspace -- sh -c "grep -c 'ac1b-stub' '${XDG_CFG}'; true" 2>&1); then
+    die "AC-1b: kc exec failed grepping the XDG copy at ${XDG_CFG}: ${XDG_SEED}"
+fi
+[[ "${XDG_SEED}" =~ ^[0-9]+$ && "${XDG_SEED}" -ge 1 ]] \
+    || die "AC-1b: XDG copy lacks the ac1b-stub provider block (not seeded from the live config; grep said '${XDG_SEED}')"
+
+# The rendered config must contain the credential's provider block.
+kc exec "${POD1B}" -c workspace -- grep -q 'ac1b-stub' "${OC_CFG}" \
+    || die "AC-1b: agent-config.json lacks the ac1b-stub provider block"
+ok "XDG registry layer: regular-file copy seeded from the live config (child reads ${OC_CFG})"
+
+# (4) THE REGISTRY: opencode's model.available() via GET /api/model —
+# the endpoint that lied by omission in #1300.
+if registry_admits "${WS1B}" "ac1b-stub" "stub-model-1" 120; then
+    ok "AC-1b PASS: registry admits ac1b-stub/stub-model-1 (model.available(), not just /config/providers)"
+else
+    die "AC-1b FAIL: ac1b-stub/stub-model-1 NOT in the model registry (model.available()) after 120s — the #1300 failure mode"
+fi
+
+# -----------------------------------------------------------------------------
+# AC-1c — mid-life llm-provider bind → reconcile re-push → registry
+#         admission (the #1300 heal path, fix-design item 3(c))
+#
+# A credential bound to an ALREADY-RUNNING workspace must converge the
+# registry: reconcile re-push → sidecar materialize rewrites
+# agent-config → the supervisor's config watcher restarts opencode
+# (session-aware in single-container, grace in sidecar) → the model
+# appears in GET /api/model. This is the exact mid-life reload that
+# previously left the V2 registry stale until pod recreation.
+# -----------------------------------------------------------------------------
+WS1C=$(ws_id 91)
+log "AC-1c — mid-life credential bind → registry converges (the heal path)"
+
+seed_workspace "${WS1C}"
+wait_phase "${WS1C}" Active 240 || die "AC-1c: workspace never Active"
+secrets_converged "${WS1C}" 120 || die "AC-1c: secretsDelivery not converged"
+
+CRED1C=$(create_stub_credential "ac1c-stub" "late-model-1" "http://mock-llm.${NS}.svc/v1")
+BIND1C=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer ${AUTH_TOKEN}" \
+    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED1C}/bind/${WS1C}")
+[[ "${BIND1C}" == 2* ]] || die "AC-1c: credential bind failed: HTTP ${BIND1C}"
+ok "credential bound to the RUNNING workspace (mid-life)"
+
+# Budget: reconcile interval (5s) + push + materialize + watcher tick
+# (5s) + opencode restart (~10s) + registry settle — 360s is generous.
+if registry_admits "${WS1C}" "ac1c-stub" "late-model-1" 360; then
+    ok "AC-1c PASS: mid-life bind converged the registry (reconcile → materialize → watcher restart)"
+else
+    die "AC-1c FAIL: mid-life bind never reached the registry within 360s — the stale-registry class"
+fi
+
+# -----------------------------------------------------------------------------
+# AC-1d — a TURN resolves through a credential-backed provider
+#         (fix-design item 4: "V2 provider turn resolves through real
+#         opencode serve")
+#
+# Registry admission alone (AC-1b/1c) does not prove a turn executes;
+# this row drives a real session-model-pinned turn (the platform's
+# synchronous V1 first-turn route) against a mock OpenAI-compatible
+# upstream deployed in the pool cluster, and asserts the assistant
+# reply arrives. This is the row that would have caught both #1292b
+# and #1300 as user-visible failures.
+# -----------------------------------------------------------------------------
+log "AC-1d — credential-backed TURN resolves against a mock upstream (synchronous V1 route)"
+
+# The mock upstream deploys before AC-1b now (shared by AC-1b/1c/1d); its
+# serve.py gained the GET /v1/models live-catalog handler there. Its
+# registry_admits row below (mock-model-1) now runs under the same
+# live-catalog vouching as AC-1b/1c — the mock catalog lists it.
 
 WS1D=$(ws_id 92)
 CRED1D=$(create_stub_credential "ac1d-stub" "mock-model-1" "http://mock-llm.${NS}.svc/v1")
