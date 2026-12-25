@@ -14,7 +14,7 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
-import { FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
+import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
 import { KebabMenu } from "../ui/KebabMenu";
 import type { KebabMenuItem } from "../ui/KebabMenu";
@@ -514,7 +514,13 @@ function WorkspaceGroup({
   };
 
   const versionFooter: string[] = [
-    ...(workspace.agentVersion ? [`opencode v${workspace.agentVersion}`] : []),
+    // #2501: the badge reads the workspace's actual harness (the same
+    // field the HarnessBadge consumes) — never a hardcoded name. The
+    // default matches the platform default harness, not a hardcoded
+    // string (a pi workspace must read "pi v…", not "opencode v…").
+    ...(workspace.agentVersion
+      ? [`${workspace.harness ?? DEFAULT_HARNESS} v${workspace.agentVersion}`]
+      : []),
     ...(workspace.imageTag ? [`image: ${workspace.imageTag}`] : []),
   ];
 
