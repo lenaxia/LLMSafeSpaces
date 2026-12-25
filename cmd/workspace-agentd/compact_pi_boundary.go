@@ -292,12 +292,19 @@ func (w piBoundaryWatcher) pollOnce(ctx context.Context, target string, logger *
 		// to the watch.
 		return false
 	}
+	// #2469: the fire's outcome is a TYPED fact on the session surface —
+	// the same surface rule the opencode leg's detached fire carries
+	// (compact.go). The caller already holds its "scheduled" response;
+	// this is the only place a fire failure could ever reach the user.
+	compactTypedNotice(target, compactNoticeStart, "Compacting session history…")
 	if err := w.fire(ctx); err != nil {
 		logger.Warn("compact: pi boundary compaction failed",
 			zap.String("sessionID", target), zap.Error(err))
+		compactTypedNotice(target, compactNoticeFailure, compactNoticeFailureText(err))
 		return true
 	}
 	logger.Info("compact: pi boundary compaction ran at the turn boundary",
 		zap.String("sessionID", target))
+	compactTypedNotice(target, compactNoticeDone, "Session history compacted.")
 	return true
 }
