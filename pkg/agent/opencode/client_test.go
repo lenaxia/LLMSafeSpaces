@@ -135,9 +135,6 @@ func TestPushCredentials_PartialFailure(t *testing.T) {
 }
 
 // TestPushCredentials_ZenKindDeliveredToAuthStore pins the #1300 2(a)
-// delivery split's reload half: zen-kind (kind:"opencode") credentials
-// render no CONFIG block, so the reload path's auth-store PUT is their
-// ONLY live delivery — nothing may filter them out of the staged set.
 func TestPushCredentials_ZenKindDeliveredToAuthStore(t *testing.T) {
 	var mu sync.Mutex
 	var puts []string
@@ -164,6 +161,109 @@ func TestPushCredentials_ZenKindDeliveredToAuthStore(t *testing.T) {
 	defer mu.Unlock()
 	assert.ElementsMatch(t, []string{"opencode-free-tier", "proxy"}, puts,
 		"zen-kind credentials must reach the auth store on the reload path (their only live delivery — the config render skips them per 2(a))")
+}
+
+// TestPushCredentials_IRSABackedNeverPostsCredential is the born-red pin
+// for the "Missing auth credential: value" empty-turn bug: an IRSA-backed
+// provider (secrets.LLMProviderData.IsIRSABacked == true, APIKey == "" by
+// construction — Validate() rejects a non-empty one) must NEVER reach
+// POST /api/credential (setAuthV2) or PUT /auth/:providerID (setAuth) —
+// pushing it verbatim creates a {"type":"key","key":""} credential that
+// pre-empts opencode's own SigV4/IRSA credential path on every later
+// Bedrock request (model-resolver.ts's nativeCredentialSettings checks
+// credential.type=="key" before the Bedrock sigv4-forcing branch).
+//
+// Confirmed born-red on the pre-fix code: reverting PushCredentials to
+// its unguarded form (looping every provider straight into c.setAuth,
+// no IsIRSABacked/empty-key check) makes this test observe exactly one
+// POST /api/credential for "amazon-bedrock" with Value.Key == "" — the
+// live incident's exact shape.
+func TestPushCredentials_IRSABackedNeverPostsCredential(t *testing.T) {
+	var mu sync.Mutex
+	var posted []credentialCreateV2
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/credential":
+			var body credentialCreateV2
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			posted = append(posted, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/credential/"):
+			mu.Lock()
+			deleted = append(deleted, r.URL.Path[len("/api/credential/"):])
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound) // no prior credential in this test — 404 counts as success
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
+		{Kind: "amazon_bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2"},
+		{Kind: "openai", Slug: "openai", APIKey: "sk-test"}, // a normal provider in the SAME batch must still push
+	})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	var bedrockPosted, openaiPosted bool
+	for _, p := range posted {
+		if p.IntegrationID == "amazon-bedrock" {
+			bedrockPosted = true
+		}
+		if p.IntegrationID == "openai" {
+			openaiPosted = true
+		}
+	}
+	assert.False(t, bedrockPosted, "an IRSA-backed provider must never reach POST /api/credential — pushing APIKey=\"\" creates the exact empty 'type:key' credential that broke live Bedrock generation")
+	assert.True(t, openaiPosted, "the guard is per-provider: a normal, non-IRSA provider in the SAME batch must still push normally")
+	assert.Contains(t, deleted, "amazon-bedrock", "the IRSA-backed provider's slug must still be targeted by a cleanup delete, even with nothing to delete in this test (404 counts as success)")
+}
+
+// TestPushCredentials_EmptyAPIKeyNeverPostsCredential pins the second
+// half of the guard: ANY provider with an empty APIKey is skipped, not
+// only ones explicitly marked IsIRSABacked — the live incident's exact
+// data shape (an IRSA-backed secrets.LLMProviderData structurally has
+// APIKey=="", but the guard checks the empty string directly so a future
+// IRSA-unmarked-but-keyless provider shape is covered too).
+func TestPushCredentials_EmptyAPIKeyNeverPostsCredential(t *testing.T) {
+	var mu sync.Mutex
+	var posted []credentialCreateV2
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/credential":
+			var body credentialCreateV2
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			posted = append(posted, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
+		{Kind: "some-future-kind", Slug: "keyless-thing", IsIRSABacked: false, APIKey: ""},
+	})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, posted, "an empty APIKey must never reach POST /api/credential, regardless of IsIRSABacked")
 }
 
 // TestGetSessionStatuses_WireDriftCorruption (leg-10, epic-71 /
