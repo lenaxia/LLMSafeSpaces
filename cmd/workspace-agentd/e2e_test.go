@@ -44,7 +44,9 @@ func TestMain(m *testing.M) {
 	// stamp appends into the pod's real shared file. The pi leg's
 	// journal and registry reads resolve their env paths per-call
 	// (those tests t.Setenv their own redirects).
+	var boardAdvancesDir string
 	if d, err := os.MkdirTemp("", "agentd-2064-advances-*"); err == nil {
+		boardAdvancesDir = d
 		_ = os.Setenv("LLMSAFESPACES_BOARD_ADVANCES_PATH", filepath.Join(d, "advances.jsonl"))
 	}
 	code := m.Run()
@@ -52,6 +54,11 @@ func TestMain(m *testing.M) {
 	// (secrets_test.go). Runs after all tests so the once-per-process
 	// sharing is unchanged; os.Exit would skip a plain defer.
 	cleanupAgentdTestBinary()
+	// Drain the board-advances temp dir created above — same os.Exit
+	// caveat applies, so this can't be a plain defer either.
+	if boardAdvancesDir != "" {
+		_ = os.RemoveAll(boardAdvancesDir)
+	}
 	os.Exit(code)
 }
 
