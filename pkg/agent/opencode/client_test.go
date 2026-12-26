@@ -266,6 +266,66 @@ func TestPushCredentials_EmptyAPIKeyNeverPostsCredential(t *testing.T) {
 	assert.Empty(t, posted, "an empty APIKey must never reach POST /api/credential, regardless of IsIRSABacked")
 }
 
+// TestPushCredentials_CleanupDeleteFailureNotFatal pins
+// cleanupIRSACredential's documented error contract (client.go's
+// PushCredentials doc comment: "A cleanup-delete failure for a skipped
+// provider is logged ... but never returned — a best-effort cleanup
+// must not turn into a reason to abort staging every OTHER provider in
+// the batch"). The only prior coverage of the delete path asserted the
+// 404-success arm; this exercises the genuine FAILURE arm (DELETE
+// returns 500) and proves it is swallowed, not propagated: PushCredentials
+// still returns nil, and a normal provider later in the SAME batch
+// still reaches POST /api/credential. Without this pin, a future change
+// that propagated the delete error would silently abort staging every
+// remaining provider in the batch — indistinguishable from the intended
+// behavior by the existing tests alone.
+func TestPushCredentials_CleanupDeleteFailureNotFatal(t *testing.T) {
+	var mu sync.Mutex
+	var posted []credentialCreateV2
+	var deleteAttempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/credential":
+			var body credentialCreateV2
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			posted = append(posted, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/credential/"):
+			mu.Lock()
+			deleteAttempts++
+			mu.Unlock()
+			// A genuine failure, NOT 404 -- DeleteCredentialV2 treats
+			// 404 as success already; this exercises the real error
+			// path cleanupIRSACredential must swallow.
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
+		{Kind: "amazon_bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2"},
+		{Kind: "openai", Slug: "openai", APIKey: "sk-test"}, // must still push despite the cleanup delete failing above
+	})
+
+	require.NoError(t, err, "a cleanup-delete failure for a skipped provider must never be returned from PushCredentials — it is logged, not propagated, so the rest of the batch is never aborted by it")
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.GreaterOrEqual(t, deleteAttempts, 1, "the delete must have been attempted (and failed) for the IRSA-backed provider")
+	var openaiPosted bool
+	for _, p := range posted {
+		if p.IntegrationID == "openai" {
+			openaiPosted = true
+		}
+	}
+	assert.True(t, openaiPosted, "a normal provider in the SAME batch must still push even though the IRSA-backed provider's cleanup delete failed")
+}
+
 // TestGetSessionStatuses_WireDriftCorruption (leg-10, epic-71 /
 // leg10-pins, #1312 — review r1 extended sweep): the four canonical
 // corruption shapes riding a 200 on GET /session/status must fail AT
