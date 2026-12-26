@@ -23,6 +23,60 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
+// reExecHelperMarkerEnvVars lists every env var this package's test
+// files set (via cmd.Env on an exec.Command(os.Args[0], ...) re-exec of
+// the test binary itself) to select exactly one helper test function to
+// run as a real subprocess. Each helper's own TestMain still runs
+// first, same as any go test invocation -- only m.Run() is filtered to
+// the one named helper -- and every helper os.Exits (or is skipped via
+// t.Skip and the harness exits for it) from inside that m.Run() call,
+// never returning to this TestMain's own post-m.Run() cleanup. A dir
+// created in TestMain before dispatching to one of these would always
+// be a dead allocation: the child's cmd.Env is a fresh, explicit list
+// at every call site (grep-confirmed, cmd/workspace-agentd/*_test.go),
+// never inheriting this parent's LLMSAFESPACES_BOARD_ADVANCES_PATH.
+//
+// Add a new entry here -- and nowhere else -- when a new re-exec helper
+// marker is introduced; isReExecHelperProcess reads this list, so one
+// line keeps the board-advances-dir skip (and anything else that wants
+// to tell a real top-level test run from a re-exec'd helper child
+// apart) correct without a second review round each time.
+var reExecHelperMarkerEnvVars = []string{
+	"GO_TEST_SUPERVISOR",               // TestSupervisorHelperProcess
+	"GO_TEST_FAKE_OPENCODE",            // runFakeOpencode
+	"GO_TEST_SINGLE_CONTAINER_OVERLAY", // TestSingleContainerOverlayHelperProcess
+	"LSS_WRITE_PROBE",                  // TestHelperSidecarWriteProbe
+	"PI_FAKE",                          // TestPiFakeProcess
+}
+
+// isReExecHelperProcess reports whether THIS process is a re-exec'd
+// test-binary helper child (one of reExecHelperMarkerEnvVars set to
+// "1"), as opposed to the top-level `go test` process itself -- which
+// also sets its own -test.run flag on os.Args whenever a caller passes
+// -run, so detecting a re-exec by presence of -test.run alone would
+// wrongly match an ordinary filtered test run too (verified directly:
+// `go test -run '^SomeTest$'` puts `-test.run=^SomeTest$` on os.Args
+// of the TOP-LEVEL process, same flag name every helper's exec.Command
+// call also sets). The marker env vars are the reliable signal: the
+// exec.Command call sites set them deliberately and exclusively for
+// this purpose, and nothing else in this package's real, non-test code
+// or any CI invocation sets them.
+//
+// LLMSAFESPACES_ZOMBIE_SWEEP_LIVE is deliberately NOT in the list: it
+// gates a manual, opt-in live-pod evidence test via t.Skip (see
+// harness_zombie_sweep_test.go), not a re-exec'd subprocess -- there is
+// no exec.Command(os.Args[0], ...) call site for it, so a process
+// someone runs with that var set is still the top-level test process,
+// not a helper child, and still wants its own board-advances dir.
+func isReExecHelperProcess() bool {
+	for _, k := range reExecHelperMarkerEnvVars {
+		if os.Getenv(k) == "1" {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMain(m *testing.M) {
 	log = zap.NewNop()
 	// #944 r1: the disk-notice seam defaults to a HEALTHY pod volume for
@@ -45,16 +99,16 @@ func TestMain(m *testing.M) {
 	// journal and registry reads resolve their env paths per-call
 	// (those tests t.Setenv their own redirects).
 	//
-	// Skip this for a re-exec'd supervisor-subprocess child
-	// (GO_TEST_SUPERVISOR=1, set by startSupervisorSubprocessEnv):
-	// that child's cmd.Env is an explicit, from-scratch list that
-	// never carries this parent's LLMSAFESPACES_BOARD_ADVANCES_PATH,
-	// so a dir created here would be a pure, never-cleaned dead
-	// allocation — the child always exits via os.Exit from inside
-	// TestSupervisorHelperProcess (itself inside m.Run()), so it
-	// never reaches this TestMain's own post-m.Run() cleanup below.
+	// Skip this for ANY re-exec'd helper child (isReExecHelperProcess,
+	// reExecHelperMarkerEnvVars above), not just the supervisor one:
+	// every one of this package's re-exec'd helpers creates its own
+	// dead-allocation dir here otherwise and exits from inside its own
+	// m.Run(), never reaching this TestMain's post-m.Run() cleanup
+	// below -- see the doc comment on isReExecHelperProcess for the
+	// grep-confirmed evidence and why presence of -test.run alone
+	// isn't a safe generic signal.
 	var boardAdvancesDir string
-	if os.Getenv("GO_TEST_SUPERVISOR") != "1" {
+	if !isReExecHelperProcess() {
 		if d, err := os.MkdirTemp("", "agentd-2064-advances-*"); err == nil {
 			boardAdvancesDir = d
 			_ = os.Setenv("LLMSAFESPACES_BOARD_ADVANCES_PATH", filepath.Join(d, "advances.jsonl"))
