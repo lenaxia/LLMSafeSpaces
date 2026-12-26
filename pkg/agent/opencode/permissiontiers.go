@@ -221,6 +221,23 @@ var platformPermissionTiers = map[string]string{
 	"/sandbox-runtime/rt/secrets/*": "deny",
 }
 
+// shellExemptTierDenies are the floor's system-directory denies. They
+// govern the external_directory plane only and never render as 2.x
+// shell rules: a substring shell rule for a system root matches any
+// command that mentions the path (`2>/dev/null`), which denied ordinary
+// commands. Shell is allowed by default; the credential denies remain
+// the shell plane's tripwires.
+var shellExemptTierDenies = map[string]bool{
+	"/dev/*":  true,
+	"/etc/*":  true,
+	"/home/*": true,
+	"/proc/*": true,
+	"/root/*": true,
+	"/run/*":  true,
+	"/sys/*":  true,
+	"/var/*":  true,
+}
+
 // tierRule is one rendered external_directory rule (pattern, action).
 type tierRule struct{ pattern, action string }
 
@@ -322,20 +339,23 @@ type PermissionRuleV2 struct {
 //     credential-name denies sorting after the root allows) carries
 //     over verbatim. Read/edit/glob paths match these (2.x keeps the
 //     external_directory action for the directory-boundary checks).
-//   - shell rules: the 1.x harness typed bash arguments against the
-//     floor's paths (the "bash-typed tripwire"); 2.x gates the shell
-//     action on the scanner-produced command string (V1's "bash"
-//     action renamed "shell"), so EVERY floor entry also renders as a
-//     shell rule whose resource is the path embedded in whole-value
-//     wildcards ("*<path>*" — any command carrying the path), in the
-//     same sorted order so the last-match-wins precedence matches the
-//     V1 findLast (a broad allow runs commands, a later deny stops
-//     them — the #1759 ordering, byte-for-byte). Includes the ALLOW
-//     entries: without them an allow-only control boot leaves the
-//     shell action ruleless and 2.x's default ask denies the command.
-//     Best-effort, the same class of string gate the 1.x tripwire
-//     was: the file-read boundary above and the credential files'
-//     own permissions remain the load-bearing boundary.
+//   - shell rules: opencode 2.x gates the shell action on the
+//     scanner-produced command string. The shell plane opens with a
+//     catch-all {shell, "*", allow}: shell is allowed by default. It
+//     then carries only the floor's CREDENTIAL denies as tripwires
+//     ("*<path>*" — any command naming the path), appended after the
+//     allow so last-match-wins makes them bite. The system-directory
+//     denies (shellExemptTierDenies) are deliberately NOT rendered on
+//     this plane: as substring rules they matched any command that
+//     merely mentioned the path, so `2>/dev/null` and
+//     `curl -o /dev/null` hit "*/dev/**" and `/usr/local/etc/x` hit
+//     "*/etc/**" — ordinary commands denied outright. Allow entries
+//     are not rendered either; the catch-all covers them. Best-effort,
+//     the same class of string gate the 1.x tripwire was: the
+//     external_directory plane above (which 2.x also checks for the
+//     directories its scanner infers from a command) and the
+//     credential files' own permissions remain the load-bearing
+//     boundary.
 //   - web-access grants (#2464, the owner-reported "web search and web
 //     fetch seem to be DISABLED by default" on 2.4.5+/1.10+): TWO
 //     rules, {action "websearch", resource "*", effect "allow"} and
@@ -393,7 +413,7 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	rules := make([]PermissionRuleV2, 0, 2*len(keys)+len(webAccessGrantActionsV2))
+	rules := make([]PermissionRuleV2, 0, 2*len(keys)+1+len(webAccessGrantActionsV2))
 	for _, k := range keys {
 		rules = append(rules, PermissionRuleV2{
 			Action:   "external_directory",
@@ -401,11 +421,15 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 			Effect:   extDir[k],
 		})
 	}
+	rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*", Effect: "allow"})
 	for _, k := range keys {
+		if extDir[k] != "deny" || shellExemptTierDenies[k] {
+			continue
+		}
 		rules = append(rules, PermissionRuleV2{
 			Action:   "shell",
 			Resource: "*" + k + "*",
-			Effect:   extDir[k],
+			Effect:   "deny",
 		})
 	}
 	// The #2464 web-access grants, LAST: under last-match-wins a later
