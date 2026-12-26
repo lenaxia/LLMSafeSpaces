@@ -44,10 +44,21 @@ func TestMain(m *testing.M) {
 	// stamp appends into the pod's real shared file. The pi leg's
 	// journal and registry reads resolve their env paths per-call
 	// (those tests t.Setenv their own redirects).
+	//
+	// Skip this for a re-exec'd supervisor-subprocess child
+	// (GO_TEST_SUPERVISOR=1, set by startSupervisorSubprocessEnv):
+	// that child's cmd.Env is an explicit, from-scratch list that
+	// never carries this parent's LLMSAFESPACES_BOARD_ADVANCES_PATH,
+	// so a dir created here would be a pure, never-cleaned dead
+	// allocation — the child always exits via os.Exit from inside
+	// TestSupervisorHelperProcess (itself inside m.Run()), so it
+	// never reaches this TestMain's own post-m.Run() cleanup below.
 	var boardAdvancesDir string
-	if d, err := os.MkdirTemp("", "agentd-2064-advances-*"); err == nil {
-		boardAdvancesDir = d
-		_ = os.Setenv("LLMSAFESPACES_BOARD_ADVANCES_PATH", filepath.Join(d, "advances.jsonl"))
+	if os.Getenv("GO_TEST_SUPERVISOR") != "1" {
+		if d, err := os.MkdirTemp("", "agentd-2064-advances-*"); err == nil {
+			boardAdvancesDir = d
+			_ = os.Setenv("LLMSAFESPACES_BOARD_ADVANCES_PATH", filepath.Join(d, "advances.jsonl"))
+		}
 	}
 	code := m.Run()
 	// Drain the shared test-binary temp dir recorded by buildAgentdBinary
