@@ -100,4 +100,6 @@ Fix: `waitForHealthy` accepts `/api/info` only on 2xx + a version. Pins in `inte
 - `pkg/agent/opencode/permissiontiers_webgrants_test.go`
 - `pkg/agent/pi/configwriter_shell_test.go` (new)
 - `cmd/workspace-agentd/pi_rpc_test.go`
+- `pkg/agent/opencode/integration_harness.go`
+- `pkg/agent/opencode/integration_harness_ready_test.go` (new)
 - `worklogs/NNNN_2026-12-26_shell-allowed-by-default.md` (new)
