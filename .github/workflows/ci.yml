@@ -705,7 +705,10 @@ jobs:
 
   origin-plugin-pin:
     name: Origin plugin freeze pin (pinned opencode + plugin + stub MCP)
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 with frontend-test: the #2480 D4 step installs
+    # Playwright chromium, which @playwright/test 1.60.0 cannot install
+    # on the 26.04 ubuntu-latest image. Unpin together with it.
+    runs-on: ubuntu-24.04
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
     # #1465: the tool.execute.before hook contract is load-bearing

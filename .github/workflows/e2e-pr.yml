@@ -39,7 +39,10 @@ jobs:
 
   e2e-frontend:
     name: Frontend E2E (Playwright, mocked)
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 with ci.yml's frontend-test: @playwright/test
+    # 1.60.0 cannot install chromium on the 26.04 ubuntu-latest image.
+    # Unpin together with it.
+    runs-on: ubuntu-24.04
     needs: [changes]
     if: needs.changes.outputs.frontend_changed != 'false'
     # Belt for any wedging step (issue #953): the Playwright browser
