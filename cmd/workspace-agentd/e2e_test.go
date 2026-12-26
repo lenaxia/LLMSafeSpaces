@@ -32,9 +32,17 @@ import (
 // t.Skip and the harness exits for it) from inside that m.Run() call,
 // never returning to this TestMain's own post-m.Run() cleanup. A dir
 // created in TestMain before dispatching to one of these would always
-// be a dead allocation: the child's cmd.Env is a fresh, explicit list
-// at every call site (grep-confirmed, cmd/workspace-agentd/*_test.go),
-// never inheriting this parent's LLMSAFESPACES_BOARD_ADVANCES_PATH.
+// be a dead allocation -- it is never read, since the dir is never
+// reached by anything that would stamp into it, regardless of what the
+// child's cmd.Env happens to carry. Most lanes build cmd.Env as a
+// fresh, explicit list (supervisor, fake-opencode, write-probe) that
+// never carries this parent's LLMSAFESPACES_BOARD_ADVANCES_PATH at
+// all; the overlay lane is the one exception -- it calls
+// filteredEnviron(overlayEnvKeys()...), whose argument is an EXCLUSION
+// list despite the name, so that child's cmd.Env is the parent's FULL
+// environ minus only the overlay-specific keys, and DOES inherit this
+// var. Either way the child never uses it: it exits from inside its
+// own m.Run() exactly like every other lane.
 //
 // Add a new entry here -- and nowhere else -- when a new re-exec helper
 // marker is introduced; isReExecHelperProcess reads this list, so one
