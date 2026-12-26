@@ -348,7 +348,11 @@ func (s *opencodeServer) waitForHealthy(timeout time.Duration) {
 		// (200, non-JSON — the silent-200 trap), so the V1 probe above
 		// never turns healthy. The 2.x readiness route is /api/info
 		// (JSON with a version string). Probing it makes the shared
-		// harness boot BOTH generations (the 2.4.5 port, #2234).
+		// harness boot BOTH generations (the 2.4.5 port, #2234). Only a
+		// 2xx counts: during the schema bootstrap 2.x answers 503 with
+		// the version record already in the body, and returning then
+		// hands the caller a server whose first status-checked probe
+		// misreads the generation.
 		req2, err2 := http.NewRequestWithContext(context.Background(), http.MethodGet, s.baseURL+"/api/info", nil) //nolint:gosec // G107 harness baseURL //nolint:gosec // G107 test-harness pattern (tag-gated)
 		if err2 == nil {
 			req2.SetBasicAuth("opencode", "test-password")
@@ -358,7 +362,7 @@ func (s *opencodeServer) waitForHealthy(timeout time.Duration) {
 				}
 				_ = json.NewDecoder(resp2.Body).Decode(&info)
 				_ = resp2.Body.Close()
-				if info.Version != "" {
+				if resp2.StatusCode/100 == 2 && info.Version != "" {
 					return
 				}
 			}

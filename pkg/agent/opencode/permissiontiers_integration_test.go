@@ -371,37 +371,42 @@ func TestPermissionTier_ReadDeniesCanonicalTargets(t *testing.T) {
 	}
 }
 
-// TestPermissionTier_BashDeniesTypedEtcPath: bash command parsing feeds
-// TYPED paths to the external_directory gate — the /etc deny must fire
-// for a typed absolute path.
-func TestPermissionTier_BashDeniesTypedEtcPath(t *testing.T) {
-	// Reuse the provider shape with a bash call.
+// TestPermissionTier_ShellAllowsTypedEtcPath: shell is allowed by
+// default — a typed /etc path is an ordinary command on the shell plane
+// (the system-root denies are shell-exempt). The /etc deny still governs
+// the file tools (TestPermissionTier_ReadDeniesEtc).
+func TestPermissionTier_ShellAllowsTypedEtcPath(t *testing.T) {
+	res := tierBashLeg(t, 14495, "cat /etc/passwd")
+	t.Logf("bash tool result: %.200s", res)
+	assert.False(t, tierDenied(res),
+		"shell with a typed /etc path must be allowed (got: %.120s)", res)
+	assert.Contains(t, res, "root:x:", "the command must execute")
+}
+
+// TestPermissionTier_ReadDeniesEtc: the /etc deny keeps governing the
+// file-read tool on the external_directory plane.
+func TestPermissionTier_ReadDeniesEtc(t *testing.T) {
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"command":"cat /etc/passwd"}`}
-	provSrv := &httptest.Server{Listener: mustListener(t, 14495), Config: &http.Server{Handler: prov.handlerTool(t, "bash", "call_tier_b")}}
+	provSrv := &httptest.Server{Listener: mustListener(t, 14595), Config: &http.Server{Handler: prov.handler(t)}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
+	prov.calls = []string{srv.readToolArgs(t, "/etc/passwd")}
 	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	id, err := c.SessionCreate(ctx, "tier-bash")
+	id, err := c.SessionCreate(ctx, "tier-read-etc")
 	require.NoError(t, err)
 
-	_, err = c.SessionSend(ctx, id, "run the command", "", nil)
+	_, err = c.SessionSend(ctx, id, "read the file", "", nil)
 	require.NoError(t, err)
 
-	res := lastBashResult(t, c, id)
-	t.Logf("bash tool result: %s", res)
-	// Same shape as the read leg: the live message + our quoted pattern.
-	assert.True(t, tierDenied(res),
-		"bash with a typed /etc path must be denied by the tier floor (got: %.120s)", res)
-	if tierVerboseDenial(res) {
-		assert.Contains(t, res, `"/etc/*"`,
-			"the 1.x matcher's rule dump must quote the /etc deny — OUR rule fired")
-	}
+	res := lastToolResult(t, c, id)
+	t.Logf("read tool result: %.200s", res)
+	assert.True(t, tierDenied(res), "the read tool must still be denied /etc (got: %.120s)", res)
+	assert.NotContains(t, res, "root:x:", "the denied read must not return content")
 }
 
 func mustListener(t *testing.T, port int) net.Listener {
@@ -451,16 +456,23 @@ func tierBashLeg(t *testing.T, port int, command string) string {
 // story rests on the LAST matching rule winning in rendered-key order.
 // Boot with a broad allow sorted BEFORE a specific deny and prove the
 // deny fires; boot the allow alone as the control and prove it does not.
+// The specific deny is a non-system directory so it renders on the shell
+// plane (system roots are shell-exempt, see shellExemptTierDenies).
 func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
-	// Deny leg: "/*" (0x2A) sorts before "/etc/*" — under findLast the
-	// specific deny is the last match for /etc/passwd and must win.
+	probeDir := t.TempDir()
+	probeFile := probeDir + "/ordering-probe.txt"
+	require.NoError(t, os.WriteFile(probeFile, []byte("TIER-ORDERING-PROBE\n"), 0o644))
+	command := `{"command":"cat ` + probeFile + `"}`
+
+	// Deny leg: "/*" (0x2A) sorts before "<probeDir>/*" — under findLast
+	// the specific deny is the last match for the probe and must win.
 	res := func() string {
 		prov := tierProbeProvider{}
-		prov.calls = []string{`{"command":"cat /etc/passwd"}`}
+		prov.calls = []string{command}
 		provSrv := &httptest.Server{Listener: mustListener(t, 14520), Config: &http.Server{Handler: prov.handlerTool(t, "bash", "call_tier_ord")}}
 		provSrv.Start()
 		t.Cleanup(provSrv.Close)
-		srv := tierBootExtDir(t, provSrv, map[string]string{"/*": "allow", "/etc/*": "deny"})
+		srv := tierBootExtDir(t, provSrv, map[string]string{"/*": "allow", probeDir + "/*": "deny"})
 		c := srv.ResolvedLoopbackClient()
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
@@ -474,14 +486,11 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 	}()
 	assert.True(t, tierDenied(res),
 		"a specific deny sorted after a broad allow must STILL deny — the last-match-wins order observed on the live engine (got: %.120s)", res)
-	if tierVerboseDenial(res) {
-		assert.Contains(t, res, `"/etc/*"`,
-			"the 1.x matcher's rule dump must quote the specific deny — OUR rule out-ranked the allow")
-	}
+	assert.NotContains(t, res, "TIER-ORDERING-PROBE", "the denied command must not execute")
 
 	// Control leg: the allow alone — same boot, same command — permits.
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"command":"cat /etc/passwd"}`}
+	prov.calls = []string{command}
 	provSrv := &httptest.Server{Listener: mustListener(t, 14525), Config: &http.Server{Handler: prov.handlerTool(t, "bash", "call_tier_ctl")}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
@@ -497,7 +506,7 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 	t.Logf("ordering control leg result: %s", out)
 	assert.False(t, tierDenied(out),
 		"the control: with the deny absent the broad allow permits the same command (got: %.120s)", out)
-	assert.Contains(t, out, "root:x:",
+	assert.Contains(t, out, "TIER-ORDERING-PROBE",
 		"the control leg's command output proves the read actually ran")
 }
 
@@ -618,6 +627,36 @@ func TestPermissionTier_BashDeniesOpencodeDataDir(t *testing.T) {
 		assert.True(t, quoted,
 			"the 1.x matcher's rule dump must quote the children deny — deny-specific beats the allow-glob live")
 	}
+}
+
+// ——— shell allowed by default (the 2.x shell plane) ———
+//
+// The render's shell plane opens with a catch-all allow and keeps only
+// the credential tripwires. Pre-fix every floor entry rendered as a
+// substring shell rule, so "*/dev/**" denied any command carrying
+// `2>/dev/null` and "*/etc/**" any command naming `/usr/local/etc` —
+// ordinary commands denied on every pod. These legs drive the REAL
+// pinned binary over the production render (tierBoot → PermissionRulesV2).
+
+func TestPermissionTier_ShellAllowsDevNullRedirect(t *testing.T) {
+	res := tierBashLeg(t, 14580, "echo SHELL-DEFAULT-ALLOW-PROBE 2>/dev/null")
+	t.Logf("bash tool result: %.200s", res)
+	assert.False(t, tierDenied(res), "a /dev/null redirect must not be denied (got: %.160s)", res)
+	assert.Contains(t, res, "SHELL-DEFAULT-ALLOW-PROBE", "the command must execute")
+}
+
+func TestPermissionTier_ShellAllowsSystemPathMentions(t *testing.T) {
+	res := tierBashLeg(t, 14585, "ls -d /usr/local/etc /usr/local 1>/dev/null 2>&1; echo SHELL-DEFAULT-ALLOW-PROBE")
+	t.Logf("bash tool result: %.200s", res)
+	assert.False(t, tierDenied(res), "mentioning /usr/local/etc and /dev/null must not be denied (got: %.160s)", res)
+	assert.Contains(t, res, "SHELL-DEFAULT-ALLOW-PROBE", "the command must execute")
+}
+
+func TestPermissionTier_ShellKeepsSecretsTripwire(t *testing.T) {
+	res := tierBashLeg(t, 14590, "cat /home/sandbox/.secrets/probe.pem | wc -c")
+	denied := tierDenied(res)
+	t.Logf("denied=%v", denied)
+	assert.True(t, denied, "a typed read of the secrets dir must stay denied under the shell catch-all allow")
 }
 
 // ——— the #2464 web-access live legs ———
