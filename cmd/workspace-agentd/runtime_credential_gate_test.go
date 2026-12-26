@@ -2,6 +2,24 @@
 
 package main
 
+// runtime_credential_gate_test.go — pins for the #2499-class runtime
+// credential gate (credential_readiness.go's runtimeCredentialsLikelyReady
+// + awaitRuntimeCredentialReadinessBounded; turn_resume.go /
+// turn_resume_pi.go's per-harness awaitRuntimeCredentialReadiness
+// wrappers).
+//
+// This file replaces this gate's original one-check-one-fixed-sleep-one-
+// recheck pins (landed in a189e2737) with pins for the bounded-retry
+// shape: the ~1.75s total budget (750ms check + 1s sleep + 750ms recheck)
+// a189e2737 shipped was itself confirmed insufficient live (a real
+// workspace pod, a tear-heavy session hammering this gate every few
+// minutes, "Missing auth credential: value" recurring) -- the
+// REPRODUCTION pin below (TestPin_AwaitRuntimeCredentialReadiness_
+// SlowResolverExceedingTheOldBudgetNowSucceeds) is deliberately written
+// to fail against that original shape (born-red, confirmed by reverting
+// this file's helper calls to the old fixed-sleep logic and re-running)
+// and pass against this fix.
+
 import (
 	"context"
 	"testing"
@@ -11,18 +29,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// withFastRuntimeCredentialTimers swaps runtimeCredentialCheckTimeout
-// and runtimeCredentialGraceDelay for test-speed values, restored via
-// t.Cleanup.
+// withFastRuntimeCredentialTimers swaps runtimeCredentialCheckTimeout,
+// runtimeCredentialReadinessBudget and runtimeCredentialReadinessRetryDelay
+// for test-speed values, restored via t.Cleanup.
 func withFastRuntimeCredentialTimers(t *testing.T) {
 	t.Helper()
 	origCheck := runtimeCredentialCheckTimeout
-	origGrace := runtimeCredentialGraceDelay
+	origBudget := runtimeCredentialReadinessBudget
+	origRetry := runtimeCredentialReadinessRetryDelay
 	runtimeCredentialCheckTimeout = 50 * time.Millisecond
-	runtimeCredentialGraceDelay = 20 * time.Millisecond
+	runtimeCredentialReadinessBudget = 300 * time.Millisecond
+	runtimeCredentialReadinessRetryDelay = 20 * time.Millisecond
 	t.Cleanup(func() {
 		runtimeCredentialCheckTimeout = origCheck
-		runtimeCredentialGraceDelay = origGrace
+		runtimeCredentialReadinessBudget = origBudget
+		runtimeCredentialReadinessRetryDelay = origRetry
 	})
 }
 
@@ -41,6 +62,8 @@ func TestPin_RuntimeCredReady_FalseOnFailure(t *testing.T) {
 	require.False(t, ready)
 	// Exactly ONE attempt: this is the fast, non-retried check the SSE
 	// read loop calls synchronously -- it must never loop internally.
+	// The RETRY loop lives one layer up, in
+	// awaitRuntimeCredentialReadinessBounded, not here.
 	require.Equal(t, int32(1), resolver.calls.Load())
 }
 
@@ -57,10 +80,10 @@ func TestPin_RuntimeCredReady_DisabledByEnv(t *testing.T) {
 
 func TestPin_RuntimeCredReady_NilResolverDefaultsToSDK(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
-	// A nil resolver falls back to awsSDKCredentialsResolver, which will
-	// fail fast in this sandboxed test environment (no real IRSA) --
-	// the point of this pin is that it does not panic on a nil resolver,
-	// not that it succeeds.
+	// A nil resolver falls back to the shared defaultAWSCredentialsResolver,
+	// which will fail fast in this sandboxed test environment (no real
+	// IRSA) -- the point of this pin is that it does not panic on a nil
+	// resolver, not that it succeeds.
 	require.NotPanics(t, func() {
 		runtimeCredentialsLikelyReady(context.Background(), nil, fakeGetenv(nil))
 	})
@@ -73,16 +96,17 @@ func TestPin_AwaitRuntimeCredentialReadiness_OpencodeFiresImmediatelyWhenReady(t
 	start := time.Now()
 	s.awaitRuntimeCredentialReadiness()
 	elapsed := time.Since(start)
-	// No grace delay should be consumed: the first check succeeded.
-	require.Less(t, elapsed, runtimeCredentialGraceDelay)
+	// No retry wait should be consumed: the first check succeeded.
+	require.Less(t, elapsed, runtimeCredentialReadinessBudget)
 	require.Equal(t, int32(1), resolver.calls.Load())
 }
 
-func TestPin_AwaitRuntimeCredentialReadiness_OpencodeWaitsOneGraceThenFiresAnyway(t *testing.T) {
+func TestPin_AwaitRuntimeCredentialReadiness_OpencodeFiresAnywayWhenNeverReady(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
-	// Fails both the initial check AND the one re-check after the grace
-	// delay -- the gate must still return (never hang) and must have
-	// made exactly two attempts (initial + one re-check, no more).
+	// Never succeeds: the gate must still return (never hang) once its
+	// bounded budget elapses, having retried more than once (the
+	// REPLACEMENT for the old "exactly 2 attempts" pin -- the new shape
+	// retries until the budget, not a fixed single recheck).
 	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
 	s := &turnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
 	start := time.Now()
@@ -97,19 +121,51 @@ func TestPin_AwaitRuntimeCredentialReadiness_OpencodeWaitsOneGraceThenFiresAnywa
 		t.Fatal("awaitRuntimeCredentialReadiness hung -- it must always return, never block indefinitely")
 	}
 	elapsed := time.Since(start)
-	require.GreaterOrEqual(t, elapsed, runtimeCredentialGraceDelay)
-	require.Equal(t, int32(2), resolver.calls.Load())
+	require.GreaterOrEqual(t, elapsed, runtimeCredentialReadinessBudget)
+	require.Greater(t, resolver.calls.Load(), int32(1),
+		"a persistently-failing chain must be retried more than once within the budget, not given up on after a single recheck")
 }
 
-func TestPin_AwaitRuntimeCredentialReadiness_OpencodeSucceedsOnTheGraceRecheck(t *testing.T) {
+func TestPin_AwaitRuntimeCredentialReadiness_OpencodeSucceedsPartwayThroughTheBudget(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
-	// Fails the initial check, succeeds on the re-check after the grace
-	// delay -- confirms the re-check's outcome is actually observed
-	// (the function doesn't just sleep-and-return unconditionally).
-	resolver := &fakeCredentialResolver{failUntil: 1}
+	// Fails the first few checks, succeeds on a LATER one inside the
+	// bounded budget -- confirms the loop actually re-checks and returns
+	// as soon as it observes success, rather than always waiting out the
+	// full budget regardless of outcome.
+	resolver := &fakeCredentialResolver{failUntil: 3}
 	s := &turnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
+	start := time.Now()
 	s.awaitRuntimeCredentialReadiness()
-	require.Equal(t, int32(2), resolver.calls.Load())
+	elapsed := time.Since(start)
+	require.EqualValues(t, 4, resolver.calls.Load(), "3 failures then the 4th call succeeds")
+	require.Less(t, elapsed, runtimeCredentialReadinessBudget,
+		"a chain that resolves before the budget elapses must not wait out the rest of the budget")
+}
+
+// TestPin_AwaitRuntimeCredentialReadiness_SlowResolverExceedingTheOldBudgetNowSucceeds
+// is the reproduction pin the task asked for: a resolver scripted to take
+// longer than the ORIGINAL ~1.75s combined budget (750ms check + 1s sleep +
+// 750ms recheck) to resolve, but well within the new
+// runtimeCredentialReadinessBudget. Confirmed born-red against the
+// original shape (a189e2737): reverting awaitRuntimeCredentialReadiness to
+// its one-check-one-sleep-one-recheck form makes this fail (only 2
+// attempts are ever made, nowhere near the 6 the resolver is scripted to
+// need) -- against this fix, the gate retries until the resolver succeeds,
+// still inside its own bounded budget.
+func TestPin_AwaitRuntimeCredentialReadiness_SlowResolverExceedingTheOldBudgetNowSucceeds(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	// withFastRuntimeCredentialTimers sets retryDelay=20ms and
+	// budget=300ms, so failUntil=6 needs 7 calls (~120-140ms of retry
+	// delay) -- well inside the 300ms test budget, but far more than the
+	// 2 attempts the old fixed-sleep shape ever made regardless of how
+	// the real (non-test-scaled) 750ms/1s/750ms constants compare.
+	resolver := &fakeCredentialResolver{failUntil: 6}
+	s := &turnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
+
+	s.awaitRuntimeCredentialReadiness()
+
+	require.EqualValues(t, 7, resolver.calls.Load(),
+		"the gate must retry past a single recheck -- a resolver that only succeeds on its 7th attempt must still be observed succeeding")
 }
 
 func TestPin_AwaitRuntimeCredentialReadiness_PiTwinFiresImmediatelyWhenReady(t *testing.T) {
@@ -119,11 +175,11 @@ func TestPin_AwaitRuntimeCredentialReadiness_PiTwinFiresImmediatelyWhenReady(t *
 	start := time.Now()
 	s.awaitRuntimeCredentialReadiness(context.Background())
 	elapsed := time.Since(start)
-	require.Less(t, elapsed, runtimeCredentialGraceDelay)
+	require.Less(t, elapsed, runtimeCredentialReadinessBudget)
 	require.Equal(t, int32(1), resolver.calls.Load())
 }
 
-func TestPin_AwaitRuntimeCredentialReadiness_PiTwinWaitsOneGraceThenFiresAnyway(t *testing.T) {
+func TestPin_AwaitRuntimeCredentialReadiness_PiTwinFiresAnywayWhenNeverReady(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
 	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
 	s := &piTurnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
@@ -137,7 +193,34 @@ func TestPin_AwaitRuntimeCredentialReadiness_PiTwinWaitsOneGraceThenFiresAnyway(
 	case <-time.After(5 * time.Second):
 		t.Fatal("pi's awaitRuntimeCredentialReadiness hung -- it must always return")
 	}
-	require.Equal(t, int32(2), resolver.calls.Load())
+	require.Greater(t, resolver.calls.Load(), int32(1))
+}
+
+// TestPin_AwaitRuntimeCredentialReadiness_PiTwinRespectsCallerContextCancel
+// is pi-specific (opencode's runtime path has no caller ctx to thread --
+// see awaitRuntimeCredentialReadinessBounded's own doc): a canceled scan
+// ctx must stop the retry loop promptly, not wait out the full budget.
+// This is the property the original per-supervisor select{} already had
+// and the shared helper must preserve for pi's call site.
+func TestPin_AwaitRuntimeCredentialReadiness_PiTwinRespectsCallerContextCancel(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	runtimeCredentialReadinessBudget = 10 * time.Second // would hang the test if cancellation didn't work
+	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
+	s := &piTurnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.awaitRuntimeCredentialReadiness(ctx)
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond) // let it make a couple of attempts
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceling the caller's ctx must stop pi's bounded wait promptly")
+	}
 }
 
 func TestPin_AwaitRuntimeCredentialReadiness_DisabledByEnvSkipsTheResolverEntirely(t *testing.T) {
@@ -164,6 +247,43 @@ func TestPin_AwaitRuntimeCredentialReadiness_DisabledByEnvSkipsTheResolverEntire
 func TestPin_RuntimeGate_IsASeparatePathFromTheBootGate(t *testing.T) {
 	require.NotEqual(t, credentialReadinessTimeout, runtimeCredentialCheckTimeout,
 		"the boot gate's multi-attempt retry budget and the runtime gate's single-check budget must stay independently tunable")
+}
+
+// TestPin_RuntimeCredentialReadinessBudget_EnvOverride pins the
+// operational lever: AGENTD_RUNTIME_CREDENTIAL_READINESS_BUDGET lets a
+// deployment widen (or narrow) the runtime gate's total retry budget
+// without a code change, the same convention
+// AGENTD_CREDENTIAL_READINESS_GATE already establishes for this package.
+func TestPin_RuntimeCredentialReadinessBudget_EnvOverride(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	// Override the budget down to near-zero via env so a resolver that
+	// would otherwise succeed within the var default fails to get enough
+	// retries -- proving the env value, not the var, is what actually
+	// governs the loop.
+	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
+	start := time.Now()
+	awaitRuntimeCredentialReadinessBounded(context.Background(), resolver, fakeGetenv(map[string]string{
+		runtimeCredentialReadinessBudgetEnv: "15ms",
+		runtimeCredentialReadinessRetryEnv:  "5ms",
+	}), "test")
+	elapsed := time.Since(start)
+	require.Less(t, elapsed, runtimeCredentialReadinessBudget,
+		"the env-overridden 15ms budget must govern, not the var default (300ms in this test)")
+	require.GreaterOrEqual(t, elapsed, 15*time.Millisecond)
+}
+
+// TestPin_RuntimeCredentialReadinessBudget_MalformedEnvFallsBackToDefault
+// pins the fail-safe: a typo'd or malformed env value must not panic or
+// silently hang -- it falls back to the built-in var default.
+func TestPin_RuntimeCredentialReadinessBudget_MalformedEnvFallsBackToDefault(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+	resolver := &fakeCredentialResolver{failUntil: 0}
+	require.NotPanics(t, func() {
+		awaitRuntimeCredentialReadinessBounded(context.Background(), resolver, fakeGetenv(map[string]string{
+			runtimeCredentialReadinessBudgetEnv: "not-a-duration",
+		}), "test")
+	})
+	require.Equal(t, int32(1), resolver.calls.Load(), "a malformed override must fall back to the default budget, not break resolution entirely")
 }
 
 // TestPin_ResumeWithID_CallsTheRuntimeCredentialGate is the real

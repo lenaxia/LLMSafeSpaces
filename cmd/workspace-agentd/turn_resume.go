@@ -467,37 +467,23 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 	s.resumeWithID(sessionID, s.resumeIDFor(sessionID))
 }
 
-// runtimeCredentialGraceDelay is the ONE bounded wait
-// awaitRuntimeCredentialReadiness grants a failed credential check
-// before firing the resume anyway. Deliberately short: this runs
-// synchronously on the SSE tracker's read loop and must not meaningfully
-// stall other event processing, unlike the boot gate's multi-attempt
-// retry loop.
-var runtimeCredentialGraceDelay = 1 * time.Second
-
 // awaitRuntimeCredentialReadiness is resumeWithID's credential gate:
-// one fast check (runtimeCredentialsLikelyReady), and on failure ONE
-// short bounded wait before a single re-check, then fires the resume
-// regardless of the outcome -- never drops the resume itself, since a
-// real interrupted turn must still get its one bounded re-prompt even
-// if the credential chain stays down (the existing admission-timeout/
-// wedge-suspect machinery further down resumeWithIDCtx is the backstop
-// for a resume that still fails after this gate).
+// retries runtimeCredentialsLikelyReady (via the shared
+// awaitRuntimeCredentialReadinessBounded helper, credential_readiness.go)
+// up to runtimeCredentialReadinessBudget (default 8s, env-overridable)
+// before firing the resume regardless of the outcome -- never drops the
+// resume itself, since a real interrupted turn must still get its one
+// bounded re-prompt even if the credential chain stays down (the
+// existing admission-timeout/wedge-suspect machinery further down
+// resumeWithIDCtx is the backstop for a resume that still fails after
+// this gate).
 func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 	getenv := s.credGetenv
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
 	//nolint:contextcheck // resumeWithID has no caller ctx to thread (Observe is event-driven off the tracker's read loop, the same shape resumeWithIDCtx's own nolint documents) -- context.Background() here is explicit and deliberate, not a fabricated substitute for a real one
-	if runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
-		return
-	}
-	log.Warn("turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
-	time.Sleep(runtimeCredentialGraceDelay)
-	//nolint:contextcheck // same as above
-	if !runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
-		log.Warn("turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own admission-timeout path is the backstop)")
-	}
+	awaitRuntimeCredentialReadinessBounded(context.Background(), s.credResolver, getenv, "turn auto-resume")
 }
 
 // resumeWithID is resume's explicit-id form: the runtime classification
