@@ -60,4 +60,4 @@ None.
 - `.github/workflows/ci.yml`
 - `.github/workflows/e2e-pr.yml`
 - `tests/ghaworkflows/playwright_runner_test.go` (new)
-- `worklogs/NNNN_2026-12-26_playwright-runner-pin.md` (new)
+- `worklogs/1492_2026-12-26_playwright-runner-pin.md` (new)
