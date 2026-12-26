@@ -5,6 +5,32 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.76] - 2026-12-26
+
+### Fixed
+
+- PR #2528 — shell is allowed by default on opencode workspaces. The
+  2.x permission render turned every permission-floor entry into a
+  substring shell rule, so `*/dev/**` denied any command containing
+  `/dev/null` (`2>/dev/null`, `curl -o /dev/null`) and the other
+  system-root denies (`/etc`, `/var`, `/run`, `/proc`, `/sys`, `/root`,
+  `/home`) denied any command merely naming those paths. The shell plane
+  now opens with `{shell, *, allow}` and keeps only the credential-path
+  tripwires (`.ssh`, `.secrets`, `.git-credentials`, both `auth.json`,
+  `rt/secrets`, `/workspace/.local/opencode`), all ordered after the
+  catch-all — which also closes a bypass where a later-sorting allow
+  (e.g. `ls /tmp; cat /home/sandbox/.ssh/id_rsa`) defeated a credential
+  deny. The file-tool (`external_directory`) floor is unchanged. pi
+  already allowed shell (no permission system; `bash` stays in its
+  default tools) and is now pinned by tests. The integration harness's
+  health wait also stops accepting opencode 2.x's schema-bootstrap 503
+  as ready (the LEG 4 CI race).
+- PR #2530 — CI: the Playwright-installing jobs (`origin-plugin-pin`'s
+  #2480 D4 step, `e2e-pr.yml`'s `e2e-frontend`) are pinned to
+  `ubuntu-24.04`; `@playwright/test` 1.60.0 cannot install chromium on
+  the 26.04 `ubuntu-latest` image, which had reddened main and every PR.
+  A workflow test now fails for any Playwright job off the pinned runner.
+
 ## [0.44.75] - 2026-12-25
 
 ### Fixed
