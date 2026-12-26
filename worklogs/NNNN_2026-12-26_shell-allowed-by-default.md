@@ -77,6 +77,12 @@ None. Environment notes for the next session in this pod: `storage.googleapis.co
 - Born-red, both planes (production file reverted to HEAD + a stub for the new identifier): unit — 6 shell tests FAIL (`ShellAllowedByDefault`, `ShellCatchAllRendersFirst`, `ShellCredentialTripwiresHold`, `ShellRendersNoSystemDirDenies`, `ShellIgnoresOperatorAllows`, `ConfigWriter_RendersShellAllowedByDefault`); live — `ShellAllowsTypedEtcPath`, `ShellAllowsDevNullRedirect`, `ShellAllowsSystemPathMentions` FAIL. Restored → all green.
 - `make repolint` — all checks passed. `gofmt -l` — clean.
 
+### CI round: LEG 4 boot-window race (integration harness)
+
+PR CI failed the "Origin plugin freeze pin" job at LEG 4 (`TestV2LifecycleIntegration`) on both attempts. The job log (once egress to the Actions log hosts was opened) showed the cause is unrelated to the permission change: `require.True(caps.ServerGenerationV2)` failed at `port_lifecycle_integration_test.go:182` because the binary answered `GET /api/info` with **503** during its database schema bootstrap (logged `database schema bootstrap started … completed`, 17 ms) with the version record already in the body. `waitForHealthy` (`pkg/agent/opencode/integration_harness.go`) decoded the body and never checked the status, so it returned inside that window; `Client.Capabilities` checks for 200 and classified the binary not-2.x. `ResolvedGeneration` already documents and retries this window; `waitForHealthy` did not.
+
+Fix: `waitForHealthy` accepts `/api/info` only on 2xx + a version. Pins in `integration_harness_ready_test.go` (NEW): a fake server answering 503-with-version then 200 — `TestWaitForHealthy_IgnoresBootWindow503` FAILS on the old harness (returns at the first 503) and passes after; the 200 and 1.x `{"healthy":true}` paths stay immediate.
+
 ---
 
 ## Next Steps
