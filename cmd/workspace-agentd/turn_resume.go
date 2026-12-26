@@ -506,13 +506,19 @@ func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 // interrupted and auto-resumed (a browser reconnect mid-generation, a
 // roll-classified "lane torn" event) at any later point, and that fire
 // was completely unprotected. runtimeCredentialsLikelyReady (new,
-// credential_readiness.go) closes this: one short, bounded, non-retried
-// check (the SSE tracker's own read loop calls this synchronously and
-// must not be stalled) before the prompt fires. Never drops the resume
-// outright on a failed check -- that would silently lose a real
-// interrupted turn -- it waits out one short, bounded grace period and
-// fires regardless afterward (same "never block indefinitely"
-// philosophy as the boot gate).
+// credential_readiness.go) closes this with ONE fast, bounded,
+// non-retried check per call; awaitRuntimeCredentialReadiness (above)
+// is what RETRIES that check in a bounded loop (up to
+// runtimeCredentialReadinessBudget, default 8s) before firing
+// regardless -- the original shipped shape here was a single fixed
+// grace delay (~1.75s total), confirmed live to still be too short;
+// the bounded retry loop is the fix, not a change to
+// runtimeCredentialsLikelyReady's own one-shot contract. Never drops
+// the resume outright on a failed check -- that would silently lose a
+// real interrupted turn -- it retries within the bound and fires
+// regardless afterward (same "never block indefinitely" philosophy as
+// the boot gate, with a shorter budget appropriate to running on the
+// SSE read loop).
 func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
 	s.awaitRuntimeCredentialReadiness()
 	//nolint:contextcheck // the runtime classification path has NO caller ctx to thread (Observe is event-driven off the tracker's read loop — the same shape the #1732 resume() landed with); the boot pass threads its real ctx through resumeWithIDCtx

@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,14 +234,27 @@ func TestPin_AWSSDKCredentialsResolver_LoadsTheDefaultConfigExactlyOnce(t *testi
 
 	require.Same(t, cacheAfterFirstCall, r.cache,
 		"r.cache must be the SAME instance across calls -- a fresh LoadDefaultConfig+NewCredentialsCache per call (the pre-fix shape) would produce a different pointer every time, silently defeating the SDK's own credential caching")
-	require.Error(t, err2, "a canceled ctx must fail Retrieve on the cached provider")
-	if err1 == nil {
-		// Retrieve happened to succeed on the first call (e.g. some
-		// ambient credential source resolves in this environment) --
-		// still fine, the pointer-identity assertion above is what
-		// actually proves the fix.
+	if err1 != nil {
+		// The common sandbox case: no real credential source resolves,
+		// so Retrieve fails on BOTH calls -- the second call failing
+		// too is the expected, deterministic outcome here, and asserted
+		// unconditionally only within this branch.
+		require.Error(t, err2, "a canceled ctx must fail Retrieve on the cached provider when no ambient credential source exists")
 		return
 	}
+	// err1 == nil: some ambient credential source resolved on the first
+	// call (static env creds, IMDS, etc.). Whether a CANCELED ctx on
+	// the second call still fails depends on WHICH provider resolved:
+	// aws.CredentialsCache.Retrieve's cache-hit path
+	// (aws/credential_cache.go:98-102) returns the cached, unexpired
+	// Credentials with NO ctx check at all when they have not expired,
+	// and a StaticCredentialsProvider's own Retrieve
+	// (credentials/static_provider.go:50) discards ctx entirely -- so
+	// asserting require.Error(err2) unconditionally here would be
+	// environment-dependent and spuriously red in exactly the ambient-
+	// credential environment this branch exists to tolerate. The
+	// pointer-identity assertion above is the real proof of this pin;
+	// nothing further is asserted on err2 in this branch.
 }
 
 // TestPin_AWSSDKCredentialsResolver_IsSharedAcrossBootAndRuntimeGates pins
@@ -251,12 +265,49 @@ func TestPin_AWSSDKCredentialsResolver_LoadsTheDefaultConfigExactlyOnce(t *testi
 // would defeat the caching fix just as surely as LoadDefaultConfig-per-
 // call did (a fresh, uncached instance behaves identically to the
 // pre-fix code from the caller's perspective).
+//
+// Drives the REAL nil-resolver path through both gates rather than
+// only asserting the package var is non-nil (which is true even if a
+// future edit reintroduced a literal awsSDKCredentialsResolver{} at
+// either call site -- that mistake would still leave
+// defaultAWSCredentialsResolver sitting there, unused, and this
+// assertion alone would stay green). LoadDefaultConfig is expected to
+// succeed structurally in this sandbox (resolution is lazy -- see
+// TestPin_AWSSDKCredentialsResolver_LoadsTheDefaultConfigExactlyOnce's
+// own doc comment), so a nil-resolver call through either gate must
+// warm defaultAWSCredentialsResolver.cache -- a regression that passed
+// a fresh instance instead would leave the SHARED one's cache nil.
 func TestPin_AWSSDKCredentialsResolver_IsSharedAcrossBootAndRuntimeGates(t *testing.T) {
 	require.NotNil(t, defaultAWSCredentialsResolver)
-	// Both nil-resolver call sites (credential_readiness.go) reference
-	// the same package variable by construction -- this pin exists so a
-	// future edit that reintroduces a literal awsSDKCredentialsResolver{}
-	// at either call site is caught by a grep-shaped regression rather
-	// than only by a slow/flaky timing-based integration test.
-	t.Log("see credential_readiness.go: both nil-resolver fallbacks must reference defaultAWSCredentialsResolver, not construct a fresh instance")
+	// Save and restore the shared singleton's state -- this test
+	// deliberately resets it to force a cold warm-up, and must not
+	// leak that reset into other tests in this package that share the
+	// same package-level variable.
+	origCache := defaultAWSCredentialsResolver.cache
+	origLoadErr := defaultAWSCredentialsResolver.loadErr
+	t.Cleanup(func() {
+		defaultAWSCredentialsResolver.cache = origCache
+		defaultAWSCredentialsResolver.loadErr = origLoadErr
+		defaultAWSCredentialsResolver.once = sync.Once{}
+		if origCache != nil || origLoadErr != nil {
+			defaultAWSCredentialsResolver.once.Do(func() {})
+		}
+	})
+
+	t.Run("runtime gate", func(t *testing.T) {
+		defaultAWSCredentialsResolver.cache = nil
+		defaultAWSCredentialsResolver.once = sync.Once{}
+		runtimeCredentialsLikelyReady(context.Background(), nil, fakeGetenv(nil))
+		require.NotNil(t, defaultAWSCredentialsResolver.cache,
+			"a nil resolver passed through runtimeCredentialsLikelyReady must warm the SHARED defaultAWSCredentialsResolver's cache -- a regression that constructed a fresh awsSDKCredentialsResolver{} per call instead would leave this nil")
+	})
+
+	t.Run("boot gate", func(t *testing.T) {
+		defaultAWSCredentialsResolver.cache = nil
+		defaultAWSCredentialsResolver.once = sync.Once{}
+		gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+		waitForCredentialsVerified(context.Background(), nil, gr, fakeGetenv(nil))
+		require.NotNil(t, defaultAWSCredentialsResolver.cache,
+			"a nil resolver passed through waitForCredentialsVerified must warm the SHARED defaultAWSCredentialsResolver's cache -- a regression that constructed a fresh awsSDKCredentialsResolver{} per call instead would leave this nil")
+	})
 }

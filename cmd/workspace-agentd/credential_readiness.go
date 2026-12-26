@@ -201,7 +201,11 @@ func credentialReadinessGetenv(key string) string {
 // resume fires. Deliberately much shorter than credentialReadinessTimeout:
 // this runs synchronously on the SSE tracker's read loop (turn_resume.go's
 // Observe), which must stay responsive to other events, not block for a
-// boot-style multi-attempt retry loop.
+// boot-style multi-attempt retry loop. (This bounds ONE check; the
+// caller, awaitRuntimeCredentialReadinessBounded below, now retries
+// this check in a bounded loop up to runtimeCredentialReadinessBudget
+// -- see that function's own doc for the retry contract this var does
+// NOT describe by itself.)
 var runtimeCredentialCheckTimeout = 750 * time.Millisecond
 
 // runtimeCredentialReadinessBudgetEnv and runtimeCredentialReadinessRetryEnv
@@ -313,6 +317,24 @@ func awaitRuntimeCredentialReadinessBounded(ctx context.Context, resolver awsCre
 		}
 		select {
 		case <-deadline.Done():
+			// deadline.Done fires on EITHER the budget elapsing OR the
+			// caller's own ctx being canceled (deadline is a child of
+			// ctx) -- these are different outcomes and only the first
+			// one is honestly described as "firing anyway". pi's
+			// resume(ctx, sessionID) passes its own scan-budget ctx
+			// here; when THAT is what canceled, pi's caller does not
+			// fire the resume at all (the scan pass's own budget
+			// expired, and the resume is dropped by design, not fired)
+			// -- logging "firing anyway" in that case misreports the
+			// outcome on every scan-budget expiry (review finding,
+			// PR #2533 round 0).
+			if ctx.Err() != nil {
+				if log != nil {
+					log.Warn(logPrefix+": the caller's own ctx was canceled during the bounded wait — returning without a verdict (the caller decides whether anything still fires)",
+						zap.Int("attempts", attempt))
+				}
+				return
+			}
 			if log != nil {
 				log.Warn(logPrefix+": credential chain still not ready after the bounded wait — firing anyway (never drop a real interrupted turn's resume; the resume's own backstop machinery covers a resume that still fails)",
 					zap.Int("attempts", attempt), zap.Duration("budget", budget))
@@ -346,11 +368,21 @@ func awaitRuntimeCredentialReadinessBounded(ctx context.Context, resolver awsCre
 // long-lived pod's credentials can expire, rotate, or the STS
 // endpoint can have a transient blip well after boot, so this
 // re-checks live rather than caching waitForCredentialsVerified's
-// outcome. It is also deliberately NOT a multi-attempt retry loop like
-// the boot gate: Observe's caller (the SSE tracker's own read loop)
-// must not be stalled waiting out a credential-chain retry budget, so
-// this takes exactly one bounded attempt and reports true/false
-// immediately.
+// outcome. This FUNCTION is deliberately NOT a multi-attempt retry
+// loop like the boot gate: it takes exactly one bounded attempt and
+// reports true/false immediately, so Observe's read loop is never
+// stalled by a single call to runtimeCredentialsLikelyReady.
+//
+// Its CALLER, however, now is a bounded retry loop:
+// awaitRuntimeCredentialReadinessBounded (below) calls this function
+// repeatedly, up to runtimeCredentialReadinessBudget (8s default), on
+// the SSE read loop -- the ~1.75s fixed-sleep-then-fire shape this
+// repository shipped first (a189e2737/#2517) was confirmed live to be
+// too short, and the read loop tolerating up to 8s of occasional
+// credential-chain retry is the accepted tradeoff (still two orders of
+// magnitude below ResumeCooldown's 10 minutes, and ctx cancellation
+// still returns promptly). This function's own one-shot contract is
+// unchanged; only the caller's use of it changed.
 //
 // Disabled by AGENTD_CREDENTIAL_READINESS_GATE=0 (the same switch
 // waitForCredentialsVerified honors), in which case this always
