@@ -22,8 +22,6 @@ export interface PortalLayoutProps {
   context: unknown;
 }
 
-const PORTAL_NAV_WIDTH = 192;
-
 export function PortalLayout({
   title,
   backLink,
@@ -33,7 +31,7 @@ export function PortalLayout({
   navItems,
   context,
 }: PortalLayoutProps) {
-  const sidebar = useCollapsibleSidebar({ sidebarWidth: PORTAL_NAV_WIDTH });
+  const sidebar = useCollapsibleSidebar();
   useOskViewportGuard(); // #1648 keyboard lane — see hooks/useOskViewportGuard.ts
 
   return (

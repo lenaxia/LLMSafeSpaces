@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -168,6 +168,18 @@ describe("AppShell safe-area padding composition (#1623 r4)", () => {
 });
 
 describe("AppShell gesture integration (#1629)", () => {
+  // The drawer is 90vw and the swipe settles at a third of its px width,
+  // so pin a phone viewport (390px → 351px drawer, 117px threshold);
+  // jsdom's default 1024px innerWidth is not a mobile width.
+  let prevInnerWidth = 0;
+  beforeEach(() => {
+    prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+  });
+  afterEach(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: prevInnerWidth });
+  });
+
   function gestureContainer(): HTMLElement {
     const el = document.querySelector(".h-dvh.overscroll-none");
     if (!el) throw new Error("gesture container (h-dvh root div) not rendered");
