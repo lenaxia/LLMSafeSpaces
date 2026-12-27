@@ -220,3 +220,38 @@ func (s *BoardSuite) TestPin_BPC_ReconcilerSharesTheHub() {
 	s.Require().NoError(err)
 	s.True(proj.Pressure.Active)
 }
+
+// BP-D: the per-task fields stay (waiting_on + the backpressure note),
+// and the note is truthful in the recovering band: a CPU-latch-only
+// sample now says why the ready row waits (waiting_on=backpressure —
+// the latch defers admission exactly like the floor); the memory floor
+// keeps memory_guard; the hysteresis band's note names the release mark.
+func (s *BoardSuite) TestPin_BPD_TaskWaitingOnAndTruthfulNote() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "ready-held", nil, false)
+	svc := board.NewService(s.pool, s.cfg)
+	ctx := context.Background()
+
+	s.Require().NoError(svc.ReportResourcePressure(ctx, ws, board.PressureSample{CPU: true, CPURate: 1}))
+	row, err := svc.GetTask(ctx, t.ID, "")
+	s.Require().NoError(err)
+	s.Equal("backpressure", row.WaitingOn, "the pressure latch defers admission — the row says so")
+	s.Contains(row.Backpressure, "cpu 100%")
+
+	s.Require().NoError(svc.ReportResourcePressure(ctx, ws, incidentPressure()))
+	row, err = svc.GetTask(ctx, t.ID, "")
+	s.Require().NoError(err)
+	s.Equal("memory_guard", row.WaitingOn)
+	s.Contains(row.Backpressure, "below the spawn-admission floor 2.4 GiB")
+
+	recovering := board.PressureSample{SpawnDefer: true, MemAvailBytes: 4_831_838_208, MemFloorBytes: 2_576_980_377,
+		MemLimitBytes: 17_179_869_184, MemReopenBytes: 6_871_947_673}
+	s.Require().NoError(svc.ReportResourcePressure(ctx, ws, recovering))
+	row, err = svc.GetTask(ctx, t.ID, "")
+	s.Require().NoError(err)
+	s.Equal("memory_guard", row.WaitingOn)
+	s.NotContains(row.Backpressure, "below", "4.5 GiB is above the 2.4 GiB floor — the note must not say otherwise")
+	s.Contains(row.Backpressure, "admission reopens above 6.4 GiB")
+}

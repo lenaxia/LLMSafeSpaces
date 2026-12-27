@@ -14306,7 +14306,7 @@ components:
           description: "#1747: the scheduling lever — claim candidacy off, forward writes refused while paused"
         waiting_on:
           type: string
-          description: Informational — "concurrency_limit" when the ready row waits on a cap (#1747)
+          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27)
         waitOn:
           type: string
           enum: [user, event]

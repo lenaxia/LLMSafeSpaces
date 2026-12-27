@@ -295,7 +295,11 @@ type Task struct {
 	// WaitingOn (derived, informational): "concurrency_limit" when the
 	// row is ready but the per-user or per-instance concurrent-claim cap
 	// is saturated (#1747 round 3 — over-cap is never an error; the row
-	// says why it waits). Empty when not waiting.
+	// says why it waits); "worker_cap" (the workspace fleet cap);
+	// "memory_guard" (the spawn-admission memory floor, #2265);
+	// "backpressure" (the pod's pressure latch, or the debounced board
+	// backpressure state's clear dwell — 2026-12-27). Empty when not
+	// waiting.
 	WaitingOn string `json:"waiting_on,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure   string    `json:"backpressure,omitempty"`

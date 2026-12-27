@@ -14,6 +14,7 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
+import { BackpressureIndicator, useWorkspaceBackpressure } from "../board/Backpressure";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
 import { SessionQuotaStrip } from "../session/SessionQuotaStrip";
@@ -465,6 +466,9 @@ function WorkspaceGroup({
   const isActive = workspace.phase === "Active";
   const busyCount = useWorkspaceBusyCount(workspace.id);
   const hung = useWorkspaceHung(workspace.id);
+  // 2026-12-27: the board backpressure state per target workspace (one
+  // shared react-query cache — the board page's projects key).
+  const backpressure = useWorkspaceBackpressure();
 
   // Bind-once harness state (owner ruling 2026-11-16): an unbound
   // workspace has never had a session (the API binds BEFORE creating
@@ -593,6 +597,10 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
+            {/* 2026-12-27: the workspace-level backpressure marker —
+             * visible outside the board (the board projects' debounced
+             * pressure state, folded per target workspace). */}
+            <BackpressureIndicator pressure={backpressure.get(workspace.id)} className="ml-1" />
             {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (

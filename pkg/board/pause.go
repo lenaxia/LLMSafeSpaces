@@ -396,6 +396,8 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 			t.WaitingOn = "worker_cap"
 		}
 	}
+	ready := t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
+		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now()))
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		// #2265 M3: the memory guard's waiting note — the row is ready,
 		// the workspace is below the spawn-admission floor. The note
@@ -406,12 +408,24 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 				note += "; "
 			}
 			note += sample.SpawnAdmissionReason()
-			if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-				(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
+			if ready {
 				t.WaitingOn = "memory_guard"
 			}
+		} else if sample.Pressured() && ready {
+			// 2026-12-27: the #1747 pressure latch defers admission too
+			// (admissionDeferred folds it) — the ready row says so
+			// instead of reading as an unexplained idle board.
+			t.WaitingOn = "backpressure"
 		}
 		t.Backpressure = note
+	}
+	if active, since := s.pressureActive(p.TargetWorkspaceID); active && ready && t.WaitingOn == "" {
+		// The debounced state's clear dwell: the guard reads open but
+		// admission stays gated until the episode clears.
+		t.WaitingOn = "backpressure"
+		if t.Backpressure == "" {
+			t.Backpressure = "backpressure clearing (active since " + since.UTC().Format(time.RFC3339) + ")"
+		}
 	}
 	// #2307 §7.1: the read-edge model render — the resolved chain
 	// ({model, source}) + the live-catalog stale advisory, re-derived
