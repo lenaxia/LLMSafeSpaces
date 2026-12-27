@@ -107,7 +107,9 @@ func TestSetDefaults_WorkspaceSpec(t *testing.T) {
 // idempotent and does NOT clobber values the caller explicitly set.
 func TestSetDefaults_WorkspaceSpec_PreservesExisting(t *testing.T) {
 	ws := WorkspaceSpec{
-		Architecture:      "arm64",
+		// amd64, NOT the default (arm64): a fixture equal to the default
+		// can't tell "preserved" from "clobbered with the default".
+		Architecture:      "amd64",
 		SecurityLevel:     "high",
 		MaxActiveSessions: 10,
 		Storage:           WorkspaceStorageConfig{AccessMode: "ReadWriteMany", Size: "20Gi"},
@@ -117,7 +119,7 @@ func TestSetDefaults_WorkspaceSpec_PreservesExisting(t *testing.T) {
 
 	SetDefaults_WorkspaceSpec(&ws)
 
-	assert.Equal(t, "arm64", ws.Architecture, "explicitly set Architecture must be preserved")
+	assert.Equal(t, "amd64", ws.Architecture, "explicitly set Architecture must be preserved")
 	assert.Equal(t, "high", ws.SecurityLevel, "explicitly set SecurityLevel must be preserved")
 	assert.Equal(t, int32(10), ws.MaxActiveSessions, "explicitly set MaxActiveSessions must be preserved")
 	assert.Equal(t, "ReadWriteMany", ws.Storage.AccessMode, "explicitly set AccessMode must be preserved")
