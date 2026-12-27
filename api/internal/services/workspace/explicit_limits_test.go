@@ -380,3 +380,90 @@ func TestUpdateWorkspaceResources_StoreFailure_Is500(t *testing.T) {
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode())
 }
+
+// --- Admission refusals on create / refresh (review finding
+// webhook-denial-500-create-refresh) ---
+
+func webhookDenial(name string) error {
+	return k8serrors.NewForbidden(schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"}, name,
+		errors.New(`admission webhook "vworkspace.llmsafespaces.dev" denied the request: spec.resources.memoryLimit "16Gi" (16384 Mi) exceeds the maximum 8192 Mi`))
+}
+
+func rbacForbidden(verb, name string) error {
+	return k8serrors.NewForbidden(schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"}, name,
+		errors.New(`User "system:serviceaccount:llmsafespaces:api" cannot `+verb+` resource "workspaces"`))
+}
+
+func requireStatus(t *testing.T, err error, want int) *apierrors.APIError {
+	t.Helper()
+	var apiErr *apierrors.APIError
+	require.True(t, errors.As(err, &apiErr), "want *APIError, got %T: %v", err, err)
+	assert.Equal(t, want, apiErr.StatusCode(), "got %v", err)
+	return apiErr
+}
+
+func createReq() types.CreateWorkspaceRequest {
+	return types.CreateWorkspaceRequest{Name: "t", StorageSize: "1Gi", Runtime: "base"}
+}
+
+// The webhook's caps were lowered ahead of the API's copy (Helm rollout):
+// the create is refused by admission → a 422 naming the refusal, not the
+// opaque workspace_creation_failed 500. Nothing is recorded in the DB.
+func TestCreateWorkspace_WebhookDenial_Is422(t *testing.T) {
+	f := newCappedFixture(t, map[string]any{})
+	f.ws.On("Create", mock.Anything, mock.Anything).Return((*v1.Workspace)(nil), webhookDenial("ws-new"))
+	_, err := f.svc.CreateWorkspace(context.Background(), "user1", createReq())
+	apiErr := requireStatus(t, err, http.StatusUnprocessableEntity)
+	assert.Contains(t, apiErr.Error(), "exceeds the maximum 8192 Mi")
+	f.db.AssertNotCalled(t, "CreateWorkspace", mock.Anything, mock.Anything)
+}
+
+// A schema-validation refusal (Invalid) is the same client-side verdict.
+func TestCreateWorkspace_SchemaInvalid_Is422(t *testing.T) {
+	f := newCappedFixture(t, map[string]any{})
+	invalid := k8serrors.NewInvalid(schema.GroupKind{Group: "llmsafespaces.dev", Kind: "Workspace"}, "ws-new", nil)
+	f.ws.On("Create", mock.Anything, mock.Anything).Return((*v1.Workspace)(nil), invalid)
+	_, err := f.svc.CreateWorkspace(context.Background(), "user1", createReq())
+	requireStatus(t, err, http.StatusUnprocessableEntity)
+}
+
+// An RBAC Forbidden (the API's ServiceAccount lacks a verb) is a server
+// fault, not the caller's: it stays a 500.
+func TestCreateWorkspace_RBACForbidden_Is500(t *testing.T) {
+	f := newCappedFixture(t, map[string]any{})
+	f.ws.On("Create", mock.Anything, mock.Anything).Return((*v1.Workspace)(nil), rbacForbidden("create", "ws-new"))
+	_, err := f.svc.CreateWorkspace(context.Background(), "user1", createReq())
+	requireStatus(t, err, http.StatusInternalServerError)
+}
+
+func refreshFixture(t *testing.T, updateErr error) *fixture {
+	t.Helper()
+	f := newCappedFixture(t, map[string]any{})
+	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
+	f.ws.On("Update", mock.Anything, mock.Anything).Return((*v1.Workspace)(nil), updateErr)
+	return f
+}
+
+func TestRefreshWorkspaceCompute_WebhookDenial_Is422(t *testing.T) {
+	f := refreshFixture(t, webhookDenial("ws-1"))
+	_, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "ws-1")
+	apiErr := requireStatus(t, err, http.StatusUnprocessableEntity)
+	assert.Contains(t, apiErr.Error(), "exceeds the maximum 8192 Mi")
+}
+
+func TestRefreshWorkspaceCompute_RBACForbidden_Is500(t *testing.T) {
+	f := refreshFixture(t, rbacForbidden("update", "ws-1"))
+	_, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "ws-1")
+	requireStatus(t, err, http.StatusInternalServerError)
+}
+
+func TestUpdateWorkspaceResources_RBACForbidden_Is500(t *testing.T) {
+	f, _, audit := resizeFixture(t, "user1", &v1.ResourceRequirements{CPU: "500m", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "16Gi"})
+	f.ws.On("Update", mock.Anything, mock.Anything).Return((*v1.Workspace)(nil), rbacForbidden("update", "ws-1"))
+	_, err := f.svc.UpdateWorkspaceResources(context.Background(), "user1", "ws-1", types.UpdateWorkspaceResourcesRequest{MemoryLimit: strp("8Gi")})
+	requireStatus(t, err, http.StatusInternalServerError)
+	assert.Empty(t, audit.calls)
+}
