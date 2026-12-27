@@ -54,6 +54,26 @@
  * Buggy_SessionTurnLifecycle.cfg checks "buggy" outside the lane (it is
  * not an MC_*.cfg); TLC finds the counterexamples recorded in README.md.
  *
+ * THE BORN-RED MATRIX (scratch mutations of the fixed protocol, none
+ * committed; the traces are in README.md):
+ *   M1  agentd's own evidence check removed (revision check kept)
+ *       -> NoAbortAfterAnswer RED: the post-answer request carries the
+ *       CURRENT revision, so a revision cannot tell "answered" from "lost".
+ *   M2  the revision check removed (evidence check kept) -> GREEN within the
+ *       bound: agentd re-evaluates its evidence at delivery. The revision
+ *       only matters for an ABA history (lost -> re-surfaced -> lost), which
+ *       the bound does not reach. It is kept as defense in depth.
+ *   M3  the outcome taxonomy dropped (the buggy Translate)
+ *       -> OutcomeMatchesCause RED (empty completion -> provider_error);
+ *       run alone, LabelFidelity RED (user abort -> provider_error).
+ *   M4  persistence removed (stored never set) -> PendingInputNotLost RED.
+ *   M5  the banner also on the rejected path (.catch)
+ *       -> OutcomeMatchesCause RED.
+ *   PROBE  a witness raised on ANY applied auto-abort stays GREEN: under the
+ *       fixed protocol agentd never applies one. The stuck state the client
+ *       auto-abort exists for is unreachable once pending input is
+ *       persisted, so the client-side auto-abort can be deleted.
+ *
  * MODELING CHOICES (documented abstractions):
  *   - One session; turns, questions, restarts and API restarts are each
  *     bounded by a counter that the actions themselves guard. The
