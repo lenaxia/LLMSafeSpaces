@@ -134,4 +134,4 @@ Toolchain: image Go 1.26.6 arm64 (`/usr/local/share/mise/installs/go/1.26.6`) wi
 - `frontend/src/pages/{BoardPage.tsx, BoardPage.validation.test.tsx, boardTestUtils.tsx}`
 - `frontend/src/styles/index.css`
 - `frontend/tests/e2e/board-config.spec.ts`
-- `worklogs/NNNN_2026-12-27_settings-userorg-s7.md` (this file)
+- `worklogs/1514_2026-12-27_settings-userorg-s7.md` (this file)
