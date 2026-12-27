@@ -70,4 +70,4 @@ None after merge.
 - frontend/src/components/layout/PortalLayout.tsx
 - frontend/src/components/layout/AppShell.test.tsx
 - frontend/tests/e2e/sidebar-gesture.spec.ts
-- worklogs/NNNN_2026-12-27_mobile-sidebar-90vw-width.md
+- worklogs/1496_2026-12-27_mobile-sidebar-90vw-width.md
