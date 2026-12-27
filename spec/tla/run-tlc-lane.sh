@@ -26,6 +26,13 @@
 #                                   model missing from models.tsv, or a stale
 #                                   row for a deleted model: every MC_*.cfg
 #                                   must bound its state space, no exceptions
+#   7. counterexample regression  — every NEG_*.cfg (negatives.tsv) is an
+#                                   EXPECTED violation: it must FAIL, with TLC
+#                                   rc 12/13 and exactly one violation line
+#                                   naming the property its row pins. A NEG
+#                                   config that passes, fails on another
+#                                   property, or errors out reddens the lane
+#                                   (a removed defense must stay visibly unsafe)
 #
 # Local run (same lane CI runs):  make tla   — or —  spec/tla/run-tlc-lane.sh
 #
@@ -60,6 +67,7 @@ OUT_DIR="$(mkdir -p "${TLA_OUT_DIR:-${SCRIPT_DIR}/out}" && cd "${TLA_OUT_DIR:-${
 MODEL_TIMEOUT_SECS="${TLA_MODEL_TIMEOUT_SECS:-600}"
 JAVA_OPTS="${TLA_JAVA_OPTS:--Xmx4g -XX:+UseParallelGC}"
 BOUNDS_TSV="${SCRIPT_DIR}/models.tsv"
+NEGATIVES_TSV="${SCRIPT_DIR}/negatives.tsv"
 
 FAILURES=0
 
@@ -76,10 +84,19 @@ verify_jar() {
 	echo "[jar] ${JAR_PATH} sha256 verified (${TLA2TOOLS_VERSION}, ${TLA2TOOLS_SHA256})"
 }
 
-# run_model <model> <expected_distinct> <max_distinct> <max_prunes>
+# module_of <model> [<module column>] — the TLC module a config runs against:
+# the optional models.tsv `module` column, else the MC_<Model> convention.
+# Several configs may check one module (ImageBuildLifecycle: Poll/Push shapes,
+# safety/liveness runs), so the column names it explicitly.
+module_of() {
+	if [ -n "${2:-}" ]; then echo "$2"; else echo "${1#MC_}"; fi
+}
+
+# run_model <model> <expected_distinct> <max_distinct> <max_prunes> [<module>]
 run_model() {
 	local model="$1" expected="$2" max_distinct="$3" max_prunes="$4"
-	local module="${model#MC_}"
+	local module
+	module="$(module_of "$model" "${5:-}")"
 	local scratch="${OUT_DIR}/${model}.run"
 	local out="${OUT_DIR}/${model}.tlc.log"
 	local cfg="${SCRIPT_DIR}/${model}.cfg"
@@ -178,11 +195,13 @@ $(tail -5 "$out" | sed 's/^/      /')"
 # while the lane printed PASS. The bounds are load-bearing; their inputs
 # must be loud, never skipped.
 check_model_set() {
-	local model distinct max_distinct max_prunes col
-	while read -r model distinct max_distinct max_prunes; do
+	local model distinct max_distinct max_prunes module extra col
+	while read -r model distinct max_distinct max_prunes module extra; do
 		[ -n "$model" ] || continue
+		[ -z "${extra:-}" ] || die "models.tsv row '${model}': too many columns (model distinct max_distinct max_prunes [module])"
 		[ -f "${SCRIPT_DIR}/${model}.cfg" ] || die "models.tsv row '${model}' has no ${model}.cfg — remove the stale row"
-		[ -f "${SCRIPT_DIR}/${model#MC_}.tla" ] || die "models.tsv row '${model}' has no matching module ${model#MC_}.tla (MC_<Model>.cfg ↔ <Model>.tla)"
+		module="$(module_of "$model" "${module:-}")"
+		[ -f "${SCRIPT_DIR}/${module}.tla" ] || die "models.tsv row '${model}' has no matching module ${module}.tla (MC_<Model>.cfg ↔ <Model>.tla, or the row's module column)"
 		for col in "$distinct" "$max_distinct" "$max_prunes"; do
 			case "$col" in
 			''|*[!0-9]*) die "models.tsv row '${model}': columns must be non-negative integers, got '${col}' — a malformed value would silently disable the drift/bound/prune checks" ;;
@@ -198,6 +217,93 @@ check_model_set() {
 		fi
 	done
 	echo "[set] $(grep -cvE '^(#|$)' "$BOUNDS_TSV") model(s) in models.tsv, $(find "$SCRIPT_DIR" -maxdepth 1 -name 'MC_*.cfg' | wc -l) MC_*.cfg file(s) — matched"
+	check_negative_set
+}
+
+# negative_rows — negatives.tsv without comments/blank lines (empty when the
+# file is absent: a tree with no NEG_*.cfg needs no table).
+negative_rows() {
+	[ -f "$NEGATIVES_TSV" ] || return 0
+	grep -vE '^(#|$)' "$NEGATIVES_TSV" || true
+}
+
+# The counterexample-regression set is closed the same way as models.tsv:
+# every NEG_*.cfg has a negatives.tsv row; every row has a live NEG_*.cfg, a
+# module, a CONSTRAINT, and its cfg actually checks the pinned property (a
+# row pinning a property the cfg never lists could only "fail" by accident).
+check_negative_set() {
+	local cfg base neg module property extra n=0
+	while read -r neg module property extra; do
+		[ -n "$neg" ] || continue
+		n=$((n + 1))
+		[ -n "${property:-}" ] && [ -z "${extra:-}" ] || die "negatives.tsv row '${neg}': expected exactly 3 columns (config module violated_property)"
+		case "$neg" in NEG_*) ;; *) die "negatives.tsv row '${neg}': expected-violation configs are named NEG_*.cfg" ;; esac
+		[ -f "${SCRIPT_DIR}/${neg}.cfg" ] || die "negatives.tsv row '${neg}' has no ${neg}.cfg — remove the stale row"
+		[ -f "${SCRIPT_DIR}/${module}.tla" ] || die "negatives.tsv row '${neg}' has no module ${module}.tla"
+		grep -qE '^[[:space:]]*CONSTRAINT' "${SCRIPT_DIR}/${neg}.cfg" \
+			|| die "${neg}.cfg declares no CONSTRAINT — a counterexample config must be bounded too (if it ever stops failing it must still terminate)"
+		grep -qE "^[[:space:]]*${property}[[:space:]]*\$" "${SCRIPT_DIR}/${neg}.cfg" \
+			|| die "negatives.tsv row '${neg}' pins ${property}, but ${neg}.cfg does not check it (list it under INVARIANT or PROPERTIES)"
+	done < <(negative_rows)
+
+	for cfg in "${SCRIPT_DIR}"/NEG_*.cfg; do
+		[ -e "$cfg" ] || continue
+		base="$(basename "$cfg" .cfg)"
+		if ! negative_rows | awk -v b="$base" '$1 == b { found=1 } END { exit !found }'; then
+			die "${base}.cfg has no negatives.tsv row — pin the property it must violate"
+		fi
+	done
+	echo "[set] ${n} counterexample regression(s) in negatives.tsv — matched"
+}
+
+# run_negative <config> <module> <property> — an EXPECTED violation. Passes
+# only if TLC exits with a violation code (12 safety / 13 liveness or action
+# property) and reports exactly one violation, of the pinned property.
+run_negative() {
+	local neg="$1" module="$2" property="$3"
+	local scratch="${OUT_DIR}/${neg}.run"
+	local out="${OUT_DIR}/${neg}.tlc.log"
+	local rc=0 violations problems=""
+
+	rm -rf "$scratch" "$out"
+	mkdir -p "${scratch}/states"
+	cp "${SCRIPT_DIR}"/*.tla "${SCRIPT_DIR}/${neg}.cfg" "$scratch/"
+
+	echo "--- ${neg}: TLC ${TLA2TOOLS_VERSION}, module ${module}, MUST violate ${property}"
+	(cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
+		-nowarning -metadir "states" \
+		-config "${neg}.cfg" "$module") >"$out" 2>&1 || rc=$?
+
+	violations="$(grep -E '^Error: (Invariant|Action property|Temporal property) [A-Za-z0-9_]+ (is|was) violated' "$out" || true)"
+	if grep -q "No error has been found." "$out"; then
+		problems+="
+    COUNTEREXAMPLE REGRESSION LOST: ${neg} no longer violates ${property} — TLC found no error. The defense this config removes is no longer load-bearing in the model, or the model changed under it; fix the model or retire the row deliberately"
+	fi
+	case "$rc" in
+	12|13) ;;
+	*) problems+="
+    TLC exited rc=${rc}; an expected violation exits 12 (safety) or 13 (liveness/action property) — 0 = no violation, 124 = wall-clock guard, 151 = config error
+    last lines:
+$(tail -5 "$out" | sed 's/^/      /')" ;;
+	esac
+	if [ -z "$violations" ]; then
+		problems+="
+    no violation line in the TLC output — ${neg} must fail with ${property}"
+	elif [ "$(wc -l <<<"$violations")" -ne 1 ] || ! grep -qE " ${property} (is|was) violated" <<<"$violations"; then
+		problems+="
+    wrong violation: ${neg} must fail with exactly ${property}, TLC reported:
+$(sed 's/^/      /' <<<"$violations")"
+	fi
+
+	if [ -n "$problems" ]; then
+		echo "    FAIL:${problems}"
+		FAILURES=$((FAILURES + 1))
+		return 1
+	fi
+	echo "    ${violations}"
+	echo "    PASS (expected violation of ${property})"
+	rm -rf "$scratch"
+	return 0
 }
 
 main() {
@@ -211,11 +317,19 @@ main() {
 
 	# Walk the bounds table; run every model. A missing live cfg dies inside
 	# check_model_set, so the read here is safe.
-	local model expected max_distinct max_prunes
-	while read -r model expected max_distinct max_prunes; do
+	local model expected max_distinct max_prunes module
+	while read -r model expected max_distinct max_prunes module; do
 		[ -n "$model" ] || continue
-		run_model "$model" "$expected" "$max_distinct" "$max_prunes" || true
+		run_model "$model" "$expected" "$max_distinct" "$max_prunes" "${module:-}" || true
 	done < <(grep -vE '^(#|$)' "$BOUNDS_TSV")
+
+	# Counterexample regressions: each NEG_*.cfg must keep failing, with
+	# exactly the property it pins (negatives.tsv).
+	local neg property
+	while read -r neg module property; do
+		[ -n "$neg" ] || continue
+		run_negative "$neg" "$module" "$property" || true
+	done < <(negative_rows)
 
 	local end
 	end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -225,7 +339,7 @@ main() {
 		echo "LANE FAILURE: ${FAILURES} model(s) failed — see ${OUT_DIR}/ for the full TLC logs"
 		exit 1
 	fi
-	echo "LANE PASS: all models clean, state-space bounds verified"
+	echo "LANE PASS: all models clean, state-space bounds verified, every counterexample regression still fails as pinned"
 }
 
 main

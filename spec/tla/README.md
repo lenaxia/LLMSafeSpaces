@@ -10,6 +10,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
+| `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
 
@@ -19,6 +20,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropaga
 java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
+java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
+java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -59,6 +62,14 @@ machine-checked in CI:
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
   | `MC_TurnLifecycle` | 141,689 | 185,000 | 1,000 |
+  | `MC_ImageBuildLifecycle_Poll` | 136,440 | 180,000 | 100 |
+  | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
+  | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
+  | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+
+  A row's optional fifth column names the module when several configs check
+  one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
+  omitted, the module is the `MC_<Model>` stem.
 
   - `distinct` drift (a run's count ≠ the documented count) = the docs are
     stale — update the TSV row AND this README table in the same PR; the lane
@@ -76,6 +87,14 @@ machine-checked in CI:
   must have a `models.tsv` row and every row a live cfg + module; a cfg
   without a `CONSTRAINT` line is an unbounded model and fails the lane before
   any check runs. A new model without a bounds row cannot sneak into CI.
+- **Counterexample regressions stay red** — every `NEG_*.cfg` is an EXPECTED
+  violation pinned in `spec/tla/negatives.tsv` (config, module, property).
+  The lane runs each and passes it only if TLC exits 12/13 with exactly one
+  violation, of the pinned property; a NEG config that passes, fails on
+  another property, or errors out fails the lane. The set is closed the same
+  way (every `NEG_*.cfg` needs a row; every row a live cfg, module,
+  `CONSTRAINT`, and the pinned property listed in the cfg). `Buggy_*.cfg`
+  files stay outside the lane (hand-run, one invariant at a time).
 
 
 ### The checker jar (vendored, immutable)
@@ -888,6 +907,216 @@ the strict environment):
 
 The preemption PR-3 wants doesn't need the session lock: the admission lock only blocks
 starting a NEW turn, so the abort still preempts the running one.
+
+## ImageBuildLifecycle.tla — the image factory's provider-agnostic build lifecycle
+
+The formal leg of the image-factory provider design (`01-design.md` §7,
+story S0; the prototype lived outside the repo and is ported here). It lands
+**before** the providers: the `buildsvc` state machine (S2/S3b) is this
+module's core actions with the same guards, and the `providertest`
+conformance suite (S1) replays its traces. **A change to the lifecycle
+changes this model first** — a PR that adds a state or transition to
+`buildsvc` without touching `ImageBuildLifecycle.tla` is out of process.
+
+**Design source (out-of-repo).** Every `§` reference in this section, the
+module header, the cfg headers and the S0 worklog refers to the image-factory
+provider design `01-design.md` ("Image Factory on EKS — provider interface,
+`codebuild-ecr`, and the ECR deployment path", approved 2026-12-27). It is
+not yet in `design/`: it lives in the orchestrator's workspace
+(`/workspace/image-factory/01-design.md`), and the in-repo image-factory
+designs (0046–0048) number their sections differently. The sections cited
+here: §3.5 completion delivery + `buildsvc.apply`, §3.8 `buildsvc`
+responsibilities + the status mapping, §3.9 the conformance suite, §3.11 the
+multi-arch contract, §4/§5 the two providers, §7 this model, §8 the stories.
+The tables below are self-contained: each row names the code path or the
+behaviour, not only a section number. When the design lands in `design/`,
+replace this paragraph with its path.
+
+Four actors share one content key (the worst case: coalescing raced,
+retries and adopt-existing all contend for one immutable tag):
+
+| Actor | State | Actions |
+|---|---|---|
+| core (API) | `core[b] ∈ {none, dispatching, abandoned, dispatched, verifying, succeeded, failed, cancelled, timed_out}`, `published[b]`, `wsRefs`, `up`, `crashes` | `StartDispatch`, `DispatchCall`, `Commit`, `Abandon`, `Deliver` (push) / `PollStatus` (poll) → `Observe`, `Verify`, `Cancel`, `Timeout`, `AdoptExisting`, `Launch`, `Crash`, `Recover` |
+| backend | `runs[b]`, `be[b] ∈ {idle, running, succeeded, failed, stopped}`, `arch[b][a]`, `stopReq[b]` | `ArchPush`, `ArchFail`, `Merge` (final tag only after every arch; immutable-tag conflict → failed), `FaultyMerge` (success after pushing one arch or none), `BackendFail`, `BackendStop` |
+| registry | `reg` (absent, or the platform set of the tag's index — immutable once written), `regUp` | `RegDown`, `RegRecover` |
+| channel | `msgs`, `sent[b]` (delivery does not consume: duplicates and reordering are free) | `SendCallback`, `LoseCallback` |
+
+Constants pick the provider shape (`Push`, `Poll`, `Strict`) and switch each
+core defense on or off (`Deadline`, `Adopt`, `VerifyGate`, `Guarded`), so
+one module both proves the design and reproduces the bugs it removes.
+**`FaultyProvider = TRUE` in every lane config**: the proofs do not assume an
+honest provider (pinned by `TestImageBuildLifecycle_ProofsAssumeAFaultyProvider`).
+
+### What the lane checks (TLC-complete, tla2tools v1.8.0, 1 worker)
+
+| Config | Shape | Builds | Checks | Distinct | `max_distinct` | Prunes |
+|---|---|---|---|---|---|---|
+| `MC_ImageBuildLifecycle_Poll` | codebuild-ecr: Poll, Strict, Deadline, Adopt, VerifyGate, Guarded, FaultyProvider; `MaxCrashes = 1`; `SYMMETRY` | 2 | 7 invariants + `TerminalAbsorbing` | 136,440 | 180,000 | 0 (allowance 100) |
+| `MC_ImageBuildLifecycle_Push` | github-runner after S3b: Push, OutcomeOnly, Deadline, VerifyGate, Guarded, FaultyProvider; `MaxCrashes = 0`; `SYMMETRY` | 2 | 7 invariants + `TerminalAbsorbing` | 1,088,218 | 1,420,000 | 0 (allowance 100) |
+| `MC_ImageBuildLifecycleLive_Poll` | as Poll, `MaxCrashes = 1`, no symmetry | 1 | 7 invariants + `TerminalAbsorbing`, `EveryBuildTerminates`, `BackendRunsEnd` | 1,264 | 1,700 | 0 (allowance 100) |
+| `MC_ImageBuildLifecycleLive_Push` | as Push, `MaxCrashes = 1`, no symmetry | 1 | 7 invariants + `TerminalAbsorbing`, `EveryBuildTerminates`, `BackendRunsEnd` | 5,944 | 7,800 | 0 (allowance 100) |
+
+The four configs check one module, so their `models.tsv` rows carry the
+optional `module` column (`ImageBuildLifecycle`). The `CONSTRAINT`
+(`crashes ≤ MaxCrashes`) never prunes: the bound is also an action guard,
+every action is guarded, and the backend's non-terminal states are finite, so
+no clock is needed. Liveness runs use one build (the properties are
+per-build; symmetry is unsound with liveness). Safety runs use two builds
+sharing the content key, where the cross-build races live.
+
+**The properties** (design §7.2):
+
+| Property | Kind | Statement |
+|---|---|---|
+| `NoWorkspaceOnUnsucceeded` | invariant | Every build a workspace references is `succeeded`. |
+| `PublishedIsMultiArch` | invariant | `published[b] > 0 ⇒` the tag's index holds every platform in `Arches` — **the owner's multi-arch ruling** (design §3.11), against a provider that lies. |
+| `PublishAtMostOnce` | invariant | The image ref is written at most once per build. |
+| `PublishOnlyOnSuccess` | invariant | `published[b] > 0 ⇒ core[b] = succeeded`. |
+| `CancelledNeverPublishes` | invariant | `core[b] ∈ {cancelled, timed_out, failed} ⇒ published[b] = 0`. |
+| `StrictOneRun` | invariant | Under `Strict`, one backend run per BuildID however Dispatch is retried. The model's share of this is that no core path re-dispatches an abandoned BuildID; within the window, the backend's idempotency token absorbs the retry (`DispatchCall` stutters). |
+| `TerminalAbsorbing` | action property | Terminal rows never change state. |
+| `EveryBuildTerminates` | liveness | `core[b] ∈ {dispatched, verifying} ~> core[b] ∈ Terminal`. |
+| `BackendRunsEnd` | liveness | `be[b] = running ~> be[b]` terminal — including an orphan run from an abandoned dispatch, and a run the core cancelled. |
+
+Fairness is the world's, never the adversary's: the backend progresses or
+its own timeout fires (`WF BackendFail/BackendStop`), the API recovers, the
+reconciler ticks (`SF PollStatus/Verify/Timeout`), the registry recovers, the
+save request finishes its dispatch. Callbacks get **no** fairness and may be
+lost forever.
+
+**The Push safety trim (`MaxCrashes = 0`).** With `MaxCrashes = 1` the Push
+safety config is 3,013,762 distinct (~3.3 min on 1 worker locally; the lane
+runs TLC single-worker under a 600 s per-model guard, and CI runners are
+slower). With 0 it is 1,088,218 (~75 s). Nothing is lost: a crash's only
+effect on the core is to abandon uncommitted dispatches, which `Abandon`
+already reaches build by build (with `stop = FALSE`), and callbacks persist
+across it (`Deliver` needs `up`; `msgs` is untouched). The crash
+interleavings stay checked in `MC_ImageBuildLifecycle_Poll` (2 builds) and in
+both Live configs. This is the trade-off the design (§7.3) left to S0.
+
+**Ported vs the §7 prototype.** Two changes, both making the model match
+`buildsvc` more closely (state counts therefore differ from the design's
+§7.3 table, which was the prototype run):
+
+- `Abandon(b)` is new: a save request gives up without a crash — Dispatch
+  returned an error (503; Strict retries exhausted), or Dispatch succeeded and
+  the commit lost the coalescing race, so the core cancels the run it just
+  started (cancel-on-conflict, `handlers/imagefactory_create.go:296-311`). The
+  prototype reached `abandoned` only through `Crash`.
+- `DispatchCall` states the idempotency regime in the action (a Strict retry
+  returns the same run: `runs` unchanged) instead of capping it with a
+  constant, so `StrictOneRun` is checked against the action rather than
+  implied by a bound. Same reachable states.
+- `Deliver`/`LoseCallback` take `(b, o)` instead of a message record, so
+  traces name them (`Deliver(b1,"failed")` rather than TLC's anonymous `Next`).
+  Same transitions.
+
+**Coverage** (TLC `-coverage`, `new distinct : evaluated`): every action fires
+into new states in some lane config. In `MC_ImageBuildLifecycle_Poll`:
+`AdoptExisting` 10:18, `Abandon` 2,419:49,244, `PollStatus` 1,694:16,224,
+`Verify` 866:4,134, `Cancel` 899:32,448, `Timeout` 935:32,448, `Launch`
+147:1,264, `Crash` 18,836:49,384, `Merge` 598:3,424, `FaultyMerge`
+5,192:27,392. In `MC_ImageBuildLifecycle_Push`: `Deliver` 17,454:76,048,
+`SendCallback` 143,717:567,960, `LoseCallback` 171,189:689,464, `Verify`
+8,915:38,824, `FaultyMerge` 29,024:99,264. The zeros are by shape:
+`AdoptExisting` in Push (`Adopt = FALSE`) and in Live (one build: no earlier
+build can have written the tag), `PollStatus` in Push, the callback actions
+in Poll, `Crash`/`Recover` in Push safety. `RegRecover` adds no new
+fingerprint (it returns to a state `RegDown` left) but is evaluated
+everywhere.
+
+### Counterexample regressions — `NEG_*.cfg` (`negatives.tsv`)
+
+Each `NEG_*.cfg` removes **one** defense and must keep **failing** with the
+property it pins: TLC exits 12/13 and reports exactly one violation, of that
+property. The lane is red if a NEG config passes, fails on another property,
+or errors out (failure mode 7 of `run-tlc-lane.sh`; pinned by
+`TestLane_NegativeFailureModes` and `TestNegativesTSV_*`). Each NEG cfg checks
+only `TypeOK` plus its pinned property, so the reported violation is
+deterministic; the set is closed like `models.tsv` (every `NEG_*.cfg` has a
+row; every row has a live cfg and module, a `CONSTRAINT`, and lists the
+property it pins).
+
+| Config | Pinned property | Defense removed | Shortest trace TLC finds | Why the design has the defense |
+|---|---|---|---|---|
+| `NEG_NoVerifyGate` | `PublishedIsMultiArch` | `VerifyGate = FALSE` (Poll shape, FaultyProvider) | StartDispatch → DispatchCall → Commit → **FaultyMerge** (nothing pushed, success reported) → PollStatus: published with no complete index | the multi-arch check is the core's, never the provider's (§3.11) |
+| `NEG_Unguarded` | `TerminalAbsorbing` | `Guarded = FALSE` (Push shape, honest provider) — today's `TransitionBuildSucceeded`, `database/imagefactory.go:931-950` | StartDispatch → DispatchCall → Commit → **Cancel** → BackendFail → SendCallback → **Deliver(b1,"failed")**: the cancelled row moves | every transition is one guarded UPDATE (§3.5 step 4) |
+| `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
+| `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
+
+### `buildsvc` transition → model action
+
+The DB-side form is §3.8's: `verifying` = `dispatched` +
+`verify_pending_since IS NOT NULL`; `cancelled`/`timed_out` = `failed` +
+`failure_class`. Each guarded UPDATE's `WHERE` is the action's enabling
+condition.
+
+| `buildsvc` transition (design §3.5/§3.8) | Model action |
+|---|---|
+| `Start`: AdoptExisting — `ResolveImage` + `VerifyMultiArch` find a complete tag ⇒ success without a build | `AdoptExisting(b)` (needs `regUp`; with the gate, only a complete index) |
+| `Start`: AdoptExisting finds nothing / incomplete / registry down ⇒ dispatch anyway | `StartDispatch(b)` (AdoptExisting not enabled) |
+| `Start`: render → `provider.Dispatch` (dispatch-before-commit, 0046 #17) | `StartDispatch(b)` → `DispatchCall(b)` |
+| `Start`: Strict retry on `ErrTransient` with the same BuildID | `DispatchCall(b)` again (Strict: same run, stutter; OutcomeOnly: second run) |
+| `Start`: Dispatch error (transient exhausted, quota, unauthorized, invalid) ⇒ 503, request abandoned | `Abandon(b)` with `stop = FALSE` |
+| `Start`: commit the row (`status='dispatched'`, `provider_ref`, `deadline_at`, `next_poll_at`) | `Commit(b)` |
+| `Start`: commit conflict ⇒ `provider.Cancel(ref)` (cancel-on-conflict) | `Abandon(b)` with `stop = TRUE` (`stop = FALSE` for an empty Ref: github-runner) |
+| API restart between Dispatch and commit | `Crash` (dispatching → abandoned, run orphaned) → `Recover` |
+| `OnCallback` → `VerifyCallback` → `apply` | `Deliver(b, o)` → `Observe(b, o)` |
+| reconciler tick → `Status` → `apply` | `PollStatus(b)` → `Observe(b, be[b])` |
+| `apply`: non-terminal observation ignored | no step (stutter) |
+| `apply`: guarded no-op (zero rows: another path won) | `Observe` not enabled (`movable` false under `Guarded`) |
+| `apply` step 2: `PhaseSucceeded` ⇒ guarded set `verify_pending_since` | `Observe(b, "succeeded")`: `dispatched → verifying` |
+| `apply` steps 2–4: `ResolveImage` + `VerifyMultiArch` OK ⇒ guarded `succeeded` + `image_ref` | `Verify(b)`, complete branch (`Publish`) |
+| `apply` step 2: `ErrImageNotFound` / `ErrIncompleteImage` ⇒ `failed`/`infra` | `Verify(b)`, incomplete/absent branch |
+| `apply` step 2: `ErrRegistryUnavailable` ⇒ stays verify-pending; reconciler retries (push providers too) | `Verify(b)` disabled while `~regUp`; `RegRecover` + `SF Verify` |
+| `apply`: `PhaseFailed` (class `build`/`infra`, incl. the backend's own timeout) ⇒ guarded `failed` | `Observe(b, "failed")` (from `BackendFail`) |
+| `apply`: `PhaseCancelled` ⇒ guarded `cancelled` | `Observe(b, "stopped")` (from `BackendStop`) |
+| user/admin cancel ⇒ guarded `cancelled`, then `provider.Cancel` | `Cancel(b)` (sets `stopReq`) |
+| reconciler deadline (`deadline_at` passed) ⇒ `Cancel` + `PhaseTimedOut` | `Timeout(b)` (only with `Deadline`) |
+| reconciler: `ErrBuildNotFound` ×3 ⇒ `failed`/`infra`; non-active provider row past `2 × max(MaxBuildDuration, 2h)` ⇒ `failed`/`infra` | abstracted: a core-side in-flight → terminal-non-success guarded transition without publish — `Timeout(b)`'s shape (the extra `StopBuild` only constrains the backend; `BackendFail` stays enabled) |
+| workspace resolve reads a `succeeded` build's `image_ref` | `Launch(b)` |
+| step 5: LLM explainer / fixed explanation | not a state transition (side effect of the `failed` write) |
+
+### §3.9 conformance case → model trace
+
+The `providertest` suite (S1) names each case after the trace it replays.
+
+| Conformance case (§3.9) | Model trace / action | Suite test name |
+|---|---|---|
+| Happy path | StartDispatch → DispatchCall → Commit → ArchPush ×2 → Merge → (PollStatus \| SendCallback → Deliver) → Verify (complete) → Launch | `TestTrace_HappyPath` |
+| Failure (`build` / `infra`) | … → ArchFail → BackendFail → (PollStatus \| Deliver(b,"failed")) → `failed` | `TestTrace_BackendFails` |
+| Timeout (Hang + deadline) | … → Commit → (no backend step) → Timeout → BackendStop. Push-only with `MaxBuildDuration = 0`: `NEG_PushNoDeadline` (stays non-terminal) | `TestTrace_HangThenDeadline`, `TestTrace_PushNoDeadlineStaysOpen` |
+| Cancel | Commit → Cancel → BackendStop. Cancel when terminal: `Cancel` not enabled (nil, no transition). Unknown/empty Ref: `Abandon` with `stop = FALSE` / Cancel without a backend effect | `TestTrace_CancelWhileRunning` |
+| Duplicate dispatch | DispatchCall → DispatchCall: Strict stutters (`StrictOneRun`); OutcomeOnly `runs = 2`, one terminal transition (`TerminalAbsorbing`, guarded `Observe`) | `TestTrace_DuplicateDispatch` |
+| Lost completion | SendCallback → LoseCallback. Poll: PollStatus still observes `be` (recovered). Push: only Timeout ends it (`NEG_PushNoDeadline` without) | `TestTrace_LostCompletion` |
+| Registry-read failure | Observe(succeeded) → RegDown → (Verify disabled: stays `verifying`) → RegRecover → Verify | `TestTrace_RegistryDownDuringVerify` |
+| Multi-arch: one arch pushed / plain manifest / missing child / nothing pushed | ArchPush(amd64) → FaultyMerge → PollStatus → Verify → `failed`, never published (`PublishedIsMultiArch`; `NEG_NoVerifyGate` without the gate). A missing child = a platform absent from `reg`; a plain manifest or nothing pushed = an incomplete or absent `reg` | `TestTrace_OneArchSuccessRejected` |
+| Multi-arch: attestations | not a lifecycle trace: `reg` is the set of **real** platforms (attestations excluded by construction); pinned by `VerifyMultiArch` table tests (S1) | — |
+| Multi-arch: capability | input-side: `Arches` is the fixed `RequiredPlatforms`; `provider.New`'s capability check (S3b) | — |
+| Cancel races completion | Commit → ArchPush ×2 → Merge → Cancel → PollStatus / Deliver(succeeded): `Observe` not enabled, nothing published; the unguarded counterpart is `NEG_Unguarded`'s trace | `TestTrace_CancelThenLateSuccess` |
+| API restart mid-build | After Commit: Crash → Recover, the row (core state) survives and the build terminates. Before Commit: Crash abandons the dispatch; the orphan run ends (`BackendRunsEnd`) and is never published | `TestTrace_RestartMidBuild`, `TestTrace_CrashBetweenDispatchAndCommit` |
+| Error taxonomy | Dispatch errors: `Abandon` (`stop = FALSE`); `ErrRegistryUnavailable` vs `ErrImageNotFound`: `regUp = FALSE` (Verify waits) vs `reg` absent (Verify fails) | `TestTrace_DispatchErrorAbandons` |
+| Push auth (wrong token; replay after terminal) | A rejected callback never reaches `apply` (no step). A replay is re-delivery (`msgs` is not consumed) of a terminal build: guarded `Observe` not enabled; `NEG_UnguardedPublish` is the unguarded replay | `TestTrace_ReplayAfterTerminal` |
+| Config | startup only (`provider.New`, no lifecycle state) | — |
+| Isolation | startup only (`Deps.Getenv`) | — |
+
+### Modeling choices (documented abstractions)
+
+- **One content key** for all builds: the worst case for the immutable tag
+  (adopt, duplicate content, a faulty earlier build blocking a later merge).
+- **The tag's index is a platform set.** Present children only; a missing
+  child manifest is a missing platform; attestation entries are not
+  platforms. Digests are not modelled (the registry's digest is
+  authoritative; the cross-check is S4's unit test).
+- **OutcomeOnly's second run** increments `runs` but shares the build's one
+  backend lifecycle and callback (`sent`): content addressing makes its push
+  identical, and the guarded transition makes its outcome irrelevant once the
+  first one landed. A second, *differently-ending* callback is not explored.
+- **The backend's own timeout and infra faults** are `BackendFail` (a
+  `failed` observation, class `timeout`/`infra` in code).
+- **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
+  fairness ("a deadline eventually passes").
 
 ## Scope notes
 
