@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -147,8 +148,17 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			if errors.IsAlreadyExists(err) {
 				return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
 			}
+			if isPodAdmissionRefusal(err) {
+				// The apiserver REFUSED the pod (LimitRange max, quota,
+				// a policy webhook): a spec/cluster mismatch no retry
+				// fixes by itself. Surface the apiserver's own words on
+				// the workspace (the API's create-wait returns them) and
+				// back off instead of hot-looping the same refusal.
+				return r.recordPodCreateRefused(ctx, workspace, err)
+			}
 			return ctrl.Result{}, err
 		}
+		r.clearPodCreateFailed(workspace)
 		workspace.Status.PodName = pod.Name
 		workspace.Status.PodNamespace = pod.Namespace
 		// #1746: the build applied the currently desired agentd digest —
@@ -469,4 +479,58 @@ func initContainerDuration(pod *corev1.Pod, name string) time.Duration {
 		return d
 	}
 	return 0
+}
+
+// podCreateRefusedRequeue paces re-attempts after an admission refusal
+// (the spec or the namespace policy must change first; a var for tests).
+var podCreateRefusedRequeue = 30 * time.Second
+
+// podCreateFailedMessageMax bounds the persisted apiserver message.
+const podCreateFailedMessageMax = 1024
+
+// isPodAdmissionRefusal reports whether a pod create failed because the
+// apiserver refused the object (admission/validation), as opposed to a
+// transient transport or conflict error.
+func isPodAdmissionRefusal(err error) bool {
+	return errors.IsForbidden(err) || errors.IsInvalid(err) || errors.IsBadRequest(err)
+}
+
+// recordPodCreateRefused persists the PodCreateFailed condition with the
+// apiserver's message (2026-12-27 e845e1d1: "maximum cpu usage per
+// Container is 2, but limit is 4" reached nobody — the UI showed
+// "Creating" and the API a generic workspace_timeout).
+func (r *WorkspaceReconciler) recordPodCreateRefused(ctx context.Context, ws *v1.Workspace, cause error) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	msg := cause.Error()
+	if len(msg) > podCreateFailedMessageMax {
+		msg = msg[:podCreateFailedMessageMax]
+	}
+	reason := string(errors.ReasonForError(cause))
+	if reason == "" {
+		reason = "AdmissionRejected"
+	}
+	logger.Info("Workspace pod refused by the apiserver; surfacing on status", "reason", reason, "message", msg)
+	r.setCondition(ws, v1.WorkspaceConditionPodCreateFailed, "True", reason, msg)
+	ws.Status.Message = "pod creation refused: " + msg
+	if err := r.Status().Update(ctx, ws); err != nil {
+		recordStatusUpdateConflictOnError("handleCreating_pod_create_refused", err)
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: podCreateRefusedRequeue}, nil
+}
+
+// clearPodCreateFailed flips a True PodCreateFailed condition to False on
+// the in-memory object (persisted by the caller's status write) and drops
+// the refusal status message.
+func (r *WorkspaceReconciler) clearPodCreateFailed(ws *v1.Workspace) {
+	for i := range ws.Status.Conditions {
+		c := &ws.Status.Conditions[i]
+		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" {
+			r.setCondition(ws, v1.WorkspaceConditionPodCreateFailed, "False", "PodCreated", "workspace pod created")
+			if strings.HasPrefix(ws.Status.Message, "pod creation refused: ") {
+				ws.Status.Message = ""
+			}
+			return
+		}
+	}
 }
