@@ -13,6 +13,7 @@ package local_test
 // pinned too.
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,20 +23,33 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// fakeKubectl serves the CRD from a state file. On "patch crd" it PARSES
+// the JSON-patch body and applies each op's path and value to the state
+// with jq, so a wrong version index or path lands on the wrong node and
+// the script's own verify read catches it. FAKE_PATCH_NOOP=1 models an
+// apiserver that accepts the patch but does not apply it, to exercise the
+// verify branch.
 const fakeKubectl = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 args=" $* "
 if [[ "$args" == *" get nodes "* ]]; then printf '%s' "$FAKE_NODE_ARCH"; exit 0; fi
 if [[ "$args" == *" patch crd "* ]]; then
-  # apply the replace to the state file so the post-patch read sees it
-  jq --arg v "$FAKE_NODE_ARCH" '.spec.versions |= map(if .name=="v1" then .schema.openAPIV3Schema.properties.spec.properties.architecture.default=$v else . end)' "$FAKE_CRD" > "$FAKE_CRD.new" && mv "$FAKE_CRD.new" "$FAKE_CRD"
+  [[ -n "${FAKE_PATCH_NOOP:-}" ]] && exit 0
+  body=""; prev=""
+  for a in "$@"; do [[ "$prev" == "-p" ]] && body="$a"; prev="$a"; done
+  jq --argjson ops "$body" '
+    reduce $ops[] as $op (.;
+      ($op.path | ltrimstr("/") | split("/") | map(if test("^[0-9]+$") then tonumber else . end)) as $p
+      | if $op.op == "replace" and (getpath($p) != null) then setpath($p; $op.value)
+        else error("patch path does not exist: \($op.path)") end)' "$FAKE_CRD" > "$FAKE_CRD.new" || exit 1
+  mv "$FAKE_CRD.new" "$FAKE_CRD"
   exit 0
 fi
 if [[ "$args" == *" get crd "* ]]; then cat "$FAKE_CRD"; exit 0; fi
 exit 1
 `
 
-func runArchPin(t *testing.T, nodeArch string, crdJSON []byte) (rc int, out string, calls []string) {
+func runArchPin(t *testing.T, nodeArch string, crdJSON []byte, extraEnv ...string) (rc int, out string, calls []string) {
 	t.Helper()
 	for _, bin := range []string{"bash", "jq"} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -54,6 +68,7 @@ func runArchPin(t *testing.T, nodeArch string, crdJSON []byte) (rc int, out stri
 	cmd := exec.Command("bash", "../hack/kind-pin-workspace-arch.sh", "kind-x")
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"),
 		"FAKE_LOG="+logPath, "FAKE_CRD="+crdPath, "FAKE_NODE_ARCH="+nodeArch)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	b, err := cmd.CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); ok {
 		rc = ee.ExitCode()
@@ -96,7 +111,7 @@ func TestKindArchPin_PatchesTheShippedDefaultToTheNodeArch(t *testing.T) {
 	if patch == "" {
 		t.Fatalf("amd64 nodes + arm64 default must patch the CRD; calls=%v", calls)
 	}
-	for _, want := range []string{"--context kind-x", `"op":"replace"`, `/schema/openAPIV3Schema/properties/spec/properties/architecture/default`, `"value":"amd64"`} {
+	for _, want := range []string{"--context kind-x", `"op":"replace"`, `"path":"/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/architecture/default"`, `"value":"amd64"`} {
 		if !strings.Contains(patch, want) {
 			t.Errorf("patch must carry %q: %s", want, patch)
 		}
@@ -126,6 +141,47 @@ func TestKindArchPin_LoudWhenTheSchemaMoved(t *testing.T) {
 	}
 }
 
+// TestKindArchPin_TargetsTheV1IndexNotSlotZero: with v1 at index 1 (behind
+// a served v1alpha1), the patch must target /spec/versions/1/… and the
+// v1 default must change. The fake applies the patch body literally, so
+// a hard-coded 0 lands on v1alpha1 and the verify read fails.
+func TestKindArchPin_TargetsTheV1IndexNotSlotZero(t *testing.T) {
+	var crd map[string]any
+	if err := json.Unmarshal(shippedCRDJSON(t), &crd); err != nil {
+		t.Fatal(err)
+	}
+	spec := crd["spec"].(map[string]any)
+	versions := spec["versions"].([]any)
+	alpha, _ := json.Marshal(versions[0])
+	var alphaV map[string]any
+	_ = json.Unmarshal(alpha, &alphaV)
+	alphaV["name"] = "v1alpha1"
+	spec["versions"] = append([]any{alphaV}, versions...)
+	raw, _ := json.Marshal(crd)
+	rc, out, calls := runArchPin(t, "amd64", raw)
+	if rc != 0 {
+		t.Fatalf("rc=%d out=%s calls=%v", rc, out, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `"path":"/spec/versions/1/schema/`) {
+		t.Fatalf("the patch must target v1's index (1), got: %s", joined)
+	}
+}
+
+func TestKindArchPin_GuardBranchesAreLoud(t *testing.T) {
+	crd := shippedCRDJSON(t)
+	if rc, out, _ := runArchPin(t, "ppc64le", crd); rc == 0 || !strings.Contains(out, "unsupported node architecture 'ppc64le'") {
+		t.Errorf("an unsupported node arch must fail loudly (rc=%d): %s", rc, out)
+	}
+	noV1 := strings.Replace(string(crd), `"name":"v1"`, `"name":"v2"`, 1)
+	if rc, out, _ := runArchPin(t, "amd64", []byte(noV1)); rc == 0 || !strings.Contains(out, "has no v1 version") {
+		t.Errorf("a CRD with no v1 version must fail loudly (rc=%d): %s", rc, out)
+	}
+	if rc, out, _ := runArchPin(t, "amd64", crd, "FAKE_PATCH_NOOP=1"); rc == 0 || !strings.Contains(out, "patch did not take") {
+		t.Errorf("a patch the apiserver did not apply must fail the verify (rc=%d): %s", rc, out)
+	}
+}
+
 // TestKindArchPin_WiredIntoTheKindLanes: every kind lane that installs
 // the chart and creates default workspaces runs the pin after the helm
 // install and before the first workspace.
@@ -147,11 +203,35 @@ func TestKindArchPin_WiredIntoTheKindLanes(t *testing.T) {
 			t.Errorf("%s: the arch pin must run after the helm install and before 'Wait for rollout' (pin=%d install=%d rollout=%d)", wf, pin, install, rollout)
 		}
 	}
-	raw, err := os.ReadFile("bootstrap.sh")
+	// Script-driven kind lanes: the pin must follow the chart install and
+	// precede the first workspace apply.
+	for _, sc := range []struct{ path, install, firstWorkspace string }{
+		{"bootstrap.sh", `upgrade --install "${RELEASE_NAME}"`, `ok "LLMSafeSpaces installed"`},
+		{"s5-overlay-validation.sh", `helm upgrade --install "$RELEASE" helm`, "apply_workspace() {"},
+		{"../scripts/us2-kind-integration.sh", `helm upgrade --install "$RELEASE" helm`, "kind: Workspace"},
+	} {
+		raw, err := os.ReadFile(sc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(raw)
+		pin := strings.Index(s, "hack/kind-pin-workspace-arch.sh")
+		install := strings.Index(s, sc.install)
+		first := strings.Index(s, sc.firstWorkspace)
+		if pin < 0 || install < 0 || first < 0 || pin < install || pin > first {
+			t.Errorf("%s: the arch pin must run after the chart install and before the first workspace (pin=%d install=%d first=%d)", sc.path, pin, install, first)
+		}
+	}
+	// workspace-lifecycle-skew-e2e.sh is deliberately NOT wired. It
+	// installs the LEGACY Workspace CRD, whose default is amd64, and LC-K4
+	// applies the current CRD only to an already-created workspace. Pin
+	// that premise, so a future switch to the current CRD forces the
+	// wiring.
+	legacy, err := os.ReadFile("../controller/internal/workspace/testdata/legacycrd/workspaces.llmsafespaces.dev.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `hack/kind-pin-workspace-arch.sh" "kind-${CLUSTER_NAME}"`) {
-		t.Errorf("local/bootstrap.sh (make demo / dev kind) must run the arch pin after its helm install")
+	if !strings.Contains(string(legacy), `default: "amd64"`) {
+		t.Errorf("the lifecycle lane's legacy CRD no longer defaults amd64 — wire hack/kind-pin-workspace-arch.sh into scripts/workspace-lifecycle-skew-e2e.sh")
 	}
 }

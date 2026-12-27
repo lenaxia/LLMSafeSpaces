@@ -93,3 +93,34 @@ test.sh Test 4 reaches Active.
 - `local/bootstrap.sh`
 - `CHANGELOG.md`
 - `worklogs/NNNN_2026-12-27_kind-pin-workspace-arch.md` (new)
+
+---
+
+## Addendum: review round 1
+
+- **robustness, uncovered lanes.** Wired the pin into
+  `local/s5-overlay-validation.sh` (after its chart install, before
+  `apply_workspace`) and `scripts/us2-kind-integration.sh` (after its
+  install). `scripts/workspace-lifecycle-skew-e2e.sh` is deliberately
+  left unwired:
+  - it installs the legacy Workspace CRD
+    (`testdata/legacycrd/…`, `default: "amd64"`);
+  - LC-K4 applies the current CRD only to an already-created workspace;
+  - the lane stayed green after #2538 (run 52128435357, 15:13Z, about 10h
+    after the 04:55Z merge).
+  The pin now asserts the legacy CRD's amd64 default, so a switch to the
+  current CRD forces the wiring.
+- **test-integrity, guard branches.**
+  - The fake kubectl now parses the JSON-patch body and applies each
+    op's path with jq, and errors on a non-existent path.
+  - `FAKE_PATCH_NOOP=1` models an apiserver that accepts the patch but
+    does not apply it.
+  - New tests:
+    - `TestKindArchPin_GuardBranchesAreLoud`: ppc64le, a v2-only CRD,
+      and a patch that did not take are each loud with rc≠0.
+    - `TestKindArchPin_TargetsTheV1IndexNotSlotZero`: v1 sits behind a
+      v1alpha1, so the patch must hit `/spec/versions/1/…`.
+  - The arm64 test asserts the full path.
+  - Revert demonstration (scratch, restored): with the index hard-coded
+    to 0, the v1-index test goes red with
+    "patch did not take (default='arm64')".
