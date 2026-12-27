@@ -52,6 +52,22 @@ var agentdServerGeneration atomic.Bool
 // pod wiring (main + sidecar) right after the OpenCodeClient
 // construction; returns when definitive or when the bound elapses
 // (180s — a degraded boot stays V1 and logs loud).
+// Generation-resolution tunables (vars so tests can shorten them).
+var (
+	// generationPollEvery is the boot resolver's probe cadence.
+	generationPollEvery = 500 * time.Millisecond
+	// generationV1Confirm is how long V1 evidence must hold, unbroken,
+	// before the boot resolver latches V1. A 2.x server can answer its
+	// boot window with the same shape (the 2026-12-27 e845e1d1
+	// incident: a 2.5.1 server latched V1 the second it started), so
+	// one answer is never enough; a 2.x JSON answer latches at once.
+	generationV1Confirm = 10 * time.Second
+	// generationV1ReverifyEvery is the V1-latched re-verify cadence:
+	// a V1 latch is re-checked for the life of the process and flips
+	// to 2.x the moment /api/info answers a versioned JSON body.
+	generationV1ReverifyEvery = 30 * time.Second
+)
+
 func pinServerGenerationWhenKnown(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) {
 	if client == nil {
 		return
@@ -59,27 +75,39 @@ func pinServerGenerationWhenKnown(ctx context.Context, client *OpenCodeClient, l
 	if lg == nil {
 		lg = zap.NewNop()
 	}
-	const (
-		pollEvery = 500 * time.Millisecond
-		bound     = 180 * time.Second
-	)
+	const bound = 180 * time.Second
+	pollEvery := generationPollEvery
 	deadline := time.Now().Add(bound)
+	var v1Since time.Time
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if v2, definitive := probeServerGeneration(ctx, client); definitive {
-			client.withServerGeneration(v2)
-			agentdServerGeneration.Store(v2)
-			if v2 {
-				lg.Info("opencode server generation resolved: 2.x HttpApi (the /api/* routes are live)")
-			} else {
-				lg.Info("opencode server generation resolved: 1.x (V1 routes — the mixed-fleet posture)")
-			}
+		v2, definitive := probeServerGeneration(ctx, client)
+		switch {
+		case definitive && v2:
+			client.withServerGeneration(true)
+			agentdServerGeneration.Store(true)
+			lg.Info("opencode server generation resolved: 2.x HttpApi (the /api/* routes are live)")
 			return
+		case definitive:
+			if v1Since.IsZero() {
+				v1Since = time.Now()
+			}
+			if time.Since(v1Since) >= generationV1Confirm {
+				client.withServerGeneration(false)
+				agentdServerGeneration.Store(false)
+				lg.Info("opencode server generation resolved: 1.x (V1 routes — the mixed-fleet posture); re-verified for the process lifetime",
+					zap.Duration("confirmedOver", generationV1Confirm))
+				return
+			}
+		default:
+			// Indefinite (transport failure, 5xx boot window): V1
+			// evidence must be UNBROKEN to count.
+			v1Since = time.Time{}
 		}
 		if time.Now().After(deadline) {
-			lg.Error("opencode server generation unresolved after the boot bound — staying V1-latched (the mixed-fleet default; the dual-stack arms take V1 routes against a 2.x server, degraded: tracker/resume/compact will fail until a restart)",
+			lg.Error("opencode server generation unresolved after the boot bound — staying V1-latched (the mixed-fleet default; the dual-stack arms take V1 routes against a 2.x server, degraded until the lifetime re-verify sees 2.x)",
 				zap.Duration("bound", bound))
 			return
 		}
@@ -89,4 +117,41 @@ func pinServerGenerationWhenKnown(ctx context.Context, client *OpenCodeClient, l
 		case <-time.After(pollEvery):
 		}
 	}
+}
+
+// reverifyServerGenerationWhileV1 keeps re-checking a V1 (or
+// unresolved) latch for the life of the process and flips the client
+// and the process latch to 2.x the moment /api/info answers a versioned
+// JSON body. A no-op once 2.x is latched. Consumers converge on their
+// next arm read — the same mid-flight flip the boot window documents.
+func reverifyServerGenerationWhileV1(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) {
+	if client == nil {
+		return
+	}
+	if lg == nil {
+		lg = zap.NewNop()
+	}
+	for {
+		if client.serverGenerationV2() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(generationV1ReverifyEvery):
+		}
+		if v2, definitive := probeServerGeneration(ctx, client); definitive && v2 {
+			client.withServerGeneration(true)
+			agentdServerGeneration.Store(true)
+			lg.Warn("opencode server generation re-verified: 2.x HttpApi — flipping the V1 latch (a boot-window answer had latched V1)")
+			return
+		}
+	}
+}
+
+// resolveServerGeneration is the pod wiring's ONE generation goroutine:
+// the bounded boot resolution, then the lifetime V1 re-verify.
+func resolveServerGeneration(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) {
+	pinServerGenerationWhenKnown(ctx, client, lg)
+	reverifyServerGenerationWhileV1(ctx, client, lg)
 }

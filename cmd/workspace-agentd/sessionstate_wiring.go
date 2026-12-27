@@ -82,7 +82,16 @@ type ocAskGeneration struct {
 	client  *OpenCodeClient
 	verdict bool
 	done    bool
+	// lastV1Probe stamps the last V1-evidence probe: a V1 answer is
+	// never latched for good (a boot-window answer from a 2.x server
+	// looks the same), so the pin re-probes at most every
+	// askGenerationReprobeEvery while it reads V1.
+	lastV1Probe time.Time
 }
+
+// askGenerationReprobeEvery bounds the V1-verdict re-probe cadence of
+// the fold's ask-surface pin (a var so tests can shorten it).
+var askGenerationReprobeEvery = 30 * time.Second
 
 // newOCAskGeneration builds the pin; newStateAuthority resolves it once
 // at the construction entry (the construction-time dispatch).
@@ -106,8 +115,25 @@ func (g *ocAskGeneration) v2(ctx context.Context) bool {
 	if g.done {
 		return g.verdict
 	}
+	// The process latch flipped to 2.x (the boot resolver or its V1
+	// re-verify loop): converge without a probe of our own.
+	if agentdServerGeneration.Load() {
+		g.verdict, g.done = true, true
+		return true
+	}
+	if !g.lastV1Probe.IsZero() && time.Since(g.lastV1Probe) < askGenerationReprobeEvery {
+		return g.verdict
+	}
 	if v2, definitive := probeServerGeneration(ctx, g.client); definitive {
-		g.verdict, g.done = v2, true
+		if v2 {
+			// 2.x is the only final verdict: no 1.x server answers
+			// /api/info with a versioned JSON body.
+			g.verdict, g.done = true, true
+		} else {
+			// V1 evidence: hold it, re-probe on the bounded cadence.
+			g.verdict = false
+			g.lastV1Probe = time.Now()
+		}
 	}
 	return g.verdict
 }
@@ -131,6 +157,14 @@ func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, def
 		return false, false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		// A 5xx is the harness's own boot window (opencode answers 503
+		// while its routes come up) — never a generation verdict. The
+		// 2026-12-27 e845e1d1 incident: a boot-window answer latched a
+		// 2.5.1 server V1 for the process lifetime (every arm then read
+		// the HTML shell; no ask ever registered).
+		return false, false
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false, true // a real answer that is not the 2.x info route
 	}

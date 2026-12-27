@@ -346,16 +346,28 @@ func (a *Authority) collectPresenceLocked() []PresenceRow {
 		if rec == nil {
 			continue
 		}
+		// A record the fold has not yet accounted (created by a path
+		// that skips the presence transition — the 2026-12-27 e845e1d1
+		// pod published state "" every tick, and the writer refused the
+		// WHOLE chunk as wire drift, so no session's presence landed)
+		// publishes the boot rule's honest shape: unknown, since now.
+		state, since := rec.PresenceState, rec.PresenceStateSince
+		if state == "" {
+			state = PresenceStateUnknown
+		}
+		if since.IsZero() {
+			since = a.presenceClock()
+		}
 		row := PresenceRow{
 			SessionID:   sid,
-			State:       rec.PresenceState,
-			StateSince:  rec.PresenceStateSince,
+			State:       state,
+			StateSince:  since,
 			ReactionSeq: rec.reactionSeq,
 			TurnSeq:     rec.turnSeq,
 			AskEpisodes: rec.askEpisodes,
 			Harness:     a.cfg.PresenceHarness,
 		}
-		switch rec.PresenceState {
+		switch state {
 		case PresenceStateMidTurn, PresenceStateSuspendedAsk:
 			if !rec.busySince.IsZero() {
 				t := rec.busySince

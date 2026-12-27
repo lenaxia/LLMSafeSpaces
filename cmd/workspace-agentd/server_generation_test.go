@@ -26,6 +26,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,13 @@ import (
 type fakeGenerationBackend struct {
 	infoBody string // 2.x JSON or the 1.x HTML shell
 	infoCode int
+	// bootWindow, when set, answers the FIRST bootWindow /api/info hits
+	// with bootBody/bootCode (a 2.x server's boot window) before the
+	// steady infoBody/infoCode answer.
+	bootWindow int32
+	bootBody   string
+	bootCode   int
+	infoHits   atomic.Int32
 
 	activeHits int
 	statusHits int
@@ -47,6 +55,16 @@ func (f *fakeGenerationBackend) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
+			if n := f.infoHits.Add(1); n <= f.bootWindow {
+				if f.bootCode != 0 {
+					w.WriteHeader(f.bootCode)
+					_, _ = w.Write([]byte("bootstrapping"))
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(f.bootBody))
+				return
+			}
 			if f.infoCode != 0 {
 				w.WriteHeader(f.infoCode)
 				_, _ = w.Write([]byte("gateway unavailable"))
@@ -84,6 +102,10 @@ func withGenerationBackend(t *testing.T, backend *fakeGenerationBackend) {
 	orig := agentdServerGeneration.Load()
 	agentdServerGeneration.Store(false)
 	t.Cleanup(func() { agentdServerGeneration.Store(orig) })
+	// Fast resolver tunables: the production confirm window is 10s.
+	op, oc, or := generationPollEvery, generationV1Confirm, generationV1ReverifyEvery
+	generationPollEvery, generationV1Confirm, generationV1ReverifyEvery = 10*time.Millisecond, 150*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { generationPollEvery, generationV1Confirm, generationV1ReverifyEvery = op, oc, or })
 }
 
 // TestMain_WiresGenerationPin — the resolver: the boot goroutine reads
@@ -167,4 +189,64 @@ func TestMain_BootClientConvergesAfterLatch(t *testing.T) {
 	// The SAME client now takes the 2.x arm — no reconstruction, the
 	// mid-flight flip the boot window documents.
 	require.True(t, client.serverGenerationV2())
+}
+
+const htmlShell = "<!doctype html><html><body>the web shell</body></html>"
+
+// The 2026-12-27 e845e1d1 incident (design 0081 PR-5): a 2.5.1 server
+// latched V1 for the process lifetime because the boot resolver took
+// ONE boot-window answer as definitive. Each pin below is red against
+// the pre-fix resolver.
+
+func TestProbeServerGeneration_5xxIsNotAVerdict(t *testing.T) {
+	backend := &fakeGenerationBackend{infoCode: http.StatusServiceUnavailable}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	_, definitive := probeServerGeneration(context.Background(), client)
+	require.False(t, definitive, "a 503 is the harness boot window — never a generation verdict")
+}
+
+func TestPinServerGeneration_BootWindowHTMLThen2xLatches2x(t *testing.T) {
+	backend := &fakeGenerationBackend{bootWindow: 5, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	pinServerGenerationWhenKnown(context.Background(), client, nil)
+	require.True(t, client.serverGenerationV2(), "boot-window HTML shorter than the confirm window must not latch V1")
+	require.True(t, agentdServerGeneration.Load())
+}
+
+func TestPinServerGeneration_BootWindow503Then2xLatches2x(t *testing.T) {
+	backend := &fakeGenerationBackend{bootWindow: 5, bootCode: http.StatusServiceUnavailable, infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	pinServerGenerationWhenKnown(context.Background(), client, nil)
+	require.True(t, client.serverGenerationV2(), "a 503 boot window must not latch V1")
+}
+
+func TestResolveServerGeneration_V1LatchReverifiesTo2x(t *testing.T) {
+	// HTML long enough to outlast the confirm window (V1 latches), then
+	// the server answers 2.x JSON: the lifetime re-verify flips it.
+	backend := &fakeGenerationBackend{bootWindow: 40, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { resolveServerGeneration(ctx, client, nil); close(done) }()
+	require.Eventually(t, func() bool { return client.serverGenerationV2() && agentdServerGeneration.Load() },
+		4*time.Second, 10*time.Millisecond, "a V1 latch must flip once /api/info answers 2.x JSON")
+	<-done
+}
+
+func TestOCAskGeneration_V1EvidenceIsReprobed(t *testing.T) {
+	backend := &fakeGenerationBackend{bootWindow: 1, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	orig := askGenerationReprobeEvery
+	askGenerationReprobeEvery = 20 * time.Millisecond
+	t.Cleanup(func() { askGenerationReprobeEvery = orig })
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	g := newOCAskGeneration(client)
+	require.False(t, g.v2(context.Background()), "the first (boot-window) answer reads V1")
+	require.Eventually(t, func() bool { return g.v2(context.Background()) },
+		2*time.Second, 10*time.Millisecond, "the ask-surface pin must re-probe a V1 verdict and converge on 2.x")
 }
