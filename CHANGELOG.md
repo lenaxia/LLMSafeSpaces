@@ -27,6 +27,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
   production default are unchanged.
 
+### Changed
+
+- The Go build cache moved to the workspace PVC. `GOCACHE` is now
+  `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
+  memory-backed `/sandbox-cache` volume is gone. Its tmpfs pages were
+  charged to the pod's memory and never reclaimed, so a warm cache kept
+  the workspace above its memory request, which made it a likely
+  eviction target under node pressure. Builds also failed with `ENOSPC`
+  once the cache reached a quarter of the memory limit. A warm cache now
+  survives suspend/resume. agentd bounds the cache to
+  `min(PVC size / 5, 8Gi)` by deleting the least recently used entries
+  (never entries used in the last 2 hours). The disk-pressure notice now
+  tells the agent that `go clean -cache` is safe.
+
+### Removed
+
+- Helm `controller.workspaceBuildCacheSizeLimit` and the controller flag
+  `--workspace-build-cache-size-limit`. They sized the tmpfs cache volume,
+  which no longer exists.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
