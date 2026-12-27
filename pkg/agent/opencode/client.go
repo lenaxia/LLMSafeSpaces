@@ -201,10 +201,6 @@ func (c *Client) PushCredentials(ctx context.Context, providers []secrets.LLMPro
 	}
 
 	for _, p := range providers {
-		if p.IsIRSABacked || p.APIKey == "" {
-			c.cleanupIRSACredential(ctx, p)
-			continue
-		}
 		if err := c.setAuth(ctx, p); err != nil {
 			return err
 		}
