@@ -14084,6 +14084,8 @@ components:
         backpressure:
           type: string
           description: 'Informational — e.g. "backpressure: disk 92%" (#1747)'
+        pressure:
+          $ref: "#/components/schemas/BoardPressure"
         creator_model_ref:
           type: string
           description: |
@@ -14693,7 +14695,10 @@ components:
         question, done, generation_unhealthy, session_hung; epic:
         failed, question, gaps, completed, paused,
         resumed, archived, unarchived; project: failed, question,
-        gaps, completed, paused, resumed, archived, unarchived).
+        gaps, completed, paused, resumed, archived, unarchived,
+        backpressure_started, backpressure_cleared — the project's
+        target workspace entering / leaving DEBOUNCED board
+        backpressure: local to project watches, filterable).
         Progress never wakes: stage_changed and drained are retired
         as wake events and refuse loudly as filter names.
       required: [entity, entityId, sessionId]
@@ -14762,6 +14767,78 @@ components:
           description: "Typed wait (claim-wait lifecycle §2.3): every waiting claimed row — user-waits (flagged) AND event-waits — with its facts beside active_leases"
           items:
             $ref: "#/components/schemas/BoardHealthWait"
+        backpressure:
+          type: object
+          description: "The board backpressure line (2026-12-27): the DEBOUNCED pressure state of every workspace the perimeter's projects target"
+          required: [active, workspaces]
+          properties:
+            active:
+              type: boolean
+              description: True when ANY perimeter workspace's state is active
+            workspaces:
+              type: array
+              items:
+                $ref: "#/components/schemas/BoardPressure"
+    BoardPressure:
+      type: object
+      readOnly: true
+      description: |
+        The board-level backpressure state of one workspace (2026-12-27):
+        the DEBOUNCED state over the spawn-admission guard (start dwell,
+        clear dwell, minimum episode length). While active, claim mints
+        into the workspace are deferred and in-flight leases are held,
+        not aged. Derived per read; never stored.
+      required: [workspace_id, active, deferring, reasons]
+      properties:
+        workspace_id:
+          type: string
+        active:
+          type: boolean
+          description: The debounced state
+        since:
+          type: string
+          format: date-time
+          description: The episode's start (absent when inactive)
+        deferring:
+          type: boolean
+          description: The guard's instantaneous verdict (the debounce's raw input)
+        recovering:
+          type: boolean
+          description: The memory guard's hysteresis band — available above the floor, below the release mark
+        cpu:
+          type: number
+          description: CPU utilization fraction (0..1) from the latest sample
+        memory:
+          type: number
+          description: Memory working-set fraction (0..1; reclaimable page cache excluded)
+        disk:
+          type: number
+        available:
+          type: integer
+          format: int64
+          description: Available memory bytes (counts reclaimable page cache; shmem/tmpfs stays used)
+        floor:
+          type: integer
+          format: int64
+          description: The spawn-admission floor (min(15% × limit, 8 GiB))
+        reopen_above:
+          type: integer
+          format: int64
+          description: The latched guard's release mark (floor + 25% × limit)
+        limit:
+          type: integer
+          format: int64
+        reasons:
+          type: array
+          items:
+            type: string
+          description: The guard's own reason lines
+        gated:
+          type: string
+          description: What an active state gates
+        sampled_at:
+          type: string
+          format: date-time
     BoardHealthWait:
       type: object
       required: [task_id, short_id, title, project_id, wait_on]

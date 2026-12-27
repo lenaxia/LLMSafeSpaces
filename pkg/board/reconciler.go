@@ -193,6 +193,13 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		}
 	}
 
+	// --- 2026-12-27: the board backpressure state ----------------------
+	// BEFORE RC1: re-evaluate every tracked workspace's spawn-admission
+	// verdict (a reporter that went silent reads open — the debounced
+	// state clears and the hold releases) so RC1's hold reads this
+	// sweep's state, and a transition's events fire at sweep cadence.
+	s.SweepPressure(ctx)
+
 	// --- RC1: lease reclaims -------------------------------------------
 	if err := s.failAt(ctx, fpRC1Pre); err != nil {
 		return res, err
@@ -965,6 +972,19 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			victims = append(victims[:i], victims[i+1:]...)
 		}
 	}
+
+	// --- the backpressure hold (pressure_hold.go, 2026-12-27) ----------
+	// A victim whose workspace is under DEBOUNCED backpressure is
+	// renewed in place and never reaches the ladder (starvation is not
+	// a wedge); every other victim's heartbeat-lapse verdict excludes
+	// the pressured time from its progress clock's age.
+	victims, holdPending, holdOut, holdApplied, err := s.applyPressureHold(ctx, tx, victims, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, holdPending...)
+	freezeOut = append(freezeOut, holdOut...)
+	applied += holdApplied
 
 	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
 	// Per workspace: the flag AND a fresh presence channel decide which
@@ -1899,6 +1919,9 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	// reviewer spawn would auto-RESUME the workspace through the
 	// activator).
 	frozen := s.suspendSnapshot(ctx)
+	// 2026-12-27: the backpressure hold applies to reviewer claims too
+	// (the reviewer is a worker on the same starved pod).
+	pressureHeld := s.pressureHoldSnapshot(time.Now())
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
 			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind
@@ -1927,7 +1950,8 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	rows.Close()
 
 	for _, v := range lapses {
-		if frozen[v.ws] {
+		_, held := pressureHeld[v.ws]
+		if frozen[v.ws] || held {
 			// FREEZE: the reviewer's workspace is suspended — renew the
 			// persona lease in place, keep the claim, no accounting. The
 			// ordinary lapse/ladder runs when the workspace resumes.
@@ -1951,9 +1975,14 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			if err := tx.Commit(ctx); err != nil {
 				return out, err
 			}
+			source := RenewSourceSuspended
+			if !frozen[v.ws] {
+				source = RenewSourceBackpressure
+				leaseRenewalsBySource.WithLabelValues(RenewSourceBackpressure).Inc()
+			}
 			s.emitLease(ctx, LeaseEvent{
 				Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-				Assignee: v.assignee, Source: RenewSourceSuspended, FailureCount: v.failures,
+				Assignee: v.assignee, Source: source, FailureCount: v.failures,
 			})
 			out.applied++
 			continue

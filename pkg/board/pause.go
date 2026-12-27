@@ -296,18 +296,25 @@ func (s *Service) inFlightUnder(ctx context.Context, predicate, id string) []inF
 // surface the informational note.
 func (s *Service) ReportResourcePressure(ctx context.Context, workspaceID string, sample PressureSample) error {
 	sample.At = time.Now().UTC()
-	s.pressureMu.Lock()
-	s.pressure[workspaceID] = sample
-	s.pressureMu.Unlock()
+	h := s.pressureHub()
+	h.mu.Lock()
+	h.samples[workspaceID] = sample
+	h.mu.Unlock()
+	// 2026-12-27: the debounced board backpressure state folds the
+	// fresh sample's guard verdict in at push time (the reconciler's
+	// sweep re-evaluates between pushes, so a silent reporter clears).
+	raw, _, reasons := sampleAdmissionVerdict(&sample)
+	s.observePressure(ctx, workspaceID, raw, reasons, sample.At)
 	return nil
 }
 
 // ActivePressure returns the workspace's live sample (nil when absent
 // or stale past the TTL — silence heals).
 func (s *Service) ActivePressure(workspaceID string) *PressureSample {
-	s.pressureMu.RLock()
-	sample, ok := s.pressure[workspaceID]
-	s.pressureMu.RUnlock()
+	h := s.pressureHub()
+	h.mu.RLock()
+	sample, ok := h.samples[workspaceID]
+	h.mu.RUnlock()
 	if !ok || time.Since(sample.At) > s.cfg.PressureSampleTTL {
 		return nil
 	}
@@ -482,6 +489,9 @@ func (s *Service) decorateProject(ctx context.Context, p *Project) {
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		p.Backpressure = sample.Summary()
 	}
+	// 2026-12-27: the board-level pressure state (debounced) rides every
+	// project read — board_list's project row, the UI's banner source.
+	p.Pressure = s.BoardPressureFor(p.TargetWorkspaceID)
 	// The underived signature: a target present, both provenance fields
 	// still zero-valued. Any derived state (name rendered, or the
 	// impossible-per-FK hard-missing row's orphaned=true) skips — the
