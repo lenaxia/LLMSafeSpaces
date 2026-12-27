@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,7 +237,7 @@ func TestResolveServerGeneration_V1LatchReverifiesTo2x(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { resolveServerGeneration(ctx, client, nil); close(done) }()
+	go func() { resolveServerGeneration(ctx, client, nil, nil); close(done) }()
 	require.Eventually(t, func() bool { return client.serverGenerationV2() && agentdServerGeneration.Load() },
 		4*time.Second, 10*time.Millisecond, "a V1 latch must flip once /api/info answers 2.x JSON")
 	<-done
@@ -253,4 +254,34 @@ func TestOCAskGeneration_V1EvidenceIsReprobed(t *testing.T) {
 	require.False(t, g.v2(context.Background()), "the first (boot-window) answer reads V1")
 	require.Eventually(t, func() bool { return g.v2(context.Background()) },
 		2*time.Second, 10*time.Millisecond, "the ask-surface pin must re-probe a V1 verdict and converge on 2.x")
+}
+
+// #2540 follow-up: a pod that mis-latched V1 skipped the 2.x-only boot
+// credential sweep (it gave up NotV2 at its 90s bound), so a stale
+// empty-key row in opencode's DB survived. The re-verify's flip to 2.x
+// must run the sweep; a pod that was 2.x from the start must not run it
+// twice (the boot sweep already ran).
+func TestResolveServerGeneration_FlipToV2RunsTheCredentialSweep(t *testing.T) {
+	backend := &fakeGenerationBackend{bootFor: 400 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var swept atomic.Int32
+	resolveServerGeneration(ctx, client, nil, func() {
+		require.True(t, agentdServerGeneration.Load(), "the sweep runs only after the latch reads 2.x")
+		swept.Add(1)
+	})
+	require.True(t, client.serverGenerationV2())
+	require.Equal(t, int32(1), swept.Load(), "the V1→2.x flip must run the credential sweep exactly once")
+}
+
+func TestResolveServerGeneration_V2FromBootDoesNotRerunTheSweep(t *testing.T) {
+	backend := &fakeGenerationBackend{infoBody: `{"version":"2.5.1","pid":1}`}
+	withGenerationBackend(t, backend)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	var swept atomic.Int32
+	resolveServerGeneration(context.Background(), client, nil, func() { swept.Add(1) })
+	require.True(t, client.serverGenerationV2())
+	require.Zero(t, swept.Load(), "a clean 2.x boot already ran the boot sweep — no second run")
 }
