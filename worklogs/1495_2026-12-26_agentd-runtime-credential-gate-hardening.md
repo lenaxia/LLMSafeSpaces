@@ -253,4 +253,4 @@ head; merge only on a green, approved verdict (no self-approval).
 - `cmd/workspace-agentd/turn_resume_v2_test.go`
 - `CHANGELOG.md`
 - `COORDINATE.md`
-- `worklogs/NNNN_2026-12-26_agentd-runtime-credential-gate-hardening.md` (this file)
+- `worklogs/1495_2026-12-26_agentd-runtime-credential-gate-hardening.md` (this file)
