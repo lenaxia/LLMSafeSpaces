@@ -77,6 +77,13 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		LabelRuntime:   sanitizeLabelValue(workspace.Spec.Runtime),
 		LabelTenant:    sanitizeLabelValue(tenantID(workspace.Spec.Owner)),
 	}
+	// The label map is a CLOSED literal: nothing from the Workspace's
+	// metadata.labels/annotations (where the API's user-supplied
+	// CreateWorkspaceRequest.Labels land) is ever copied onto the pod.
+	// LabelOwnerUser is the k8s MCP grant selector — spec.owner only.
+	if owner := ownerUserLabelValue(workspace.Spec.Owner); owner != "" {
+		labels[LabelOwnerUser] = owner
+	}
 
 	annotations := map[string]string{
 		"llmsafespaces.dev/created-by": "controller",

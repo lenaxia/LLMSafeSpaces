@@ -495,7 +495,7 @@ Multi-tenant isolation rests on layered controls in a **shared namespace** (no p
 |---------|--------|-----------|
 | Network isolation | Shipped | Chart-level default-deny ingress + RFC1918/CGNAT-filtered egress NetworkPolicies (default posture), with an opt-in destination-allowlist egress mode — data-plane/tooling split — via `networkPolicy.workspaceEgress.mode=allowlist` (#821, Epic 67) |
 | Secret scoping | Shipped | `rbac.scope=namespace` default; namespace-scoped Secrets Role |
-| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD; `llmsafespaces.dev/tenant` pod label |
+| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD (`spec.owner` immutable at the workspace webhook); `llmsafespaces.dev/tenant` pod label (OrgID if set, else UserID); `llmsafespaces.dev/owner-user` pod label (always the human owner's UserID — the selector for per-user grants such as the k8s MCP; backfilled in place on running pods) |
 | Container-runtime isolation | Opt-in (Epic 51 S51.1) | gVisor (`runsc`) RuntimeClass — the primary control against kernel-exploitation container escape; `--default-runtime-class=gvisor` + `gvisor.defaultRuntimeClass`; per-workspace opt-out via `spec.runtimeClass: "runc"` |
 | Per-tenant resource quotas | Opt-in (Epic 51 S51.2) | `PodTenantQuotaValidator` admission webhook keyed on the tenant label — caps max-workspaces / max-cpu-millis / max-memory-mi per tenant; disabled when all limits are 0; fails open on transient errors |
 
