@@ -465,6 +465,13 @@ else
     echo "--- AC-1e diagnostics: platform send response (first 600 chars) ---"
     head -c 600 "${MCP_BODY}" 2>/dev/null
     echo
+    echo "--- AC-1e diag (probe): agent-config.json .mcp ---"
+    kc exec "${POD1D}" -c workspace -- cat /agentd-config/agent-config.json 2>&1 | jq -c '.mcp // "NO MCP KEY"' 2>&1 | sed 's/"Basic [^"]*"/"Basic <redacted>"/g' | head -c 1500 || true
+    echo; echo "--- AC-1e diag (probe): opencode /api/mcp ---"
+    kc exec "${POD1D}" -c workspace -- curl -sm 10 -u "opencode:${PW1D}" http://127.0.0.1:4096/api/mcp 2>&1 | head -c 1500 || true
+    echo; echo "--- AC-1e diag (probe): agentd /v1/mcp tools/list ---"
+    kc exec "${POD1D}" -c workspace -- sh -c 'ls -la /agentd-config/ 2>&1 | head -20' || true
+    kc logs "${POD1D}" -c agentd --tail=60 2>&1 | grep -i "mcp" | tail -15 || true
     die "AC-1e FAIL: MCP tools NOT in model function definitions through the delivery path — the #1313 regression"
 fi
 
