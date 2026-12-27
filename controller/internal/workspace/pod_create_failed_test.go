@@ -109,3 +109,39 @@ func TestReconcile_Creating_PodCreateAfterRefusal_ClearsPodCreateFailed(t *testi
 	}
 	assert.NotContains(t, got.Status.Message, "pod creation refused")
 }
+
+// Review r1 (#2568): every Status().Update bumps resourceVersion and fires
+// a watch event; with no predicate on the Workspace watch, an identical
+// refusal write re-enqueued at once (reconcile → refused create →
+// identical write → event → reconcile), so RequeueAfter never governed.
+// A second pass over the same refusal must write nothing and still park.
+func TestReconcile_Creating_PodRefused_SecondPassWritesNoStatus(t *testing.T) {
+	ws := makeWorkspace("ws-refused2", "default", v1.WorkspacePhaseCreating)
+	ws.Status.PVCName = "workspace-ws-refused2"
+	ws.Spec.Harness = v1.HarnessOpencode
+	pvc := makeBoundPVC("workspace-ws-refused2", "default", ws.UID)
+	pwSecret := makePasswordSecret("ws-refused2", "default")
+	rte := &v1.RuntimeEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "python-3.11"},
+		Spec:       v1.RuntimeEnvironmentSpec{Image: "ghcr.io/test/python:3.11", Language: "python", Version: "3.11"},
+	}
+	writes := 0
+	funcs := refusePods(limitRangeRefusal)
+	funcs.SubResourceUpdate = func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		if _, ok := obj.(*v1.Workspace); ok && sub == "status" {
+			writes++
+		}
+		return c.SubResource(sub).Update(ctx, obj, opts...)
+	}
+	r, _ := reconcilerWithInterceptor(t, funcs, ws, pvc, pwSecret, rte)
+
+	_, err := r.Reconcile(context.Background(), reqFor("ws-refused2", "default"))
+	require.NoError(t, err)
+	require.Positive(t, writes, "the first pass surfaces the refusal")
+
+	writes = 0
+	result, err := r.Reconcile(context.Background(), reqFor("ws-refused2", "default"))
+	require.NoError(t, err)
+	assert.Equal(t, 0, writes, "an unchanged refusal must not be re-written (each write re-enqueues the key)")
+	assert.Equal(t, podCreateRefusedRequeue, result.RequeueAfter, "the parked refusal still requeues on its own pacing")
+}

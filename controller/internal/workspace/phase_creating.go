@@ -519,9 +519,19 @@ func (r *WorkspaceReconciler) recordPodCreateRefused(ctx context.Context, ws *v1
 	if reason == "" {
 		reason = "AdmissionRejected"
 	}
+	// Parked-state discipline (harness_binding.go): a refusal already on
+	// status writes nothing. Every Update bumps resourceVersion and fires a
+	// watch event, and the For(&Workspace{}) watch has no predicate, so an
+	// identical write re-enqueued at once and RequeueAfter never governed.
+	statusMsg := "pod creation refused: " + msg
+	for _, c := range ws.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" && c.Reason == reason && c.Message == msg && ws.Status.Message == statusMsg {
+			return ctrl.Result{RequeueAfter: podCreateRefusedRequeue}, nil
+		}
+	}
 	logger.Info("Workspace pod refused by the apiserver; surfacing on status", "reason", reason, "message", msg)
 	r.setCondition(ws, v1.WorkspaceConditionPodCreateFailed, "True", reason, msg)
-	ws.Status.Message = "pod creation refused: " + msg
+	ws.Status.Message = statusMsg
 	if err := r.Status().Update(ctx, ws); err != nil {
 		recordStatusUpdateConflictOnError("handleCreating_pod_create_refused", err)
 		return ctrl.Result{}, err
