@@ -149,6 +149,20 @@ func (r *WorkspaceReconciler) eventbusEnv() []corev1.EnvVar {
 	return env
 }
 
+// boardPresenceEnv renders the board.presenceV2 kill-switch for the
+// agentd process (S8, settings audit F23 / 05 §4 X9). Nil when the switch
+// is ON (agentd defaults ON when the env is unset), so the default pod
+// spec is unchanged. When OFF it is appended to BOTH the main container
+// (single-container mode: agentd runs there; sidecar mode: harmless — a
+// non-secret bool, so unlike the bus env it is not stripped) and the
+// agentd sidecar container.
+func (r *WorkspaceReconciler) boardPresenceEnv() []corev1.EnvVar {
+	if !r.BoardPresenceV2Disabled {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "LLMSAFESPACES_BOARD_PRESENCEV2", Value: "false"}}
+}
+
 func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspace, adminToken string) corev1.Container {
 	trueVal := true
 	falseVal := false
@@ -260,6 +274,8 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 	// with the main container (#1332 convention: both modes wired
 	// explicitly).
 	env = append(env, r.eventbusEnv()...)
+	// S8: the board.presenceV2 kill-switch (see boardPresenceEnv).
+	env = append(env, r.boardPresenceEnv()...)
 	// #1332: the dev_preview_url MCP tool runs in THIS container in
 	// sidecar mode. LLMSAFESPACE_API_URL above is the in-cluster svc
 	// coordinate the boot phase requires — user-facing URLs must come

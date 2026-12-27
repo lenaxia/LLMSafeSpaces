@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Chart defaults / settings (S8, settings audit F22/F23) — operator action
+  may be needed on upgrade:**
+  - `frontend.enabled` is now `true` and `mcp.enabled` is now `false`.
+  - `api.config.security.allowedOrigins` now defaults to `[]`, and the render
+    fails if the frontend is enabled with no origin. Set your UI origin.
+  - The tunnels sidecar is now 128Mi request / 256Mi limit.
+  - The dead `crds.install`, `kyverno` and `mcp.transport` keys are removed;
+    to manage CRDs out-of-band, install with `--skip-crds`.
+  - The new `api.opencodeV2Delivery` / `api.agentdStateAuthority` values
+    (default `true`) replace the hand-injected `api.extraEnv` blocks; an
+    extraEnv entry still wins.
+  - `controller.workspaceEventbusAddr` / `PasswordSecret` now arm the API
+    half of the event bus too.
+  - `board.presenceV2=false` now also reaches workspace pods, through the new
+    controller flag `--board-presence-v2`.
+  - `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` and `UPLOAD_MAX_BYTES` /
+    `UPLOAD_TIMEOUT_MS` are no longer read. Use the instance settings
+    `workspace.maxWorkspacesPerUser`, `uploads.maxBytes` and
+    `uploads.timeoutMs`; changes apply to the next request, with no restart.
+    The API forwards the upload limits to agentd per request.
+  - The session list now shows the session-quota caps and live counts.
+
 ### Fixed
 
 - `cmd/workspace-agentd`: agentd now removes a stale empty-key

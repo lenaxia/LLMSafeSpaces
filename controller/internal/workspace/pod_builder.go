@@ -417,6 +417,9 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 	// container instead. Credentialess address + secretKeyRef password;
 	// nil (no env) when unconfigured.
 	mainContainer.Env = append(mainContainer.Env, r.eventbusEnv()...)
+	// S8: the board.presenceV2 kill-switch for the main container's
+	// agentd process (single-container mode). See boardPresenceEnv.
+	mainContainer.Env = append(mainContainer.Env, r.boardPresenceEnv()...)
 
 	// Workspace setup init (packages + initScript).
 	if len(workspace.Spec.Packages) > 0 || workspace.Spec.InitScript != "" {

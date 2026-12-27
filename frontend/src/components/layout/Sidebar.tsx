@@ -16,6 +16,7 @@ import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
+import { SessionQuotaStrip } from "../session/SessionQuotaStrip";
 import { KebabMenu } from "../ui/KebabMenu";
 import type { KebabMenuItem } from "../ui/KebabMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -1038,6 +1039,10 @@ function WorkspaceSessionList({
       {isLoading && (
         <div className="px-2 py-1 text-xs text-muted-foreground">Loading...</div>
       )}
+
+      {/* S8: the session caps + live counts (the owner's "CLEARLY
+       * DISPLAYED" ruling — GET /session-quota). */}
+      {!isLoading && <SessionQuotaStrip workspaceId={workspaceId} sessionCount={liveSessions.length} />}
 
       {!isLoading && (!mergedSessions || mergedSessions.length === 0) && (
         <div className="px-2 py-1">

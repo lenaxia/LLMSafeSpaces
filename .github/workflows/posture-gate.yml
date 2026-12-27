@@ -179,6 +179,20 @@ jobs:
             -f cmd/relay-router/Dockerfile -t llmsafespaces/relay-router:$IMAGE_TAG .
           kind load docker-image llmsafespaces/relay-router:$IMAGE_TAG --name $CLUSTER_NAME
 
+      - name: Build + load the frontend image
+        # S8 (settings audit 05 §5.1): frontend.enabled is a shipped
+        # default ON, so the cold install must carry the frontend too —
+        # the gate exercises the default, never a --set frontend.enabled
+        # escape. The chart's ghcr.io default ref is unpullable from kind,
+        # so the gate loads a locally built image (the api/controller/
+        # router precedent). The ref override is ENVIRONMENTAL (image
+        # plumbing), not posture. Build context is frontend/ (CI's and
+        # local/demo.sh's shape: the Dockerfile COPYs package.json from
+        # the context root).
+        run: |
+          docker build --network host -f frontend/Dockerfile -t llmsafespaces/frontend:$IMAGE_TAG frontend
+          kind load docker-image llmsafespaces/frontend:$IMAGE_TAG --name $CLUSTER_NAME
+
       - name: Install cert-manager
         run: |
           kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.0/cert-manager.yaml
@@ -207,8 +221,11 @@ jobs:
       - name: Helm install LLMSafeSpaces (shipped posture)
         # §5's install: the chart's OWN defaults with ONLY environmental
         # overrides — image plumbing, delivery pins, mcp off (no image
-        # exists, issue #28), test DB/Redis. rbac.scope,
-        # relayOnlyKeyDelivery.enabled, agentdSidecar.enabled and every
+        # exists, issue #28), test DB/Redis, and the deploy's own UI origin
+        # (api.config.security.allowedOrigins: the chart ships it empty and
+        # refuses to render frontend-on without one — S8; it names THIS
+        # install's hostname, an environmental input like postgresql.host).
+        # rbac.scope, relayOnlyKeyDelivery.enabled, agentdSidecar.enabled and every
         # other posture lever reach helm UNTOUCHED: if the shipped
         # defaults cannot go all-Ready, the gate is red. That is the
         # point. NOTE: `helm --wait`'s rc=0 is NOT the verdict — a
@@ -228,6 +245,10 @@ jobs:
             --set "controller.image.tag=$IMAGE_TAG" \
             --set controller.image.pullPolicy=IfNotPresent \
             --set mcp.enabled=false \
+            --set frontend.image.repository=llmsafespaces/frontend \
+            --set "frontend.image.tag=$IMAGE_TAG" \
+            --set frontend.image.pullPolicy=IfNotPresent \
+            --set "api.config.security.allowedOrigins[0]=https://posture-gate.invalid" \
             --set postgresql.host=postgres \
             --set postgresql.port=5432 \
             --set postgresql.user=llmsafespaces \
@@ -296,6 +317,21 @@ jobs:
           check_binding llmsafespaces-api-leader-election "40s later (the applied-then-deleted discriminator)"
           check_binding llmsafespaces-api-platform-info "40s later (the applied-then-deleted discriminator)"
           echo "OK: api-leader-election + api-platform-info bindings live at install and 40s on; the API SA can get leases and list deployments"
+
+      - name: Require the frontend Deployment rendered (the S8 shipped-default flip)
+        # frontend.enabled ships ON (S8). Assert 1's `--all` wait cannot
+        # tell "frontend Ready" from "frontend never rendered", so the
+        # flipped component's presence is checked by name here; Assert 1
+        # then carries its Ready + stability verdict with every other
+        # Deployment.
+        run: |
+          set -euo pipefail
+          if ! kubectl -n $NS get deployment llmsafespaces-frontend >/dev/null 2>&1; then
+            echo "FAIL: the llmsafespaces-frontend Deployment is absent — frontend.enabled ships ON, so the shipped default must render it"
+            kubectl -n $NS get deployments || true
+            exit 1
+          fi
+          echo "OK: the frontend Deployment is rendered under the shipped defaults"
 
       - name: Assert 1 — every Deployment Ready (rendered namespaces)
         # All-Ready: the release namespace AND llm-relay (the chart

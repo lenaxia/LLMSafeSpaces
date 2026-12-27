@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, workspaceBuildCacheSizeLimit string) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, workspaceBuildCacheSizeLimit string, boardPresenceV2Disabled bool) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -111,10 +111,13 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		EventbusAddr:               workspaceEventbusAddr,
 		EventbusPasswordSecretName: eventbusPasswordSecretName,
 		EventbusPasswordSecretKey:  eventbusPasswordSecretKey,
-		AgentdImage:                agentdDelivery.Image,
-		AgentdBinarySHA256AMD64:    agentdDelivery.BinarySHA256AMD64,
-		AgentdBinarySHA256ARM64:    agentdDelivery.BinarySHA256ARM64,
-		AgentdUpdatePolicyDefault:  agentdDelivery.UpdatePolicyDefault,
+		// S8 (settings audit F23, 05 §4 X9): the agentd half of the
+		// board.presenceV2 kill-switch (--board-presence-v2=false).
+		BoardPresenceV2Disabled:   boardPresenceV2Disabled,
+		AgentdImage:               agentdDelivery.Image,
+		AgentdBinarySHA256AMD64:   agentdDelivery.BinarySHA256AMD64,
+		AgentdBinarySHA256ARM64:   agentdDelivery.BinarySHA256ARM64,
+		AgentdUpdatePolicyDefault: agentdDelivery.UpdatePolicyDefault,
 		// RC-A (2026-10-30): the fleet release this controller was
 		// deployed with — the agentd version-skew comparison source.
 		// The release pipeline stamps the controller and every agentd

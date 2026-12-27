@@ -112,7 +112,7 @@ while [ "$(curl -s -H "Authorization: Bearer $TOKEN" \
 done
 ```
 
-Per-user workspace quotas are enforced at create time when `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` is set (returns `429` with `{"error":"workspace quota exceeded","limit":N}`).
+Per-user workspace quotas are enforced at create time when the instance setting `workspace.maxWorkspacesPerUser` is positive (returns `429` with `{"error":"workspace quota exceeded","limit":N}`). It counts every non-deleted workspace the user owns, is read per request (an admin change applies to the next create), and defaults to `0` (unlimited).
 
 ---
 

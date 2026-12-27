@@ -50,6 +50,20 @@ var (
 	KeyWorkspaceDefaultMaxActiveSessions = register(Key{"workspace.defaultMaxActiveSessions", "workspace", 5})
 	KeyWorkspaceMaxActivePerUser         = register(Key{"workspace.maxActiveWorkspacesPerUser", "workspace", 10})
 	KeyWorkspaceAllowedExternalDirs      = register(Key{"workspace.allowedExternalDirectories", "workspace", []string{"/tmp/*"}})
+	// S8 (settings audit F22): the per-user TOTAL workspace quota
+	// (non-deleted workspaces, 429 at create), formerly the env-only
+	// LLMSAFESPACES_MAX_WORKSPACES_PER_USER. 0 = unlimited.
+	KeyWorkspaceMaxWorkspacesPerUser = register(Key{"workspace.maxWorkspacesPerUser", "workspace", 0})
+)
+
+// Upload settings (S8, settings audit F22 / 05 §4 X11): the file-upload
+// cap and stream timeout, formerly the UPLOAD_MAX_BYTES /
+// UPLOAD_TIMEOUT_MS env knobs duplicated across the API and agentd. The
+// API reads them per request and forwards them to agentd on the hop
+// (agentd.UploadMaxBytesHeader / UploadTimeoutMsHeader).
+var (
+	KeyUploadsMaxBytes  = register(Key{"uploads.maxBytes", "uploads", 25 << 20})
+	KeyUploadsTimeoutMs = register(Key{"uploads.timeoutMs", "uploads", 300000})
 )
 
 // Auth settings

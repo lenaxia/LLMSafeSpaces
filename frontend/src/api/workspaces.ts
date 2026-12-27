@@ -23,6 +23,20 @@ export interface EnsureSessionResponse {
  */
 export type SessionAction = { compact: Record<string, never> };
 
+// SessionQuota is GET /workspaces/:id/session-quota (the owner's
+// 2026-12-21 ruling: the session limits are CLEARLY DISPLAYED in the UX —
+// S8, settings audit 03 §2). Mirrors handlers.SessionQuota.
+export interface SessionQuota {
+  maxTopLevelSessions: number;
+  topLevelSessions: number;
+  maxWorkerSessions: number;
+  workerSessions: number;
+  creationDisabled: boolean;
+  /** A count seam failed — the counts are unreadable (never a silent 0). */
+  degraded?: boolean;
+  reason?: string;
+}
+
 export interface SessionAlert {
   id: string;
   workspaceId: string;
@@ -112,6 +126,8 @@ export const workspacesApi = {
         recovering: headers.get("X-Workspace-Truth-Recovering") === "true",
         unknownFresh: Number(headers.get("X-Workspace-Truth-Unknown-Fresh") ?? "0"),
       })),
+  // S8: both session caps with their live counts (session list strip).
+  getSessionQuota: (id: string) => api.get<SessionQuota>(`/workspaces/${id}/session-quota`),
   // D6 (#998): persisted hung-session alerts (24h retention server-side).
   getAlerts: (id: string) =>
     api.get<{ alerts: SessionAlert[] }>(`/workspaces/${id}/alerts`).then((r) => r.alerts ?? []),
