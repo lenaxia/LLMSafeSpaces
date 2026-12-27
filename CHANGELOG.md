@@ -116,6 +116,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `row changed concurrently since it was listed; not overwritten — re-run the
   rotation to re-wrap it`; it is still below the target version, so a plain
   re-run rotates it.
+- Canceling a workflow run is now final (coverage audit L1). The run status
+  write had no state guard, so a run canceled through
+  `POST /runs/:runId/cancel` while its last node was executing was then
+  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
+  race was also possible: a cancel that read `running` overwrote a success
+  that committed just after the read. Terminal statuses (`succeeded`,
+  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
+  any status write to a terminal run, and the first terminal outcome stands.
+  The cancel API answers 409 when it loses that race. A run canceled mid-run
+  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
+  failure count, or counts toward its auto-disable threshold.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission

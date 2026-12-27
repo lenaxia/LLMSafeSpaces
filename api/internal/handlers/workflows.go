@@ -787,6 +787,13 @@ func (h *WorkflowsHandler) CancelRun(c *gin.Context) {
 	}
 	ec := types.RunErrorCodeCanceled
 	if err := h.store.UpdateWorkflowRunStatus(c.Request.Context(), runID, types.RunStatusCanceled, &ec, nil, nil); err != nil {
+		// The read above is advisory: the run can go terminal between it
+		// and this write (audit L1). The store's guarded UPDATE is the
+		// authority, so a lost race is the same 409 as the fast path.
+		if errors.Is(err, wf.ErrRunTerminal) {
+			c.JSON(http.StatusConflict, gin.H{"error": "run is already in terminal state"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to cancel run"})
 		return
 	}

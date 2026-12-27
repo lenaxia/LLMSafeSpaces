@@ -528,6 +528,21 @@ func TestWorkflowCancelRun_AlreadyTerminal(t *testing.T) {
 	assert.Equal(t, 409, w.Code)
 }
 
+// Audit L1: the handler's terminal check is a read; the run can go
+// terminal before the write. The store's guarded UPDATE refuses it with
+// ErrRunTerminal, and the handler must answer the same 409 as the fast
+// path — not 500, and never claim the cancel happened.
+func TestWorkflowCancelRun_LostRaceToTerminal(t *testing.T) {
+	store := newMockWorkflowStore()
+	store.updateRunErr = wf.ErrRunTerminal // read says running; the write loses
+	quota := &mockQuotaChecker{values: map[string]int{}}
+	r := setupWorkflowRouter(t, store, quota)
+
+	w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-1/cancel", nil)
+	assert.Equal(t, 409, w.Code)
+	assert.Empty(t, store.fireStatuses, "a refused cancel must not mirror a skipped fire")
+}
+
 func TestWorkflowCancelRun_NotFound(t *testing.T) {
 	store := newMockWorkflowStore()
 	store.getRunErr = wf.ErrNotFound

@@ -148,6 +148,11 @@ func (m *mockStore) ClaimQueuedRuns(_ context.Context, _ int) ([]*wf.WorkflowRun
 func (m *mockStore) UpdateWorkflowRunStatus(_ context.Context, runID, status string, errorCode *string, errMsg json.RawMessage, _ json.RawMessage) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Store parity (pkg/workflows UpdateWorkflowRunStatus, audit L1):
+	// terminal statuses are absorbing — the first terminal write wins.
+	if types.IsTerminalRunStatus(m.statuses[runID]) {
+		return wf.ErrRunTerminal
+	}
 	m.statuses[runID] = status
 	m.runUpdates[runID]++
 	if errorCode != nil {

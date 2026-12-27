@@ -563,6 +563,13 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 	}
 
 	if err := r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusSucceeded, nil, nil, currentInput); err != nil {
+		if goerrors.Is(err, wf.ErrRunTerminal) {
+			// Canceled (or otherwise finalized) while the last node ran
+			// (audit L1): the first terminal status stands, so this run
+			// did not succeed — no delivered mirror, no failure reset.
+			logger.Info("workflow run finished after it went terminal; success not recorded", "runId", run.ID)
+			return
+		}
 		logger.Error(err, "failed to mark run succeeded", "runId", run.ID)
 	}
 	// The fire-status mirror's success leg (tsk-suave-corridor-loses):
@@ -730,7 +737,13 @@ func (r *Reconciler) agentdPort() int {
 func (r *Reconciler) failRun(ctx context.Context, logger Logger, run *wf.WorkflowRunRow, errorCode, detail string) {
 	errMsg, _ := json.Marshal(map[string]string{"error": detail, "code": errorCode})
 	ec := errorCode
-	_ = r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusFailed, &ec, errMsg, nil)
+	if err := r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusFailed, &ec, errMsg, nil); goerrors.Is(err, wf.ErrRunTerminal) {
+		// Already terminal (canceled mid-run — audit L1): the run did not
+		// fail, so neither the fire mirror nor the trigger's failure
+		// breaker may count it.
+		logger.Info("workflow run failed after it went terminal; failure not recorded", "runId", run.ID, "code", errorCode)
+		return
+	}
 	// The fire-status mirror (tsk-suave-corridor-loses, REPORT.md §C
 	// bug 4): a workflow-target fire's audit row must reach a TERMINAL
 	// status when its run does — pre-fix the row stayed "fired" forever
