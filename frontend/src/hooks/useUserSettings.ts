@@ -38,8 +38,37 @@ function updateCache(next: Record<string, unknown>) {
   notify();
 }
 
+// --- Optimistic-write bookkeeping (per key) ---
+//
+// While writes to a key are in flight, `confirmed` holds the value the server
+// is known to hold: the baseline when the first write started, replaced by
+// each accepted write that is newer (by issue order) than the last accepted
+// one. When the key's last in-flight write settles, the store is reconciled
+// to it. A rejected write therefore never leaves an unaccepted value behind,
+// even when same-key writes race (theme "Dark" then "System", both rejected).
+
+type Confirmed = { has: boolean; value: unknown; seq: number };
+const confirmed = new Map<string, Confirmed>();
+const inflight = new Map<string, number>();
+const lastSeq = new Map<string, number>();
+
+function resetWriteTracking() {
+  confirmed.clear();
+  inflight.clear();
+  lastSeq.clear();
+}
+
+/** A server snapshot replaced the store: it is the new baseline for keys
+ * with writes still in flight (a newer accepted write still wins). */
+function rebaseConfirmed(settings: Record<string, unknown>) {
+  for (const [key, c] of confirmed) {
+    confirmed.set(key, { has: key in settings, value: settings[key], seq: c.seq });
+  }
+}
+
 /** Reset internal cache from localStorage. Exported for test isolation. */
 export function _resetStoreFromStorage() {
+  resetWriteTracking();
   cache = loadFromStorage();
   notify();
 }
@@ -47,25 +76,43 @@ export function _resetStoreFromStorage() {
 /** Update the shared store directly. Used by UserSettingsSync to load the
  * server values at app start. */
 export function _updateSettingsCache(settings: Record<string, unknown>) {
+  rebaseConfirmed(settings);
   updateCache(settings);
 }
 
-/** Optimistic write: update the shared store, PUT, and restore the previous
- * value (or its absence) if the server rejects the write. */
+function settleWrite(key: string) {
+  const left = (inflight.get(key) ?? 1) - 1;
+  if (left > 0) {
+    inflight.set(key, left);
+    return;
+  }
+  inflight.delete(key);
+  const c = confirmed.get(key);
+  confirmed.delete(key);
+  if (!c) return;
+  const next = { ...cache };
+  if (c.has) next[key] = c.value;
+  else delete next[key];
+  if (next[key] !== cache[key] || (key in next) !== (key in cache)) updateCache(next);
+}
+
+/** Optimistic write: update the shared store and PUT. When the key's last
+ * in-flight write settles, the store holds the newest value the server
+ * accepted (or the pre-write value, or its absence, if none was). */
 async function writeSetting(key: string, value: unknown): Promise<void> {
-  const hadKey = key in cache;
-  const previous = cache[key];
+  if (!inflight.has(key)) {
+    confirmed.set(key, { has: key in cache, value: cache[key], seq: 0 });
+  }
+  inflight.set(key, (inflight.get(key) ?? 0) + 1);
+  const seq = (lastSeq.get(key) ?? 0) + 1;
+  lastSeq.set(key, seq);
   updateCache({ ...cache, [key]: value });
   try {
     await settingsApi.setUserSetting(key, value);
-  } catch (e) {
-    if (cache[key] === value) {
-      const next = { ...cache };
-      if (hadKey) next[key] = previous;
-      else delete next[key];
-      updateCache(next);
-    }
-    throw e;
+    const c = confirmed.get(key);
+    if (c && seq > c.seq) confirmed.set(key, { has: true, value, seq });
+  } finally {
+    settleWrite(key);
   }
 }
 
@@ -79,7 +126,7 @@ export function useUserSettings() {
 
   useEffect(() => {
     settingsApi.getUserSettings()
-      .then((res) => { updateCache(res.settings); })
+      .then((res) => { rebaseConfirmed(res.settings); updateCache(res.settings); })
       .catch(() => {}) // Use cached values on failure
       .finally(() => setLoading(false));
   }, []);

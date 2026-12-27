@@ -37,7 +37,7 @@ Fix the user/org settings defects S7 covers:
 - New `frontend/src/providers/UserSettingsSync.tsx`, mounted inside `AuthProvider` in `App.tsx`. It loads `GET /users/me/settings` into the shared store once per authenticated user id. It replaces the `document.cookie.includes("lsp_session")` gate, which never passed in a browser because the cookie is HttpOnly.
 - `ThemeProvider.tsx` now derives theme, fontSize and compactMode from the shared store (`useUserSetting`) and applies them in effects. `lsp-theme` stays as a pre-auth boot mirror. `setTheme` goes through the store, so there is one PUT.
 - `UserSettingsTab.tsx`: removed `applySideEffect`. It caused the second theme PUT, and its fontSize/compact writes are now ThemeProvider's job.
-- `useUserSettings.ts`: an optimistic write is rolled back on a rejected PUT (04 U0b). It restores the previous value, or removes the key if it was absent.
+- `useUserSettings.ts`: an optimistic write is reconciled when the key's last in-flight write settles (04 U0b). The store then holds the newest value the server accepted, or the pre-write value (or its absence) if none was. That holds even when same-key writes race and both reject (review round 1 on #2570).
 - `styles/index.css`: removed the unread `--spacing-scale` variable.
 
 ### F20 — dead controls (04 "UI controls with no effect")
@@ -120,7 +120,7 @@ Toolchain: image Go 1.26.6 arm64 (`/usr/local/share/mise/installs/go/1.26.6`) wi
 - `api/internal/server/router_board_config_integration_test.go`
 - `api/internal/services/policy/{service.go, service_test.go}`
 - `api/internal/services/workspace/org_policy_wiring_test.go` (new)
-- `pkg/types/{orgs_policy.go, orgs_policy_test.go (new), mcp.go, mcp_test.go}`
+- `pkg/types/{orgs_policy.go, orgs_policy_test.go (new), mcp_test.go}`
 - `pkg/settings/{schema.go, user_service.go, user_service_test.go}`
 - `pkg/board/{config.go, config_test.go}`
 - `sdks/openapi.yaml`; `sdks/canary/{go/scenarios/s-user-settings/main.go, python/scenarios/s_user_settings.py, typescript/scenarios/s-user-settings.ts}`

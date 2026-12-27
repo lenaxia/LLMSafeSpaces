@@ -118,4 +118,71 @@ describe("useUserSettings", () => {
     await expect(result.current.setSetting("fontSize", 99)).rejects.toThrow();
     await waitFor(() => expect("fontSize" in result.current.settings).toBe(false));
   });
+
+  // Racing same-key writes (e.g. clicking theme "Dark" then "System" before
+  // either PUT settles). The store must end on a value the server accepted.
+  function deferred() {
+    let resolve!: () => void;
+    let reject!: (e: Error) => void;
+    const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  async function mountWithTheme(theme: string) {
+    mockGetUserSettings.mockResolvedValue({ settings: { theme }, schemaVersion: 19 });
+    const hook = renderHook(() => useUserSettings());
+    await waitFor(() => expect(hook.result.current.loading).toBe(false));
+    return hook;
+  }
+
+  it("two racing same-key writes whose PUTs both reject leave the server-confirmed value", async () => {
+    const { result } = await mountWithTheme("light");
+    const a = deferred();
+    const b = deferred();
+    mockSetUserSetting.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+
+    const pa = result.current.setSetting("theme", "dark");
+    const pb = result.current.setSetting("theme", "system");
+    a.reject(new Error("down"));
+    await expect(pa).rejects.toThrow("down");
+    b.reject(new Error("down"));
+    await expect(pb).rejects.toThrow("down");
+
+    await waitFor(() => expect(result.current.settings.theme).toBe("light"));
+    expect(JSON.parse(localStorage.getItem("llmsafespaces_user_settings")!).theme).toBe("light");
+  });
+
+  it("a rejected later write falls back to an earlier write the server accepted", async () => {
+    const { result } = await mountWithTheme("light");
+    const a = deferred();
+    const b = deferred();
+    mockSetUserSetting.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+
+    const pa = result.current.setSetting("theme", "dark");
+    const pb = result.current.setSetting("theme", "system");
+    b.reject(new Error("down"));
+    await expect(pb).rejects.toThrow("down");
+    // A is still in flight: nothing is rolled back yet.
+    expect(result.current.settings.theme).toBe("system");
+    a.resolve();
+    await pa;
+
+    await waitFor(() => expect(result.current.settings.theme).toBe("dark"));
+  });
+
+  it("an accepted later write wins over a rejected earlier one", async () => {
+    const { result } = await mountWithTheme("light");
+    const a = deferred();
+    const b = deferred();
+    mockSetUserSetting.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+
+    const pa = result.current.setSetting("theme", "dark");
+    const pb = result.current.setSetting("theme", "system");
+    b.resolve();
+    await pb;
+    a.reject(new Error("down"));
+    await expect(pa).rejects.toThrow("down");
+
+    await waitFor(() => expect(result.current.settings.theme).toBe("system"));
+  });
 });
