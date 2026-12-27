@@ -109,3 +109,28 @@ enricher delivers only models the live catalog vouches for).
 - `.github/workflows/e2e-nightly.yml` (s4-journeys step + tenantQuota install value)
 - `CHANGELOG.md`
 - `worklogs/NNNN_2026-12-27_s4-failure-journeys.md` (new)
+
+---
+
+## Addendum: first live probe (run 52139174435: this PR + #2521 + #2568)
+
+- **J1 PASS** live. The status message read 'pod creation refused:
+  admission webhook "vpodtenantquota.llmsafespaces.dev" denied the
+  request: tenant … would exceed limit 32768Mi', with
+  `PodCreateFailed=True (Forbidden)`. `sessions/new` answered 422
+  `workspace_pod_refused` in 0s.
+- **J2 PASS** live: 429 'workspace quota exceeded' (limit 1), and the
+  list stayed at 1.
+- **J5 PASS** live: four 403s with 'workspace access denied'. A's
+  workspace survived B's DELETE.
+- **J3 and J4 red, for two reasons:**
+  1. Every default workspace sat Pending because of #2538's arm64 CRD
+     default on amd64 kind nodes. That is a lane-wide regression, fixed
+     by #2592.
+  2. Two script bugs, fixed here:
+     - `WS_BASE` was set after sourcing us70-common.sh, a no-op that
+       collided with the us70 suite's names. It is now set before the
+       source.
+     - The credential id was cached lazily inside a row subshell, so
+       the second row's re-create got 409. The credential is now created
+       once in the parent, and an existing one is reused by slug.

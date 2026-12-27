@@ -53,10 +53,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Set BEFORE sourcing: us70-common.sh assigns its own WS_BASE default, and a
+# post-source ${WS_BASE:-…} would be a no-op that collides with the us70
+# suite's workspace names (the first probe, run 52139174435, did exactly
+# that).
+WS_BASE="${WS_BASE:-e2e54000-0000-4000-8000-000000000000}"
 # shellcheck source=lib/us70-common.sh
 source "${SCRIPT_DIR}/lib/us70-common.sh"
 
-WS_BASE="${WS_BASE:-e2e54000-0000-4000-8000-000000000000}"
 # USER_ID / API_KEY keep the us70 defaults on purpose: seed_session
 # upserts the shared api_keys row by id, so a distinct key here would
 # rewrite another suite's credential. Every call below authenticates
@@ -210,20 +214,27 @@ MOCK
         || die "mock-llm-s4 failed to roll out"
 }
 
-# s4_credential → creates (once) the provider credential allowlisting all
-# four mock models; echoes its id.
+# s4_credential_setup → creates the provider credential allowlisting all
+# four mock models, ONCE, in the parent shell before the rows run. The rows
+# run in subshells, so a lazily cached id would be lost between rows. The
+# 2nd row's re-create then answered 409 "slug already exists" (probe
+# 52139174435). An existing credential from an earlier run is reused by slug.
 S4_CRED=""
-s4_credential() {
-    if [[ -z "${S4_CRED}" ]]; then
-        local code
-        code=$(api POST "/provider-credentials" "${AUTH_TOKEN}" \
-            "{\"name\":\"s4-mock\",\"kind\":\"openai_compatible\",\"slug\":\"s4-mock\",\"apiKey\":\"sk-s4\",\"baseURL\":\"${MOCK_BASE}\",\"modelAllowlist\":[\"s4-ok\",\"s4-5xx\",\"s4-hang\",\"s4-slow\"]}")
-        [[ "${code}" == 2* ]] || die "s4 credential create failed: HTTP ${code}: $(body_head)"
+s4_credential_setup() {
+    local code
+    code=$(api POST "/provider-credentials" "${AUTH_TOKEN}" \
+        "{\"name\":\"s4-mock\",\"kind\":\"openai_compatible\",\"slug\":\"s4-mock\",\"apiKey\":\"sk-s4\",\"baseURL\":\"${MOCK_BASE}\",\"modelAllowlist\":[\"s4-ok\",\"s4-5xx\",\"s4-hang\",\"s4-slow\"]}")
+    if [[ "${code}" == 2* ]]; then
         S4_CRED=$(body_field '.id // .credential.id')
-        [[ -n "${S4_CRED}" ]] || die "s4 credential create: no id"
+    elif [[ "${code}" == "409" ]]; then
+        api GET "/provider-credentials" "${AUTH_TOKEN}" >/dev/null
+        S4_CRED=$(jq -r '[(if type=="array" then . else (.credentials // .items // .data // []) end)[] | select(.slug=="s4-mock")][0].id // empty' "${RESP_BODY}" 2>/dev/null || true)
+    else
+        die "s4 credential create failed: HTTP ${code}: $(body_head)"
     fi
-    echo "${S4_CRED}"
+    [[ -n "${S4_CRED}" ]] || die "s4 credential: no id (HTTP ${code}: $(body_head))"
 }
+s4_credential() { echo "${S4_CRED:?s4_credential_setup must run first}"; }
 
 # turn_ws WS [RESOURCES] → seeds an Active, mock-bound workspace for the turn rows.
 turn_ws() {
@@ -275,6 +286,8 @@ OWNER_A_ID="${OWNER_ID}"
 if want_row J3 || want_row J4; then
     deploy_mock_s4
     ok "mock-llm-s4 upstream deployed (s4-ok / s4-5xx / s4-hang / s4-slow)"
+    s4_credential_setup
+    ok "s4-mock provider credential ready (${S4_CRED})"
 fi
 
 # ----------------------------------------------------------------------------
