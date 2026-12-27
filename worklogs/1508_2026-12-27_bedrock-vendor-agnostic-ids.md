@@ -155,4 +155,4 @@ port 4096 is reserved in the sandbox. CI runs it.
 - frontend/src/lib/bedrockModelId.ts (new)
 - frontend/src/lib/bedrockModelId.test.ts (new)
 - frontend/src/components/org-admin/OrgSettingsTab.tsx
-- worklogs/NNNN_2026-12-27_bedrock-vendor-agnostic-ids.md (new)
+- worklogs/1508_2026-12-27_bedrock-vendor-agnostic-ids.md (new)
