@@ -693,7 +693,16 @@ func (a *Authority) applyLocked(evt *abiv1.Event) {
 	a.seq = next
 	a.lastSeqAt = time.Now()
 	a.projectLocked(evt)
-	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: a.wireEvent(evt)}}}
+	wire := a.wireEvent(evt)
+	// Design 0081 §3A: stamp the folded turn ordinal on the emitted copy
+	// (never on the projected event — the clone detaches it).
+	if rec := a.sessions[evt.GetSessionId()]; rec != nil && rec.turnSeq != 0 {
+		if wire == evt {
+			wire = proto.Clone(evt).(*abiv1.Event)
+		}
+		wire.SessionTurnSeq = rec.turnSeq
+	}
+	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: wire}}}
 	a.fanoutLocked(frame)
 }
 

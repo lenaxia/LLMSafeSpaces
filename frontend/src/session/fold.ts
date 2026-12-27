@@ -63,6 +63,12 @@ export function applySequenced(fold: SessionFold, seqed: SequencedEvent): boolea
     fold.sessions.set(sid, snap);
   }
 
+  // Design 0081 §3A: the session revision IS the seq of the last event
+  // folded for it, and the emitter stamps the folded turn ordinal — so
+  // this fold always holds the exact view a stop's precondition carries.
+  snap.revision = seqed.seq;
+  if (evt.sessionTurnSeq !== 0n) snap.turnSeq = evt.sessionTurnSeq;
+
   switch (evt.type) {
     case EventType.SESSION_STATUS: {
       snap.status = evt.status;

@@ -148,6 +148,10 @@ type sessionRecord struct {
 	// turnSeq is the per-session monotonic turn count (busy-to-idle
 	// edges observed by the fold).
 	turnSeq int64
+	// revision is the authority seq of the LAST event folded onto this
+	// session (design 0081 §3A) — the interrupt precondition's staleness
+	// check and SessionSnapshot.revision.
+	revision uint64
 	// lastFrameAt is the fold's own activity clock (advisory — the
 	// #2047 context + the FrameSilenceBound input): the last
 	// worker-activity event (message/part) fold time.
@@ -364,6 +368,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
 	}
+	rec.revision = a.seq
 	// Design 0073 lane 1: the presence fold's transition accounting —
 	// ONE call under the same a.mu hold, after the event is fully
 	// folded (state transitions, turn boundaries, ask-resolution
@@ -571,6 +576,8 @@ func (a *Authority) sessionSnapshotLocked(id string, rec *sessionRecord) *abiv1.
 		snap.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
 	}
 	snap.Busy = v.BusyComponents
+	snap.Revision = rec.revision
+	snap.TurnSeq = rec.turnSeq
 	if a.ledger != nil {
 		snap.QueueDepth = int32(a.ledger.queueDepth(id)) //nolint:gosec // G115: bounded by delivery rate limits
 	}

@@ -116,6 +116,17 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 	if m.GetAnswerQuestion() != nil {
 		return a.actAnswer(ctx, m)
 	}
+	if ia := m.GetInterrupt(); ia != nil {
+		// Design 0081 §3A: the system stuck-input reason is agentd's own
+		// (the lost-input reaper calls InterruptIfStuck in-process) —
+		// never accepted over the Act surface, whoever the caller is.
+		if ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errText("interrupt reason SYSTEM_STUCK_INPUT is reserved for agentd's own lost-input reaper"))
+		}
+		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
+			return nil, err
+		}
+	}
 	if m.GetInterrupt() == nil && m.GetSend() == nil {
 		lock := a.sessionLock(m.GetSessionId())
 		lock.Lock()
@@ -301,4 +312,41 @@ func actionDeclared(report *abiv1.CapabilityReport, verb abiv1.ActionType) bool 
 		}
 	}
 	return false
+}
+
+// Interrupt-precondition refusal reasons (the FailedPrecondition detail
+// text a caller maps to its own "that turn already finished" UX).
+const (
+	InterruptRefusedStaleTurn     = "stale_turn"
+	InterruptRefusedStaleRevision = "stale_revision"
+	InterruptRefusedLiveInput     = "live_input"
+	InterruptRefusedNotStuck      = "not_stuck"
+)
+
+// checkInterruptPrecondition enforces design 0081 §3A's stale-view rule
+// for an Act interrupt: with if_turn_seq set, the interrupt executes only
+// while THAT turn is still in flight; with if_revision set, only while
+// nothing touched the session since. No precondition = the legacy
+// unconditional stop. Checked under a.mu against the projection — the
+// SAME authority the requester's view was rendered from.
+func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.InterruptAction) error {
+	if !(ia.IfTurnSeq != nil) && !(ia.IfRevision != nil) {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.sessions[sessionID]
+	if rec == nil {
+		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the session has no turn in flight"))
+	}
+	if ia.IfTurnSeq != nil {
+		inFlight := rec.busy || len(rec.pending) > 0
+		if !inFlight || rec.turnSeq != ia.GetIfTurnSeq() {
+			return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the turn this stop was aimed at is no longer in flight"))
+		}
+	}
+	if (ia.IfRevision != nil) && rec.revision != ia.GetIfRevision() {
+		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleRevision+": the session changed after the requester's view"))
+	}
+	return nil
 }
