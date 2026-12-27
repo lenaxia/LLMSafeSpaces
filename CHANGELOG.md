@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Workspace CRD (`helm/crds/workspace.yaml`, mirrored in
+  `deploy/flux/crds/workspace.yaml` via `make flux-sync-crds`) and its
+  Go admission-defaulting mirror (`pkg/apis/llmsafespaces/v1/defaults.go`'s
+  `SetDefaults_WorkspaceSpec`): `spec.architecture`'s default changed
+  from `amd64` to `arm64`. Part of the 2026-12-26 Graviton node-group
+  migration (llmsafespaces-aws-cdk#24) -- a workspace created with no
+  explicit architecture now lands on the arm64 node group by default.
+  Existing workspaces are unaffected (the CRD default only applies at
+  creation time, to a request that omits the field; it is not a
+  retroactive change to any already-stored spec). **Requires a CRD
+  apply, not just a chart appVersion bump** -- per docs/release-bump-checklist.md
+  §6 (issue #2092), `helm upgrade` never applies `crds/`; the schema
+  only moves on a cluster once the Flux-tracked mirror is applied
+  there directly.
+
 - `cmd/workspace-agentd`: hardened agentd's own runtime credential
   check (`runtimeCredentialsLikelyReady` / `awaitRuntimeCredentialReadiness`,
   `credential_readiness.go` / `turn_resume.go` / `turn_resume_pi.go`) on

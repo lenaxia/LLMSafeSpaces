@@ -29,12 +29,12 @@ func TestSetDefaults_WorkspaceSpec(t *testing.T) {
 		wantAfter any // value after defaults
 	}{
 		{
-			name:      "Architecture defaults to amd64",
+			name:      "Architecture defaults to arm64",
 			input:     WorkspaceSpec{},
 			field:     "Architecture",
 			getValue:  func(s WorkspaceSpec) any { return s.Architecture },
 			wantZero:  "",
-			wantAfter: "amd64",
+			wantAfter: "arm64",
 		},
 		{
 			name:      "SecurityLevel defaults to standard",
@@ -194,7 +194,7 @@ func TestSetDefaults_OnWorkspace(t *testing.T) {
 	}
 	SetDefaults_Workspace(ws)
 
-	assert.Equal(t, "amd64", ws.Spec.Architecture)
+	assert.Equal(t, "arm64", ws.Spec.Architecture)
 	assert.Equal(t, "standard", ws.Spec.SecurityLevel)
 	assert.Equal(t, int32(5), ws.Spec.MaxActiveSessions)
 	assert.Equal(t, "ReadWriteOnce", ws.Spec.Storage.AccessMode)
