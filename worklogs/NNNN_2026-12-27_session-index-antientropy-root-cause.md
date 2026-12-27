@@ -347,6 +347,42 @@ Acceptance criteria:
 Acceptance criteria:
 1. A user rename survives the next `SESSION_UPDATED`.
 2. An ask the harness dropped stops re-notifying within one snapshot.
+3. A row that is reaped and later re-adopted or re-registered (S4 / S10) keeps its `archived` marker: the tombstone (or adoption record) carries `archived`, and re-registration restores it. Pin test: archive → reap → re-register → still archived.
+
+Inventory §3 row 20, the remaining items, each decided explicitly:
+- **archived marker** (inventory-B G17): fixed by criterion 3 above. It depends on S4's durable tombstone, which is where the marker is kept.
+- **`session_alerts`**: **accepted, no story.** The existing heal-on-read clears an unresolved alert after 1 h (`sessionalerts/service.go:28-52`). The failure is a false badge for at most 1 h, it does not count toward a quota, and it is documented.
+- **`context_used`**: **accepted, no story.** It is display-only, it is backfilled at read time from the CRD, and it is not quota-bearing. Going stale after suspend clears `status.sessions` is harmless.
+
+**S17 (new): routine fires never orphan a harness session on a transport failure (§3 row 13, inventory-A G12, the "#1470 residual" at `api/internal/workflows/engine.go:1268-1275`).** Today, when `executeWithRetry` returns a transport error, the engine has no session id. If agentd created the session mid-attempt, that session survives in the harness with no origin mark. Its index row looks like a manual top-level session and counts toward the 75. If the session has messages, it is never reap-admitted.
+
+Scope:
+- The engine sends its `fireID` as an idempotency/correlation key in the execute request.
+- agentd records `fireID → sessionID` at session creation (`createOpencodeSession`, `cmd/workspace-agentd/workflow_execute.go:598`), in a small TTL'd store on the PVC.
+- agentd exposes `GET /workflow/fires/{fireID}`, which returns the session id and whether the session still exists.
+- On the transport-error leg, the engine resolves the id through this endpoint, with bounded retries. It then applies the trigger's preserve policy:
+  - preserved: `recordRoutineSessionArtifacts`, which writes the origin mark;
+  - otherwise: delete it through the carrier tail.
+- If resolution fails, the fire record keeps `orphan_suspect=true` with the `fireID`. A periodic sweep, which can share S2's tick, retries resolution.
+- A retried execute that carries the same `fireID` reuses the recorded session and does not create a second one.
+
+Acceptance criteria:
+1. Fault-injection test: agentd creates the session, then the connection drops before the response. Within one sweep, the session ends up with a `routine` origin mark (preserved) or is deleted (PreserveNever). It never stays as an unmarked top-level row, and it is never counted as a manual session by `CountTopLevelSessions`.
+2. Retrying the same `fireID` after a transport failure creates no second harness session.
+3. A fire with an unresolved `orphan_suspect` is visible in the routine's fire history and emits a metric.
+
+**S18 (new): phantom-busy `activeSess` cannot refuse a session creation (§3 row 17, inventory-B §5 activeSess).** Today a lost turn-end leaves a session "busy" in the wsstate active set until the next 60 s `stateReconciler` statusz heal (`api/internal/handlers/proxy_state_reconciler.go:83-104`). Until then, `EnforceMaxActiveSessionsOnCreate` returns 429 "max active sessions reached" (`api/internal/handlers/proxy.go:709-716`). The heal also iterates only `watched`, the workspaces in the watcher's `knownPhases`, so a workspace that is missing there after a 410 (inventory-B G14) is never healed. The 30-min Redis TTL is then the only bound.
+
+The 60 s bound alone is **not accepted**. The refusal is user-facing, and it can be wrong exactly when the user is acting.
+
+Scope:
+- **Heal on refusal:** when `ActiveSessionCount >= maxSessions`, `EnforceMaxActiveSessionsOnCreate` first runs one bounded (≤2 s) synchronous `reconcileSessionState` for that workspace, using the existing statusz probe. It then re-checks, and refuses only if the healed count is still at the cap.
+- **Heal coverage:** the periodic heal iterates the workspaces that have a non-empty active set, plus `watched`, so it no longer depends on `knownPhases`. S14's periodic re-list fixes the `knownPhases` half itself.
+
+Acceptance criteria:
+1. A workspace whose active set has a session the harness reports idle accepts a creation at the cap on the first attempt, with no 60 s wait (unit test with a stub statusz).
+2. If statusz is unreachable within the bound, the refusal stays as it is today (fail closed). Pin test.
+3. An active-set entry for a workspace absent from `knownPhases` is healed within one reconciler tick.
 
 **Immediate remediation (operator, before any fix lands):**
 - The 12 `ses_` ghosts can be deleted **by phrase** with `delete_session` / `session_delete_bulk`, because the 2.x 404 is an idempotent success. The phrases are in `repro/registry.json` against `repro/ghost-ids.json`.
@@ -375,5 +411,9 @@ Acceptance criteria:
 | CR / pod / DB phase | no | **S14** |
 | Subscriptions / origins / ledger hygiene | no | **S15** |
 | Title, inbox, activity, outbox | no | **S16** |
+| Archived marker lost on reap + re-register | no | **S16** criterion 3 (depends on S4) |
+| `session_alerts`, `context_used` | — | none: accepted with a stated bound (S16 notes) |
+| Routine transport-failure orphan (A-G12, quota-bearing) | no | **S17** |
+| activeSess phantom busy blocks `MaxActiveSessions` (row 17) | no | **S18** (the `knownPhases` re-list half is S14) |
 
 My recommendation for TRW: scope it to S1–S5, with S4's writer-side consult made explicit. Its "no index row minted until the harness session exists" item should move to S6, because the `/sessions/new` path it names is already correct and the real minting path is the arbitrary-id `Register` callers. TRW's TLA+ ask is already satisfied by this PR's model. TRW should keep `MC_SessionIndexReconcile` green and the four NEGs red.
