@@ -502,21 +502,43 @@ func (st *state) commitsParams(call *ast.CallExpr, params map[types.Object]int) 
 	return out
 }
 
-// handsTxDown: the call passes a live transaction to a pgx.Tx
+// handsTxDown: the call passes a live transaction to a pgx.Tx-typed
 // parameter of a function declared in this package. That callee is
-// walked with its own whole-body tx region, so any acquire it makes is
-// reported once, at its root, instead of at every caller up the chain.
+// walked with its own whole-body tx region (its pgx.Tx parameter), so
+// any acquire it makes is reported once, at its root, instead of at
+// every caller up the chain. A live tx handed to a parameter of any
+// OTHER type (e.g. `any`) opens no region in the callee, so the caller
+// site must still be reported.
 func (w *walker) handsTxDown(call *ast.CallExpr, live liveSet) bool {
 	info := w.st.pass.TypesInfo
 	callee := typeutil.StaticCallee(info, call)
 	if callee == nil || callee.Pkg() != w.st.pass.Pkg {
 		return false
 	}
-	for _, a := range call.Args {
-		if id, ok := ast.Unparen(a).(*ast.Ident); ok {
-			if _, isLive := live[info.ObjectOf(id)]; isLive {
-				return true
+	sig, ok := callee.Type().(*types.Signature)
+	if !ok {
+		return false
+	}
+	params := sig.Params()
+	for i, a := range call.Args {
+		id, ok := ast.Unparen(a).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if _, isLive := live[info.ObjectOf(id)]; !isLive {
+			continue
+		}
+		var pt types.Type
+		switch {
+		case i < params.Len()-1 || (i == params.Len()-1 && !sig.Variadic()):
+			pt = params.At(i).Type()
+		case sig.Variadic() && params.Len() > 0:
+			if sl, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
+				pt = sl.Elem()
 			}
+		}
+		if pt != nil && isTx(pt) {
+			return true
 		}
 	}
 	return false

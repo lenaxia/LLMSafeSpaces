@@ -152,6 +152,36 @@ func (s *S) waived(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
+// A live tx handed to a pgx.Tx parameter: the callee's own region
+// reports its acquire (once, at the root), the caller site does not.
+func (s *S) txParamHelper(ctx context.Context, tx pgx.Tx) {
+	s.publish(ctx) // want `pool acquire while pgx.Tx parameter tx is live: \(\*S\)\.publish → pool\.Exec`
+}
+
+func (s *S) handsTxToTxParam(ctx context.Context) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	s.txParamHelper(ctx, tx)
+	return tx.Commit(ctx)
+}
+
+// A live tx handed to a NON-pgx.Tx parameter opens no region in the
+// callee, so the acquiring call is reported at the caller site.
+func (s *S) anyParamHelper(ctx context.Context, _ any) {
+	s.publish(ctx)
+}
+
+func (s *S) handsTxToAnyParam(ctx context.Context) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	s.anyParamHelper(ctx, tx) // want `pool acquire while pgx.Tx tx \(begun at line \d+\) is live: \(\*S\)\.anyParamHelper → \(\*S\)\.publish → pool\.Exec`
+	return tx.Commit(ctx)
+}
+
 // No transaction: nothing to flag.
 func (s *S) noTx(ctx context.Context) {
 	s.publish(ctx)
