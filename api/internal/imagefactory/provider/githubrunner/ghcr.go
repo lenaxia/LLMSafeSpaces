@@ -28,9 +28,8 @@ import (
 //     confirms the tag is absent, ErrRegistryUnavailable for everything
 //     else (token refused, 5xx, network). It never conflates the two.
 //
-// In story S3 nothing on the production success path calls it (success
-// is applied from the callback, as today); story S3b puts it behind the
-// core's verify gate.
+// Since story S3b it is on the production success path, behind the core's
+// verify gate (buildsvc → ResolveImage → provider.VerifyMultiArch).
 type ghcrResolver struct {
 	// Base is the registry API origin used when the image ref names no
 	// host, e.g. "https://ghcr.io".

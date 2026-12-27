@@ -1095,10 +1095,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			imageFactoryHandler.SetExtensionReviewer(dbSvc)
 		}
 		// Image-factory design §3.5: the build reconciler shares the
-		// handler's build core (provider, explainer, reviewer). It is inert
-		// for a push-only provider without a deadline — today's GitHub
-		// Actions path — so this changes no behavior until a polling or
-		// deadline-enforcing provider is selected.
+		// handler's build core (provider, explainer, reviewer). It polls
+		// (codebuild-ecr), enforces the core deadline (github-runner: 45m
+		// since story S3b) and retries multi-arch verifications deferred by
+		// a registry outage. It is inert only for a push-only provider with
+		// no deadline, a shape no registered provider has any more.
 		if svc := imageFactoryHandler.BuildService(); svc != nil {
 			imageBuildReconciler = svc.NewReconciler(dbSvc)
 		}

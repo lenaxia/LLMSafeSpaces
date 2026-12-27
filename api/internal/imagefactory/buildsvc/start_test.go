@@ -72,21 +72,26 @@ func TestStart_PushProviderGetsCallbackAndNoPollSchedule(t *testing.T) {
 	}
 }
 
-func TestStart_ArchitecturesArePassedThrough(t *testing.T) {
-	t.Parallel()
-	// Story S2 keeps today's behavior: the stored platform config is
-	// recorded and dispatched as-is (S3b replaces it with RequiredPlatforms).
-	h := pollHarness(t, 0)
-	r := startReq("s-arch")
-	r.Architectures = []string{"linux/amd64"}
-	if _, err := h.svc.Start(context.Background(), r); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if got := h.p.reqs[0].Architectures; !slices.Equal(got, []string{"linux/amd64"}) {
-		t.Fatalf("dispatch architectures = %v", got)
-	}
-	if got := h.store.committed[0].Architectures; !slices.Equal(got, []string{"linux/amd64"}) {
-		t.Fatalf("recorded architectures = %v", got)
+// Story S3b (design §3.11): every build targets exactly the contract's
+// platforms — the request carries no architectures at all, and a caller
+// that mutated the exported RequiredPlatforms slice cannot narrow it.
+func TestStart_AlwaysDispatchesRequiredPlatforms(t *testing.T) {
+	// Not parallel: it mutates the package-level RequiredPlatforms slice.
+	hs := []*harness{pollHarness(t, 0), pushHarness(t, time.Hour)}
+	saved := slices.Clone(provider.RequiredPlatforms)
+	provider.RequiredPlatforms[1] = "linux/amd64" // a caller "narrowing" the contract
+	t.Cleanup(func() { copy(provider.RequiredPlatforms, saved) })
+	want := []string{"linux/amd64", "linux/arm64"}
+	for _, h := range hs {
+		if _, err := h.svc.Start(context.Background(), startReq("s-arch")); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := h.p.reqs[0].Architectures; !slices.Equal(got, want) {
+			t.Fatalf("dispatch architectures = %v, want %v", got, want)
+		}
+		if got := h.store.committed[0].Architectures; !slices.Equal(got, want) {
+			t.Fatalf("recorded architectures = %v, want %v", got, want)
+		}
 	}
 }
 

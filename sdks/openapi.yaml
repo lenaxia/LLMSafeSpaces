@@ -9080,6 +9080,10 @@ paths:
     put:
       tags: [imageFactory]
       summary: Set the platform image-factory config (admin)
+      description: |
+        Informational since the multi-arch contract: every build targets
+        linux/amd64 and linux/arm64 whatever this config says, and a list
+        that drops either is refused with 422.
       operationId: setImageFactoryPlatformConfig
       requestBody:
         required: true
@@ -9105,6 +9109,24 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "422":
+          description: |
+            The list is not a superset of the required platforms
+            (linux/amd64 and linux/arm64). Every factory image is a
+            two-platform index (image-factory design §3.11); builds always
+            target exactly the required platforms, and this config is
+            informational.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  required:
+                    type: array
+                    items:
+                      type: string
   /admin/image-factory/bases:
     get:
       tags: [imageFactory]

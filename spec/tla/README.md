@@ -1131,6 +1131,9 @@ condition.
 | `apply` step 2: `ErrRegistryUnavailable` ⇒ stays verify-pending; reconciler retries (push providers too) | `Verify(b)` disabled while `~regUp`; `RegRecover` + `SF Verify` |
 | `apply`: `PhaseFailed` (class `build`/`infra`, incl. the backend's own timeout) ⇒ guarded `failed` | `Observe(b, "failed")` (from `BackendFail`) |
 | `apply`: `PhaseCancelled` ⇒ guarded `cancelled` | `Observe(b, "stopped")` (from `BackendStop`) |
+| `apply` on a row already `verifying` (snapshot `verify_pending_since` set; a class-`build` failure is also SQL-guarded on `verify_pending_since IS NULL`) ⇒ ignored | `Observe` not enabled (`core[b] = "verifying"`) |
+| `apply` on a stale snapshot: a classed (`infra`/`cancelled`/`timed_out`) observation lands on a row another observer just moved to `verifying` | abstracted like the reconciler row below: in-flight → terminal non-success, never published — `Timeout(b)`'s shape |
+| reconciler: a claimed `verifying` row (`next_poll_at` due) ⇒ `ResolveImage` + `VerifyMultiArch` again, no `Status` call | `Verify(b)` |
 | user/admin cancel ⇒ guarded `cancelled`, then `provider.Cancel` | `Cancel(b)` (sets `stopReq`) |
 | reconciler deadline (`deadline_at` passed) ⇒ `Cancel` + `PhaseTimedOut` | `Timeout(b)` (only with `Deadline`) |
 | reconciler: `ErrBuildNotFound` ×3 ⇒ `failed`/`infra`; non-active provider row past `2 × max(MaxBuildDuration, 2h)` ⇒ `failed`/`infra` | abstracted: a core-side in-flight → terminal-non-success guarded transition without publish — `Timeout(b)`'s shape (the extra `StopBuild` only constrains the backend; `BackendFail` stays enabled) |
