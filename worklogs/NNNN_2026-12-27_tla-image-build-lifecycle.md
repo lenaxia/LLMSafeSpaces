@@ -90,4 +90,4 @@ independent of this change.)
   `NEG_PushNoDeadline.cfg` (new)
 - `spec/tla/negatives.tsv` (new), `spec/tla/models.tsv`, `spec/tla/run-tlc-lane.sh`,
   `spec/tla/lane_script_test.go`, `spec/tla/README.md`
-- `worklogs/1506_2026-12-27_tla-image-build-lifecycle.md`
+- `worklogs/NNNN_2026-12-27_tla-image-build-lifecycle.md`
