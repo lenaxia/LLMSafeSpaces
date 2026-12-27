@@ -52,4 +52,7 @@ SprintBoard gains `working`, `WorkerActivity`, `Wedge`, and a deferral in `Tick`
   - non-wedge decisions are left untouched;
   - classifier edge cases.
 - `session_activity_integration_test.go` (CI PG lane): the full sweep, both for the active session (not wedged, defer audited, no strike, no abort) and for the idle session (wedged).
+  - 20261227-A also asserts, in the store, `busy_renews==1` and the defer payload (`source=session_active`, the activity evidence).
+  - 20261227-C (review r0, seeded): `busy_renews=3` (the depose pin's seeding pattern) → the vetoed verdict escalates to `stuck_turn`. The row stays in_progress with the claim held, no wedge, no strike, no abort, and no further defer.
+  - 20261227-D (review r0, driven): no hand-set counters. Real sweeps over an executing-but-never-progressing session move `busy_renews` 0 → 1 → 2 → 3 (exactly 3 `session_active` defers), and then `stuck_turn` lands with the claim held. Mutation check: removing the `+1` from the defer write fails A and D (`trail [0]`, the hold never ends).
 - Existing-behavior pin: heartbeat_lapse_2043 2043-B, where with no quiet source a lapsed, unanswered row is still wedged.
