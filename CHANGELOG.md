@@ -5,6 +5,20 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
+  Workspace CRD default, every workspace created without an explicit
+  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
+  52136024791 failed this way: test.sh Test 4 never reached Active, and
+  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
+  points the installed CRD's default at the node architecture after the
+  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
+  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
+  production default are unchanged.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
