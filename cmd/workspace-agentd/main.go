@@ -201,7 +201,9 @@ func main() {
 	// and every later seam construction (the process latch) converges
 	// on it. Without this, the dual-stack arms take V1 routes against
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
-	go resolveServerGeneration(bgCtx, client, log)
+	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
+	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
+	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU

@@ -127,34 +127,40 @@ func pinServerGenerationWhenKnown(ctx context.Context, client *OpenCodeClient, l
 // and the process latch to 2.x the moment /api/info answers a versioned
 // JSON body. A no-op once 2.x is latched. Consumers converge on their
 // next arm read — the same mid-flight flip the boot window documents.
-func reverifyServerGenerationWhileV1(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) {
+func reverifyServerGenerationWhileV1(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) (flipped bool) {
 	if client == nil {
-		return
+		return false
 	}
 	if lg == nil {
 		lg = zap.NewNop()
 	}
 	for {
 		if client.serverGenerationV2() {
-			return
+			return false
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(generationV1ReverifyEvery):
 		}
 		if v2, definitive := probeServerGeneration(ctx, client); definitive && v2 {
 			client.withServerGeneration(true)
 			agentdServerGeneration.Store(true)
 			lg.Warn("opencode server generation re-verified: 2.x HttpApi — flipping the V1 latch (a boot-window answer had latched V1)")
-			return
+			return true
 		}
 	}
 }
 
 // resolveServerGeneration is the pod wiring's ONE generation goroutine:
-// the bounded boot resolution, then the lifetime V1 re-verify.
-func resolveServerGeneration(ctx context.Context, client *OpenCodeClient, lg *zap.Logger) {
+// the bounded boot resolution, then the lifetime V1 re-verify. onFlip
+// (may be nil) runs once when the re-verify flips a V1 latch to 2.x —
+// the 2.x-only boot work that the mis-latch skipped (the #2540 boot
+// credential sweep, whose own 90s bound has long expired by then) runs
+// against the now-resolved generation.
+func resolveServerGeneration(ctx context.Context, client *OpenCodeClient, lg *zap.Logger, onFlip func()) {
 	pinServerGenerationWhenKnown(ctx, client, lg)
-	reverifyServerGenerationWhileV1(ctx, client, lg)
+	if reverifyServerGenerationWhileV1(ctx, client, lg) && onFlip != nil {
+		onFlip()
+	}
 }
