@@ -44,7 +44,9 @@
  *       config id — a cooldown cannot fix it; production classifies it
  *       spawn_refusal, which lands in the record path's escalate default
  *       arm), and unknown (everything else: the bare quota-429, 5xx,
- *       the silent empty completion)
+ *       the silent empty completion, and — added 2026-12-26 from a live
+ *       observation on the llmsafespaces EKS cluster — a missing-
+ *       credential provider error; see Verbatim's "auth_credential" entry)
  *       -> ESCALATE: the pending_input park (origin provider_unhealthy)
  *       with the typed condition "provider/generation unhealthy: <cause>"
  *       as the wait reason — the claim lifecycle SUSPENDS (depose
@@ -212,6 +214,20 @@ Verbatim ==
       "silent_empty",   \* the 200-with-empty-body — NO error text at all (the
                         \*   incident's silent shape: some gateways answer an
                         \*   exhausted backend with a 200 and an empty body)
+      "auth_credential", \* the live 2026-12-26 observation: "Missing auth
+                        \*   credential: value" tripped the breaker on the
+                        \*   llmsafespaces EKS cluster (workspace
+                        \*   091fa3f6-e81c-4cbc-93c4-ce2eeb7ef707) — opencode's
+                        \*   own Bedrock/IRSA credential resolution failing on a
+                        \*   fresh, directly-typed turn (not a resume). Confirmed
+                        \*   against generationUnresolvableMarkers and the "429"/
+                        \*   "rate limit"/"too many requests" checks in
+                        \*   pkg/board/generation_health.go: this verbatim string
+                        \*   matches NEITHER, so production classifies it "unknown"
+                        \*   today — the same bucket as silent_empty. This entry
+                        \*   mirrors that; it does NOT give auth failures their own
+                        \*   policy (that's an open product question, not decided
+                        \*   here — see the module header)
       "unresolvable" }  \* the bad model/config id (a cooldown cannot fix it)
 
 CauseClass == { "retryable", "unresolvable", "unknown" }
@@ -240,6 +256,7 @@ Class(v) ==
       [] v = "quota429"     -> "unknown"
       [] v = "err5xx"       -> "unknown"
       [] v = "silent_empty" -> "unknown"
+      [] v = "auth_credential" -> "unknown"
       [] OTHER              -> Unclassified
 
 \* Window(v) — the tick-quantized Retry-After window the classifier

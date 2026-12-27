@@ -404,7 +404,10 @@ platform-side cause-class-to-policy map (#2335's delta — the charter's
   the window;
 - **persistent** (exhaustion recurring after a cooldown episode),
   **unresolvable** (a bad model/config id), and **unknown** (everything else —
-  the bare quota-429, the 5xx, the silent empty completion) → the
+  the bare quota-429, the 5xx, the silent empty completion, and — added
+  2026-12-26 from a live observation on the llmsafespaces EKS cluster
+  (workspace `091fa3f6-e81c-4cbc-93c4-ce2eeb7ef707`) — a missing-credential
+  provider error, `Verbatim`'s `"auth_credential"` entry) → the
   **escalation park** — pending_input with the typed
   `provider/generation unhealthy: <cause>` condition, the claim lifecycle
   SUSPENDED (attempts stop burning).
@@ -467,13 +470,20 @@ window per behavior, the lostIds-style environment bound that keeps the
 exploration complete), `StateConstraint now <= 8 /\ prior <= 2`. One row, one
 session: the breaker is per-session and the policy per-task; the project-slot
 cooldown and the multi-row pool are SprintBoard.tla's lane. The exploration
-is COMPLETE: 30,133 states generated, **8,244 distinct**, depth 24, no
-errors — every invariant and every temporal property green, in ~2s.
+is COMPLETE: 31,771 states generated, **8,244 distinct**, depth 24, no
+errors — every invariant and every temporal property green, in ~2s. (The
+2026-12-26 `auth_credential` addition to `Verbatim` — a 7th member classified
+identically to the existing `"unknown"` arm — raised the generated count from
+30,133 to 31,771, the new branch's candidates all re-converging onto the
+SAME 8,244 distinct states: `Class`/`Window` project every `Verbatim` member
+onto state variables before anything is fingerprinted, so a same-class
+addition is observationally invisible to the state space by construction.
+`distinct`, depth, and every invariant/property verdict are unchanged.)
 
 ### The coverage profile (8,244 distinct states, TLC complete)
 
 `Degrade` 19:56 · `Heal` 937:3,416 · `Tick` 168:8,431 · `EngineClaim`
-207:842 · `EmptyTurn` 936:10,350 · `HealthyTurn` 54:1,711 · `Complete`
+207:842 · `EmptyTurn` 936:12,075 · `HealthyTurn` 54:1,711 · `Complete`
 1,710:1,711 · `WedgeReclaim` 1,593:1,717 · `WedgeTerminus` 1,701:1,719 ·
 `ResumePark` 306:612 · `RequeuePark` 612:612. Every action fires; the ladder
 is live (the `failed` terminus reachable — `TerminusPrecededByPolicy` has
