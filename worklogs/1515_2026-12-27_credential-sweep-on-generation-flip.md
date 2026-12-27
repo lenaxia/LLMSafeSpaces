@@ -50,4 +50,4 @@ None.
 ## Files Modified
 
 - `cmd/workspace-agentd/server_generation.go`, `main.go`, `sidecar_mode.go`, `server_generation_test.go`
-- `worklogs/NNNN_2026-12-27_credential-sweep-on-generation-flip.md`
+- `worklogs/1515_2026-12-27_credential-sweep-on-generation-flip.md`

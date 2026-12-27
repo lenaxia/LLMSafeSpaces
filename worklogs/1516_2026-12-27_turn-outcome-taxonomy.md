@@ -104,4 +104,4 @@ None.
 - `frontend/src/lib/turnOutcome.ts` (new), `turnOutcome.test.ts` (new)
 - `frontend/src/components/chat/MessageBubble.tsx`, `MessageBubble.turnFailure.test.tsx`
 - `frontend/src/api/messages.ts`, `messages.test.ts`, `messages.2385.test.ts`
-- `worklogs/NNNN_2026-12-27_turn-outcome-taxonomy.md`
+- `worklogs/1516_2026-12-27_turn-outcome-taxonomy.md`
