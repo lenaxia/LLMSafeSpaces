@@ -474,6 +474,7 @@ jobs:
             owner:
               userID: posture-gate
             runtime: base
+            architecture: amd64
             storage:
               size: 1Gi
           EOF
@@ -568,6 +569,7 @@ jobs:
               userID: posture-gate-pi
             runtime: base
             harness: pi
+            architecture: amd64
             storage:
               size: 1Gi
           EOF
