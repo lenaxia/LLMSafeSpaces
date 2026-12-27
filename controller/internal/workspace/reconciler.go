@@ -96,11 +96,14 @@ type WorkspaceReconciler struct {
 
 	// ExplicitLimitsReady reports whether the one-time legacy-limits
 	// migration (limits_backfill.go) has completed. While it returns
-	// false, the Creating phase defers building a pod for any CR still
-	// lacking spec.resources.{cpuLimit,memoryLimit}, so no pre-existing
-	// workspace is ever rebuilt at limit == request before its legacy
-	// limit is backfilled. Nil = no migration wired (no gate).
+	// false, the Creating phase backfills the legacy limit into any CR
+	// still lacking spec.resources.{cpuLimit,memoryLimit} before building
+	// its pod, so no pre-existing workspace is ever rebuilt at
+	// limit == request. Nil = no migration wired (no inline backfill).
 	ExplicitLimitsReady func() bool
+	// LegacyLimitsCaps clamps the inline backfill exactly like the
+	// migration runnable (the webhook caps).
+	LegacyLimitsCaps ResourceCaps
 
 	// DefaultRuntimeClass is the container runtime class applied to all
 	// workspace pods (Epic 51 S51.1). Typically "gvisor" for production

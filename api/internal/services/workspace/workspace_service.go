@@ -532,6 +532,9 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 	}()
 	if err != nil {
 		s.logger.Error("Failed to create workspace in Kubernetes", err, "userID", userID)
+		if refusal := s.admissionRefusal("create", err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, apierrors.NewInternalError("workspace_creation_failed", err)
 	}
 
@@ -1199,6 +1202,9 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 			return nil, apiErr
 		}
 		s.logger.Error("Failed to refresh workspace compute", err, "workspaceID", workspaceID)
+		if refusal := s.admissionRefusal("refresh", err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, apierrors.NewInternalError("workspace_refresh_failed", err)
 	}
 

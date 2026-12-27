@@ -41,10 +41,10 @@ import (
 // The migration runs a first pass at leader start, stays open for a settle
 // window (an old API replica can still create a limitless CR during the
 // Helm rollout), then runs a final pass and writes the marker. Until then,
-// the Creating phase defers building a pod for any CR that still lacks a
-// limit (ExplicitLimitsReady gate), so no pod is ever built from an
-// un-migrated CR. CRs that carry limits are never
-// gated. This file (and the gate) is deleted once every deployment has
+// the Creating phase backfills any CR that still lacks a limit inline,
+// before building its pod (backfillLegacyLimitsInline), so no pod is ever
+// built from an un-migrated CR and no start waits for the settle window.
+// CRs that carry limits are never touched. This file (and the gate) is deleted once every deployment has
 // recorded the marker — it is migration code, not a second limit path.
 
 const (
@@ -69,7 +69,6 @@ const (
 	// limitsBackfillSettleWindow outlasts a Helm rollout of the API
 	// Deployment (old replicas drain within terminationGracePeriod).
 	limitsBackfillSettleWindow = 5 * time.Minute
-	limitsGateRequeue          = 5 * time.Second
 )
 
 // ResourceCaps are the cluster maxima the controller's webhook enforces
@@ -370,13 +369,39 @@ func formatBinaryMemory(bytes int64) string {
 	}
 }
 
-// explicitLimitsGate is the Creating-phase guard: while the migration is
-// incomplete, a CR without a limit must not get a pod (it would be built
-// at limit == request before the backfill restores its legacy limit).
-// Returns (requeue, true) when the build must wait.
-func (r *WorkspaceReconciler) explicitLimitsGate(ws *v1.Workspace) (time.Duration, bool) {
+// backfillLegacyLimitsInline is the Creating-phase guard: while the
+// migration is open, a CR without a limit must not get a pod built at
+// limit == request. Instead of waiting for the runnable's final pass
+// (up to the whole settle window — a stalled start, the LC-K1 CI
+// symptom), the reconciler writes the SAME legacy backfill into the CR
+// itself and requeues; the next reconcile builds the pod from the
+// migrated CR. Semantics are identical to the runnable's pass (a
+// limitless CR seen while the migration is open is legacy), only
+// without the delay. Returns requeue=true when it wrote the CR.
+//
+// A permanent admission refusal (Forbidden/Invalid) mirrors the
+// runnable's skip: logged loudly, the build proceeds at limit == request.
+// A conflict requeues; any other error is returned (backoff retry).
+func (r *WorkspaceReconciler) backfillLegacyLimitsInline(ctx context.Context, ws *v1.Workspace) (bool, error) {
 	if r.ExplicitLimitsReady == nil || r.ExplicitLimitsReady() || !LacksExplicitLimits(ws) {
-		return 0, false
+		return false, nil
 	}
-	return limitsGateRequeue, true
+	logger := log.FromContext(ctx).WithName("legacy-limits-backfill")
+	migrated := ws.DeepCopy()
+	patch := client.MergeFrom(ws.DeepCopy())
+	migrated.Spec.Resources = BackfilledLegacyResources(migrated.Spec.Resources, r.LegacyLimitsCaps)
+	err := r.Patch(ctx, migrated, patch)
+	switch {
+	case err == nil:
+		logger.Info("backfilled explicit limits before the pod build", "workspace", ws.Name, "namespace", ws.Namespace)
+		return true, nil
+	case apierrors.IsConflict(err):
+		return true, nil
+	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+		logger.Error(err, "explicit-limits backfill refused for workspace; it will run with limit == request until fixed",
+			"workspace", ws.Name, "namespace", ws.Namespace)
+		return false, nil
+	default:
+		return false, fmt.Errorf("backfill explicit limits: %w", err)
+	}
 }

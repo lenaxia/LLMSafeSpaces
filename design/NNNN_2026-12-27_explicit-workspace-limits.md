@@ -85,9 +85,14 @@ sequence is:
 
 Later starts read the marker and do nothing.
 
-While the migration is open, `ExplicitLimitsReady` gates the Creating phase: no pod is built
-from a CR that still lacks a limit (it is requeued every 5 s). CRs that state limits are never
-gated, so new API-created workspaces start immediately.
+While the migration is open (`ExplicitLimitsReady` false), the Creating phase never builds a
+pod from a CR that still lacks a limit: it writes the same legacy backfill into that CR inline
+(`backfillLegacyLimitsInline`, same caps), requeues, and builds the pod from the migrated CR on
+the next reconcile. A start therefore never waits for the settle window. (The first cut deferred
+the build until the runnable's final pass; CI's skewed-CRD lifecycle test, LC-K1, caught a legacy
+CR stuck in `Creating` for the full 5-minute window.) CRs that state limits are never touched,
+so new API-created workspaces start immediately. A permanent admission refusal of the inline
+write is handled exactly like the runnable's skip (logged; the pod runs at `limit == request`).
 
 The factor 4 survives only as `legacyDerivedLimitFactor`, inside the migration file. It
 computes a historical fact (the limit these CRs ran with) and is used nowhere else.
@@ -111,15 +116,20 @@ builds, so no restart can win the race against the backfill.
 - Transient errors retry every 15 s and write no marker.
 - Cancellation (leader loss) writes no marker, so the next leader reruns the whole migration.
 - Pin tests:
-  - `TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit`: a 4Gi CR is gated, then
-    backfilled, then gets a pod with 4Gi request / 16Gi limit;
+  - `TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit`: a 4Gi CR is backfilled by
+    the runnable, then gets a pod with 4Gi request / 16Gi limit;
+  - `TestLegacyLimitsBackfill_StartDuringOpenMigration_BackfillsInlineNoStall`: a 4Gi CR that
+    starts while the migration is open is backfilled inline (immediate requeue, no pod from the
+    un-migrated CR), then gets 4Gi / 16Gi; `TestBackfillLegacyLimitsInline` pins the error
+    handling;
   - `TestBackfilledLegacyResources_ReproducesPreviousEffectiveLimit`;
   - `TestLegacyLimitsBackfill_SettleWindowCatchesRolloutStragglers`;
   - `…MarkerMakesItOneTime`, `…TransientFailureRetriesWithoutMarker`,
     `…PermanentDenialIsSkipped`, `…CancelDuringSettle_NoMarker`.
 
 **Deleting the migration.** Once every deployment has recorded the marker, delete
-`limits_backfill.go`, the gate (`phase_creating.go`, `ExplicitLimitsReady`), the RBAC rule
+`limits_backfill.go`, the inline backfill (`phase_creating.go`, `ExplicitLimitsReady`,
+`LegacyLimitsCaps`), the RBAC rule
 for the marker ConfigMap, and the `SetupControllers` argument. Nothing else references them.
 
 ### 3.1 The live deployment (owner DB `memory = 4Gi`)
@@ -166,8 +176,11 @@ both enforcement points:
   controller args; if unset, the API defaults to the controller-flag values 16000 / 65536)
   → `config.Workspace.Max*` → `workspace.Config` (create, refresh, resize) and
   `InstanceService.SetResourceCaps` (admin saves). An over-cap value is a 422 naming the field
-  and the Helm key. If the webhook still denies a resize (e.g. its caps changed before the
-  API's during a rollout), the API returns 422 with the webhook's own reason, not 500.
+  and the Helm key. If the webhook still denies a create, Refresh compute or resize (e.g. its
+  caps changed before the API's during a rollout), the API returns 422 with the webhook's own
+  reason, not 500 (`admissionRefusal`; an RBAC Forbidden of the API's own ServiceAccount stays
+  a 500). Admin saves that break a resource rule return 422 with the offending `field`
+  (`SetAdminSetting` maps `*settings.ResourceError`; other malformed settings stay 400).
 - `0` disables a cap on both sides.
 
 ## 5. Per-workspace resize

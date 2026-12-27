@@ -2511,6 +2511,21 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          description: |
+            A workspace resource default breaks a cross-key rule: a maximum
+            below its guarantee, or a value above the cluster cap. The body
+            carries `error` and the offending `field`
+            (cpu|cpuLimit|memory|memoryLimit).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  field:
+                    type: string
   /users/me/settings:
     get:
       tags: [settings]

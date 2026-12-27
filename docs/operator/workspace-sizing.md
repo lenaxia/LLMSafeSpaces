@@ -26,14 +26,16 @@ curl -X PUT "$API/api/v1/admin/settings/workspace.defaultResources.memoryLimit" 
   -d '{"value":"16Gi"}'
 ```
 
-Validation runs at save time and returns 422:
+Validation runs at save time. These two rules return 422 with the offending `field`:
 
 - A maximum must be ≥ its guarantee. To raise the guarantee above the current maximum, raise
   the maximum first. To lower the maximum below the current guarantee, lower the guarantee
   first.
 - No value may exceed the cluster caps (see [Caps](#caps)).
-- CPU must be written as millicores (`500m`) or decimal cores (`1.0`, `4.0`). A plain integer
-  (`4`) is rejected. Memory must be an integer followed by `Ki`, `Mi` or `Gi`.
+
+A malformed value returns 400, like any other setting: CPU must be written as millicores
+(`500m`) or decimal cores (`1.0`, `4.0`), and a plain integer (`4`) is rejected. Memory must
+be an integer followed by `Ki`, `Mi` or `Gi`.
 
 ---
 
@@ -149,9 +151,11 @@ On the first leader start of a controller with explicit limits:
 1. **Backfill.** Every existing Workspace that has no `cpuLimit`/`memoryLimit` gets the limit
    it was already running with: 4 × its request, clamped to the caps. For example, a workspace
    created at a 4Gi request keeps its 16Gi maximum.
-2. **Gating.** While the backfill is open (a first pass, a 5-minute settle window for API
-   replicas still rolling, then a final pass), such workspaces wait in `Creating` instead of
-   starting with a smaller limit. Workspaces that state their limits start normally.
+2. **Starts during the backfill.** The backfill stays open for a first pass, a 5-minute settle
+   window for API replicas still rolling, and a final pass. A workspace without limits that
+   starts in that window is backfilled on the spot by the controller before its pod is built,
+   so it never starts with a smaller limit and never waits for the window. Workspaces that
+   state their limits start normally.
 3. **Completion.** The controller records completion in the ConfigMap
    `llmsafespaces-controller-migrations` (key `explicit-workspace-limits`, e.g.
    `done 2026-12-27T… migrated=42 skipped=0`) and never runs the backfill again.

@@ -161,6 +161,7 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		// #2420: "" keeps the derived default ceiling (8Gi).
 		BuildCacheSizeLimit: workspaceBuildCacheSizeLimit,
 		ExplicitLimitsReady: explicitLimitsReady,
+		LegacyLimitsCaps:    legacyLimits.Caps,
 	}).SetupWithManager(mgr); err != nil {
 		logger.Error(err, "unable to create Workspace controller")
 		return err

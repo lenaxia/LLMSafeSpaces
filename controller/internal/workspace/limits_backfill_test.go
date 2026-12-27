@@ -83,8 +83,9 @@ func TestBackfilledLegacyResources_ReproducesPreviousEffectiveLimit(t *testing.T
 // THE acceptance test for the migration: an existing CR without a limit
 // keeps its previous effective limit across the migration AND the next
 // pod build — reconcile through Creating and read the persisted pod.
-func TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit(t *testing.T) {
-	ws := makeWorkspace("ws-legacy-4gi", "default", v1.WorkspacePhasePending)
+func legacy4GiReconciler(t *testing.T, name string) (*WorkspaceReconciler, *v1.Workspace, *LegacyLimitsBackfill, types.NamespacedName) {
+	t.Helper()
+	ws := makeWorkspace(name, "default", v1.WorkspacePhasePending)
 	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", Memory: "4Gi"} // pre-change API CR
 	pvc := makeBoundPVC("workspace-"+ws.Name, ws.Namespace, ws.UID)
 	pwSecret := makePasswordSecret(ws.Name, ws.Namespace)
@@ -96,19 +97,25 @@ func TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit(t *testing.T
 	r.APIServiceURL = "http://test-api.e2e:8080"
 	b := newBackfill(t, r.Client)
 	r.ExplicitLimitsReady = b.Done
+	r.LegacyLimitsCaps = b.Caps
+	return r, ws, b, types.NamespacedName{Name: podName(ws.Name, string(ws.UID)), Namespace: ws.Namespace}
+}
+
+func assert4GiOver16GiPod(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	main := pod.Spec.Containers[0]
+	assertQuantityEqual(t, "4Gi", main.Resources.Requests[corev1.ResourceMemory])
+	assertQuantityEqual(t, "16Gi", main.Resources.Limits[corev1.ResourceMemory])
+	assertQuantityEqual(t, "500m", main.Resources.Requests[corev1.ResourceCPU])
+	assertQuantityEqual(t, "2", main.Resources.Limits[corev1.ResourceCPU])
+}
+
+// Path 1 — the migration runnable reached the CR first (marker recorded):
+// the pod is built from the backfilled CR.
+func TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit(t *testing.T) {
+	r, ws, b, podKey := legacy4GiReconciler(t, "ws-legacy-4gi")
 	ctx := context.Background()
 
-	// Before the migration: the gate defers the pod build.
-	_, err := r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
-	require.NoError(t, err) // Pending → Creating
-	res, err := r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
-	require.NoError(t, err)
-	assert.Equal(t, limitsGateRequeue, res.RequeueAfter, "limitless CR must wait for the backfill")
-	pod := &corev1.Pod{}
-	podKey := types.NamespacedName{Name: podName(ws.Name, string(ws.UID)), Namespace: ws.Namespace}
-	require.True(t, apierrors.IsNotFound(r.Get(ctx, podKey, pod)), "no pod may be built from an un-migrated CR")
-
-	// The migration runs.
 	done, err := b.runOnce(ctx)
 	require.NoError(t, err)
 	require.True(t, done)
@@ -118,14 +125,41 @@ func TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit(t *testing.T
 	assert.Equal(t, "2000m", got.Spec.Resources.CPULimit)
 
 	// Next pod build: same effective limit the CR ran with before (4 × 4Gi).
+	pod := &corev1.Pod{}
+	for i := 0; i < 3 && apierrors.IsNotFound(r.Get(ctx, podKey, pod)); i++ {
+		_, err = r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
+		require.NoError(t, err)
+	}
+	require.NoError(t, r.Get(ctx, podKey, pod))
+	assert4GiOver16GiPod(t, pod)
+}
+
+// Path 2 — the CR starts while the migration is still open (first pass
+// done or not, settle window running): the Creating phase backfills it
+// inline instead of stalling until the final pass (CI LC-K1: a start
+// waited the whole 5-minute settle window). No pod is ever built from the
+// un-migrated CR, and the pod is 4Gi / 16Gi.
+func TestLegacyLimitsBackfill_StartDuringOpenMigration_BackfillsInlineNoStall(t *testing.T) {
+	r, ws, b, podKey := legacy4GiReconciler(t, "ws-legacy-4gi-inline")
+	ctx := context.Background()
+	require.False(t, b.Done())
+
+	_, err := r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
+	require.NoError(t, err) // Pending → Creating
+	res, err := r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
+	require.NoError(t, err)
+	assert.True(t, res.Requeue, "inline backfill requeues immediately (no settle-window stall)")
+	assert.Zero(t, res.RequeueAfter)
+	pod := &corev1.Pod{}
+	require.True(t, apierrors.IsNotFound(r.Get(ctx, podKey, pod)), "no pod may be built from an un-migrated CR")
+	got := getWS(t.Context(), t, r.Client, ws.Name).Spec.Resources
+	assert.Equal(t, v1.ResourceRequirements{CPU: "500m", CPULimit: "2000m", Memory: "4Gi", MemoryLimit: "16Gi"}, *got)
+
 	_, err = r.Reconcile(ctx, reqFor(ws.Name, ws.Namespace))
 	require.NoError(t, err)
 	require.NoError(t, r.Get(ctx, podKey, pod))
-	main := pod.Spec.Containers[0]
-	assertQuantityEqual(t, "4Gi", main.Resources.Requests[corev1.ResourceMemory])
-	assertQuantityEqual(t, "16Gi", main.Resources.Limits[corev1.ResourceMemory])
-	assertQuantityEqual(t, "500m", main.Resources.Requests[corev1.ResourceCPU])
-	assertQuantityEqual(t, "2", main.Resources.Limits[corev1.ResourceCPU])
+	assert4GiOver16GiPod(t, pod)
+	assert.False(t, b.Done(), "the inline path does not close the migration; the runnable does")
 }
 
 func TestLegacyLimitsBackfill_MigratesOnlyLimitlessAndRecordsMarker(t *testing.T) {
@@ -236,25 +270,58 @@ func TestLegacyLimitsBackfill_PermanentDenialIsSkipped(t *testing.T) {
 	assert.Contains(t, cm.Data[LimitsMigrationKey], "skipped=1")
 }
 
-// The gate never blocks a CR that states its limits, and never blocks at
-// all when no migration is wired.
-func TestExplicitLimitsGate(t *testing.T) {
-	r := &WorkspaceReconciler{}
+// The inline backfill never touches a CR that states its limits, never
+// runs when no migration is wired or once it is complete, and mirrors the
+// runnable's error handling (permanent denial = proceed, other = retry).
+func TestBackfillLegacyLimitsInline(t *testing.T) {
+	ctx := context.Background()
 	limitless := legacyWS("a", &v1.ResourceRequirements{CPU: "500m", Memory: "1Gi"})
 	explicit := legacyWS("b", &v1.ResourceRequirements{CPU: "500m", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "16Gi"})
+	var patchErr error
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(limitless, explicit).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+			if patchErr != nil {
+				return patchErr
+			}
+			return cl.Patch(ctx, obj, p, opts...)
+		}}).Build()
+	r := &WorkspaceReconciler{Client: c, LegacyLimitsCaps: ResourceCaps{MaxCPUMillicores: 16000, MaxMemoryMi: 65536}}
 
-	_, gated := r.explicitLimitsGate(limitless)
-	assert.False(t, gated, "nil ExplicitLimitsReady = no migration wired = no gate")
-
-	r.ExplicitLimitsReady = func() bool { return false }
-	_, gated = r.explicitLimitsGate(limitless)
-	assert.True(t, gated)
-	_, gated = r.explicitLimitsGate(explicit)
-	assert.False(t, gated, "explicit CRs are never gated")
+	requeue, err := r.backfillLegacyLimitsInline(ctx, limitless)
+	require.NoError(t, err)
+	assert.False(t, requeue, "nil ExplicitLimitsReady = no migration wired")
+	assert.Empty(t, getWS(ctx, t, c, "a").Spec.Resources.MemoryLimit)
 
 	r.ExplicitLimitsReady = func() bool { return true }
-	_, gated = r.explicitLimitsGate(limitless)
-	assert.False(t, gated)
+	requeue, err = r.backfillLegacyLimitsInline(ctx, limitless)
+	require.NoError(t, err)
+	assert.False(t, requeue, "completed migration: limitless CR keeps limit == request")
+	assert.Empty(t, getWS(ctx, t, c, "a").Spec.Resources.MemoryLimit)
+
+	r.ExplicitLimitsReady = func() bool { return false }
+	requeue, err = r.backfillLegacyLimitsInline(ctx, explicit)
+	require.NoError(t, err)
+	assert.False(t, requeue, "explicit CRs are never touched")
+
+	patchErr = apierrors.NewForbidden(schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"}, "a", nil)
+	requeue, err = r.backfillLegacyLimitsInline(ctx, getWS(ctx, t, c, "a"))
+	require.NoError(t, err)
+	assert.False(t, requeue, "permanent denial: build proceeds (mirrors the runnable's skip)")
+
+	patchErr = apierrors.NewConflict(schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"}, "a", nil)
+	requeue, err = r.backfillLegacyLimitsInline(ctx, getWS(ctx, t, c, "a"))
+	require.NoError(t, err)
+	assert.True(t, requeue, "conflict: requeue and re-read")
+
+	patchErr = apierrors.NewServiceUnavailable("apiserver hiccup")
+	_, err = r.backfillLegacyLimitsInline(ctx, getWS(ctx, t, c, "a"))
+	require.Error(t, err, "transient: returned for backoff retry")
+
+	patchErr = nil
+	requeue, err = r.backfillLegacyLimitsInline(ctx, getWS(ctx, t, c, "a"))
+	require.NoError(t, err)
+	assert.True(t, requeue)
+	assert.Equal(t, v1.ResourceRequirements{CPU: "500m", CPULimit: "2000m", Memory: "1Gi", MemoryLimit: "4Gi"}, *getWS(ctx, t, c, "a").Spec.Resources)
 }
 
 // API → CRD → controller contract (acceptance criterion 1): the fixture
@@ -300,7 +367,7 @@ func TestE2E_Reconcile_APIOwnerDB4GiFixture_Renders4GiOver16Gi(t *testing.T) {
 
 // Rolling-upgrade race: an old API replica (pre-explicit-limits) can still
 // create a limitless CR AFTER the first pass. The settle window keeps the
-// migration open (gate closed for limitless CRs, no marker) until a final
+// migration open (inline backfill armed for limitless CRs, no marker) until a final
 // pass has backfilled such stragglers too.
 func TestLegacyLimitsBackfill_SettleWindowCatchesRolloutStragglers(t *testing.T) {
 	early := legacyWS("ws-early", &v1.ResourceRequirements{CPU: "500m", Memory: "4Gi"})
@@ -308,7 +375,7 @@ func TestLegacyLimitsBackfill_SettleWindowCatchesRolloutStragglers(t *testing.T)
 	b := newBackfill(t, c)
 	settle := make(chan struct{})
 	b.settleWait = func(ctx context.Context) bool {
-		// First pass is done: the early CR is migrated, the gate is still closed.
+		// First pass is done: the early CR is migrated, the migration is still open.
 		assert.Equal(t, "16Gi", getWS(ctx, t, c, "ws-early").Spec.Resources.MemoryLimit)
 		assert.False(t, b.Done(), "the migration must stay open during the settle window")
 		cm := &corev1.ConfigMap{}

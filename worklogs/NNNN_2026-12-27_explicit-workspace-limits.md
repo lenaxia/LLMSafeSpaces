@@ -108,11 +108,39 @@ None.
 
 ---
 
+## Salvage pass (2026-12-27, tsk-remote-vestibule-indicates)
+
+The first worker was stopped by the board wedge detector after pushing. This pass took PR #2548
+through CI and review:
+
+- **CI root cause (Workspace lifecycle, LC-K1).** A legacy (limitless) CR created right after
+  a fresh controller start sat in `Creating` for the whole 5-minute settle window: the
+  Creating-phase gate deferred the pod build until the runnable's final pass. Fix: the gate is
+  now an inline backfill (`backfillLegacyLimitsInline`): while the migration is open, the
+  reconciler writes the same legacy limits (same caps) into the CR, requeues immediately, and
+  builds the pod from the migrated CR. Same semantics, no stall. Pinned by
+  `TestLegacyLimitsBackfill_StartDuringOpenMigration_BackfillsInlineNoStall` and
+  `TestBackfillLegacyLimitsInline`.
+- **CI (Shipped-default posture gate).** Infra: GitHub API rate limit (403) while mise verified
+  attestations in the `runtimes/base` image build. Not caused by this diff; re-run.
+- **Review finding `webhook-denial-500-create-refresh`.** `CreateWorkspace` and
+  `RefreshWorkspaceCompute` now map an admission-webhook Forbidden / schema Invalid to 422
+  through one helper (`admissionRefusal`), shared with resize. An RBAC Forbidden of the API's
+  own ServiceAccount stays a 500 on all three paths.
+- **Review finding `admin-save-422-claim`.** `SetAdminSetting` now returns 422 with `field` for
+  a `*settings.ResourceError` (maximum below guarantee, over cap). Malformed values stay 400.
+  The operator guide, README-LLM.md, the design note and the OpenAPI spec say so.
+
+Go used: the image's arm64 Go 1.26.6 with `GOTOOLCHAIN=go1.26.12` (auto-downloaded arm64
+toolchain), because the persistent `/workspace/.local` Go 1.26.12 is an x86-64 build.
+
+---
+
 ## Next Steps
 
 - After the automated review is APPROVED, the orchestrator merges.
 - Once every deployment has recorded the `explicit-workspace-limits` marker, delete
-  `controller/internal/workspace/limits_backfill.go`, the `ExplicitLimitsReady` gate in
+  `controller/internal/workspace/limits_backfill.go`, the `ExplicitLimitsReady` inline backfill in
   `phase_creating.go`, the marker RBAC rule in `helm/templates/rbac.yaml`, and the
   `SetupControllers` `legacyLimits` argument.
 

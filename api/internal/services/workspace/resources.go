@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -221,13 +222,8 @@ func (s *Service) UpdateWorkspaceResources(ctx context.Context, userID, workspac
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
 		}
-		// The API pre-validates against its copy of the caps; if the
-		// admission webhook still refuses (its caps changed ahead of the
-		// API's during a rollout) the caller gets the webhook's own reason
-		// as a 422, not an opaque 500.
-		if k8serrors.IsForbidden(err) || k8serrors.IsInvalid(err) {
-			return nil, apierrors.NewValidationError("the cluster refused the resize: "+err.Error(),
-				map[string]interface{}{"maxCPUMillicores": s.resourceCaps().MaxCPUMillicores, "maxMemoryMi": s.resourceCaps().MaxMemoryMi}, nil)
+		if refusal := s.admissionRefusal("resize", err); refusal != nil {
+			return nil, refusal
 		}
 		s.logger.Error("Failed to resize workspace resources", err, "workspaceID", workspaceID)
 		return nil, apierrors.NewInternalError("workspace_resize_failed", err)
@@ -289,4 +285,22 @@ func mergeResources(cur *v1.ResourceRequirements, r settings.WorkspaceResources)
 		out.CPUPinning = cur.CPUPinning
 	}
 	return out
+}
+
+// admissionRefusal maps a CR write the cluster refused on admission or
+// schema validation to a 422 carrying the refusal's own reason. The API
+// pre-validates against its copy of the caps; if the admission webhook
+// still refuses (its caps changed ahead of the API's during a Helm
+// rollout) create, refresh and resize all answer a clear 422 instead of
+// an opaque 500. Returns nil for anything else — in particular an RBAC
+// Forbidden (the API's own ServiceAccount lacking a verb) is a server
+// fault and stays a 500.
+func (s *Service) admissionRefusal(op string, err error) *apierrors.APIError {
+	isAdmission := k8serrors.IsForbidden(err) && strings.Contains(err.Error(), "admission webhook")
+	if !isAdmission && !k8serrors.IsInvalid(err) {
+		return nil
+	}
+	caps := s.resourceCaps()
+	return apierrors.NewValidationError("the cluster refused the workspace "+op+": "+err.Error(),
+		map[string]interface{}{"maxCPUMillicores": caps.MaxCPUMillicores, "maxMemoryMi": caps.MaxMemoryMi}, nil)
 }
