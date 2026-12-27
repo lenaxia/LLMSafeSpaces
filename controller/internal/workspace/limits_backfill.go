@@ -115,7 +115,7 @@ type LegacyLimitsBackfill struct {
 	skipped  int
 }
 
-// NeedLeaderElection: only the leader migrates (the leader is also the
+// NeedLeaderElection reports true: only the leader migrates (the leader is also the
 // only replica that reconciles, so the gate and the pass share a process).
 func (b *LegacyLimitsBackfill) NeedLeaderElection() bool { return true }
 
@@ -125,7 +125,7 @@ func (b *LegacyLimitsBackfill) Done() bool { return b.done.Load() }
 // Start runs the migration: a first pass (retried until free of
 // transient failures), the settle window, then a final pass that also
 // records the marker. It never returns an error (a Runnable error stops
-// the manager); it returns nil when ctx is cancelled, leaving the marker
+// the manager); it returns nil when ctx is canceled, leaving the marker
 // unwritten so the next leader start reruns the whole migration.
 func (b *LegacyLimitsBackfill) Start(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("legacy-limits-backfill")

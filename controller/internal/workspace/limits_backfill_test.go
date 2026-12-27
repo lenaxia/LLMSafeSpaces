@@ -39,10 +39,10 @@ func newBackfill(t *testing.T, c client.Client) *LegacyLimitsBackfill {
 		Caps: ResourceCaps{MaxCPUMillicores: 16000, MaxMemoryMi: 65536}}
 }
 
-func getWS(t *testing.T, c client.Client, name string) *v1.Workspace {
+func getWS(ctx context.Context, t *testing.T, c client.Client, name string) *v1.Workspace {
 	t.Helper()
 	ws := &v1.Workspace{}
-	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: name}, ws))
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, ws))
 	return ws
 }
 
@@ -113,7 +113,7 @@ func TestLegacyLimitsBackfill_ExistingCRKeepsPreviousEffectiveLimit(t *testing.T
 	require.NoError(t, err)
 	require.True(t, done)
 	b.done.Store(true)
-	got := getWS(t, r.Client, ws.Name)
+	got := getWS(t.Context(), t, r.Client, ws.Name)
 	assert.Equal(t, "16Gi", got.Spec.Resources.MemoryLimit)
 	assert.Equal(t, "2000m", got.Spec.Resources.CPULimit)
 
@@ -138,9 +138,9 @@ func TestLegacyLimitsBackfill_MigratesOnlyLimitlessAndRecordsMarker(t *testing.T
 	require.NoError(t, err)
 	require.True(t, done)
 
-	assert.Equal(t, "16Gi", getWS(t, c, "ws-explicit").Spec.Resources.MemoryLimit, "explicit CR untouched")
-	assert.Equal(t, "4.0", getWS(t, c, "ws-explicit").Spec.Resources.CPULimit, "explicit CR untouched")
-	l := getWS(t, c, "ws-legacy").Spec.Resources
+	assert.Equal(t, "16Gi", getWS(t.Context(), t, c, "ws-explicit").Spec.Resources.MemoryLimit, "explicit CR untouched")
+	assert.Equal(t, "4.0", getWS(t.Context(), t, c, "ws-explicit").Spec.Resources.CPULimit, "explicit CR untouched")
+	l := getWS(t.Context(), t, c, "ws-legacy").Spec.Resources
 	assert.Equal(t, "4000m", l.CPULimit)
 	assert.Equal(t, "4Gi", l.MemoryLimit)
 
@@ -162,11 +162,11 @@ func TestLegacyLimitsBackfill_MarkerMakesItOneTime(t *testing.T) {
 
 	require.NoError(t, b.Start(context.Background()))
 	assert.True(t, b.Done())
-	got := getWS(t, c, "ws-kubectl-new").Spec.Resources
+	got := getWS(t.Context(), t, c, "ws-kubectl-new").Spec.Resources
 	assert.Empty(t, got.MemoryLimit, "post-migration limitless CR must not be backfilled")
 	assert.Empty(t, got.CPULimit)
 	// It renders with the single permanent rule: limit == request.
-	rr := resourceRequirementsFor(getWS(t, c, "ws-kubectl-new"))
+	rr := resourceRequirementsFor(getWS(t.Context(), t, c, "ws-kubectl-new"))
 	assertQuantityEqual(t, "1Gi", rr.Limits[corev1.ResourceMemory])
 }
 
@@ -211,7 +211,7 @@ func TestLegacyLimitsBackfill_TransientFailureRetriesWithoutMarker(t *testing.T)
 	done, err = b.runOnce(context.Background())
 	require.NoError(t, err)
 	assert.True(t, done)
-	assert.Equal(t, "4Gi", getWS(t, c, "ws-legacy").Spec.Resources.MemoryLimit)
+	assert.Equal(t, "4Gi", getWS(t.Context(), t, c, "ws-legacy").Spec.Resources.MemoryLimit)
 }
 
 // A CR admission refuses to update (Forbidden) cannot be migrated by any
@@ -229,8 +229,8 @@ func TestLegacyLimitsBackfill_PermanentDenialIsSkipped(t *testing.T) {
 	done, err := newBackfill(t, c).runOnce(context.Background())
 	require.NoError(t, err)
 	assert.True(t, done)
-	assert.Empty(t, getWS(t, c, "ws-denied").Spec.Resources.MemoryLimit)
-	assert.Equal(t, "4Gi", getWS(t, c, "ws-ok").Spec.Resources.MemoryLimit)
+	assert.Empty(t, getWS(t.Context(), t, c, "ws-denied").Spec.Resources.MemoryLimit)
+	assert.Equal(t, "4Gi", getWS(t.Context(), t, c, "ws-ok").Spec.Resources.MemoryLimit)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: migrationNS, Name: LimitsMigrationConfigMap}, cm))
 	assert.Contains(t, cm.Data[LimitsMigrationKey], "skipped=1")
@@ -309,7 +309,7 @@ func TestLegacyLimitsBackfill_SettleWindowCatchesRolloutStragglers(t *testing.T)
 	settle := make(chan struct{})
 	b.settleWait = func(ctx context.Context) bool {
 		// First pass is done: the early CR is migrated, the gate is still closed.
-		assert.Equal(t, "16Gi", getWS(t, c, "ws-early").Spec.Resources.MemoryLimit)
+		assert.Equal(t, "16Gi", getWS(ctx, t, c, "ws-early").Spec.Resources.MemoryLimit)
 		assert.False(t, b.Done(), "the migration must stay open during the settle window")
 		cm := &corev1.ConfigMap{}
 		assert.True(t, apierrors.IsNotFound(c.Get(ctx, types.NamespacedName{Namespace: migrationNS, Name: LimitsMigrationConfigMap}, cm)),
@@ -322,7 +322,7 @@ func TestLegacyLimitsBackfill_SettleWindowCatchesRolloutStragglers(t *testing.T)
 	require.NoError(t, b.Start(context.Background()))
 	<-settle
 	assert.True(t, b.Done())
-	assert.Equal(t, "16Gi", getWS(t, c, "ws-straggler").Spec.Resources.MemoryLimit,
+	assert.Equal(t, "16Gi", getWS(t.Context(), t, c, "ws-straggler").Spec.Resources.MemoryLimit,
 		"a CR an old API replica wrote during the rollout keeps the 4x limit it would have run with")
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: migrationNS, Name: LimitsMigrationConfigMap}, cm))
@@ -338,7 +338,7 @@ func TestLegacyLimitsBackfill_CancelDuringSettle_NoMarker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b.settleWait = nil
 	go func() {
-		assert.Eventually(t, func() bool { return getWS(t, c, "ws-a").Spec.Resources.MemoryLimit == "4Gi" }, 5*time.Second, 10*time.Millisecond)
+		assert.Eventually(t, func() bool { return getWS(t.Context(), t, c, "ws-a").Spec.Resources.MemoryLimit == "4Gi" }, 5*time.Second, 10*time.Millisecond)
 		cancel()
 	}()
 	require.NoError(t, b.Start(ctx))
