@@ -30,9 +30,10 @@
 # Local run (same lane CI runs):  make tla   — or —  spec/tla/run-tlc-lane.sh
 #
 # Environment overrides (all optional):
-#   TLA2TOOLS_VERSION      release tag to fetch        (default v1.8.0)
+#   TLA2TOOLS_VERSION      checker version label       (default v1.8.0)
 #   TLA2TOOLS_SHA256       the jar's pinned sha256     (see below)
-#   TLA2TOOLS_JAR          pre-fetched jar path        (default spec/tla/tla2tools.jar)
+#   TLA2TOOLS_JAR          checker jar path            (default: the vendored
+#                                                       spec/tla/vendor/tla2tools-v1.8.0.jar)
 #   TLA_OUT_DIR            output dir for logs/scratch (default spec/tla/out)
 #   TLA_MODEL_TIMEOUT_SECS per-model wall-clock guard  (default 600)
 #   TLA_JAVA_OPTS          JVM options                 (default -Xmx4g -XX:+UseParallelGC)
@@ -42,14 +43,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TLA2TOOLS_VERSION="${TLA2TOOLS_VERSION:-v1.8.0}"
-# The pin moved 2026-12-27: tlaplus re-published the v1.8.0 tag as the FINAL
-# (non-prerelease) release at 01:50Z, replacing the jar the old pin (b6cd3c35…)
-# named. Every lane run since then died at this check ("failed its sha256
-# pin"). The new digest's jar yields byte-identical state counts and prune
-# counts on all four models (56263/56613/8244/304), checked locally.
+# The checker is VENDORED (spec/tla/vendor/, MIT, see README "The checker
+# jar"), not downloaded. The upstream v1.8.0 GitHub release is NOT immutable
+# (release API: "immutable": false): its tla2tools.jar was replaced from 2026-12-24
+# and after (b6cd3c35… -> 660e7b33…, final release 2026-12-27) every run died
+# at the pin. A committed jar cannot be re-published under us; the sha256
+# check below still guards it (and any TLA2TOOLS_JAR override) before use.
+# There is deliberately NO network fallback: a missing or mismatched jar is a
+# lane error, never a silent re-fetch of a mutable asset.
 TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8}"
-TLA2TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA2TOOLS_VERSION}/tla2tools.jar"
-JAR_PATH="${TLA2TOOLS_JAR:-${SCRIPT_DIR}/tla2tools.jar}"
+JAR_PATH="${TLA2TOOLS_JAR:-${SCRIPT_DIR}/vendor/tla2tools-${TLA2TOOLS_VERSION}.jar}"
 # Everything downstream runs TLC with the scratch dir as cwd (TLC resolves
 # -config <name>.cfg and the module files against its cwd), so the dirs the
 # lane passes by path must be absolute.
@@ -67,18 +70,10 @@ jar_ok() {
 	[ -f "$jar" ] && echo "${TLA2TOOLS_SHA256}  ${jar}" | sha256sum --check --status >/dev/null 2>&1
 }
 
-fetch_jar() {
-	if jar_ok "$JAR_PATH"; then
-		echo "[jar] ${JAR_PATH} already present, sha256 verified (${TLA2TOOLS_VERSION})"
-		return
-	fi
-	echo "[jar] downloading tla2tools ${TLA2TOOLS_VERSION} -> ${JAR_PATH}"
-	mkdir -p "$(dirname "$JAR_PATH")"
-	curl --fail --silent --show-error --retry 3 --location --output "${JAR_PATH}.tmp" "$TLA2TOOLS_URL" \
-		|| die "could not download tla2tools.jar (${TLA2TOOLS_URL})"
-	mv "${JAR_PATH}.tmp" "$JAR_PATH"
-	jar_ok "$JAR_PATH" || die "downloaded tla2tools.jar failed its sha256 pin (${TLA2TOOLS_SHA256}) — refusing to run an unpinned checker"
-	echo "[jar] sha256 verified"
+verify_jar() {
+	[ -f "$JAR_PATH" ] || die "tla2tools.jar not found at ${JAR_PATH} — the checker is vendored in spec/tla/vendor/ (see spec/tla/README.md); the lane never downloads it"
+	jar_ok "$JAR_PATH" || die "tla2tools.jar at ${JAR_PATH} failed its sha256 pin (${TLA2TOOLS_SHA256}) — refusing to run an unpinned checker"
+	echo "[jar] ${JAR_PATH} sha256 verified (${TLA2TOOLS_VERSION}, ${TLA2TOOLS_SHA256})"
 }
 
 # run_model <model> <expected_distinct> <max_distinct> <max_prunes>
@@ -212,7 +207,7 @@ main() {
 	echo "TLC model-checking lane — start ${start}"
 
 	check_model_set
-	fetch_jar
+	verify_jar
 
 	# Walk the bounds table; run every model. A missing live cfg dies inside
 	# check_model_set, so the read here is safe.

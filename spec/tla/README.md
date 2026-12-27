@@ -35,10 +35,10 @@ machine-checked in CI:
   scheduled runs complete — they are the "models never rot" backstop. TLC logs
   (and any violation traces) upload as CI artifacts on a red lane.
 - **The check** — `spec/tla/run-tlc-lane.sh` runs EVERY `MC_*.cfg` against its
-  module with **tla2tools v1.8.0, pinned by a committed sha256** (downloaded
-  from the tlaplus release and verified before use — a repainted release
-  asset cannot inject a checker). The same script is the local entry point
-  (`make tla`), so CI checks exactly what a developer can check.
+  module with **tla2tools v1.8.0, vendored in `spec/tla/vendor/` and pinned
+  by a committed sha256** verified before use (see "The checker jar" below).
+  The same script is the local entry point (`make tla`), so CI checks exactly
+  what a developer can check.
 - **Every failure mode is loud** — TLC nonzero exit (12 = invariant/property
   violation, 151 = config error, 124 = wall-clock guard), a missing "No error
   has been found." line, or an unparseable summary line all fail the lane
@@ -70,6 +70,35 @@ machine-checked in CI:
   must have a `models.tsv` row and every row a live cfg + module; a cfg
   without a `CONSTRAINT` line is an unbounded model and fails the lane before
   any check runs. A new model without a bounds row cannot sneak into CI.
+
+
+### The checker jar (vendored, immutable)
+
+The lane runs `spec/tla/vendor/tla2tools-v1.8.0.jar` (sha256
+`660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`, 4,515,185
+bytes, MIT — `vendor/LICENSE-tla2tools`). It is committed, not downloaded:
+
+- The upstream `v1.8.0` GitHub release is **mutable**. Its release API object
+  reports `"immutable": false`, so maintainers can delete and re-upload its
+  assets. They have: the jar the lane originally pinned (`b6cd3c35…`) stopped
+  being served, and every run from 2026-12-24 failed the pin. v1.8.0 was then
+  re-published as a final release (prerelease → final) on 2026-12-27. Its
+  current `tla2tools.jar` (`660e7b33…`) was uploaded 2026-12-27T01:47Z.
+  #2543 re-pinned that digest, and vendoring keeps it from moving again.
+  tla2tools is not published to Maven Central (`org.lamport:tla2tools` has no
+  release artifact there), so there is no immutable upstream URL to pin.
+- `run-tlc-lane.sh` verifies the vendored jar (or a `TLA2TOOLS_JAR` override)
+  against `TLA2TOOLS_SHA256` before any model runs. It never touches the
+  network. A missing or mismatched jar is a lane error, never a re-fetch.
+  `lane_script_test.go` (`TestVendoredJar_MatchesPin`) checks that the
+  committed jar hashes to the script's pin and that the script has no
+  download path.
+- **Upgrading the checker:** download the new release's `tla2tools.jar`, check
+  its sha256 against the release API's asset `digest`, commit it as
+  `vendor/tla2tools-<version>.jar`, delete the old jar, and bump
+  `TLA2TOOLS_VERSION` and `TLA2TOOLS_SHA256` in the same PR. The lane is red
+  if any model's distinct or prune count moves. Update `models.tsv` and the
+  tables above if the new checker legitimately changes them.
 
 ## SprintBoard.tla — the orchestration engine
 
