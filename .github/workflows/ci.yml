@@ -844,6 +844,17 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
 
+      # tsk-spurious-wagon-types: the real-binary session-title and
+      # subagent parent-link pins. The untitled create must reach the
+      # binary WITHOUT a title key (an explicit "" disarms its title
+      # agent: every 2.x session stayed untitled, "New chat"), and a
+      # task-tool child's parentID must survive the row mapping and the
+      # live session.created frame (the sidebar's nesting key). 2.x-only
+      # (the /api/session create route), so gated like the #2469 pin.
+      - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
+
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
       # real SSE → the real browser fold → the real render as ONE path

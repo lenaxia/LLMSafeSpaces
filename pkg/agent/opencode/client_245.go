@@ -36,11 +36,16 @@ import (
 // "succeeded" | "failed" | "interrupted") plus the time markers — busy is
 // the last execution start, idle the last execution end.
 type SessionInfoV2 struct {
-	ID        string  `json:"id"`
-	ProjectID string  `json:"projectID"`
-	Title     string  `json:"title"`
-	Outcome   string  `json:"outcome,omitempty"`
-	Cost      float64 `json:"cost"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectID"`
+	// ParentID is the subagent child's parent session (the 2.4.5 spec's
+	// Session.Info.parentID; absent on a top-level session). The row
+	// mapping carries it so the platform's session_index parent link —
+	// the sidebar's nesting key — is written on 2.x pods too.
+	ParentID string  `json:"parentID,omitempty"`
+	Title    string  `json:"title"`
+	Outcome  string  `json:"outcome,omitempty"`
+	Cost     float64 `json:"cost"`
 	// Model is the row's model field (the recorded 2.4.5 spec's
 	// Session.Info.model — a Model.Ref): the session's CURRENT model —
 	// the apply's own landing place (POST /api/session/:sid/model
@@ -230,8 +235,18 @@ func (c *Client) doV2(ctx context.Context, method, op string, body []byte, out a
 // SessionCreateV2 creates a session (POST /api/session, body {title?}).
 // 2.x only — V1's POST /session 405s. The create is idempotent by body
 // id on 2.x (id omitted here: the server assigns ses_* IDs).
+//
+// An empty title OMITS the key (tsk-spurious-wagon-types): the pinned
+// 2.x binary's runner auto-generates a title after the first exchange
+// ONLY while the stored title is undefined or the "New session - <ISO>"
+// default; an explicit {"title": ""} is stored verbatim, disarms the
+// title agent, and leaves every untitled session "" forever.
 func (c *Client) SessionCreateV2(ctx context.Context, title string) (*SessionInfoV2, error) {
-	payload, err := json.Marshal(map[string]string{"title": title})
+	body := map[string]string{}
+	if title != "" {
+		body["title"] = title
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal 2.x session-create body: %w", err)
 	}

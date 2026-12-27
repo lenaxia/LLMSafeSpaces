@@ -98,6 +98,10 @@ type modelApplyHarness struct {
 	// with raw V2Message JSON objects when a transcript-floor arm
 	// needs attribution; the prompt route prepends the turn.
 	v2Transcript map[string][]string
+	// createBodies records every session-create request body, both
+	// generations (tsk-spurious-wagon-types: the worker's creation
+	// title rides it).
+	createBodies []string
 }
 
 type modelApplyStampRead struct {
@@ -148,6 +152,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			// envelope; the fresh row carries NO model (the recorded
 			// fresh-row shape — the apply is the row's only writer).
 			h.createdSess++
+			h.recordCreateBody(r)
 			h.nextSession++
 			fmt.Fprintf(w, `{"data":{"id":"ses_%d","title":"board worker","time":{"created":1}}}`, h.nextSession)
 		case h.v2 && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && !strings.HasSuffix(r.URL.Path, "/message"):
@@ -210,6 +215,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			_, _ = w.Write([]byte(`[{"name":"build"}]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/session":
 			h.createdSess++
+			h.recordCreateBody(r)
 			h.nextSession++
 			fmt.Fprintf(w, `{"id":"ses_%d"}`, h.nextSession)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/"):
@@ -291,6 +297,18 @@ func newModelApplyHarnessV2(t *testing.T) *modelApplyHarness {
 	h := newModelApplyHarness(t)
 	h.v2 = true
 	return h
+}
+
+// recordCreateBody appends a create request's body (caller holds h.mu).
+func (h *modelApplyHarness) recordCreateBody(r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	h.createBodies = append(h.createBodies, string(b))
+}
+
+func (h *modelApplyHarness) creates() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.createBodies...)
 }
 
 func (h *modelApplyHarness) posts() []modelApplyPost {

@@ -370,11 +370,11 @@ func (b *usageBridge) InputResolvedWithInternal(workspaceID, sessionID, internal
 	}
 }
 
-func (b *usageBridge) SessionTitle(workspaceID, sessionID, title string) {
+func (b *usageBridge) SessionTitle(workspaceID, sessionID, title, parentID string) {
 	if b.h.sessionIndex == nil || sessionID == "" || b.h.isSessionDeleted(workspaceID, sessionID) {
 		return
 	}
-	b.h.persistSessionMeta(context.Background(), workspaceID, sessionID, title, "")
+	b.h.persistSessionMeta(context.Background(), workspaceID, sessionID, title, parentID)
 }
 
 func (b *usageBridge) ContextUsed(workspaceID, sessionID string, used int64) {
