@@ -1693,6 +1693,19 @@ type authStoreMetadata struct {
 
 const authStoreEntryTypeAPI = "api"
 
+// authStoreEntryHasEmptyKey reports whether one auth.json entry is an
+// api/key-typed credential whose "key" field is present and empty.
+func authStoreEntryHasEmptyKey(raw json.RawMessage) bool {
+	var e struct {
+		Type string  `json:"type"`
+		Key  *string `json:"key"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return false
+	}
+	return (e.Type == authStoreEntryTypeAPI || e.Type == "key") && e.Key != nil && *e.Key == ""
+}
+
 func writeStagedProvidersToAuthStoreW(w io.Writer, authPath string, staged []sec.LLMProviderData) error {
 	if len(staged) == 0 {
 		return nil
@@ -1714,6 +1727,19 @@ func writeStagedProvidersToAuthStoreW(w io.Writer, authPath string, staged []sec
 			// corruption (the sibling writer guards the same).
 			auth = map[string]json.RawMessage{}
 			_, _ = fmt.Fprintf(w, "materialize: auth store unparseable at boot (%v) — replacing\n", jErr)
+		}
+	}
+	// #2534 follow-up, the 1.x arm: this file IS the 1.x live auth
+	// store (and the 2.x one-time migration source). A pre-#2534
+	// runtime push could leave an {"type":"api"|"key","key":""} entry
+	// here that a container restart keeps; the merge drops it so it is
+	// neither re-read by 1.x nor migrated by 2.x. Only entries whose
+	// key field is present and empty are dropped — a non-empty key, an
+	// oauth entry, or an entry that does not decode is kept as-is.
+	for slug, raw := range auth {
+		if authStoreEntryHasEmptyKey(raw) {
+			delete(auth, slug)
+			_, _ = fmt.Fprintf(w, "materialize: auth store: dropped stale empty-key entry for %q\n", slug)
 		}
 	}
 	for _, p := range staged {

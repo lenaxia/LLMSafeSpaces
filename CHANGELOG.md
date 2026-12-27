@@ -42,6 +42,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     resolver that exceeds the old ~1.75s budget but resolves within the
     new one).
 
+### Fixed
+
+- `cmd/workspace-agentd`: agentd now removes a stale empty-key
+  credential at boot, the case #2534's runtime cleanup could not reach.
+  opencode keeps credentials in its SQLite DB on the workspace PVC, so a
+  `{"type":"key","key":""}` row written before #2534 survived a restart
+  onto the fixed agentd; boot only writes the pre-boot `auth.json`, and
+  `/v1/resync-secrets` answers `not_modified` before `applySecretsBatch`
+  when the batch is not newer. Seen live on workspace 091fa3f6: the
+  `amazon-bedrock` row kept failing every turn with "Missing auth
+  credential: value" until it was deleted by hand. The new boot sweep
+  (`boot_credential_sweep.go`, both the `--supervise` and sidecar boot
+  sequences) waits for the opencode 2.x latch and credential routes,
+  lists `GET /api/credential`, deletes only entries that are key
+  credentials with an empty key (`DELETE /api/credential/{id}`, 404 is
+  success), and reloads the location if it removed anything. It never
+  deletes a credential with a non-empty key, needs no secrets batch,
+  runs async within a 90s bound, never fails boot, and the boot turn
+  replay waits at most 5s for it. On the 1.x arm (no list/delete
+  route), the `auth.json` merge in `writeStagedProvidersToAuthStoreW`
+  now drops `api`/`key` entries whose key is empty.
+
 ## [0.44.77] - 2026-12-27
 
 ### Fixed
