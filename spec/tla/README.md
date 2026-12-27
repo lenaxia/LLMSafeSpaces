@@ -8,6 +8,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 56,263 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
+| `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 
 Run them:
 
@@ -15,6 +16,7 @@ Run them:
 java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoard.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropagation
 java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
+java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnLifecycle
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -53,6 +55,7 @@ machine-checked in CI:
   | `MC_SprintBoard` | 56,263 | 74,000 | 58,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
+  | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
 
   - `distinct` drift (a run's count ≠ the documented count) = the docs are
     stale — update the TSV row AND this README table in the same PR; the lane
@@ -573,6 +576,111 @@ the consult, which is the whole point); the gate reads the row's own columns at 
 time (atomic under the row lock, the production CASE's own discipline); the
 spawn-error class (the C1 fleet-cap / gateway 429 boot failures) is OUT OF SCOPE —
 the provider-availability retry budget (#2420 item 2) is a different lever.
+
+## SessionTurnLifecycle.tla — abort authority, outcome labels, pending input across restarts
+
+The formal leg of the 2026-12-26 "session was interrupted while waiting for your
+input" incident. One session's turn across four layers: opencode (runs the
+turn), agentd (projection, store, turn-resume supervisor), the stateless API,
+and two clients, each with its own stale view. Each client view has two
+channels that update independently: the fold snapshot (BUSY, pending inputs,
+input revision) and the history refetch (whether a question tool part is
+still `running`).
+
+The constant `Protocol` selects the code under check:
+
+- `"buggy"` is the shipped protocol: the client-view-based auto-abort, which
+  the server applies unconditionally; `V2Message` dropping
+  `error{type:"aborted"}`; pending input held only in opencode's memory.
+  `Buggy_SessionTurnLifecycle.cfg` runs it **outside the lane** (it is not an
+  `MC_*.cfg`) and is expected to fail.
+- `"fixed"` is the protocol designed with the implementation thread:
+  1. agentd holds abort authority. An auto-abort carries the client's
+     observed input revision, and agentd applies it only if that revision is
+     current and agentd itself sees the question tool open, no pending input,
+     and nothing generating.
+  2. The full outcome taxonomy (`completed`, `aborted_user`,
+     `aborted_system`, `interrupted_awaiting_input`, `provider_error`,
+     `empty_completion`) is carried unchanged through every layer.
+  3. Pending input is persisted in agentd's store. After a restart the
+     opencode turn ends `interrupted_awaiting_input` and the session is not
+     BUSY. The question stays answerable, and answering it resumes the turn.
+  4. The client shows the interrupted banner only when agentd reports that
+     the abort was applied.
+
+  `MC_SessionTurnLifecycle.cfg` checks this protocol in the lane.
+
+**What it proves for `"fixed"`** (TLC-complete, 1,178,917 generated /
+**213,824 distinct**, prune count 0: every bound is a counter its own action
+guards):
+
+| Property | What it requires |
+|---|---|
+| `NoAbortAfterAnswer` | No automatic abort is ever applied to a turn whose question was answered. |
+| `NoAutoAbortOfLiveInput` | No automatic abort is ever applied while opencode still holds a live question. This is the reverse race: the fold lags the history. |
+| `LabelFidelity` | A turn is labeled `provider_error`/`empty_completion` only if the provider actually failed or returned empty. |
+| `OutcomeMatchesCause` | The label the user sees equals the true cause, and no client shows the interrupted banner falsely. |
+| `PendingInputNotLost` | Across any restart, an asked-and-unanswered question is still answerable: opencode holds it, or agentd's store re-surfaces it and the answer resumes the turn. |
+| `NoStuckBusy` (liveness) | `[]<>Actionable`: the session always returns to a state the user can act on (not BUSY, generating, or showing a pending input). Fairness applies only to the system's own progress (resume, step end, delivery of an in-flight request). Users, clients and restarts are unfair. |
+
+**The buggy protocol's counterexamples** (`Protocol = "buggy"`, same bounds;
+one invariant per run with `TypeOK`):
+
+| Property | Shortest trace TLC finds | Production shape |
+|---|---|---|
+| `NoAbortAfterAnswer` | Prompt → Ask → FoldSync(c1) → Refetch(c1) → **Answer(c1)** → FoldSync(c1) (BUSY, no pending; cached history still shows the tool running) → AutoAbort(c1) → DeliverAbort(c1). The answered turn is killed, labeled `provider_error`, and the banner is shown. | B1, the incident itself (a slow mobile refetch) |
+| `NoAutoAbortOfLiveInput` | Prompt → FoldSync(c1) (BUSY, no pending) → Ask → Refetch(c1) (tool running) → AutoAbort(c1) → DeliverAbort(c1). A **live, unanswered** question is killed. | the mirror race (the fold lags the history); the 1.5 s dwell does not order the two channels |
+| `LabelFidelity` | Prompt → FoldSync(c1) → UserAbort(c1) → DeliverAbort(c1): cause `aborted_user`, label `provider_error` | B2 (the abort error is dropped, then the zero-part repair runs) |
+| `OutcomeMatchesCause` | Prompt → Finish(`empty_completion`): label `provider_error` | B2's twin: an honest empty completion and an abort share one code |
+| `PendingInputNotLost` | Prompt → Ask → **OpencodeRestart**. opencode lost the question while agentd's projection still shows it pending, so the answer has nowhere to go. | B3, a deferred `env_secrets_changed` restart |
+| `NoStuckBusy` | Prompt → Ask → **OpencodeRestart**, then stuttering: BUSY, opencode idle, and a pending input that no answer can reach. With `OpencodeRestart` removed from `Next` (scratch), TLC finds the same lasso through **AgentdRestart**: the reseed has no pending input and the store still says BUSY. No fair action leaves either state. The only way out is a client auto-abort, which a closed tab never sends, an API restart can drop, and fires once per mount. That exit also mislabels the turn. | B3, the opencode-only and pod/drain/OOM restarts |
+
+**Born-red: the fixed protocol's guards are load-bearing.** Each mutation is
+a scratch copy of the fixed protocol (none committed):
+
+| Mutation | Removed | Result |
+|---|---|---|
+| **M1** | agentd's own evidence check; only the revision check stays | `NoAbortAfterAnswer` RED. The client's post-answer request carries the *current* revision. A revision alone cannot tell "answered" from "lost". |
+| **M2** | the revision check; agentd's evidence check stays | GREEN within the bound. agentd re-evaluates its evidence at delivery. The revision only matters for an ABA history (input lost → re-surfaced → lost again), which the bound does not reach. It is kept as defense in depth. |
+| **M3** | outcome taxonomy carried through (the buggy `Translate`) | `OutcomeMatchesCause` RED first (empty completion → `provider_error`). Run alone, `LabelFidelity` is RED (user abort → `provider_error`). |
+| **M4** | persistence (`stored` never set) | `PendingInputNotLost` RED: the restart loses the question. |
+| **M5** | banner only on an applied abort (the `.catch` path also sets it) | `OutcomeMatchesCause` RED: the banner shows for a rejected abort. |
+
+**Design finding.** A probe on the fixed protocol (a witness raised on *any*
+applied auto-abort) stays GREEN over the complete space: once pending input
+is persisted and re-surfaced, the stuck state the frontend auto-abort exists
+for ("tool running, no pending input, BUSY") is unreachable, so agentd
+refuses every auto-abort request. The client-side auto-abort can be deleted
+outright. The server-side guard is the backstop.
+
+**Action → code map** (`main` at `fd2f4e5a5`):
+
+| Spec action / operator | Code |
+|---|---|
+| `AutoAbort(c)` | `frontend/src/pages/ChatPage.tsx` — the stuck-session auto-abort effect (~L914–983): `stuckToolPresent` over `history ?? lastHistoryRef`, `foldViewedSession.status === BUSY`, `pendingInputs.length === 0`, `AUTO_ABORT_DWELL_MS` |
+| `DeliverAbort(c)` banner | `ChatPage.tsx` L979–980: `setSessionWasInterrupted(true)` in both `.then` and `.catch` |
+| `UserAbort(c)`, `DeliverAbort(c)` server side | `api/internal/handlers/proxy_handlers.go` `AbortSession` (L707) → `proxy_sessions_act.go` `actAbort` (L93) / `pkg/agent/opencode/adapter.go` `Abort` (L612) |
+| `FoldSync(c)` | the agentd contract stream fold (`cmd/workspace-agentd/sessionstate/projection.go`, `PendingInputs` L58/L192) consumed by `ChatPage.tsx` `contractStream.sessions` |
+| `Refetch(c)` | `ChatPage.tsx` history query (`history`, `lastHistoryRef`) |
+| `Ask`, `Answer(c)` | `api/internal/handlers/proxy_input.go` `ListQuestions` (L36) / `QuestionReply` (L65); the projection's pending set |
+| `Translate` (buggy) | `pkg/agent/opencode/client_v2.go` `V2Message` (L284, no `Error` field) → `pkg/agent/opencode/translate.go` L978 → `pkg/session/turnfailure.go` `AttachTurnFailure` (L84, `ErrCodeProviderError` / `ZeroPartTurnReason`) |
+| `Finish` | opencode step end, translated by `translate.go` (V2 outcome fold) |
+| `Resume` | `cmd/workspace-agentd/turn_resume.go` — one bounded re-prompt of an infra-cut turn |
+| `OpencodeRestart` | `cmd/workspace-agentd/restart_reason.go` L393 (`env_secrets_changed`), the deferred opencode-only restart |
+| `AgentdRestart` | `cmd/workspace-agentd/refresh_workspace.go` (restartGeneration drain, L451), pod OOM/arch change; the boot reseed `sessionstate/projection.go` `seedLocked` (L441, `SessionSeed.PendingInputs` L29/L450) |
+| `ApiRestart` | API pod move (Spot rebalance): in-flight requests dropped |
+| `stored` (fixed) | **new**: the persisted pending input the fixed protocol requires (the seed path already carries `SessionSeed.PendingInputs`) |
+
+**Modeling choices (documented abstractions):** one session; one turn, one
+question, one opencode/agentd restart and one API restart per run (the
+counterexamples need no more). agentd mirrors opencode synchronously while
+both live: the B1 race is between the two *client* channels. Lost or late
+updates are syncs that have not yet run, and the abort request is a message
+in flight that may be delayed indefinitely or dropped by an API restart. Pod
+restart, drain, OOM and arch change are one action (`AgentdRestart`: agentd
+and its opencode child restart together). A user abort is explicit intent and
+is applied without a revision check. `CHECK_DEADLOCK FALSE`: the bounded run
+ends quiescent.
 
 ## Scope notes
 
