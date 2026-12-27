@@ -5,18 +5,55 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.79] - 2026-12-27
+
+### Security
+
+- MCP auto-apply rules and workspace bindings are now limited to the
+  server owner's scope (#2562). A user-owned server's auto-apply target
+  must be `user` with `targetId` equal to the owner; an org-owned
+  server's target must be `org` with the owning org's id. An omitted
+  `targetId` defaults to the owner, which also makes the personal
+  "Auto-apply to my workspaces" checkbox work (it used to store a NULL
+  target that never matched). Platform-admin servers are unchanged. A
+  malformed target returns 400 and an out-of-scope target returns 403;
+  `ListAutoApply`/`DeleteAutoApply` check server ownership (404
+  otherwise); an explicit org bind requires the workspace to belong to
+  that org. The store ANDs an owner-scope predicate into rule creation,
+  seeding, backfill and the binding reads, so an out-of-scope row can
+  never bind or be delivered. At API startup a one-shot, idempotent
+  audit (`auditMCPAutoApplyScope`) rewrites NULL-target personal rules
+  to their owner and deletes out-of-scope rules and bindings, then logs
+  `mcp: auto-apply scope audit complete` (or, at warn level when it
+  removed anything, `mcp: auto-apply scope audit removed out-of-scope
+  rows`) with `rulesDeleted` / `bindingsDeleted` / `rulesNormalized`.
 
 ### Added
 
-- Harness enablement can now be set from the platform-admin UI and from MCP (tsk-torrid-sapling-kicks). Before this, the only way to offer a harness other than opencode was a hand-issued `PUT /api/v1/admin/settings/harness.enabled`, which is why llmsafespaces-ops-prod had pi delivered but never offered.
+- Controller: workspace pods carry the `llmsafespaces.dev/owner-user`
+  label, whose value is `spec.owner.UserID` verbatim (#2551). It is the
+  selector the k8s MCP grant uses to reach all of one user's workspaces
+  and none of their org members'. Running pods are backfilled and
+  drift-repaired in place with a metadata merge-patch (never a
+  recycle). The API also stamps it on the Workspace CRD after user
+  labels are merged, so a request body cannot spoof it. An owner id
+  that is not a valid label value is omitted, not sanitized. The
+  admission webhook now denies any UPDATE that changes `spec.owner`.
+- Image factory: a new `npm` extension type (installed with `npm ci`
+  against a committed `package-lock.json`, so every tarball is
+  integrity-pinned) and an `mcp-remote-0.19.0` catalog entry (#2557).
+  Ships migration `000070_image_factory_npm_extension_type`. The base
+  image is unchanged.
+- Board: a built-in platform-scope `orchestrator` agent role, seeded
+  create-only at API startup (#2541).
+- Harness enablement can now be set from the platform-admin UI and from MCP (#2561, tsk-torrid-sapling-kicks). Before this, the only way to offer a harness other than opencode was a hand-issued `PUT /api/v1/admin/settings/harness.enabled`, which is why llmsafespaces-ops-prod had pi delivered but never offered.
   - **Admin UI:** platform-admin → Settings has a new **Harnesses** control. It lists every registry harness, keeps opencode locked on, lets the admin toggle the others, saves through the admin settings PUT, then shows the effective list. It also says that workspaces already bound keep their harness.
   - **Catalog:** `GET /api/v1/harnesses` (any authenticated user) returns every harness with `enabled` and `locked` flags.
   - **MCP:** `harness_list` (any user) and `harness_enabled_set` (platform admin only; takes the full list, always keeps opencode, rejects unknown ids) exist on the platform MCP server and on the in-workspace agent registry. The agent registry uses the new pod-identity routes `/internal/v1/harnesses*`, and the API applies the workspace owner's role there.
 
 ### Changed
 
-- **Chart defaults / settings (S8, settings audit F22/F23) — operator action
+- **Chart defaults / settings (S8, settings audit F22/F23, #2546) — operator action
   may be needed on upgrade:**
   - `frontend.enabled` is now `true` and `mcp.enabled` is now `false`.
   - `api.config.security.allowedOrigins` now defaults to `[]`, and the render
@@ -54,9 +91,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials in the DB) are denied again after the carve-out, and
   so is every other credential tripwire, so naming an output file in
   the same command does not unlock any of them. The
-  external_directory plane is unchanged.
+  external_directory plane is unchanged (#2574).
+- Board: the wedge verdict now vetoes on session activity, so a worker
+  that is still executing (for example inside one long tool call on a
+  CPU-starved pod) is never failed as wedged (#2554, fixes #2553). The
+  verdict used to key only on the board progress clock
+  (`last_progress_at` older than `HeartbeatLapseThreshold`) and zeroed
+  the session's busy evidence, so an unanswerable sentinel failed live
+  workers mid-turn. It is now re-checked against the liveness hub's
+  worker-activity clock / derived-busy and the presence row's
+  `last_frame_at`: executing sessions defer (`session_active`, bounded
+  by the busy cap) or escalate `stuck_turn` at the cap; idle,
+  latched-busy, dead and unknown sessions still wedge.
+- Frontend: removed the client-side auto-abort that killed live turns
+  about 2s after the user answered an agent question ("Session was
+  interrupted while waiting for your input…", design 0081 §3A) (#2544).
+- `pkg/agent/opencode`: the opencode 2.x translation now decodes the
+  assistant message's `error` record, so an aborted step reads as
+  aborted (not "generation produced no content") and provider errors
+  keep their verbatim reason for the 429 policy (#2547).
+- `cmd/workspace-agentd`: the generation probe no longer latches a 2.x
+  opencode as V1 on an answer from the boot window, and presence never
+  publishes an empty state (the presence 400s) (#2550).
+- Chat: "Load earlier messages" shows only at the top of the loaded
+  history, not as a sticky bar at every scroll position (#2542).
+- Session titles (#2555): `pkg/agent/opencode` no longer sends
+  `{"title":""}` on an untitled opencode 2.x session create (the key is
+  omitted), so opencode's own title agent runs again instead of every
+  session staying "New chat". Board workers get their title at
+  creation, subagent sessions keep their parent link on 2.x (they no
+  longer render as top-level sidebar rows), and `pkg/agent/pi`
+  `GetSession` returns the session title. Sessions already stored with
+  an empty title are not backfilled.
+- Bedrock model IDs are vendor-agnostic (#2556). Recognition uses an
+  explicit vendor set (`anthropic`, `openai`) and region-prefix set
+  (including `global`), so OpenAI-on-Bedrock IDs such as
+  `global.openai.gpt-6.2-sol` / `global.openai.gpt-6.3-astra` are now
+  subset-validated against org `allowed_models` instead of being
+  skipped. The `BedrockInvokeModelIDs` fallback adds those models and
+  `global.anthropic.claude-fable-5-2`, matching the CDK
+  `BEDROCK_INVOKE_MODEL_IDS` grant. opencode's IRSA Bedrock provider
+  now renders the seeded model map, and the org-settings UI routes
+  these IDs to the Bedrock picker.
+- Turn outcomes (#2558, design 0081 PR-2): every failed turn carries one
+  code from a closed vocabulary (`pkg/session` `TurnOutcomeCodes`, pinned
+  by a fixture shared with the frontend). A zero-part turn with no error
+  record and no abort is now `empty_completion`; one with an observed
+  reason is `provider_error` with that reason verbatim. The opencode 2.x
+  translation no longer drops the idle record's `error` or a tool
+  state's `error`. The chat shows each outcome's own label and recovery
+  hint ("Stopped", "The model returned no content", …).
+- `cmd/workspace-agentd`: a V1→2.x generation flip (#2550's re-verify)
+  now re-runs the boot credential sweep (#2540) against the 2.x latch, so
+  a pod that mis-latched V1 at boot no longer keeps a stale empty-key
+  credential row after the flip (#2569).
+- Settings S7 (#2570): an org max-workspaces / max-MCP-servers cap of
+  `0` means unlimited end to end (it never beats a positive cap at the
+  other tier), the unset MCP default 5 is shown, and
+  `allowed_image_configs` is enforced at workspace create. A stored
+  theme / font size / compact mode applies at app load (the old gate
+  read an HttpOnly cookie and never passed), and saving issues one PUT.
+  Saving Board defaults or project config keeps `wrapUpReviewer` /
+  `model`. Dead controls are wired (default worker slots, org image
+  restrictions) or removed (`notifyOn*` settings — settings
+  `SchemaVersion` 18 → 19, unknown stored keys are dropped on read; the
+  manual review-column option; the legacy "LLM Providers" secret type on
+  create, existing rows stay listed and deletable).
+
 - `cmd/workspace-agentd`: agentd now removes a stale empty-key
-  credential at boot, the case #2534's runtime cleanup could not reach.
+  credential at boot, the case #2534's runtime cleanup could not reach (#2540).
   opencode keeps credentials in its SQLite DB on the workspace PVC, so a
   `{"type":"key","key":""}` row written before #2534 survived a restart
   onto the fixed agentd; boot only writes the pre-boot `auth.json`, and
@@ -76,7 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for it. On the 1.x arm (no list/delete route), the `auth.json` merge
   in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
   whose key is empty, including when the batch stages no provider.
-- Org triggers can be created again. Every `POST /api/v1/orgs/:id/triggers`
+- Org triggers can be created again (#2549). Every `POST /api/v1/orgs/:id/triggers`
   returned 500 because the quota check reads `triggers.maxPerOrg`, which was
   missing from the instance-settings schema, so `InstanceService` rejected it
   as an unknown key. The key is now declared: TypeInt, default 100, `0` means
@@ -87,7 +190,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults with the schema. A new test walks every
   `Get{Bool,Int,String,Strings}(ctx, key)` call outside `pkg/settings` and
   fails on any key that is not in the schema. Another test asserts that the
-  registry and the schema have the same keys and the same defaults.
+  registry and the schema have the same keys and the same defaults (#2549).
 
 ## [0.44.78] - 2026-12-27
 
