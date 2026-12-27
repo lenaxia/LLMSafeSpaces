@@ -58,8 +58,8 @@ func goCacheTrimPass(ctx context.Context, dir string, fsTotal func(string) int64
 // runGoCacheTrimmer loops until ctx is done. No GOCACHE → returns
 // immediately.
 func runGoCacheTrimmer(ctx context.Context) {
-	dir := os.Getenv("GOCACHE")
-	if dir == "" {
+	dir, ok := os.LookupEnv("GOCACHE")
+	if !ok || dir == "" {
 		return
 	}
 	t := time.NewTimer(goCacheTrimFirstDelay)
