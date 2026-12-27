@@ -115,3 +115,12 @@ run is green. Record the run link in the PR. Mark it ready.
   when flipped to false) and the full trigger-path list.
   `local/postgres-redis.yaml`, which the lane deploys, is added to the
   trigger paths.
+
+---
+
+## Addendum: rebase onto #2592
+
+#2592 merged and added the "Pin the Workspace architecture default to
+the kind node arch (#2538)" step to the nightly's setup. The smoke now
+mirrors that step verbatim, as the drift pin requires. The same shape
+went green on probe 52153091964.
