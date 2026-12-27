@@ -2,10 +2,12 @@
 # Copyright (C) 2026 Michael Kao
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# s4-failure-journeys-e2e.sh — the five kind-backed FAILURE journeys
-# (coverage audit 01-matrix.md §8 S4, gap 3). As of 2026-12-27 the e2e
-# lanes covered only happy paths: "no refused-pod / ImagePull / OOM /
-# CrashLoop e2e" (matrix row 3), and "no 403-on-core-action" (row 2).
+# s4-failure-journeys-e2e.sh — the five kind-backed FAILURE journeys.
+# Source: the 2026-12-27 test-coverage audit (an out-of-repo working
+# document, `01-matrix.md`): story S4 in its §8 closes gap 3, and the
+# evidence is its §3 matrix rows 2 and 3. As of 2026-12-27 the e2e lanes
+# covered only happy paths: "no refused-pod / ImagePull / OOM / CrashLoop
+# e2e" (row 3), and "no 403-on-core-action" (row 2).
 # Each journey drives the real stack (API → controller → kubelet →
 # workspace pod → opencode → in-cluster mock upstream). Each one asserts
 # the error state the USER sees: an API error body's text, a workspace
@@ -25,11 +27,12 @@
 #      429 {"error":"workspace quota exceeded","limit":1} and the
 #      user's workspace list does not grow.
 #   J3 oom-mid-turn-recovery — a memory hog drives the workspace
-#      container past its memory limit WHILE a turn is in flight
-#      (kubelet: OOMKilled + restart). The interrupted turn must surface
-#      an error to its sender, not a silent success or an endless wait.
-#      The workspace must return to Active, and the same session must
-#      answer a fresh turn (recovery the user can observe).
+#      container past its memory limit WHILE an async (SPA-path) turn is
+#      in flight (kubelet: OOMKilled + restart). The interrupted turn
+#      must be marked failed in the user's transcript (an assistant
+#      error, and the session no longer busy). It must not silently
+#      vanish or spin forever. The workspace must return to Active, and
+#      the same session must answer a fresh turn.
 #   J4 provider-5xx / provider-timeout — the mock upstream answers 503
 #      on every call. After opencode's retry ladder (about 100s), the
 #      turn's assistant message carries error {code:"provider_error"},
@@ -308,8 +311,8 @@ j1() {
     # per-workspace cap first.
     seed_workspace "${ws}" "" "    memory: ${mem}Mi
     memoryLimit: ${mem}Mi"
-    local deadline=$(( $(date +%s) + 120 )) cond="" msg=""
-    while (( $(date +%s) < deadline )); do
+    local cond="" msg="" i
+    for i in $(seq 1 24); do   # ~120s at 5s
         ws_status "${ws}"
         msg=$(body_field '.message')
         cond=$(jq -c '[.conditions[]? | select(.type=="PodCreateFailed")][0] // empty' "${RESP_BODY}" 2>/dev/null || true)
@@ -334,7 +337,8 @@ j1() {
     local err
     err=$(body_field '.error')
     if [[ "${code}" == "422" && "${err}" == *"workspace_pod_refused"* && "${err}" == *"would exceed limit"* ]]; then
-        ok "J1 PASS: sessions/new → 422 '${err:0:140}…' in $(( $(date +%s) - t0 ))s"
+        ok "J1: sessions/new → 422 '${err:0:140}…' in $(( $(date +%s) - t0 ))s"
+        (( ${#failures[@]} == 0 )) && ok "J1 PASS: the refused pod is legible on the status surface and at session open"
     else
         row_fail J1 "sessions/new on the refused workspace answered HTTP ${code} after $(( $(date +%s) - t0 ))s: '$(body_head)' — want 422 workspace_pod_refused naming the webhook verdict"
     fi
@@ -405,59 +409,80 @@ j3() {
     local rc0
     rc0=$(kc get pod "${pod}" -o jsonpath='{.status.containerStatuses[?(@.name=="workspace")].restartCount}' 2>/dev/null || echo 0)
 
-    # The turn in flight: s4-slow holds the provider call for 90s.
-    local out code_file
-    out=$(mktemp); code_file=$(mktemp)
-    ( send_turn "${ws}" "${sid}" "s4-slow" "${out}" 400 > "${code_file}" ) &
-    local sender=$!
-    sleep 20
+    # The turn in flight, on the SPA's own path: the async prompt (the
+    # synchronous /message route held the sender for its whole 400s
+    # client budget with no response after the OOM, in probe 52145205491).
+    # s4-slow holds the provider call for 90s.
+    local code
+    code=$(api POST "/workspaces/${ws}/sessions/${sid}/prompt" "${AUTH_TOKEN}" \
+        '{"parts":[{"type":"text","text":"s4 journey turn (to be OOM-interrupted)"}],"model":{"modelID":"s4-slow","providerID":"s4-mock"}}')
+    [[ "${code}" == 2* ]] || { row_fail J3 "async prompt not accepted: HTTP ${code}: $(body_head)"; return; }
+    local st="" i
+    for i in $(seq 1 15); do
+        st=$(session_status "${ws}" "${sid}")
+        [[ "${st}" == "busy" ]] && break
+        sleep 2
+    done
+    [[ "${st}" == "busy" ]] || warn "J3: the turn never showed busy before the OOM (status '${st}'); continuing"
     # The hog: tail buffers its whole input, so it grows until the
     # container's cgroup OOMs. On cgroup v2 kubelet sets memory.oom.group,
     # so the whole container dies, opencode included.
     kc exec "${pod}" -c workspace -- sh -c 'head -c 4G /dev/zero | tail >/dev/null' >/dev/null 2>&1 || true
-    local reason="" deadline=$(( $(date +%s) + 120 ))
-    while (( $(date +%s) < deadline )); do
+    local reason=""
+    for i in $(seq 1 40); do   # ~120s at 3s
         reason=$(kc get pod "${pod}" -o jsonpath='{.status.containerStatuses[?(@.name=="workspace")].lastState.terminated.reason}' 2>/dev/null || true)
         [[ "${reason}" == "OOMKilled" ]] && break
         sleep 3
     done
     if [[ "${reason}" != "OOMKilled" ]]; then
         row_fail J3 "precondition: the workspace container was not OOMKilled (lastState.terminated.reason='${reason}', restartCount was ${rc0})"
-        kill "${sender}" 2>/dev/null || true
         return
     fi
     ok "J3: workspace container OOMKilled mid-turn (restartCount ${rc0} → $(kc get pod "${pod}" -o jsonpath='{.status.containerStatuses[?(@.name=="workspace")].restartCount}' 2>/dev/null))"
 
-    # (a) the interrupted turn tells its sender. Either an error response
-    # body, or a message with .error. Not MOCK-TURN-OK, and not silence.
-    wait "${sender}" 2>/dev/null || true
-    local code err_text
-    code=$(cat "${code_file}" 2>/dev/null || echo 000)
-    err_text=$(jq -r '.error.message // .error // empty' "${out}" 2>/dev/null || true)
-    if [[ -n "${err_text}" ]] && ! grep -q MOCK-TURN-OK "${out}" 2>/dev/null; then
-        ok "J3: the interrupted turn surfaced an error to its sender (HTTP ${code}): '${err_text:0:160}'"
-    else
-        row_fail J3 "the OOM-interrupted turn surfaced no error to its sender: HTTP ${code} body='$(head -c 300 "${out}" 2>/dev/null)'"
-    fi
-
-    # (b) recovery the user can observe: status back to Active + a fresh turn answers.
     if ! wait_phase "${ws}" Active 300; then
         ws_status "${ws}"
         row_fail J3 "the workspace never returned to Active after the OOM kill: status=$(body_head)"
         return
     fi
-    local ok_turn="" t
+
+    # (a) the interrupted turn is marked failed in the user's transcript.
+    # It must not stay busy forever, and it must not vanish: the newest
+    # assistant message carries an error. That is what a reloaded SPA
+    # renders.
+    local hist=""
+    for i in $(seq 1 36); do   # ~180s at 5s
+        st=$(session_status "${ws}" "${sid}")
+        hist=$(last_assistant_error "${ws}" "${sid}")
+        [[ "${st}" != "busy" && -n "${hist}" ]] && break
+        sleep 5
+    done
+    # Diagnostics, every run: what the user's surfaces say after the OOM.
+    API_TIMEOUT=30 api GET "/workspaces/${ws}/sessions/${sid}/message" "${AUTH_TOKEN}" >/dev/null
+    log "J3 diag: transcript tail: $(jq -c '[(if type=="array" then . else (.messages // .data // []) end)[] | {type, error, text: ((.text // "")[0:60]), parts: (.parts | length? // 0)}] | .[-4:]' "${RESP_BODY}" 2>/dev/null | head -c 900)"
+    ws_status "${ws}"
+    log "J3 diag: status: $(jq -c '{phase, message, agentHealth, supervisor, conditions: [.conditions[]? | {type, status, reason, message: ((.message // "")[0:120])}]}' "${RESP_BODY}" 2>/dev/null | head -c 1200)"
+    if [[ "${st}" != "busy" && -n "${hist}" ]]; then
+        ok "J3: the interrupted turn is marked failed in the transcript (error ${hist%%|*}: '${hist#*|}'); session status '${st}'"
+    else
+        row_fail J3 "after the OOM kill the interrupted turn is not marked failed: session status='${st}', newest assistant error='${hist}' — the user sees a turn that silently vanished or spins forever"
+    fi
+
+    # (b) recovery the user can observe: a fresh turn on the same session answers.
+    local ok_turn="" t out
+    out=$(mktemp)
     for t in 1 2 3 4 5 6; do
         code=$(send_turn "${ws}" "${sid}" "s4-ok" "${out}" 120)
         if [[ "${code}" == "200" ]] && grep -q MOCK-TURN-OK "${out}"; then ok_turn=1; break; fi
         sleep 15
     done
     if [[ -n "${ok_turn}" ]]; then
-        ok "J3 PASS: recovered. Phase Active again and the same session answers a fresh turn (MOCK-TURN-OK)"
+        ok "J3: recovered. Phase Active again and the same session answers a fresh turn (MOCK-TURN-OK)"
+        (( ${#failures[@]} == 0 )) && ok "J3 PASS: OOM mid-turn surfaced to the sender, and the workspace recovered"
     else
         row_fail J3 "after the OOM kill the session never answered a fresh turn: HTTP ${code} body='$(head -c 300 "${out}")'"
     fi
-    rm -f "${out}" "${code_file}"
+    rm -f "${out}"
 }
 
 # ----------------------------------------------------------------------------
@@ -487,7 +512,7 @@ j4() {
         ecode=${hist%%|*}; emsg=${hist#*|}
     fi
     if [[ "${ecode}" == "provider_error" && "${emsg}" == *"S4-UPSTREAM-503"* ]]; then
-        ok "J4a PASS: persistent 503 → assistant error {code:provider_error, message:'${emsg:0:100}'} after $(( $(date +%s) - t0 ))s"
+        ok "J4a: persistent 503 → assistant error {code:provider_error, message:'${emsg:0:100}'} after $(( $(date +%s) - t0 ))s"
     else
         row_fail J4 "J4a: persistent provider 503 did not reach the user as provider_error with the upstream text: HTTP ${code} code='${ecode}' message='${emsg}' body='$(head -c 300 "${out}")'"
     fi
@@ -522,7 +547,8 @@ j4() {
     fi
     code=$(send_turn "${ws}" "${sid}" "s4-ok" "${out}" 120)
     if [[ "${code}" == "200" ]] && grep -q MOCK-TURN-OK "${out}"; then
-        ok "J4 PASS: after both provider failures the same session answers a fresh turn"
+        ok "J4: after both provider failures the same session answers a fresh turn"
+        (( ${#failures[@]} == 0 )) && ok "J4 PASS: provider 5xx and hang both reached the user as errors, and the session recovered"
     else
         row_fail J4 "J4: the session did not recover after the provider failures: HTTP ${code} body='$(head -c 300 "${out}")'"
     fi

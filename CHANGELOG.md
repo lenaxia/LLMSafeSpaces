@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     422 `workspace_pod_refused`).
   - J2: workspace-limit exceeded on create (429 `workspace quota
     exceeded`, and the list does not grow).
-  - J3: an OOM kill mid-turn (the interrupted turn reports an error; the
-    workspace returns to Active and answers again).
+  - J3: an OOM kill mid-turn (the interrupted turn is marked failed in
+    the transcript; the workspace returns to Active and answers again).
   - J4: a persistent provider 503 (`provider_error` with the upstream
     text) and a hung provider (the user's abort ends the turn as
     `aborted`).
