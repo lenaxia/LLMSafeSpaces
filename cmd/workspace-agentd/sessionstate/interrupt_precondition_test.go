@@ -2,9 +2,11 @@ package sessionstate_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -72,9 +74,16 @@ func TestActOp_ConditionalStopHoldsTheAdmissionLockUntilTheAbortReturns(t *testi
 		done <- err
 	}()
 	<-actor.enter // the harness abort is in flight
+	// Release the parked abort even when an assertion below fails, or the
+	// test server's cleanup waits on the in-flight request forever.
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(actor.relead) }) }
+	t.Cleanup(release)
 	lock := a.SessionLockForTest("s1")
-	require.False(t, lock.TryLock(), "an admission must not be able to start a turn while the checked abort is in flight")
-	close(actor.relead)
+	if !assert.False(t, lock.TryLock(), "an admission must not be able to start a turn while the checked abort is in flight") {
+		lock.Unlock()
+	}
+	release()
 	require.NoError(t, <-done)
 	require.True(t, lock.TryLock(), "the lock is released once the abort returns")
 	lock.Unlock()
