@@ -928,7 +928,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// #2535 fix: txQ{tx} rides this transaction's own connection
 	// instead of acquiring a second one from the same board pool
 	// while this Begin() (above) already holds a connection.
-	if staleCh := s.stalePresenceChannelsQ(ctx, txQ{tx}, victims); len(staleCh) > 0 {
+	if staleCh := s.stalePresenceChannelsQ(ctx, s.q(), victims); len(staleCh) > 0 {
 		for i := len(victims) - 1; i >= 0; i-- {
 			ch := staleCh[victims[i].ws]
 			if ch == nil {
