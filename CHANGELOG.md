@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The secrets-integration (Postgres) lane now also runs for PRs that touch
+  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
+  that imports a Postgres-backed store. Before, such a PR skipped the
+  MCP store-scope suite. The path rules live in
+  `hack/secrets-integration-paths.sh`.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /
