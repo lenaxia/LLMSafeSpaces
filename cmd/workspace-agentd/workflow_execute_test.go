@@ -620,7 +620,7 @@ func TestCreateOpencodeSession_FailureModesCarryCode(t *testing.T) {
 			defer stub.Close()
 			withStubAgentAddr(t, stub.URL)
 
-			id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+			id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword, "")
 			if id != "" {
 				t.Fatalf("failed create must return no session ID, got %q", id)
 			}
@@ -641,7 +641,7 @@ func TestCreateOpencodeSession_SuccessReturnsID(t *testing.T) {
 	defer stub.Close()
 	withStubAgentAddr(t, stub.URL)
 
-	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword, "")
 	if id != "ses_created_1" {
 		t.Fatalf("expected parsed session ID, got %q", id)
 	}

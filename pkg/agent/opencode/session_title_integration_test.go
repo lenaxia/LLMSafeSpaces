@@ -1,0 +1,171 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+// tsk-spurious-wagon-types: the live-binary gate for 2.x auto-titles.
+// The pinned 2.x binary generates a session title after the first
+// exchange ONLY while the session's title is still the default (the
+// binary's SessionRunner gates the SessionTitle.generate call on
+// `title === undefined || title === "New session - <created ISO>"`).
+// The seam's 2.x create used to send {"title": ""} for an untitled
+// create, which the binary stores verbatim — an explicit empty title
+// that is neither undefined nor the default, so the title agent never
+// ran and every top-level session stayed "" forever (the observed
+// raw-stone-80 sidebar: all "New chat"). Run against the pinned binary:
+//
+//	OPENCODE_BINARY=/opencode/usr/local/bin/opencode \
+//	  go test -tags integration -run TestV2SessionTitle ./pkg/agent/opencode/
+
+package opencode
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// titleMockPort is this file's fixed mock-provider port (the pinned
+// binary's outbound fetch fails against ephemeral ports — see
+// port_lifecycle_integration_test.go's file doc).
+const titleMockPort = 14186
+
+const mockGeneratedTitle = "Mock generated title"
+
+// titleMockProvider answers the title agent's request (its system
+// prompt opens "You name conversations") with a fixed title, and every
+// other request with plain text. It records whether a title request
+// was seen — the evidence that the binary's title leg ran.
+type titleMockProvider struct {
+	mu          sync.Mutex
+	titleAsked  int
+	chatAnswers int
+}
+
+func (m *titleMockProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.URL.Path, "completions") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	isTitle := strings.Contains(string(body), "You name conversations")
+	m.mu.Lock()
+	if isTitle {
+		m.titleAsked++
+	} else {
+		m.chatAnswers++
+	}
+	m.mu.Unlock()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Connection", "close")
+	text := "MOCK-REPLY-TEXT"
+	if isTitle {
+		text = mockGeneratedTitle
+	}
+	chunk := map[string]any{
+		"id": "chatcmpl-title", "object": "chat.completion.chunk", "created": 1, "model": "mockmodel",
+		"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "delta": map[string]any{"role": "assistant", "content": text}}},
+		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+	}
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", mustJSONBytes(chunk))
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+func (m *titleMockProvider) counts() (title, chat int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.titleAsked, m.chatAnswers
+}
+
+func startTitleMock(t *testing.T) *titleMockProvider {
+	t.Helper()
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", titleMockPort))
+	if err != nil {
+		t.Skipf("mock port %d unavailable: %v", titleMockPort, err)
+	}
+	m := &titleMockProvider{}
+	srv := &http.Server{Handler: m, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return m
+}
+
+// TestV2SessionTitle_UntitledCreateGetsGeneratedTitle: an UNTITLED
+// create through the seam (the interactive "new chat" path — the
+// frontend and the session service pass title "") must end up with the
+// binary's generated title after the first exchange. RED pre-fix: the
+// seam's {"title": ""} body disabled the binary's title leg (no title
+// request ever reached the provider; the title stayed "").
+func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
+	mock := startTitleMock(t)
+	binary := findOrDownloadBinaryV2(t)
+	t.Setenv("OPENCODE_BINARY", binary)
+
+	configJSON := fmt.Sprintf(`{
+		"$schema": "https://opencode.ai/config.json",
+		"provider": {
+			"mock": {
+				"npm": "@ai-sdk/openai-compatible",
+				"options": {"apiKey": "test", "baseURL": "http://127.0.0.1:%d/v1"},
+				"models": {"mockmodel": {"name": "Mock Model", "limit": {"context": 100000, "output": 4096}}}
+			}
+		},
+		"model": "mock/mockmodel"
+	}`, titleMockPort)
+
+	srv := StartIntegrationServer(t, 40975, configJSON)
+	// A generous HTTP timeout: the binary's first prompt boots the
+	// project's location services before it answers (observed >10s, the
+	// client default, on a loaded shared node).
+	c := NewClient(srv.IntegrationBaseURL(), "test-password", nil, WithServerGeneration(true),
+		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
+	ctx := context.Background()
+
+	caps, err := c.Capabilities(ctx)
+	require.NoError(t, err)
+	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
+
+	// The interactive create: no caller-supplied title.
+	id, err := c.SessionCreate(ctx, "")
+	require.NoError(t, err)
+
+	_, err = c.PromptV2(ctx, id, "debug the 500 errors in production", V2DeliverySteer)
+	require.NoError(t, err)
+
+	var title string
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		info, gerr := c.SessionGetV2(ctx, id)
+		require.NoError(t, gerr)
+		title = info.Title
+		if title == mockGeneratedTitle {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	titleAsked, chat := mock.counts()
+	require.Equalf(t, mockGeneratedTitle, title,
+		"an untitled 2.x session must carry the generated title after its first exchange (title requests seen=%d, chat requests=%d)", titleAsked, chat)
+	require.GreaterOrEqual(t, titleAsked, 1, "the binary's title agent must have asked the provider for a title")
+
+	// A caller-supplied title is the user's choice: the binary must NOT
+	// overwrite it (the generation gate's other half — a board worker's
+	// story title survives its first exchange).
+	named, err := c.SessionCreate(ctx, "tsk-alpha Explicit worker title")
+	require.NoError(t, err)
+	_, err = c.PromptV2(ctx, named, "do the work", V2DeliverySteer)
+	require.NoError(t, err)
+	time.Sleep(3 * time.Second)
+	info, err := c.SessionGetV2(ctx, named)
+	require.NoError(t, err)
+	require.Equal(t, "tsk-alpha Explicit worker title", info.Title, "an explicit create title must survive the first exchange")
+}

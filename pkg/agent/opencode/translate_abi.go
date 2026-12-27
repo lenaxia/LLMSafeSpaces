@@ -844,11 +844,12 @@ func (c *costValue) usd() (float64, bool) {
 }
 
 type sessionInfo struct {
-	ID     string     `json:"id"`
-	Title  string     `json:"title"`
-	Cost   *costValue `json:"cost"`
-	Tokens *tokens    `json:"tokens"`
-	Time   *struct {
+	ID       string     `json:"id"`
+	Title    string     `json:"title"`
+	ParentID string     `json:"parentID"`
+	Cost     *costValue `json:"cost"`
+	Tokens   *tokens    `json:"tokens"`
+	Time     *struct {
 		Created int64 `json:"created"`
 		Updated int64 `json:"updated"`
 	} `json:"time"`
@@ -875,6 +876,7 @@ func translateSessionRecordEvent(eventType string, props json.RawMessage, evt *a
 		SessionID string          `json:"sessionID"`
 		Info      json.RawMessage `json:"info"`
 		Title     string          `json:"title"`
+		ParentID  string          `json:"parentID"`
 	}
 	if err := json.Unmarshal(props, &p); err != nil {
 		return nil, true, fmt.Errorf("%s: %w", eventType, err)
@@ -886,8 +888,11 @@ func translateSessionRecordEvent(eventType string, props json.RawMessage, evt *a
 	if sess == nil && p.SessionID != "" {
 		// The 2.x created/renamed payloads carry no info wrapper: the
 		// record itself (created) or the minimal pair (renamed) — both
-		// read as {sessionID, title}.
-		sess = &abiv1.Session{Id: p.SessionID, Title: p.Title}
+		// read as {sessionID, title}; a subagent child's created record
+		// carries parentID (the 2.4.5 spec's session.created data) —
+		// the live parent link the sidebar nests by
+		// (tsk-spurious-wagon-types).
+		sess = &abiv1.Session{Id: p.SessionID, Title: p.Title, ParentId: p.ParentID}
 	}
 	evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
 	evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
@@ -906,7 +911,7 @@ func translateSessionABI(info json.RawMessage) (*abiv1.Session, error) {
 	if si.ID == "" {
 		return nil, nil
 	}
-	sess := &abiv1.Session{Id: si.ID, Title: si.Title}
+	sess := &abiv1.Session{Id: si.ID, Title: si.Title, ParentId: si.ParentID}
 	if si.Tokens != nil {
 		sess.Cost = si.Tokens.cost()
 	}

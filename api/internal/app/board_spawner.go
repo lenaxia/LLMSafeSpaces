@@ -247,6 +247,12 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 	spec := map[string]any{
 		"prompt":  boardCharterPrompt(c),
 		"session": "new", // fresh-charter, preserved: the worker's session outlives the dispatch turn (R9)
+		// tsk-spurious-wagon-types: the worker session is created TITLED
+		// (agentd's create passes it to the harness seam) — never left to
+		// harness title generation, which named every board worker
+		// "New chat" (the 2026-12-26 raw-stone-80 sidebar). An older
+		// agentd ignores the key (the spec decode is lenient).
+		"title": boardWorkerSessionTitle(c),
 	}
 	if c.Persona != nil && c.Persona.RoleID != "" && !c.PersonaCharterInline {
 		spec["agent"] = c.Persona.RoleID
@@ -268,6 +274,40 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 		WorkflowID: "board:" + c.ProjectID, RunID: boardRunID(c),
 		Spec: specJSON, Timeout: "30m",
 	}
+}
+
+// boardWorkerSessionTitleMaxRunes is the platform's session-title cap
+// (the create_session tool's 200-char bound).
+const boardWorkerSessionTitleMaxRunes = 200
+
+// boardWorkerSessionTitle is the spawned worker session's creation
+// title: "<short id> <story title>" ("<short id> review: <story title>"
+// on the review lane — a distinct session on the same story, the
+// sidebar must tell them apart). Whitespace collapses (one sidebar
+// row, one line); the short id alone when the claim carries no story
+// title; the task id when it carries no short id — never empty (an
+// empty title re-opens the untitled "New chat" row).
+func boardWorkerSessionTitle(c *board.Claim) string {
+	id := c.ShortID
+	if id == "" {
+		id = c.TaskID
+	}
+	story := ""
+	if c.Task != nil {
+		story = strings.Join(strings.Fields(c.Task.Title), " ")
+	}
+	title := id
+	if story != "" {
+		if boardClaimIsReviewLane(c) {
+			title = id + " review: " + story
+		} else {
+			title = id + " " + story
+		}
+	}
+	if r := []rune(title); len(r) > boardWorkerSessionTitleMaxRunes {
+		title = string(r[:boardWorkerSessionTitleMaxRunes])
+	}
+	return title
 }
 
 // boardSpawnRequestPersonalessRetry builds the DEGRADED re-dispatch for

@@ -107,6 +107,7 @@ func sessionFromInfoV2(info *SessionInfoV2, workspaceID string) *session.Session
 		ID:          info.ID,
 		WorkspaceID: workspaceID,
 		Title:       info.Title,
+		ParentID:    info.ParentID,
 	}
 	if info.Time.Busy > info.Time.Idle {
 		out.Status = session.StatusBusy

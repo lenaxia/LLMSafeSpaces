@@ -1,0 +1,64 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pi
+
+// session_title_test.go — tsk-spurious-wagon-types: pi's title
+// behavior, verified at both read surfaces the platform consumes.
+//
+//   - ListSessions (the file scan): the session_info name, else the
+//     first user message (sum.title()) — already correct.
+//   - GetSession (the by-ID read the API's post-send title fetch rides —
+//     proxy_handlers.go's fetchAndPersistTitle → persistSessionMeta):
+//     answered get_state's sessionName ONLY, so an interactive pi
+//     session nobody explicitly named (the "new chat" path) synced NO
+//     title to the platform record — the sidebar row stayed "New chat"
+//     while pi's own /resume listing showed the first message. The
+//     by-ID read must fall back the way the list does.
+
+import (
+	"context"
+	"testing"
+)
+
+func TestPiSessionTitle_ListAndGetAgree_FirstUserFallback(t *testing.T) {
+	a, _ := newFixtureAdapter(t)
+	ctx := context.Background()
+
+	list, err := a.ListSessions(ctx, fUserID, fWorkspaceID)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	var listed string
+	for _, s := range list {
+		if s.ID == fixtureSessionID {
+			listed = s.Title
+		}
+	}
+	if listed != "remember the number 42" {
+		t.Fatalf("list title = %q, want the first user message (no session_info name in the fixture)", listed)
+	}
+
+	got, err := a.GetSession(ctx, fUserID, fWorkspaceID, fixtureSessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.Title != listed {
+		t.Fatalf("GetSession title = %q, want %q — the by-ID read (the API's post-send title fetch) must fall back to the first user message like the list", got.Title, listed)
+	}
+}
+
+func TestPiSessionTitle_CreateTitleIsTheName(t *testing.T) {
+	a, ft := newFixtureAdapter(t)
+	ctx := context.Background()
+	s, err := a.CreateSession(ctx, fUserID, fWorkspaceID, "tsk-alpha Fix missing session titles")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if s.Title != "tsk-alpha Fix missing session titles" {
+		t.Fatalf("created session title = %q", s.Title)
+	}
+	if got := ft.lastCommand(s.ID, "set_session_name"); got == nil || got["name"] != "tsk-alpha Fix missing session titles" {
+		t.Fatalf("a titled create (the board worker's) must set pi's session name: %v", got)
+	}
+}

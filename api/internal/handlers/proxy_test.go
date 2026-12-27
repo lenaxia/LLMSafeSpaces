@@ -1156,7 +1156,7 @@ func TestProxy_BridgeSessionTitle_SkipsDeletedSession(t *testing.T) {
 
 	env.handler.MarkSessionDeletedForTest("ws-1", "s1")
 
-	(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s1", "Late Title")
+	(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s1", "Late Title", "")
 
 	si.mu.Lock()
 	assert.Empty(t, si.titleUpserts, "UpsertTitle should be skipped for deleted session")
