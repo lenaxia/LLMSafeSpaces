@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cmd/workspace-agentd`: agentd now removes a stale empty-key
+  credential at boot, the case #2534's runtime cleanup could not reach.
+  opencode keeps credentials in its SQLite DB on the workspace PVC, so a
+  `{"type":"key","key":""}` row written before #2534 survived a restart
+  onto the fixed agentd; boot only writes the pre-boot `auth.json`, and
+  `/v1/resync-secrets` answers `not_modified` before `applySecretsBatch`
+  when the batch is not newer. Seen live on workspace 091fa3f6: the
+  `amazon-bedrock` row kept failing every turn with "Missing auth
+  credential: value" until it was deleted by hand. The new boot sweep
+  (`boot_credential_sweep.go`, both the `--supervise` and sidecar boot
+  sequences) waits for the opencode 2.x latch and credential routes,
+  lists `GET /api/credential`, deletes only entries that are key
+  credentials with an empty key (`DELETE /api/credential/{id}`, 404 is
+  success). Each entry is re-checked right before its delete, and the
+  list→delete holds a lock shared with every agentd credential push,
+  so it never deletes a credential with a non-empty key. It needs no
+  secrets batch, fires no location reload, runs async within a 90s
+  bound, never fails boot, and the boot turn replay waits at most 5s
+  for it. On the 1.x arm (no list/delete route), the `auth.json` merge
+  in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
+  whose key is empty, including when the batch stages no provider.
 - Org triggers can be created again. Every `POST /api/v1/orgs/:id/triggers`
   returned 500 because the quota check reads `triggers.maxPerOrg`, which was
   missing from the instance-settings schema, so `InstanceService` rejected it
