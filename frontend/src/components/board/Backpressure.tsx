@@ -135,7 +135,8 @@ export function useWorkspaceBackpressure(): Map<string, BoardPressure> {
     staleTime: 30_000,
     retry: false,
   });
-  return useMemo(() => backpressureByWorkspace(q.data), [q.data]);
+  const byWorkspace = useMemo(() => backpressureByWorkspace(q.data), [q.data]);
+  return byWorkspace;
 }
 
 interface IndicatorProps {

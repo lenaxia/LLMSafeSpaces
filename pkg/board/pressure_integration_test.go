@@ -22,6 +22,10 @@ package board_test
 //     again (the heartbeat-lapse nudge lands — normal aging resumed).
 //   - BP-C (the shared hub): the reconciler's Service reads the samples
 //     pushed to the API's Service (the pre-fix wiring held two maps).
+//   - BP-D / BP-D2: the per-task waiting_on + note (the guard's states,
+//     then the debounced clear dwell).
+//   - BP-E: a reviewer (persona) claim is held the same way, and takes
+//     the ordinary persona lapse after the clear.
 
 import (
 	"context"
@@ -254,4 +258,138 @@ func (s *BoardSuite) TestPin_BPD_TaskWaitingOnAndTruthfulNote() {
 	s.Equal("memory_guard", row.WaitingOn)
 	s.NotContains(row.Backpressure, "below", "4.5 GiB is above the 2.4 GiB floor — the note must not say otherwise")
 	s.Contains(row.Backpressure, "admission reopens above 6.4 GiB")
+}
+
+// BP-D2 (review r0 bp-clear-dwell-waiting-on-untested): the clear-dwell
+// arm. After the guard reopens, the debounced state stays active until
+// the clear dwell elapses, and admission stays gated (admissionDeferred
+// reads the debounced state). For that window the ready row must say why
+// it waits (waiting_on=backpressure + the "backpressure clearing" note).
+// Otherwise every clear dwell repeats the incident's symptom: ready rows
+// that look idle for no visible reason.
+func (s *BoardSuite) TestPin_BPD2_ClearDwellKeepsTheRowExplained() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "ready-in-clear-dwell", nil, false)
+	cfg := s.pressureCfg()
+	cfg.PressureClearDwell = time.Hour // the dwell outlives the test
+	svc := board.NewService(s.pool, cfg)
+	ctx := context.Background()
+
+	s.pressurize(svc, ws)
+	active, err := svc.GetProject(ctx, "", p.ID)
+	s.Require().NoError(err)
+	s.Require().NotNil(active.Pressure)
+	s.Require().True(active.Pressure.Active, "precondition: the debounced state is active")
+
+	// The guard reopens: an open sample (not pressured, no spawn defer).
+	s.Require().NoError(svc.ReportResourcePressure(ctx, ws, board.PressureSample{CPURate: 0.2, MemRate: 0.3}))
+	proj, err := svc.GetProject(ctx, "", p.ID)
+	s.Require().NoError(err)
+	s.Require().NotNil(proj.Pressure)
+	s.True(proj.Pressure.Active, "inside the clear dwell the episode is still active")
+
+	row, err := svc.GetTask(ctx, t.ID, "")
+	s.Require().NoError(err)
+	s.Equal("backpressure", row.WaitingOn, "the clear dwell still gates admission, so the row says so")
+	s.Contains(row.Backpressure, "backpressure clearing (active since ")
+}
+
+// BP-E (review r0 bp-persona-hold-untested): a reviewer (stage-persona)
+// claim is a worker on the same starved pod, so its lapse is held like
+// the implementer's. Lease renewed in place, the claim kept, no reclaim
+// and no #1813 accounting, one pressure_hold audit row, and the S4
+// projection says source=backpressure. After the clear, the ordinary
+// persona lapse runs again (claim cleared, reclaim reason
+// persona_lapse), so the hold is scoped to the episode.
+func (s *BoardSuite) TestPin_BPE_PersonaClaimHeldUnderPressure() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "starved-reviewer", nil, false)
+
+	hub := board.NewPressureHub()
+	cfg := s.pressureCfg()
+	svc := board.NewService(s.pool, cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithFailpoint(s.fps.fp),
+		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithPressureHub(hub),
+	)
+	sink := &recordingLeaseSink{}
+	recon := board.NewReconciler(s.pool, cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithFailpoint(s.fps.fp),
+		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithLeaseEventSink(sink.Sink),
+		board.WithPressureHub(hub),
+	)
+	s.setStagePersonas(svc, p, map[string]board.PersonaConfig{"in_review": {RoleID: "reviewer"}})
+
+	c, err := svc.ClaimNext(ctx, "w-"+ws, ws)
+	s.Require().NoError(err)
+	_, err = svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
+	s.Require().NoError(err)
+	before := s.rawTask(task.ID)
+	s.Require().NotNil(before.ClaimToken, "the reviewer persona holds the in_review claim")
+	reviewToken := *before.ClaimToken
+
+	// Pressure arrives mid-review; the persona lease lapses.
+	s.pressurize(svc, ws)
+	s.expireLease(task.ID)
+	s.sweepFull(recon)
+
+	row := s.rawTask(task.ID)
+	s.Equal(board.StageInReview, row.Stage, "starvation is not a reviewer death")
+	s.Require().NotNil(row.ClaimToken)
+	s.Equal(reviewToken, *row.ClaimToken, "the reviewer's claim is held")
+	s.Require().NotNil(row.LeaseExp)
+	s.True(row.LeaseExp.After(time.Now()), "the persona lease is renewed in place")
+	s.Equal(before.Attempts, row.Attempts, "no attempt burn")
+	s.Equal(before.FailureCount, row.FailureCount, "no #1813 accounting")
+	s.Equal(0, s.countEventsFor("reclaim", task.ID), "no reclaim")
+	s.Equal(1, s.countEventsFor(board.ActionPressureHold, task.ID), "the hold is audited like the implementer's")
+
+	evs, _ := sink.snapshot()
+	var renewed, reclaimed int
+	for _, ev := range evs {
+		if ev.TaskID != task.ID {
+			continue
+		}
+		switch ev.Kind {
+		case board.LeaseEventRenewed:
+			renewed++
+			s.Equal(board.RenewSourceBackpressure, ev.Source, "attributed to the backpressure hold, not to suspension")
+		case board.LeaseEventReclaimed:
+			reclaimed++
+		}
+	}
+	s.Equal(1, renewed)
+	s.Equal(0, reclaimed)
+
+	// The pressure clears: the ordinary persona lapse runs.
+	s.relieve(svc, ws)
+	s.expireLease(task.ID)
+	s.sweepFull(recon)
+
+	row = s.rawTask(task.ID)
+	s.Equal(board.StageInReview, row.Stage, "a persona lapse re-arms, it never moves the stage")
+	s.True(row.ClaimToken == nil || *row.ClaimToken != reviewToken, "after the clear the lapsed reviewer's claim is released")
+	s.Equal(1, s.countEventsFor(board.ActionPressureHold, task.ID), "no further hold after the clear")
+	evs, _ = sink.snapshot()
+	var lapse bool
+	for _, ev := range evs {
+		if ev.TaskID == task.ID && ev.Kind == board.LeaseEventReclaimed && ev.Reason == board.ReclaimReasonPersonaLapse {
+			lapse = true
+		}
+	}
+	s.True(lapse, "after the clear the lapse is the ordinary persona_lapse reclaim")
 }

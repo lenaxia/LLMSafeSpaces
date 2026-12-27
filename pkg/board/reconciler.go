@@ -1972,7 +1972,30 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				_ = tx.Rollback(ctx)
 				continue // raced a concurrent writer: converged by them
 			}
-			if err := tx.Commit(ctx); err != nil {
+			var pending []Event
+			if !frozen[v.ws] {
+				// The backpressure hold's audit row — the implementer
+				// arm's (applyPressureHold) one-row-per-lapse discipline,
+				// so a held reviewer is as visible as a held worker.
+				evt, err := recordEventTx(ctx, tx, v.project,
+					"reconciler:pressurehold:"+v.id+":"+v.episode,
+					ActionPressureHold, "task", v.id, Actor{Kind: ActorSystem, Surface: SurfaceReconciler},
+					map[string]any{
+						"task_id":      v.id,
+						"stage":        StageInReview,
+						"source":       RenewSourceBackpressure,
+						"workspace_id": v.ws,
+						"since":        pressureHeld[v.ws].UTC().Format(time.RFC3339),
+					})
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return out, err
+				}
+				if evt.ID != "" {
+					pending = append(pending, evt)
+				}
+			}
+			if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 				return out, err
 			}
 			source := RenewSourceSuspended

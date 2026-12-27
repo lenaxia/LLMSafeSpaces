@@ -56,6 +56,8 @@ New checks: `NoMintUnderPressure`, `NoLapseUnderPressure`, `NoWedgeUnderPressure
   - BP-B: a lease lapsed under backpressure with progress 2h stale and the worker busy is held rather than nudged or wedged. After the clear, the 2043 lapse nudge lands. Born-red: with the hold removed, the test fails;
   - BP-C: the shared hub;
   - BP-D: `waiting_on` and the truthful note.
+  - BP-D2 (review r0): the clear-dwell arm. With the guard reopened but the debounced state still active, a ready row reads `waiting_on=backpressure` with the "backpressure clearing" note. Born-red: with the arm disabled, the test fails.
+  - BP-E (review r0): a lapsed reviewer (persona) claim under pressure is held. The lease is renewed in place, the claim kept, there's no reclaim and no failure accounting, one `pressure_hold` audit row is written (the persona hold now writes the same audit row as the implementer hold), and the S4 projection has `source=backpressure`. After the clear, the ordinary `persona_lapse` reclaim runs. Born-red: with the held branch disabled, the test fails.
 - Matcher delivery tests (`board_backpressure_wake_test.go`).
 - agentd incident-fixture tests (`board_pressure_reclaim_test.go`).
 - Frontend tests (`Backpressure.test.tsx`): the badge, the banner and the indicator.

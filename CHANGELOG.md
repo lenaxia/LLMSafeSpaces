@@ -22,9 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   episode). It appears on `board_health` (`backpressure`), on every
   project read and `board_list` (`pressure`), and as
   `backpressure_started` / `backpressure_cleared` board events delivered to
-  `subscribe_board` project watchers. Two metrics are exported:
-  `board_backpressure_active_workspaces` and
-  `board_backpressure_transitions_total`. While the state is active, a
+  `subscribe_board` project watchers. Three metrics are exported:
+  `board_backpressure_active_workspaces` (gauge),
+  `board_backpressure_transitions_total{transition}`, and
+  `board_backpressure_progress_credits_total`. While the state is active, a
   lapsed lease is held in place (`source=backpressure`) instead of
   entering the nudge/wedge ladder, and the heartbeat-lapse arm leaves the
   pressured time out of the progress clock's age. The UI shows a story
