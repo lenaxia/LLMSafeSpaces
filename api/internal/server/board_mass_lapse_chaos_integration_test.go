@@ -338,7 +338,6 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	}
 	stop()
 
-
 	keys := make([]string, 0, len(worst))
 	for k := range worst {
 		keys = append(keys, k)
