@@ -31,9 +31,12 @@ package sessionstate
 // recovered — unless the harness store shows its asking tool part
 // COMPLETED (answered, its resolution event missed): agentd's own
 // evidence (the model's M1: a revision alone cannot tell "answered"
-// from "lost"). Residual (documented): a harness that cancels its forms
-// on the way down would defeat recovery for that ask; opencode 2.5.1's
-// shutdown behavior is to be verified live.
+// from "lost"). Verified on opencode v2.5.1 (2026-12-27): a SIGTERM or
+// SIGKILL restart drops the form from the registry with NO resolution
+// event (the asking tool part persists as error/aborted "Interaction
+// cancelled because the location shut down", or stays running) — so a
+// restart never forgets the durable ask, and neither shape reads as
+// answered. Re-check on each opencode bump.
 
 import (
 	"context"

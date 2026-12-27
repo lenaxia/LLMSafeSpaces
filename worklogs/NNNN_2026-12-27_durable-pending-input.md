@@ -35,7 +35,16 @@ The reseed rebuilt the projection from the empty registry, so the card vanished,
   - The ask is then resolved and forgotten.
   - Only a re-surfaced ask resumes. A same-generation harness 404 (a stale second click, the #2127 deny bound, an expired ask) keeps the S6 resolve-by-absence semantics.
 - **What deletes a durable ask:** a harness-attested resolution, agentd's own completed answer path, a user stop (it abandons the turn's asks), or the reseed's evidence. A synthetic absence-resolve (the lease diff, resolveByAbsence) never does.
-- **Residual risk:** a harness that cancels its forms during shutdown would defeat recovery for that ask. opencode 2.5.1's shutdown behavior still has to be verified live.
+- **Verified on the real opencode v2.5.1 binary** (a local throwaway run: a mock provider asks a `question`, opencode is stopped and restarted on the same data dir, with an SSE tap on `/api/event`):
+
+  | Stop | `/api/form` after restart | Event at shutdown | Asking tool part in the store |
+  |---|---|---|---|
+  | SIGTERM (graceful) | empty | none (no `form.cancelled` or `form.replied`) | `error {type:aborted, "Interaction cancelled because the location shut down"}` |
+  | SIGKILL (OOM) | empty | none | `running` |
+
+  - No resolution event fires, so the durable ask is never forgotten.
+  - Neither part state is `completed`, so the evidence check re-surfaces the ask in both shapes.
+  - This is binary behavior: re-check it on each opencode bump.
 
 ---
 
