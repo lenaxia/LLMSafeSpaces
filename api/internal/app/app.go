@@ -1900,6 +1900,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				if err := seedBuiltinBoardRoles(seedCtx, pgOrgStore); err != nil {
 					log.Warn("board: built-in stage-persona role seeding skipped", "error", err.Error())
 				}
+				// The built-in orchestrator (multi-stream manager charter):
+				// selectable as a workspace role on both harnesses. Same
+				// best-effort posture and create-only idempotency.
+				if err := seedBuiltinOrchestratorRole(seedCtx, pgOrgStore); err != nil {
+					log.Warn("board: built-in orchestrator role seeding skipped", "error", err.Error())
+				} else {
+					log.Info("board: built-in orchestrator agent role ensured (slug orchestrator)")
+				}
 				seedCancel()
 			}
 			// The spawner's own seams, hoisted to shared locals: the
