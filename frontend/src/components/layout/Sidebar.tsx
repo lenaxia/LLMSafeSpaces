@@ -45,6 +45,7 @@ import type { SessionListItem, WorkspaceListItem } from "../../api/types";
 import { sessionDisplayTitle } from "../../lib/names";
 import { formatRelativeTime } from "../../lib/time";
 import { useNow } from "../../hooks/useNow";
+import { useIsMobile } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { buildSessionTree, ancestorChain } from "../../lib/sessionTree";
 import type { SessionTreeNode } from "../../lib/sessionTree";
@@ -57,6 +58,7 @@ interface Props {
 
 export function Sidebar({ onNavigate }: Props) {
   const { logout, user } = useAuth();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -220,7 +222,17 @@ export function Sidebar({ onNavigate }: Props) {
   };
 
   return (
-    <aside className="flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96" style={{ width: "16rem" }} aria-label="Navigation">
+    // Mobile: fill the 90vw SidebarDrawer (no desktop resize handle or
+    // 16rem/max-w-96 clamp). Desktop: unchanged resizable 16rem column.
+    <aside
+      className={
+        isMobile
+          ? "flex h-full w-full flex-col border-r border-border bg-card overflow-auto"
+          : "flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96"
+      }
+      style={isMobile ? undefined : { width: "16rem" }}
+      aria-label="Navigation"
+    >
       <div className="flex items-center justify-between border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
         <h1 className="text-sm font-semibold">Safe Space</h1>
         <NewWorkspaceSplitButton

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { CollapsibleSidebarState } from "../../hooks/useCollapsibleSidebar";
+import { MOBILE_DRAWER_VW, type CollapsibleSidebarState } from "../../hooks/useCollapsibleSidebar";
 
 interface SidebarDrawerProps {
   state: CollapsibleSidebarState;
@@ -14,7 +14,7 @@ export function SidebarDrawer({
   ariaLabel = "Navigation",
   desktopClassName = "relative",
 }: SidebarDrawerProps) {
-  const { isMobile, open, setOpen, overlayRef, sidebarRef, sidebarWidth } = state;
+  const { isMobile, open, setOpen, overlayRef, sidebarRef } = state;
   return (
     <>
       {isMobile && (
@@ -29,7 +29,9 @@ export function SidebarDrawer({
       )}
       <div
         ref={sidebarRef}
-        style={isMobile ? { width: `${sidebarWidth}px` } : undefined}
+        // Mobile: MOBILE_DRAWER_VW (90vw) wide; the overlay (inset-0, below at
+        // z-30) stays tappable over the remaining 10% and closes the drawer.
+        style={isMobile ? { width: `${MOBILE_DRAWER_VW}vw` } : undefined}
         className={
           isMobile
             ? `fixed inset-y-0 left-0 z-40 transform transition-transform duration-200 ${

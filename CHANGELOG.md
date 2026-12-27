@@ -7,7 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cmd/workspace-agentd`: agentd now removes a stale empty-key
+  credential at boot, the case #2534's runtime cleanup could not reach.
+  opencode keeps credentials in its SQLite DB on the workspace PVC, so a
+  `{"type":"key","key":""}` row written before #2534 survived a restart
+  onto the fixed agentd; boot only writes the pre-boot `auth.json`, and
+  `/v1/resync-secrets` answers `not_modified` before `applySecretsBatch`
+  when the batch is not newer. Seen live on workspace 091fa3f6: the
+  `amazon-bedrock` row kept failing every turn with "Missing auth
+  credential: value" until it was deleted by hand. The new boot sweep
+  (`boot_credential_sweep.go`, both the `--supervise` and sidecar boot
+  sequences) waits for the opencode 2.x latch and credential routes,
+  lists `GET /api/credential`, deletes only entries that are key
+  credentials with an empty key (`DELETE /api/credential/{id}`, 404 is
+  success). Each entry is re-checked right before its delete, and the
+  list→delete holds a lock shared with every agentd credential push,
+  so it never deletes a credential with a non-empty key. It needs no
+  secrets batch, fires no location reload, runs async within a 90s
+  bound, never fails boot, and the boot turn replay waits at most 5s
+  for it. On the 1.x arm (no list/delete route), the `auth.json` merge
+  in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
+  whose key is empty, including when the batch stages no provider.
+
+## [0.44.78] - 2026-12-27
+
 ### Changed
+
+- Workspace CRD (`helm/crds/workspace.yaml`, mirrored in
+  `deploy/flux/crds/workspace.yaml` via `make flux-sync-crds`) and its
+  Go admission-defaulting mirror (`pkg/apis/llmsafespaces/v1/defaults.go`'s
+  `SetDefaults_WorkspaceSpec`): `spec.architecture`'s default changed
+  from `amd64` to `arm64`. Part of the 2026-12-26 Graviton node-group
+  migration (llmsafespaces-aws-cdk#24) -- a workspace created with no
+  explicit architecture now lands on the arm64 node group by default.
+  Existing workspaces are unaffected (the CRD default only applies at
+  creation time, to a request that omits the field; it is not a
+  retroactive change to any already-stored spec). **Requires a CRD
+  apply, not just a chart appVersion bump** -- per docs/release-bump-checklist.md
+  §6 (issue #2092), `helm upgrade` never applies `crds/`; the schema
+  only moves on a cluster once the Flux-tracked mirror is applied
+  there directly.
 
 - `cmd/workspace-agentd`: hardened agentd's own runtime credential
   check (`runtimeCredentialsLikelyReady` / `awaitRuntimeCredentialReadiness`,
@@ -44,27 +85,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `cmd/workspace-agentd`: agentd now removes a stale empty-key
-  credential at boot, the case #2534's runtime cleanup could not reach.
-  opencode keeps credentials in its SQLite DB on the workspace PVC, so a
-  `{"type":"key","key":""}` row written before #2534 survived a restart
-  onto the fixed agentd; boot only writes the pre-boot `auth.json`, and
-  `/v1/resync-secrets` answers `not_modified` before `applySecretsBatch`
-  when the batch is not newer. Seen live on workspace 091fa3f6: the
-  `amazon-bedrock` row kept failing every turn with "Missing auth
-  credential: value" until it was deleted by hand. The new boot sweep
-  (`boot_credential_sweep.go`, both the `--supervise` and sidecar boot
-  sequences) waits for the opencode 2.x latch and credential routes,
-  lists `GET /api/credential`, deletes only entries that are key
-  credentials with an empty key (`DELETE /api/credential/{id}`, 404 is
-  success). Each entry is re-checked right before its delete, and the
-  list→delete holds a lock shared with every agentd credential push,
-  so it never deletes a credential with a non-empty key. It needs no
-  secrets batch, fires no location reload, runs async within a 90s
-  bound, never fails boot, and the boot turn replay waits at most 5s
-  for it. On the 1.x arm (no list/delete route), the `auth.json` merge
-  in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
-  whose key is empty, including when the batch stages no provider.
+- `pkg/board`: fixed a board-pool connection-pool deadlock in the lease
+  ladder's nudge delivery (#2535). `deliverLadderNudges`' and
+  `dispatchQuietWakes`' per-victim goroutines each hold one board-pool
+  connection across their own short stamp transaction
+  (`stampLadderNudgeTx`/`stampQuietWakeTx`'s `Begin()`), and while that
+  connection was held, `nudgeOrdinalAnchorTx` called `ladderV3Active` →
+  `ChannelState`, which acquired a SECOND connection from the
+  identical pool — with N concurrent deliveries at or above the pool's
+  `MaxConns`, every goroutine held slot 1 waiting on a slot 2 no
+  goroutine could ever free, and the acquire has no deadline, so the
+  whole sweep (and every other board route sharing the pool) hung
+  forever. The same pattern independently existed in `rc1Reclaims`'s
+  main sweep transaction (`stalePresenceChannels`/`ladderV3Partition`
+  called while that transaction's own `Begin()` was still open) and
+  in `decideVictimV2`'s busy-belt veto (`busyBeltRowVeto` calling the
+  pool-bound `RowForAssignee` from the same open sweep transaction —
+  live on the default `board.ladderV3: false` posture, since every
+  victim takes `decideVictimV2` there). Fixed by threading the
+  caller's own transaction through every presence read reached from
+  inside a held board-pool transaction (new `Queryer`-accepting
+  forms: `ChannelStateQ`, `ladderV3ActiveQ`, `ladderV3PartitionQ`,
+  `presenceConsultQ`, `stalePresenceChannelsQ`, `RowForAssigneeQ`),
+  so they ride the existing connection instead of acquiring a new one.
+  Defense in depth: `EngineConfig.NudgeDeliveryConcurrency` (bounds
+  per-sweep nudge/quiet-wake delivery concurrency, default unchanged)
+  and `EngineConfig.NudgeAcquireTimeout` (bounds every acquire the
+  stamp path makes, default 15s, so pool exhaustion from any cause
+  fails loudly instead of hanging); `api/internal/app/app.go`'s board
+  pool now sets `MaxConns` explicitly (16) instead of relying on
+  pgxpool's `max(4, NumCPU())` default. Born-red integration test:
+  `pkg/board/nudge_pool_deadlock_2535_integration_test.go` (hangs 20s
+  pre-fix with a 3-connection pool and 6 concurrent victims; 0.3s
+  post-fix). The live mitigation, ops-prod PR #22
+  (`board.ladderV3: false`), should be reverted once this ships and
+  deploys (a separate ops action, not done here).
 
 ## [0.44.77] - 2026-12-27
 

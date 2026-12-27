@@ -1742,6 +1742,24 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		boardCfg, boardErr := pgxpool.ParseConfig(boardDSN)
 		if boardErr == nil {
 			boardCfg.ConnConfig.Tracer = database.NewQueryTracer()
+			// #2535: MaxConns was left at pgxpool's default
+			// (max(4, runtime.NumCPU())) — on a host with NumCPU < 8
+			// that is BELOW deliverLadderNudges'/dispatchQuietWakes'
+			// boardNudgeDeliveryConcurrency (8), so an ordinary sweep
+			// with that many concurrent lapsed-task nudges could
+			// already exhaust every connection in the pool before this
+			// issue's actual trigger (the stamp transaction's
+			// now-removed double-acquire) ever came into it. Pinned to
+			// 16 here — comfortably above the delivery concurrency
+			// bound (board.EngineConfig.NudgeDeliveryConcurrency, which
+			// itself defaults to and never exceeds 8) with headroom for
+			// the engine's other concurrent board-pool users (the
+			// dispatch drive, health reads, the HTTP handlers' board
+			// reads) — rather than leaving the pool's real concurrency
+			// ceiling an accident of the host's CPU count. Revisit
+			// together if NudgeDeliveryConcurrency is ever raised past
+			// this.
+			boardCfg.MaxConns = 16
 			boardPool, boardErr = pgxpool.NewWithConfig(context.Background(), boardCfg)
 		}
 		if boardErr != nil {

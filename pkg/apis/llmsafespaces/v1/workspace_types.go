@@ -243,7 +243,7 @@ type WorkspaceSpec struct {
 	// The controller sets a nodeSelector to schedule on matching nodes.
 	// Changing this field triggers a pod recreation.
 	// +kubebuilder:validation:Enum=amd64;arm64
-	// +kubebuilder:default=amd64
+	// +kubebuilder:default=arm64
 	Architecture string `json:"architecture,omitempty"`
 
 	// +kubebuilder:validation:Enum=standard;high
