@@ -64,18 +64,22 @@ func TestE2EPRSmoke_SetupIsTheNightlysSetup(t *testing.T) {
 	// (every step through "Wait for rollout", in order) followed by the
 	// nightly's "Run e2e test suite". A deleted, added or reordered setup
 	// step goes red, as well as a drifted one.
+	// Only the nightly's kind job: e2e-nightly also carries the
+	// track-red job (#2578), whose steps are not setup.
+	kindJob, ok := nightly.Jobs["e2e-kind"]
+	if !ok {
+		t.Fatalf("e2e-nightly.yml has no e2e-kind job")
+	}
 	var want []ghStep
-	for _, j := range nightly.Jobs {
-		for _, s := range j.Steps {
-			if len(want) > 0 && stepKey(want[len(want)-1]) == "Wait for rollout" {
-				break
-			}
-			want = append(want, s)
+	for _, s := range kindJob.Steps {
+		want = append(want, s)
+		if stepKey(s) == "Wait for rollout" {
+			break
 		}
-		for _, s := range j.Steps {
-			if stepKey(s) == "Run e2e test suite" {
-				want = append(want, s)
-			}
+	}
+	for _, s := range kindJob.Steps {
+		if stepKey(s) == "Run e2e test suite" {
+			want = append(want, s)
 		}
 	}
 	if len(want) < 2 || stepKey(want[len(want)-2]) != "Wait for rollout" || stepKey(want[len(want)-1]) != "Run e2e test suite" {
