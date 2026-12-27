@@ -138,9 +138,9 @@ describe("MessageList", () => {
     expect(document.querySelector(".animate-spin")).toBeInTheDocument();
   });
 
-  describe("load-earlier discoverability (#440)", () => {
+  describe("load-earlier discoverability (PR #441)", () => {
     // The button is rendered at the top of the (potentially very long)
-    // scrolled message list. #440 originally made it sticky for
+    // scrolled message list. PR #441 originally made it sticky for
     // discoverability; the owner later required it to appear ONLY when the
     // reader reaches the top of loaded history (see the visibility block
     // below). Placement and a11y pins remain.

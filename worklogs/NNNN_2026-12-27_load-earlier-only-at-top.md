@@ -16,7 +16,7 @@ Show the "Load earlier messages" affordance only when the reader has scrolled al
 
 ### Root cause
 
-`frontend/src/components/chat/MessageList.tsx` rendered the bar whenever `hasOlderMessages` (ChatPage → react-query `hasNextPage`) was true, with `sticky top-0`, so it stayed on screen everywhere. The sticky treatment came from #440 (discoverability) and was pinned by `MessageList.test.tsx` "button container is sticky at top of scroll viewport".
+`frontend/src/components/chat/MessageList.tsx` rendered the bar whenever `hasOlderMessages` (ChatPage → react-query `hasNextPage`) was true, with `sticky top-0`, so it stayed on screen everywhere. The sticky treatment came from PR #441 (discoverability) and was pinned by `MessageList.test.tsx` "button container is sticky at top of scroll viewport".
 
 ### Fix (`MessageList.tsx`)
 
@@ -28,7 +28,7 @@ Show the "Load earlier messages" affordance only when the reader has scrolled al
 
 ### Tests (`MessageList.test.tsx`)
 
-- #440 block: kept placement test (button is first interactive element inside the log) and the a11y accessible-name test; replaced the sticky pin with "anchor is no longer sticky"; kept the no-older-history test.
+- PR #441 discoverability block: kept placement test (button is first interactive element inside the log) and the a11y accessible-name test; replaced the sticky pin with "anchor is no longer sticky"; kept the no-older-history test.
 - New block "load-earlier visibility": hidden when scrolled away (RED on old code), threshold 9px hidden / 8px shown, shown after scrolling back to top, hidden at top with no older history, shown for a short non-scrollable list (no scroll event — content-change recompute), hidden after a mount-style snap to bottom, spinner unchanged, and an end-to-end load: at top → spinner → prepend re-anchors to 500px → bar hidden.
 
 ---
@@ -66,4 +66,4 @@ None.
 
 - `frontend/src/components/chat/MessageList.tsx`
 - `frontend/src/components/chat/MessageList.test.tsx`
-- `worklogs/NNNN_2026-12-27_load-earlier-only-at-top.md`
+- `worklogs/1497_2026-12-27_load-earlier-only-at-top.md`
