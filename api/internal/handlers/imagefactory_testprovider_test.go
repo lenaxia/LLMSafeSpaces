@@ -16,17 +16,33 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 )
 
-// legacyGHProvider adapts today's GitHub Actions build path — the
-// buildDispatcher (imagefactory_dispatcher.go), the configured image
-// repository and the callback wire format — to provider.ImageFactoryProvider
-// so the provider-agnostic core (buildsvc) drives it.
-//
-// TRANSITIONAL (image-factory story S2): it exists so S2 moves the
-// orchestration into buildsvc with no behavior change while the
-// dispatcher still lives in this package. Story S3 moves it, the
-// dispatcher and the ghcr resolver verbatim into
-// provider/githubrunner, registers it, and deletes this file. It is not
-// registered and never reaches provider.New.
+// buildDispatcher is the test seam the handler tests script builds
+// through (fakeDispatcher). It is the shape of the GitHub Actions
+// dispatcher before image-factory story S3 moved it into
+// provider/githubrunner; handlers no longer know it.
+type buildDispatcher interface {
+	Dispatch(ctx context.Context, req dispatchRequest) (ghRunID int64, err error)
+	Cancel(ctx context.Context, ghRunID int64) error
+}
+
+// dispatchRequest is what fakeDispatcher records.
+type dispatchRequest struct {
+	BuildID       string
+	CallbackURL   string
+	CallbackToken string
+	Hash          string
+	BaseName      string
+	BaseVersion   string
+	Architectures []string
+	Dockerfile    string
+}
+
+// legacyGHProvider is the handler tests' push provider: a test double
+// with github-runner's capabilities and callback wire format over a
+// scripted buildDispatcher, so the handler/buildsvc tests keep their
+// assertions unchanged. The real provider (provider/githubrunner) is
+// pinned by its own golden and conformance tests; handlers never import
+// it (design §3.1).
 type legacyGHProvider struct {
 	dispatcher buildDispatcher // nil: Dispatch is unavailable (builds not configured)
 	imageRepo  string
@@ -155,3 +171,36 @@ func (p *legacyGHProvider) PullRef(t provider.ImageTarget, _ provider.ResolvedIm
 
 func (p *legacyGHProvider) Probe(context.Context) error { return nil }
 func (p *legacyGHProvider) Close() error                { return nil }
+
+// newTestGHProvider is the double the handler tests install with
+// SetProvider (disp may be nil: callback-only tests).
+func newTestGHProvider(disp buildDispatcher, imageRepo string) *legacyGHProvider {
+	return &legacyGHProvider{dispatcher: disp, imageRepo: imageRepo}
+}
+
+// setTestDispatcher is the pre-S3 SetDispatcher for tests: it installs
+// the double over disp (a nil disp leaves builds unconfigured), keeping
+// an image repository already set by setTestBuildStore.
+func setTestDispatcher(h *ImageFactoryHandler, disp buildDispatcher) {
+	if disp == nil {
+		h.provider = nil
+		return
+	}
+	repo := ""
+	if p, ok := h.provider.(*legacyGHProvider); ok {
+		repo = p.imageRepo
+	}
+	h.SetProvider(newTestGHProvider(disp, repo))
+}
+
+// setTestBuildStore is the pre-S3 SetBuildStore(bs, imageRepo,
+// callbackURL) for tests: the image repository now belongs to the
+// provider.
+func setTestBuildStore(h *ImageFactoryHandler, bs buildStore, imageRepo, callbackURL string) {
+	h.SetBuildStore(bs, callbackURL)
+	if p, ok := h.provider.(*legacyGHProvider); ok {
+		p.imageRepo = imageRepo
+		return
+	}
+	h.SetProvider(newTestGHProvider(nil, imageRepo))
+}

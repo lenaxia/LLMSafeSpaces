@@ -492,16 +492,30 @@ type Config struct {
 		} `mapstructure:"eventbus"`
 	} `mapstructure:"board"`
 
-	// ImageFactory holds the image-factory config (design/0046).
-	// When GHDispatcher.APIToken is empty, image builds are disabled
-	// (POST /configs returns 503). When LLMExplainer.BaseURL is empty,
-	// the failure explainer uses a fallback string.
+	// ImageFactory holds the image-factory config (design/0046; provider
+	// seam: image-factory design §3.6).
+	//
+	// Provider selects the build provider by its registered name
+	// ("github-runner", "codebuild-ecr", …) and Providers holds each
+	// provider's own config subtree; a provider decodes ONLY its own
+	// (imageFactory.providers.<name>), so adding a provider never touches
+	// this struct. An explicit but unregistered or invalid Provider fails
+	// boot. Provider secrets are NOT config: each provider reads its
+	// declared env vars itself (provider.Meta.SecretEnv).
+	//
+	// Legacy keys (Provider unset): ImageRepo, CallbackURL and
+	// GHDispatcher configure "github-runner" exactly as before; without
+	// its GitHub App credentials (env LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) image builds are disabled (POST /configs returns
+	// 503). CallbackURL is also the core's callback base URL for any push
+	// provider. When LLMExplainer.BaseURL is empty, the failure explainer
+	// uses a fallback string.
 	ImageFactory struct {
-		ImageRepo    string `mapstructure:"imageRepo"`
-		CallbackURL  string `mapstructure:"callbackURL"`
+		Provider     string                    `mapstructure:"provider"`
+		Providers    map[string]map[string]any `mapstructure:"providers"`
+		ImageRepo    string                    `mapstructure:"imageRepo"`
+		CallbackURL  string                    `mapstructure:"callbackURL"`
 		GHDispatcher struct {
-			AppID      string `mapstructure:"appId"`
-			PrivateKey string `mapstructure:"privateKey"`
 			Owner      string `mapstructure:"owner"`
 			Repo       string `mapstructure:"repo"`
 			WorkflowID string `mapstructure:"workflowId"`
@@ -813,12 +827,9 @@ func validateCanary(config *Config) error {
 // from applyEnvOverrides to keep cyclomatic complexity under the linter
 // threshold.
 func applyImageFactoryEnvOverrides(config *Config) {
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_ID"); v != "" {
-		config.ImageFactory.GHDispatcher.AppID = v
-	}
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY"); v != "" {
-		config.ImageFactory.GHDispatcher.PrivateKey = v
-	}
+	// The GitHub App credentials (LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) are no longer config: the github-runner provider
+	// reads them itself (image-factory design §3.7).
 	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_LLM_KEY"); v != "" {
 		config.ImageFactory.LLMExplainer.APIKey = v
 	}

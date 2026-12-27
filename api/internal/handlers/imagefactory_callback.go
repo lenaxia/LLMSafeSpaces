@@ -54,7 +54,13 @@ func (h *ImageFactoryHandler) Callback(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "build id is required"})
 		return
 	}
-	err := h.BuildService().OnCallback(c.Request.Context(), buildID, c.Request)
+	svc := h.BuildService()
+	if svc == nil {
+		// No provider: builds are disabled, so nothing can complete.
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "image builds are not configured"})
+		return
+	}
+	err := svc.OnCallback(c.Request.Context(), buildID, c.Request)
 	if err == nil {
 		c.Status(http.StatusNoContent)
 		return

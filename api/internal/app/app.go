@@ -101,6 +101,7 @@ type App struct {
 	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
 	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
 	imageBuildReconciler  *buildsvc.Reconciler       // image-factory design §3.5: in-flight build poller / deadline owner
+	imageFactorySel       imageFactorySelection      // image-factory design §3.6: the selected build provider
 	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
 	boardModelProbe       *boardModelProbe           // 2026-12-13 incident: the workspace model health probe (default_model line)
 	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
@@ -202,6 +203,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// than a misleading K8s/DB error, and makes the enforcement unit-testable
 	// without a live cluster (see TestApp_New_FailsWithoutMasterSecret).
 	if err := validateMasterSecret(log); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// Image-factory provider selection (design §3.6) is also pure config
+	// validation, so it runs before any infrastructure: an explicit but
+	// unregistered or invalid imageFactory.provider fails boot here with
+	// the registry's "registered: …" message.
+	imageFactorySel, err := selectImageFactoryProvider(cfg, log)
+	if err != nil {
 		cancel()
 		return nil, err
 	}
@@ -1062,27 +1073,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Catalog rows advance by operator-reviewed seed updates, not
 		// release-train auto-bumping.
 
-		imageRepo := cfg.ImageFactory.ImageRepo
-		if imageRepo == "" {
-			imageRepo = "ghcr.io/lenaxia/llmsafespaces-images/ws"
-		}
-		callbackURL := cfg.ImageFactory.CallbackURL
-		if callbackURL == "" {
-			callbackURL = "/internal/image-factory"
-		}
-		imageFactoryHandler.SetBuildStore(dbSvc, imageRepo, callbackURL)
-
-		// Wire the GH Actions dispatcher via GitHub App (enables image builds).
-		if cfg.ImageFactory.GHDispatcher.AppID != "" && cfg.ImageFactory.GHDispatcher.PrivateKey != "" {
-			imageFactoryHandler.SetDispatcher(
-				handlers.NewGHActionsDispatcher(
-					cfg.ImageFactory.GHDispatcher.AppID,
-					cfg.ImageFactory.GHDispatcher.PrivateKey,
-					cfg.ImageFactory.GHDispatcher.Owner,
-					cfg.ImageFactory.GHDispatcher.Repo,
-					cfg.ImageFactory.GHDispatcher.WorkflowID,
-					cfg.ImageFactory.GHDispatcher.Ref,
-				))
+		// The build provider (design §3.6): selected at the top of New.
+		// The legacy GitHub Actions path is github-runner with a config
+		// synthesized from the legacy keys; without its App credentials,
+		// builds are disabled (POST /configs → 503), as before.
+		imageFactoryHandler.SetBuildStore(dbSvc, imageFactoryCallbackURL(cfg))
+		if imageFactorySel.Provider != nil {
+			imageFactoryHandler.SetProvider(imageFactorySel.Provider)
+			log.Info("image factory provider selected", "provider", imageFactorySel.Provider.Name(), "explicit", imageFactorySel.Explicit)
+		} else if imageFactorySel.Disabled != nil {
+			log.Info("image factory builds disabled", "reason", imageFactorySel.Disabled.Error())
 		}
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
@@ -1099,7 +1099,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// for a push-only provider without a deadline — today's GitHub
 		// Actions path — so this changes no behavior until a polling or
 		// deadline-enforcing provider is selected.
-		imageBuildReconciler = imageFactoryHandler.BuildService().NewReconciler(dbSvc)
+		if svc := imageFactoryHandler.BuildService(); svc != nil {
+			imageBuildReconciler = svc.NewReconciler(dbSvc)
+		}
 		orgsHandler = handlers.NewOrgsHandler(pgOrgStore, svc.GetAuth())
 		// Wire the logger at construction: rollbackOrgCreation logs ORPHAN
 		// ORG rows at alert grade when the best-effort Option B rollback
@@ -2755,6 +2757,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		wfScheduler:           wfScheduler,
 		boardReconciler:       boardReconciler,
 		imageBuildReconciler:  imageBuildReconciler,
+		imageFactorySel:       imageFactorySel,
 		boardPresenceWatchdog: boardPresenceWatchdog,
 		boardModelProbe:       boardModelProbeInst,
 		boardPool:             boardPool,
@@ -2972,6 +2975,11 @@ func (a *App) Run() error {
 	// at once (logged) when the provider needs no polling or deadline.
 	if a.imageBuildReconciler != nil {
 		go a.imageBuildReconciler.Run(a.ctx)
+	}
+	// Design §3.6 step 5: one non-fatal readiness probe for an explicitly
+	// selected provider (the legacy path keeps today's no-call boot).
+	if sel := a.imageFactorySel; sel.Explicit && sel.Provider != nil {
+		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API

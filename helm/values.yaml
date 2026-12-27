@@ -1448,14 +1448,54 @@ runtimeEnvironments:
 
 # --- Image Factory (custom workspace images, design/0046) ---
 #
-# When ghDispatcher.apiToken is empty, image builds are disabled (POST
-# /configs returns 503). Set all four ghDispatcher fields to enable.
-# The apiToken is a GitHub PAT with `repo` + `workflow` scopes.
+# Builds run on a provider (image-factory design §3): one registered
+# implementation of the build backend + registry. Two shapes:
 #
-# llmExplainer wires the build-failure LLM seam. When empty, the
-# callback handler uses a fallback string. Point at your in-cluster
-# LiteLLM/vLLM instance.
+# 1. Explicit (recommended for new deployments): set `provider` to a
+#    registered name and its config under `providers.<name>`. Each
+#    provider decodes ONLY its own subtree; the chart passes it through
+#    verbatim, so a new provider needs no template change. An unknown
+#    provider name, or an invalid subtree, FAILS API boot with the
+#    registry's message ("… is not a registered provider (registered:
+#    …)"). Provider secrets go in `providerSecretEnv` (or, for
+#    github-runner, ghDispatcher.appCredentials below).
+#
+#      provider: github-runner
+#      providers:
+#        github-runner:
+#          owner: lenaxia                # required
+#          repo: llmsafespaces-images    # required
+#          workflowId: image-build.yml   # required
+#          ref: main                     # default main
+#          imageRepo: ghcr.io/lenaxia/llmsafespaces-images/ws   # default; must equal the workflow's IMAGE_NAME
+#          callbackURL: ""               # optional override of callbackURL below
+#
+# 2. Legacy (provider unset — today's keys, unchanged behavior):
+#    imageRepo, callbackURL and ghDispatcher configure github-runner. Image
+#    builds are disabled (POST /configs returns 503) until
+#    ghDispatcher.appCredentials.secretName names a Secret holding the
+#    GitHub App credentials (a GitHub App, not a PAT; it needs
+#    Actions: write on ghDispatcher.owner/repo).
+#
+# callbackURL is the API's completion endpoint base for push providers
+# (github-runner's workflow POSTs ${callbackURL}/builds/<id>/callback);
+# it must be reachable from the build runner.
+#
+# llmExplainer wires the build-failure LLM seam (any provider). When
+# empty, a fallback string is used. Point at your in-cluster LiteLLM/vLLM
+# instance.
 imageFactory:
+  # Registered provider name ("github-runner", …). "" = legacy keys.
+  provider: ""
+  # Per-provider config, passed through verbatim to
+  # imageFactory.providers in the API config.
+  providers: {}
+  # Provider secrets as env vars from Secrets: a list of
+  # {name, secretName, key}. Each provider reads only the env names it
+  # declares (its README lists them), e.g. for github-runner:
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_ID, secretName: if-gh-app, key: app-id}
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY, secretName: if-gh-app, key: app-private-key}
+  providerSecretEnv: []
   imageRepo: "ghcr.io/lenaxia/llmsafespaces-images/ws"
   callbackURL: "/internal/image-factory"
   ghDispatcher:
@@ -1466,7 +1506,8 @@ imageFactory:
     appCredentials:
       # Name of a Kubernetes Secret containing the GitHub App credentials.
       # The Secret must have keys: app-id, app-private-key.
-      # When empty, image builds are disabled (POST /configs returns 503).
+      # When empty (and provider unset), image builds are disabled
+      # (POST /configs returns 503).
       secretName: ""
       appIdKey: "app-id"
       privateKeyKey: "app-private-key"

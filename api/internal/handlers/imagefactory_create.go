@@ -4,7 +4,6 @@
 package handlers
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,35 +16,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 )
-
-// buildDispatcher fires a GitHub Actions workflow_dispatch for an image
-// factory build. The handler calls Dispatch BEFORE committing the config row
-// (design/0046 #17 — dispatch-before-commit: rollback on failure, no config
-// stranded at 'building' with null gh_run_id).
-//
-// Returns the GH Actions run ID. A fake implementation in tests scripts the
-// outcome; the production implementation calls the GH Actions API.
-type buildDispatcher interface {
-	Dispatch(ctx context.Context, req dispatchRequest) (ghRunID int64, err error)
-	// Cancel aborts a dispatched workflow run (#936): when a config save
-	// fails AFTER dispatch (scoped-name conflict), the already-fired run
-	// must not churn as an orphan. Best-effort — cancellation failure is
-	// logged by the caller, never fatal.
-	Cancel(ctx context.Context, ghRunID int64) error
-}
-
-// dispatchRequest is the input to the GH Actions workflow_dispatch. Mirrors
-// the dispatch contract in design/0046 "Build dispatch contract".
-type dispatchRequest struct {
-	BuildID       string
-	CallbackURL   string
-	CallbackToken string
-	Hash          string
-	BaseName      string
-	BaseVersion   string
-	Architectures []string
-	Dockerfile    string
-}
 
 // createConfigRequest is the body of POST /v1/image-factory/configs.
 type createConfigRequest struct {
@@ -98,7 +68,7 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 	scope imagefactory.ConfigScope,
 	ownerID, orgID *string,
 ) {
-	if h.dispatcher == nil {
+	if h.provider == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "image builds are not configured"})
 		return
 	}

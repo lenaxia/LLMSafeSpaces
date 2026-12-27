@@ -148,7 +148,7 @@ func TestIF_CreateConfig_DispatchFailureLogsError(t *testing.T) {
 	disp := &fakeDispatcher{err: dispatchErr}
 	log := &captureIFLogger{}
 	h := NewImageFactoryHandler(store, &fakeOrgResolver{})
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 	h.SetLogger(log)
 	r := newIFRouterForHandler(t, h)
 
@@ -255,7 +255,7 @@ func TestIF_CreateConfig_Unauthed(t *testing.T) {
 func newIFRouterWithDispatcher(t *testing.T, store imageFactoryStore, orgs orgResolver, disp buildDispatcher) *gin.Engine {
 	t.Helper()
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 	return newIFRouterForHandler(t, h)
 }
 
