@@ -52,6 +52,7 @@ None.
 - `cd frontend && npx vitest run src/components/chat/MessageList.test.tsx src/pages/ChatPage.test.tsx` → 2 files, 84 tests passed.
 - Old-code check (fix stashed, new tests kept): `-t "load-earlier visibility"` → 5 failed / 3 passed (the "scrolled away", threshold, back-to-top, snap, and post-load cases fail; the no-history, short-list and spinner cases pass on both, as expected).
 - `npm run typecheck` → clean. `npx eslint` on both files → clean.
+- Review r1 (PR #2542): added a real-browser e2e pin in `frontend/tests/e2e/composer.spec.ts` (hidden after mount snap-to-bottom, shown at top, hidden mid-list, re-anchor after load keeps `NEW-0` in viewport and hides the bar while older history remains, shown again at new top). Corrected the origin citation from #440 to PR #441. Chromium is not installed in the sandbox and pod memory was above the 3.0e9 local-vitest gate, so r1 relies on CI for vitest + e2e; `tsc --noEmit` (includes `tests/e2e`) and eslint on all three files are clean locally.
 - Observed: `#1720 r3 … fresh session` timed out (waitFor 1000ms) in full-file runs while sibling lanes were loading the pod; it reproduced identically on unmodified `origin/main`, passed in isolation, and passed 3/3 full-file runs once load dropped. Pre-existing timing sensitivity, not caused by this change.
 
 ---
@@ -66,4 +67,5 @@ None.
 
 - `frontend/src/components/chat/MessageList.tsx`
 - `frontend/src/components/chat/MessageList.test.tsx`
-- `worklogs/1497_2026-12-27_load-earlier-only-at-top.md`
+- `frontend/tests/e2e/composer.spec.ts`
+- `worklogs/NNNN_2026-12-27_load-earlier-only-at-top.md`
