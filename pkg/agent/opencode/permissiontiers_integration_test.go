@@ -1024,19 +1024,18 @@ func TestPermissionTier_WebFetchGrantlessRunsUngated(t *testing.T) {
 // read it; pre-fix the data-dir tripwire denied that read. With the
 // production render: a bash read of a shell/ output file RUNS, and the
 // data-dir credential names stay denied — alone and riding alongside a
-// carve-out path. Pod-qualified: the rules name the pod's literal data
-// dir, so the probe file must live there. The credential probes name
-// NONEXISTENT files (".tier-probe-missing" suffix) — the string gate
-// denies them before execution, and a regression would print only a
-// "No such file" error, never a credential.
+// carve-out path. Runs everywhere (audit S3): the production render is
+// rebased onto a synthetic pod layout (permissionRulesV2ForDataDir —
+// project root R, XDG_DATA_HOME R/.local), so the probe file lives in the
+// data dir the booted binary really uses and the rules name it. It used
+// to skip off-pod (the rules named the pod's literal path), i.e. on every
+// GitHub runner. The credential probes name NONEXISTENT files
+// (".tier-probe-missing" suffix) — the string gate denies them before
+// execution, and a regression would print only a "No such file" error,
+// never a credential.
 func TestPermissionTier_LiveShellOutputCarveOut(t *testing.T) {
-	const dataDir = "/workspace/.local/opencode"
-	if _, err := os.Stat("/sandbox-runtime"); err != nil {
-		t.Skip("not the LLMSafeSpaces sandbox (no /sandbox-runtime) — the data-dir rules name the pod's literal path")
-	}
-	if _, err := os.Stat(dataDir); err != nil {
-		t.Skipf("no opencode data dir at %s", dataDir)
-	}
+	root, dataDir := tierPodLayout(t)
+	rules := tierProductionRulesAt(t, dataDir)
 	probeDir := dataDir + "/shell/tier-carveout-probe-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	require.NoError(t, os.MkdirAll(probeDir, 0o700))
 	t.Cleanup(func() { _ = os.RemoveAll(probeDir) })
@@ -1052,7 +1051,7 @@ func TestPermissionTier_LiveShellOutputCarveOut(t *testing.T) {
 		provSrv := &httptest.Server{Listener: mustListener(t, port), Config: &http.Server{Handler: prov.handlerTool(t, "bash", callID)}}
 		provSrv.Start()
 		t.Cleanup(provSrv.Close)
-		srv := tierBootRulesV2(t, provSrv, PermissionRulesV2(platformPermissionTiers))
+		srv := tierBootRulesV2At(t, provSrv, rules, root)
 		c := srv.ResolvedLoopbackClient()
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()

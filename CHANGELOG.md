@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Positive-capability permission legs on the real opencode binary
+  (`TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo`): under the
+  production permission floor the agent can read every file the binary
+  tells it to read (background shell output, truncated shell output,
+  truncated tool output under `tool-output/`), and the credential files
+  beside them stay denied. `TestPermissionTier_LiveShellOutputCarveOut`
+  no longer skips off-pod: the floor is rebased onto a synthetic data dir
+  (`permissionRulesV2ForDataDir`), so both legs run on GitHub runners, and
+  the CI step fails unless both report PASS.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /

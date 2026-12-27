@@ -829,8 +829,23 @@ jobs:
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
+      # Audit S3: the positive-capability legs (the #2574 class — the
+      # floor must let the agent read every path the binary tells it to
+      # read: background shell output, truncated shell/tool output) run
+      # against a synthetic pod layout, so they RUN here; they used to
+      # skip off-pod. The grep proves it: a t.Skip would print SKIP, not
+      # PASS, and fail this step.
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/ | tee /tmp/permission-tier.log
+          for leg in TestPermissionTier_LiveShellOutputCarveOut TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo; do
+            if ! grep -q -- "--- PASS: ${leg} " /tmp/permission-tier.log; then
+              echo "::error title=positive-capability leg did not run::${leg} did not PASS (skipped or absent) — see the log above"
+              exit 1
+            fi
+            echo "- ${leg}: PASS" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/

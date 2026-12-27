@@ -238,9 +238,14 @@ var shellExemptTierDenies = map[string]bool{
 	"/var/*":  true,
 }
 
+// opencodeDataDir is the pod's opencode data dir (XDG_DATA_HOME/opencode
+// = /workspace/.local/opencode). Every data-dir rule in the render names a path
+// under it; permissionRulesV2ForDataDir rebases them.
+const opencodeDataDir = "/workspace/.local/opencode"
+
 // opencodeDataDirDeny is the #1777 children deny over the opencode data
-// dir (XDG_DATA_HOME/opencode = /workspace/.local/opencode on the pod).
-const opencodeDataDirDeny = "/workspace/.local/opencode/*"
+// dir.
+const opencodeDataDirDeny = opencodeDataDir + "/*"
 
 // shellCarveOuts are the shell-plane ALLOW carve-outs under a credential
 // deny, keyed by the deny they carve. They render ONLY on the shell plane
@@ -258,8 +263,8 @@ const opencodeDataDirDeny = "/workspace/.local/opencode/*"
 // it as "shell revoked" and stopped.
 var shellCarveOuts = map[string][]string{
 	opencodeDataDirDeny: {
-		"/workspace/.local/opencode/shell/*",
-		"/workspace/.local/opencode/tool-output/*",
+		opencodeDataDir + "/shell/*",
+		opencodeDataDir + "/tool-output/*",
 	},
 }
 
@@ -522,6 +527,32 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 			Resource: "*",
 			Effect:   "allow",
 		})
+	}
+	return rules
+}
+
+// permissionRulesV2ForDataDir is PermissionRulesV2 for an opencode whose
+// data dir is dataDir instead of the pod's opencodeDataDir: every rule
+// resource naming a path under the pod data dir is rebased onto dataDir;
+// every other rule, and the rule order, is unchanged. At dataDir ==
+// opencodeDataDir it is PermissionRulesV2 itself.
+//
+// Why it exists: the data-dir rules (the #1777 deny, the shell/ and
+// tool-output/ carve-outs, the auth.json/opencode*.db re-denies) match
+// command STRINGS on the shell plane, so a live leg can only exercise
+// them against a binary whose data dir is the path the rules name. The
+// pod's path is under /workspace; a CI runner has no /workspace.
+// Rebasing the render (instead of the runner) lets the live legs boot
+// the real binary with a synthetic XDG_DATA_HOME and still run the exact
+// production rule set.
+func permissionRulesV2ForDataDir(extDir map[string]string, dataDir string) []PermissionRuleV2 {
+	rules := PermissionRulesV2(extDir)
+	dataDir = strings.TrimSuffix(dataDir, "/")
+	if dataDir == opencodeDataDir {
+		return rules
+	}
+	for i := range rules {
+		rules[i].Resource = strings.ReplaceAll(rules[i].Resource, opencodeDataDir+"/", dataDir+"/")
 	}
 	return rules
 }
