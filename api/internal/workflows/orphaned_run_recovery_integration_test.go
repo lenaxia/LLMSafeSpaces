@@ -88,11 +88,22 @@ func TestIntegration_OrphanedRunningRunIsRecovered(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM workspaces WHERE id = $1`, wsID)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
 	})
-	runID := uuid.New().String()
-	require.NoError(t, store.CreateWorkflowRun(ctx, &wf.WorkflowRunRow{
-		ID: runID, WorkflowID: wfID, WorkspaceID: wsID, SpecSnapshot: linearSpec(),
-		Input: json.RawMessage(`{}`), Status: types.RunStatusQueued, CreatedAt: now, UpdatedAt: now,
+	// The run is trigger-minted (the cron/webhook shape): its fire row is
+	// the audit trail that must also go terminal when the run is recovered.
+	triggerID := uuid.New().String()
+	require.NoError(t, store.CreateTrigger(ctx, &wf.TriggerRow{
+		ID: triggerID, OwnerType: "user", OwnerID: userID, Name: "orphan-trigger", Enabled: true,
+		SourceType: "cron", SourceConfig: json.RawMessage(`{}`), WorkflowID: &wfID, AutoDisableAfter: 1,
+		CreatedAt: now, UpdatedAt: now,
 	}))
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM triggers WHERE id = $1`, triggerID) })
+	runID, fireID := uuid.New().String(), uuid.New().String()
+	require.NoError(t, store.CreateWorkflowRunWithFire(ctx,
+		&wf.TriggerFireRow{ID: fireID, TriggerID: triggerID, SourceType: "cron", ActionType: "run_workflow", Status: "fired", FiredAt: now},
+		&wf.WorkflowRunRow{
+			ID: runID, WorkflowID: wfID, WorkspaceID: wsID, SpecSnapshot: linearSpec(), TriggerID: &triggerID,
+			Input: json.RawMessage(`{}`), Status: types.RunStatusQueued, CreatedAt: now, UpdatedAt: now,
+		}))
 
 	// Replica A claims the run and is mid-node when it is terminated.
 	agentdA := &blockingAgentd{started: make(chan struct{})}
@@ -138,4 +149,17 @@ func TestIntegration_OrphanedRunningRunIsRecovered(t *testing.T) {
 	inFlight, err := store.HasInFlightRun(ctx, wfID)
 	require.NoError(t, err)
 	assert.False(t, inFlight, "the orphan must not block the workflow's next run")
+
+	// The fire row went terminal through the real store (the RETURNING
+	// row carries trigger_fire_id), with the cause in its action payload,
+	// and the trigger's auto-disable breaker (threshold 1) was not charged.
+	var fireStatus string
+	var action []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, action_result FROM trigger_fires WHERE id = $1`, fireID).Scan(&fireStatus, &action))
+	assert.Equal(t, types.TriggerFireFailed, fireStatus, "the orphan's fire must go terminal")
+	assert.Contains(t, string(action), types.RunErrorCodeAPIRestart)
+	trig, err := store.GetTriggerByID(ctx, triggerID)
+	require.NoError(t, err)
+	assert.Zero(t, trig.ConsecutiveFailures, "an orphaned run is the platform's failure, not the trigger's")
+	assert.True(t, trig.Enabled, "the sweep must not trip auto-disable")
 }

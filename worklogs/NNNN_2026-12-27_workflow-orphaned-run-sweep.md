@@ -57,6 +57,19 @@ pre-fix still `running`, `HasInFlightRun` true.
 - CI: the new PG pin runs in `secrets-integration.yml`'s workflows step;
   `^api/internal/workflows/` added to the lane's path gate.
 
+### Review round 0 (request-changes) — addressed
+
+- `heartbeat-lease-revoked-cancel-untested`:
+  `TestReconciler_HeartbeatStopsRunWhenLeaseRevoked` (canceled + failed
+  variants) — the lease is revoked while node 1 runs, heartbeats at 10ms; the
+  run must not dispatch node 2 and the in-process cancel mark must be cleared.
+  Verified it FAILS (`[start end]`) with the `r.Cancel` wiring removed.
+- `orphan-sweep-fire-mirror-mock-only`: the PG integration run is now
+  trigger-minted (`CreateWorkflowRunWithFire`, breaker threshold 1) and asserts
+  through the real store that the fire row ends `failed` with the
+  `api_restart` payload and the trigger keeps `consecutive_failures = 0`,
+  `enabled = true`.
+
 ---
 
 ## Key Decisions

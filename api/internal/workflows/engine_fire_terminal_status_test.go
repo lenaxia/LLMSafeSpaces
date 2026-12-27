@@ -32,6 +32,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -380,5 +381,61 @@ func TestReconciler_OrphanSweep_MirrorsFireWithoutAccounting(t *testing.T) {
 	}
 	if store.disabled[trigID] != 0 {
 		t.Fatal("the sweep must not trip the trigger's auto-disable")
+	}
+}
+
+// revokingAgentd simulates the lease being revoked while the first node runs
+// (the cancel API's write, or a sibling's sweep), then holds the node open
+// long enough for several heartbeats before returning success.
+type revokingAgentd struct {
+	store    *mockStore
+	runID    string
+	revokeTo string
+	hold     time.Duration
+	mu       sync.Mutex
+	calls    []string
+}
+
+func (a *revokingAgentd) Execute(_ context.Context, _, _ string, req *NodeExecRequest) (*NodeExecResponse, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, req.NodeID)
+	first := len(a.calls) == 1
+	a.mu.Unlock()
+	if first {
+		a.store.mu.Lock()
+		a.store.statuses[a.runID] = a.revokeTo
+		a.store.mu.Unlock()
+		time.Sleep(a.hold)
+	}
+	return &NodeExecResponse{Output: json.RawMessage(`{"ok":true}`)}, nil
+}
+
+// Audit L4 review r0: the heartbeat's lease-revoked reaction is what stops
+// the DRIVING replica after a cross-replica cancel or a sibling's sweep —
+// the node loop must stop at the next node boundary.
+func TestReconciler_HeartbeatStopsRunWhenLeaseRevoked(t *testing.T) {
+	for _, revokeTo := range []string{types.RunStatusCanceled, types.RunStatusFailed} {
+		t.Run(revokeTo, func(t *testing.T) {
+			store := newMockStore()
+			run := store.addRun("run-lease", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), "")
+			agentd := &revokingAgentd{store: store, runID: run.ID, revokeTo: revokeTo, hold: 200 * time.Millisecond}
+			rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{},
+				RunHeartbeatInterval: 10 * time.Millisecond}
+			rec.canceledRuns = make(map[string]struct{})
+
+			runEngine(t, rec, store)
+
+			agentd.mu.Lock()
+			defer agentd.mu.Unlock()
+			if len(agentd.calls) != 1 {
+				t.Fatalf("node dispatches after the lease was revoked: %v — the run must stop at the next node boundary", agentd.calls)
+			}
+			if got := store.statuses[run.ID]; got == types.RunStatusSucceeded {
+				t.Fatalf("a revoked run must not be recorded succeeded, got %q", got)
+			}
+			if rec.isCanceled(run.ID) {
+				t.Fatal("the in-process cancel mark must not outlive the run")
+			}
+		})
 	}
 }
