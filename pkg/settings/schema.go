@@ -78,7 +78,12 @@ package settings
 // (settings-audit F1; same class as #946). New key; admin UI schema cache
 // must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 18
+// Bumped to 19 (2026-12-27): removed the user settings
+// notifyOnSessionComplete and notifyOnWorkspaceReady — default-on toggles
+// with no reader anywhere (settings audit F20). Stored rows are inert:
+// UserService.GetAll returns schema keys only. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 19
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -271,8 +276,6 @@ func UserSettings() []SettingDef {
 		{Key: "preferredRuntime", Tier: 3, Type: TypeString, Default: "", Category: "Workspace", Label: "Default Image", Description: "Image-factory config hash to use for new workspaces (empty = use org/platform default)"},
 
 		// Notifications
-		{Key: "notifyOnSessionComplete", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Session Complete", Description: "Notify when session completes"},
-		{Key: "notifyOnWorkspaceReady", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Workspace Ready", Description: "Notify when workspace is ready"},
 		// #2152 (ask-notification outbox): the out-of-band ask channels.
 		// The webhook is the owner-configured endpoint every ask is POSTed
 		// to (retry/backoff, 2xx acks); the digest toggle opts the

@@ -13806,6 +13806,14 @@ components:
             Always present on the wire; empty means "default" (only
             reachable through storage drift — set-time validation
             never stores an empty reference).
+        wrapUpReviewerSet:
+          type: boolean
+          description: |
+            Whether wrapUpReviewer was stored at any merged tier. The
+            REPLACE-tier carry-through rule (as stagePersonasSet): a
+            client saving other keys carries wrapUpReviewer back only
+            when this is true. Render-only (a PUT carrying this key
+            rejects as unknown).
         model:
           type: string
           description: |

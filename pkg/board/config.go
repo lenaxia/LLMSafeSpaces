@@ -213,12 +213,16 @@ type BoardConfig struct {
 	// role — DefaultWrapUpReviewerPersona). Always present on the
 	// wire; empty means "default" (only reachable through storage
 	// drift — set-time validation never stores an empty reference).
-	// NOT a stage persona: it does not key off
-	// personaEligibleStages and renders no StagePersonasSet-style
-	// set-ness flag (a bare-string key with a non-empty default has
-	// no opt-out semantics to preserve — un-setting is key ABSENCE,
-	// the REPLACE discipline).
+	// NOT a stage persona: it does not key off personaEligibleStages,
+	// and un-setting is key ABSENCE (the REPLACE discipline).
 	WrapUpReviewer string `json:"wrapUpReviewer"`
+	// WrapUpReviewerSet reports whether wrapUpReviewer was stored at
+	// ANY merged tier. The REST user-tier read renders only this
+	// effective map, so a REPLACE-tier client (the Board defaults
+	// panel, which has no wrapUpReviewer control) carries the value
+	// back ONLY when set — sending the code default would materialize
+	// it; omitting a stored one would delete it.
+	WrapUpReviewerSet bool `json:"wrapUpReviewerSet"`
 	// StagePersonasSet reports whether an explicit stagePersonas key
 	// was set at ANY merged tier (even an empty {} — the opt-out).
 	// It governs the legacy-composition fallthrough: an explicit key
@@ -382,6 +386,7 @@ func MergeBoardConfig(base BoardConfig, o *BoardConfigOverride) BoardConfig {
 	}
 	if o.WrapUpReviewer != nil {
 		out.WrapUpReviewer = *o.WrapUpReviewer
+		out.WrapUpReviewerSet = true
 	}
 	if o.Model != nil {
 		v := *o.Model

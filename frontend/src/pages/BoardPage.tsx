@@ -51,6 +51,9 @@ import {
  * silently-dead stream never leaves a stale board") — the version-stamp
  * check's stand-in until a board-read version seam exists. */
 const BOARD_REFETCH_MS = 30_000;
+/** pkg/board DefaultBoardWorkerSlots — the New-project fallback when the
+ * Board defaults cannot be read. */
+const DEFAULT_PROJECT_WORKER_SLOTS = 2;
 
 function toBoardError(err: unknown): DescribedBoardError {
   if (err instanceof ApiClientError) return describeBoardError(err);
@@ -546,7 +549,16 @@ export function BoardPage() {
 
   const [projName, setProjName] = useState("");
   const [projWorkspace, setProjWorkspace] = useState("");
-  const [projSlots, setProjSlots] = useState(2);
+  // The Board defaults' defaultWorkerSlots seeds the New-project slots
+  // (the fallback only covers API/MCP creates that omit workerSlots, so
+  // the form must carry it); an edited value wins.
+  const boardDefaultsQuery = useQuery({
+    queryKey: ["board", "config"],
+    queryFn: () => boardApi.getUserBoardConfig(),
+    enabled: showCreateProject || (projectsQuery.isSuccess && projects.length === 0),
+  });
+  const [projSlotsEdit, setProjSlots] = useState<number | null>(null);
+  const projSlots = projSlotsEdit ?? boardDefaultsQuery.data?.defaultWorkerSlots ?? DEFAULT_PROJECT_WORKER_SLOTS;
   const [projTags, setProjTags] = useState<string[]>([]);
   const [projTagErrors, setProjTagErrors] = useState<string[]>([]);
   const [createError, setCreateError] = useState<DescribedBoardError | null>(null);
@@ -593,6 +605,7 @@ export function BoardPage() {
     onSuccess: () => {
       setShowCreateProject(false);
       setProjName("");
+      setProjSlots(null);
       setProjTags([]);
       setProjTagErrors([]);
       void queryClient.invalidateQueries({ queryKey: ["board"] });
