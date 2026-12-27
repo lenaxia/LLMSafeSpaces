@@ -657,20 +657,25 @@ type ladderPass struct {
 	// the row under and the wait_reason prose board_health renders.
 	escalateOrigin map[string]string
 	escalateReason map[string]string
+	// activityEvidence carries a session_active deferral's WHY (the
+	// 2026-12-27 wedge veto — session_activity.go): the signal that
+	// proved the session was executing, written to the defer audit row.
+	activityEvidence map[string]string
 	// outbound is the post-commit nudge queue (#2129).
 	outbound []outboundNudge
 }
 
 func newLadderPass(n int) *ladderPass {
 	return &ladderPass{
-		decisions:       make(map[string]ladderDecision, n),
-		wedgeEvidence:   make(map[string]string, n),
-		renewSource:     make(map[string]string, n),
-		reclaimReason:   make(map[string]string, n),
-		busyOnlyRenew:   make(map[string]bool, n),
-		hbNoMotionRenew: make(map[string]bool, n),
-		escalateOrigin:  make(map[string]string, n),
-		escalateReason:  make(map[string]string, n),
+		decisions:        make(map[string]ladderDecision, n),
+		wedgeEvidence:    make(map[string]string, n),
+		renewSource:      make(map[string]string, n),
+		reclaimReason:    make(map[string]string, n),
+		busyOnlyRenew:    make(map[string]bool, n),
+		hbNoMotionRenew:  make(map[string]bool, n),
+		escalateOrigin:   make(map[string]string, n),
+		escalateReason:   make(map[string]string, n),
+		activityEvidence: make(map[string]string, n),
 	}
 }
 
@@ -1032,10 +1037,14 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				row = &r
 			}
 			s.decideVictimV3(ctx, p, v, row)
+			// The 2026-12-27 session-activity veto: a wedge verdict on
+			// an executing session never lands (session_activity.go).
+			s.vetoWedgeOnSessionActivity(ctx, p, v, row)
 			continue
 		}
 		o, ok := observations[v.assignee]
 		s.decideVictimV2(ctx, txQ{tx}, p, v, o, ok && o.Observed)
+		s.vetoWedgeOnSessionActivity(ctx, p, v, nil)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -1207,7 +1216,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			derr := s.renewalWriteRetry(ctx, tx, renewalOpDefer, fpRC1DeferWrite,
 				func(ctx context.Context, sp pgx.Tx) error {
 					var err error
-					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id], p.activityEvidence[v.id])
 					return err
 				})
 			if derr != nil {
