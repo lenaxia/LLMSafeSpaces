@@ -40,6 +40,10 @@ Find why opencode 2.5.1 generated no session titles, title board workers at crea
 
 - `TestV2SessionParent_SubagentChildCarriesParentLink` (`-tags integration`) drives the pinned 2.5.1 binary's real `subagent` tool through a mock provider. It asserts the child's `GET /api/session` row and `sessionFromInfoV2` carry `parentID`, and that the child's live `session.created` frame, parsed by `ABITranslator`, carries `ParentId`.
 
+### Live-binary title-sync pin (salvage, tsk-arctic-branch-paints)
+
+- `TestV2SessionTitle_UntitledCreateGetsGeneratedTitle` now also subscribes to the binary's live `/api/event` stream and asserts that the frame carrying the generated title, parsed by `ABITranslator`, is a session update with that title. That ABI event is the usagestream consumer's `SessionTitle` bridge input, so the #2495 sync leg is pinned against the 2.5.1 wire, not only the spec fixtures. It is a regression pin (the sync leg was already correct), not born-red.
+
 ### pi titles
 
 - `ListSessions` already returned the session_info name, else the first user message.

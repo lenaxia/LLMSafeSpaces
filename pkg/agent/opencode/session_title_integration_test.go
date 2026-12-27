@@ -102,6 +102,38 @@ func startTitleMock(t *testing.T) *titleMockProvider {
 	return m
 }
 
+// subscribeV2Frames streams the binary's live /api/event data frames
+// (raw JSON) until the test ends; it returns once the subscription has
+// had time to attach, so frames for work started afterwards are seen.
+func subscribeV2Frames(t *testing.T, ctx context.Context, base string) <-chan string {
+	t.Helper()
+	frames := make(chan string, 1024)
+	sseCtx, sseCancel := context.WithCancel(ctx)
+	t.Cleanup(sseCancel)
+	go func() {
+		req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, base+"/api/event", nil)
+		req.SetBasicAuth("opencode", "test-password")
+		resp, err := (&http.Client{}).Do(req)
+		if err != nil {
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			if line := sc.Text(); strings.HasPrefix(line, "data: ") {
+				select {
+				case frames <- line[len("data: "):]:
+				case <-sseCtx.Done():
+					return
+				}
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	return frames
+}
+
 // TestV2SessionTitle_UntitledCreateGetsGeneratedTitle: an UNTITLED
 // create through the seam (the interactive "new chat" path — the
 // frontend and the session service pass title "") must end up with the
@@ -137,6 +169,8 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
 
+	frames := subscribeV2Frames(t, ctx, srv.IntegrationBaseURL())
+
 	// The interactive create: no caller-supplied title.
 	id, err := c.SessionCreate(ctx, "")
 	require.NoError(t, err)
@@ -159,6 +193,35 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 	require.Equalf(t, mockGeneratedTitle, title,
 		"an untitled 2.x session must carry the generated title after its first exchange (title requests seen=%d, chat requests=%d)", titleAsked, chat)
 	require.GreaterOrEqual(t, titleAsked, 1, "the binary's title agent must have asked the provider for a title")
+
+	// The platform-sync leg (#2495): the generated title must reach the
+	// platform on the LIVE stream — the frame the binary emits for the
+	// title change, parsed by the ABI translator, is a session update
+	// carrying the title (the usagestream consumer's SessionTitle bridge
+	// input). Pins the live 2.5.1 title-event shape, not a spec fixture.
+	tr := &ABITranslator{}
+	var synced string
+	var titleFrames []string
+	drain := time.After(10 * time.Second)
+sync:
+	for {
+		select {
+		case f := <-frames:
+			if !strings.Contains(f, id) || !strings.Contains(f, mockGeneratedTitle) {
+				continue
+			}
+			titleFrames = append(titleFrames, f)
+			evt, ok, perr := tr.Parse([]byte(f))
+			if perr == nil && ok && evt.GetSession().GetId() == id && evt.GetSession().GetTitle() == mockGeneratedTitle {
+				synced = evt.GetSession().GetTitle()
+				break sync
+			}
+		case <-drain:
+			break sync
+		}
+	}
+	require.Equalf(t, mockGeneratedTitle, synced,
+		"the generated title must ride a live frame the ABI translator maps to a titled session update (title-bearing frames seen: %v)", titleFrames)
 
 	// A caller-supplied title is the user's choice: the binary must NOT
 	// overwrite it (the generation gate's other half — a board worker's
@@ -269,30 +332,7 @@ func TestV2SessionParent_SubagentChildCarriesParentLink(t *testing.T) {
 	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
 
 	// Live frames, subscribed before the child exists.
-	frames := make(chan string, 1024)
-	sseCtx, sseCancel := context.WithCancel(ctx)
-	defer sseCancel()
-	go func() {
-		req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, base+"/api/event", nil)
-		req.SetBasicAuth("opencode", "test-password")
-		resp, err := (&http.Client{}).Do(req)
-		if err != nil {
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			if line := sc.Text(); strings.HasPrefix(line, "data: ") {
-				select {
-				case frames <- line[len("data: "):]:
-				case <-sseCtx.Done():
-					return
-				}
-			}
-		}
-	}()
-	time.Sleep(500 * time.Millisecond)
+	frames := subscribeV2Frames(t, ctx, base)
 
 	parent, err := c.SessionCreate(ctx, "parent worker")
 	require.NoError(t, err)
