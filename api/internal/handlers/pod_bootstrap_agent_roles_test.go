@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -162,4 +163,39 @@ func TestMaterializedAgentRoles_ProjectionGuards(t *testing.T) {
 	assert.Empty(t, out[0].Model)
 	// Empty vocabulary renders nil (omitempty on the wire — no phantom []).
 	assert.Nil(t, materializedAgentRoles([]*types.AgentRole{{ID: " "}}))
+}
+
+// TestPodBootstrap_AgentRoles_CarriesBuiltinOrchestrator — the seeded
+// built-in `orchestrator` platform role (the row shape
+// seedBuiltinOrchestratorRole persists: slug/name on the row, charter
+// and description in the config) rides the pod's materialized
+// vocabulary — the payload agentd stages verbatim to
+// /sandbox-runtime/agent-roles.json — with its charter as the system
+// prompt, for standalone and org workspaces alike.
+func TestPodBootstrap_AgentRoles_CarriesBuiltinOrchestrator(t *testing.T) {
+	system := board.OrchestratorRoleSystemPrompt
+	desc := board.OrchestratorRoleDescription
+	orchestrator := &types.AgentRole{
+		ID: "99999999-9999-9999-9999-999999999991", Scope: "platform",
+		Name: board.OrchestratorRoleName, Slug: board.OrchestratorRoleSlug,
+		Config: types.RoleConfig{System: &system, Description: &desc},
+	}
+	orgID := "org-7"
+	for _, ws := range []*types.WorkspaceMetadata{
+		{ID: "ws-abc", UserID: "user-1"},
+		{ID: "ws-abc", UserID: "user-1", OrgID: &orgID},
+	} {
+		reader := &fakeAgentRoleReader{platform: []*types.AgentRole{orchestrator}}
+		router := newAgentRolesRouter(t, &fakeBootstrapLookup{ws: ws}, reader)
+
+		w := doBootstrap(t, router, "tok", `{"workspaceID":"ws-abc"}`)
+		require.Equal(t, http.StatusOK, w.Code)
+		roles := decodeBootstrapRoles(t, w)
+		require.Len(t, roles, 1)
+		assert.Equal(t, orchestrator.ID, roles[0].ID, "the id is the opencode named-agent key")
+		assert.Equal(t, "orchestrator", roles[0].Slug)
+		assert.Equal(t, "Orchestrator", roles[0].Name)
+		assert.Equal(t, board.OrchestratorRoleSystemPrompt, roles[0].System, "the charter rides agent-roles.json verbatim")
+		assert.Equal(t, board.OrchestratorRoleDescription, roles[0].Description)
+	}
 }
