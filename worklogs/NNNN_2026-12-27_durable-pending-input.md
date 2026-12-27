@@ -91,6 +91,12 @@ Thread 221's model of design 0081 found three gaps (G1–G3) that #2545 doesn't 
 | G2 | L-C2 RecoveredInputProgress | **A2:** a recovered ask's answer is persisted (`answerText`) BEFORE the resume, and the row stays until the resume is admitted. Every reseed, including a fresh process's boot, re-drives it with the idempotent `msg_answer_<id>` | `askStore.markAnswered`, `redriveAnsweredResumes` (deferred in `Reseed`) | `TestAsks_AnswerSurvivesAnAgentdRestartBeforeTheResumeIsAdmitted` |
 | G3 | AskBecomesAnswerable, NoStuckBusy | **A3:** the lost-input reaper on the lease gather. It acts on a durable ask the live registry lacks across N=2 consecutive gathers spanning at least 10s, with the ask at least 30s old (the tail-part-age check, so a question still registering is never reaped), and not shown COMPLETED in the harness store. agentd stops a BUSY stuck turn with its own `SYSTEM_STUCK_INPUT` interrupt, guarded by the revision it observed (I-A1), then re-surfaces the ask as recovered. A harness 404 on a durable ask is now answered by resuming, while a reject still abandons it | `reapLostAsks` (lease.go → asks.go); the `actAnswer` 404 arm | `TestAsks_ReaperRecoversAnAskTheHarnessDroppedWithoutARestart`; `TestAsks_ReaperNeverReapsAnAskStillRegistering` (the age guard, the model's R2) |
 
+## TurnLifecycle.tla #2572 (check-then-act): reaper W1
+
+The reaper holds the session admission lock (TryLock; a session mid-admission is skipped until the next gather) from its re-check, through the harness abort, to the re-present. It re-presents only if, under the lock, the ask is still durable, unanswered and not recovered, no reseed ran (`reseedEpoch`), and no new turn started (`turnID`, from PR-3's W2). That closes 221's trace: the reaper check passes, a restart lands, the reconcile re-presents the ask, the user answers, the answer-resume starts, and a late reaper abort plus re-present would bring back the answered ask.
+
+- Test: `TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow`. Written while local Go runs were on hold, so CI is its first run; its fails-without-the-fix check is still to be done.
+
 **Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
 
 ---

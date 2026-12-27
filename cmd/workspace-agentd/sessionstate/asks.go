@@ -484,10 +484,12 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 	n, span, grace := a.lostAskBounds()
 	now := time.Now()
 	type cand struct {
-		sid  string
-		in   *abiv1.InputRequest
-		rev  uint64
-		busy bool
+		sid   string
+		in    *abiv1.InputRequest
+		rev   uint64
+		turn  int64
+		epoch uint64
+		busy  bool
 	}
 	var due []cand
 	a.mu.Lock()
@@ -528,7 +530,7 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 		}
 		ab.sweeps++
 		if ab.sweeps >= n && now.Sub(ab.first) >= span && now.Sub(d.AskedAt) >= grace {
-			due = append(due, cand{d.SessionID, in, rec.revision, rec.busy})
+			due = append(due, cand{d.SessionID, in, rec.revision, rec.turnID, a.reseedEpoch, rec.busy})
 		}
 	}
 	for id := range a.askAbsence {
@@ -548,17 +550,19 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 				continue
 			}
 		}
+		// TurnLifecycle.tla W1 (#2572): hold the session ADMISSION lock
+		// from the re-check through the harness abort and the re-present,
+		// so no turn (the answer-resume, a queued prompt) can be admitted
+		// in the window. A session mid-admission is skipped (next gather).
+		lock := a.sessionLock(c.sid)
+		if !lock.TryLock() {
+			continue
+		}
+		if !a.reapStillValid(c.sid, c.in.GetId(), c.rev, c.turn, c.epoch) {
+			lock.Unlock()
+			continue // the session moved on (answer, new turn, reseed): never act on stale state
+		}
 		if c.busy && a.cfg.Actor != nil {
-			// I-A1: the interrupt is applied only if nothing touched the
-			// session since this pass observed it (an answer, a new ask, a
-			// new step — any of them bumps the revision).
-			a.mu.Lock()
-			cur := a.sessions[c.sid]
-			stale := cur == nil || cur.revision != c.rev
-			a.mu.Unlock()
-			if stale {
-				continue // re-evaluated on the next gather
-			}
 			rev := c.rev
 			if _, err := a.cfg.Actor.Act(ctx, c.sid, &abiv1.ActionRequest{
 				SessionId: c.sid,
@@ -566,15 +570,46 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 					Reason: abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT, IfRevision: &rev,
 				}},
 			}); err != nil {
+				lock.Unlock()
 				a.logger.Warn("sessionstate: lost-input reaper could not stop the stuck turn — retried next gather", zap.String("session", c.sid), zap.Error(err))
 				continue
 			}
 		}
 		a.mu.Lock()
-		delete(a.askAbsence, c.in.GetId())
-		a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil, RecoveredDetailLostInput)
-		a.asksReaped++
+		// W1: re-present only if no reseed recovered or resolved the ask
+		// meanwhile and no new turn started (the restart-in-window trace:
+		// a reconcile re-presents it, the user answers, the answer-resume
+		// starts — a late re-present would bring back an answered ask).
+		if a.reapStillValidLocked(c.sid, c.in.GetId(), c.turn, c.epoch) {
+			delete(a.askAbsence, c.in.GetId())
+			a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil, RecoveredDetailLostInput)
+			a.asksReaped++
+		}
 		a.mu.Unlock()
+		lock.Unlock()
 		a.logger.Info("sessionstate: lost-input reaper re-surfaced an ask the harness dropped", zap.String("session", c.sid), zap.String("input", c.in.GetId()))
 	}
+}
+
+// reapStillValid re-checks a reaper candidate under a.mu (W1).
+func (a *Authority) reapStillValid(sid, id string, rev uint64, turn int64, epoch uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.sessions[sid]
+	if rec == nil || rec.revision != rev {
+		return false
+	}
+	return a.reapStillValidLocked(sid, id, turn, epoch)
+}
+
+// reapStillValidLocked: the ask is still durable, unanswered and not
+// recovered, no reseed ran, and no new turn started since the check.
+// a.mu must be held.
+func (a *Authority) reapStillValidLocked(sid, id string, turn int64, epoch uint64) bool {
+	rec := a.sessions[sid]
+	if rec == nil || rec.recovered[id] || rec.turnID != turn || a.reseedEpoch != epoch {
+		return false
+	}
+	d, _, ok := a.asks.get(id)
+	return ok && d.AnswerText == "" && d.SessionID == sid
 }

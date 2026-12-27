@@ -364,7 +364,10 @@ type Authority struct {
 	// id: the first gather that saw it absent and the consecutive count
 	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
 	askAbsence map[string]*askAbsence
-	asksReaped int64
+	// reseedEpoch counts completed projection rebuilds (TurnLifecycle W1:
+	// a reaper re-present never follows a reseed inside its window).
+	reseedEpoch uint64
+	asksReaped  int64
 
 	mu  sync.Mutex
 	seq uint64
@@ -949,6 +952,7 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// published: applyLocked drops the event on a cursor-persist failure,
 	// and the metric must not overcount in exactly the disk-failure case it
 	// exists to surface.
+	a.reseedEpoch++
 	// Design 0081 §3C: re-surface the asks the restart lost — after the
 	// reseeded notice, so subscribers see the rebuilt projection first.
 	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered, RecoveredDetailHarnessRestart)

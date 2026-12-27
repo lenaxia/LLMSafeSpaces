@@ -373,3 +373,55 @@ func TestAsks_ReaperNeverReapsAnAskStillRegistering(t *testing.T) {
 		t.Fatal("no interrupt may be applied to an ask still registering (I-A1)")
 	}
 }
+
+type hookActor struct {
+	countingActor
+	onAct func()
+}
+
+func (h *hookActor) Act(ctx context.Context, sid string, m *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+	if h.onAct != nil {
+		h.onAct()
+	}
+	return h.countingActor.Act(ctx, sid, m)
+}
+
+// TurnLifecycle.tla W1 (#2572, the reaper trace): the reaper's check
+// passes → a restart's reconcile lands inside the window and re-surfaces
+// the ask itself → the late reaper must NOT re-present again (that would
+// bring back an ask the reconcile already handed to the user, and a
+// second answer would resume the turn twice).
+func TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow(t *testing.T) {
+	r := newAskRig(t)
+	h := &hookActor{}
+	r.actor = &h.countingActor
+	a := r.authority(t)
+	a.cfg.Actor = h
+	a.cfg.LostAskConfirmSweeps, a.cfg.LostAskConfirmSpan, a.cfg.LostAskRegistrationGrace = 2, time.Millisecond, time.Millisecond
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	a.mu.Lock()
+	a.sessions["ses_a"].busy = true
+	a.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	// The restart lands while the reaper's abort is in flight.
+	h.onAct = func() { _ = a.Reseed(ctx, ReseedReasonGenerationChange) }
+	_, _, _ = a.diffPendingLeases(ctx)
+	time.Sleep(5 * time.Millisecond)
+	_, _, _ = a.diffPendingLeases(ctx)
+
+	a.mu.Lock()
+	reaped := a.asksReaped
+	a.mu.Unlock()
+	if reaped != 0 {
+		t.Fatalf("the reaper re-presented after a reseed inside its window (asksReaped=%d)", reaped)
+	}
+	in, ok := pendingOf(a, "ses_a")
+	if !ok {
+		t.Fatal("the reseed's own recovery must still show the question")
+	}
+	if got := string(in.GetMetadata()[RecoveredDetailMetadataKey]); got != RecoveredDetailHarnessRestart {
+		t.Fatalf("the ask must carry the reseed's recovery (%q), not a late reaper re-present: %q", RecoveredDetailHarnessRestart, got)
+	}
+}
