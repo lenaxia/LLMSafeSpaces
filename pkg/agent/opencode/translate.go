@@ -966,18 +966,51 @@ func translateV2Message(m V2Message) session.Message {
 	// completed-empty one — a "failed" idle outcome or a recorded error
 	// rides verbatim, else the classifier's canonical reason.
 	if sm.Type == session.MessageAssistant {
+		// The message's own failure record rides first (2026-12-27
+		// rational-abbey-wiggles incident): an aborted step is an abort
+		// — ErrCodeAborted, which neither repair below overwrites — and
+		// a provider failure carries its verbatim reason. Before this,
+		// the dropped record left an aborted zero-part step to the
+		// zero-part repair, which labeled the abort "generation produced
+		// no content (empty assistant turn)".
+		if e := translateV2MessageError(m.Error); e != nil {
+			sm.Error = e
+		}
 		// The partial-stream death contract (design review refinement 2):
 		// finish="error" ON a message that carried content — the stream
 		// broke mid-turn and the failure marker rides the message. The
 		// transcript keeps the partial content AND gains the structured
-		// failure marker (the V2 store wire carries no error text — the
-		// canonical partial reason).
+		// failure marker (the canonical partial reason when the message
+		// carried no error record of its own — a recorded one was
+		// attached above and is never overwritten).
 		if m.Finish == "error" {
 			sm = session.AttachPartialTurnFailure(sm, "")
 		}
 		sm = session.AttachTurnFailure(sm, errorText(sm.Error))
 	}
 	return sm
+}
+
+// translateV2MessageError maps a V2 message failure record onto the
+// contract error: type "aborted" is the abort marker, any other type a
+// provider failure with the harness's message verbatim (the type stands
+// in when the message is blank). Nil when the record is absent or empty.
+func translateV2MessageError(e *V2MessageError) *session.Error {
+	if e == nil || (strings.TrimSpace(e.Type) == "" && strings.TrimSpace(e.Message) == "") {
+		return nil
+	}
+	if e.Type == V2ErrorTypeAborted {
+		msg := e.Message
+		if strings.TrimSpace(msg) == "" {
+			msg = "turn aborted"
+		}
+		return &session.Error{Code: session.ErrCodeAborted, Message: msg}
+	}
+	msg := e.Message
+	if strings.TrimSpace(msg) == "" {
+		msg = e.Type
+	}
+	return &session.Error{Code: session.ErrCodeProviderError, Message: msg}
 }
 
 // translateV2History walks one V2 store message list (newest-first,

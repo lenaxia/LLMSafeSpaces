@@ -1,0 +1,134 @@
+package opencode
+
+// The V2 store message's own failure record (2026-12-27
+// rational-abbey-wiggles incident). opencode 2.5.1 writes
+// {"error":{"type":"aborted","message":"Step interrupted"}} on an aborted
+// step; V2Message did not model the field, so the record was dropped and
+// the zero-part repair labeled every aborted empty step "generation
+// produced no content (empty assistant turn)" — the "Turn failed" text a
+// user saw right after a client abort. The fixtures below are the live
+// wire shapes, newest-first as the store serves them.
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
+)
+
+func decodeV2History(t *testing.T, body string) []session.Message {
+	t.Helper()
+	var wire struct {
+		Data []V2Message `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &wire); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return translateV2History(wire.Data)
+}
+
+func lastAssistant(t *testing.T, msgs []session.Message) session.Message {
+	t.Helper()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Type == session.MessageAssistant {
+			return msgs[i]
+		}
+	}
+	t.Fatalf("no assistant message in %+v", msgs)
+	return session.Message{}
+}
+
+func TestTranslateV2History_AbortedZeroPartStepIsAnAbortNotAProviderFailure(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_idle","time":{"created":1798346946149},"type":"idle","outcome":"interrupted"},
+		{"id":"msg_step","time":{"created":1798346944258,"completed":1798346946076},"type":"assistant","agent":"build",
+		 "model":{"id":"global.anthropic.claude-opus-5-5","providerID":"amazon-bedrock","variant":"default"},
+		 "content":[],"finish":"error","error":{"type":"aborted","message":"Step interrupted"}}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if m.Error == nil {
+		t.Fatalf("aborted step carries no error: %+v", m)
+	}
+	if m.Error.Code != session.ErrCodeAborted {
+		t.Fatalf("code = %q, want %q (an abort is never a provider failure)", m.Error.Code, session.ErrCodeAborted)
+	}
+	if m.Error.Message == session.ZeroPartTurnReason {
+		t.Fatalf("aborted step mislabeled with the zero-part reason %q", m.Error.Message)
+	}
+	if m.Error.Message != "Step interrupted" {
+		t.Fatalf("message = %q, want the harness's verbatim %q", m.Error.Message, "Step interrupted")
+	}
+}
+
+func TestTranslateV2History_AbortedStepWithPartsKeepsPartsAndAbortMarker(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_idle","time":{"created":3},"type":"idle","outcome":"interrupted"},
+		{"id":"msg_step","time":{"created":2,"completed":3},"type":"assistant",
+		 "content":[{"type":"text","id":"p1","text":"partial"}],
+		 "finish":"error","error":{"type":"aborted","message":"Step interrupted"}}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if len(m.Parts) != 1 || m.Parts[0].Text != "partial" {
+		t.Fatalf("parts lost: %+v", m.Parts)
+	}
+	if m.Error == nil || m.Error.Code != session.ErrCodeAborted {
+		t.Fatalf("want abort marker, got %+v (the partial-stream repair must not relabel an abort)", m.Error)
+	}
+	if m.Error.Message == session.PartialTurnReason {
+		t.Fatalf("aborted step mislabeled with the partial-stream reason")
+	}
+}
+
+func TestTranslateV2History_ProviderErrorRidesVerbatim(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_idle","time":{"created":2},"type":"idle","outcome":"failed"},
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],
+		 "finish":"error","error":{"type":"provider.auth","message":"Missing auth credential: value"}}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError {
+		t.Fatalf("want provider_error, got %+v", m.Error)
+	}
+	if m.Error.Message != "Missing auth credential: value" {
+		t.Fatalf("message = %q, want the verbatim provider error", m.Error.Message)
+	}
+}
+
+func TestTranslateV2History_NoErrorRecordKeepsCanonicalZeroPartReason(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],"finish":"stop"}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError || m.Error.Message != session.ZeroPartTurnReason {
+		t.Fatalf("silent empty turn must keep the canonical zero-part failure, got %+v", m.Error)
+	}
+}
+
+func TestTranslateV2MessageError_Shapes(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       *V2MessageError
+		wantNil  bool
+		wantCode string
+		wantMsg  string
+	}{
+		{name: "nil", in: nil, wantNil: true},
+		{name: "empty", in: &V2MessageError{}, wantNil: true},
+		{name: "aborted blank message", in: &V2MessageError{Type: "aborted"}, wantCode: session.ErrCodeAborted, wantMsg: "turn aborted"},
+		{name: "provider blank message uses type", in: &V2MessageError{Type: "provider.throttled"}, wantCode: session.ErrCodeProviderError, wantMsg: "provider.throttled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := translateV2MessageError(tc.in)
+			if tc.wantNil {
+				if got != nil {
+					t.Fatalf("want nil, got %+v", got)
+				}
+				return
+			}
+			if got == nil || got.Code != tc.wantCode || got.Message != tc.wantMsg {
+				t.Fatalf("got %+v, want {%s %s}", got, tc.wantCode, tc.wantMsg)
+			}
+		})
+	}
+}
