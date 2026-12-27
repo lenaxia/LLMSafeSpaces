@@ -421,6 +421,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # 2026-12-27: the workspace create/refresh LimitRange pre-check reads the
+  # namespace's LimitRanges (read-only) to refuse a spec the pod admission
+  # would refuse invisibly.
+  - apiGroups: [""]
+    resources: ["limitranges"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     # F1.3.6 caveat: standard k8s RBAC does not support resourceNames

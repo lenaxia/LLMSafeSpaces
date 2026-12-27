@@ -414,6 +414,13 @@ const (
 	// (marker-less) workspaces — those are backfilled to opencode
 	// instead.
 	WorkspaceConditionHarnessBindingPending WorkspaceConditionType = "HarnessBindingPending"
+	// WorkspaceConditionPodCreateFailed (2026-12-27 e845e1d1 incident):
+	// True when the apiserver REFUSED the workspace pod (admission — a
+	// LimitRange max, a ResourceQuota, a policy webhook), carrying the
+	// apiserver's own message verbatim so the API can return the real
+	// cause instead of a generic workspace_timeout. Flips False once a
+	// pod create succeeds.
+	WorkspaceConditionPodCreateFailed WorkspaceConditionType = "PodCreateFailed"
 	// WorkspaceReasonBindNotPersisted (#2092): the DEGRADED reason on a
 	// True HarnessBindingPending condition — the workspace is not merely
 	// waiting for a choice; bind attempts are FAILING to persist because
