@@ -71,7 +71,14 @@ package settings
 // default false) — the admin/org-level flag gating whether the platform
 // seeds the Bedrock-via-IRSA admin credential (bedrock-irsa-design-sketch.md
 // §2, §4). Off by default so Bedrock access is opt-in per the design.
-const SchemaVersion = 17
+// Bumped to 18 (2026-12-27): added triggers.maxPerOrg (TypeInt, default
+// 100, Min 0 = unlimited) — the org trigger quota read by
+// TriggersHandler.checkQuota had no schema entry, so InstanceService
+// rejected it as unknown and every POST /orgs/:id/triggers returned 500
+// (settings-audit F1; same class as #946). New key; admin UI schema cache
+// must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 18
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -198,6 +205,7 @@ func InstanceSettings() []SettingDef {
 
 		// Triggers (Epic 64)
 		{Key: "triggers.maxPerUser", Tier: 2, Type: TypeInt, Default: 20, Min: intPtr(0), Max: intPtr(1000), Category: "Triggers", Label: "Max Triggers Per User", Description: "Maximum triggers a single user can own (0 = unlimited)"},
+		{Key: "triggers.maxPerOrg", Tier: 2, Type: TypeInt, Default: 100, Min: intPtr(0), Max: intPtr(100000), Category: "Triggers", Label: "Max Triggers Per Org", Description: "Maximum triggers per org (0 = unlimited)"},
 		{Key: "triggers.cronMinIntervalSec", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(10), Max: intPtr(86400), Category: "Triggers", Label: "Cron Min Interval (sec)", Description: "Floor on cron interval (anti-abuse)"},
 		{Key: "triggers.webhookRateLimitPerSec", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(1000), Category: "Triggers", Label: "Webhook Rate Limit (per sec)", Description: "Default per-webhook token-bucket rate"},
 

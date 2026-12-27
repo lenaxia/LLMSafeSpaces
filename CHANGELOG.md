@@ -30,6 +30,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for it. On the 1.x arm (no list/delete route), the `auth.json` merge
   in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
   whose key is empty, including when the batch stages no provider.
+- Org triggers can be created again. Every `POST /api/v1/orgs/:id/triggers`
+  returned 500 because the quota check reads `triggers.maxPerOrg`, which was
+  missing from the instance-settings schema, so `InstanceService` rejected it
+  as an unknown key. The key is now declared: TypeInt, default 100, `0` means
+  unlimited, editable under Admin → Settings → Triggers. Settings
+  `SchemaVersion` moves 17 → 18, and the canary twins are updated.
+- `pkg/settings` registry: removed the phantom `rateLimiting.defaultWindow`
+  typed key, added the 8 missing typed keys, and aligned 12 drifted typed-key
+  defaults with the schema. A new test walks every
+  `Get{Bool,Int,String,Strings}(ctx, key)` call outside `pkg/settings` and
+  fails on any key that is not in the schema. Another test asserts that the
+  registry and the schema have the same keys and the same defaults.
 
 ## [0.44.78] - 2026-12-27
 
