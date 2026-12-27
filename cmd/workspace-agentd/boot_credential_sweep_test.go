@@ -224,7 +224,7 @@ func TestBootCredentialSweep_NotV2SendsNothing(t *testing.T) {
 	assert.Zero(t, store.requests.Load())
 }
 
-// A cancelled boot context ends the sweep promptly.
+// A canceled boot context ends the sweep promptly.
 func TestBootCredentialSweep_ContextCancelEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -235,7 +235,7 @@ func TestBootCredentialSweep_ContextCancelEnds(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the sweep must end when the boot context is cancelled")
+		t.Fatal("the sweep must end when the boot context is canceled")
 	}
 }
 
