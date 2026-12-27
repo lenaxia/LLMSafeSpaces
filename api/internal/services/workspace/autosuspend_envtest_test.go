@@ -147,7 +147,8 @@ func TestEnvtestAPIApplyDefaults_ExistingWorkspacePicksUpNewDefaults(t *testing.
 		"workspace.autoSuspend.enabled":            false,
 		"workspace.autoSuspend.idleTimeoutMinutes": 120,
 		"workspace.ttlDaysAfterSuspended":          0,
-		"workspace.defaultResources.memory":        "2Gi",
+		"workspace.defaultResources.memory":        "4Gi",
+		"workspace.defaultResources.memoryLimit":   "8Gi",
 	}))
 	require.Equal(t, int64(3600), getStoredWorkspace(t, svc, created.ID).Spec.AutoSuspend.IdleTimeoutSeconds,
 		"pre-apply: the setting change alone never reaches an existing workspace (F3)")
@@ -162,7 +163,10 @@ func TestEnvtestAPIApplyDefaults_ExistingWorkspacePicksUpNewDefaults(t *testing.
 	require.Equal(t, int64(7200), after.Spec.AutoSuspend.IdleTimeoutSeconds)
 	require.False(t, after.Spec.AutoSuspend.Enabled, "enabled:false survives the UPDATE path too")
 	require.Equal(t, int64(0), after.Spec.TTLSecondsAfterSuspended, "TTL 0 clears the stamped deletion")
-	require.Equal(t, "2Gi", after.Spec.Resources.Memory)
+	// Explicit limits (#2548): guaranteed and maximum are stamped together.
+	require.Equal(t, "4Gi", after.Spec.Resources.Memory)
+	require.Equal(t, "8Gi", after.Spec.Resources.MemoryLimit)
+	require.Equal(t, "4.0", after.Spec.Resources.CPULimit, "schema default maximum")
 	require.Equal(t, before.Spec.RestartGeneration, after.Spec.RestartGeneration, "no recycle")
 
 	// Idempotent: a second run writes nothing.

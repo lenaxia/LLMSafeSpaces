@@ -9733,8 +9733,13 @@ paths:
       description: >-
         Re-stamps the current instance defaults workspace.autoSuspend.enabled,
         workspace.autoSuspend.idleTimeoutMinutes, workspace.ttlDaysAfterSuspended
-        and workspace.defaultResources.{cpu,memory} onto every non-terminal
-        workspace (these settings are otherwise copied at create only).
+        and workspace.defaultResources.{cpu,cpuLimit,memory,memoryLimit} onto
+        every non-terminal workspace (these settings are otherwise copied at
+        create only). The four resource values are validated together first
+        (maximum >= guaranteed, cluster caps; 422 naming the field, nothing
+        written) and stamped together; a workspace resized per-workspace
+        (PATCH /workspaces/{workspaceId}/resources) keeps its resources, as
+        with Refresh compute, and is counted in resourcesKept.
         Auto-suspend and TTL take effect on the next controller reconcile;
         CPU/memory apply at each workspace's next pod start (no pod is
         restarted). Lowering the TTL makes every workspace already suspended
@@ -9749,7 +9754,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [updated, unchanged, skipped, failed, applied]
+                required: [updated, unchanged, skipped, failed, resourcesKept, applied]
                 properties:
                   updated:
                     type: integer
@@ -9758,6 +9763,9 @@ paths:
                   skipped:
                     type: integer
                     description: Terminating, Terminated or deletion-marked workspaces
+                  resourcesKept:
+                    type: integer
+                    description: Workspaces with per-workspace resources (custom-resources annotation) whose CPU/memory were kept; their auto-suspend/TTL were still applied
                   failed:
                     type: array
                     items:
@@ -9770,7 +9778,7 @@ paths:
                           type: string
                   applied:
                     type: object
-                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, memory]
+                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, cpuLimit, memory, memoryLimit]
                     properties:
                       autoSuspendEnabled:
                         type: boolean
@@ -9782,10 +9790,16 @@ paths:
                         format: int64
                       cpu:
                         type: string
+                      cpuLimit:
+                        type: string
                       memory:
+                        type: string
+                      memoryLimit:
                         type: string
         "404":
           description: Not an admin (AdminGuard hides admin routes)
+        "422":
+          description: The instance resource defaults are invalid (maximum below guaranteed, or over a cluster cap); nothing was written
         "500":
           description: Settings unreadable or workspace list failed; nothing was written
         "503":

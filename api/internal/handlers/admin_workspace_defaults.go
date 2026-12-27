@@ -58,7 +58,7 @@ func (h *AdminWorkspaceDefaultsHandler) ApplyDefaults(c *gin.Context) {
 	h.logAudit(c.Request.Context(), actorID, res)
 	h.logger.Info("admin applied current workspace defaults to existing workspaces",
 		"actor", actorID, "updated", res.Updated, "unchanged", res.Unchanged,
-		"skipped", res.Skipped, "failed", len(res.Failed))
+		"skipped", res.Skipped, "failed", len(res.Failed), "resourcesKept", res.ResourcesKept)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -71,7 +71,9 @@ func (h *AdminWorkspaceDefaultsHandler) logAudit(ctx context.Context, actorID st
 		"unchanged": res.Unchanged,
 		"skipped":   res.Skipped,
 		"failed":    len(res.Failed),
-		"applied":   res.Applied,
+		// Workspaces resized per-workspace whose resources were kept.
+		"resourcesKept": res.ResourcesKept,
+		"applied":       res.Applied,
 	})
 	if err != nil {
 		h.logger.Error("failed to marshal apply-defaults audit metadata", err)

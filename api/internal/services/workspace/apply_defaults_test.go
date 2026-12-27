@@ -33,7 +33,9 @@ func applyDefaultsSettings() map[string]any {
 		"workspace.autoSuspend.idleTimeoutMinutes": 120,
 		"workspace.ttlDaysAfterSuspended":          0,
 		"workspace.defaultResources.cpu":           "1.0",
+		"workspace.defaultResources.cpuLimit":      "4.0",
 		"workspace.defaultResources.memory":        "2Gi",
+		"workspace.defaultResources.memoryLimit":   "16Gi",
 	}
 }
 
@@ -42,7 +44,9 @@ func fleetWorkspace(name string, phase v1.WorkspacePhase) *v1.Workspace {
 	ws.Status.Phase = phase
 	ws.Spec.AutoSuspend = &v1.WorkspaceAutoSuspend{Enabled: true, IdleTimeoutSeconds: 3600}
 	ws.Spec.TTLSecondsAfterSuspended = 7 * 86400
-	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", Memory: "1Gi"}
+	// A pre-#2548 shape: the explicit-limits backfill wrote the legacy 4x
+	// maximum next to the old guarantee.
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", CPULimit: "2.0", Memory: "1Gi", MemoryLimit: "4Gi"}
 	ws.Spec.Storage.StorageClassName = "longhorn"
 	ws.Spec.SecurityLevel = "standard"
 	ws.Spec.MaxActiveSessions = 3
@@ -99,7 +103,10 @@ func TestApplyDefaults_RestampsEveryNonTerminalWorkspace(t *testing.T) {
 	assert.Equal(t, int64(7200), res.Applied.IdleTimeoutSeconds)
 	assert.Equal(t, int64(0), res.Applied.TTLSecondsAfterSuspended)
 	assert.Equal(t, "1.0", res.Applied.CPU)
+	assert.Equal(t, "4.0", res.Applied.CPULimit)
 	assert.Equal(t, "2Gi", res.Applied.Memory)
+	assert.Equal(t, "16Gi", res.Applied.MemoryLimit)
+	assert.Equal(t, 0, res.ResourcesKept)
 
 	ups := updatesByName(f)
 	require.Len(t, ups, 2)
@@ -110,8 +117,12 @@ func TestApplyDefaults_RestampsEveryNonTerminalWorkspace(t *testing.T) {
 		assert.False(t, got.Spec.AutoSuspend.Enabled, name)
 		assert.Equal(t, int64(7200), got.Spec.AutoSuspend.IdleTimeoutSeconds, name)
 		assert.Equal(t, int64(0), got.Spec.TTLSecondsAfterSuspended, "TTL 0 must CLEAR an already-stamped TTL (%s)", name)
+		// Explicit limits (#2548): guaranteed AND maximum are stamped
+		// together, never a guarantee next to a stale maximum.
 		assert.Equal(t, "1.0", got.Spec.Resources.CPU, name)
+		assert.Equal(t, "4.0", got.Spec.Resources.CPULimit, name)
 		assert.Equal(t, "2Gi", got.Spec.Resources.Memory, name)
+		assert.Equal(t, "16Gi", got.Spec.Resources.MemoryLimit, name)
 		// Untouched fields: no storage-class rewrite (immutable PVC class,
 		// F9), no recycle (no restart-generation bump), no other knobs.
 		assert.Equal(t, "longhorn", got.Spec.Storage.StorageClassName, name)
@@ -158,6 +169,8 @@ func TestApplyDefaults_NilAutoSuspendAndResourcesAreFilled(t *testing.T) {
 	assert.False(t, got.Spec.AutoSuspend.Enabled)
 	require.NotNil(t, got.Spec.Resources)
 	assert.Equal(t, "2Gi", got.Spec.Resources.Memory)
+	assert.Equal(t, "16Gi", got.Spec.Resources.MemoryLimit)
+	assert.Equal(t, "4.0", got.Spec.Resources.CPULimit)
 }
 
 func TestApplyDefaults_AlreadyCurrentIsNotWritten(t *testing.T) {
@@ -165,7 +178,7 @@ func TestApplyDefaults_AlreadyCurrentIsNotWritten(t *testing.T) {
 	ws := fleetWorkspace("ws-current", v1.WorkspacePhaseActive)
 	ws.Spec.AutoSuspend = &v1.WorkspaceAutoSuspend{Enabled: false, IdleTimeoutSeconds: 7200}
 	ws.Spec.TTLSecondsAfterSuspended = 0
-	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "1.0", Memory: "2Gi"}
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "1.0", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "16Gi"}
 	expectList(f, ws)
 	expectGet(f, ws)
 
@@ -272,4 +285,103 @@ func TestApplyDefaults_ListFailureIsInternalError(t *testing.T) {
 	var apiErr *apierrors.APIError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode())
+}
+
+// === Explicit limits (#2548) interplay ===
+
+func TestApplyDefaults_StaleMaximumAloneIsRestamped(t *testing.T) {
+	// Guarantees already current but the maximum is the legacy backfilled
+	// 4x value: the workspace is NOT current — the maximum is a default too.
+	f := newDefaultsFixture(t, applyDefaultsSettings())
+	ws := fleetWorkspace("ws-stale-max", v1.WorkspacePhaseActive)
+	ws.Spec.AutoSuspend = &v1.WorkspaceAutoSuspend{Enabled: false, IdleTimeoutSeconds: 7200}
+	ws.Spec.TTLSecondsAfterSuspended = 0
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "1.0", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "8Gi"}
+	expectList(f, ws)
+	expectGet(f, ws)
+	f.ws.On("Update", mock.Anything, mock.Anything).Return(&v1.Workspace{}, nil)
+
+	res, err := f.svc.ApplyDefaultsToExistingWorkspaces(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Updated)
+	got := updatesByName(f)["ws-stale-max"]
+	require.NotNil(t, got)
+	assert.Equal(t, "16Gi", got.Spec.Resources.MemoryLimit)
+}
+
+func TestApplyDefaults_CustomResourcesAreKept(t *testing.T) {
+	// An owner/admin resize (PATCH /workspaces/:id/resources) marks the CR;
+	// apply-defaults keeps those resources exactly as Refresh compute does,
+	// while still re-stamping auto-suspend and TTL.
+	f := newDefaultsFixture(t, applyDefaultsSettings())
+	ws := fleetWorkspace("ws-resized", v1.WorkspacePhaseActive)
+	if ws.Annotations == nil {
+		ws.Annotations = map[string]string{}
+	}
+	ws.Annotations[v1.AnnotationCustomResources] = "true"
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "2.0", CPULimit: "8.0", Memory: "8Gi", MemoryLimit: "32Gi"}
+	expectList(f, ws)
+	expectGet(f, ws)
+	f.ws.On("Update", mock.Anything, mock.Anything).Return(&v1.Workspace{}, nil)
+
+	res, err := f.svc.ApplyDefaultsToExistingWorkspaces(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Updated, "auto-suspend/TTL still change")
+	assert.Equal(t, 1, res.ResourcesKept)
+	got := updatesByName(f)["ws-resized"]
+	require.NotNil(t, got)
+	assert.Equal(t, v1.ResourceRequirements{CPU: "2.0", CPULimit: "8.0", Memory: "8Gi", MemoryLimit: "32Gi"}, *got.Spec.Resources,
+		"a deliberate per-workspace resize must survive apply-defaults")
+	assert.False(t, got.Spec.AutoSuspend.Enabled)
+	assert.Equal(t, int64(7200), got.Spec.AutoSuspend.IdleTimeoutSeconds)
+	assert.Equal(t, "true", got.Annotations[v1.AnnotationCustomResources])
+}
+
+func TestApplyDefaults_CustomResourcesOnlyIsUnchanged(t *testing.T) {
+	f := newDefaultsFixture(t, applyDefaultsSettings())
+	ws := fleetWorkspace("ws-resized-current", v1.WorkspacePhaseActive)
+	ws.Annotations = map[string]string{v1.AnnotationCustomResources: "true"}
+	ws.Spec.AutoSuspend = &v1.WorkspaceAutoSuspend{Enabled: false, IdleTimeoutSeconds: 7200}
+	ws.Spec.TTLSecondsAfterSuspended = 0
+	expectList(f, ws)
+	expectGet(f, ws)
+
+	res, err := f.svc.ApplyDefaultsToExistingWorkspaces(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Unchanged)
+	assert.Equal(t, 1, res.ResourcesKept)
+	f.ws.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
+}
+
+func TestApplyDefaults_CPUPinningIsPreserved(t *testing.T) {
+	f := newDefaultsFixture(t, applyDefaultsSettings())
+	ws := fleetWorkspace("ws-pinned", v1.WorkspacePhaseActive)
+	ws.Spec.Resources.CPUPinning = true
+	expectList(f, ws)
+	expectGet(f, ws)
+	f.ws.On("Update", mock.Anything, mock.Anything).Return(&v1.Workspace{}, nil)
+
+	_, err := f.svc.ApplyDefaultsToExistingWorkspaces(context.Background())
+	require.NoError(t, err)
+	got := updatesByName(f)["ws-pinned"]
+	require.NotNil(t, got)
+	assert.True(t, got.Spec.Resources.CPUPinning)
+	assert.Equal(t, "1.0", got.Spec.Resources.CPU)
+}
+
+func TestApplyDefaults_InvalidResourceDefaultsRefuseBeforeAnyWrite(t *testing.T) {
+	// Maximum below guarantee: the explicit-limits model rejects the set,
+	// and the run refuses with a 422 instead of stamping limit < request
+	// onto the fleet.
+	settingsData := applyDefaultsSettings()
+	settingsData["workspace.defaultResources.memoryLimit"] = "1Gi"
+	f := newDefaultsFixture(t, settingsData)
+
+	_, err := f.svc.ApplyDefaultsToExistingWorkspaces(context.Background())
+	require.Error(t, err)
+	var apiErr *apierrors.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode())
+	f.ws.AssertNotCalled(t, "List", mock.Anything, mock.Anything)
+	f.ws.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
 }

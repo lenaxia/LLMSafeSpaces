@@ -91,7 +91,7 @@ export function AdminSettingsPage() {
     confirm({
       title: "Apply defaults to existing workspaces?",
       description:
-        "The current auto-suspend, delete-after-suspend, CPU and memory defaults overwrite each existing workspace's values.",
+        "The current auto-suspend, delete-after-suspend, CPU and memory (guaranteed and maximum) defaults overwrite each existing workspace's values. Workspaces given a custom size keep their CPU and memory.",
       note:
         "CPU and memory take effect at each workspace's next start; no running workspace is restarted. " +
         "Lowering delete-after-suspend deletes, at once, every workspace already suspended for longer than the new value (unless board work still targets it).",
@@ -106,6 +106,7 @@ export function AdminSettingsPage() {
       const res = await settingsApi.applyWorkspaceDefaults();
       const parts = [`${res.updated} updated`, `${res.unchanged} already current`];
       if (res.skipped > 0) parts.push(`${res.skipped} skipped (deleting)`);
+      if (res.resourcesKept > 0) parts.push(`${res.resourcesKept} kept their custom CPU/memory`);
       if (res.failed.length > 0) {
         toast(`Defaults applied with failures: ${parts.join(", ")}, ${res.failed.length} failed (${res.failed.map((f) => f.workspaceId).join(", ")})`, "error");
       } else {
@@ -144,8 +145,9 @@ export function AdminSettingsPage() {
           <div className="rounded-md border border-border p-4 flex flex-col sm:flex-row sm:items-center gap-3">
             <p className="text-xs text-muted-foreground flex-1">
               Auto-suspend, delete-after-suspend, CPU and memory settings are copied into a workspace when it is
-              created. Apply defaults pushes the current values to every existing workspace. CPU and memory take
-              effect at each workspace&apos;s next start; no running workspace is restarted.
+              created. Apply defaults pushes the current values to every existing workspace (a workspace given a
+              custom size keeps its CPU and memory). CPU and memory take effect at each workspace&apos;s next start;
+              no running workspace is restarted.
             </p>
             <Button size="sm" onClick={handleApplyDefaults} disabled={applyingDefaults}>
               {applyingDefaults ? "Applying..." : "Apply defaults"}

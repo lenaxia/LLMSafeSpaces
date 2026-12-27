@@ -35,12 +35,16 @@ export interface ApplyWorkspaceDefaultsResult {
   unchanged: number;
   skipped: number;
   failed: { workspaceId: string; error: string }[];
+  /** Workspaces resized per-workspace: their CPU/memory were kept. */
+  resourcesKept: number;
   applied: {
     autoSuspendEnabled: boolean;
     idleTimeoutSeconds: number;
     ttlSecondsAfterSuspended: number;
     cpu: string;
+    cpuLimit: string;
     memory: string;
+    memoryLimit: string;
   };
 }
 

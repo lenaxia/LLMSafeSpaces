@@ -206,11 +206,11 @@ describe("AdminSettingsPage — Harnesses control (tsk-torrid-sapling-kicks)", (
       settings: [
         { key: "workspace.autoSuspend.enabled", tier: 2, type: "bool" as const, default: true, category: "Auto-Suspend", label: "Auto-Suspend", description: "Default for new workspaces; use Apply defaults for existing ones." },
       ],
-      schemaVersion: 21,
+      schemaVersion: 22,
     };
     const okResult = {
-      updated: 3, unchanged: 1, skipped: 0, failed: [],
-      applied: { autoSuspendEnabled: false, idleTimeoutSeconds: 7200, ttlSecondsAfterSuspended: 0, cpu: "500m", memory: "1Gi" },
+      updated: 3, unchanged: 1, skipped: 0, failed: [], resourcesKept: 0,
+      applied: { autoSuspendEnabled: false, idleTimeoutSeconds: 7200, ttlSecondsAfterSuspended: 0, cpu: "500m", cpuLimit: "4.0", memory: "2Gi", memoryLimit: "16Gi" },
     };
 
     it("renders the action only when the Auto-Suspend category exists", async () => {
@@ -231,6 +231,15 @@ describe("AdminSettingsPage — Harnesses control (tsk-torrid-sapling-kicks)", (
       await userEvent.click(within(dialog).getByRole("button", { name: "Apply defaults" }));
       await waitFor(() => expect(settingsApi.applyWorkspaceDefaults).toHaveBeenCalledTimes(1));
       expect(await screen.findByText(/Defaults applied: 3 updated, 1 already current/)).toBeInTheDocument();
+    });
+
+    it("reports workspaces whose custom size was kept", async () => {
+      vi.mocked(settingsApi.getAdminSchema).mockResolvedValueOnce(autoSuspendSchema);
+      vi.mocked(settingsApi.applyWorkspaceDefaults).mockResolvedValueOnce({ ...okResult, resourcesKept: 2 });
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Apply defaults" }));
+      await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Apply defaults" }));
+      expect(await screen.findByText(/2 kept their custom CPU\/memory/)).toBeInTheDocument();
     });
 
     it("cancelling the confirmation applies nothing", async () => {

@@ -106,14 +106,16 @@ func (m metadataMatches) Match(v driver.Value) bool {
 	applied, _ := got["applied"].(map[string]any)
 	return got["updated"] == float64(3) && got["unchanged"] == float64(1) &&
 		got["skipped"] == float64(2) && got["failed"] == float64(1) &&
-		applied != nil && applied["idleTimeoutSeconds"] == float64(7200)
+		got["resourcesKept"] == float64(1) &&
+		applied != nil && applied["idleTimeoutSeconds"] == float64(7200) &&
+		applied["memoryLimit"] == "16Gi"
 }
 
 func auditResult() *types.ApplyWorkspaceDefaultsResult {
 	return &types.ApplyWorkspaceDefaultsResult{
-		Updated: 3, Unchanged: 1, Skipped: 2,
+		Updated: 3, Unchanged: 1, Skipped: 2, ResourcesKept: 1,
 		Failed:  []types.ApplyWorkspaceDefaultsFailure{{WorkspaceID: "ws-x", Error: "denied"}},
-		Applied: types.AppliedWorkspaceDefaults{IdleTimeoutSeconds: 7200},
+		Applied: types.AppliedWorkspaceDefaults{IdleTimeoutSeconds: 7200, MemoryLimit: "16Gi"},
 	}
 }
 

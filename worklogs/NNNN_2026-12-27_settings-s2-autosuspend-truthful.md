@@ -36,7 +36,7 @@
   - Wiring: `api/internal/app/admin_workspace_defaults_wiring.go`.
 - Documented in openapi (`adminApplyWorkspaceDefaults`) and in the router contract fixture, plus `docs/api/rest.md`.
 - Admin UI: an "Existing Workspaces → Apply defaults" section in `AdminSettingsPage`, shown when the Auto-Suspend category exists. It uses the house `useConfirmDialog`, and the dialog note warns that lowering the TTL deletes already-overdue workspaces.
-- Schema descriptions for the three keys now include "Default for new workspaces; use Apply defaults for existing ones." The TTL label is now "Delete After Suspend (days)", and its description says it deletes the workspace volume and is held while board work targets the workspace. `SchemaVersion` is 21, and the canary twins were bumped in lockstep.
+- Schema descriptions for the three keys now include "Default for new workspaces; use Apply defaults for existing ones." The TTL label is now "Delete After Suspend (days)", and its description says it deletes the workspace volume and is held while board work targets the workspace. `SchemaVersion` is 22 (rebased over the #2548 explicit-limits bump to 21), and the canary twins were bumped in lockstep.
 
 ### F11: TTL board gate
 - `controller/internal/workspace/ttl_board_gate.go` and the hook in `phase_suspend.go`. When the TTL has elapsed, the controller consults `BoardPendingClient`:
@@ -59,6 +59,18 @@
 - CI note: the first "Workspace lifecycle (skewed CRD)" run failed in image setup with a GitHub API rate limit (mise python attestation 403). That is infra, not this change, so I re-ran it.
 
 ---
+
+### Rebase over #2548 (explicit guaranteed + maximum CPU/memory, schema v21)
+
+#2548 merged first and took `SchemaVersion` 21; this PR now takes 22 (S6 #2581 also claims 22 on its branch — whichever merges second re-bumps). Conflicts in `pkg/settings/schema.go` (bump history: kept #2548's v21 entry, added S2 as v22) and `pkg/types/workspace.go` (kept #2548's `WorkspaceResource*` types next to S2's `ApplyWorkspaceDefaults*` types).
+
+Semantic integration, not just textual: apply-defaults stamped only `cpu`/`memory`, which under the explicit-limits model would (a) leave a backfilled legacy maximum next to a new guarantee (possibly limit < request) and (b) clobber a deliberate per-workspace resize. Apply-defaults now follows the Refresh compute rule exactly:
+- reads all four values through `defaultResources` (validated: maximum >= guaranteed, cluster caps); an invalid set refuses the run with the 422 naming the field before any write;
+- stamps them together through `mergeResources` (CPU pinning preserved), so a stale maximum alone also counts as a change;
+- skips resources on a workspace with `llmsafespaces.dev/custom-resources` (auto-suspend/TTL still applied) and counts it in the new `resourcesKept` result field (also in the audit metadata, OpenAPI and the admin toast);
+- `applied` echoes `cpuLimit`/`memoryLimit`.
+
+Tests: `TestApplyDefaults_StaleMaximumAloneIsRestamped`, `_CustomResourcesAreKept`, `_CustomResourcesOnlyIsUnchanged`, `_CPUPinningIsPreserved`, `_InvalidResourceDefaultsRefuseBeforeAnyWrite`; the fleet/envtest pins now assert all four values; admin page test for the kept count.
 
 ## Key Decisions
 

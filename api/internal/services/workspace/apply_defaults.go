@@ -5,6 +5,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,7 +21,8 @@ import (
 // apply_defaults.go — settings audit S2 / F3 (tsk-gusty-shanty-upholds).
 //
 // workspace.autoSuspend.{enabled,idleTimeoutMinutes},
-// workspace.ttlDaysAfterSuspended and workspace.defaultResources.{cpu,memory}
+// workspace.ttlDaysAfterSuspended and the four
+// workspace.defaultResources.{cpu,cpuLimit,memory,memoryLimit} values
 // are COPIED into a workspace's CR at create (applyWorkspaceDefaults) and
 // nothing re-reads them, so changing a setting never reached the existing
 // fleet. ApplyDefaultsToExistingWorkspaces is the admin's explicit "apply
@@ -32,6 +34,14 @@ import (
 //     effect immediately. CPU/memory are read only when a pod is BUILT, so
 //     they apply at the workspace's next pod start (resume or refresh) —
 //     a fleet-wide restart would kill every in-flight turn.
+//   - Resources follow the explicit-limits model (#2548) exactly as
+//     Refresh compute does: all four values (guaranteed + maximum) are
+//     stamped together through mergeResources (CPU pinning kept), the
+//     defaults are validated (maximum >= guaranteed, cluster caps) before
+//     any write, and a workspace an owner/admin resized
+//     (AnnotationCustomResources) keeps its resources — only its
+//     auto-suspend and TTL are re-stamped. Stamping a guarantee without
+//     its maximum could leave a CR with limit < request.
 //   - Storage class, security level and max sessions are NOT touched:
 //     the PVC's class is immutable (F9) and the rest are outside S2.
 //   - Settings are read ONCE, up front; an unreadable setting aborts before
@@ -44,8 +54,11 @@ type workspaceDefaultsSnapshot struct {
 	autoSuspendEnabled bool
 	idleTimeoutSeconds int64
 	ttlSeconds         int64
-	cpu                string
-	memory             string
+	// resources are the validated instance resource defaults; hasResources
+	// is false only when the settings service reports none (never in
+	// production — defaultResources answers schema defaults).
+	resources    settings.WorkspaceResources
+	hasResources bool
 }
 
 func (s *Service) readWorkspaceDefaultsSnapshot(ctx context.Context) (*workspaceDefaultsSnapshot, error) {
@@ -67,26 +80,25 @@ func (s *Service) readWorkspaceDefaultsSnapshot(ctx context.Context) (*workspace
 	if days < 0 {
 		days = 0
 	}
-	cpu, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesCPU.Name())
+	// defaultResources reads all four values and validates them against the
+	// explicit-limits model and the cluster caps; an invalid set refuses the
+	// whole run (its 422 names the field) before anything is written.
+	res, ok, err := s.defaultResources(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", settings.KeyWorkspaceDefaultResourcesCPU.Name(), err)
-	}
-	mem, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesMemory.Name())
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", settings.KeyWorkspaceDefaultResourcesMemory.Name(), err)
+		return nil, err
 	}
 	return &workspaceDefaultsSnapshot{
 		autoSuspendEnabled: enabled,
 		idleTimeoutSeconds: int64(minutes) * 60,
 		ttlSeconds:         int64(days) * 86400,
-		cpu:                cpu,
-		memory:             mem,
+		resources:          res,
+		hasResources:       ok,
 	}, nil
 }
 
-// stamp writes the snapshot onto crd and reports whether anything changed.
-func (d *workspaceDefaultsSnapshot) stamp(crd *v1.Workspace) bool {
-	changed := false
+// stamp writes the snapshot onto crd and reports whether anything changed
+// and whether the workspace's per-workspace resources were kept.
+func (d *workspaceDefaultsSnapshot) stamp(crd *v1.Workspace) (changed, resourcesKept bool) {
 	if a := crd.Spec.AutoSuspend; a == nil || a.Enabled != d.autoSuspendEnabled || a.IdleTimeoutSeconds != d.idleTimeoutSeconds {
 		crd.Spec.AutoSuspend = &v1.WorkspaceAutoSuspend{Enabled: d.autoSuspendEnabled, IdleTimeoutSeconds: d.idleTimeoutSeconds}
 		changed = true
@@ -95,23 +107,20 @@ func (d *workspaceDefaultsSnapshot) stamp(crd *v1.Workspace) bool {
 		crd.Spec.TTLSecondsAfterSuspended = d.ttlSeconds
 		changed = true
 	}
-	// Empty cpu/memory (no platform opinion) leaves the workspace's value
-	// alone — the same rule reapplyComputeDefaults follows.
-	if d.cpu != "" || d.memory != "" {
-		if crd.Spec.Resources == nil {
-			crd.Spec.Resources = &v1.ResourceRequirements{}
-			changed = true
-		}
-		if d.cpu != "" && crd.Spec.Resources.CPU != d.cpu {
-			crd.Spec.Resources.CPU = d.cpu
-			changed = true
-		}
-		if d.memory != "" && crd.Spec.Resources.Memory != d.memory {
-			crd.Spec.Resources.Memory = d.memory
-			changed = true
-		}
+	if !d.hasResources {
+		return changed, false
 	}
-	return changed
+	// A deliberate per-workspace resize is kept — the same rule
+	// reapplyComputeDefaults (Refresh compute) follows.
+	if crd.Annotations[v1.AnnotationCustomResources] == "true" {
+		return changed, true
+	}
+	want := mergeResources(crd.Spec.Resources, d.resources)
+	if cur := crd.Spec.Resources; cur == nil || *cur != *want {
+		crd.Spec.Resources = want
+		changed = true
+	}
+	return changed, false
 }
 
 func isTerminalForDefaults(ws *v1.Workspace) bool {
@@ -138,6 +147,12 @@ func (s *Service) ApplyDefaultsToExistingWorkspaces(ctx context.Context) (*types
 	}
 	snap, err := s.readWorkspaceDefaultsSnapshot(ctx)
 	if err != nil {
+		// defaultResources already answers a typed error (422 for an
+		// invalid resource set, naming the field); keep it.
+		var apiErr *apierrors.APIError
+		if errors.As(err, &apiErr) {
+			return nil, apiErr
+		}
 		return nil, apierrors.NewInternalError("settings_read_failed", err)
 	}
 
@@ -156,8 +171,10 @@ func (s *Service) ApplyDefaultsToExistingWorkspaces(ctx context.Context) (*types
 			AutoSuspendEnabled:       snap.autoSuspendEnabled,
 			IdleTimeoutSeconds:       snap.idleTimeoutSeconds,
 			TTLSecondsAfterSuspended: snap.ttlSeconds,
-			CPU:                      snap.cpu,
-			Memory:                   snap.memory,
+			CPU:                      snap.resources.CPU,
+			CPULimit:                 snap.resources.CPULimit,
+			Memory:                   snap.resources.Memory,
+			MemoryLimit:              snap.resources.MemoryLimit,
 		},
 	}
 	for i := range list.Items {
@@ -166,11 +183,14 @@ func (s *Service) ApplyDefaultsToExistingWorkspaces(ctx context.Context) (*types
 			res.Skipped++
 			continue
 		}
-		outcome, err := s.applyDefaultsToOne(ctx, item.Name, snap)
+		outcome, kept, err := s.applyDefaultsToOne(ctx, item.Name, snap)
 		if err != nil {
 			s.logger.Error("apply-defaults: workspace write failed", err, "workspaceID", item.Name)
 			res.Failed = append(res.Failed, types.ApplyWorkspaceDefaultsFailure{WorkspaceID: item.Name, Error: err.Error()})
 			continue
+		}
+		if kept {
+			res.ResourcesKept++
 		}
 		switch outcome {
 		case applyUpdated:
@@ -184,8 +204,10 @@ func (s *Service) ApplyDefaultsToExistingWorkspaces(ctx context.Context) (*types
 
 	s.logger.Info("apply-defaults: instance defaults re-stamped onto existing workspaces",
 		"updated", res.Updated, "unchanged", res.Unchanged, "skipped", res.Skipped, "failed", len(res.Failed),
+		"resourcesKept", res.ResourcesKept,
 		"autoSuspendEnabled", snap.autoSuspendEnabled, "idleTimeoutSeconds", snap.idleTimeoutSeconds,
-		"ttlSeconds", snap.ttlSeconds, "cpu", snap.cpu, "memory", snap.memory)
+		"ttlSeconds", snap.ttlSeconds, "cpu", snap.resources.CPU, "cpuLimit", snap.resources.CPULimit,
+		"memory", snap.resources.Memory, "memoryLimit", snap.resources.MemoryLimit)
 	return res, nil
 }
 
@@ -193,9 +215,11 @@ func (s *Service) ApplyDefaultsToExistingWorkspaces(ctx context.Context) (*types
 // workspace (the RefreshWorkspaceCompute shape): a concurrent writer (the
 // controller, the activity tracker) bumping resourceVersion retries from a
 // fresh read; a workspace that turned terminal or vanished is skipped.
-func (s *Service) applyDefaultsToOne(ctx context.Context, name string, snap *workspaceDefaultsSnapshot) (applyOutcome, error) {
+func (s *Service) applyDefaultsToOne(ctx context.Context, name string, snap *workspaceDefaultsSnapshot) (applyOutcome, bool, error) {
 	outcome := applyUnchanged
+	kept := false
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		kept = false
 		wsClient, err := s.workspaceCRDClient()
 		if err != nil {
 			return err
@@ -212,7 +236,9 @@ func (s *Service) applyDefaultsToOne(ctx context.Context, name string, snap *wor
 			outcome = applySkipped
 			return nil
 		}
-		if !snap.stamp(fresh) {
+		changed, resourcesKept := snap.stamp(fresh)
+		kept = resourcesKept
+		if !changed {
 			outcome = applyUnchanged
 			return nil
 		}
@@ -222,5 +248,5 @@ func (s *Service) applyDefaultsToOne(ctx context.Context, name string, snap *wor
 		outcome = applyUpdated
 		return nil
 	})
-	return outcome, err
+	return outcome, kept, err
 }

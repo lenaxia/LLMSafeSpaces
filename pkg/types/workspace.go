@@ -295,8 +295,8 @@ type UpdateWorkspaceResourcesRequest struct {
 
 // ApplyWorkspaceDefaultsResult is the response of the admin
 // POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3):
-// the current instance defaults for auto-suspend, TTL and CPU/memory were
-// re-stamped onto every non-terminal workspace.
+// the current instance defaults for auto-suspend, TTL and CPU/memory
+// (guaranteed + maximum) were re-stamped onto every non-terminal workspace.
 type ApplyWorkspaceDefaultsResult struct {
 	// Updated counts workspaces whose spec changed.
 	Updated int `json:"updated"`
@@ -306,6 +306,10 @@ type ApplyWorkspaceDefaultsResult struct {
 	Skipped int `json:"skipped"`
 	// Failed lists per-workspace write failures; the rest still applied.
 	Failed []ApplyWorkspaceDefaultsFailure `json:"failed"`
+	// ResourcesKept counts workspaces an owner/admin resized
+	// (llmsafespaces.dev/custom-resources): their CPU/memory were kept and
+	// only auto-suspend/TTL were re-stamped (the Refresh compute rule).
+	ResourcesKept int `json:"resourcesKept"`
 	// Applied echoes the defaults that were stamped.
 	Applied AppliedWorkspaceDefaults `json:"applied"`
 }
@@ -322,7 +326,9 @@ type AppliedWorkspaceDefaults struct {
 	IdleTimeoutSeconds       int64  `json:"idleTimeoutSeconds"`
 	TTLSecondsAfterSuspended int64  `json:"ttlSecondsAfterSuspended"`
 	CPU                      string `json:"cpu"`
+	CPULimit                 string `json:"cpuLimit"`
 	Memory                   string `json:"memory"`
+	MemoryLimit              string `json:"memoryLimit"`
 }
 
 // BindHarnessRequest is the body for PUT /workspaces/:id/harness — the
