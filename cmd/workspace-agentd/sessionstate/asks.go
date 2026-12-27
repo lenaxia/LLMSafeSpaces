@@ -23,7 +23,7 @@ package sessionstate
 //
 // Provenance rule (what deletes a durable ask): a HARNESS-attested
 // resolution (an INPUT_RESOLVED folded at the harness boundary — the
-// harness replied, cancelled or expired it), agentd's own completed
+// harness replied, canceled or expired it), agentd's own completed
 // answer path, a user stop, or agentd's own evidence at a reseed. A
 // SYNTHETIC absence-resolve (the lease diff, resolveByAbsence) never
 // deletes it: "absent from the live registry" is exactly what a restart
@@ -31,7 +31,7 @@ package sessionstate
 // recovered — unless the harness store shows its asking tool part
 // COMPLETED (answered, its resolution event missed): agentd's own
 // evidence (the model's M1: a revision alone cannot tell "answered"
-// from "lost"). Residual (documented): a harness that CANCELS its forms
+// from "lost"). Residual (documented): a harness that cancels its forms
 // on the way down would defeat recovery for that ask; opencode 2.5.1's
 // shutdown behavior is to be verified live.
 

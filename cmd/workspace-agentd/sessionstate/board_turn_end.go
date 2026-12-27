@@ -62,7 +62,7 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	a.liftFoldDeadLocked(evt)
 	a.applyLocked(evt)
 	// Design 0081 §3C: a HARNESS-attested resolution (answered, replied,
-	// cancelled) forgets the durable ask; a synthetic absence-resolve
+	// canceled) forgets the durable ask; a synthetic absence-resolve
 	// (the lease diff, resolveByAbsence) never does — absence is what a
 	// restart looks like.
 	if evt.GetType() == abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED && evt.GetInput() != nil {
