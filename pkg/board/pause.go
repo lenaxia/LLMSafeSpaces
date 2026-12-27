@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -398,7 +399,25 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 	}
 	ready := t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
 		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now()))
-	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
+	s.decorateTaskPressure(t, p.TargetWorkspaceID, ready)
+	// #2307 §7.1: the read-edge model render — the resolved chain
+	// ({model, source}) + the live-catalog stale advisory, re-derived
+	// here where the project row is already at hand (p resolved above;
+	// the batch carries the per-call shared inputs — a list passes its
+	// shared batch, a single read builds one fresh).
+	if b == nil {
+		b = s.modelBatchFor(p)
+	}
+	s.decorateTaskModel(ctx, t, b)
+	return p
+}
+
+// decorateTaskPressure is decorateTask's backpressure arm (factored out
+// DB-free so the hermetic pins drive the exact read path): the live
+// sample's note + waiting_on, then the debounced state's arm for a
+// ready row the sample did not explain.
+func (s *Service) decorateTaskPressure(t *Task, workspaceID string, ready bool) {
+	if sample := s.ActivePressure(workspaceID); sample != nil {
 		// #2265 M3: the memory guard's waiting note — the row is ready,
 		// the workspace is below the spawn-admission floor. The note
 		// carries the numbers (the same string the mint site logs).
@@ -419,24 +438,35 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 		}
 		t.Backpressure = note
 	}
-	if active, since := s.pressureActive(p.TargetWorkspaceID); active && ready && t.WaitingOn == "" {
-		// The debounced state's clear dwell: the guard reads open but
-		// admission stays gated until the episode clears.
+	if workspaceID == "" {
+		return
+	}
+	snap := s.pressureState().snapshot(workspaceID)
+	if snap.active && ready && t.WaitingOn == "" {
+		// The debounced state gates admission (admissionDeferred folds
+		// it). The note follows the LIVE verdict (review
+		// bp-clearing-note-truth): "clearing" only when the guard's raw
+		// verdict reads open (the clear dwell). A raw-TRUE verdict here
+		// means the guard is still deferring without a live sample to
+		// explain it (the sample TTL'd; the CRD stale-sample backstop
+		// holds the verdict) — the note must not claim it is clearing.
 		t.WaitingOn = "backpressure"
 		if t.Backpressure == "" {
-			t.Backpressure = "backpressure clearing (active since " + since.UTC().Format(time.RFC3339) + ")"
+			since := snap.since.UTC().Format(time.RFC3339)
+			if !snap.raw {
+				t.Backpressure = "backpressure clearing (active since " + since + ")"
+			} else {
+				state := "guard deferring"
+				if s.ActivePressure(workspaceID) == nil {
+					state += ", sample stale"
+				}
+				t.Backpressure = "backpressure active (" + state + "; active since " + since + ")"
+				if len(snap.reasons) > 0 {
+					t.Backpressure += ": " + strings.Join(snap.reasons, "; ")
+				}
+			}
 		}
 	}
-	// #2307 §7.1: the read-edge model render — the resolved chain
-	// ({model, source}) + the live-catalog stale advisory, re-derived
-	// here where the project row is already at hand (p resolved above;
-	// the batch carries the per-call shared inputs — a list passes its
-	// shared batch, a single read builds one fresh).
-	if b == nil {
-		b = s.modelBatchFor(p)
-	}
-	s.decorateTaskModel(ctx, t, b)
-	return p
 }
 
 // workspaceFleetAtCap answers the M2 read-side question for one target

@@ -345,3 +345,40 @@ func TestPressureProgressCredit_FreezeThenResumeAging(t *testing.T) {
 	lapsed, _ = s.pressureProgressCredit(nilClock, claim.Add(101*time.Minute))
 	assert.True(t, lapsed)
 }
+
+// Review bp-clearing-note-truth: the debounced state's task-read arm
+// must follow the LIVE verdict. Sample TTL'd (reporter dead) while the
+// raw verdict stays TRUE (the CRD stale-sample backstop) is the guard
+// actively deferring — the note must not say "clearing". The raw-open
+// clear dwell still says "clearing" (TestPin_BPD2's text).
+func TestDecorateTaskPressure_StaleSampleRawTrueIsNotClearing(t *testing.T) {
+	s := pressureTestService()
+	ctx := context.Background()
+	t0 := time.Now().Add(-time.Hour)
+	// A sample reported, then aged past the TTL: ActivePressure is nil.
+	stale := incidentSample()
+	stale.At = t0
+	s.pressureHub().samples["ws"] = stale
+	require.Nil(t, s.ActivePressure("ws"), "precondition: the sample TTL'd")
+	backstop := "memory guard: stale sample; CRD backstop deferring"
+	s.observePressure(ctx, "ws", true, []string{backstop}, t0)
+	s.observePressure(ctx, "ws", true, []string{backstop}, t0.Add(2*time.Minute))
+	snap := s.pressureState().snapshot("ws")
+	require.True(t, snap.active, "precondition: the debounced state is active")
+	require.True(t, snap.raw, "precondition: the raw verdict is still deferring")
+
+	row := &Task{Stage: StageBacklog}
+	s.decorateTaskPressure(row, "ws", true)
+	assert.Equal(t, "backpressure", row.WaitingOn)
+	assert.NotContains(t, row.Backpressure, "clearing", "the guard is deferring, not clearing")
+	assert.Contains(t, row.Backpressure, "backpressure active (guard deferring, sample stale; active since ")
+	assert.Contains(t, row.Backpressure, backstop, "the backstop's reason is carried")
+
+	// The guard reopens (raw=false, inside the clear dwell): now it IS clearing.
+	s.observePressure(ctx, "ws", false, nil, t0.Add(3*time.Minute))
+	require.True(t, s.pressureState().snapshot("ws").active, "inside the clear dwell")
+	row = &Task{Stage: StageBacklog}
+	s.decorateTaskPressure(row, "ws", true)
+	assert.Equal(t, "backpressure", row.WaitingOn)
+	assert.Contains(t, row.Backpressure, "backpressure clearing (active since ")
+}

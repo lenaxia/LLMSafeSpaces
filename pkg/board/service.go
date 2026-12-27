@@ -303,9 +303,10 @@ type Service struct {
 	// consult per workspace per call.
 	modelCatalogMu sync.Mutex
 	modelCatalog   map[string]cachedCatalog
-	// pressureMu guards the last resource-pressure sample per workspace
-	// (#1747 round 3): agentd pushes over the seam; the claim choke
-	// point skips pressured workspaces; reads surface the note.
+	// pressureHubRef is the shared PressureHub holding the last
+	// resource-pressure sample per workspace (#1747 round 3): agentd
+	// pushes over the seam; the claim choke point skips pressured
+	// workspaces; reads surface the note.
 	//
 	// 2026-12-27: the samples live in a PressureHub so the API's Service
 	// and the reconciler's Service (two instances — app.go) read ONE
