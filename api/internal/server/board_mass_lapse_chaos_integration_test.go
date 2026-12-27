@@ -124,6 +124,15 @@ func TestIntegrationBoardMassLapseChaos(t *testing.T) {
 		t.Skipf("Skipping PG integration test: %v", err)
 	}
 	t.Cleanup(seedPool.Close)
+	// Full teardown, registered AFTER Close so it runs first (LIFO): the
+	// lane runs the app testharness's #2118 pins next against this SAME
+	// database, and their MigrateUp replays the migrations from version
+	// 0 when the job's psql bootstrap left no golang-migrate tracking
+	// table. Residual board rows make 000036's replay violate
+	// board_transitions_task_id_fkey and leave the DB dirty at version
+	// 36 (PR #2579's red run) — the contract BoardSuite.TearDownSuite
+	// already honors. Nothing this test minted may outlive it.
+	t.Cleanup(func() { teardownMassLapse(t, seedPool) })
 
 	for _, sh := range []massLapseShape{
 		{name: "sessions_gone", ladderV3: true, channel: "fresh"},
@@ -547,4 +556,21 @@ func seedMassLapseBystander(svc *board.Service, pool *pgxpool.Pool, owner board.
 		*dst = tk.ID
 	}
 	return fx, nil
+}
+
+// teardownMassLapse removes every row this test created: the board
+// tables (truncated, the BoardSuite.TearDownSuite contract), then the
+// test's own workspaces and user.
+func teardownMassLapse(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `
+		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, board_subscriptions, tasks, epics, projects,
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
+		CASCADE`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `DELETE FROM workspaces WHERE user_id = $1`, massLapseUser)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, massLapseUser)
+	require.NoError(t, err)
 }
