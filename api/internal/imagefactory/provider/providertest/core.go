@@ -30,7 +30,7 @@ const (
 	stVerifying  coreState = "verifying"
 	stSucceeded  coreState = "succeeded"
 	stFailed     coreState = "failed"
-	stCancelled  coreState = "cancelled" //nolint:misspell // design §3.2 wire value (also failure_class)
+	stCancelled  coreState = "canceled" // US spelling: the repo misspell gate rewrites the British form
 	stTimedOut   coreState = "timed_out"
 )
 

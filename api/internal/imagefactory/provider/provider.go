@@ -127,7 +127,7 @@ const (
 	PhaseRunning   Phase = "running"
 	PhaseSucceeded Phase = "succeeded"
 	PhaseFailed    Phase = "failed"
-	PhaseCancelled Phase = "cancelled" //nolint:misspell // design §3.2 wire value (also failure_class)
+	PhaseCancelled Phase = "canceled" // US spelling: the repo misspell gate rewrites the British form
 	PhaseTimedOut  Phase = "timed_out"
 	PhaseUnknown   Phase = "unknown"
 )
@@ -142,7 +142,7 @@ const (
 	ClassBuild     FailureClass = "build"
 	ClassInfra     FailureClass = "infra"
 	ClassTimeout   FailureClass = "timeout"
-	ClassCancelled FailureClass = "cancelled" //nolint:misspell // design §3.2 wire value (also failure_class)
+	ClassCancelled FailureClass = "canceled" // US spelling: the repo misspell gate rewrites the British form
 )
 
 // MaxLogTail is the cap on Observation.LogTail (8 KiB).

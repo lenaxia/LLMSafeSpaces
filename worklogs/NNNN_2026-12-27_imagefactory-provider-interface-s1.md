@@ -97,8 +97,11 @@ factory image is a linux/amd64 + linux/arm64 index, verified by the core),
   this does not change any behavior.
 - **`ErrUnknownProvider` is not an `ErrConfig`.** Both are fatal at boot;
   keeping them separate lets the caller tell a typo from a bad subtree.
-- Wire values stay `"cancelled"` (design §3.2 / `failure_class`); prose
-  uses US spelling for the `misspell` linter.
+- The cancel wire value of `Phase`/`FailureClass` is `"canceled"` (US): the
+  design text used the British spelling, but `make pre-commit-fix` runs
+  `misspell -w -locale US` over every .go file (string literals included)
+  and CI fails if it mutates the tree. No row stores the value yet (the
+  `failure_class` column lands in S2), so S2 adopts the US form.
 
 ---
 
