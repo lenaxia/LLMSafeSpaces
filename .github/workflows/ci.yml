@@ -829,6 +829,18 @@ jobs:
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
+      # us-70 AC-1e root cause (nightly 52152397089): on 2.x the MCP
+      # tools reach the model through the Code Mode catalog behind
+      # `execute`, not as native llmsafespaces_* definitions. These legs
+      # pin both surfaces (+ a no-server control) against the pinned
+      # binary — catalog row/count, search(...) inside execute, and an
+      # execute-side call landing on the MCP server with the origin
+      # plugin's stamp — so a harness bump that really drops MCP tools,
+      # or moves the catalog format out from under the nightly mock's
+      # echo, fails here.
+      - name: Run the MCP-tools-reach-the-model legs (Code Mode + native + control, the Dockerfile pin)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -run TestMCPToolsReachModel ./pkg/agent/opencode/
+
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
 
