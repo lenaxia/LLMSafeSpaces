@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { promptsApi } from "../../api/prompts";
 import { getEnv } from "../../env";
 import { HarnessBadge } from "./HarnessBadge";
+import { WorkspaceResourcesSection } from "./WorkspaceResourcesSection";
 
 interface Props {
   workspace: WorkspaceListItem;
@@ -187,6 +188,10 @@ export function WorkspaceSettingsDrawer({ workspace, open, onOpenChange }: Props
                 </div>
               </div>
             )}
+
+            {/* Explicit workspace limits: per-workspace resize (own save;
+               applied on the next restart). */}
+            <WorkspaceResourcesSection workspaceId={workspace.id} open={open} />
 
             {/* Dev Preview (Epic 66) */}
             <div className="border-t border-border pt-4">

@@ -180,6 +180,9 @@ func TestGoCacheEconomy_SurvivesAgentdSidecarOverlay(t *testing.T) {
 func TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive(t *testing.T) {
 	ws := newWorkspaceForSecurity(t)
 	ws.Spec.InitScript = "true" // exercise the full pod (the workspace-setup init carries the mounts too)
+	// The API's default-create shape (explicit limits, owner decision
+	// 2026-12-27): 2Gi guaranteed / 16Gi maximum.
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "16Gi"}
 	pod, err := reconcilerPinned(t).buildPod(context.Background(), ws)
 	require.NoError(t, err)
 
@@ -214,12 +217,11 @@ func TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive(t *testing.T) {
 	assert.LessOrEqual(t, vol.EmptyDir.SizeLimit.Value(), memLim.Value()/4,
 		"#2420: the derived bound is min(memoryLimit/4, ceiling) — a 4x margin keeps cache growth alone from ever reaching the cgroup OOM threshold; the cache scales with the memory the pod already reserved")
 
-	// The concrete default-fixture instance: the security fixture
-	// carries no explicit resources → 512Mi request → 2Gi limit →
-	// min(2Gi/4, 8Gi) = 512Mi. Pinned so a silent derivation change
+	// The concrete default-create instance: 16Gi maximum →
+	// min(16Gi/4, 8Gi) = 4Gi. Pinned so a silent derivation change
 	// cannot drift the default workspace's cache economy.
-	assert.Equal(t, "512Mi", vol.EmptyDir.SizeLimit.String(),
-		"default workspace (512Mi request → 2Gi limit): the derived cache bound is 512Mi")
+	assert.Equal(t, "4Gi", vol.EmptyDir.SizeLimit.String(),
+		"default workspace (2Gi guaranteed / 16Gi maximum): the derived cache bound is 4Gi")
 
 	// The economy survives the strategy change: GOCACHE/GOTMPDIR still
 	// point at the (now tmpfs) volume — the #1758 relocation off the
@@ -294,7 +296,7 @@ func TestPin_BC_BuildCacheSizeLimitDerivation(t *testing.T) {
 // controller→pod_builder).
 func TestPin_BC_BuildCacheSizeLimitKnobReachesPod(t *testing.T) {
 	ws := newWorkspaceForSecurity(t)
-	ws.Spec.Resources = &v1.ResourceRequirements{Memory: "4Gi"} // request 4Gi → limit 16Gi → fraction 4Gi
+	ws.Spec.Resources = &v1.ResourceRequirements{Memory: "4Gi", MemoryLimit: "16Gi"} // limit 16Gi → fraction 4Gi
 	r := reconcilerPinned(t)
 	r.BuildCacheSizeLimit = "1Gi" // the operator's fleet-wide RAM dial
 	pod, err := r.buildPod(context.Background(), ws)

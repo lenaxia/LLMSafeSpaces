@@ -208,6 +208,12 @@ type WorkspaceService interface {
 	SuspendWorkspace(ctx context.Context, userID, workspaceID string) error
 	RestartWorkspace(ctx context.Context, userID, workspaceID string) error
 	RefreshWorkspaceCompute(ctx context.Context, userID, workspaceID string) (*types.RefreshWorkspaceResult, error)
+	// GetWorkspaceResources / UpdateWorkspaceResources are GET/PATCH
+	// /workspaces/:id/resources (explicit workspace limits): the
+	// per-workspace guaranteed + maximum CPU/memory, bounded by the
+	// cluster caps, applied on the next pod rebuild, audit-logged.
+	GetWorkspaceResources(ctx context.Context, userID, workspaceID string) (*types.WorkspaceResourcesResult, error)
+	UpdateWorkspaceResources(ctx context.Context, userID, workspaceID string, req types.UpdateWorkspaceResourcesRequest) (*types.WorkspaceResourcesResult, error)
 	GetWorkspaceStatus(ctx context.Context, userID, workspaceID string) (*types.WorkspaceStatusResult, error)
 	ActivateWorkspace(ctx context.Context, userID, workspaceID string) (*types.ActivateWorkspaceResponse, error)
 	// EnsureSession's harness param is the bind-once first-session

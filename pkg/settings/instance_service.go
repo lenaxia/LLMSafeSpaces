@@ -40,6 +40,9 @@ type InstanceService struct {
 
 	index         map[string]SettingDef
 	helmOverrides map[string]any // key → helm-provided value; presence = read-only
+	// resourceCaps are the cluster maxima for the workspace resource
+	// defaults (SetResourceCaps; zero = uncapped).
+	resourceCaps ResourceCaps
 }
 
 // NewInstanceService creates a new instance settings service.
@@ -203,6 +206,10 @@ func (s *InstanceService) Set(ctx context.Context, key string, value any) error 
 	}
 	normalized := Normalize(def, value)
 	if err := Validate(def, normalized); err != nil {
+		return err
+	}
+	// Cross-key: the resource guarantee/maximum pair and the cluster caps.
+	if err := s.validateResourcePair(ctx, key, normalized); err != nil {
 		return err
 	}
 

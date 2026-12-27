@@ -555,9 +555,11 @@ func TestValidate_UnknownType(t *testing.T) {
 // (e.g. workspace.defaultResources.ephemeralStorage) add it here so
 // the contract is enforced.
 var resourceQuantitySettings = map[string]string{
-	"workspace.defaultResources.memory": MemoryQuantityPattern,
-	"workspace.defaultResources.cpu":    CPUQuantityPattern,
-	"workspace.defaultStorageSize":      StorageQuantityPattern,
+	"workspace.defaultResources.memory":      MemoryQuantityPattern,
+	"workspace.defaultResources.cpu":         CPUQuantityPattern,
+	"workspace.defaultResources.memoryLimit": MemoryQuantityPattern,
+	"workspace.defaultResources.cpuLimit":    CPUQuantityPattern,
+	"workspace.defaultStorageSize":           StorageQuantityPattern,
 }
 
 func TestInstanceSettings_ResourceQuantitiesHavePatterns(t *testing.T) {

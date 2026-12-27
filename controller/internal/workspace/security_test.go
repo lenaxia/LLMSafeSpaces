@@ -382,8 +382,10 @@ func TestSandboxPod_VolumeFootprint(t *testing.T) {
 func TestG4_F123_PodAppliesSpecResources(t *testing.T) {
 	ws := newWorkspaceForSecurity(t)
 	ws.Spec.Resources = &v1.ResourceRequirements{
-		CPU:    "750m",
-		Memory: "1Gi",
+		CPU:         "750m",
+		CPULimit:    "3000m",
+		Memory:      "1Gi",
+		MemoryLimit: "4Gi",
 	}
 	r := reconcilerFor(t)
 
@@ -399,10 +401,10 @@ func TestG4_F123_PodAppliesSpecResources(t *testing.T) {
 
 	cpuLimit := main.Resources.Limits[corev1.ResourceCPU]
 	require.Equal(t, "3", cpuLimit.String(),
-		"CPU limit must be 4× spec.resources.cpu (burstable QoS)")
+		"CPU limit must be spec.resources.cpuLimit (explicit maximum)")
 	memLimit := main.Resources.Limits[corev1.ResourceMemory]
 	require.Equal(t, "4Gi", memLimit.String(),
-		"memory limit must be 4× spec.resources.memory (burstable QoS)")
+		"memory limit must be spec.resources.memoryLimit (explicit maximum)")
 
 	// Ephemeral-storage is intentionally NOT set on the pod (kubelet's
 	// log rotation already bounds the only ephemeral consumer).

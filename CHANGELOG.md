@@ -49,6 +49,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
     backoff is now executed by a behavior test, which caught a cap bug
     (the 7th delay was 64s, not the documented 60s cap).
+### Added
+
+- Scheduled-lane red tracker: when the e2e-nightly (kind) or
+  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
+  opens the lane's tracking issue (labels `e2e-nightly-red` /
+  `us2-kind-red`). Each later red run comments there with the failed
+  steps and a streak count, and the first green run closes it. Both lanes
+  had been red since 2026-08-27 with no issue filed.
+### Fixed
+
+- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
+  Workspace CRD default, every workspace created without an explicit
+  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
+  52136024791 failed this way: test.sh Test 4 never reached Active, and
+  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
+  points the installed CRD's default at the node architecture after the
+  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
+  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
+  production default are unchanged.
 
 ## [0.44.79] - 2026-12-27
 
@@ -140,6 +159,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rotate-kek` no longer overwrites a credential that changes while the
+  rotation runs (coverage audit L2). The runbook calls the rotation
+  zero-downtime, with the API live, but the re-wrap was a blind
+  `UPDATE … WHERE id = $3`: an API update landing between the CLI's read and
+  its write was replaced by the re-wrapped *old* plaintext, silently losing
+  the new secret. The re-wrap is now a compare-and-swap on the ciphertext the
+  CLI read. A changed row is left untouched and reported as failed with
+  `row changed concurrently since it was listed; not overwritten — re-run the
+  rotation to re-wrap it`; it is still below the target version, so a plain
+  re-run rotates it.
+- A Valkey command failing mid-delivery can no longer drop an accepted
+  prompt from the outbox (coverage audit L6). The outbox moves an entry
+  between its queue and its staging list by copying first and removing
+  second, so a crash between the two steps leaves a duplicate, never a
+  loss. But the copy's result was never checked. If the copy failed and the
+  removal succeeded, the entry was in neither list. This happened in three
+  places: the stage-out before a send (lost if the API then died during the
+  send), the restore after a failed send (lost outright), and boot recovery.
+  The removal now runs only after its copy succeeded, and an entry left
+  staged is requeued by recovery. Each abandoned move increments the new
+  `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
+  counter. A `restore`/`recover` increment means an entry waits in staging
+  until the next API start.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission

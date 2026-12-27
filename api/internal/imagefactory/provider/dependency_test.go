@@ -183,3 +183,56 @@ func TestDependencyViolations_Allows(t *testing.T) {
 		t.Fatalf("false positives: %v", v)
 	}
 }
+
+// consumerPkgs may use the provider seam but never a concrete provider
+// (design §3.1): only app.go selects one, through provider/all.
+var consumerPkgs = []string{
+	modulePath + "/api/internal/handlers",
+	modulePath + "/api/internal/imagefactory/buildsvc",
+	modulePath + "/api/internal/services/workspace",
+	modulePath + "/controller/...",
+}
+
+// concreteProviderDeps lists the concrete provider packages (and
+// provider/all) among deps.
+func concreteProviderDeps(deps []string) []string {
+	var out []string
+	for _, d := range deps {
+		if strings.HasPrefix(d, providerPkg+"/") && !nonProviderPkgs[d] || d == providerPkg+"/all" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func TestConsumersImportNoConcreteProvider(t *testing.T) {
+	args := append([]string{"list", "-deps=false", "-json=ImportPath,Deps"}, consumerPkgs...)
+	out, err := exec.Command("go", args...).Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	n := 0
+	for {
+		var p listedPackage
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if bad := concreteProviderDeps(p.Deps); len(bad) > 0 {
+			t.Errorf("%s imports concrete providers %v (only app.go may, via provider/all)", p.ImportPath, bad)
+		}
+	}
+	if n < len(consumerPkgs) {
+		t.Fatalf("go list covered %d packages, want ≥ %d", n, len(consumerPkgs))
+	}
+}
+
+func TestConcreteProviderDeps_Detects(t *testing.T) {
+	got := concreteProviderDeps([]string{providerPkg, providerPkg + "/providertest", providerPkg + "/githubrunner", providerPkg + "/all", "net/http"})
+	if strings.Join(got, ",") != providerPkg+"/githubrunner,"+providerPkg+"/all" {
+		t.Fatalf("concreteProviderDeps = %v", got)
+	}
+}

@@ -7,6 +7,7 @@ import { Select } from "../ui/Select";
 import { TagInput } from "../ui/TagInput";
 import { normalizeSettingValue } from "../../lib/settingsNormalize";
 import { imageFactoryApi } from "../../api/imageFactory";
+import { ResourcePackingSummary, RESOURCE_KEYS } from "./ResourcePackingSummary";
 
 interface SettingsFormProps {
   schema: SettingDef[];
@@ -17,6 +18,13 @@ interface SettingsFormProps {
 
 export function SettingsForm({ schema, values, onSave, disabled }: SettingsFormProps) {
   const categories = [...new Set(schema.map((s) => s.category))];
+  const byKey = new Map(schema.map((s) => [s.key, s]));
+  const effective = (key: string) => values[key] ?? byKey.get(key)?.default;
+  // Explicit workspace limits: the packing-ratio summary renders under the
+  // category holding the guaranteed/maximum resource pair.
+  const resourceCategory = Object.values(RESOURCE_KEYS).every((k) => byKey.has(k))
+    ? byKey.get(RESOURCE_KEYS.memory)?.category
+    : undefined;
 
   return (
     <div className="space-y-8">
@@ -37,6 +45,7 @@ export function SettingsForm({ schema, values, onSave, disabled }: SettingsFormP
                   disabled={disabled}
                 />
               ))}
+            {category === resourceCategory && <ResourcePackingSummary value={effective} />}
           </div>
         </section>
       ))}

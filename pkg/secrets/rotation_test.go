@@ -4,6 +4,7 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -56,13 +57,16 @@ func (s *mockRotationStore) ListRotationRows(_ context.Context, table, resumeFro
 	return out, nil
 }
 
-func (s *mockRotationStore) UpdateRotationRow(_ context.Context, table, rowID string, newCT []byte, newVer int) error {
+func (s *mockRotationStore) UpdateRotationRow(_ context.Context, table, rowID string, oldCT, newCT []byte, newVer int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.updates[table+":"+rowID] = newVer
 	// Update the in-memory row so idempotency works on re-run.
 	for i, r := range s.rows[table] {
 		if r.ID == rowID {
+			if !bytes.Equal(r.Ciphertext, oldCT) {
+				return ErrRotationRowChanged
+			}
+			s.updates[table+":"+rowID] = newVer
 			s.rows[table][i].Ciphertext = newCT
 			s.rows[table][i].KeyVersion = newVer
 			break
