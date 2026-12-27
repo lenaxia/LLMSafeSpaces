@@ -861,7 +861,13 @@ func (s *Service) validatePersonaRoleRefs(ctx context.Context, userID string, in
 // non-role persona shape is drift, full stop: no decode, no
 // migration, the 500-class StorageDriftError names it).
 func (s *Service) userBoardConfigOverride(ctx context.Context, userID string) (*BoardConfigOverride, error) {
-	raw, err := s.store.loadBoardConfigDefaults(ctx, s.q(), userID)
+	return s.userBoardConfigOverrideQ(ctx, s.q(), userID)
+}
+
+// userBoardConfigOverrideQ is userBoardConfigOverride over an explicit
+// Queryer (txQ{tx} inside a held board-pool transaction — #2535 class).
+func (s *Service) userBoardConfigOverrideQ(ctx context.Context, q Queryer, userID string) (*BoardConfigOverride, error) {
+	raw, err := s.store.loadBoardConfigDefaults(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -928,7 +934,13 @@ func (s *Service) SetUserBoardConfig(ctx context.Context, actor Actor, in *Board
 // (fail-closed on drift, the user-tier read's discipline). The
 // effectiveConfig seam and both config reads share it.
 func (s *Service) decodeProjectOverrides(ctx context.Context, projectID string) (*BoardConfigOverride, error) {
-	raw, err := s.store.loadBoardProjectConfigOverrides(ctx, s.q(), projectID)
+	return s.decodeProjectOverridesQ(ctx, s.q(), projectID)
+}
+
+// decodeProjectOverridesQ is decodeProjectOverrides over an explicit
+// Queryer (txQ{tx} inside a held board-pool transaction — #2535 class).
+func (s *Service) decodeProjectOverridesQ(ctx context.Context, q Queryer, projectID string) (*BoardConfigOverride, error) {
+	raw, err := s.store.loadBoardProjectConfigOverrides(ctx, q, projectID)
 	if err != nil {
 		return nil, err
 	}

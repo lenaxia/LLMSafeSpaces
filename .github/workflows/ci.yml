@@ -152,6 +152,13 @@ jobs:
       - name: goimports
         run: make imports-check
 
+      # #2535 / test-audit S2: no pgxpool acquire reachable while a
+      # pgx.Tx from a pool is live (the board-pool double-acquire
+      # deadlock class). pkg/lint/txacquire; fixture tests pin that it
+      # flags all four sites #2537 fixed on the pre-fix code.
+      - name: txacquire (pool acquire inside a live transaction)
+        run: make txacquire-lint
+
       # go vet runs as part of golangci-lint (`govet` linter), but is
       # cheap enough to keep here as an explicit fast-fail too.
       - name: go vet

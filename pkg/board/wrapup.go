@@ -293,11 +293,14 @@ func (s *Service) wrapUpAwareEpicCompletion(ctx context.Context, tx pgx.Tx, epic
 // qualifying transition or sweep — fail-closed, never a role-less spawn
 // (the applyPersonaRole degradation discipline).
 func (s *Service) mintWrapUpTx(ctx context.Context, tx pgx.Tx, e *Epic, n *nudge) (string, error) {
-	p := s.projectFor(ctx, e.ProjectID)
+	// #2535 class (pkg/lint/txacquire): both reads ride THIS
+	// transaction — a second acquire from the same board pool while
+	// tx holds a connection is the deadlock shape.
+	p := s.projectForQ(ctx, txQ{tx}, e.ProjectID)
 	if p == nil {
 		return s.deferWrapUpMintTx(ctx, tx, e, "project-unresolved")
 	}
-	persona := s.wrapUpReviewerForProject(ctx, p)
+	persona := s.wrapUpReviewerForProjectQ(ctx, txQ{tx}, p)
 	if persona == nil {
 		return s.deferWrapUpMintTx(ctx, tx, e, "reviewer-unresolved")
 	}

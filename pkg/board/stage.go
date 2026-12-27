@@ -545,7 +545,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		origImp := imp
 		if imp != "" {
 			var bws string
-			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, bws, imp) {
+			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, txQ{tx}, bws, imp) {
 				slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
 					"task_id", taskID, "implementer", imp)
 				imp = ""
@@ -1016,20 +1016,25 @@ func bounceImplementer(cur *Task) string {
 // semantics keep their pinned shape for pre-registry rows. A consult
 // error degrades to not-dead (the re-dispatch proceeds; the ladder
 // still owns a genuinely-dead target's convergence).
-func (s *Service) bounceImplementerGone(ctx context.Context, ws, ref string) bool {
+//
+// q is the caller's Queryer: the one caller (moveStageTx's bounce arm)
+// holds a board-pool transaction and passes txQ{tx} — reading over
+// s.q() there took a second connection from the same pool (#2535
+// class, found by pkg/lint/txacquire).
+func (s *Service) bounceImplementerGone(ctx context.Context, q Queryer, ws, ref string) bool {
 	if ws == "" || ref == "" {
 		return false
 	}
 	raw := ref
 	if shortid.IsShortIDForm(ref) {
 		var err error
-		raw, err = LookupSessionIDByPhrase(ctx, s.q(), ws, ref)
+		raw, err = LookupSessionIDByPhrase(ctx, q, ws, ref)
 		if err != nil || raw == "" {
 			return false // degraded posture: the ref stays addressable (#1663)
 		}
 	}
 	var marked bool
-	if err := s.q().QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM session_index si
 			WHERE si.workspace_id = $1
