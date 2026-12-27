@@ -1127,7 +1127,8 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 // defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
 // (skipped when the workspace was resized per-workspace —
 // AnnotationCustomResources — so refresh never clobbers a deliberate
-// resize), SecurityLevel, MaxActiveSessions. Storage.StorageClassName is
+// resize), MaxActiveSessions. SecurityLevel is not re-stamped (no
+// setting backs it; settings audit S6 / F16). Storage.StorageClassName is
 // NOT re-applied (the PVC's class is immutable; settings audit S5 / F9).
 // Fields the platform has no opinion on (empty/zero default) are left
 // untouched.
@@ -1272,7 +1273,7 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 // platform defaults — the intent of "refresh compute".
 //
 // The settings service returns schema defaults for unconfigured keys (CPU
-// 500m/4.0, memory 2Gi/16Gi, securityLevel "standard", maxActiveSessions 5 —
+// 500m/4.0, memory 2Gi/16Gi, maxActiveSessions 5 —
 // from schema.go), so refresh converges resources to the platform default even when
 // an admin hasn't explicitly overridden them. Storage (size and class) is
 // never touched: the PVC is provisioned once and both are fixed for its life.
@@ -1292,10 +1293,6 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 		if ok {
 			crd.Spec.Resources = mergeResources(crd.Spec.Resources, r)
 		}
-	}
-
-	if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-		crd.Spec.SecurityLevel = level
 	}
 
 	// Storage class is deliberately NOT re-applied (settings audit S5 /
@@ -1800,13 +1797,6 @@ func (s *Service) enforceStorageClassPin(requested string) error {
 func (s *Service) applyWorkspaceDefaults(ctx context.Context, crd *v1.Workspace) {
 	if s.instanceSettings == nil {
 		return
-	}
-
-	// Security level
-	if crd.Spec.SecurityLevel == "" {
-		if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-			crd.Spec.SecurityLevel = level
-		}
 	}
 
 	// Storage class
