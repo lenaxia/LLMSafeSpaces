@@ -27,6 +27,7 @@ on:
       - 'local/test.sh'
       - 'local/lib/**'
       - 'local/kind-cluster-nightly.yaml'
+      - 'local/postgres-redis.yaml'
       - '.github/workflows/e2e-pr-smoke.yml'
 
 # Per-PR: a new push cancels that PR's previous smoke. A distinct group

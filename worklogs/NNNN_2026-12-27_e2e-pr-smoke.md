@@ -98,3 +98,20 @@ run is green. Record the run link in the PR. Mark it ready.
 - `tests/ghaworkflows/e2e_pr_smoke_test.go` (new)
 - `CHANGELOG.md`
 - `worklogs/NNNN_2026-12-27_e2e-pr-smoke.md` (new)
+
+---
+
+## Addendum: review round 1
+
+- **e2e-pr-smoke-test-98-test-integrity.** The pin now derives the
+  nightly's setup prefix (every step through "Wait for rollout", in
+  order) plus its "Run e2e test suite" step. It requires the smoke's
+  shared steps to equal that list exactly in membership and order, and
+  each step must DeepEqual its nightly counterpart.
+  - Revert demonstration (scratch, restored): deleting "Install
+    cert-manager" from the smoke turns it red with "smoke steps must be
+    exactly the nightly's setup prefix + its test step".
+- **LaneShape** now pins `cancel-in-progress: true` (demonstrated red
+  when flipped to false) and the full trigger-path list.
+  `local/postgres-redis.yaml`, which the lane deploys, is added to the
+  trigger paths.

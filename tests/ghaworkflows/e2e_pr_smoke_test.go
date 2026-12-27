@@ -60,48 +60,64 @@ func TestE2EPRSmoke_SetupIsTheNightlysSetup(t *testing.T) {
 	smoke := loadWorkflow(t, ".github/workflows/e2e-pr-smoke.yml")
 	nightly := loadWorkflow(t, ".github/workflows/e2e-nightly.yml")
 
-	nightSteps := map[string]ghStep{}
-	nightOrder := map[string]int{}
+	// The smoke's shared steps must be EXACTLY the nightly's setup prefix
+	// (every step through "Wait for rollout", in order) followed by the
+	// nightly's "Run e2e test suite". A deleted, added or reordered setup
+	// step goes red, as well as a drifted one.
+	var want []ghStep
 	for _, j := range nightly.Jobs {
-		for i, s := range j.Steps {
-			nightSteps[stepKey(s)] = s
-			nightOrder[stepKey(s)] = i
+		for _, s := range j.Steps {
+			if len(want) > 0 && stepKey(want[len(want)-1]) == "Wait for rollout" {
+				break
+			}
+			want = append(want, s)
+		}
+		for _, s := range j.Steps {
+			if stepKey(s) == "Run e2e test suite" {
+				want = append(want, s)
+			}
 		}
 	}
+	if len(want) < 2 || stepKey(want[len(want)-2]) != "Wait for rollout" || stepKey(want[len(want)-1]) != "Run e2e test suite" {
+		t.Fatalf("could not derive the nightly's setup prefix + test step (got %d steps)", len(want))
+	}
 	smokeOnly := map[string]bool{"Dump cluster state on failure": true, "Teardown": true}
-
 	job, ok := smoke.Jobs["smoke"]
 	if !ok {
 		t.Fatalf("e2e-pr-smoke.yml must define the smoke job")
 	}
-	last := -1
-	var names []string
+	var got []ghStep
 	for _, s := range job.Steps {
-		k := stepKey(s)
-		names = append(names, k)
-		if smokeOnly[k] {
-			continue
+		if !smokeOnly[stepKey(s)] {
+			got = append(got, s)
 		}
-		n, ok := nightSteps[k]
-		if !ok {
-			t.Errorf("smoke step %q has no nightly counterpart: the smoke must reuse the nightly's setup, not invent its own", k)
-			continue
-		}
-		if !reflect.DeepEqual(s, n) {
-			t.Errorf("smoke step %q drifted from e2e-nightly.yml. Copy the nightly step verbatim.\nsmoke:   %+v\nnightly: %+v", k, s, n)
-		}
-		if nightOrder[k] < last {
-			t.Errorf("smoke step %q is out of the nightly's order", k)
-		}
-		last = nightOrder[k]
 	}
-	for _, must := range []string{"Create kind cluster", "Build and load images", "Helm install LLMSafeSpaces", "Wait for rollout", "Run e2e test suite"} {
+	if len(got) != len(want) {
+		var gk, wk []string
+		for _, s := range got {
+			gk = append(gk, stepKey(s))
+		}
+		for _, s := range want {
+			wk = append(wk, stepKey(s))
+		}
+		t.Fatalf("smoke steps must be exactly the nightly's setup prefix + its test step.\nsmoke:   %q\nnightly: %q", gk, wk)
+	}
+	for i := range want {
+		if stepKey(got[i]) != stepKey(want[i]) {
+			t.Errorf("step %d: smoke has %q where the nightly has %q (order or membership drift)", i, stepKey(got[i]), stepKey(want[i]))
+			continue
+		}
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("smoke step %q drifted from e2e-nightly.yml. Copy the nightly step verbatim.\nsmoke:   %+v\nnightly: %+v", stepKey(got[i]), got[i], want[i])
+		}
+	}
+	for _, k := range []string{"Dump cluster state on failure", "Teardown"} {
 		found := false
-		for _, n := range names {
-			found = found || n == must
+		for _, s := range job.Steps {
+			found = found || stepKey(s) == k
 		}
 		if !found {
-			t.Errorf("smoke must run %q", must)
+			t.Errorf("smoke must keep its own %q step", k)
 		}
 	}
 	if !reflect.DeepEqual(smoke.Env, nightly.Env) {
@@ -120,7 +136,8 @@ func TestE2EPRSmoke_LaneShape(t *testing.T) {
 	for _, p := range paths {
 		joined += p.(string) + " "
 	}
-	for _, want := range []string{"api/**", "controller/**", "cmd/workspace-agentd/**", "pkg/**", "helm/**", "local/test.sh", ".github/workflows/e2e-pr-smoke.yml"} {
+	for _, want := range []string{"api/**", "controller/**", "cmd/workspace-agentd/**", "pkg/**", "helm/**", "runtimes/**",
+		"local/test.sh", "local/lib/**", "local/kind-cluster-nightly.yaml", "local/postgres-redis.yaml", ".github/workflows/e2e-pr-smoke.yml"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("smoke paths must include %q (a stack change that skips the smoke is the four-month-red class)", want)
 		}
@@ -128,6 +145,9 @@ func TestE2EPRSmoke_LaneShape(t *testing.T) {
 	group, _ := smoke.Concurrency["group"].(string)
 	if group == "" || group == "e2e-nightly" || !strings.Contains(group, "pull_request.number") {
 		t.Errorf("concurrency group %q must be per-PR and distinct from e2e-nightly's global group (cancel-in-progress there would cancel the scheduled run)", group)
+	}
+	if cip, _ := smoke.Concurrency["cancel-in-progress"].(bool); !cip {
+		t.Errorf("smoke concurrency must cancel-in-progress (a superseded push's smoke is waste on a congested runner pool)")
 	}
 	if smoke.Permissions["contents"] != "read" || len(smoke.Permissions) != 1 {
 		t.Errorf("smoke token must be contents: read only, got %v", smoke.Permissions)
