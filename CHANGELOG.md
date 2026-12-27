@@ -5,6 +5,28 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Five kind-backed failure journeys in e2e-nightly
+  (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
+  the error state the user sees:
+  - J1: a pod refused by the tenant-quota admission webhook (status
+    message plus the `PodCreateFailed` condition; `sessions/new` returns
+    422 `workspace_pod_refused`).
+  - J2: workspace-limit exceeded on create (429 `workspace quota
+    exceeded`, and the list does not grow).
+  - J3: an OOM kill mid-turn (the interrupted turn reports an error; the
+    workspace returns to Active and answers again).
+  - J4: a persistent provider 503 (`provider_error` with the upstream
+    text) and a hung provider (the user's abort ends the turn as
+    `aborted`).
+  - J5: cross-user actions (403 `workspace access denied`, no list leak,
+    the owner's workspace intact).
+  The nightly install now enables the tenant-quota pod webhook at
+  32768Mi per tenant.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
