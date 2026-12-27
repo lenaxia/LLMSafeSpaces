@@ -15,6 +15,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `us2-kind-red`). Each later red run comments there with the failed
   steps and a streak count, and the first green run closes it. Both lanes
   had been red since 2026-08-27 with no issue filed.
+### Fixed
+
+- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
+  Workspace CRD default, every workspace created without an explicit
+  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
+  52136024791 failed this way: test.sh Test 4 never reached Active, and
+  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
+  points the installed CRD's default at the node architecture after the
+  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
+  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
+  production default are unchanged.
+
+### Changed
+
+- The Go build cache moved to the workspace PVC. `GOCACHE` is now
+  `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
+  memory-backed `/sandbox-cache` volume is gone. Its tmpfs pages were
+  charged to the pod's memory and never reclaimed, so a warm cache kept
+  the workspace above its memory request, which made it a likely
+  eviction target under node pressure. Builds also failed with `ENOSPC`
+  once the cache reached a quarter of the memory limit. A warm cache now
+  survives suspend/resume. agentd bounds the cache to
+  `min(PVC size / 5, 8Gi)` by deleting the least recently used entries
+  (never entries used in the last 2 hours). The disk-pressure notice now
+  tells the agent that `go clean -cache` is safe.
+
+### Removed
+
+- Helm `controller.workspaceBuildCacheSizeLimit` and the controller flag
+  `--workspace-build-cache-size-limit`. They sized the tmpfs cache volume,
+  which no longer exists.
 
 ## [0.44.79] - 2026-12-27
 
@@ -127,6 +158,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no fire, a `skipped` row is written at the tick's time with
   `{"reason":"tick_not_fired"}`. The tick is still not re-run (at most once,
   as for missed ticks), and the row does not count toward auto-disable.
+- A Valkey command failing mid-delivery can no longer drop an accepted
+  prompt from the outbox (coverage audit L6). The outbox moves an entry
+  between its queue and its staging list by copying first and removing
+  second, so a crash between the two steps leaves a duplicate, never a
+  loss. But the copy's result was never checked. If the copy failed and the
+  removal succeeded, the entry was in neither list. This happened in three
+  places: the stage-out before a send (lost if the API then died during the
+  send), the restore after a failed send (lost outright), and boot recovery.
+  The removal now runs only after its copy succeeded, and an entry left
+  staged is requeued by recovery. Each abandoned move increments the new
+  `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
+  counter. A `restore`/`recover` increment means an entry waits in staging
+  until the next API start.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission

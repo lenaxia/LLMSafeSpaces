@@ -81,19 +81,6 @@ type WorkspaceReconciler struct {
 	// controller.workspaceTerminationGraceSeconds.
 	WorkspaceTerminationGraceSeconds int64
 
-	// BuildCacheSizeLimit (#2420) overrides the CEILING of the derived
-	// build-cache tmpfs bound. The bound itself is min
-	// (memoryLimit/4, ceiling — ceiling default 8Gi): tmpfs pages
-	// charge the container's memory cgroup, so the fraction keeps
-	// cache growth alone strictly below the OOM threshold no matter
-	// what the knob says — the operator dial can LOWER the fleet-wide
-	// ceiling but never lift the bound past the fraction, keeping the
-	// #2420 invariant (the build fails ENOSPC, the pod survives)
-	// undialable-away. Empty = the default 8Gi ceiling. Sourced from
-	// --workspace-build-cache-size-limit / Helm
-	// controller.workspaceBuildCacheSizeLimit.
-	BuildCacheSizeLimit string
-
 	// ExplicitLimitsReady reports whether the one-time legacy-limits
 	// migration (limits_backfill.go) has completed. While it returns
 	// false, the Creating phase backfills the legacy limit into any CR

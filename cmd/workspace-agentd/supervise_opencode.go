@@ -111,6 +111,9 @@ func runSuperviseOpencodeCommand(_ []string) int {
 	// PID 1. Same #904 machinery the mux-serving agentd modes run
 	// (server.go); the supervisor owns these reaps in sidecar topology.
 	go pkgOrphanReaper.run(rootCtx)
+	// The PVC-backed Go build cache's size bound (gocache_trim.go):
+	// the supervisor is the uid-1000 process with the RW $HOME view.
+	go runGoCacheTrimmer(rootCtx)
 
 	proc, adapter := newSupervisorProcess(rootCtx)
 	proc.start()
