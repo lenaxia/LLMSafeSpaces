@@ -99,4 +99,4 @@ See the PR body for the born-red evidence and command outputs.
 - pkg/workflows/spec.go
 - .github/workflows/ci.yml (the real-binary title/parent pin step)
 - frontend/src/components/layout/Sidebar.workers.test.tsx
-- worklogs/NNNN_2026-12-27_session-titles-and-subagent-nesting.md
+- worklogs/1511_2026-12-27_session-titles-and-subagent-nesting.md
