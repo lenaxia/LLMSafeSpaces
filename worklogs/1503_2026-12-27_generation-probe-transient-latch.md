@@ -100,4 +100,4 @@ None. The live pod stays V1-latched until its agentd restarts. Its pending form 
 - `cmd/workspace-agentd/server_generation_test.go`
 - `cmd/workspace-agentd/sessionstate/presence.go`
 - `cmd/workspace-agentd/sessionstate/presence_unaccounted_internal_test.go` (new)
-- `worklogs/NNNN_2026-12-27_generation-probe-transient-latch.md`
+- `worklogs/1503_2026-12-27_generation-probe-transient-latch.md`

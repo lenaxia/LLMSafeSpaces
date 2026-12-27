@@ -78,4 +78,4 @@ None.
 - `pkg/agent/opencode/translate.go`
 - `pkg/agent/opencode/v2_message_error_test.go` (new)
 - `pkg/agent/opencode/provider429_pins_test.go`
-- `worklogs/NNNN_2026-12-27_v2-message-error-record.md`
+- `worklogs/1504_2026-12-27_v2-message-error-record.md`
