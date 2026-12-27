@@ -2265,7 +2265,7 @@
   <a href="#crds" class="md-nav__link">
     <span class="md-ellipsis">
       
-        crds
+        CRDs
       
     </span>
   </a>
@@ -2365,17 +2365,6 @@
     <span class="md-ellipsis">
       
         networkPolicy (Epic 17 G16)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#kyverno" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        kyverno
       
     </span>
   </a>
@@ -2849,7 +2838,7 @@
   <a href="#crds" class="md-nav__link">
     <span class="md-ellipsis">
       
-        crds
+        CRDs
       
     </span>
   </a>
@@ -2949,17 +2938,6 @@
     <span class="md-ellipsis">
       
         networkPolicy (Epic 17 G16)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#kyverno" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        kyverno
       
     </span>
   </a>
@@ -3201,6 +3179,18 @@
 <td>int</td>
 <td><code>2</code></td>
 <td>Number of API replicas. Stateless — no sticky sessions required. Bump to scale.</td>
+</tr>
+<tr>
+<td><code>api.opencodeV2Delivery</code></td>
+<td>bool</td>
+<td><code>true</code></td>
+<td>Renders <code>OPENCODE_V2_DELIVERY</code> ("1"/"0") — V2 inboard delivery (design 0052). An <code>api.extraEnv</code> entry of the same name wins.</td>
+</tr>
+<tr>
+<td><code>api.agentdStateAuthority</code></td>
+<td>bool</td>
+<td><code>true</code></td>
+<td>Renders <code>AGENTD_STATE_AUTHORITY</code> ("1"/"0") — the agentd session-state authority (design 0055). Requires <code>api.opencodeV2Delivery</code>; the render fails otherwise.</td>
 </tr>
 <tr>
 <td><code>api.image.repository</code></td>
@@ -3464,8 +3454,8 @@
 <tr>
 <td><code>api.config.security.allowedOrigins</code></td>
 <td>list</td>
-<td><code>["https://safespace.thekao.cloud"]</code></td>
-<td>CORS allow-list. <strong>Replace with your own origin in production.</strong></td>
+<td><code>[]</code></td>
+<td>CORS allow-list. <strong>Required when <code>frontend.enabled</code> is true</strong> — the render fails on an empty list (the env spelling <code>LLMSAFESPACES_SECURITY_ALLOWEDORIGINS</code> via <code>api.extraEnv</code> also satisfies it).</td>
 </tr>
 <tr>
 <td><code>api.config.security.allowCredentials</code></td>
@@ -3759,25 +3749,8 @@
 </tr>
 </tbody>
 </table>
-<h2 id="crds"><code>crds</code><a class="headerlink" href="#crds" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Key</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>crds.install</code></td>
-<td>bool</td>
-<td><code>true</code></td>
-<td>Install CRDs from the chart's <code>crds/</code> directory. <strong>Set <code>false</code> and manage CRDs out-of-band in production</strong> — Helm 3 does not upgrade CRDs in <code>crds/</code>.</td>
-</tr>
-</tbody>
-</table>
+<h2 id="crds">CRDs<a class="headerlink" href="#crds" title="Permanent link">&para;</a></h2>
+<p>There is no values toggle (the former <code>crds.install</code> key was read by no template). Helm 3 installs <code>crds/</code> on first install and never upgrades it; to manage CRDs out-of-band, install with <code>helm install --skip-crds</code> and apply <code>helm/crds/</code> yourself before every upgrade.</p>
 <h2 id="externalsecret"><code>externalSecret</code><a class="headerlink" href="#externalsecret" title="Permanent link">&para;</a></h2>
 <p>The chart creates a Secret with DB/Redis/JWT/master credentials. All auto-generated as 32-char random strings on first install (G26 fix) when left empty.</p>
 <table>
@@ -4262,25 +4235,6 @@
 </span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">127.0.0.0/8</span><span class="w">       </span><span class="c1"># loopback</span>
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">224.0.0.0/4</span><span class="w">       </span><span class="c1"># multicast</span>
 </span></code></pre></div>
-<h2 id="kyverno"><code>kyverno</code><a class="headerlink" href="#kyverno" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Key</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>kyverno.enabled</code></td>
-<td>bool</td>
-<td><code>false</code></td>
-<td>Deploy Kyverno admission policies (deferred). Requires Kyverno installed in the cluster.</td>
-</tr>
-</tbody>
-</table>
 <h2 id="serviceaccount"><code>serviceAccount</code><a class="headerlink" href="#serviceaccount" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -4514,8 +4468,8 @@
 <tr>
 <td><code>frontend.enabled</code></td>
 <td>bool</td>
-<td><code>false</code></td>
-<td>Deploy the frontend.</td>
+<td><code>true</code></td>
+<td>Deploy the frontend. Requires <code>api.config.security.allowedOrigins</code>.</td>
 </tr>
 <tr>
 <td><code>frontend.replicaCount</code></td>
@@ -4594,20 +4548,14 @@
 <tr>
 <td><code>mcp.enabled</code></td>
 <td>bool</td>
-<td><code>true</code></td>
-<td>Deploy the MCP server.</td>
+<td><code>false</code></td>
+<td>Deploy the MCP server (the default image is not published).</td>
 </tr>
 <tr>
 <td><code>mcp.replicaCount</code></td>
 <td>int</td>
 <td><code>1</code></td>
 <td></td>
-</tr>
-<tr>
-<td><code>mcp.transport</code></td>
-<td>string</td>
-<td><code>"sse"</code></td>
-<td><code>sse</code> (HTTP SSE) or <code>stdio</code> (sidecar/subprocess).</td>
 </tr>
 <tr>
 <td><code>mcp.service.type</code> / <code>port</code></td>
@@ -4884,7 +4832,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="September 24, 2026 16:21:22 UTC"><span class="timeago" datetime="2026-09-24T16:21:22+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="September 24, 2026 16:21:22 UTC">2026-09-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 27, 2026 11:45:11 UTC"><span class="timeago" datetime="2026-12-27T11:45:11+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 27, 2026 11:45:11 UTC">2026-12-27</span>
   </span>
 
     
