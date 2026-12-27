@@ -16,7 +16,7 @@
         <link rel="prev" href="../configuration/">
       
       
-        <link rel="next" href="../networking/">
+        <link rel="next" href="../workspace-sizing/">
       
       
         
@@ -798,6 +798,8 @@
       
         
       
+        
+      
     
     
     
@@ -1094,6 +1096,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workspace-sizing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Workspace Sizing (CPU/Memory)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -2686,12 +2716,12 @@ discipline.</p>
 <p>A PVC's size is set once at creation. Changing <code>defaultStorageSize</code> does not affect existing PVCs. Online PVC expansion is not implemented in the controller; if you need to grow a workspace, create a new one and migrate.</p>
 </div>
 <h3 id="resource-caps">Resource caps<a class="headerlink" href="#resource-caps" title="Permanent link">&para;</a></h3>
-<p>The webhook also caps CPU and memory requests so a workspace can't request absurd resources and stay <code>Pending</code> forever:</p>
+<p>CPU and memory (guaranteed and maximum, the packing ratio, eviction under node pressure, the caps and per-workspace resize) are covered in <a href="../workspace-sizing/">Workspace sizing</a>. The caps that bound them are:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">webhooks</span><span class="p">:</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">maxWorkspaceCPUMillicores</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16000</span><span class="w">   </span><span class="c1"># 16 cores</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">maxWorkspaceMemoryMi</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65536</span><span class="w">        </span><span class="c1"># 64 GiB</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">maxWorkspaceCPUMillicores</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16000</span><span class="w">   </span><span class="c1"># 16 cores — guaranteed AND maximum CPU</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">maxWorkspaceMemoryMi</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65536</span><span class="w">        </span><span class="c1"># 64 GiB — guaranteed AND maximum memory</span>
 </span></code></pre></div>
-<p>Set <code>0</code> to disable each cap individually.</p>
+<p>Set <code>0</code> to disable each cap individually. The same values reach the API, which rejects over-cap creates, resizes and settings saves with a 422.</p>
 <h3 id="sizing-worksheet">Sizing worksheet<a class="headerlink" href="#sizing-worksheet" title="Permanent link">&para;</a></h3>
 <p>When planning capacity for N tenants with the default quotas:</p>
 <table>
@@ -2711,16 +2741,16 @@ discipline.</p>
 <td>2.2 TiB</td>
 </tr>
 <tr>
-<td>CPU request</td>
-<td>~500m (typical)</td>
+<td>CPU guaranteed (request)</td>
+<td>500m (default)</td>
 <td>7.5 cores</td>
 <td>75 cores</td>
 </tr>
 <tr>
-<td>Memory request</td>
-<td>~1 GiB (typical)</td>
-<td>15 GiB</td>
-<td>150 GiB</td>
+<td>Memory guaranteed (request)</td>
+<td>2 GiB (default)</td>
+<td>30 GiB</td>
+<td>300 GiB</td>
 </tr>
 </tbody>
 </table>
@@ -2901,7 +2931,7 @@ discipline.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 20, 2026 10:13:47 UTC"><span class="timeago" datetime="2026-12-20T10:13:47+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 20, 2026 10:13:47 UTC">2026-12-20</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 27, 2026 18:55:07 UTC"><span class="timeago" datetime="2026-12-27T18:55:07+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 27, 2026 18:55:07 UTC">2026-12-27</span>
   </span>
 
     
