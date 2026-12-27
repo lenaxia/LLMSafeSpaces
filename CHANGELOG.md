@@ -95,6 +95,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rotate-kek` no longer overwrites a credential that changes while the
+  rotation runs (coverage audit L2). The runbook calls the rotation
+  zero-downtime, with the API live, but the re-wrap was a blind
+  `UPDATE … WHERE id = $3`: an API update landing between the CLI's read and
+  its write was replaced by the re-wrapped *old* plaintext, silently losing
+  the new secret. The re-wrap is now a compare-and-swap on the ciphertext the
+  CLI read. A changed row is left untouched and reported as failed with
+  `row changed concurrently since it was listed; not overwritten — re-run the
+  rotation to re-wrap it`; it is still below the target version, so a plain
+  re-run rotates it.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission
