@@ -29,12 +29,32 @@ export interface SchemaResponse {
   schemaVersion: number;
 }
 
+/** POST /admin/workspaces/apply-defaults response (settings audit S2). */
+export interface ApplyWorkspaceDefaultsResult {
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  failed: { workspaceId: string; error: string }[];
+  applied: {
+    autoSuspendEnabled: boolean;
+    idleTimeoutSeconds: number;
+    ttlSecondsAfterSuspended: number;
+    cpu: string;
+    memory: string;
+  };
+}
+
 export const settingsApi = {
   // Admin (instance) settings
   getAdminSettings: () => api.get<SettingsResponse>("/admin/settings"),
   getAdminSchema: () => api.get<SchemaResponse>("/admin/settings/schema"),
   setAdminSetting: (key: string, value: unknown) =>
     api.put<{ key: string; value: unknown }>(`/admin/settings/${key}`, { value }),
+
+  // Re-stamp the current auto-suspend / TTL / CPU / memory defaults onto
+  // every existing (non-terminal) workspace (settings audit S2).
+  applyWorkspaceDefaults: () =>
+    api.post<ApplyWorkspaceDefaultsResult>("/admin/workspaces/apply-defaults"),
 
   // Admin email test-send (US-49.4)
   testEmailSend: (to: string) =>

@@ -112,8 +112,16 @@ type WorkspaceEgressRule struct {
 
 // WorkspaceAutoSuspend configures automatic workspace suspension after idle.
 type WorkspaceAutoSuspend struct {
+	// Enabled is serialized WITHOUT omitempty (settings audit F2,
+	// tsk-gusty-shanty-upholds): with omitempty an explicit false was
+	// dropped on the wire and the CRD's structural `default: true`
+	// restored it, so workspace.autoSuspend.enabled=false never took
+	// effect. The default still applies when the whole block (or the
+	// key, for non-Go writers like kubectl manifests) is omitted.
+	// Go writers constructing this struct MUST set Enabled explicitly:
+	// the zero value now means "disabled" on the wire.
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled bool `json:"enabled"`
 	// +kubebuilder:default=86400
 	// +kubebuilder:validation:Minimum=1
 	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
@@ -463,6 +471,15 @@ const (
 	// proceeds. It never gates the explicit owner suspend — Spec.Suspend
 	// is honored regardless of board state.
 	WorkspaceConditionIdleSuspendDeferred WorkspaceConditionType = "IdleSuspendDeferred"
+	// WorkspaceConditionTTLDeletionDeferred (settings audit S2 / F11,
+	// tsk-gusty-shanty-upholds) is True while a Suspended workspace's
+	// elapsed TTL deletion (Terminating deletes the PVC — all workspace
+	// data) is held back because the board still has pending work
+	// targeting it, or the board answer is unavailable. Reasons reuse the
+	// idle-suspend veto's: PendingBoardWork (counts in Message) and
+	// SourceUnavailable. Cleared when the deletion proceeds, the
+	// workspace resumes, or its TTL is removed.
+	WorkspaceConditionTTLDeletionDeferred WorkspaceConditionType = "TTLDeletionDeferred"
 	// WorkspaceConditionBootReady reports the platform boot phase
 	// (design 0051 sidecar migration, step 1): init-fs, bootstrap, and
 	// materialize as executed by the platform containers. False with

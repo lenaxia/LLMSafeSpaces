@@ -293,6 +293,38 @@ type UpdateWorkspaceResourcesRequest struct {
 	ResetToDefaults bool    `json:"resetToDefaults,omitempty"`
 }
 
+// ApplyWorkspaceDefaultsResult is the response of the admin
+// POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3):
+// the current instance defaults for auto-suspend, TTL and CPU/memory were
+// re-stamped onto every non-terminal workspace.
+type ApplyWorkspaceDefaultsResult struct {
+	// Updated counts workspaces whose spec changed.
+	Updated int `json:"updated"`
+	// Unchanged counts workspaces already at the current defaults (no write).
+	Unchanged int `json:"unchanged"`
+	// Skipped counts terminal workspaces (Terminating/Terminated/deleting).
+	Skipped int `json:"skipped"`
+	// Failed lists per-workspace write failures; the rest still applied.
+	Failed []ApplyWorkspaceDefaultsFailure `json:"failed"`
+	// Applied echoes the defaults that were stamped.
+	Applied AppliedWorkspaceDefaults `json:"applied"`
+}
+
+// ApplyWorkspaceDefaultsFailure names one workspace the re-stamp could not write.
+type ApplyWorkspaceDefaultsFailure struct {
+	WorkspaceID string `json:"workspaceId"`
+	Error       string `json:"error"`
+}
+
+// AppliedWorkspaceDefaults is the settings snapshot an apply-defaults run stamped.
+type AppliedWorkspaceDefaults struct {
+	AutoSuspendEnabled       bool   `json:"autoSuspendEnabled"`
+	IdleTimeoutSeconds       int64  `json:"idleTimeoutSeconds"`
+	TTLSecondsAfterSuspended int64  `json:"ttlSecondsAfterSuspended"`
+	CPU                      string `json:"cpu"`
+	Memory                   string `json:"memory"`
+}
+
 // BindHarnessRequest is the body for PUT /workspaces/:id/harness — the
 // explicit bind of an UNBOUND workspace's harness (owner ruling
 // 2026-11-16: bind-once). On an already-bound workspace the same value

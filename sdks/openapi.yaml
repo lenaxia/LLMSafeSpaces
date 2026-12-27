@@ -9726,6 +9726,70 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "502":
           description: Workspace unreachable
+  /admin/workspaces/apply-defaults:
+    post:
+      tags: [admin]
+      summary: Apply current workspace defaults to existing workspaces (admin)
+      description: >-
+        Re-stamps the current instance defaults workspace.autoSuspend.enabled,
+        workspace.autoSuspend.idleTimeoutMinutes, workspace.ttlDaysAfterSuspended
+        and workspace.defaultResources.{cpu,memory} onto every non-terminal
+        workspace (these settings are otherwise copied at create only).
+        Auto-suspend and TTL take effect on the next controller reconcile;
+        CPU/memory apply at each workspace's next pod start (no pod is
+        restarted). Lowering the TTL makes every workspace already suspended
+        longer than the new value eligible for deletion at once (subject to the
+        pending-board-work hold). Storage class is never rewritten. A partial run is 200 with
+        the per-workspace failures listed; audit insert is best-effort.
+      operationId: adminApplyWorkspaceDefaults
+      responses:
+        "200":
+          description: Defaults applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unchanged, skipped, failed, applied]
+                properties:
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+                  skipped:
+                    type: integer
+                    description: Terminating, Terminated or deletion-marked workspaces
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      required: [workspaceId, error]
+                      properties:
+                        workspaceId:
+                          type: string
+                        error:
+                          type: string
+                  applied:
+                    type: object
+                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, memory]
+                    properties:
+                      autoSuspendEnabled:
+                        type: boolean
+                      idleTimeoutSeconds:
+                        type: integer
+                        format: int64
+                      ttlSecondsAfterSuspended:
+                        type: integer
+                        format: int64
+                      cpu:
+                        type: string
+                      memory:
+                        type: string
+        "404":
+          description: Not an admin (AdminGuard hides admin routes)
+        "500":
+          description: Settings unreadable or workspace list failed; nothing was written
+        "503":
+          description: Instance settings or workspace service unavailable
   /admin/workspaces/{workspaceId}/sessions/{sessionId}/force-abort:
     post:
       tags: [admin]
