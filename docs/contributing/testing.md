@@ -1,6 +1,6 @@
 # Testing
 
-Testing is the foundation of the project's quality bar. [Rule 0 (TDD)](rules.md#rule-0-test-driven-development-tdd) is mandatory, the cover floor is enforced in CI, and the `-race` flag is always on. This page covers the workflow, patterns, helpers, and the different test tiers.
+Testing is the foundation of the project's quality bar. [Rule 0 (TDD)](rules.md#rule-0-test-driven-development-tdd) is mandatory, the coverage policy (total, per-package and delta floors) is enforced in CI, and the `-race` flag is always on. This page covers the workflow, patterns, helpers, and the different test tiers.
 
 ## TDD workflow
 
@@ -80,19 +80,24 @@ Each case is named, so failures point at the exact scenario. Add cases for happy
 - Database tests use `go-sqlmock` — no real Postgres needed for unit tests.
 - Redis tests use `miniredis` — an in-memory Redis that's fast and deterministic.
 
-## Cover floor
+## Coverage policy
 
-The project enforces a **50% coverage floor** in CI. Coverage below 50% fails the build.
+CI measures coverage on a **combined profile**: the `-short` unit lane merged with the PG integration lane, the envtest lane, the board suite and the real-binary (pinned opencode) lane. A block counts as covered when any lane ran it. The policy is in [`.github/coverage-policy.yaml`](https://github.com/lenaxia/llmsafespaces/blob/main/.github/coverage-policy.yaml). The `cmd/covgate` CLI enforces it; its logic and tests are in `pkg/covgate`.
 
-```bash
-# Run tests with coverage
-make cover
+| Check | Job (`ci.yml`) | Fails when |
+|---|---|---|
+| Total floor | `coverage-gate` | combined statement coverage < `total.stmt` (68% at introduction) |
+| Per-package floors | `coverage-gate` | a critical package's combined statement or error-branch coverage is below its floor |
+| Delta | `coverage-delta` | the PR **touches** a critical package and lowers its combined statement coverage by more than `deltaMaxDrop` (1 pt) against the base commit |
+| Ratchet | `coverage-ratchet.yml` (monthly bot PR) | — it raises every floor to `max(floor, main − ratchetSlack)` |
 
-# Or directly
-go test -timeout 90s -race -cover ./...
-```
+**Error-branch coverage** is the share of cover blocks that return or construct an error, or write a 4xx/5xx response, that some lane executed. It is a heuristic over cover blocks (the coverage audit's `errpaths.py`, ported to Go), not a parser. Generated `.pb.go` files and mocks are excluded. Statement coverage overstates failure-path coverage by 35 to 55 points in most core packages, so the critical packages carry an error-branch floor as well.
 
-50% is a floor, not a target. Critical paths (auth, secret handling, the proxy) should be well above it. The floor exists to catch regressions in coverage, not to license low coverage elsewhere.
+The `coverage-gate` step summary shows every package's combined and `-short`-only numbers. Use it to see what an integration lane adds. The PG and envtest coverage lanes (`coverage-pg`, `coverage-envtest`) re-run the `go test` commands of `secrets-integration.yml` and `envtest.yml`, read from those files at run time. A new step in either workflow is therefore measured automatically.
+
+Locally, `make cover-floor` runs the `-short` lane and checks its total against the total floor. The combined total is never lower, so passing locally means the total floor passes in CI. The per-package floors need the integration lanes and are checked only in CI.
+
+A floor is a floor, not a target. The per-package floors start at `min(audit target, measured − 2)` and only the ratchet raises them. Lowering one is a reviewed edit to the policy file.
 
 ## Integration tests
 
@@ -208,7 +213,7 @@ CI runs the full suite on every push to `main` and on every PR:
 ```bash
 go test -timeout 90s -race ./...
 make lint
-make cover   # enforces the 50% floor
+make cover-floor   # the -short total against the total floor (.github/coverage-policy.yaml)
 ```
 
 CI also builds and pushes images to `ghcr.io/lenaxia/llmsafespaces/{api,controller,base,frontend}:dev` on every push to `main` (see `.github/workflows/ci.yml`).

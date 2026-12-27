@@ -1,0 +1,138 @@
+# Coverage policy — enforced by the "Coverage gate" job in
+# .github/workflows/ci.yml (cmd/covgate; logic and tests in pkg/covgate).
+#
+# All numbers are percent of the COMBINED profile: the -short unit lane
+# merged with the PG integration, envtest, board-suite and real-binary
+# lanes (a block is covered when any lane executed it). Error-branch
+# coverage is the coverage audit's errpaths.py heuristic (blocks that
+# return/construct an error or write a 4xx/5xx), ported to Go.
+#
+# - total.stmt: total statement floor.
+# - groups[].stmt / .err: per-critical-package floors (01-matrix.md §6.3).
+#   targetStmt/targetErr are the audit's proposed floors; the enforced
+#   floor started at min(target, measured - ratchetSlack).
+# - ratchetSlack: .github/workflows/coverage-ratchet.yml (monthly bot PR)
+#   raises every floor to max(floor, main - ratchetSlack). Floors never
+#   go down automatically; lowering one is a reviewed edit to this file.
+# - deltaMaxDrop: the "Coverage delta" job fails a PR that lowers a
+#   TOUCHED group's combined statement coverage by more than this.
+#
+# This file is rewritten by "covgate ratchet"; comments below this
+# header are not preserved.
+deltaMaxDrop: 1
+groups:
+- err: 0
+  name: pkg/board
+  packages:
+  - pkg/board
+  stmt: 0
+  targetErr: 50
+  targetStmt: 75
+- err: 0
+  name: pkg/secrets
+  packages:
+  - pkg/secrets
+  stmt: 0
+  targetErr: 60
+  targetStmt: 80
+- err: 0
+  name: api/internal/services/keyrewrap
+  packages:
+  - api/internal/services/keyrewrap
+  stmt: 0
+  targetErr: 60
+  targetStmt: 80
+- err: 0
+  name: cmd/rotate-kek
+  packages:
+  - cmd/rotate-kek
+  stmt: 0
+  targetErr: 60
+  targetStmt: 80
+- err: 0
+  name: cmd/migrate-kek
+  packages:
+  - cmd/migrate-kek
+  stmt: 0
+  targetErr: 60
+  targetStmt: 80
+- err: 0
+  name: controller/internal/workspace
+  packages:
+  - controller/internal/workspace
+  stmt: 0
+  targetErr: 50
+  targetStmt: 85
+- err: 0
+  name: controller/internal/webhooks
+  packages:
+  - controller/internal/webhooks
+  stmt: 0
+  targetErr: 50
+  targetStmt: 85
+- err: 0
+  name: cmd/workspace-agentd
+  packages:
+  - cmd/workspace-agentd
+  stmt: 0
+  targetErr: 50
+  targetStmt: 80
+- err: 0
+  name: pkg/agent/opencode
+  packages:
+  - pkg/agent/opencode
+  stmt: 0
+  targetErr: 45
+  targetStmt: 80
+- err: 0
+  name: pkg/agent/pi
+  packages:
+  - pkg/agent/pi
+  stmt: 0
+  targetErr: 45
+  targetStmt: 80
+- err: 0
+  name: pkg/mcp
+  packages:
+  - pkg/mcp
+  stmt: 0
+  targetErr: 50
+  targetStmt: 80
+- err: 0
+  name: api/internal/handlers/mcp*
+  files:
+  - api/internal/handlers/mcp*.go
+  stmt: 0
+  targetErr: 50
+  targetStmt: 80
+- err: 0
+  name: api/internal/services/auth
+  packages:
+  - api/internal/services/auth
+  stmt: 0
+  targetErr: 55
+  targetStmt: 80
+- err: 0
+  name: api/internal/services/sso
+  packages:
+  - api/internal/services/sso
+  stmt: 0
+  targetErr: 55
+  targetStmt: 80
+- err: 0
+  name: api/internal/services/passkey
+  packages:
+  - api/internal/services/passkey
+  stmt: 0
+  targetErr: 55
+  targetStmt: 80
+- err: 0
+  name: api/internal/handlers
+  packages:
+  - api/internal/handlers
+  stmt: 0
+  targetErr: 50
+  targetStmt: 80
+ratchetSlack: 2
+total:
+  stmt: 68

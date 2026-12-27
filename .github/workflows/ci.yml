@@ -299,22 +299,12 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -1
 
-      # Hard floor: 50% (current is 51.5% as of worklog 0101). The floor
-      # is INTENTIONALLY a hair below current to absorb noise from
-      # generated mocks; raise it deliberately as coverage grows.
-      - name: Enforce coverage floor (50%)
-        run: |
-          set -euo pipefail
-          total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}' | tr -d '%')
-          # Use awk for floating-point comparison (bash can't do < for floats)
-          if awk -v t="$total" 'BEGIN { exit !(t < 50) }'; then
-            echo "FAIL: total coverage ${total}% is below the 50.0% floor."
-            echo "If you removed tests, please revisit. If you added uncovered"
-            echo "code, write tests. The floor lives in .github/workflows/ci.yml"
-            echo "and exists to make coverage regressions visible."
-            exit 1
-          fi
-          echo "OK: total coverage ${total}% (floor 50.0%)"
+      # The total floor (and the per-critical-package floors) moved to the
+      # coverage-gate job below: it enforces them on the COMBINED profile
+      # (this lane merged with the PG integration, envtest, board-suite
+      # and real-binary lanes), with the floors in
+      # .github/coverage-policy.yaml. This lane's own total is a lower
+      # bound of the combined one (`make cover-floor` checks it locally).
 
       - name: Upload coverage profile
         uses: actions/upload-artifact@v7
@@ -323,11 +313,9 @@ jobs:
           path: coverage.out
           retention-days: 7
 
-      # The PR-vs-base coverage comparison and the PR comment it produced
-      # used to run here, serially re-running the entire test suite at the
-      # merge-base commit (~5min) inside this job. That re-run now lives in
-      # the coverage-delta job below, which consumes this artifact and
-      # blocks nothing.
+      # The PR-vs-base coverage comparison lives in the coverage-delta
+      # job below; it compares the combined summary of this run with the
+      # base commit's main-run summary (no base re-run).
 
       - name: Run go vet
         run: go vet ./...
@@ -335,24 +323,231 @@ jobs:
       - name: Validate OpenAPI spec
         run: make openapi-validate
 
-  # Coverage delta vs merge-base, extracted from the `test` job so the
-  # base-suite re-run never sits on the critical path (it used to extend
-  # `test` — and therefore the builds behind it — by ~5min). Nothing
-  # `needs` this job; the merge gate is the 50% floor in `test` plus the
-  # required checks. The comment it posts is informational.
-  coverage-delta:
-    name: Coverage delta (vs merge-base)
+  # ---- Coverage policy (coverage audit S7, test-audit 01-matrix.md §6) ----
+  #
+  # The -short lane above cannot see what the integration lanes exercise:
+  # pkg/board read 16% there while 610 PG integration tests ran against
+  # it. The jobs below measure the integration lanes too and gate on the
+  # COMBINED profile (a block counts as covered when any lane ran it):
+  #
+  #   coverage-pg / coverage-envtest  re-run EXACTLY the go test commands
+  #       of secrets-integration.yml (job pkg-secrets-integration) and
+  #       envtest.yml (job envtest) with -coverprofile. The commands are
+  #       read from those files at run time (cmd/covgate lanes), so the
+  #       measured set cannot drift from the gating lanes. Those two
+  #       workflows are path-gated; these jobs are not, so every PR gets
+  #       a complete profile. Test failures here are warnings: the
+  #       original lanes own pass/fail.
+  #   board-generation-suite / origin-plugin-pin (below) emit their own
+  #       profiles from their go test steps.
+  #   coverage-gate merges all five, prints per-package statement and
+  #       error-branch coverage to the step summary, and enforces the
+  #       total + critical-package floors of .github/coverage-policy.yaml.
+  #   coverage-delta fails a PR that drops a TOUCHED critical package by
+  #       more than deltaMaxDrop points against the base commit's summary.
+  coverage-pg:
+    name: Coverage lane — PG integration (secrets-integration.yml commands, -coverprofile)
     runs-on: ubuntu-latest
-    needs: [test]
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: llmsafespaces
+          POSTGRES_PASSWORD: integration-test
+          POSTGRES_DB: llmsafespaces
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U llmsafespaces"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    # The same environment contract as secrets-integration.yml's job.
+    env:
+      TEST_DATABASE_URL: "postgres://llmsafespaces:integration-test@localhost:5432/llmsafespaces?sslmode=disable"
+      TEST_REDIS_ADDR: "localhost:6379"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Apply Postgres migrations
+        env:
+          PGPASSWORD: integration-test
+        run: |
+          set -euo pipefail
+          for f in api/migrations/*.up.sql; do
+            psql -h localhost -U llmsafespaces -d llmsafespaces -v ON_ERROR_STOP=1 -q -f "$f"
+          done
+
+      - name: Build covgate
+        run: make covgate-build
+
+      - name: Re-run the PG integration lane with coverage
+        run: bash hack/coverage-lane.sh .github/workflows/secrets-integration.yml pkg-secrets-integration "${RUNNER_TEMP}/cov/pg"
+
+      - name: Upload the PG lane profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lane-pg
+          path: ${{ runner.temp }}/cov/pg
+          retention-days: 7
+          if-no-files-found: warn
+
+  coverage-envtest:
+    name: Coverage lane — envtest (envtest.yml commands, -coverprofile)
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      # The same envtest asset setup as envtest.yml.
+      - name: Install setup-envtest
+        run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20
+
+      - name: Download envtest binaries (cached)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/envtest-binaries
+          key: envtest-${{ runner.os }}-${{ hashFiles('go.mod') }}
+
+      - name: Setup envtest binaries
+        run: |
+          ASSETS_PATH="$(setup-envtest use 1.31.x -p path)"
+          echo "KUBEBUILDER_ASSETS=$ASSETS_PATH" >> "$GITHUB_ENV"
+
+      - name: Build covgate
+        run: make covgate-build
+
+      - name: Re-run the envtest lane with coverage
+        run: bash hack/coverage-lane.sh .github/workflows/envtest.yml envtest "${RUNNER_TEMP}/cov/envtest"
+
+      - name: Upload the envtest lane profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lane-envtest
+          path: ${{ runner.temp }}/cov/envtest
+          retention-days: 7
+          if-no-files-found: warn
+
+  coverage-gate:
+    name: Coverage gate (combined profile — total + critical-package floors)
+    runs-on: ubuntu-latest
+    needs: [changes, test, coverage-pg, coverage-envtest, board-generation-suite, origin-plugin-pin]
+    # Runs when a lane failed too (its profile is still uploaded): a red
+    # board suite must not hide a coverage regression. A missing -short,
+    # PG or envtest profile fails the gate (--require).
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Download the -short lane profile
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-profile
+          path: cov/short
+
+      - name: Download the integration lane profiles
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-lane-*
+          path: cov/lanes
+
+      - name: Build covgate
+        run: make covgate-build
+
+      - name: Merge the lanes and report per-package coverage
+        run: |
+          set -euo pipefail
+          ./bin/covgate report \
+            --lane short=cov/short/coverage.out \
+            --lane pg=cov/lanes/coverage-lane-pg \
+            --lane envtest=cov/lanes/coverage-lane-envtest \
+            --lane board-suite=cov/lanes/coverage-lane-board-suite \
+            --lane real-binary=cov/lanes/coverage-lane-real-binary \
+            --require short,pg,envtest \
+            --commit "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --summary-out coverage-summary.json \
+            --markdown-out coverage-summary.md \
+            --merged-out coverage-combined.out
+          cat coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The summary of a main run is the next PR's coverage-delta base
+      # and the monthly ratchet's input: kept for 90 days.
+      - name: Upload the coverage summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-summary
+          path: |
+            coverage-summary.json
+            coverage-summary.md
+          retention-days: 90
+
+      - name: Upload the combined profile
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-combined
+          path: coverage-combined.out
+          retention-days: 14
+
+      - name: Enforce the coverage floors (.github/coverage-policy.yaml)
+        run: ./bin/covgate gate --summary coverage-summary.json
+
+  # Blocking for touched critical packages (01-matrix.md §6.2). The base
+  # is the coverage-summary artifact of the CI run for the PR's base
+  # commit (the merge ref's first parent); when that run has not
+  # finished or was skipped ([skip ci]), the nearest first-parent
+  # ancestor with a summary is used, and any critical package that an
+  # intervening commit also touched is reported as inconclusive instead
+  # of blocking. With no base summary within 50 commits the delta is
+  # reported but not enforced (the floors in coverage-gate still are).
+  coverage-delta:
+    name: Coverage delta (vs base — blocking for touched critical packages)
+    runs-on: ubuntu-latest
+    needs: [coverage-gate]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.coverage-gate.result == 'success' || needs.coverage-gate.result == 'failure') }}
+    permissions:
+      contents: read
+      actions: read           # lists and downloads the base run's artifact
       pull-requests: write    # posts/updates the coverage comment
     steps:
       - uses: actions/checkout@v6
         with:
-          # Full history: `git merge-base origin/main HEAD` must resolve.
-          # Only this job pays for the full clone now.
+          # Full history: the base ancestor walk needs it.
           fetch-depth: 0
 
       - uses: actions/setup-go@v6
@@ -360,122 +555,76 @@ jobs:
           go-version: "1.26.12"
           cache: true
 
-      - name: Download PR coverage profile
+      - name: Build covgate
+        run: make covgate-build
+
+      - name: Download this run's coverage summary
         uses: actions/download-artifact@v8
         with:
-          name: coverage-profile
+          name: coverage-summary
+          path: cov/pr
 
-      # Base coverage is generated in a worktree at the merge-base
-      # commit. Three deliberate differences from the PR run in `test`:
-      #   - no -race: the race detector does not change coverage
-      #     percentages, and skipping it roughly halves the base run.
-      #   - -short kept: must select the same test set as the PR run
-      #     for the delta to be apples-to-apples.
-      #   - exit-status gated: a base run that fails partway still
-      #     writes a PARTIAL coverage-base.out; computing a total from
-      #     it would understate base coverage and post an optimistic
-      #     green delta. A non-zero go test exit forces the degraded
-      #     "base unavailable" comment instead.
-      # Either failure mode (hard flake, partial profile) degrades the
-      # comment rather than failing the job (previously a hard base
-      # flake could fail the entire `test` job and block merge on code
-      # the PR didn't touch).
-      - name: Generate base coverage at merge-base
+      - name: Locate the base commit's coverage summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+        run: bash hack/coverage-base.sh cov/base
+
+      - name: Compute the per-package delta
+        id: delta
         run: |
-          set -euo pipefail
-          base_sha=$(git merge-base origin/main HEAD)
-          echo "Base: $base_sha"
-
-          git worktree add /tmp/base-tree "$base_sha"
-          base_test_ok=false
-          if (cd /tmp/base-tree && \
-            go test -timeout 600s -short \
-              -coverprofile=coverage-base.out \
-              -covermode=atomic \
-              -coverpkg=./... \
-              ./... 2>/dev/null); then
-            base_test_ok=true
-          else
-            echo "Base test run failed (hard flake); using degraded comment."
+          set -uo pipefail
+          base_args=()
+          if [ -f cov/base/coverage-summary.json ]; then
+            base_args=(--base cov/base/coverage-summary.json --intervening cov/base/intervening.txt)
           fi
-          # cover -func must run INSIDE the worktree: the base profile
-          # references source files that may have been deleted in this
-          # PR (cover needs the sources to resolve function boundaries).
-          base_total=""
-          if [ "$base_test_ok" = true ]; then
-            base_total=$(cd /tmp/base-tree && go tool cover -func=coverage-base.out 2>/dev/null \
-              | awk '/^total:/ {print $3}' | tr -d '%') || true
-          fi
-          new_total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}' | tr -d '%')
-
-          if [ -z "${base_total}" ]; then
-            echo "Base coverage unavailable (base test run failed); posting degraded comment."
-            echo "COVERAGE_NEW=$new_total" >> "$GITHUB_ENV"
-          else
-            delta=$(awk -v b="$base_total" -v n="$new_total" 'BEGIN { printf "%.2f", n - b }')
-            echo "base=${base_total}%  new=${new_total}%  delta=${delta}%"
-            {
-              echo "COVERAGE_BASE=$base_total"
-              echo "COVERAGE_NEW=$new_total"
-              echo "COVERAGE_DELTA=$delta"
-            } >> "$GITHUB_ENV"
-          fi
+          ./bin/covgate delta "${base_args[@]}" \
+            --pr cov/pr/coverage-summary.json \
+            --changed cov/base/changed.txt \
+            --note "$(cat cov/base/note.txt)" \
+            --markdown-out coverage-comment.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat coverage-comment.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post coverage comment
         uses: actions/github-script@v9
         with:
           script: |
-            const base = process.env.COVERAGE_BASE;
-            const newC = process.env.COVERAGE_NEW;
-
-            let body;
-            if (!base) {
-              // Base run failed — still report PR coverage + floor status.
-              body = `## :warning: Coverage report\n\n` +
-                `| | Coverage |\n` +
-                `|---|---|\n` +
-                `| this PR | ${newC}% |\n\n` +
-                `_Base coverage unavailable (base test run failed). ` +
-                `Floor: 50% (enforced in the Test job). See .github/workflows/ci.yml._`;
-            } else {
-              const delta = parseFloat(process.env.COVERAGE_DELTA);
-              const sign = delta >= 0 ? '+' : '';
-              const emoji = delta >= 0 ? ':white_check_mark:' : ':warning:';
-              body = `## ${emoji} Coverage report\n\n` +
-                `| | Coverage |\n` +
-                `|---|---|\n` +
-                `| base | ${base}% |\n` +
-                `| this PR | ${newC}% |\n` +
-                `| delta | ${sign}${delta}% |\n\n` +
-                `_Floor: 50% (enforced). See .github/workflows/ci.yml._`;
-            }
-
-            // Find any existing coverage comment and update it instead
-            // of posting a new one each push.
-            const { data: comments } = await github.rest.issues.listComments({
+            const fs = require('fs');
+            const body = fs.readFileSync('coverage-comment.md', 'utf8');
+            const marker = '<!-- covgate:coverage-delta -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-            const existing = comments.find(c =>
-              c.user.type === 'Bot' && c.body.startsWith('## :white_check_mark: Coverage report') ||
-              c.user.type === 'Bot' && c.body.startsWith('## :warning: Coverage report')
-            );
+            // Update our own comment (the marker), or the pre-covgate one.
+            const existing = comments.find(c => c.user.type === 'Bot' && (
+              c.body.startsWith(marker) ||
+              c.body.startsWith('## :white_check_mark: Coverage report') ||
+              c.body.startsWith('## :warning: Coverage report')));
             if (existing) {
               await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
+                owner: context.repo.owner, repo: context.repo.repo,
+                comment_id: existing.id, body,
               });
             } else {
               await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: context.issue.number, body,
               });
             }
+
+      - name: Enforce the delta (touched critical packages, > deltaMaxDrop pts)
+        run: |
+          rc='${{ steps.delta.outputs.rc }}'
+          if [ "$rc" != "0" ]; then
+            echo "FAIL: a critical package this PR touches lost more than the allowed coverage (see the comment / step summary)."
+            echo "Restore or add tests for it, or — if the drop is intended — say so in review and adjust .github/coverage-policy.yaml."
+            exit 1
+          fi
+          echo "OK: no touched critical package dropped beyond the limit."
 
   # Full-suite test (no -short). The fast `test` job above is sufficient
   # for most PR feedback; this job runs the long tests too, with the race
@@ -571,6 +720,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Coverage audit S7: this lane's go test steps write profiles into
+      # COVDIR; the coverage-gate job merges them with the -short lane.
+      - name: Prepare the coverage profile dir
+        run: |
+          mkdir -p "${RUNNER_TEMP}/cov"
+          echo "COVDIR=${RUNNER_TEMP}/cov" >> "$GITHUB_ENV"
+
       - uses: actions/setup-go@v6
         with:
           go-version: "1.26.12"
@@ -585,23 +741,32 @@ jobs:
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-01.out" -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
-        run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-02.out" -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
-        run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-03.out" -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
 
       - name: The AC8 cross-layer chaos chain (dead gateway → breaker → store → probe → wake)
-        run: go test -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-04.out" -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
 
       - name: The session-warm integration (the #2470 user-session convergence at first observation + the #2469 register arm)
         # The #2411 executor-restoration pattern - the changed behaviour's
         # real-state pin executes here over the job's postgres (it skips
         # loudly everywhere else, naming the gate). -v is the r1 rule's
         # own evidence - the family's tests must appear in the output.
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-05.out" -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
+
+      - name: Upload this lane's coverage profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lane-board-suite
+          path: ${{ runner.temp }}/cov
+          retention-days: 7
+          if-no-files-found: warn
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -730,6 +895,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Coverage audit S7: this lane's go test steps write profiles into
+      # COVDIR; the coverage-gate job merges them with the -short lane.
+      - name: Prepare the coverage profile dir
+        run: |
+          mkdir -p "${RUNNER_TEMP}/cov"
+          echo "COVDIR=${RUNNER_TEMP}/cov" >> "$GITHUB_ENV"
+
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -799,7 +971,7 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: |
           echo "- LEG 4 (2.x lifecycle) ran against the Dockerfile-pinned binary: ${OPENCODE_BINARY}" >> "$GITHUB_STEP_SUMMARY"
-          go test -tags=integration -timeout 1500s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
+          go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-01.out" -tags=integration -timeout 1500s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
 
       - name: Run the 2.x binary contract (LEG 5)
         if: env.PIN_IS_2X == 'true'
@@ -827,13 +999,13 @@ jobs:
       # it together with the mixed-fleet window (see
       # runtimes/opencode/Dockerfile).
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-02.out" -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-03.out" -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
 
       - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-04.out" -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
 
       # #2469 iteration 2: the REAL-BINARY livestream pin — the pinned
       # binary's own event stream (the flat session.text.* family,
@@ -849,7 +1021,7 @@ jobs:
       # (red-by-design gates nothing).
       - name: "Run the #2469 real-binary livestream pin (real opencode at the Dockerfile pin, mid-turn render)"
         if: env.PIN_IS_2X == 'true'
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-05.out" -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
 
       # tsk-spurious-wagon-types: the real-binary session-title and
       # subagent parent-link pins. The untitled create must reach the
@@ -860,7 +1032,7 @@ jobs:
       # (the /api/session create route), so gated like the #2469 pin.
       - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
         if: env.PIN_IS_2X == 'true'
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-06.out" -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
@@ -891,7 +1063,7 @@ jobs:
       # rides the frozen 1.18.35 floor (no plugin in its config — the
       # #2251 wedge class never applied to this leg).
       - name: Run the #1722 abort busy-settle repro (real opencode, frozen V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-07.out" -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,
@@ -900,6 +1072,15 @@ jobs:
       # race fails HERE, not in production misfires.
       - name: Run the #1530 arg-mutation falsification probe
         run: node scripts/1530-arg-mutation-probe.mjs 2000
+
+      - name: Upload this lane's coverage profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lane-real-binary
+          path: ${{ runner.temp }}/cov
+          retention-days: 7
+          if-no-files-found: warn
 
   sdk-contract:
     name: SDK Contract Tests

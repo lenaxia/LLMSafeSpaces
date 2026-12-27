@@ -1,0 +1,106 @@
+name: Coverage ratchet
+
+# Coverage audit S7 (test-audit 01-matrix.md §6.1): once a month, raise
+# every floor in .github/coverage-policy.yaml to
+# max(floor, main - ratchetSlack) — the total and each critical
+# package's statement and error-branch floors — and open a bot PR with
+# the change. Floors only go up here; lowering one is a reviewed edit.
+#
+# Input: the coverage-summary artifact of the newest main CI run that
+# produced one (the coverage-gate job in ci.yml uploads it on every main
+# push). The arithmetic lives in pkg/covgate (Ratchet, unit-tested).
+#
+# The PR is opened with GITHUB_TOKEN (the opencode-version-bump.yml
+# precedent), so CI does not start on it by itself: push an empty
+# commit or close/reopen it to run CI before merging.
+
+on:
+  schedule:
+    # 1st of the month, 07:23 UTC — offset from the top-of-hour storm.
+    - cron: '23 7 1 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: coverage-ratchet
+  cancel-in-progress: false
+
+permissions:
+  contents: write        # pushes the bot branch
+  pull-requests: write   # opens/updates the PR
+  actions: read          # finds and downloads the main run's summary
+
+jobs:
+  ratchet:
+    name: Open the coverage-floor ratchet PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Build covgate
+        run: make covgate-build
+
+      - name: Download the newest main coverage summary
+        id: summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          found=""
+          for run in $(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30" --jq '.workflow_runs[].id'); do
+            aid=$(gh api "repos/${REPO}/actions/runs/${run}/artifacts?name=coverage-summary" \
+              --jq '[.artifacts[] | select(.expired | not)][0].id // empty')
+            if [ -n "$aid" ]; then found="$run $aid"; break; fi
+          done
+          if [ -z "$found" ]; then
+            echo "::error::no coverage-summary artifact on the last 30 main CI runs"
+            exit 1
+          fi
+          read -r run aid <<<"$found"
+          gh api "repos/${REPO}/actions/artifacts/${aid}/zip" > summary.zip
+          unzip -o -q summary.zip coverage-summary.json
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
+          echo "Using the summary of main run ${run}"
+
+      - name: Ratchet the floors
+        id: ratchet
+        run: |
+          set -euo pipefail
+          ./bin/covgate ratchet --summary coverage-summary.json --write | tee ratchet.txt
+          if git diff --quiet -- .github/coverage-policy.yaml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the ratchet PR
+        if: steps.ratchet.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ steps.summary.outputs.run }}
+        run: |
+          set -euo pipefail
+          BRANCH="bot/coverage-ratchet"
+          TITLE="chore(ci): ratchet the coverage floors ($(date -u +%Y-%m))"
+          BODY="$(printf 'Monthly coverage ratchet (.github/workflows/coverage-ratchet.yml): every floor in `.github/coverage-policy.yaml` is raised to max(floor, main - ratchetSlack), from the coverage summary of main CI run %s.\n\n```\n%s\n```\n\nCI does not start on a GITHUB_TOKEN PR by itself: push an empty commit (or close/reopen) to run it before merging.' "$RUN" "$(cat ratchet.txt)")"
+          git config user.name "coverage-ratchet-bot"
+          git config user.email "actions@github.com"
+          git checkout -b "$BRANCH"
+          git add .github/coverage-policy.yaml
+          git commit -m "$TITLE"
+          # Bot-owned deterministic branch: force-push (the
+          # opencode-version-bump.yml wedge lesson).
+          git push --force origin "$BRANCH"
+          gh label create coverage-ratchet --description "Automated coverage-floor ratchet (coverage-ratchet.yml)" --color 0e8a16 >/dev/null 2>&1 || true
+          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$BRANCH" --title "$TITLE" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY" --label coverage-ratchet
+          fi
