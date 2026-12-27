@@ -62,7 +62,7 @@ func TestS4Journeys_FiveNamedRowsAssertUserVisibleState(t *testing.T) {
 		"j2": {`"workspace quota exceeded"`, `"${limit}" == "1"`, `"${list_total}" == "1"`, `J2 PASS`},
 		// J3: the OOM precondition, the interrupted turn's error to its
 		// sender, and recovery the user can see (Active + a fresh reply).
-		"j3": {`OOMKilled`, `.error.message // .error`, `wait_phase "${ws}" Active`, `MOCK-TURN-OK`, `J3 PASS`},
+		"j3": {`OOMKilled`, `/sessions/${sid}/prompt`, `last_assistant_error "${ws}" "${sid}"`, `"${st}" != "busy"`, `wait_phase "${ws}" Active`, `MOCK-TURN-OK`, `J3 PASS`},
 		// J4: provider_error carrying the upstream text; a hung provider
 		// that the user aborts ends as "aborted" with an idle session.
 		"j4": {`"provider_error"`, `*"S4-UPSTREAM-503"*`, `"aborted"`, `"idle"`, `/abort`, `J4 PASS`},
@@ -231,5 +231,59 @@ func TestS4Journeys_NightlyWiring(t *testing.T) {
 	}
 	if !strings.Contains(wf, "--set webhooks.tenantQuota.maxMemoryMiPerTenant=32768") {
 		t.Errorf("the nightly install must enable the tenant-quota pod webhook at 32768Mi (J1's admission refusal), in lockstep with S4_TENANT_MEM_MI")
+	}
+}
+
+// TestS4Journeys_ExecuteSmoke runs the REAL script under the house's
+// deterministic curl/kubectl/sleep shims (local/e2e_smoke_helpers_test.go).
+// It must traverse the harness setup and every row boundary to its own
+// verdict gate with no runtime-abort signature. This catches the
+// unbound-variable, command-not-found and pre-row deaths that the needle
+// pins above cannot see.
+func TestS4Journeys_ExecuteSmoke(t *testing.T) {
+	if testing.Short() {
+		t.Skip("execution smoke spawns shim processes")
+	}
+	combined, exitVal := runScriptUnderShims(t, s4JourneysScript, "Active", map[string]string{
+		"HARNESS_PASSWORD": "smoke-pw-0000",
+	})
+	assertSmokeTraversal(t, s4JourneysScript, combined, exitVal, "failing row(s)", "all rows passed")
+	for _, reached := range []string{
+		"S4 failure journeys: harness setup",
+		"mock-llm-s4 upstream deployed",
+		"s4-mock provider credential ready",
+		"J1 — workspace pod refused at admission",
+		"J2 — workspace-limit exceeded on create",
+		"J3 — the workspace container is OOM-killed mid-turn",
+		"J4 — the provider fails",
+		"J5 — user B acts on user A's workspace",
+		"S4 failure journeys:",
+	} {
+		if !strings.Contains(combined, reached) {
+			t.Fatalf("died before [%s], a runtime death the needles cannot catch:\n%s", reached, smokeTail(combined))
+		}
+	}
+}
+
+// TestS4Journeys_WorkspaceIDCanonical: ws_id keeps WS_BASE's first 32
+// chars and appends a 4-digit suffix. The workspaces.id column is uuid,
+// so the base must be a canonical UUID. It must also be assigned BEFORE
+// the lib is sourced, because the lib's own default would shadow a later
+// ${WS_BASE:-…} (the first probe's collision with the us70 suite).
+func TestS4Journeys_WorkspaceIDCanonical(t *testing.T) {
+	script := readS4Script(t)
+	m := regexp.MustCompile(`(?m)^WS_BASE="\$\{WS_BASE:-([0-9a-f-]+)\}"$`).FindStringSubmatchIndex(script)
+	if m == nil {
+		t.Fatalf("WS_BASE default assignment not found")
+	}
+	base := script[m[2]:m[3]]
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(base) {
+		t.Fatalf("WS_BASE %q must be a canonical UUID", base)
+	}
+	if base == "e2e5d000-0000-4000-8000-000000000000" {
+		t.Fatalf("WS_BASE must differ from the us70 suite's default (shared cluster)")
+	}
+	if src := strings.Index(script, `source "${SCRIPT_DIR}/lib/us70-common.sh"`); src < 0 || m[0] > src {
+		t.Fatalf("WS_BASE must be assigned BEFORE sourcing us70-common.sh (the lib's default shadows a later :- default)")
 	}
 }

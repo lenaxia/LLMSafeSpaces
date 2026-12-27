@@ -108,7 +108,8 @@ const (
 	sweepChain = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}"
 )
 
-// armedStep names the five #1541-armed steps and the exact condition
+// armedStep names the #1541-armed steps (and the later self-contained
+// additions) and the exact condition
 // each must carry (the arming ladder: build/shape/us70 need the
 // install; the drill adds its two prerequisites; the sweep adds the
 // drill itself — sweeping a flag-off release would read the raw canary
@@ -196,7 +197,7 @@ func TestUS72LaneHardening_ArmedSetIsExact(t *testing.T) {
 		}
 	}
 	require.Equal(t, want, got,
-		"exactly the five #1541-armed steps may carry the cancel-guard arming — extra armed steps change other lanes' failure semantics; missing ones re-hostage the epic-72 evidence lane")
+		"exactly the armedSteps set may carry the cancel-guard arming — extra armed steps change other lanes' failure semantics; missing ones re-hostage the epic-72 evidence lane")
 }
 
 // Pin (d): each armed step's parsed-name prefix must belong to the
