@@ -369,6 +369,10 @@ log "  waiting for controller rollout"
 kubectl --context "kind-${CLUSTER_NAME}" -n "${NS}" rollout status \
     deployment/llmsafespaces-controller --timeout=180s
 
+# #2538 ships an arm64 Workspace default (Graviton). On a single-arch
+# kind cluster whose nodes are amd64, every default workspace would stay
+# Pending forever, so pin the installed CRD's default to the node arch.
+bash "${REPO_ROOT}/hack/kind-pin-workspace-arch.sh" "kind-${CLUSTER_NAME}"
 ok "LLMSafeSpaces installed"
 
 # -----------------------------------------------------------------------------
