@@ -224,6 +224,17 @@ type Config struct {
 	// InterruptLockWait bounds how long a conditional stop waits for the
 	// session admission lock (TurnLifecycle W1). Zero = 3s.
 	InterruptLockWait time.Duration
+	// AskToolFinished (design 0081 §3C) is agentd's own evidence for a
+	// durable ask the harness registry no longer holds: whether the
+	// harness store shows the asking tool part FINISHED (answered — its
+	// resolution event was missed) rather than lost to a restart. Nil =
+	// no evidence: every lost ask is re-surfaced (fail toward re-showing).
+	AskToolFinished func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error)
+	// AnswerResumer (design 0081 §3C) delivers a RECOVERED ask's answer as
+	// one idempotent resume prompt (resumeID dedupes a re-drive). Nil =
+	// recovered asks are still re-surfaced but answering them is refused
+	// (NotSupported) rather than silently dropped.
+	AnswerResumer func(ctx context.Context, sessionID, resumeID, text string) error
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny
@@ -332,6 +343,13 @@ type subscriber struct {
 type Authority struct {
 	cfg    Config
 	logger *zap.Logger
+
+	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
+	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
+	// re-surfaced asks and their resumed answers.
+	asks                      *askStore
+	asksRecovered             int64
+	asksAnsweredAfterRecovery int64
 
 	mu  sync.Mutex
 	seq uint64
@@ -532,6 +550,10 @@ func New(cfg Config) (*Authority, error) {
 			return nil, fmt.Errorf("sessionstate: ledger: %w", err)
 		}
 	}
+	asks, askErr := openAskStore(dir)
+	if askErr != nil {
+		logger.Warn("sessionstate: durable pending-ask store degraded", zap.Error(askErr))
+	}
 	if cfg.ABIVersion == "" {
 		cfg.ABIVersion = "1"
 	}
@@ -548,6 +570,7 @@ func New(cfg Config) (*Authority, error) {
 		ledger:              ledger,
 		sessionLocks:        map[string]*sync.Mutex{},
 		reconcileTimeoutVal: defaultReconcileTimeout,
+		asks:                asks,
 	}
 	if cfg.Admitter != nil {
 		// The driver joins the authority's per-session single-flight —
@@ -784,6 +807,9 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	if err != nil {
 		return fmt.Errorf("sessionstate: store read during reseed: %w", err)
 	}
+	// Design 0081 §3C: durable asks the fresh registry no longer holds,
+	// filtered by agentd's own tool-part evidence (I/O outside a.mu).
+	recoverKeep, recoverAnswered := a.recoveryCandidates(ctx, seeds)
 
 	a.mu.Lock()
 	a.buffering = true
@@ -890,6 +916,11 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 		rec.PresenceState = PresenceStateUnknown
 		rec.PresenceStateSince = time.Now()
 		a.sessions[id] = rec
+		// Design 0081 §3C: an ask the store read seeds is projected
+		// without an event fold — persist it here too.
+		for _, in := range seed.PendingInputs {
+			a.rememberAskLocked(id, in)
+		}
 	}
 	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Reseeded{Reseeded: &abiv1.ReseedNotice{Seq: next, Reason: reason.proto()}}}
 	a.fanoutLocked(frame)
@@ -900,6 +931,9 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// published: applyLocked drops the event on a cursor-persist failure,
 	// and the metric must not overcount in exactly the disk-failure case it
 	// exists to surface.
+	// Design 0081 §3C: re-surface the asks the restart lost — after the
+	// reseeded notice, so subscribers see the rebuilt projection first.
+	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered)
 	for sid, parts := range orphans {
 		for _, p := range parts {
 			seqBefore := a.seq

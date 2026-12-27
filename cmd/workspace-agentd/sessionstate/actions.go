@@ -158,6 +158,11 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	// Design 0081 §3C: a user stop abandons the turn's open asks — they
+	// must never be re-surfaced as "recovered" after a later restart.
+	if m.GetInterrupt() != nil {
+		a.forgetSessionAsks(m.GetSessionId())
+	}
 	if res == nil {
 		res = &abiv1.ActionResult{}
 	}
@@ -183,6 +188,20 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 	}
 	fctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+
+	// Design 0081 §3C: a RECOVERED ask no longer exists in the harness —
+	// its answer resumes the session instead of forwarding to nothing.
+	sid, inputID := m.GetSessionId(), m.GetAnswerQuestion().GetInputId()
+	a.mu.Lock()
+	isRecovered := a.sessions[sid] != nil && a.sessions[sid].recovered[inputID]
+	durableIn, durable := a.durableAskLocked(sid, inputID)
+	a.mu.Unlock()
+	// Only a RE-SURFACED ask resumes: a same-generation harness absence
+	// (a stale second click, the #2127 deny bound, an expired ask) keeps
+	// the S6 resolve-by-absence semantics.
+	if isRecovered && durable {
+		return a.answerRecovered(ctx, sid, durableIn, m.GetAnswerQuestion())
+	}
 
 	res, err := a.cfg.Actor.Act(fctx, m.GetSessionId(), m)
 	if err != nil {
@@ -221,6 +240,11 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	// Design 0081 §3C: the harness accepted the answer — the durable ask
+	// is resolved by agentd's own completed answer path.
+	a.mu.Lock()
+	a.forgetAskLocked(inputID)
+	a.mu.Unlock()
 	if res == nil {
 		res = &abiv1.ActionResult{}
 	}

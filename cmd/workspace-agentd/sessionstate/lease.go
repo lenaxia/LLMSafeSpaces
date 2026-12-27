@@ -168,6 +168,9 @@ func (a *Authority) diffSessionLease(sid string, liveIn []*abiv1.InputRequest, s
 
 	for id := range rec.pending {
 		if _, stillLive := live[id]; !stillLive {
+			if rec.recovered[id] {
+				continue // re-surfaced after a restart: absent by construction (design 0081 §3C)
+			}
 			if rec.pendingSince != nil && rec.pendingSince[id] > seqAtGather {
 				continue // folded after the gather — the truth read never saw it
 			}
@@ -377,6 +380,9 @@ func (a *Authority) diffSessionResolveOnly(sid string, liveIn []*abiv1.InputRequ
 	}
 	for id := range rec.pending {
 		if !live[id] {
+			if rec.recovered[id] {
+				continue // re-surfaced after a restart: absent by construction (design 0081 §3C)
+			}
 			if rec.pendingSince != nil && rec.pendingSince[id] > seqAtGather {
 				continue // folded after the cached gather — not stale truth's to clear
 			}
