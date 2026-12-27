@@ -79,4 +79,4 @@ None.
 - `api/internal/services/workspace/workspace_service.go`
 - `api/internal/services/workspace/owner_user_label_test.go` (new)
 - `README-LLM.md`
-- `worklogs/NNNN_2026-12-27_owner-user-pod-label.md` (new)
+- `worklogs/1505_2026-12-27_owner-user-pod-label.md` (new)
