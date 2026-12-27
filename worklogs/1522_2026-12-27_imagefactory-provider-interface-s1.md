@@ -147,4 +147,4 @@ None.
 - `api/internal/imagefactory/provider/providertest/{providertest.go,core.go,cases.go,providertest_test.go}`
 - `api/internal/imagefactory/provider/fake/{config.go,backend.go,fake.go,fake_test.go,fake_conformance_test.go}`
 - `api/internal/imagefactory/provider/all/{all.go,all_test.go}`
-- `worklogs/NNNN_2026-12-27_imagefactory-provider-interface-s1.md`
+- `worklogs/1522_2026-12-27_imagefactory-provider-interface-s1.md`
