@@ -116,11 +116,27 @@ func composeStalePresenceWaitReason(staleness, bound time.Duration) string {
 // of the staged rollout's per-workspace ramp (the default-on flip
 // makes this load-bearing: an old-agentd workspace must take the v2
 // graph, review r1's merge-gating find).
+//
+// Reads over the service's own board pool (s.q()). NEVER call this
+// from code already holding a board-pool transaction (issue #2535): a
+// held Begin() plus this acquiring a second connection from the SAME
+// pool deadlocks the pool once concurrent callers >= MaxConns, with no
+// deadline on the acquire. A caller inside a transaction must use
+// ladderV3ActiveQ with the caller's own tx (txQ{tx}) instead.
 func (s *Service) ladderV3Active(ctx context.Context, workspaceID string) bool {
+	return s.ladderV3ActiveQ(ctx, s.q(), workspaceID)
+}
+
+// ladderV3ActiveQ is ladderV3Active over an explicit Queryer: pass
+// s.q() for a standalone read, or txQ{tx} to ride a transaction the
+// caller already holds on the SAME underlying board pool — the #2535
+// fix's whole point (stampLadderNudgeTx / stampQuietWakeTx / the main
+// rc1Reclaims sweep transaction all call this form now).
+func (s *Service) ladderV3ActiveQ(ctx context.Context, q Queryer, workspaceID string) bool {
 	if !s.cfg.LadderV3 || workspaceID == "" || s.presence == nil || s.presence.pool == nil {
 		return false
 	}
-	ch, err := s.presence.ChannelState(ctx, workspaceID, s.cfg.presenceChannelStaleAfterOrDefault(), 0, time.Now())
+	ch, err := s.presence.ChannelStateQ(ctx, q, workspaceID, s.cfg.presenceChannelStaleAfterOrDefault(), 0, time.Now())
 	if err != nil {
 		// The gate consult is not load-bearing for safety in the false
 		// direction: an unreadable channel answers NOT active — the v2
@@ -147,12 +163,24 @@ func (s *Service) ladderV3Active(ctx context.Context, workspaceID string) bool {
 // single read, raw + phrase forms — presenceConsult's keying); the v2
 // side is the victim list the composition still observes. Extracted
 // from rc1Reclaims verbatim (the sweep's single partition point).
+//
+// Reads over the service's own board pool (s.q()). NEVER call this
+// from code already holding a board-pool transaction (issue #2535) —
+// rc1Reclaims' main sweep transaction now calls ladderV3PartitionQ
+// with its own tx (txQ{tx}) for exactly that reason: this function
+// used to double-acquire from the SAME pool the caller's Begin()
+// already held a connection on.
 func (s *Service) ladderV3Partition(ctx context.Context, victims []victim) (map[string]bool, map[string]map[string]PresenceRow, []victim) {
+	return s.ladderV3PartitionQ(ctx, s.q(), victims)
+}
+
+// ladderV3PartitionQ is ladderV3Partition over an explicit Queryer.
+func (s *Service) ladderV3PartitionQ(ctx context.Context, q Queryer, victims []victim) (map[string]bool, map[string]map[string]PresenceRow, []victim) {
 	v3Active := make(map[string]bool)
 	if s.cfg.LadderV3 {
 		for _, v := range victims {
 			if _, seen := v3Active[v.ws]; !seen {
-				v3Active[v.ws] = s.ladderV3Active(ctx, v.ws)
+				v3Active[v.ws] = s.ladderV3ActiveQ(ctx, q, v.ws)
 			}
 		}
 	}
@@ -171,7 +199,7 @@ func (s *Service) ladderV3Partition(ctx context.Context, victims []victim) (map[
 					assignees = append(assignees, w.assignee)
 				}
 			}
-			v3Rows[v.ws] = s.presenceConsult(ctx, v.ws, assignees)
+			v3Rows[v.ws] = s.presenceConsultQ(ctx, q, v.ws, assignees)
 		}
 	}
 	v2Victims := make([]victim, 0, len(victims))
@@ -189,7 +217,16 @@ func (s *Service) ladderV3Partition(ctx context.Context, victims []victim) (map[
 // form — and the wire phrase, resolved through session_index, the
 // RowForAssignee idiom batched). One query per workspace; the sweep's
 // per-victim map lookup then hits the same key the victim carried.
+//
+// Reads over the service's own board pool (s.q()). NEVER call this
+// from code already holding a board-pool transaction — use
+// presenceConsultQ with the caller's own tx instead (issue #2535).
 func (s *Service) presenceConsult(ctx context.Context, workspaceID string, assignees []string) map[string]PresenceRow {
+	return s.presenceConsultQ(ctx, s.q(), workspaceID, assignees)
+}
+
+// presenceConsultQ is presenceConsult over an explicit Queryer.
+func (s *Service) presenceConsultQ(ctx context.Context, q Queryer, workspaceID string, assignees []string) map[string]PresenceRow {
 	out := make(map[string]PresenceRow, len(assignees))
 	if len(assignees) == 0 || workspaceID == "" || s.presence == nil || s.presence.pool == nil {
 		return out
@@ -198,7 +235,7 @@ func (s *Service) presenceConsult(ctx context.Context, workspaceID string, assig
 	for _, a := range assignees {
 		lower = append(lower, lowerASCII(a))
 	}
-	rows, err := s.q().Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT sp.session_id, sp.workspace_id::text, sp.state, sp.state_since, sp.turn_started_at,
 		       sp.last_frame_at, sp.reaction_seq, sp.turn_seq, sp.ask_episodes, sp.harness,
 		       sp.agentd_instance, sp.published_at
@@ -231,7 +268,7 @@ func (s *Service) presenceConsult(ctx context.Context, workspaceID string, assig
 		// Key by the row's own id AND its wire phrase (the session_index
 		// alias): a victim carrying either form resolves the same truth.
 		out[r.SessionID] = r
-		if phrase, ok, perr := presencePhraseFor(ctx, s.q(), workspaceID, r.SessionID); perr == nil && ok {
+		if phrase, ok, perr := presencePhraseFor(ctx, q, workspaceID, r.SessionID); perr == nil && ok {
 			out[phrase] = r
 		}
 	}
@@ -265,7 +302,20 @@ func (s *Service) taskLadderV3Active(ctx context.Context, t *Task) bool {
 // — the honest lapse path never freezes on an unmeasured channel. A
 // stale row answers the channel state (the freeze's audit key rides
 // LastBeatAt).
+//
+// Reads over the service's own board pool (s.q()). NEVER call this
+// from code already holding a board-pool transaction — rc1Reclaims'
+// main sweep transaction now calls stalePresenceChannelsQ with its
+// own tx (txQ{tx}) instead (issue #2535: this used to double-acquire
+// from the SAME pool the caller's Begin() already held a connection
+// on).
 func (s *Service) stalePresenceChannels(ctx context.Context, victims []victim) map[string]*PresenceChannelState {
+	return s.stalePresenceChannelsQ(ctx, s.q(), victims)
+}
+
+// stalePresenceChannelsQ is stalePresenceChannels over an explicit
+// Queryer.
+func (s *Service) stalePresenceChannelsQ(ctx context.Context, q Queryer, victims []victim) map[string]*PresenceChannelState {
 	out := make(map[string]*PresenceChannelState)
 	if s.presence == nil || s.presence.pool == nil {
 		return out
@@ -277,7 +327,7 @@ func (s *Service) stalePresenceChannels(ctx context.Context, victims []victim) m
 		if _, seen := out[v.ws]; seen {
 			continue
 		}
-		ch, err := s.presence.ChannelState(ctx, v.ws, s.cfg.presenceChannelStaleAfterOrDefault(), 0, time.Now())
+		ch, err := s.presence.ChannelStateQ(ctx, q, v.ws, s.cfg.presenceChannelStaleAfterOrDefault(), 0, time.Now())
 		if err != nil || !ch.Stale {
 			out[v.ws] = nil
 			continue

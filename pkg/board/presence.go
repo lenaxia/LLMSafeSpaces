@@ -416,10 +416,29 @@ func (s *PresenceStore) Snapshot(ctx context.Context, workspaceID string, freshn
 
 // ChannelState reads the channel row with the staleness derivation.
 // ok=false (no row) is the feature-off shape: NOT stale, NOT down.
+// Reads over the store's own pool — NEVER call this from code that is
+// already holding a board-pool transaction (stampLadderNudgeTx et al.
+// learned this the hard way, issue #2535: a held Begin() plus this
+// acquiring a second connection from the SAME pool deadlocks the pool
+// once concurrent callers >= MaxConns, with no deadline on the
+// acquire). A caller inside a transaction must use ChannelStateQ with
+// the caller's own tx instead.
 func (s *PresenceStore) ChannelState(ctx context.Context, workspaceID string, staleAfter, escalation time.Duration, now time.Time) (PresenceChannelState, error) {
+	if s == nil || s.pool == nil {
+		return PresenceChannelState{}, errors.New("board: presence store unwired")
+	}
+	return s.ChannelStateQ(ctx, poolQ{s.pool}, workspaceID, staleAfter, escalation, now)
+}
+
+// ChannelStateQ is ChannelState over an explicit Queryer: pass
+// poolQ{pool} for a standalone read, or txQ{tx} to ride a transaction
+// the caller already holds on the SAME underlying pool — the #2535
+// fix's whole point. The staleness derivation is identical either
+// way; only the connection source changes.
+func (s *PresenceStore) ChannelStateQ(ctx context.Context, q Queryer, workspaceID string, staleAfter, escalation time.Duration, now time.Time) (PresenceChannelState, error) {
 	var ch PresenceChannelState
 	var instance *string
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT workspace_id::text, last_beat_at, agentd_instance, sessions_published
 		FROM presence_channels WHERE workspace_id=$1`, workspaceID).
 		Scan(&ch.WorkspaceID, &ch.LastBeatAt, &instance, &ch.SessionsPublished)
