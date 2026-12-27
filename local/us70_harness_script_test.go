@@ -13,6 +13,7 @@ package local_test
 // key-corruption assertions so rows cannot be silently dropped.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1766,6 +1768,8 @@ func TestUS70MockLLM_ToolEchoPins(t *testing.T) {
 	cmd.Stdin = strings.NewReader(`{"tools":[{"type":"function","function":{"name":"llmsafespaces_session_list"}},{"type":"function","function":{"name":"bash"}}]}
 {"tools":[{"name":"llmsafespaces_dev_preview_url"}]}
 {"messages":[]}
+{"tools":[{"type":"function","function":{"name":"execute"}},{"type":"function","function":{"name":"read"}}],"messages":[{"role":"system","content":"intro\n## Code Mode tools (call only inside ` + "`execute`" + `)\n\n- classify (1 tool, none shown)\n- llmsafespaces (80 tools, none shown)\n- opencode (10 tools, 4 shown) // Tools for managing OpenCode\n  - tools.opencode.session.move({"},{"role":"user","content":"- notcatalog (9 tools, none shown)"}]}
+{"tools":[{"type":"function","function":{"name":"execute"}}],"messages":[{"role":"system","content":[{"type":"text","text":"- llmsafespaces (3 tools, none shown)"}]}]}
 `)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1778,8 +1782,8 @@ func TestUS70MockLLM_ToolEchoPins(t *testing.T) {
 			results = append(results, strings.TrimSpace(b))
 		}
 	}
-	if len(results) != 3 {
-		t.Fatalf("expected 3 outputs, got %d: %q", len(results), string(out))
+	if len(results) != 5 {
+		t.Fatalf("expected 5 outputs, got %d: %q", len(results), string(out))
 	}
 	if !strings.Contains(results[0], "llmsafespaces_session_list") || !strings.HasPrefix(results[0], "MOCK-TURN-OK") {
 		t.Fatalf("chat-completions shape must echo function names after the marker, got %q", results[0])
@@ -1789,6 +1793,79 @@ func TestUS70MockLLM_ToolEchoPins(t *testing.T) {
 	}
 	if results[2] != "MOCK-TURN-OK" {
 		t.Fatalf("tools-less request must yield the bare marker (the V2-steer regression shape AC-1e must catch), got %q", results[2])
+	}
+	// The opencode 2.x Code Mode shape (nightly 52152397089): the MCP
+	// tools sit in the SYSTEM prompt's catalog behind `execute`, not in
+	// the native tools array — the echo must surface the catalog rows
+	// (with counts), from system messages only.
+	cm := strings.Split(results[3], "\n")
+	for _, want := range []string{"execute", "codemode:llmsafespaces(80)", "codemode:opencode(10)", "codemode:classify(1)"} {
+		if !slices.Contains(cm, want) {
+			t.Fatalf("Code Mode shape must echo line %q, got %q", want, results[3])
+		}
+	}
+	if !strings.HasPrefix(results[3], "MOCK-TURN-OK") {
+		t.Fatalf("the marker must stay first (AC-1d), got %q", results[3])
+	}
+	if strings.Contains(results[3], "notcatalog") {
+		t.Fatalf("only SYSTEM messages carry the catalog — a user message's look-alike row must not echo, got %q", results[3])
+	}
+	if !slices.Contains(strings.Split(results[4], "\n"), "codemode:llmsafespaces(3)") {
+		t.Fatalf("array-of-parts system content must be parsed too, got %q", results[4])
+	}
+}
+
+// TestUS70AC1E_SurfaceDecisionPins executes the AC-1e decision block
+// EXTRACTED from the delivery script against the reply shapes the
+// mock's echo produces, so the nightly assertion cannot drift from the
+// echo contract. Row 1 is the VERBATIM nightly-52152397089 reply (2.x
+// pin, pre-fix mock: built-ins + execute, no catalog echo): it must
+// still FAIL — the fix is the echo surfacing the catalog, not a
+// weakened grep.
+func TestUS70AC1E_SurfaceDecisionPins(t *testing.T) {
+	src := mustRead(t, us70DeliveryScript)
+	start := strings.Index(src, "MCP_TEXT=$(jq -r '.text // empty'")
+	end := strings.Index(src, "if [[ \"${MCP_CODE}\" == \"2\"* && -n \"${mcp_surface}\" ]]; then")
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("AC-1e decision block (MCP_TEXT … mcp_surface) not found in %s", us70DeliveryScript)
+	}
+	block := src[start:end]
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skipf("jq unavailable — structural extraction was still enforced above")
+	}
+	reply := func(lines ...string) string {
+		b, _ := json.Marshal(map[string]string{"text": strings.Join(append([]string{"MOCK-TURN-OK"}, lines...), "\n")})
+		return string(b)
+	}
+	builtins := []string{"edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write"}
+	cases := []struct {
+		name, body, want string
+	}{
+		{"nightly-52152397089 verbatim (no catalog echo) fails",
+			`{"id":"msg_2b8f7cb03001E1paMBtzCdJOIK","sessionId":"ses_d47083543ffeHBVMQbL38TcfYY","type":"assistant","model":{"id":"mock-model-1"},"text":"MOCK-TURN-OK\nedit\nexecute\nglob\ngrep\nquestion\nread\nshell\nskill\nsubagent\nwebfetch\nwebsearch\nwrite"}`,
+			""},
+		{"code mode catalog with tools passes", reply(append(builtins, "codemode:classify(1)", "codemode:llmsafespaces(80)", "execute")...), "codemode codemode:llmsafespaces(80)"},
+		{"native definitions pass", reply(append(builtins, "llmsafespaces_session_list")...), "native"},
+		{"zero-tool catalog row fails", reply(append(builtins, "codemode:llmsafespaces(0)", "execute")...), ""},
+		{"catalog row without execute fails", reply(append(builtins, "codemode:llmsafespaces(80)")...), ""},
+		{"bare marker (V2-steer regression) fails", reply(), ""},
+		{"non-JSON raw body falls back", "MOCK-TURN-OK\nexecute\ncodemode:llmsafespaces(5)", "codemode codemode:llmsafespaces(5)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := filepath.Join(t.TempDir(), "body")
+			if err := os.WriteFile(f, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := "set -euo pipefail\nMCP_BODY=" + strconv.Quote(f) + "\n" + block + "printf '%s' \"${mcp_surface}\"\n"
+			out, err := exec.Command("bash", "-c", script).CombinedOutput()
+			if err != nil {
+				t.Fatalf("extracted block failed: %v: %s", err, out)
+			}
+			if got := string(out); got != tc.want {
+				t.Fatalf("mcp_surface = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
