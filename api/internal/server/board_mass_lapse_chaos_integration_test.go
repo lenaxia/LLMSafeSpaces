@@ -1,0 +1,497 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+package server
+
+// board_mass_lapse_chaos_integration_test.go — test-audit S2 (gap 1):
+// #2535's trigger, reproduced. Eight board workers lose their pod at
+// once (every lease lapses in the same instant, none of their sessions
+// ever answers again), and the reconciler keeps sweeping them. Through
+// all of it, EVERY board REST route on the production route table must
+// still answer within 2s.
+//
+// #2535's outage was exactly this: 8 OOM-killed workers lapsed together,
+// the sweep's nudge fan-out took every connection of the shared board
+// pool while each goroutine waited on a second one, and every board
+// route sharing that pool hung. Before this test no reproduction existed
+// (test-audit 01-matrix.md §3.3: "#2535's trigger (8 workers OOM-killed
+// together) has no reproduction").
+//
+// The pool is the shape production ran before #2537: ONE pool shared by
+// the HTTP handlers' service and the reconciler, at pgxpool's default
+// floor (max(4, NumCPU) = 4 on a 4-vCPU host — below the 8-wide nudge
+// fan-out). The route inventory is read from the router itself, so a
+// board route added later is covered (or fails the test for lacking a
+// request template) automatically.
+//
+// Three victim shapes, one per pod-loss posture the sweep can see:
+//   - sessions_gone: the workspace's presence channel is fresh (agentd
+//     came back in a new pod) but no victim session ever published —
+//     the v3 quiet-nudge arm, deliverLadderNudges' 8-wide fan-out.
+//   - channel_stale: the whole pod is gone, the channel row is stale —
+//     rc1Reclaims' stale-channel freeze consult.
+//   - v2_busy_belt: the default board.ladderV3:false posture with
+//     advisory-busy victims carrying authority rows — decideVictimV2's
+//     busy-belt row read.
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
+	apilogger "github.com/lenaxia/llmsafespaces/api/internal/logger"
+	imocks "github.com/lenaxia/llmsafespaces/api/internal/mocks"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+)
+
+const (
+	massLapseUser = "mass-lapse"
+	// massLapseVictims is #2535's fan-out: 8 workers, one lapse.
+	massLapseVictims = 8
+	// massLapseRouteBound is the acceptance bound per request.
+	massLapseRouteBound = 2 * time.Second
+	// massLapsePoolMaxConns: pgxpool's default floor, the pool #2535 ran
+	// on (app.go pins 16 since #2537; this test keeps the tighter shape
+	// so a regression of the class cannot hide behind headroom).
+	massLapsePoolMaxConns = 4
+	// massLapseSweeps: repeated sweeps, each re-lapsing all 8 victims.
+	massLapseSweeps = 6
+	// massLapseMinRounds: full route rounds that must complete while
+	// the sweeps run.
+	massLapseMinRounds = 2
+)
+
+// massLapseNudger counts deliveries (the sweep's evidence it actually
+// worked the victims).
+type massLapseNudger struct{ n atomic.Int64 }
+
+func (m *massLapseNudger) Send(context.Context, string, board.NudgePayload) error {
+	m.n.Add(1)
+	return nil
+}
+
+// busyLiveness answers every assignee observed-busy (decideVictimV2's
+// busy-belt branch).
+type busyLiveness struct{}
+
+func (busyLiveness) ObserveAssignees(_ context.Context, sess board.SessionObservations) board.SessionObservationResults {
+	out := make(board.SessionObservationResults, len(sess.Refs))
+	for _, ref := range sess.Refs {
+		out[ref.SessionID] = board.AssigneeObservation{Observed: true, Exists: true, Busy: true}
+	}
+	return out
+}
+
+type massLapseShape struct {
+	name     string
+	ladderV3 bool
+	// channel: "" = no presence_channels row, "fresh", "stale".
+	channel string
+	// authorityRows: publish an idle opencode session_presence row per
+	// victim (the busy belt's row read needs one to resolve).
+	authorityRows bool
+	liveness      board.AssigneeLivenessSource
+}
+
+func TestIntegrationBoardMassLapseChaos(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+	}
+	seedPool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	if err := seedPool.Ping(context.Background()); err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	t.Cleanup(seedPool.Close)
+
+	for _, sh := range []massLapseShape{
+		{name: "sessions_gone", ladderV3: true, channel: "fresh"},
+		{name: "channel_stale", ladderV3: true, channel: "stale"},
+		{name: "v2_busy_belt", ladderV3: false, authorityRows: true, liveness: busyLiveness{}},
+	} {
+		t.Run(sh.name, func(t *testing.T) { runMassLapse(t, dsn, seedPool, sh) })
+	}
+}
+
+func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapseShape) {
+	ctx := context.Background()
+	resetMassLapseTables(t, seedPool)
+
+	pcfg, err := pgxpool.ParseConfig(dsn)
+	require.NoError(t, err)
+	pcfg.MaxConns = massLapsePoolMaxConns
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	cfg := board.EngineConfig{
+		AttemptsCap:        1000, // the victims are re-claimed every sweep — never exhaust
+		LadderV3:           sh.ladderV3,
+		LeaseDuration:      200 * time.Millisecond,
+		NudgeMeasureWindow: 200 * time.Millisecond,
+		ThrottleBackoff:    time.Hour,
+		FailureBackoff:     time.Millisecond,
+		DRRQuantum:         1,
+		SweepInterval:      time.Second,
+	}
+	seedSvc := board.NewService(seedPool, cfg)
+	owner := board.Actor{Kind: board.ActorUser, UserID: massLapseUser, Surface: board.SurfaceREST}
+
+	// --- the victims: 8 claimed tasks in one workspace -----------------
+	victimWS := seedMassLapseWorkspace(t, seedPool, "victims")
+	switch sh.channel {
+	case "fresh":
+		_, err = seedPool.Exec(ctx, `INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
+			VALUES ($1, now(), 'agentd-new-pod', 0)`, victimWS)
+	case "stale":
+		_, err = seedPool.Exec(ctx, `INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
+			VALUES ($1, now() - interval '1 hour', 'agentd-dead-pod', $2)`, victimWS, massLapseVictims)
+	}
+	require.NoError(t, err)
+	vp, err := seedSvc.CreateProject(ctx, owner, board.ProjectInput{Name: "victims-" + sh.name, TargetWorkspaceID: victimWS, WorkerSlots: massLapseVictims, Tags: []string{}}, "")
+	require.NoError(t, err)
+	ve := seedMassLapseEpic(t, seedSvc, seedPool, owner, vp.ID)
+	for i := 0; i < massLapseVictims; i++ {
+		_, err := seedSvc.CreateTask(ctx, owner, ve, "", board.TaskInput{Title: fmt.Sprintf("victim-%d", i), Description: "mass lapse",
+			Tags: []string{}, AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
+		require.NoError(t, err)
+	}
+
+	// lapseAll is "8 workers lose their pod at once": every ready victim
+	// is (re-)claimed by a fresh worker, then every claim's lease is
+	// aged past expiry in ONE statement and its assignee pointed at a
+	// session that will never answer. Returns the victim count.
+	gen := 0
+	lapseAll := func() int {
+		gen++
+		for i := 0; i < massLapseVictims; i++ {
+			c, err := seedSvc.ClaimNext(ctx, fmt.Sprintf("worker-%d-%d", gen, i), victimWS)
+			if err != nil || c == nil || c.Task == nil {
+				break
+			}
+		}
+		_, err := seedPool.Exec(ctx, `
+			UPDATE tasks SET lease_expires_at = now() - interval '1 millisecond',
+			       assignee_session = 'dead-' || id::text
+			WHERE project_id = $1 AND claim_token IS NOT NULL`, vp.ID)
+		require.NoError(t, err)
+		if sh.authorityRows {
+			_, err = seedPool.Exec(ctx, `
+				INSERT INTO session_presence (session_id, workspace_id, state, state_since, harness, agentd_instance, published_at,
+				                              reaction_seq, turn_seq, ask_episodes)
+				SELECT 'dead-' || id::text, $2, 'idle', now(), 'opencode', 'agentd-dead-pod', now(), 0, 0, 0
+				FROM tasks WHERE project_id = $1 AND claim_token IS NOT NULL
+				ON CONFLICT (session_id) DO NOTHING`, vp.ID, victimWS)
+			require.NoError(t, err)
+		}
+		var n int
+		require.NoError(t, seedPool.QueryRow(ctx,
+			`SELECT count(*) FROM tasks WHERE project_id=$1 AND claim_token IS NOT NULL AND lease_expires_at < now()`, vp.ID).Scan(&n))
+		return n
+	}
+
+	// --- the production router over the SAME constrained pool ----------
+	nudger := &massLapseNudger{}
+	opts := []board.Option{board.WithNudgeSender(nudger.Send)}
+	if sh.liveness != nil {
+		opts = append(opts, board.WithLivenessSource(sh.liveness))
+	}
+	recon := board.NewReconciler(pool, cfg, opts...)
+	r := newMassLapseRouter(t, board.NewService(pool, cfg))
+	routes := massLapseBoardRoutes(r)
+	require.NotEmpty(t, routes)
+
+	bystanderWS := seedMassLapseWorkspace(t, seedPool, "bystander")
+	round := func(collect func(rt gin.RouteInfo, code int, took time.Duration, answered bool)) {
+		fx := seedMassLapseBystander(t, seedSvc, seedPool, owner, bystanderWS)
+		for _, rt := range routes {
+			method, path, body := massLapseRequest(t, rt, fx)
+			code, took, answered := massLapseCall(r, method, path, body)
+			collect(rt, code, took, answered)
+		}
+	}
+
+	// Baseline on a quiet pool: the 5xx a route renders with no load at
+	// all (a template the handler rejects as a server error) is not the
+	// sweep's doing.
+	baseline5xx := map[string]bool{}
+	round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
+		require.True(t, answered, "quiet baseline: %s %s did not answer within %s", rt.Method, rt.Path, massLapseRouteBound)
+		if code >= 500 {
+			baseline5xx[rt.Method+" "+rt.Path] = true
+		}
+	})
+
+	// --- chaos: repeated sweeps of 8 simultaneous lapses ----------------
+	var (
+		mu       sync.Mutex
+		failures []string
+		worst    = map[string]time.Duration{}
+		rounds   atomic.Int64
+	)
+	stopProbe := make(chan struct{})
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		for {
+			select {
+			case <-stopProbe:
+				return
+			default:
+			}
+			round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
+				key := rt.Method + " " + rt.Path
+				mu.Lock()
+				defer mu.Unlock()
+				if took > worst[key] {
+					worst[key] = took
+				}
+				switch {
+				case !answered:
+					failures = append(failures, fmt.Sprintf("%s: no answer within %s", key, massLapseRouteBound))
+				case code >= 500 && !baseline5xx[key]:
+					failures = append(failures, fmt.Sprintf("%s: %d after %s (quiet baseline was not 5xx)", key, code, took.Round(time.Millisecond)))
+				}
+			})
+			rounds.Add(1)
+		}
+	}()
+
+	sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	firstSweepNudges := int64(-1)
+	for i := 0; i < massLapseSweeps || rounds.Load() < massLapseMinRounds; i++ {
+		n := lapseAll()
+		require.Equal(t, massLapseVictims, n, "sweep %d must start with all %d victims lapsed", i, massLapseVictims)
+		before := nudger.n.Load()
+		_, err := recon.Sweep(sweepCtx)
+		require.NoError(t, err, "sweep %d", i)
+		if i == 0 {
+			firstSweepNudges = nudger.n.Load() - before
+		}
+		if i > 60 {
+			t.Fatalf("the prober completed only %d rounds in %d sweeps", rounds.Load(), i)
+		}
+	}
+	close(stopProbe)
+	<-probeDone
+
+	if sh.name == "sessions_gone" {
+		require.Equal(t, int64(massLapseVictims), firstSweepNudges,
+			"the first sweep must nudge all %d lapsed victims (the 8-wide fan-out this test exists for)", massLapseVictims)
+	}
+
+	keys := make([]string, 0, len(worst))
+	for k := range worst {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var report strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&report, "  %-60s worst %s\n", k, worst[k].Round(time.Millisecond))
+	}
+	t.Logf("%s: %d routes × %d rounds during %d+ sweeps of %d victims (pool MaxConns=%d), nudges=%d\n%s",
+		sh.name, len(routes), rounds.Load(), massLapseSweeps, massLapseVictims, massLapsePoolMaxConns, nudger.n.Load(), report.String())
+	require.Equal(t, len(routes), len(worst), "every board route must have been probed during the sweeps")
+	require.Empty(t, failures, "every board route must answer within %s while %d victims are swept", massLapseRouteBound, massLapseVictims)
+}
+
+// massLapseBoardRoutes is the board REST inventory, read from the
+// production route table.
+func massLapseBoardRoutes(r *gin.Engine) []gin.RouteInfo {
+	var out []gin.RouteInfo
+	for _, rt := range r.Routes() {
+		for _, pre := range []string{"/api/v1/me/projects", "/api/v1/me/board/", "/api/v1/me/epics/", "/api/v1/me/tasks/"} {
+			if rt.Path == pre || strings.HasPrefix(rt.Path, pre) {
+				out = append(out, rt)
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		// Reads first, then writes, then deletes: one round exercises
+		// every route against the fresh fixtures before it destroys them.
+		rank := func(m string) int {
+			switch m {
+			case http.MethodGet:
+				return 0
+			case http.MethodDelete:
+				return 2
+			}
+			return 1
+		}
+		if rank(out[i].Method) != rank(out[j].Method) {
+			return rank(out[i].Method) < rank(out[j].Method)
+		}
+		return out[i].Method+out[i].Path < out[j].Method+out[j].Path
+	})
+	return out
+}
+
+type massLapseFixture struct{ project, epic, task, task2 string }
+
+// massLapseRequest renders one route against the round's fixtures.
+// Every path parameter must have a template, so a new board route with
+// a new parameter fails here instead of going unprobed.
+func massLapseRequest(t *testing.T, rt gin.RouteInfo, fx massLapseFixture) (method, path, body string) {
+	t.Helper()
+	segs := strings.Split(rt.Path, "/")
+	for i, s := range segs {
+		if !strings.HasPrefix(s, ":") {
+			continue
+		}
+		switch {
+		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/projects/"):
+			segs[i] = fx.project
+		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/epics/"):
+			segs[i] = fx.epic
+		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/tasks/"):
+			segs[i] = fx.task
+		case s == ":dependsOnId":
+			segs[i] = fx.task2
+		case s == ":subId":
+			segs[i] = uuid.New().String()
+		default:
+			t.Fatalf("board route %s %s has path parameter %s with no request template in massLapseRequest", rt.Method, rt.Path, s)
+		}
+	}
+	path = strings.Join(segs, "/")
+	switch rt.Method {
+	case http.MethodGet:
+		if strings.HasSuffix(path, "/search") {
+			path += "?q=probe"
+		}
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		body = `{}`
+	}
+	return rt.Method, path, body
+}
+
+// massLapseCall serves one request with the bound. A request that has
+// not answered by the bound is reported unanswered; the handler is
+// still given 10s (its context deadline) to unwind before the test
+// moves on, so one hang does not pile up goroutines on the pool.
+func massLapseCall(r *gin.Engine, method, path, body string) (int, time.Duration, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+massLapseUser)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		r.ServeHTTP(w, req)
+	}()
+	select {
+	case <-done:
+		return w.Code, time.Since(start), true
+	case <-time.After(massLapseRouteBound):
+		<-done
+		return w.Code, time.Since(start), false
+	}
+}
+
+func newMassLapseRouter(t *testing.T, svc *board.Service) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	log, err := apilogger.New(false, "error", "json")
+	require.NoError(t, err)
+	auth := &imocks.MockAuthMiddlewareService{}
+	met := &imocks.MockMetricsService{}
+	met.On("RecordRequest", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	met.On("IncrementActiveConnections", mock.Anything, mock.Anything).Maybe()
+	met.On("DecrementActiveConnections", mock.Anything, mock.Anything).Maybe()
+	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
+		hdr := c.GetHeader("Authorization")
+		if !strings.HasPrefix(hdr, "Bearer ") || len(hdr) == len("Bearer ") {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		c.Set("userID", strings.TrimPrefix(hdr, "Bearer "))
+		c.Next()
+	}))
+	auth.On("GetUserID", mock.Anything).Maybe().Return(massLapseUser)
+	s := &mockServices{auth: auth, metrics: met}
+	return NewRouter(s, log, nil, RouterConfig{BoardHandler: handlers.NewBoardHandler(svc)})
+}
+
+func resetMassLapseTables(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `
+		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, board_subscriptions, tasks, epics, projects,
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
+		CASCADE`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO users (id, username, email, password_hash, active, role)
+		VALUES ($1, $1, 'mass-lapse@example.com', 'hash', true, 'user')
+		ON CONFLICT (id) DO NOTHING`, massLapseUser)
+	require.NoError(t, err)
+	// Legacy-suite isolation (the BoardSuite harness's own opt-out): no
+	// stage personas, so a probe's move/start renders no reviewer spawn.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO board_config_defaults (user_id, key, value) VALUES ($1, 'stagePersonas', '{}'::jsonb)
+		ON CONFLICT (user_id, key) DO NOTHING`, massLapseUser)
+	require.NoError(t, err)
+}
+
+func seedMassLapseWorkspace(t *testing.T, pool *pgxpool.Pool, name string) string {
+	t.Helper()
+	id := uuid.New().String()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO workspaces (id, user_id, name, namespace, created_at, updated_at)
+		VALUES ($1, $2, $3, 'default', now(), now())`, id, massLapseUser, "ws-"+name+"-"+id[:8])
+	require.NoError(t, err)
+	return id
+}
+
+func seedMassLapseEpic(t *testing.T, svc *board.Service, pool *pgxpool.Pool, owner board.Actor, projectID string) string {
+	t.Helper()
+	ctx := context.Background()
+	e, err := svc.CreateEpic(ctx, owner, projectID, "", board.EpicInput{Title: "mass-lapse", Outcome: "chaos"}, "")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE epics SET status=$1 WHERE id=$2`, board.EpicActive, e.ID)
+	require.NoError(t, err)
+	return e.ID
+}
+
+// seedMassLapseBystander mints one round's fixtures in their own
+// workspace/project: the routes' writes (archive, delete, pause …) land
+// here, never on the victims.
+func seedMassLapseBystander(t *testing.T, svc *board.Service, pool *pgxpool.Pool, owner board.Actor, ws string) massLapseFixture {
+	t.Helper()
+	ctx := context.Background()
+	p, err := svc.CreateProject(ctx, owner, board.ProjectInput{Name: "bystander-" + uuid.New().String()[:8], TargetWorkspaceID: ws, Tags: []string{}}, "")
+	require.NoError(t, err)
+	e := seedMassLapseEpic(t, svc, pool, owner, p.ID)
+	mk := func(title string) string {
+		tk, err := svc.CreateTask(ctx, owner, e, "", board.TaskInput{Title: title, Description: "bystander", Tags: []string{},
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
+		require.NoError(t, err)
+		return tk.ID
+	}
+	return massLapseFixture{project: p.ID, epic: e, task: mk("bystander-1"), task2: mk("bystander-2")}
+}
