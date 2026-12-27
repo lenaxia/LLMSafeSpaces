@@ -154,4 +154,4 @@ None.
 - `spec/tla/README.md`
 - `spec/tla/SprintBoard.tla`
 - `spec/tla/models.tsv`
-- `worklogs/NNNN_2026-12-27_board-backpressure-surface-and-hold.md`
+- `worklogs/1520_2026-12-27_board-backpressure-surface-and-hold.md`
