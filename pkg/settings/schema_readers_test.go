@@ -306,6 +306,58 @@ func typedGetterKeys(t *testing.T) map[string]string {
 	return out
 }
 
+// aggregateGetterKeys are the typed getters that read SEVERAL keys and so
+// do not fit typedGetterKeys' one-return-one-key shape. A caller outside
+// pkg/settings of s.X(ctx) counts as a reader of every listed key; the list
+// is pinned against the getter's behavior by
+// TestInstanceSettings_AggregateGettersReadTheirKeys.
+var aggregateGetterKeys = map[string][]string{
+	// Explicit workspace limits (#2548): the workspace service reads all
+	// four resource defaults through this one getter.
+	"DefaultWorkspaceResources": {
+		KeyWorkspaceDefaultResourcesCPU.Name(), KeyWorkspaceDefaultResourcesCPULimit.Name(),
+		KeyWorkspaceDefaultResourcesMemory.Name(), KeyWorkspaceDefaultResourcesMemoryLimit.Name(),
+	},
+}
+
+// TestInstanceSettings_AggregateGettersReadTheirKeys pins aggregateGetterKeys
+// so the reader carve-out cannot drift from what the getter really reads:
+// each listed key, set to a distinct value, must surface in the result.
+func TestInstanceSettings_AggregateGettersReadTheirKeys(t *testing.T) {
+	svc := newTestInstanceService()
+	want := map[string]string{
+		KeyWorkspaceDefaultResourcesCPU.Name():         "750m",
+		KeyWorkspaceDefaultResourcesCPULimit.Name():    "3",
+		KeyWorkspaceDefaultResourcesMemory.Name():      "3Gi",
+		KeyWorkspaceDefaultResourcesMemoryLimit.Name(): "12Gi",
+	}
+	if len(want) != len(aggregateGetterKeys["DefaultWorkspaceResources"]) {
+		t.Fatalf("aggregateGetterKeys[DefaultWorkspaceResources] lists %d keys, this pin covers %d",
+			len(aggregateGetterKeys["DefaultWorkspaceResources"]), len(want))
+	}
+	svc.SetHelmOverrides(map[string]any{
+		KeyWorkspaceDefaultResourcesCPU.Name():         want[KeyWorkspaceDefaultResourcesCPU.Name()],
+		KeyWorkspaceDefaultResourcesCPULimit.Name():    want[KeyWorkspaceDefaultResourcesCPULimit.Name()],
+		KeyWorkspaceDefaultResourcesMemory.Name():      want[KeyWorkspaceDefaultResourcesMemory.Name()],
+		KeyWorkspaceDefaultResourcesMemoryLimit.Name(): want[KeyWorkspaceDefaultResourcesMemoryLimit.Name()],
+	})
+	r, err := svc.DefaultWorkspaceResources(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{
+		KeyWorkspaceDefaultResourcesCPU.Name():         r.CPU,
+		KeyWorkspaceDefaultResourcesCPULimit.Name():    r.CPULimit,
+		KeyWorkspaceDefaultResourcesMemory.Name():      r.Memory,
+		KeyWorkspaceDefaultResourcesMemoryLimit.Name(): r.MemoryLimit,
+	}
+	for _, k := range aggregateGetterKeys["DefaultWorkspaceResources"] {
+		if got[k] != want[k] {
+			t.Errorf("DefaultWorkspaceResources did not read %q: got %q, want %q", k, got[k], want[k])
+		}
+	}
+}
+
 // walkTypedGetterReads returns the keys read through a typed getter
 // (one-argument call whose selector names a typed getter) in non-test Go
 // code outside pkg/settings.
@@ -339,6 +391,9 @@ func walkTypedGetterReads(t *testing.T, root string) map[string]bool {
 			}
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				if key, ok := getters[sel.Sel.Name]; ok {
+					out[key] = true
+				}
+				for _, key := range aggregateGetterKeys[sel.Sel.Name] {
 					out[key] = true
 				}
 			}
