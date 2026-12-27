@@ -116,6 +116,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `row changed concurrently since it was listed; not overwritten — re-run the
   rotation to re-wrap it`; it is still below the target version, so a plain
   re-run rotates it.
+- A Valkey command failing mid-delivery can no longer drop an accepted
+  prompt from the outbox (coverage audit L6). The outbox moves an entry
+  between its queue and its staging list by copying first and removing
+  second, so a crash between the two steps leaves a duplicate, never a
+  loss. But the copy's result was never checked. If the copy failed and the
+  removal succeeded, the entry was in neither list. This happened in three
+  places: the stage-out before a send (lost if the API then died during the
+  send), the restore after a failed send (lost outright), and boot recovery.
+  The removal now runs only after its copy succeeded, and an entry left
+  staged is requeued by recovery. Each abandoned move increments the new
+  `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
+  counter. A `restore`/`recover` increment means an entry waits in staging
+  until the next API start.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission
