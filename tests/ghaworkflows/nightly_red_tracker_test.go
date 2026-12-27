@@ -1,0 +1,224 @@
+package ghaworkflows
+
+// nightly_red_tracker_test.go — pins for the S4 "no more silent red"
+// contract (coverage audit 01-matrix.md §2.4: e2e-nightly red ×40 over four
+// months, us2-kind red ×15, and no issue ever filed). hack/nightly-red-tracker.sh
+// is EXECUTED against a fake `gh` that records every call and serves
+// canned state, so the open / update / close transitions are observed
+// behavior, not grepped text. The workflow pins hold the wiring that
+// makes the script fire: the job exists, it runs after the lane even
+// when the lane failed (always()), it is fenced to scheduled/main runs,
+// and it has the issues:write grant. Without that grant the gh calls
+// would 403 and the tracker would be silently inert.
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const fakeGh = `#!/usr/bin/env bash
+# Fake gh: log argv (newlines escaped, one call per line), serve canned state.
+all="$*"; printf '%s\n' "${all//$'\n'/\\n}" >> "$FAKE_GH_LOG"
+case "$1 $2" in
+  "issue list") printf '%s' "${FAKE_OPEN_ISSUE:-}" ;;
+  "issue view") printf '%s' "${FAKE_PRIOR_REDS:-0}" ;;
+  "issue create") echo "https://github.com/o/r/issues/77" ;;
+  "run view")
+    if [[ -n "${FAKE_RUN_VIEW_FAIL:-}" ]]; then exit 1; fi
+    printf '%s' "- **Full system E2E (kind cluster)**: Run e2e test suite" ;;
+esac
+exit 0
+`
+
+type trackerRun struct {
+	calls  []string
+	stdout string
+	rc     int
+}
+
+func runTracker(t *testing.T, result string, env map[string]string) trackerRun {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fakeGh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "gh.log")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "hack/nightly-red-tracker.sh"), result)
+	cmd.Env = append(os.Environ(),
+		"PATH="+dir+":"+os.Getenv("PATH"),
+		"FAKE_GH_LOG="+logPath,
+		"GITHUB_REPOSITORY=o/r",
+		"GITHUB_RUN_ID=12345",
+		"GITHUB_SHA=deadbeef",
+		"TRACKER_LANE=E2E Nightly (kind)",
+		"TRACKER_LABEL=e2e-nightly-red",
+	)
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	rc := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		rc = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run tracker: %v", err)
+	}
+	raw, _ := os.ReadFile(logPath)
+	var calls []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(l, "issue ") || strings.HasPrefix(l, "label ") || strings.HasPrefix(l, "run ") {
+			calls = append(calls, l)
+		}
+	}
+	return trackerRun{calls: calls, stdout: string(out), rc: rc}
+}
+
+func (r trackerRun) has(prefix string) (string, bool) {
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, prefix) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// TestNightlyRedTracker_FirstRedOpensIssue: no open tracker + a red run
+// → the label is ensured and ONE issue is opened, naming the run URL and
+// the failed step. This is the transition that did not exist for the four-month red.
+func TestNightlyRedTracker_FirstRedOpensIssue(t *testing.T) {
+	r := runTracker(t, "failure", nil)
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	create, ok := r.has("issue create")
+	if !ok {
+		t.Fatalf("a first red must OPEN a tracking issue; calls=%v", r.calls)
+	}
+	for _, want := range []string{
+		"--label e2e-nightly-red",
+		"E2E Nightly (kind) is red",
+		"https://github.com/o/r/actions/runs/12345",
+		"Run e2e test suite",
+		"Consecutive red runs: **1**",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("issue create must carry %q; got: %s", want, create)
+		}
+	}
+	if _, ok := r.has("label create e2e-nightly-red"); !ok {
+		t.Errorf("the label must be ensured before create (a missing label makes gh issue create fail): %v", r.calls)
+	}
+	if _, ok := r.has("issue comment"); ok {
+		t.Errorf("a first red must not comment anywhere: %v", r.calls)
+	}
+}
+
+// TestNightlyRedTracker_RepeatRedUpdatesSameIssue: an open tracker →
+// comment on it with the streak count, never a duplicate issue.
+func TestNightlyRedTracker_RepeatRedUpdatesSameIssue(t *testing.T) {
+	r := runTracker(t, "failure", map[string]string{"FAKE_OPEN_ISSUE": "41", "FAKE_PRIOR_REDS": "3"})
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	if _, ok := r.has("issue create"); ok {
+		t.Fatalf("a repeat red must NOT open a duplicate issue: %v", r.calls)
+	}
+	c, ok := r.has("issue comment 41")
+	if !ok {
+		t.Fatalf("a repeat red must comment on the open tracker #41: %v", r.calls)
+	}
+	// opening body (1) + 3 prior red comments + this run = 5.
+	if !strings.Contains(c, "Consecutive red runs: **5**") || !strings.Contains(c, "actions/runs/12345") {
+		t.Errorf("update comment must carry the streak (5) and run URL; got: %s", c)
+	}
+}
+
+// TestNightlyRedTracker_GreenClosesTracker: first green → comment + close.
+func TestNightlyRedTracker_GreenClosesTracker(t *testing.T) {
+	r := runTracker(t, "success", map[string]string{"FAKE_OPEN_ISSUE": "41"})
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	if c, ok := r.has("issue comment 41"); !ok || !strings.Contains(c, "green again") {
+		t.Errorf("green must comment the recovering run on #41: %v", r.calls)
+	}
+	if _, ok := r.has("issue close 41"); !ok {
+		t.Errorf("green must close the tracker: %v", r.calls)
+	}
+}
+
+// TestNightlyRedTracker_NoVerdictIsNoop: green with no tracker, and
+// canceled/skipped runs, touch nothing (a superseded run is not a
+// verdict; a green lane with no tracker needs no noise).
+func TestNightlyRedTracker_NoVerdictIsNoop(t *testing.T) {
+	for _, tc := range []struct {
+		result string
+		env    map[string]string
+	}{
+		{"success", nil},
+		{"cancelled", map[string]string{"FAKE_OPEN_ISSUE": "41"}}, //nolint:misspell // GitHub's literal needs.<job>.result value
+		{"skipped", nil},
+	} {
+		r := runTracker(t, tc.result, tc.env)
+		if r.rc != 0 {
+			t.Fatalf("%s: rc=%d out=%s", tc.result, r.rc, r.stdout)
+		}
+		for _, c := range r.calls {
+			if strings.HasPrefix(c, "issue create") || strings.HasPrefix(c, "issue comment") || strings.HasPrefix(c, "issue close") {
+				t.Errorf("%s must not mutate issues; got %q", tc.result, c)
+			}
+		}
+	}
+}
+
+// TestNightlyRedTracker_StepListingFailureStillFiles: the issue is the
+// point. A failure to list steps (missing actions:read, API blip) must
+// not stop the filing.
+func TestNightlyRedTracker_StepListingFailureStillFiles(t *testing.T) {
+	r := runTracker(t, "failure", map[string]string{"FAKE_RUN_VIEW_FAIL": "1"})
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	if c, ok := r.has("issue create"); !ok || !strings.Contains(c, "could not list failed steps") {
+		t.Fatalf("the issue must still be filed with the fallback step line: %v", r.calls)
+	}
+}
+
+// TestNightlyRedTrackerWiredIntoScheduledLanes holds the workflow
+// wiring for both long-red lanes.
+func TestNightlyRedTrackerWiredIntoScheduledLanes(t *testing.T) {
+	for _, lane := range []struct{ file, job, label string }{
+		{".github/workflows/e2e-nightly.yml", "e2e-kind", "e2e-nightly-red"},
+		{".github/workflows/us2-kind-integration.yml", "us2-kind", "us2-kind-red"},
+	} {
+		body := readFile(t, filepath.Join(repoRoot(t), lane.file))
+		i := strings.Index(body, "\n  track-red:\n")
+		if i < 0 {
+			t.Errorf("%s: no track-red job — a red scheduled run would be silent again", lane.file)
+			continue
+		}
+		job := body[i:]
+		for _, want := range []string{
+			"needs: [" + lane.job + "]",
+			"always()",
+			"github.event_name == 'schedule'",
+			"issues: write",
+			"actions: read",
+			"TRACKER_LABEL: " + lane.label,
+			`bash hack/nightly-red-tracker.sh "${{ needs.` + lane.job + `.result }}"`,
+		} {
+			if !strings.Contains(job, want) {
+				t.Errorf("%s track-red job missing %q", lane.file, want)
+			}
+		}
+		if strings.Contains(job, "contents: write") {
+			t.Errorf("%s track-red needs no contents:write", lane.file)
+		}
+	}
+}

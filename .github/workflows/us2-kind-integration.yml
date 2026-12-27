@@ -49,3 +49,30 @@ jobs:
           for c in agentd workspace; do
             kubectl -n llmsafespaces logs -l llmsafespaces.dev/workspace=ws-us2-int -c "$c" --tail=80 || true
           done
+
+  # A scheduled red must never again be silent (the lane was red
+  # 2026-08-27 → 2026-12-26, 40/40 runs, with no issue filed). This job
+  # opens or updates the lane's tracking issue on red and closes it on
+  # the first green — hack/nightly-red-tracker.sh, pinned by
+  # tests/ghaworkflows/nightly_red_tracker_test.go.
+  track-red:
+    name: Nightly red tracker
+    needs: [us2-kind]
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: hack/nightly-red-tracker.sh
+          sparse-checkout-cone-mode: false
+      - name: File / update / close the lane's tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRACKER_LANE: "US-2 kind integration"
+          TRACKER_LABEL: us2-kind-red
+        run: bash hack/nightly-red-tracker.sh "${{ needs.us2-kind.result }}"
