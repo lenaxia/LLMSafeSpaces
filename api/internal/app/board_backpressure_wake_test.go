@@ -12,6 +12,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,9 +68,17 @@ func TestBoardBackpressureWake_StartedAndClearedReachProjectWatchers(t *testing.
 	h.pass(t)
 	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-orch") == 2 }, 3*time.Second, 10*time.Millisecond)
 	h.sender.mu.Lock()
-	first := h.sender.inbox["ses-orch"][0]
+	inbox := append([]string(nil), h.sender.inbox["ses-orch"]...)
 	h.sender.mu.Unlock()
-	assert.Contains(t, first, "BOARD WAKE: project prj-amber-falcon-glides backpressure_started (by system).")
+	// Delivery order across two wakes is not part of the contract (the
+	// pass may deliver either first) — assert each is present.
+	var sawStarted, sawCleared bool
+	for _, body := range inbox {
+		sawStarted = sawStarted || strings.Contains(body, "BOARD WAKE: project prj-amber-falcon-glides backpressure_started (by system).")
+		sawCleared = sawCleared || strings.Contains(body, "BOARD WAKE: project prj-amber-falcon-glides backpressure_cleared (by system).")
+	}
+	assert.True(t, sawStarted, "the started wake body names the event: %q", inbox)
+	assert.True(t, sawCleared, "the cleared wake body names the event: %q", inbox)
 	assert.Zero(t, h.sender.inboxCount("ses-epic"))
 }
 
