@@ -5,6 +5,26 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `pkg/agent/opencode`: `PushCredentials` (the runtime secrets-reload
+  path that PUTs/POSTs credentials into opencode's live auth store) no
+  longer pushes an IRSA-backed provider's (structurally empty)
+  `APIKey`, and now cleans up any stale empty-key credential already
+  stored for it. A runtime secrets reload after boot could create a
+  `{"type":"key","key":""}` credential for `amazon-bedrock`, which
+  opencode's own credential resolution checks BEFORE its SigV4/IRSA
+  path — pre-empting it on every later request and failing real,
+  fresh generations with `"Missing auth credential: value"`
+  (surfacing as `board_generation_breaker: tripped —
+  provider_unhealthy`, "generation produced no content" in the chat
+  UI). The boot-time file writer already had the equivalent guard;
+  this runtime HTTP path did not, so a workspace that booted clean
+  could still break on its first post-boot secrets reload. Fixed in
+  the client (`PushCredentials`) so every caller is covered.
+
 ## [0.44.76] - 2026-12-26
 
 ### Fixed
