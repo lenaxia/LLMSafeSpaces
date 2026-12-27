@@ -51,17 +51,19 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
-	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
-const (
+// The sweep's bound and retry are vars (the restartIdleCheckInterval seam
+// pattern) so the real-binary IRSA leg can expire the boot sweep before
+// it flips the generation latch (the #2569 shape); production values are
+// unchanged.
+var (
 	// bootCredentialSweepBound caps the whole sweep, including the wait
 	// for opencode's generation latch and credential routes. Matches
 	// the order of opencode's own boot window; past it the pod keeps
@@ -70,6 +72,9 @@ const (
 	// bootCredentialSweepRetry is the poll interval while the latch is
 	// unresolved or the list/delete fails.
 	bootCredentialSweepRetry = 1 * time.Second
+)
+
+const (
 	// bootCredentialSweepAttemptTimeout bounds one list+delete attempt.
 	bootCredentialSweepAttemptTimeout = 10 * time.Second
 	// bootCredentialSweepReplayWait is how long main.go's boot sequence
@@ -185,7 +190,9 @@ func startBootCredentialSweep(ctx context.Context, getenv func(string) string, p
 	cfg := bootCredentialSweepConfig{
 		isV2: agentdServerGeneration.Load,
 		sweeper: func() bootCredentialSweeper {
-			return opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), password, lg,
+			// getAgentAddr: the local opencode (localhost:AgentPort in
+			// production; the seam tests point at a real binary).
+			return opencode.NewClient(getAgentAddr(), password, lg,
 				opencode.WithServerGeneration(true))
 		},
 		bound:          bootCredentialSweepBound,
@@ -198,6 +205,13 @@ func startBootCredentialSweep(ctx context.Context, getenv func(string) string, p
 		runBootCredentialSweep(ctx, cfg)
 	}()
 	return done
+}
+
+// credentialSweepOnGenerationFlip is the onFlip hook main.go and the
+// sidecar hand resolveServerGeneration (#2569): a V1 mis-latch that later
+// flips to 2.x re-runs the boot sweep, whose own bound expired NotV2.
+func credentialSweepOnGenerationFlip(ctx context.Context, getenv func(string) string, password string, lg *zap.Logger) func() {
+	return func() { _ = startBootCredentialSweep(ctx, getenv, password, lg) }
 }
 
 // waitBootCredentialSweep waits for the sweep at most d.

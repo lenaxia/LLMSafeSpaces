@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Real-binary IRSA credential-delivery leg
+  (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
+  It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
+  provider against a fake SigV4 endpoint, then runs a runtime
+  `env_secrets_changed` reload, a restart onto a damaged store, and a
+  V1→2.x generation flip. After each step `GET /api/credential` must hold
+  no empty key and a turn must authenticate. Reverting #2534, #2540 or
+  #2569 makes it fail. The agentd credential stager and boot sweep now
+  address opencode through `getAgentAddr()` (still `localhost:4096` in
+  production).
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /
