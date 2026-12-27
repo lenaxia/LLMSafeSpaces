@@ -68,4 +68,4 @@ None.
 - `frontend/src/components/chat/MessageList.tsx`
 - `frontend/src/components/chat/MessageList.test.tsx`
 - `frontend/tests/e2e/composer.spec.ts`
-- `worklogs/NNNN_2026-12-27_load-earlier-only-at-top.md`
+- `worklogs/1500_2026-12-27_load-earlier-only-at-top.md`
