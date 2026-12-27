@@ -124,7 +124,7 @@ func TestImageFactoryChart_InvalidProviderConfigFailsBoot(t *testing.T) {
 // (Viper lower-cases its keys) builds github-runner with those values.
 func TestImageFactoryChart_ProviderPassthroughSelects(t *testing.T) {
 	t.Setenv(githubrunner.AppIDEnv, "12345")
-	t.Setenv(githubrunner.PrivateKeyEnv, "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----")
+	t.Setenv(githubrunner.PrivateKeyEnv, "pem-fixture-not-parsed-at-boot")
 	cfg := loadRendered(t, `
 imageFactory:
   provider: github-runner
@@ -171,7 +171,7 @@ imageFactory:
 	}
 
 	t.Setenv(githubrunner.AppIDEnv, "12345")
-	t.Setenv(githubrunner.PrivateKeyEnv, "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----")
+	t.Setenv(githubrunner.PrivateKeyEnv, "pem-fixture-not-parsed-at-boot")
 	cfg := loadRendered(t, values)
 	sel, err = selectImageFactoryProvider(cfg, log)
 	if err != nil || sel.Provider == nil || sel.Explicit {
