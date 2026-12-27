@@ -41,7 +41,7 @@ const (
 	ociManifest   = "application/vnd.oci.image.manifest.v1+json"
 	callbackBase  = "https://api.example.com/internal/image-factory"
 	fixedBuildID  = "3f9c2a1e-7b4d-4c8e-9a2f-1d6e5b0c4a7f"
-	fixedCBToken  = "cbtok-0123456789abcdef"
+	fixedCBToken  = "test-callback-token"
 	contractAppID = "123456"
 )
 
