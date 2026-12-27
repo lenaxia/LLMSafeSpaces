@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Michael Kao
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+// S10 AC3 throwaway: comment-only change to exercise the secrets-integration gate.
 package handlers
 
 // Epic 53: MCP server CRUD handlers (admin/org/user scope).
