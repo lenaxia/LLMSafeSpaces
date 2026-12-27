@@ -53,6 +53,17 @@ reaches miniredis.
 - Recover: any requeue error → skip the DEL; the next pass dedupes by ID.
 - Package doc states the failure-ordering rule and points at the pins.
 
+### Review round 0 (request-changes) — addressed
+
+- `linsert-pivot-check-unpinned`: `TestOutbox_RestorePivotMissing_KeepsStaged`
+  — a hook deletes the LINSERT pivot (separate client) just before the LINSERT,
+  so Redis answers -1 with no error; asserts the staged copy survives. Verified
+  it FAILS with the `n <= 0` guard disabled.
+- `restore-failure-unsurfaced`: new counter
+  `llmsafespaces_outbox_step_failures_total{step}` (stage_out / restore /
+  recover), incremented on every abandoned move; each injected-failure pin
+  asserts its increment.
+
 ---
 
 ## Key Decisions

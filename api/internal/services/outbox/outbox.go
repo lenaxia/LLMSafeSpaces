@@ -165,6 +165,14 @@ var (
 		Name: "llmsafespaces_outbox_oldest_nonterminal_age_seconds",
 		Help: "Age of the oldest pending/verifying entry across all sessions. Sustained growth without drains = delivery wedged.",
 	})
+	// outboxStepFailures counts two-step moves abandoned because the COPY
+	// step failed (audit L6) — the entry was kept where it was instead of
+	// being removed. restore/recover failures leave an entry in staging
+	// until the next boot's Recover: a non-zero rate is an operator signal.
+	outboxStepFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsafespaces_outbox_step_failures_total",
+		Help: "Outbox moves abandoned because the copy step failed (stage_out: entry stays pending; restore/recover: entry stays staged until the next boot's Recover).",
+	}, []string{"step"})
 )
 
 // metricsEveryNTicks bounds the Redis chatter of gauge refresh (one
@@ -758,6 +766,7 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 	// No staging copy, no stage-out: the entry stays pending in main.
 	staged := mustMarshal(e)
 	if err := s.client.RPush(ctx, dKey(ws, ses), staged).Err(); err != nil {
+		outboxStepFailures.WithLabelValues("stage_out").Inc()
 		return false
 	}
 	s.client.LRem(ctx, qk, 1, vals[idx])
@@ -949,6 +958,7 @@ func (s *Service) restoreStaged(ctx context.Context, qk, dk string, idx int, sta
 		}
 	}
 	if err != nil {
+		outboxStepFailures.WithLabelValues("restore").Inc()
 		return
 	}
 	s.client.LRem(ctx, dk, 1, staged)
@@ -1041,6 +1051,7 @@ func (s *Service) recoverSessionLocked(ctx context.Context, ws, ses, dk string) 
 		e.Status = StatusVerifying
 		e.NextAttemptAt = time.Time{}
 		if err := s.client.LPush(ctx, qKey(ws, ses), string(mustMarshal(e))).Err(); err != nil {
+			outboxStepFailures.WithLabelValues("recover").Inc()
 			requeueFailed = true
 			continue
 		}
