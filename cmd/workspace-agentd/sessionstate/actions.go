@@ -330,7 +330,7 @@ const (
 // unconditional stop. Checked under a.mu against the projection — the
 // SAME authority the requester's view was rendered from.
 func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.InterruptAction) error {
-	if !(ia.IfTurnSeq != nil) && !(ia.IfRevision != nil) {
+	if ia.IfTurnSeq == nil && ia.IfRevision == nil {
 		return nil
 	}
 	a.mu.Lock()
@@ -345,7 +345,7 @@ func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.Inter
 			return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the turn this stop was aimed at is no longer in flight"))
 		}
 	}
-	if (ia.IfRevision != nil) && rec.revision != ia.GetIfRevision() {
+	if ia.IfRevision != nil && rec.revision != ia.GetIfRevision() {
 		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleRevision+": the session changed after the requester's view"))
 	}
 	return nil
