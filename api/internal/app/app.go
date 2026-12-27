@@ -24,6 +24,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/config"
 	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
 	apiinterfaces "github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/logger"
 	"github.com/lenaxia/llmsafespaces/api/internal/middleware"
@@ -99,6 +100,7 @@ type App struct {
 	wfReconciler          *apiwf.Reconciler          // Epic 64: workflow run executor
 	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
 	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
+	imageBuildReconciler  *buildsvc.Reconciler       // image-factory design §3.5: in-flight build poller / deadline owner
 	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
 	boardModelProbe       *boardModelProbe           // 2026-12-13 incident: the workspace model health probe (default_model line)
 	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
@@ -534,6 +536,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var secretsPool *pgxpool.Pool                    // closed on Shutdown
 	var boardPool *pgxpool.Pool                      // closed on Shutdown (board engine)
 	var boardReconciler *board.Reconciler            // started in Run
+	var imageBuildReconciler *buildsvc.Reconciler    // image-factory build reconciler — started in Run
 	var boardPresenceWatchdog *boardPresenceWatchdog // design 0073 lane 1 — started in Run
 	var boardModelProbeInst *boardModelProbe         // the workspace model health probe — started in Run
 	var boardRESTHandler *handlers.BoardHandler      // #1699: REST projection (nil = engine off → routes unregistered)
@@ -1083,6 +1086,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}))
 			imageFactoryHandler.SetExtensionReviewer(dbSvc)
 		}
+		// Image-factory design §3.5: the build reconciler shares the
+		// handler's build core (provider, explainer, reviewer). It is inert
+		// for a push-only provider without a deadline — today's GitHub
+		// Actions path — so this changes no behavior until a polling or
+		// deadline-enforcing provider is selected.
+		imageBuildReconciler = imageFactoryHandler.BuildService().NewReconciler(dbSvc)
 		orgsHandler = handlers.NewOrgsHandler(pgOrgStore, svc.GetAuth())
 		// Wire the logger at construction: rollbackOrgCreation logs ORPHAN
 		// ORG rows at alert grade when the best-effort Option B rollback
@@ -2709,6 +2718,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		wfReconciler:          wfReconciler,
 		wfScheduler:           wfScheduler,
 		boardReconciler:       boardReconciler,
+		imageBuildReconciler:  imageBuildReconciler,
 		boardPresenceWatchdog: boardPresenceWatchdog,
 		boardModelProbe:       boardModelProbeInst,
 		boardPool:             boardPool,
@@ -2919,6 +2929,13 @@ func (a *App) Run() error {
 			}
 		}()
 		a.logger.Info("workflow engine started (reconciler + scheduler)")
+	}
+
+	// Image-factory build reconciler (design §3.5): every replica runs it;
+	// FOR UPDATE SKIP LOCKED + guarded transitions arbitrate. Run returns
+	// at once (logged) when the provider needs no polling or deadline.
+	if a.imageBuildReconciler != nil {
+		go a.imageBuildReconciler.Run(a.ctx)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API

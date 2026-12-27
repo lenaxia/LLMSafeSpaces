@@ -248,7 +248,8 @@ func TestGetInFlightOrSuccessfulBuild_PrefersSucceededOverDispatched(t *testing.
 		WillReturnRows(sqlmock.NewRows(buildColumnsForTest()).
 			AddRow("b-1", "cfg-1", "s-hash", "bookworm", "0.6.0", rvJSON,
 				"{linux/amd64}", "ghcr.io/ws:s-hash-0.6.0", "sha256:ok",
-				"succeeded", nil, nil, nil, nil, nil, time.Now(), time.Now(), "member", nil))
+				"succeeded", nil, nil, nil, nil, nil, time.Now(), time.Now(), "member", nil,
+				"github-runner", nil, nil, nil, nil, nil, 0, nil))
 	build, err := svc.GetInFlightOrSuccessfulBuild(context.Background(), "s-hash", "0.6.0")
 	require.NoError(t, err)
 	require.NotNil(t, build)
@@ -268,11 +269,15 @@ func TestGetInFlightOrSuccessfulBuild_ReturnsDispatchedIfNoSucceeded(t *testing.
 		WillReturnRows(sqlmock.NewRows(buildColumnsForTest()).
 			AddRow("b-2", "cfg-1", "s-hash", "bookworm", "0.6.0", rvJSON,
 				"{linux/amd64}", nil, nil,
-				"dispatched", ghRun, "tok", nil, nil, nil, time.Now(), nil, "member", nil))
+				"dispatched", ghRun, "tok", nil, nil, nil, time.Now(), nil, "member", nil,
+				"github-runner", "99", nil, nil, nil, nil, 0, nil))
 	build, err := svc.GetInFlightOrSuccessfulBuild(context.Background(), "s-hash", "0.6.0")
 	require.NoError(t, err)
 	require.NotNil(t, build)
 	assert.Equal(t, imagefactory.BuildDispatched, build.Status)
+	assert.Equal(t, "github-runner", build.Provider, "000071 provider column scans")
+	assert.Equal(t, "99", build.ProviderRef, "000071 provider_ref column scans")
+	assert.Nil(t, build.DeadlineAt, "NULL deadline_at scans as nil")
 	assert.Equal(t, imagefactory.ScopeMember, build.Scope)
 	assert.Nil(t, build.OrgID)
 }
@@ -501,7 +506,7 @@ func TestCreateConfigAndBuild_AtomicBeginInsertInsertCommit(t *testing.T) {
 		WithArgs("build-uuid", "cfg-uuid", "s-hash", "bookworm", "0.6.0",
 			sqlmock.AnyArg(), sqlmock.AnyArg(),
 			"dispatched", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-			"member", nil).
+			"member", nil, "", "", "", nil, nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -548,7 +553,7 @@ func TestCreateConfigAndBuild_OrgScopeWritesBillingFields(t *testing.T) {
 		WithArgs("build-uuid", "cfg-uuid", "s-hash", "bookworm", "0.6.0",
 			sqlmock.AnyArg(), sqlmock.AnyArg(),
 			"dispatched", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-			"org", orgID).
+			"org", orgID, "", "", "", nil, nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -751,4 +756,149 @@ func TestRenameConfig_Conflict(t *testing.T) {
 
 	err := svc.RenameConfig(context.Background(), "cfg-1", "Dup")
 	assert.ErrorIs(t, err, ErrConflict)
+}
+
+// ── Guarded transitions (image-factory design §3.5 step 4, migration 000071) ──
+
+// A guarded transition that matches zero rows (the build already left
+// 'dispatched') rolls back with NO further statement — no config flip,
+// no known_failure row — and returns ErrBuildNotOpen.
+func TestTransitionBuildSucceeded_GuardLostRaceIsNoOp(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'succeeded'.*WHERE id = \$3 AND status = 'dispatched'`).
+		WithArgs("ref", "sha256:x", "b-1").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	err := svc.TransitionBuildSucceeded(context.Background(), "b-1", "c-1", "ref", "sha256:x")
+	assert.ErrorIs(t, err, imagefactory.ErrBuildNotOpen)
+	require.NoError(t, mock.ExpectationsWereMet(), "a lost race must not touch the config")
+}
+
+func TestTransitionBuildFailed_GuardLostRaceWritesNoKnownFailure(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'failed'.*failure_class = 'build'.*WHERE id = \$3 AND status = 'dispatched'`).
+		WithArgs("reason", "expl", "b-1").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	err := svc.TransitionBuildFailed(context.Background(), "b-1", "c-1", imagefactory.KnownFailure{
+		SelectionHash: "s-x", Selection: imagefactory.Selection{"x"}, BaseName: "b",
+		FailureReason: "reason", Explanation: "expl",
+	})
+	assert.ErrorIs(t, err, imagefactory.ErrBuildNotOpen)
+	require.NoError(t, mock.ExpectationsWereMet(), "a lost race must not write a known_failure row")
+}
+
+func TestTransitionBuildFailedClass_NoKnownFailureRow(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'failed'.*failure_class = \$3.*WHERE id = \$4 AND status = 'dispatched'`).
+		WithArgs("log", "fixed", "timeout", "b-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE image_factory_configs SET status = 'rejected'`).
+		WithArgs("c-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	require.NoError(t, svc.TransitionBuildFailedClass(context.Background(), "b-1", "c-1", "timeout", "log", "fixed"))
+	require.NoError(t, mock.ExpectationsWereMet(), "no INSERT INTO image_factory_known_failures")
+}
+
+func TestTransitionBuildFailedClass_GuardLostRace(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'failed'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	err := svc.TransitionBuildFailedClass(context.Background(), "b-1", "c-1", "infra", "", "fixed")
+	assert.ErrorIs(t, err, imagefactory.ErrBuildNotOpen)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTransitionBuildFailedClass_RejectsBuildClass(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	for _, class := range []string{"", "build"} {
+		err := svc.TransitionBuildFailedClass(context.Background(), "b-1", "c-1", class, "", "")
+		assert.Error(t, err, "class %q must go through TransitionBuildFailed (it records the known failure)", class)
+	}
+	require.NoError(t, mock.ExpectationsWereMet(), "no statement for a rejected class")
+}
+
+func TestClaimDueBuilds_SkipLockedLeaseAndScan(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	deadline := now.Add(-time.Minute)
+	rvJSON := mustJSON(t, imagefactory.ResolvedValues{})
+	mock.ExpectQuery(`UPDATE image_factory_builds SET next_poll_at = .*FOR UPDATE SKIP LOCKED.*RETURNING`).
+		WithArgs("fake", now, (2 * time.Minute).Seconds(), 100).
+		WillReturnRows(sqlmock.NewRows(buildColumnsForTest()).
+			AddRow("b-1", "cfg-1", "s-hash", "bookworm", "0.6.0", rvJSON,
+				"{linux/amd64}", nil, nil, "dispatched", nil, nil, nil, nil, nil, now, nil, "member", nil,
+				"fake", "ref-1", "https://logs", nil, deadline, now, 2, nil))
+	got, err := svc.ClaimDueBuilds(context.Background(), "fake", now, 2*time.Minute, 100)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "fake", got[0].Provider)
+	assert.Equal(t, "ref-1", got[0].ProviderRef)
+	assert.Equal(t, "https://logs", got[0].LogsURL)
+	require.NotNil(t, got[0].DeadlineAt)
+	assert.True(t, got[0].DeadlineAt.Equal(deadline))
+	require.NotNil(t, got[0].NextPollAt)
+	assert.Equal(t, 2, got[0].PollMisses)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSetBuildPollState_Guarded(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	next := time.Date(2026, 12, 27, 12, 0, 20, 0, time.UTC)
+	mock.ExpectExec(`UPDATE image_factory_builds SET next_poll_at = \$1, poll_misses = \$2\s+WHERE id = \$3 AND status = 'dispatched'`).
+		WithArgs(next, 1, "b-1").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, svc.SetBuildPollState(context.Background(), "b-1", next, 1), "a row that left dispatched is a no-op")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListStaleForeignBuilds_Query(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	before := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`WHERE status = 'dispatched' AND provider <> \$1 AND started_at < \$2`).
+		WithArgs("codebuild-ecr", before, 100).
+		WillReturnRows(sqlmock.NewRows(buildColumnsForTest()))
+	got, err := svc.ListStaleForeignBuilds(context.Background(), "codebuild-ecr", before, 100)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The insert carries the provider columns; an empty Provider keeps the
+// migration default (COALESCE(NULLIF(...))) and empty ref/logs are NULL.
+func TestCreateConfigAndBuild_WritesProviderColumns(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	deadline := time.Date(2026, 12, 27, 12, 45, 0, 0, time.UTC)
+	next := time.Date(2026, 12, 27, 12, 0, 20, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO image_factory_configs`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cfg-uuid"))
+	mock.ExpectExec(`INSERT INTO image_factory_builds.*COALESCE\(NULLIF\(\$14, ''\), 'github-runner'\), NULLIF\(\$15, ''\), NULLIF\(\$16, ''\), \$17, \$18`).
+		WithArgs("build-uuid", "cfg-uuid", "s-hash", "bookworm", "0.6.0",
+			sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatched", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			"member", nil, "fake", "arn:aws:codebuild:ref", "https://logs", deadline, next).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	cfg := imagefactory.Config{Hash: "s-hash", Name: "n", ResolvedValues: imagefactory.ResolvedValues{},
+		BaseName: "bookworm", BaseVersion: "0.6.0", Scope: imagefactory.ScopeMember, Status: imagefactory.StatusBuilding}
+	build := imagefactory.Build{ID: "build-uuid", Hash: "s-hash", BaseName: "bookworm", BaseVersion: "0.6.0",
+		ResolvedValues: imagefactory.ResolvedValues{}, Status: imagefactory.BuildDispatched, Scope: imagefactory.ScopeMember,
+		Provider: "fake", ProviderRef: "arn:aws:codebuild:ref", LogsURL: "https://logs", DeadlineAt: &deadline, NextPollAt: &next}
+	require.NoError(t, svc.CreateConfigAndBuild(context.Background(), &cfg, &build))
+	require.NoError(t, mock.ExpectationsWereMet())
 }
