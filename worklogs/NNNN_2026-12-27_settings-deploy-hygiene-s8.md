@@ -87,6 +87,13 @@ None. Environment notes:
 
 ---
 
+## Review r0 response (salvage pass, tsk-noble-engine-squeals)
+
+- **frontend-default-posture-gate:** the posture gate no longer opts the frontend out. It builds `frontend/Dockerfile` (context `frontend/`), loads it into kind, and installs the shipped `frontend.enabled: true` default with only environmental overrides: `frontend.image.{repository,tag,pullPolicy}` (image plumbing, the api/controller precedent) and `api.config.security.allowedOrigins[0]=https://posture-gate.invalid` (the chart ships it empty and refuses frontend-on without one; it names the install's own hostname). A new step, "Require the frontend Deployment rendered", fails if `llmsafespaces-frontend` is absent; Assert 1's `--all` wait then carries its Ready + stability verdict. `frontend.enabled=` is now on the install's ban list. Pins: `TestPostureGate_FrontendShippedDefaultInstalled` (new) and the updated install allowlist/golden. Both were red against the r0 workflow.
+- **uploads-timeout-env-pin:** `TestUpload_EnvKnobsIgnored` now asserts the forwarded timeout as well. A mutation that re-reads `UPLOAD_TIMEOUT_MS` on the API hop fails it (`expected "300000", actual "2000"`).
+- **CI reds on r0:** the `local` package failures were the two posture pins above plus `TestDemoScript_FrontendValuesOverride`, which pinned the old `frontend.enabled: false` default. That test now pins the new default and checks that `local/bootstrap.sh` opts out *before* its `HELM_EXTRA_ARGS` hook, so the demo's re-enable still wins. `local/bootstrap.sh` and `local/s5-overlay-validation.sh` build no frontend image and would otherwise fail the render, so both now pass `--set frontend.enabled=false`. The `Board suite` red (`TestSlotGate_BurstRearmWaveOnlyClaimsFreeSlots`, `pkg/board`) and the lifecycle-skew red (mise hit a GitHub API rate limit during the image build) are in code and infrastructure this PR does not touch.
+- Rebased onto main `41e7e7634`. The worklog stays `NNNN_`; the post-rewrite hook's auto-renumber was reverted, per README-LLM.
+
 ## Next Steps
 
 - Get the automated PR review to APPROVED, then stop (the orchestrator merges).
@@ -107,5 +114,6 @@ None. Environment notes:
 - helm/templates/{api-deployment.yaml,configmap-api.yaml,controller-deployment.yaml}
 - helm/*_test.go: deploy_hygiene_chart_test.go (new); chart_test.go, chart_dbinit_test.go, chart_doc_boundary_test.go, networkpolicy_egress_allowlist_test.go, extra_env_test.go, and the agentd/opencode/pi delivery, sidecar, update-policy and upload-staging chart tests
 - frontend/src/api/workspaces.ts; frontend/src/components/session/SessionQuotaStrip{.tsx,.test.tsx}; frontend/src/components/layout/{Sidebar.tsx,Sidebar.quota.test.tsx}
+- local/{posture_gate_workflow_test.go,demo_script_test.go,bootstrap.sh,demo.sh,s5-overlay-validation.sh}
 - Makefile; .github/workflows/{posture-gate,e2e-nightly,us-70-delivery-pool,e2e-attachments-single-container}.yml; scripts/{us2-kind-integration.sh,workspace-lifecycle-skew-e2e.sh}
 - docs/api/rest.md, docs/architecture/threat-model.md, docs/operator/upgrading.md, docs/reference/helm-values.md, sdks/canary/TESTPLAN.md

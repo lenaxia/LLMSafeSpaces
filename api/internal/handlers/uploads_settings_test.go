@@ -135,6 +135,9 @@ func TestUpload_EnvKnobsIgnored(t *testing.T) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	assert.Equal(t, strconv.Itoa(25<<20), rec.uploadMaxBytes)
+	// The timeout leg too (review r0): a reintroduced UPLOAD_TIMEOUT_MS
+	// read would forward "2000" here.
+	assert.Equal(t, "300000", rec.uploadTimeoutMs)
 }
 
 // A settings read failure falls back to the code defaults rather than

@@ -216,7 +216,8 @@ ok "frontend image loaded into kind"
 # The values override that turns the demo's install into a browser-facing
 # one (chart defaults untouched — this rides the SAME helm install via
 # bootstrap's HELM_EXTRA_ARGS hook, so re-runs never flip values back):
-#   frontend.enabled       - the web UI (chart default: false)
+#   frontend.enabled       - the web UI (chart default: true since S8;
+#                            bootstrap.sh opts out, this re-enables it)
 #   frontend.image         - the locally built image (chart default: the
 #                            released GHCR image; the demo runs the
 #                            from-checkout build, no version skew)

@@ -67,8 +67,17 @@ var valuesFileFlagRe = regexp.MustCompile(`(?m)(^|\s)-f`)
 var installSetAllowlist = map[string]bool{
 	"api.image.repository": true, "api.image.tag": true, "api.image.pullPolicy": true,
 	"controller.image.repository": true, "controller.image.tag": true, "controller.image.pullPolicy": true,
-	"mcp.enabled":     true,
-	"postgresql.host": true, "postgresql.port": true, "postgresql.user": true, "postgresql.database": true,
+	"mcp.enabled": true,
+	// S8: frontend.enabled ships ON — image plumbing for the locally
+	// built frontend (the api/controller precedent), plus the install's
+	// own UI origin (the chart ships allowedOrigins empty and fails the
+	// render frontend-on without one; it names THIS deploy's hostname,
+	// an environmental input like postgresql.host). frontend.enabled
+	// itself is deliberately NOT here: the flipped default is the
+	// posture under test.
+	"frontend.image.repository": true, "frontend.image.tag": true, "frontend.image.pullPolicy": true,
+	"api.config.security.allowedOrigins[0]": true,
+	"postgresql.host":                       true, "postgresql.port": true, "postgresql.user": true, "postgresql.database": true,
 	"redis.host": true, "redis.port": true,
 	"externalSecret.create": true, "externalSecret.postgresPassword": true, "externalSecret.redisPassword": true,
 	"api.config.logging.development":              true,
@@ -811,6 +820,10 @@ var goldenInstallInventory = []string{
 	`--set "controller.image.tag=$IMAGE_TAG" \`,
 	"--set controller.image.pullPolicy=IfNotPresent \\",
 	"--set mcp.enabled=false \\",
+	"--set frontend.image.repository=llmsafespaces/frontend \\",
+	`--set "frontend.image.tag=$IMAGE_TAG" \`,
+	"--set frontend.image.pullPolicy=IfNotPresent \\",
+	`--set "api.config.security.allowedOrigins[0]=https://posture-gate.invalid" \`,
 	"--set postgresql.host=postgres \\",
 	"--set postgresql.port=5432 \\",
 	"--set postgresql.user=llmsafespaces \\",
@@ -1055,6 +1068,10 @@ func TestPostureGate_InstallShippedPosture(t *testing.T) {
 		// forbidden → red gate) the gate exists to catch — tuning the
 		// gate green while the shipped posture is broken (r2 finding 1).
 		"watchNamespaces=",
+		// S8: frontend.enabled ships ON — the gate must cold-install the
+		// flipped default, never opt the component out (review r0 of
+		// #2546: the opt-out left the default uncovered by any lane).
+		"frontend.enabled=",
 		// The values channels beyond --set (r2–r5): the install takes
 		// its posture from the chart alone. --set-string and
 		// --reuse-values are value channels too; --post-renderer is a
@@ -1442,4 +1459,38 @@ func TestPostureGate_DumpRBACStateOnFailure(t *testing.T) {
 		"the dump must list the actual Roles/Bindings (the manifest-vs-cluster delta IS the diagnosis)")
 	require.Contains(t, s.Run, "kubectl -n \"$GATE_NS\" auth can-i get leases --as",
 		"the dump must probe per-SA lease grants (the leader-election starvation channel)")
+}
+
+// Pin (S8): the shipped frontend.enabled=true default is cold-installed
+// by this gate — the frontend image is built and loaded into kind, and
+// a named step requires the frontend Deployment to be rendered (Assert
+// 1's `--all` wait alone cannot tell Ready from never-rendered).
+func TestPostureGate_FrontendShippedDefaultInstalled(t *testing.T) {
+	steps := parsePostureGate(t)
+	build := gateStepByPrefix(t, steps, "Build + load the frontend image")
+	requireExactLine(t, build.Run,
+		"docker build --network host -f frontend/Dockerfile -t llmsafespaces/frontend:$IMAGE_TAG frontend",
+		"the gate must build the frontend image from the frontend/ context")
+	requireExactLine(t, build.Run,
+		"kind load docker-image llmsafespaces/frontend:$IMAGE_TAG --name $CLUSTER_NAME",
+		"the gate must load the frontend image into kind")
+	req := gateStepByPrefix(t, steps, "Require the frontend Deployment rendered")
+	require.True(t, strings.HasPrefix(strings.TrimSpace(req.Run), "set -euo pipefail"))
+	require.Empty(t, strings.TrimSpace(req.If), "the frontend presence check must be unconditional")
+	require.Nil(t, req.ContinueOnError, "the frontend presence check must fail the job")
+	requireExactLine(t, req.Run,
+		"if ! kubectl -n $NS get deployment llmsafespaces-frontend >/dev/null 2>&1; then",
+		"the frontend Deployment must be required by name")
+	require.Contains(t, req.Run, "exit 1")
+
+	install := gateStepByPrefix(t, steps, "Helm install LLMSafeSpaces")
+	for _, view := range banViews(install.Run) {
+		require.NotContains(t, view, "frontend.enabled",
+			"the install must not touch frontend.enabled — the shipped ON default is the posture under test")
+	}
+	// The chart default itself is ON (otherwise this gate would cover
+	// nothing new).
+	values := mustRead(t, filepath.Join("..", "helm", "values.yaml"))
+	require.Regexp(t, `(?m)^frontend:\n  enabled: true`, values,
+		"helm/values.yaml must ship frontend.enabled=true (S8)")
 }
