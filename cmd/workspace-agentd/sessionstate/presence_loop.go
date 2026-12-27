@@ -468,36 +468,17 @@ func (a *Authority) publicationBatchLocked(now time.Time) (rows []PresenceRow, r
 		if rec == nil {
 			continue
 		}
-		row := PresenceRow{
-			SessionID:   sid,
-			State:       rec.PresenceState,
-			StateSince:  rec.PresenceStateSince,
-			ReactionSeq: rec.reactionSeq,
-			TurnSeq:     rec.turnSeq,
-			AskEpisodes: rec.askEpisodes,
-			Harness:     a.cfg.PresenceHarness,
-		}
-		switch rec.PresenceState {
-		case PresenceStateMidTurn, PresenceStateSuspendedAsk:
-			if !rec.busySince.IsZero() {
-				t := rec.busySince
-				row.TurnStartedAt = &t
-			}
-		}
-		if !rec.lastFrameAt.IsZero() {
-			t := rec.lastFrameAt
-			row.LastFrameAt = &t
-		}
+		row := a.presenceRowLocked(sid, rec, now)
 		lastAt, published := a.presencePublishedAt[sid]
 		lastState := a.presencePublishedState[sid]
-		dirty := !published || lastState != rec.PresenceState
+		dirty := !published || lastState != row.State
 		// The re-publish: every NON-IDLE row (mid_turn, suspended_ask,
 		// and the boot rule's unknown — all states whose truth needs the
 		// loop's ongoing attestation). Idle rows publish ONCE at the
 		// settle transition, then stop (a settle is terminal until a
 		// new turn; §8.4's staleness-stable idle).
 		due := lastAt.IsZero() || now.Sub(lastAt) >= a.cfg.PresenceRepublish
-		if dirty || (rec.PresenceState != PresenceStateIdle && due) {
+		if dirty || (row.State != PresenceStateIdle && due) {
 			rows = append(rows, row)
 		}
 	}

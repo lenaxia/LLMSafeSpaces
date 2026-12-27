@@ -201,7 +201,7 @@ func main() {
 	// and every later seam construction (the process latch) converges
 	// on it. Without this, the dual-stack arms take V1 routes against
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
-	go pinServerGenerationWhenKnown(bgCtx, client, log)
+	go resolveServerGeneration(bgCtx, client, log)
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
