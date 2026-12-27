@@ -951,7 +951,7 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// exists to surface.
 	// Design 0081 §3C: re-surface the asks the restart lost — after the
 	// reseeded notice, so subscribers see the rebuilt projection first.
-	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered)
+	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered, RecoveredDetailHarnessRestart)
 	for sid, parts := range orphans {
 		for _, p := range parts {
 			seqBefore := a.seq

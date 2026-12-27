@@ -149,6 +149,9 @@ func TestAsks_HarnessRestartReSurfacesTheLostAsk(t *testing.T) {
 	if _, marked := in.GetMetadata()[RecoveredMetadataKey]; !marked {
 		t.Fatalf("a re-surfaced ask must carry the %q marker: %+v", RecoveredMetadataKey, in.GetMetadata())
 	}
+	if got := string(in.GetMetadata()[RecoveredDetailMetadataKey]); got != RecoveredDetailHarnessRestart {
+		t.Fatalf("restart-recovered ask detail = %q, want %q", got, RecoveredDetailHarnessRestart)
+	}
 	// The lease diff (live registry still empty) must not absence-resolve it.
 	live, _ := r.store.PendingInputs(ctx)
 	a.diffSessionLease("ses_a", live["ses_a"], a.currentSeq())
@@ -331,6 +334,14 @@ func TestAsks_ReaperRecoversAnAskTheHarnessDroppedWithoutARestart(t *testing.T) 
 	}
 	if _, marked := in.GetMetadata()[RecoveredMetadataKey]; !marked {
 		t.Fatal("the reaped ask must be marked recovered")
+	}
+	// The 2026-12-27 ruling: the reaper's turn ends INTERRUPTED_AWAITING_INPUT
+	// (detail lost_input_recovered) — the recovered card, never a Retry.
+	if got := string(in.GetMetadata()[RecoveredOutcomeMetadataKey]); got != OutcomeInterruptedAwaitingInput {
+		t.Fatalf("reaped ask outcome = %q, want %q (never aborted_system)", got, OutcomeInterruptedAwaitingInput)
+	}
+	if got := string(in.GetMetadata()[RecoveredDetailMetadataKey]); got != RecoveredDetailLostInput {
+		t.Fatalf("reaped ask detail = %q, want %q", got, RecoveredDetailLostInput)
 	}
 	r.actor.mu.Lock()
 	calls := r.actor.calls

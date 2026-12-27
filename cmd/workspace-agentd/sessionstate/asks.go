@@ -60,6 +60,25 @@ import (
 // before a restart; the value is the RFC3339 time it was first asked.
 const RecoveredMetadataKey = "llmsafespaces.recovered"
 
+// The interrupted turn's outcome rides the re-surfaced ask (design 0081
+// §3B, the 2026-12-27 ruling): a recovered question ends its turn
+// INTERRUPTED_AWAITING_INPUT — never ABORTED_SYSTEM, which would tell the
+// user to retry; the client renders the recovered question card, whose
+// answer resumes the turn. The detail says WHY the ask was recovered.
+// Values mirror pkg/session's ErrCodeInterruptedAwaitingInput /
+// DetailLostInputRecovered (#2558); kept as literals here so this PR does
+// not depend on that one's merge order.
+const (
+	RecoveredOutcomeMetadataKey     = "llmsafespaces.recovered.outcome"
+	RecoveredDetailMetadataKey      = "llmsafespaces.recovered.detail"
+	OutcomeInterruptedAwaitingInput = "interrupted_awaiting_input"
+	// RecoveredDetailLostInput: the lost-input reaper ended the BUSY turn
+	// so the dropped question could be re-surfaced (TurnLifecycle A3).
+	RecoveredDetailLostInput = "lost_input_recovered"
+	// RecoveredDetailHarnessRestart: a harness or pod restart lost it.
+	RecoveredDetailHarnessRestart = "harness_restart"
+)
+
 const durableAsksFile = "pending-asks.json"
 
 type durableAsk struct {
@@ -249,7 +268,7 @@ func (a *Authority) recoveryCandidates(ctx context.Context, seeds map[string]Ses
 // resurfaceRecoveredLocked re-projects the kept asks as recovered pending
 // inputs (seq-assigned INPUT_REQUEST events, fanned out — every client
 // and every API replica renders the card again). a.mu must be held.
-func (a *Authority) resurfaceRecoveredLocked(keep map[string]*abiv1.InputRequest, answered []string) {
+func (a *Authority) resurfaceRecoveredLocked(keep map[string]*abiv1.InputRequest, answered []string, detail string) {
 	for _, id := range answered {
 		a.forgetAskLocked(id)
 	}
@@ -270,6 +289,8 @@ func (a *Authority) resurfaceRecoveredLocked(keep map[string]*abiv1.InputRequest
 			in.Metadata = map[string][]byte{}
 		}
 		in.Metadata[RecoveredMetadataKey] = []byte(d.AskedAt.Format(time.RFC3339))
+		in.Metadata[RecoveredOutcomeMetadataKey] = []byte(OutcomeInterruptedAwaitingInput)
+		in.Metadata[RecoveredDetailMetadataKey] = []byte(detail)
 		if rec.recovered == nil {
 			rec.recovered = map[string]bool{}
 		}
@@ -551,7 +572,7 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 		}
 		a.mu.Lock()
 		delete(a.askAbsence, c.in.GetId())
-		a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil)
+		a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil, RecoveredDetailLostInput)
 		a.asksReaped++
 		a.mu.Unlock()
 		a.logger.Info("sessionstate: lost-input reaper re-surfaced an ask the harness dropped", zap.String("session", c.sid), zap.String("input", c.in.GetId()))
