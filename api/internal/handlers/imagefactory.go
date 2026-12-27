@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 )
 
@@ -116,6 +118,30 @@ func (h *ImageFactoryHandler) SetBuildStore(bs buildStore, imageRepo, callbackUR
 	h.buildStore = bs
 	h.imageRepo = imageRepo
 	h.callbackURL = callbackURL
+}
+
+// BuildService assembles the provider-agnostic build core (buildsvc)
+// from the handler's wiring. Construction is cheap and stateless, so it
+// is built per request; that keeps every existing setter (and struct-
+// literal construction in tests) working unchanged. Until story S3 moves
+// the GitHub Actions path into provider/githubrunner, the provider is the
+// in-package legacy adapter over the dispatcher and image repository.
+func (h *ImageFactoryHandler) BuildService() *buildsvc.Service {
+	return buildsvc.New(buildsvc.Options{
+		Provider:    h.BuildProvider(),
+		Builds:      h.buildStore, // nil interface → nil: a nil store disables its path
+		Commits:     h.store,
+		Explainer:   h.explainer,
+		Reviewer:    h.adminStore,
+		Logger:      h.logger,
+		CallbackURL: h.callbackURL,
+	})
+}
+
+// BuildProvider is the provider the handler's builds run on. The app
+// wiring hands the same instance to the build reconciler.
+func (h *ImageFactoryHandler) BuildProvider() provider.ImageFactoryProvider {
+	return &legacyGHProvider{dispatcher: h.dispatcher, imageRepo: h.imageRepo}
 }
 
 // CatalogResponse is the body of GET /v1/image-factory/catalog. Drives the
