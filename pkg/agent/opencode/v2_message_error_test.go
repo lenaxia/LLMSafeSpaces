@@ -10,7 +10,9 @@ package opencode
 // wire shapes, newest-first as the store serves them.
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -161,5 +163,32 @@ func TestTranslateV2History_IdleFailureReasonRidesThePartialStep(t *testing.T) {
 	}
 	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError || m.Error.Message != "stream reset by peer" {
 		t.Fatalf("want the idle record's verbatim reason on the partial turn, got %+v", m.Error)
+	}
+}
+
+// The LIVE send seam carries the idle record's reason too (design 0081
+// §3B): awaitTurnEndV2 captures the failed idle item's error and the
+// adapter's send folds it — the send and the history must agree (the
+// #2534 "Missing auth credential" turn read empty_completion on the send
+// while the history would say provider_error).
+func TestAdapterSendV2_IdleErrorRidesTheSend(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respond["POST /api/session/ses_v2/prompt"] = func(w http.ResponseWriter, _ string) {
+		writeJSON(w, http.StatusOK, `{"data":{"id":"msg_u","sessionID":"ses_v2"}}`)
+	}
+	f.respond["GET /api/session/ses_v2/message"] = func(w http.ResponseWriter, _ string) {
+		writeJSON(w, http.StatusOK, `{"data":[
+			{"type":"idle","id":"i1","outcome":"failed","error":{"type":"provider.auth","message":"Missing auth credential: value"}},
+			{"type":"assistant","id":"a1","finish":"stop","content":[]}
+		]}`)
+	}
+	policy, _ := ocFake429Policy(1)
+	a := ocAdapter429(t, f, policy, nil)
+	msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "hi", session.SendOpts{})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if msg.Error == nil || msg.Error.Code != session.ErrCodeProviderError || msg.Error.Message != "Missing auth credential: value" {
+		t.Fatalf("the send must carry the idle record's verbatim reason as provider_error, got %+v", msg.Error)
 	}
 }

@@ -70,6 +70,10 @@ None.
 
 ## Tests Run
 
+- **Review round 1** (CHANGES_REQUESTED, all three fixed):
+  - the branch carried cherry-pick residue of #2540 (a duplicate CHANGELOG `[0.44.78]` block and a duplicate worklog). I rebuilt it as one commit on main, so this PR touches no CHANGELOG;
+  - the live send-seam carry of the idle error had no test. `TestAdapterSendV2_IdleErrorRidesTheSend` now drives `Adapter.Send` → `awaitTurnEndV2`, and it fails when the capture is removed.
+
 - **New:**
   - `pkg/session/turnoutcome_test.go`: the fixture pin and the classifier table;
   - `v2_message_error_test.go`: the idle reason on empty and partial steps;
