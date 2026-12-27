@@ -21,17 +21,23 @@ Owner ask: "we need a way to indicate back pressure". On 2026-12-27 three active
 
 ## Coordination with PR #2554
 
-This PR uses the "own small mechanism" option. The hold runs before the ladder, so a held victim never reaches #2554's post-decision veto. The credit corrects `progressLapsed` before the arms and the veto read it. Neither change depends on the other's code. Both PRs touch `Tick` in `SprintBoard.tla`, `models.tsv`/README, and the ci.yml BoardSuite regex, so whichever lands second rebases. The sweep predicate becomes `Lapsed(s) /\ ~pressured /\ ~working[s]`, and the lane is re-run.
+#2554 merged while this was in flight. This branch was rebased onto it: the mechanism stays its own small arm, and the code needed no changes. The hold runs before the ladder, so held victims never reach `vetoWedgeOnSessionActivity`. The credit corrects `progressLapsed` before the arms and the veto read it.
 
 ## TLA+
 
-`pressured`, `PressureStart`/`PressureClear`, the mint gates, and the `Tick` freeze. New checks: `NoMintUnderPressure` (invariant), and the transition properties `NoLapseUnderPressure` and `PressureAgingResumes`. Born-red results:
+The model is composed on top of #2554's IC-WL:
+- `Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured`;
+- `Wedge(s)` is gated on `~pressured`;
+- `StuckIsWedgeable` assumes `~pressured`;
+- `pressured`, `PressureStart`/`PressureClear`, and the mint gates are added.
 
-- M8 (drop `~pressured` from `Cleared`) violates `NoLapseUnderPressure`.
-- M9 (`Cleared == FALSE`) violates `PressureAgingResumes`.
-- M10 (drop the `EngineClaim` gate) violates `NoMintUnderPressure`.
+New checks: `NoMintUnderPressure`, `NoLapseUnderPressure`, `NoWedgeUnderPressure`, `PressureAgingResumes`. Born-red results:
+- M8 violates `NoLapseUnderPressure`;
+- M9 violates `PressureAgingResumes`;
+- M10 violates `NoMintUnderPressure`;
+- M11 (drop `~pressured` from `Wedge`) violates `NoWedgeUnderPressure`.
 
-84,393 distinct states. `make tla`: LANE PASS.
+98,769 distinct states. `make tla`: LANE PASS.
 
 ## Tests
 
