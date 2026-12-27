@@ -221,6 +221,9 @@ type Config struct {
 	// provider error VERBATIM ("" when none). Nil = unwired — no
 	// streaks tracked, the incident's blind spot unchanged.
 	GenerationBreaker func(sessionID string, turnParts int, lastError string)
+	// InterruptLockWait bounds how long a conditional stop waits for the
+	// session admission lock (TurnLifecycle W1). Zero = 3s.
+	InterruptLockWait time.Duration
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny
@@ -696,11 +699,11 @@ func (a *Authority) applyLocked(evt *abiv1.Event) {
 	wire := a.wireEvent(evt)
 	// Design 0081 §3A: stamp the folded turn ordinal on the emitted copy
 	// (never on the projected event — the clone detaches it).
-	if rec := a.sessions[evt.GetSessionId()]; rec != nil && rec.turnSeq != 0 {
+	if rec := a.sessions[evt.GetSessionId()]; rec != nil && rec.turnID != 0 {
 		if wire == evt {
 			wire = proto.Clone(evt).(*abiv1.Event)
 		}
-		wire.SessionTurnSeq = rec.turnSeq
+		wire.SessionTurnSeq = rec.turnID
 	}
 	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: wire}}}
 	a.fanoutLocked(frame)

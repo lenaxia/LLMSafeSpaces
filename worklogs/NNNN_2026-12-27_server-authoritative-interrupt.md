@@ -43,6 +43,17 @@ No client can stop a turn it didn't see. The server decides, against the same pr
 
 ---
 
+## TurnLifecycle.tla #2572 (check-then-act) fixes
+
+221's model found I-A2 violations in the first cut. Both are fixed here:
+
+- **W2, per-turn identity.** `sessionRecord.turnID` is bumped at every turn admission the fold observes: busy rising, or a user MESSAGE_START while already busy (a queued prompt drained at a step boundary). It is never bumped at idle. Evidence that the idle edge isn't guaranteed: the live opencode 2.5.1 store for `ses_d517…` has 17 of 117 turns with no idle record before the next prompt. It's published as `SessionSnapshot.turn_seq` / `Event.session_turn_seq`, and `if_turn_seq` checks it. `turnSeq` stays the presence counter.
+  - Test: `TestTurnIdentity_QueuedTurnWithoutIdleEdgeRefusesAStaleStop`. It is red with the queued-turn bump removed (verified locally).
+- **W1, admission lock across check→abort.** A conditional stop (one with `if_turn_seq` or `if_revision`) holds the session admission lock from the precondition check until the harness abort returns, so no turn can be admitted in the window. The wait is bounded (`InterruptLockWait`, 3s). A lock still held past that bound means a synchronous V1 turn admission is in progress, and the stop gets a retryable `Unavailable`. The unconditional Force Stop never waits.
+  - Test: `TestActOp_ConditionalStopHoldsTheAdmissionLockUntilTheAbortReturns`, where the harness abort parks and an admission's `TryLock` must fail. It passes; its fails-without-the-fix check was not completed before the local build hold, and is to be re-run.
+
+Lane config to use: `Identity="message"` (the per-turn identity) with `QueueNoIdle=TRUE`.
+
 ## Blockers
 
 None.

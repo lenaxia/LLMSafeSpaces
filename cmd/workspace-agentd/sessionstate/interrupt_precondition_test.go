@@ -49,3 +49,33 @@ func TestActOp_InterruptPrecondition_RefusalNeverReachesTheHarness(t *testing.T)
 	require.NoError(t, err)
 	require.NotNil(t, res.Msg.GetInterrupt())
 }
+
+// TurnLifecycle.tla W1 (#2572, I-A2 trace 2): a conditional stop holds
+// the session admission lock from its check until the harness abort
+// returns — no turn can be admitted in between, so the abort lands on
+// exactly the turn the check passed for.
+func TestActOp_ConditionalStopHoldsTheAdmissionLockUntilTheAbortReturns(t *testing.T) {
+	actor := &recordingActor{enter: make(chan string), relead: make(chan struct{})}
+	a := actionsAuthority(t, actor, allActions(), &recordingAdmitter{})
+	_, h := a.Handler()
+	c := newAuthedServer(t, h)
+	ctx := context.Background()
+	// Make the session's turn identity known (turn 1 in flight).
+	a.SetSessionTurnForTest("s1", 1)
+	turn := int64(1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Act(ctx, connect.NewRequest(&abiv1.ActionRequest{
+			SessionId: "s1",
+			Action:    &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{Reason: abiv1.InterruptReason_INTERRUPT_REASON_USER, IfTurnSeq: &turn}},
+		}))
+		done <- err
+	}()
+	<-actor.enter // the harness abort is in flight
+	lock := a.SessionLockForTest("s1")
+	require.False(t, lock.TryLock(), "an admission must not be able to start a turn while the checked abort is in flight")
+	close(actor.relead)
+	require.NoError(t, <-done)
+	require.True(t, lock.TryLock(), "the lock is released once the abort returns")
+	lock.Unlock()
+}

@@ -19,17 +19,17 @@ func TestCheckInterruptPrecondition_Table(t *testing.T) {
 	u64 := func(v uint64) *uint64 { return &v }
 	busy := func(turn int64, rev uint64) *sessionRecord {
 		r := newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_BUSY)
-		r.busy, r.turnSeq, r.revision = true, turn, rev
+		r.busy, r.turnID, r.revision = true, turn, rev
 		return r
 	}
 	idle := func(turn int64, rev uint64) *sessionRecord {
 		r := newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_IDLE)
-		r.turnSeq, r.revision = turn, rev
+		r.turnID, r.revision = turn, rev
 		return r
 	}
 	askOpen := func(turn int64) *sessionRecord {
 		r := newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_IDLE)
-		r.turnSeq = turn
+		r.turnID = turn
 		r.pending["q1"] = &abiv1.InputRequest{Id: "q1"}
 		return r
 	}
@@ -80,5 +80,30 @@ func TestProjection_RevisionTracksLastFoldedSeq(t *testing.T) {
 	snap := a.sessionSnapshotLocked("s1", a.sessions["s1"])
 	if snap.GetRevision() != 41 {
 		t.Fatalf("snapshot revision = %d, want 41", snap.GetRevision())
+	}
+}
+
+// TurnLifecycle.tla W2 (#2572, I-A2 trace 1): opencode 2.x drains a
+// queued prompt at a step boundary with NO idle edge between the two
+// turns. The turn identity must still change, so a Stop aimed at the
+// first turn is refused instead of killing the second.
+func TestTurnIdentity_QueuedTurnWithoutIdleEdgeRefusesAStaleStop(t *testing.T) {
+	a := newBareAuthority(t)
+	a.seq = 1
+	userStart := func(id string) *abiv1.Event {
+		return &abiv1.Event{SessionId: "s1", Type: abiv1.EventType_EVENT_TYPE_MESSAGE_START,
+			Message: &abiv1.Message{Id: id, Type: abiv1.MessageType_MESSAGE_TYPE_USER}}
+	}
+	a.applyContractLocked(userStart("u1")) // turn 1 starts (busy rises)
+	first := a.sessions["s1"].turnID
+	a.applyContractLocked(userStart("u2")) // queued turn 2: no idle edge in between
+	if a.sessions["s1"].turnID == first {
+		t.Fatal("a queued turn starting without an idle edge must get a new turn identity")
+	}
+	stale := first
+	err := a.checkInterruptPrecondition("s1", &abiv1.InterruptAction{IfTurnSeq: &stale})
+	var cerr *connect.Error
+	if !errors.As(err, &cerr) || cerr.Code() != connect.CodeFailedPrecondition {
+		t.Fatalf("a stop aimed at turn 1 must be refused once turn 2 runs, got %v", err)
 	}
 }

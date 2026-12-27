@@ -6,6 +6,7 @@ package sessionstate
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -122,6 +123,22 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		// never accepted over the Act surface, whoever the caller is.
 		if ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errText("interrupt reason SYSTEM_STUCK_INPUT is reserved for agentd's own lost-input reaper"))
+		}
+		// TurnLifecycle.tla W1 (#2572): a CONDITIONAL stop holds the
+		// session admission lock from the precondition check until the
+		// harness abort returns, so no turn can be admitted in between
+		// and the abort lands on exactly the turn the check passed for.
+		// The wait is bounded: a 2.x admission holds the lock for
+		// milliseconds; a lock still held past the bound is a synchronous
+		// (V1) turn admission in progress, and the stop is refused as
+		// retryable rather than aimed at a turn it cannot identify. The
+		// unconditional Force Stop (no precondition) never waits.
+		if ia.IfTurnSeq != nil || ia.IfRevision != nil {
+			lock := a.sessionLock(m.GetSessionId())
+			if !lockWithin(lock, a.interruptLockWait()) {
+				return nil, connect.NewError(connect.CodeUnavailable, errText("a turn is being admitted for this session; retry the stop"))
+			}
+			defer lock.Unlock()
 		}
 		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
 			return nil, err
@@ -341,7 +358,7 @@ func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.Inter
 	}
 	if ia.IfTurnSeq != nil {
 		inFlight := rec.busy || len(rec.pending) > 0
-		if !inFlight || rec.turnSeq != ia.GetIfTurnSeq() {
+		if !inFlight || rec.turnID != ia.GetIfTurnSeq() {
 			return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the turn this stop was aimed at is no longer in flight"))
 		}
 	}
@@ -349,4 +366,28 @@ func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.Inter
 		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleRevision+": the session changed after the requester's view"))
 	}
 	return nil
+}
+
+// defaultInterruptLockWait bounds W1's admission-lock wait.
+const defaultInterruptLockWait = 3 * time.Second
+
+func (a *Authority) interruptLockWait() time.Duration {
+	if a.cfg.InterruptLockWait > 0 {
+		return a.cfg.InterruptLockWait
+	}
+	return defaultInterruptLockWait
+}
+
+// lockWithin acquires m, polling, for at most d.
+func lockWithin(m *sync.Mutex, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if m.TryLock() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
