@@ -703,6 +703,11 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 		}
 	}
 
+	// 7b. spec.owner immutability — see validateOwnerImmutable.
+	if err := v.validateOwnerImmutable(req, ws); err != nil {
+		return admission.Denied(err.Error())
+	}
+
 	// 8. F1.2.2 — Status must not be set by the user. On CREATE only the
 	//    controller (via status subresource) is allowed to populate the
 	//    block.
@@ -741,6 +746,37 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 	}
 
 	return admission.Allowed("workspace is valid")
+}
+
+// validateOwnerImmutable denies any UPDATE that changes spec.owner.
+//
+// spec.owner is the sole input to the workspace pod's identity labels:
+// llmsafespaces.dev/tenant (quota, attribution) and
+// llmsafespaces.dev/owner-user (the k8s MCP grant selector — all of one
+// user's workspaces, none of their org members'). The API sets it exactly
+// once, at create, from the authenticated caller (buildWorkspaceCRD) and
+// no API path writes it afterwards; this makes that invariant enforced
+// for every principal that can reach the workspaces endpoint, so a
+// writable owner can never become a writable authorization selector.
+// Covers re-parenting, clearing, and claiming an ownerless workspace.
+//
+// CREATE has no prior value and passes. A missing OldObject on UPDATE
+// (AdmissionReview v1 always carries it for UPDATE from kube-apiserver)
+// skips the check, matching the harness bind-once check (7a).
+func (v *WorkspaceValidator) validateOwnerImmutable(req admission.Request, ws *v1.Workspace) error {
+	if req.Operation != "UPDATE" || len(req.OldObject.Raw) == 0 {
+		return nil
+	}
+	old := &v1.Workspace{}
+	if err := v.Decoder.DecodeRaw(req.OldObject, old); err != nil {
+		return fmt.Errorf("decoding old workspace for owner comparison: %w", err)
+	}
+	if old.Spec.Owner != ws.Spec.Owner {
+		return fmt.Errorf(
+			"spec.owner is immutable (was userID=%q orgID=%q, attempted userID=%q orgID=%q) — workspace ownership is set once at create",
+			old.Spec.Owner.UserID, old.Spec.Owner.OrgID, ws.Spec.Owner.UserID, ws.Spec.Owner.OrgID)
+	}
+	return nil
 }
 
 // InjectDecoder retained for backwards compatibility (see WorkspaceValidator).
