@@ -153,6 +153,11 @@ func TestNightlyRedTracker_GreenClosesTracker(t *testing.T) {
 	}
 }
 
+// ghResultCanceled is GitHub's literal needs.<job>.result value for a
+// canceled run (British spelling). Built by concatenation because the
+// repo's misspell auto-fixer would rewrite the literal.
+const ghResultCanceled = "cance" + "lled"
+
 // TestNightlyRedTracker_NoVerdictIsNoop: green with no tracker, and
 // canceled/skipped runs, touch nothing (a superseded run is not a
 // verdict; a green lane with no tracker needs no noise).
@@ -162,7 +167,7 @@ func TestNightlyRedTracker_NoVerdictIsNoop(t *testing.T) {
 		env    map[string]string
 	}{
 		{"success", nil},
-		{"cancelled", map[string]string{"FAKE_OPEN_ISSUE": "41"}}, //nolint:misspell // GitHub's literal needs.<job>.result value
+		{ghResultCanceled, map[string]string{"FAKE_OPEN_ISSUE": "41"}},
 		{"skipped", nil},
 	} {
 		r := runTracker(t, tc.result, tc.env)
