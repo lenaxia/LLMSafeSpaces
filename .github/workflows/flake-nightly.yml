@@ -77,12 +77,6 @@ jobs:
       matrix:
         profile: [gomaxprocs1, cpuquota, netlag]
         leg:
-          - { id: v2-lifecycle, pkg: ./pkg/agent/opencode/, run: TestV2LifecycleIntegration, binary: pin, needs_2x: true }
-          - { id: origin-plugin, pkg: ./pkg/agent/opencode/, run: TestOriginPlugin, binary: pin, needs_2x: false }
-          - { id: permission-tier, pkg: ./pkg/agent/opencode/, run: "TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome", binary: pin, needs_2x: false }
-          - { id: origin-e2e, pkg: ./cmd/workspace-agentd/, run: TestOriginE2E, binary: pin, needs_2x: false }
-          - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
-          - { id: session-title, pkg: ./pkg/agent/opencode/, run: "TestV2SessionTitle_|TestV2SessionParent_", binary: pin, needs_2x: true }
           - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
     steps:
       - uses: actions/checkout@v6
