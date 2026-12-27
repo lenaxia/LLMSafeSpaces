@@ -408,6 +408,15 @@ jobs:
             --set "api.extraEnv[2].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[2].value=5s" \
             --wait --timeout 15m
 
+      - name: Pin the Workspace architecture default to the kind node arch (#2538)
+        # #2538 moved the shipped CRD default to arm64 (Graviton). The
+        # hosted runner's kind nodes are amd64, so every workspace created
+        # without an explicit architecture would stay Pending with no node
+        # (nightly 52136024791). Patches the installed CRD's default only;
+        # the shipped CRD is unchanged. Pinned by
+        # local/kind_arch_pin_test.go.
+        run: bash hack/kind-pin-workspace-arch.sh
+
       - name: Wait for rollout
         run: |
           kubectl -n $NS rollout status deployment/llmsafespaces-api --timeout=600s
