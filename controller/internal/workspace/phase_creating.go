@@ -134,6 +134,14 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		if err := r.ensureWorkspaceEgressNetworkPolicy(ctx, workspace); err != nil {
 			logger.Error(err, "Failed to ensure per-workspace egress NetworkPolicy (continuing)")
 		}
+		// Explicit limits (design NNNN_2026-12-27_explicit-workspace-limits
+		// §3): never build a pod from a CR the one-time legacy-limits
+		// backfill has not reached yet — it would run at limit == request
+		// instead of the limit it ran with before.
+		if wait, gated := r.explicitLimitsGate(workspace); gated {
+			logger.Info("Deferring pod build until the explicit-limits backfill completes")
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
 		// Pod doesn't exist — create it.
 		pod, buildErr := r.buildPod(ctx, workspace)
 		if buildErr != nil {

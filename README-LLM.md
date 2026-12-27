@@ -731,6 +731,10 @@ Controller flags mirror these: `--enable-inference-relay`, `--relay-router-url`,
 |---|---|---|---|
 | `workspace.defaultStorageSize` | `15Gi` | Default Storage | API service at workspace create time |
 | `workspace.defaultStorageClass` | `""` | Storage Class | API service at workspace create time |
+| `workspace.defaultResources.memory` | `2Gi` | Guaranteed memory (Kubernetes request) | API create / Refresh compute → CR `spec.resources.memory` |
+| `workspace.defaultResources.memoryLimit` | `16Gi` | Maximum memory (Kubernetes limit) | API create / Refresh compute → CR `spec.resources.memoryLimit` |
+| `workspace.defaultResources.cpu` | `500m` | Guaranteed CPU (Kubernetes request) | API create / Refresh compute → CR `spec.resources.cpu` |
+| `workspace.defaultResources.cpuLimit` | `4.0` | Maximum CPU (Kubernetes limit) | API create / Refresh compute → CR `spec.resources.cpuLimit` |
 
 Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL and served by the settings service (`pkg/settings/instance_service.go`). The admin UX reads them via `GET /admin/settings` and writes via `PUT /admin/settings/{key}` (`api/internal/handlers/settings.go`).
 
@@ -739,6 +743,15 @@ Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL
 **Removed settings:**
 - `workspace.maxStorageSize` — removed. PVC size is set once at creation and never changed; the admission webhook (`webhooks.maxWorkspaceStorageGi: 1024 Gi` in `values.yaml`) is the correct infrastructure-level ceiling. A dynamic DB-backed cap that only applied to the API path added complexity without meaningful safety.
 - `workspace.defaultResources.ephemeralStorage` — removed alongside the entire ephemeral-storage concept (see "Ephemeral storage — not set on the pod" below).
+
+### Workspace CPU/memory — explicit guaranteed + maximum (design `NNNN_2026-12-27_explicit-workspace-limits`)
+
+- **Model.** Every Workspace CR the API writes carries all four values: `spec.resources.{cpu,memory}` = guaranteed (request — what the scheduler and tenant quota pack by) and `spec.resources.{cpuLimit,memoryLimit}` = maximum (limit). The controller renders them verbatim (`resourceRequirementsFor`); **there is no derived limit** (the old hidden 4× `burstFactor` is deleted). A CR stating no limit (hand-made kubectl only) runs at limit == request. Packing ratio = maximum ÷ guaranteed, shown in the admin settings UI.
+- **Validation** (`pkg/settings/resources.go`, one rule set): maximum ≥ guaranteed, every value ≤ the cluster caps, settings patterns. Enforced on admin save (`InstanceService.Set` cross-key check → 422), on create/Refresh compute (422 naming the bad default, no CR written), and on per-workspace resize (422 naming the field).
+- **Caps.** Helm `webhooks.maxWorkspace{CPUMillicores,MemoryMi}` is the single source: controller webhook flags AND the API ConfigMap (`workspace.maxCPUMillicores`/`maxMemoryMi` → `config.Workspace.Max*` → `workspace.Config` + `InstanceService.SetResourceCaps`). With no derived limit, the caps bound the effective pod limit.
+- **Per-workspace resize.** `GET`/`PATCH /api/v1/workspaces/:id/resources` (owner or org admin) — partial update or `resetToDefaults`; CR updated in place, pod NOT restarted (applies on next restart/refresh/resume); stamps `llmsafespaces.dev/custom-resources` so Refresh compute keeps it; audit-logged `workspace.resources.update`. UI: workspace kebab → Settings → Resources.
+- **Migration.** One-time controller backfill (`controller/internal/workspace/limits_backfill.go`): pre-change CRs (no limits) get the limit they already ran with (4 × request, clamped to caps); the Creating phase gates limitless CRs until it completes; marker ConfigMap `llmsafespaces-controller-migrations`. Delete the file + gate once every deployment has the marker.
+- **Build-cache coupling.** The `/sandbox-cache` tmpfs bound is `min(memoryLimit/4, 8Gi)` — it now follows the **maximum**, not the guarantee (4Gi at the 16Gi default). Its pages charge the memory cgroup, so a full cache counts as usage above the guarantee for node-pressure eviction (operator guide: `docs/operator/workspace-sizing.md`).
 
 ### `workspace.defaultStorageSize` — full trace
 
@@ -765,7 +778,7 @@ The pod builder does NOT set `ephemeral-storage` requests or limits on workspace
 | `/workspace` (PVC `subPath: workspace`) | No | PVC-backed |
 | `/home/sandbox` (PVC `subPath: home`) | No | PVC-backed |
 | `/sandbox-cfg` (emptyDir, `Medium: Memory`) | No | Counts toward memory, not ephemeral storage |
-| `/sandbox-cache` (emptyDir, disk, 8Gi `SizeLimit`, #1758) | **Yes** | The one deliberate disk-backed consumer — bounded by its own per-volume `SizeLimit` |
+| `/sandbox-cache` (emptyDir, `Medium: Memory`, `SizeLimit` = min(memoryLimit/4, 8Gi), #1758 → #2420) | No | tmpfs since #2420 — counts toward memory (ENOSPC on the build at the bound, never eviction for this volume); was disk-backed 8Gi under #1758 |
 
 Pre-#1758 the only consumer was container logs, and kubelet's own log rotation already bounded them. #1758 introduced the disk-backed build cache (`GOCACHE`/`GOTMPDIR`) and resolved the original "limits would need to come back" warning by amendment, not by restoring per-pod limits: the per-volume 8Gi `SizeLimit` bounds exactly the new surface where the concern lives (a container `ephemeral-storage` limit would re-blend kubelet logs and writable-layer noise into one spurious-eviction trigger while adding no bound the `SizeLimit` doesn't already provide). Enforcement is eviction-manager scan-based, not instantaneous — overshoot-tolerant by design for a regenerable, pod-lifecycle cache. The full decision record lives in `docs/operator/storage.md` ("Why ephemeral-storage limits are not set").
 

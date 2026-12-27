@@ -8,6 +8,28 @@ import type {
   AgentSession,
 } from "./types";
 
+/** Explicit workspace limits: guaranteed (request) + maximum (limit). */
+export interface WorkspaceResourceValues {
+  cpu: string;
+  cpuLimit: string;
+  memory: string;
+  memoryLimit: string;
+}
+
+/** GET/PATCH /workspaces/:id/resources. */
+export interface WorkspaceResourcesResult {
+  resources: WorkspaceResourceValues;
+  defaults: WorkspaceResourceValues;
+  custom: boolean;
+  maxCPUMillicores: number;
+  maxMemoryMi: number;
+  appliesOnRestart: boolean;
+}
+
+export type UpdateWorkspaceResourcesRequest =
+  | Partial<WorkspaceResourceValues>
+  | { resetToDefaults: true };
+
 export interface EnsureSessionResponse {
   workspaceId: string;
   workspacePhase: string;
@@ -103,6 +125,12 @@ export const workspacesApi = {
   suspend: (id: string) => api.post<void>(`/workspaces/${id}/suspend`),
   refreshCompute: (id: string) =>
     api.post<{ restartGeneration: number }>(`/workspaces/${id}/refresh-compute`),
+  // Explicit workspace limits: per-workspace resize, applied on the next
+  // restart (the pod is not restarted by the PATCH).
+  getResources: (id: string) =>
+    api.get<WorkspaceResourcesResult>(`/workspaces/${id}/resources`),
+  updateResources: (id: string, body: UpdateWorkspaceResourcesRequest) =>
+    api.patch<WorkspaceResourcesResult>(`/workspaces/${id}/resources`, body),
   // #1735: archived sessions are opt-in on the API listing — the
   // sidebar renders an Archived group, so its callers pass
   // { includeArchived: true } explicitly.

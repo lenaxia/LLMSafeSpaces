@@ -106,6 +106,9 @@ type Service struct {
 	// (nil = probe unavailable = fail-open; the bind-verify remains
 	// the runtime authority).
 	harnessCapability *capabilityCache
+	// auditLogger records per-workspace resource resizes (SetAuditLogger;
+	// nil = structured log line only).
+	auditLogger AuditLogger
 }
 
 // DevPreviewStatePusher delivers the absolute dev-preview state to a
@@ -243,6 +246,14 @@ func (s *Service) markDeleted(_ context.Context, workspaceID string) {
 // Config holds workspace service configuration.
 type Config struct {
 	Namespace string
+	// MaxCPUMillicores / MaxMemoryMi are the cluster caps on a
+	// workspace's guaranteed AND maximum CPU/memory — the same values the
+	// controller's validating webhook enforces (Helm
+	// webhooks.maxWorkspace{CPUMillicores,MemoryMi} → API config
+	// workspace.max{CPUMillicores,MemoryMi}). The API checks them first
+	// so create/resize fail with a clear 422. 0 = uncapped.
+	MaxCPUMillicores int64
+	MaxMemoryMi      int64
 	// OpencodePort is gone: the opencode port is the seam's fact
 	// (agentd.AgentPort, pkg/agent/opencode) — the service dials no
 	// pod (the raw-create seam story, #2255 lane).
@@ -500,6 +511,15 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 
 	// Apply defaults from instance settings to the CRD spec
 	s.applyWorkspaceDefaults(ctx, crd)
+	// Explicit limits: limit >= request and the cluster caps, checked here
+	// so the caller gets a 422 naming the setting instead of an opaque
+	// admission denial surfacing as a 500 from the CRD write.
+	if crd.Spec.Resources != nil {
+		if err := s.validateWorkspaceResources(fromCRDResources(crd.Spec.Resources),
+			"the instance resource defaults are invalid (an admin must fix workspace.defaultResources.*)"); err != nil {
+			return nil, err
+		}
+	}
 
 	s.logger.Info("Creating workspace in Kubernetes", "userID", userID, "name", req.Name)
 
@@ -1065,10 +1085,12 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 //     and the user wants their long-lived workspace to adopt the new values.
 //
 // Fields re-applied from instance settings (overwritten to current platform
-// defaults when configured): Resources.CPU, Resources.Memory, SecurityLevel,
-// Storage.StorageClassName, MaxActiveSessions. Fields the platform has no
-// opinion on (empty/zero default) are left untouched, so refresh never
-// clobbers a deliberate user setting with a schema default.
+// defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
+// (skipped when the workspace was resized per-workspace —
+// AnnotationCustomResources — so refresh never clobbers a deliberate
+// resize), SecurityLevel, Storage.StorageClassName, MaxActiveSessions.
+// Fields the platform has no opinion on (empty/zero default) are left
+// untouched.
 //
 // Like RestartWorkspace, refresh is REJECTED for Terminating/Terminated phases
 // (they race with finalizer cleanup) and idempotent at the spec layer.
@@ -1145,7 +1167,9 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 				fmt.Errorf("cannot refresh compute for workspace in phase %q", fresh.Status.Phase),
 			)
 		}
-		s.reapplyComputeDefaults(ctx, fresh)
+		if err := s.reapplyComputeDefaults(ctx, fresh); err != nil {
+			return err
+		}
 		fresh.Spec.RestartGeneration++
 		// #1505: refresh-compute is the USER-consented force path (the UI
 		// warning is the consent). Stamp the generation-keyed force marker so
@@ -1202,27 +1226,26 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 // platform defaults — the intent of "refresh compute".
 //
 // The settings service returns schema defaults for unconfigured keys (CPU
-// "500m", memory "1Gi", securityLevel "standard", maxActiveSessions 5 — from
-// schema.go), so refresh converges resources to the platform default even when
+// 500m/4.0, memory 2Gi/16Gi, securityLevel "standard", maxActiveSessions 5 —
+// from schema.go), so refresh converges resources to the platform default even when
 // an admin hasn't explicitly overridden them. StorageClass has an empty schema
 // default, so it is only overwritten when explicitly configured — refresh
 // never forces a storage class the platform has no opinion on.
-func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace) {
+func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace) error {
 	if s.instanceSettings == nil {
-		return
+		return nil
 	}
 
-	cpu, cpuErr := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesCPU.Name())
-	mem, memErr := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesMemory.Name())
-	if cpuOk := cpuErr == nil && cpu != ""; cpuOk || (memErr == nil && mem != "") {
-		if crd.Spec.Resources == nil {
-			crd.Spec.Resources = &v1.ResourceRequirements{}
+	// Explicit limits: all four values (guaranteed + maximum) converge to
+	// the instance defaults — unless an owner/admin resized this workspace
+	// (AnnotationCustomResources), whose deliberate values refresh keeps.
+	if crd.Annotations[v1.AnnotationCustomResources] != "true" {
+		r, ok, err := s.defaultResources(ctx)
+		if err != nil {
+			return err
 		}
-		if cpuOk {
-			crd.Spec.Resources.CPU = cpu
-		}
-		if memErr == nil && mem != "" {
-			crd.Spec.Resources.Memory = mem
+		if ok {
+			crd.Spec.Resources = mergeResources(crd.Spec.Resources, r)
 		}
 	}
 
@@ -1237,6 +1260,7 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 	if v, err := s.instanceSettings.GetInt(ctx, settings.KeyWorkspaceDefaultMaxActiveSessions.Name()); err == nil && v > 0 {
 		crd.Spec.MaxActiveSessions = int32(v) //nolint:gosec // bounded by settings schema (1-100)
 	}
+	return nil
 }
 
 // GetWorkspaceStatus returns infrastructure state from the Workspace CRD.
@@ -1720,14 +1744,16 @@ func (s *Service) applyWorkspaceDefaults(ctx context.Context, crd *v1.Workspace)
 		}
 	}
 
-	// Resources
+	// Resources: explicit guaranteed + maximum values (design
+	// NNNN_2026-12-27_explicit-workspace-limits) — all four are written,
+	// there is no derived limit anywhere. Validated by the caller
+	// (CreateWorkspace → validateWorkspaceResources) so a bad default is a
+	// 422, never a webhook denial.
 	if crd.Spec.Resources == nil {
-		cpu, _ := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesCPU.Name())
-		mem, _ := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultResourcesMemory.Name())
-		if cpu != "" || mem != "" {
-			crd.Spec.Resources = &v1.ResourceRequirements{
-				CPU: cpu, Memory: mem,
-			}
+		if r, err := s.instanceSettings.DefaultWorkspaceResources(ctx); err == nil {
+			crd.Spec.Resources = toCRDResources(r)
+		} else {
+			s.logger.Warn("instance resource defaults unavailable; the CR carries none (controller CRD-default rule applies)", "error", err.Error())
 		}
 	}
 

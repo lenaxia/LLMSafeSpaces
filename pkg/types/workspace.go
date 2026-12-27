@@ -250,6 +250,49 @@ type RefreshWorkspaceResult struct {
 	RestartGeneration int64 `json:"restartGeneration"`
 }
 
+// WorkspaceResourceValues is the four-value resource model of a workspace
+// (explicit workspace limits, design NNNN_2026-12-27): the GUARANTEED
+// values (Kubernetes requests — what the scheduler packs by) and the
+// MAXIMUM values (Kubernetes limits — what the workspace can use).
+type WorkspaceResourceValues struct {
+	CPU         string `json:"cpu"`
+	CPULimit    string `json:"cpuLimit"`
+	Memory      string `json:"memory"`
+	MemoryLimit string `json:"memoryLimit"`
+}
+
+// WorkspaceResourcesResult is returned by GET and PATCH
+// /workspaces/:id/resources.
+type WorkspaceResourcesResult struct {
+	// Resources is what the workspace CR states now. The running pod
+	// adopts it on its next restart (resizes never restart the pod).
+	Resources WorkspaceResourceValues `json:"resources"`
+	// Defaults are the instance defaults new workspaces get.
+	Defaults WorkspaceResourceValues `json:"defaults"`
+	// Custom is true when the resources were set per-workspace; Refresh
+	// compute then keeps them instead of re-applying the defaults.
+	Custom bool `json:"custom"`
+	// MaxCPUMillicores / MaxMemoryMi are the cluster caps a resize is
+	// bounded by (Helm webhooks.maxWorkspace*; 0 = uncapped).
+	MaxCPUMillicores int64 `json:"maxCPUMillicores"`
+	MaxMemoryMi      int64 `json:"maxMemoryMi"`
+	// AppliesOnRestart is always true: a resize is applied when the
+	// workspace's pod is next rebuilt (restart, refresh, or resume).
+	AppliesOnRestart bool `json:"appliesOnRestart"`
+}
+
+// UpdateWorkspaceResourcesRequest is the body for PATCH
+// /workspaces/:id/resources. Omitted fields keep their current value.
+// ResetToDefaults replaces all four with the instance defaults and clears
+// the per-workspace marker (the other fields must then be omitted).
+type UpdateWorkspaceResourcesRequest struct {
+	CPU             *string `json:"cpu,omitempty"`
+	CPULimit        *string `json:"cpuLimit,omitempty"`
+	Memory          *string `json:"memory,omitempty"`
+	MemoryLimit     *string `json:"memoryLimit,omitempty"`
+	ResetToDefaults bool    `json:"resetToDefaults,omitempty"`
+}
+
 // BindHarnessRequest is the body for PUT /workspaces/:id/harness — the
 // explicit bind of an UNBOUND workspace's harness (owner ruling
 // 2026-11-16: bind-once). On an already-bound workspace the same value

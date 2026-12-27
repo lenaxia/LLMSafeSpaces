@@ -226,15 +226,15 @@ webhooks:
 
 ### Resource caps
 
-The webhook also caps CPU and memory requests so a workspace can't request absurd resources and stay `Pending` forever:
+CPU and memory (guaranteed and maximum, the packing ratio, eviction under node pressure, the caps and per-workspace resize) are covered in [Workspace sizing](workspace-sizing.md). The caps that bound them are:
 
 ```yaml
 webhooks:
-  maxWorkspaceCPUMillicores: 16000   # 16 cores
-  maxWorkspaceMemoryMi: 65536        # 64 GiB
+  maxWorkspaceCPUMillicores: 16000   # 16 cores — guaranteed AND maximum CPU
+  maxWorkspaceMemoryMi: 65536        # 64 GiB — guaranteed AND maximum memory
 ```
 
-Set `0` to disable each cap individually.
+Set `0` to disable each cap individually. The same values reach the API, which rejects over-cap creates, resizes and settings saves with a 422.
 
 ### Sizing worksheet
 
@@ -243,8 +243,8 @@ When planning capacity for N tenants with the default quotas:
 | Resource | Per workspace | Per tenant (15 ws) | 10 tenants |
 |---|---|---|---|
 | Storage (PVC) | 15 GiB (default) | 225 GiB | 2.2 TiB |
-| CPU request | ~500m (typical) | 7.5 cores | 75 cores |
-| Memory request | ~1 GiB (typical) | 15 GiB | 150 GiB |
+| CPU guaranteed (request) | 500m (default) | 7.5 cores | 75 cores |
+| Memory guaranteed (request) | 2 GiB (default) | 30 GiB | 300 GiB |
 
 These are aggregate ceilings; actual usage depends on workload. Monitor `workspace_memory_bytes` and PVC usage to right-size.
 

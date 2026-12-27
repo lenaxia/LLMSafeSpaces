@@ -94,6 +94,14 @@ type WorkspaceReconciler struct {
 	// controller.workspaceBuildCacheSizeLimit.
 	BuildCacheSizeLimit string
 
+	// ExplicitLimitsReady reports whether the one-time legacy-limits
+	// migration (limits_backfill.go) has completed. While it returns
+	// false, the Creating phase defers building a pod for any CR still
+	// lacking spec.resources.{cpuLimit,memoryLimit}, so no pre-existing
+	// workspace is ever rebuilt at limit == request before its legacy
+	// limit is backfilled. Nil = no migration wired (no gate).
+	ExplicitLimitsReady func() bool
+
 	// DefaultRuntimeClass is the container runtime class applied to all
 	// workspace pods (Epic 51 S51.1). Typically "gvisor" for production
 	// multi-tenant deployments to provide kernel-level isolation against

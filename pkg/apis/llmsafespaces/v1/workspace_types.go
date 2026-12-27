@@ -40,6 +40,14 @@ const (
 	// automated lifecycle action.
 	AnnotationForceRecycle = "llmsafespaces.dev/force-recycle"
 
+	// AnnotationCustomResources marks a workspace whose
+	// spec.resources were set per-workspace by an owner/admin via
+	// PATCH /workspaces/:id/resources (explicit workspace limits, design
+	// NNNN_2026-12-27). Refresh compute keeps such resources instead of
+	// re-applying the instance defaults; a resize with resetToDefaults
+	// removes the marker. Value "true"; written and read by the API only.
+	AnnotationCustomResources = "llmsafespaces.dev/custom-resources"
+
 	// AnnotationLastActivityAt stores the last user-activity timestamp
 	// (RFC3339). Written by the API service (activity tracker + activate
 	// flow); read by the controller for idle auto-suspend. Lives in

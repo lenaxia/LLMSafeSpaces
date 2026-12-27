@@ -260,14 +260,15 @@ func TestRefreshWorkspaceCompute_K8sUpdateFails(t *testing.T) {
 // === Partial-settings coverage: exercises the conditional logic in ===
 // reapplyComputeDefaults where only one of CPU/memory is explicitly configured.
 // The settings service returns schema defaults for unconfigured keys (CPU
-// default "500m", memory default "1Gi" — from schema.go, NOT registry.go),
-// so refresh converges BOTH resources to the platform default: the configured
-// one from the admin override, the unconfigured one from the schema default.
+// default "500m"/"4.0", memory default "2Gi"/"16Gi" — from schema.go), so
+// refresh converges ALL FOUR values (guaranteed + maximum) to the platform
+// default: the configured one from the admin override, the rest from the
+// schema defaults.
 
 func TestRefreshWorkspaceCompute_OnlyCPUConfigured_MemoryGetsSchemaDefault(t *testing.T) {
 	f := newDefaultsFixture(t, map[string]any{
 		"workspace.defaultResources.cpu": "1000m",
-		// memory default intentionally absent → settings returns schema default "1Gi"
+		// memory default intentionally absent → settings returns schema default "2Gi"
 	})
 	ctx := context.Background()
 
@@ -277,7 +278,8 @@ func TestRefreshWorkspaceCompute_OnlyCPUConfigured_MemoryGetsSchemaDefault(t *te
 	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	f.ws.On("Update", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
-		return ws.Spec.Resources.CPU == "1000m" && ws.Spec.Resources.Memory == "1Gi"
+		r := ws.Spec.Resources
+		return r.CPU == "1000m" && r.CPULimit == "4.0" && r.Memory == "2Gi" && r.MemoryLimit == "16Gi"
 	})).Return(crd, nil)
 
 	_, err := f.svc.RefreshWorkspaceCompute(ctx, "user1", "ws-1")

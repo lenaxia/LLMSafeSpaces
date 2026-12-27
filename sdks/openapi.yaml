@@ -483,6 +483,83 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/resources:
+    get:
+      tags: [workspaces]
+      summary: Get a workspace's guaranteed and maximum CPU/memory
+      description: |
+        Explicit workspace limits: every workspace states a GUARANTEED value
+        (the Kubernetes request — what the scheduler packs by) and a MAXIMUM
+        value (the Kubernetes limit — what the workspace can use) for CPU and
+        memory. Returns the values the workspace's Workspace resource states
+        now, the instance defaults, and the cluster caps a resize is bounded
+        by. Owner or org admin.
+      operationId: getWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The workspace's resources
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [workspaces]
+      summary: Resize a workspace (applied on the next restart)
+      description: |
+        Sets this workspace's guaranteed and/or maximum CPU and memory.
+        Omitted fields keep their current value; `resetToDefaults: true`
+        restores the instance defaults (and Refresh compute then tracks the
+        defaults again). Every maximum must be >= its guarantee and no value
+        may exceed the cluster caps (`maxCPUMillicores` / `maxMemoryMi`,
+        from Helm `webhooks.maxWorkspace*`) — violations are a 422 naming
+        the field. The running pod is NOT restarted: the new values apply
+        on the next pod rebuild (restart, Refresh compute, or resume).
+        Refresh compute keeps per-workspace values. Audit-logged as
+        `workspace.resources.update`. Owner or org admin.
+      operationId: updateWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceResourcesRequest"
+      responses:
+        "200":
+          description: Resources updated; applied on the next restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The workspace is terminating
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: A value is malformed, a maximum is below its guarantee, or a value exceeds the cluster cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /workspaces/{id}/restart:
     post:
       tags: [workspaces]
@@ -11345,6 +11422,65 @@ components:
         suspended:
           type: string
           description: ID of the workspace that was suspended to make room (if any)
+    WorkspaceResourceValues:
+      type: object
+      description: Guaranteed (request) and maximum (limit) CPU and memory, as Kubernetes quantities. CPU is millicores (500m) or decimal cores (4.0); memory is an integer with Ki/Mi/Gi.
+      properties:
+        cpu:
+          type: string
+          description: Guaranteed CPU — what the scheduler packs by (Kubernetes request)
+          example: 500m
+        cpuLimit:
+          type: string
+          description: Maximum CPU — what the workspace can use (Kubernetes limit); >= cpu
+          example: "4.0"
+        memory:
+          type: string
+          description: Guaranteed memory — what the scheduler packs by (Kubernetes request)
+          example: 2Gi
+        memoryLimit:
+          type: string
+          description: Maximum memory — what the workspace can use (Kubernetes limit); >= memory
+          example: 16Gi
+    WorkspaceResourcesResult:
+      type: object
+      properties:
+        resources:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        defaults:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        custom:
+          type: boolean
+          description: True when set per-workspace (Refresh compute keeps them)
+        maxCPUMillicores:
+          type: integer
+          format: int64
+          description: Cluster cap on cpu and cpuLimit in millicores (0 = uncapped)
+        maxMemoryMi:
+          type: integer
+          format: int64
+          description: Cluster cap on memory and memoryLimit in MiB (0 = uncapped)
+        appliesOnRestart:
+          type: boolean
+          description: Always true — values apply on the next pod rebuild
+    UpdateWorkspaceResourcesRequest:
+      type: object
+      description: Omitted fields keep their current value. resetToDefaults cannot be combined with explicit values.
+      properties:
+        cpu:
+          type: string
+          example: 1000m
+        cpuLimit:
+          type: string
+          example: "4.0"
+        memory:
+          type: string
+          example: 4Gi
+        memoryLimit:
+          type: string
+          example: 16Gi
+        resetToDefaults:
+          type: boolean
     RefreshWorkspaceResult:
       type: object
       properties:

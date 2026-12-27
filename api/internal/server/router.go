@@ -1925,6 +1925,7 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	// that function rides the gocyclo 65 ceiling and each new
 	// conditional route tips it.
 	registerWorkspaceMaintenanceRoutes(idGroup, cfg)
+	registerWorkspaceResourceRoutes(idGroup, wsSvc, authSvc)
 
 	idGroup.GET("/status", func(c *gin.Context) {
 		userID := authSvc.GetUserID(c)
@@ -2729,6 +2730,48 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 // recovery (#1601 — owner-only via idGroup's AuthMiddleware +
 // WorkspaceAccessMiddleware; dryRun=true renders report-before-free).
 // Both are optional wirings: absent handlers simply do not register.
+// registerWorkspaceResourceRoutes mounts GET/PATCH /workspaces/:id/resources
+// (explicit workspace limits, design NNNN_2026-12-27): the per-workspace
+// guaranteed + maximum CPU/memory. Owner or org admin (the idGroup's
+// WorkspaceAccessMiddleware + the service's verifyOwner). A resize is
+// bounded by limit >= request and the cluster caps (422 naming the field),
+// written to the CR without restarting the pod (applied on the next pod
+// rebuild), and audit-logged. Extracted for the same gocyclo reason as
+// registerWorkspaceMaintenanceRoutes.
+func registerWorkspaceResourceRoutes(idGroup *gin.RouterGroup, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService) {
+	idGroup.GET("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		res, err := wsSvc.GetWorkspaceResources(c.Request.Context(), userID, c.Param("id"))
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+	idGroup.PATCH("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		var req types.UpdateWorkspaceResourcesRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "request body must be JSON: {memory, memoryLimit, cpu, cpuLimit} or {resetToDefaults: true}"})
+			return
+		}
+		res, err := wsSvc.UpdateWorkspaceResources(c.Request.Context(), userID, c.Param("id"), req)
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+}
+
 func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConfig) {
 	if cfg.AgentReloadHandler != nil {
 		idGroup.POST("/agent/reload", cfg.AgentReloadHandler.Reload)
