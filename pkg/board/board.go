@@ -293,6 +293,20 @@ type EngineConfig struct {
 	// PressureSampleTTL bounds how long a pod's resource-pressure report
 	// stays authoritative without a refresh (#1747 round 3). Default 2m.
 	PressureSampleTTL time.Duration
+	// PressureStartDwell / PressureClearDwell / PressureMinActive are
+	// the board backpressure state's TIME debounce over the
+	// spawn-admission guard (pressure_state.go, 2026-12-27): the guard
+	// must defer continuously for StartDwell before the state goes
+	// active, and stay open for ClearDwell (with the episode at least
+	// MinActive old) before it clears — no flapping events. Defaults
+	// 60s / 2m / 5m; <=0 clamps to the default at use.
+	PressureStartDwell time.Duration
+	PressureClearDwell time.Duration
+	PressureMinActive  time.Duration
+	// PressureHoldMax bounds ONE backpressure episode's lease hold
+	// (pressure_hold.go): past it the ladder ages a held lease
+	// normally even if the pressure persists. Default 6h.
+	PressureHoldMax time.Duration
 	// PhantomReapGrace bounds how long a live claim's owning session may
 	// stay unresolvable in the session index before the reconciler's
 	// phantom-reap arm reaps the claim (the claim-ledger integrity

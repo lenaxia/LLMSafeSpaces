@@ -574,11 +574,11 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin)
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin)
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/

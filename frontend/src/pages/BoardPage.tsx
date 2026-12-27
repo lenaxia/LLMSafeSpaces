@@ -13,6 +13,7 @@ import { StoryDeleteDialog, describeStoryDeleteResult } from "../components/boar
 import { EpicDeleteDialog } from "../components/board/EpicDeleteDialog";
 import { KebabMenu, type KebabMenuItem } from "../components/ui/KebabMenu";
 import { BoardErrorNotice } from "../components/board/BoardErrorNotice";
+import { BackpressureBanner } from "../components/board/Backpressure";
 import { StoryCard } from "../components/board/StoryCard";
 import { StoryDialog } from "../components/board/StoryDialog";
 import { StoryDrawer } from "../components/board/StoryDrawer";
@@ -1208,6 +1209,13 @@ export function BoardPage() {
             />
           </div>
         </header>
+        {/* 2026-12-27: the project's backpressure banner — the debounced
+         * pressure state of the target workspace (what is gated, since
+         * when, the numbers); renders only while active. */}
+        <BackpressureBanner
+          project={project}
+          gatedReady={laneAllTasks.filter((t) => t.waiting_on === "memory_guard" || t.waiting_on === "backpressure").length}
+        />
         {/* 2026-10-28 rulings 2+3: ONE ROW per epic — title, status,
          * counts at most; NO nested task list underneath (the row's
          * click highlights the epic's task cards across the columns —

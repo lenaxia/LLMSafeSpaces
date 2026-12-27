@@ -9,7 +9,7 @@ import { KebabMenu, type KebabMenuItem } from "../ui/KebabMenu";
 import { Link2, Play, AlertTriangle, Info } from "lucide-react";
 import { cn } from "../../lib/utils";
 import type { BoardTask } from "../../api/board";
-import { STAGE_LABELS, PENDING_ORIGIN_LABELS, prAnchorOf, type BoardStage } from "../../lib/boardRules";
+import { STAGE_LABELS, PENDING_ORIGIN_LABELS, prAnchorOf, BOARD_GUARD_MESSAGES, type BoardStage } from "../../lib/boardRules";
 
 /**
  * The attempts-cap preview threshold — the R6 platform knob's DOCUMENTED
@@ -185,6 +185,20 @@ export function StoryCard({ task, projectTasks, pending, refused, dimmed, highli
         {task.waiting_on === "concurrency_limit" && (
           <Badge variant="muted" className="px-1.5 py-0 text-[10px]" title="Ready but the per-user/global concurrency cap is saturated (#1747)">
             waiting: concurrency
+          </Badge>
+        )}
+        {/* 2026-12-27: the memory guard / backpressure deferral — the row
+         * is ready but the workspace pod's spawn-admission guard is
+         * deferring claims. Title: the board's guard copy + the guard's
+         * own numbers (the read's backpressure note). */}
+        {(task.waiting_on === "memory_guard" || task.waiting_on === "backpressure") && (
+          <Badge
+            variant="warning"
+            className="px-1.5 py-0 text-[10px]"
+            data-testid={`backpressure-badge-${task.short_id}`}
+            title={task.backpressure ? `${BOARD_GUARD_MESSAGES.backpressure}\n${task.backpressure}` : BOARD_GUARD_MESSAGES.backpressure}
+          >
+            waiting: backpressure
           </Badge>
         )}
         {task.is_blocked && (

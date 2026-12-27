@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 65,861 distinct | 12 safety invariants + 3 transition-safety properties + 1 liveness property |
+| `SprintBoard.tla` | 98,769 distinct | 13 safety invariants + 6 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
@@ -57,7 +57,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 65,861 | 86,000 | 65,000 |
+  | `MC_SprintBoard` | 98,769 | 128,000 | 100,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -81,7 +81,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 32,486,
+    exists to prevent (~2× the current prune count: SprintBoard 50,005,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -307,7 +307,66 @@ Born-red (TLC 1.8.0, same config, complete exploration):
 | M6 | `~working[s]` deleted from `Wedge` (the pre-fix verdict, blind to session activity) | `NoWedgeWhileWorking` **VIOLATED** |
 | M7 | `Tick` clears every lapsed claim (`Cleared(s) == Lapsed(s)` — the lapse ignores session activity) | `ActiveClaimNeverTaken` **VIOLATED** |
 
-### The coverage profile (65,861 distinct states, TLC complete)
+### The 2026-12-27 extension: board backpressure (the lease clock freezes, admission defers)
+
+The 2026-12-27 incident: three actively working stories were wedge-failed
+during sustained 100% CPU / 98% memory pressure on their own pod, while
+twelve ready stories sat unclaimed. The memory guard was already deferring
+admission; the lease ladder did not know, and read the starved workers'
+slowness as a wedge. The fix (`pkg/board/pressure_state.go`,
+`pkg/board/pressure_hold.go`) makes the pod's DEBOUNCED backpressure state
+one fact that both the admission gate and the lease sweep honor. The model
+carries it as one boolean:
+
+- **`pressured`** — the environment's debounced state (the engine's start
+  and clear dwell over the reporter's hysteresis latches). `PressureStart`
+  (only on a running, unsuspended pod) and `PressureClear` flip it; both
+  suspends reset it (the pod is gone, its sample goes stale — silence heals).
+- **The admission deferral.** Every mint (`EngineClaim`, `Reclaim`,
+  `ReviewerClaim`) is gated on `~pressured` — production's
+  `admissionDeferred` folds the debounced state in, so the gate holds for the
+  whole announced episode, including the clear dwell.
+- **The lease-clock freeze.** `Tick` (the lease sweep) clears a lapsed claim
+  only when `~pressured` (`Cleared(s)`, beside #2554's `~working[s]`); under pressure it RENEWS the lapsed
+  claim in place — production's backpressure hold (`freezeLeaseSQL`,
+  `source=backpressure`, before the ladder's nudge/wedge arms). Production also
+  excludes the pressured interval from the heartbeat-lapse arm's progress-clock
+  age, and bounds one hold episode by `PressureHoldMax`; both are finite-trace
+  refinements the model's 3-tick horizon collapses.
+- **Fairness.** `PressureClear` is weak-fair: a pressure that never clears
+  starves dispatch by design (that is the guard working, not a wedge), and
+  production bounds it from the environment side (the reporter's hysteresis
+  releases at real headroom; a dead reporter's sample expires).
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `NoMintUnderPressure` | invariant | **IC-BP3**: under backpressure no story-claim mint is enabled (`ENABLED` over `EngineClaim` and `TheReclaim`). This is the memory guard's deferral at every mint site |
+| `NoLapseUnderPressure` | transition property | **IC-BP1** (the incident): every clock advance under pressure preserves every live claim. The sweep never takes a claim from a starved worker |
+| `NoWedgeUnderPressure` | transition property | **IC-BP1**: no in_progress row is failed under pressure, because the wedge verdict never fires on a held victim |
+| `PressureAgingResumes` | transition property | **IC-BP2**: the freeze is scoped to the pressure. Once it clears, a lapsed claim of a non-working session is cleared by the next sweep exactly as before, so the freeze is never a permanent lease |
+
+Born-red (TLC 1.8.0, same config, scratch copies):
+
+| Mutation | The reverted fix | Result |
+|---|---|---|
+| M8 | `~pressured` deleted from `Cleared` (the sweep ignores the pressure) | `NoLapseUnderPressure` **VIOLATED** |
+| M9 | `Cleared(s) == FALSE` (the sweep renews regardless of pressure) | `PressureAgingResumes` **VIOLATED** |
+| M10 | `~pressured` deleted from `EngineClaim` | `NoMintUnderPressure` **VIOLATED** |
+| M11 | `~pressured` deleted from `Wedge` | `NoWedgeUnderPressure` **VIOLATED** |
+
+Coverage: `PressureStart` 29,835:34,069 (every pressured state is new; the
+state space grows from 65,861 to 98,769), `PressureClear` 0:32,968 (clearing
+always lands on an already-reachable unpressured state).
+
+**Composition with the session-activity veto (#2554, IC-WL).** The two
+freezes are conjuncts of ONE sweep predicate:
+`Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured`. `Wedge(s)` is
+also gated on `~pressured` because production's hold removes a victim
+before the ladder runs, so the wedge arm never sees it. For the same
+reason `StuckIsWedgeable` (IC-WL3) now assumes `~pressured`. Outside
+backpressure, detection is unchanged.
+
+### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
 
 `EngineClaim` 534:2,332 · `Heartbeat` 336:7,992 · `ToReview` 525:7,992 ·
 `ReviewerClaim` 825:7,132 · `CheckCriterion` 3,502:27,904 ·

@@ -303,11 +303,21 @@ type Service struct {
 	// consult per workspace per call.
 	modelCatalogMu sync.Mutex
 	modelCatalog   map[string]cachedCatalog
-	// pressureMu guards the last resource-pressure sample per workspace
-	// (#1747 round 3): agentd pushes over the seam; the claim choke
-	// point skips pressured workspaces; reads surface the note.
-	pressureMu sync.RWMutex
-	pressure   map[string]PressureSample
+	// pressureHubRef is the shared PressureHub holding the last
+	// resource-pressure sample per workspace (#1747 round 3): agentd
+	// pushes over the seam; the claim choke point skips pressured
+	// workspaces; reads surface the note.
+	//
+	// 2026-12-27: the samples live in a PressureHub so the API's Service
+	// and the reconciler's Service (two instances — app.go) read ONE
+	// state: the hub also carries the DEBOUNCED board backpressure
+	// tracker (pressure_state.go) the health line, the project read,
+	// the transition events, and the ladder's lease hold all read.
+	// Pre-fix the reconciler's Service never saw a sample (the push
+	// lands on the API's), so its drive's admission consult and any
+	// sweep-side reading were blind.
+	pressureHubRef  *PressureHub
+	pressureHubOnce sync.Once
 	// publisher is the #1699 (#1772) §4.6 event projection.
 	publisher EventPublisher
 	// askEpisodes (design 0073 §3.3 F2, lane 1) consults the presence
@@ -408,7 +418,7 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 		// budget; the AttemptsCap clamp class).
 		cfg.AskEpisodeCap = 3
 	}
-	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}, presence: NewPresenceStore(pool)}
+	s := &Service{store: NewStore(pool), cfg: cfg, presence: NewPresenceStore(pool)}
 	for _, o := range opts {
 		o(s)
 	}

@@ -2299,10 +2299,20 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// backstop — when the pod's pressure reporter is dead (exactly
 			// the starvation shape), the controller-polled CRD memory still
 			// answers, and a pod at/over the admit ratio defers mints.
+			// 2026-12-27: ONE pressure hub for the API Service (where agentd's
+			// samples land) and the reconciler's Service (where the sweep
+			// runs the debounced backpressure state, its transition events,
+			// and the ladder's lease hold) — pre-fix the two instances held
+			// separate sample maps and the sweep side never saw a sample.
+			boardPressureHub := board.NewPressureHub()
+			pressureOpts := []board.Option{board.WithPressureHub(boardPressureHub)}
 			if k8sClient != nil {
-				healthOpts = append(healthOpts, board.WithCRDMemoryProbe(
+				// The same stale-sample backstop on both sides: the
+				// sweep's guard verdict must be the mint sites' verdict.
+				pressureOpts = append(pressureOpts, board.WithCRDMemoryProbe(
 					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
 			}
+			healthOpts = append(healthOpts, pressureOpts...)
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			// The worker quota's count seam (the board's live worker
 			// census — the quota surface's worker leg; the owner's
@@ -2340,7 +2350,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					}
 				}
 			}()
-			boardReconciler = board.NewReconciler(boardPool, engineCfg, spawnOpts...)
+			boardReconciler = board.NewReconciler(boardPool, engineCfg, append(append([]board.Option{}, spawnOpts...), pressureOpts...)...)
 			// Design 0073 lane 1 (§3): the presence store — the
 			// ground-truth publisher's tables (agentd is the only writer
 			// class, via the /presence publication route installed beside
