@@ -74,6 +74,9 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      # 21 cells: cap the fan-out so a run never takes the repository's
+      # whole runner allowance from PR CI.
+      max-parallel: 6
       matrix:
         profile: [gomaxprocs1, cpuquota, netlag]
         leg:
