@@ -20,7 +20,9 @@
 package opencode
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,4 +171,180 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 	info, err := c.SessionGetV2(ctx, named)
 	require.NoError(t, err)
 	require.Equal(t, "tsk-alpha Explicit worker title", info.Title, "an explicit create title must survive the first exchange")
+}
+
+// subagentMockProvider drives the pinned binary's REAL subagent tool:
+// the parent's first turn (its prompt carries spawnMarker) answers a
+// "subagent" tool call; every other request (the child's turn, the
+// parent's post-tool continuation, the woken parent) answers plain text.
+type subagentMockProvider struct {
+	mu       sync.Mutex
+	spawned  int
+	requests int
+}
+
+const (
+	spawnMarker      = "SPAWN-A-CHILD-NOW"
+	childPromptText  = "CHILD-PROMPT audit the dialogs"
+	childDescription = "Audit settings-like dialogs"
+)
+
+func (m *subagentMockProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.URL.Path, "completions") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	body := string(raw)
+	m.mu.Lock()
+	m.requests++
+	spawn := strings.Contains(body, spawnMarker) && !strings.Contains(body, `"role":"tool"`) &&
+		!strings.Contains(body, "You name conversations") && m.spawned == 0
+	if spawn {
+		m.spawned++
+	}
+	m.mu.Unlock()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Connection", "close")
+	var delta map[string]any
+	finish := "stop"
+	if spawn {
+		args, _ := json.Marshal(map[string]string{"agent": "general", "description": childDescription, "prompt": childPromptText})
+		delta = map[string]any{"role": "assistant", "content": nil,
+			"tool_calls": []any{map[string]any{"index": 0, "id": "call_subagent_1", "type": "function",
+				"function": map[string]any{"name": "subagent", "arguments": string(args)}}}}
+		finish = "tool_calls"
+	} else {
+		delta = map[string]any{"role": "assistant", "content": "MOCK-REPLY-TEXT"}
+	}
+	chunk := map[string]any{
+		"id": "chatcmpl-sub", "object": "chat.completion.chunk", "created": 1, "model": "mockmodel",
+		"choices": []any{map[string]any{"index": 0, "finish_reason": finish, "delta": delta}},
+		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+	}
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", mustJSONBytes(chunk))
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// TestV2SessionParent_SubagentChildCarriesParentLink is the live-binary
+// pin for the nesting half (review r0 finding parent-link-shape-no-live-
+// evidence): a child session spawned by the pinned binary's own subagent
+// tool must carry its parent on (a) the GET /api/session row the seam
+// maps (SessionInfoV2.ParentID → session.ParentID — the parent backfill
+// and agentd session-state source) and (b) the live session.created
+// frame as the ABI translator parses it (abiv1.Session.ParentId — the
+// usagestream bridge's UpsertParent source). Either half missing renders
+// the child as a top-level sidebar row.
+func TestV2SessionParent_SubagentChildCarriesParentLink(t *testing.T) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", titleMockPort))
+	if err != nil {
+		t.Skipf("mock port %d unavailable: %v", titleMockPort, err)
+	}
+	mock := &subagentMockProvider{}
+	msrv := &http.Server{Handler: mock, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = msrv.Serve(ln) }()
+	t.Cleanup(func() { _ = msrv.Close() })
+
+	binary := findOrDownloadBinaryV2(t)
+	t.Setenv("OPENCODE_BINARY", binary)
+	configJSON := fmt.Sprintf(`{
+		"$schema": "https://opencode.ai/config.json",
+		"provider": {
+			"mock": {
+				"npm": "@ai-sdk/openai-compatible",
+				"options": {"apiKey": "test", "baseURL": "http://127.0.0.1:%d/v1"},
+				"models": {"mockmodel": {"name": "Mock Model", "limit": {"context": 100000, "output": 4096}, "tool_call": true}}
+			}
+		},
+		"model": "mock/mockmodel"
+	}`, titleMockPort)
+	srv := StartIntegrationServer(t, 40976, configJSON)
+	base := srv.IntegrationBaseURL()
+	c := NewClient(base, "test-password", nil, WithServerGeneration(true),
+		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
+	ctx := context.Background()
+	caps, err := c.Capabilities(ctx)
+	require.NoError(t, err)
+	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
+
+	// Live frames, subscribed before the child exists.
+	frames := make(chan string, 1024)
+	sseCtx, sseCancel := context.WithCancel(ctx)
+	defer sseCancel()
+	go func() {
+		req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, base+"/api/event", nil)
+		req.SetBasicAuth("opencode", "test-password")
+		resp, err := (&http.Client{}).Do(req)
+		if err != nil {
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			if line := sc.Text(); strings.HasPrefix(line, "data: ") {
+				select {
+				case frames <- line[len("data: "):]:
+				case <-sseCtx.Done():
+					return
+				}
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+
+	parent, err := c.SessionCreate(ctx, "parent worker")
+	require.NoError(t, err)
+	_, err = c.PromptV2(ctx, parent, "please "+spawnMarker, V2DeliverySteer)
+	require.NoError(t, err)
+
+	// (a) the row: GET /api/session lists the child with parentID, and
+	// the seam's row mapping carries it onto session.Session.
+	var child *SessionInfoV2
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) && child == nil {
+		page, lerr := c.SessionListV2(ctx, "")
+		require.NoError(t, lerr)
+		rows := page.Sessions
+		for i := range rows {
+			if rows[i].ID != parent && rows[i].ParentID != "" {
+				child = &rows[i]
+			}
+		}
+		if child == nil {
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+	mock.mu.Lock()
+	spawned, reqs := mock.spawned, mock.requests
+	mock.mu.Unlock()
+	require.NotNilf(t, child, "the pinned binary's subagent tool must create a child row with parentID (subagent tool calls answered=%d, provider requests=%d)", spawned, reqs)
+	assert.Equal(t, parent, child.ParentID, "the child row's parentID is the spawning session")
+	assert.Equal(t, parent, sessionFromInfoV2(child, "ws").ParentID, "the seam's row mapping carries the parent link")
+
+	// (b) the live frame: the child's session.created, parsed by the ABI
+	// translator, carries the parent on the ABI session.
+	tr := &ABITranslator{}
+	var gotParent string
+	var seen []string
+	drain := time.After(10 * time.Second)
+loop:
+	for {
+		select {
+		case f := <-frames:
+			if !strings.Contains(f, child.ID) || !strings.Contains(f, "session.created") {
+				continue
+			}
+			seen = append(seen, f)
+			evt, ok, perr := tr.Parse([]byte(f))
+			if perr == nil && ok && evt.GetSession().GetId() == child.ID {
+				gotParent = evt.GetSession().GetParentId()
+				break loop
+			}
+		case <-drain:
+			break loop
+		}
+	}
+	require.Equalf(t, parent, gotParent, "the child's live session.created must translate to an ABI session carrying the parent (child created frames seen: %v)", seen)
 }

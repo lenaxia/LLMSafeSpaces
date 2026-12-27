@@ -18,6 +18,8 @@ package pi
 
 import (
 	"context"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +62,26 @@ func TestPiSessionTitle_CreateTitleIsTheName(t *testing.T) {
 	}
 	if got := ft.lastCommand(s.ID, "set_session_name"); got == nil || got["name"] != "tsk-alpha Fix missing session titles" {
 		t.Fatalf("a titled create (the board worker's) must set pi's session name: %v", got)
+	}
+}
+
+// tripwireReader fails the test if the scan reads past the first prompt.
+type tripwireReader struct{ t *testing.T }
+
+func (r tripwireReader) Read([]byte) (int, error) {
+	r.t.Fatal("scanFirstUserText read past the first user message (review r0: the per-send fallback must early-exit, not full-scan the file)")
+	return 0, io.EOF
+}
+
+func TestPiSessionTitle_FallbackScanStopsAtFirstPrompt(t *testing.T) {
+	head := `{"type":"session","version":3,"id":"s1","timestamp":"2026-12-27T00:00:00Z","cwd":"/w"}` + "\n" +
+		`{"type":"model_change","id":"e0","parentId":null,"provider":"p","modelId":"m"}` + "\n" +
+		`{"type":"message","id":"e1","parentId":"e0","message":{"role":"user","content":[{"type":"text","text":"debug the 500 errors"}]}}` + "\n"
+	got := scanFirstUserText(io.MultiReader(strings.NewReader(head), tripwireReader{t}))
+	if got != "debug the 500 errors" {
+		t.Fatalf("scanFirstUserText = %q", got)
+	}
+	if got := scanFirstUserText(strings.NewReader(`{"type":"session","id":"s1"}` + "\n")); got != "" {
+		t.Fatalf("no prompt yet: %q, want empty", got)
 	}
 }

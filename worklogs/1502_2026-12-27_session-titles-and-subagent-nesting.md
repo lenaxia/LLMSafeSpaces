@@ -36,10 +36,14 @@ Find why opencode 2.5.1 generated no session titles, title board workers at crea
   - `usagestream` only bridged session updates that had a title, and its `SessionTitle` bridge passed parent `""`.
 - Fix: map `ParentID` on the 2.x row, carry `ParentId` on the ABI session for both record shapes, and widen `Bridge.SessionTitle(ws, sid, title, parentID)` so it fires on title OR parent. `persistSessionMeta` now writes `UpsertParent`.
 
+### Live-binary parent-link pin (review r0)
+
+- `TestV2SessionParent_SubagentChildCarriesParentLink` (`-tags integration`) drives the pinned 2.5.1 binary's real `subagent` tool through a mock provider. It asserts the child's `GET /api/session` row and `sessionFromInfoV2` carry `parentID`, and that the child's live `session.created` frame, parsed by `ABITranslator`, carries `ParentId`.
+
 ### pi titles
 
 - `ListSessions` already returned the session_info name, else the first user message.
-- `GetSession` answered only from get_state's `sessionName`. That by-ID read is what the API's post-send title fetch uses, so an unnamed interactive pi session synced no title. It now falls back to the file's `sum.title()`. This is best-effort: an unreadable file leaves the title empty.
+- `GetSession` answered only from get_state's `sessionName`. That by-ID read is what the API's post-send title fetch uses, so an unnamed interactive pi session synced no title. It now falls back to the file's first user message. The lookup uses `scanFirstUserText`, an early-exit scan that keeps no entries, because it runs after every send (review r0). This is best-effort: an unreadable file leaves the title empty.
 
 ### Workspace auto-naming
 
@@ -77,11 +81,11 @@ See the PR body for the born-red evidence and command outputs.
 ## Files Modified
 
 - api/internal/app/board_spawner.go, api/internal/app/board_spawner_title_test.go
-- api/internal/handlers/proxy_usagestream.go
+- api/internal/handlers/proxy_usagestream.go, opencode_upgrade_test.go, proxy_test.go, proxy_usagestream_demotion_test.go (Bridge.SessionTitle signature)
 - api/internal/services/usagestream/consumer.go, consumer_test.go, busy_truth_e2e_test.go
 - cmd/workspace-agentd/workflow_execute.go, workflow_execute_test.go, workflow_execute_title_test.go, workflow_agent_node_model_test.go, session_register_at_mint_test.go
 - pkg/agent/opencode/client_245.go, adapter_v2.go, translate_abi.go, session_title_v2_test.go, session_title_integration_test.go
-- pkg/agent/pi/adapter.go, pkg/agent/pi/session_title_test.go
+- pkg/agent/pi/adapter.go, pkg/agent/pi/sessionfile.go, pkg/agent/pi/session_title_test.go
 - pkg/workflows/spec.go
 - frontend/src/components/layout/Sidebar.workers.test.tsx
-- worklogs/NNNN_2026-12-27_session-titles-and-subagent-nesting.md
+- worklogs/1502_2026-12-27_session-titles-and-subagent-nesting.md

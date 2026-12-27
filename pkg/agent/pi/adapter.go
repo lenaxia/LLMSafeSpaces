@@ -204,19 +204,17 @@ func (a *Adapter) GetSession(ctx context.Context, userID, workspaceID, sessionID
 	return s, nil
 }
 
-// fileTitle is the persisted file's title (session_info name, else the
-// first user message); "" when the file is absent or unreadable.
+// fileTitle is the persisted file's first user message (the fallback
+// for a session get_state reports unnamed — a session_info name would
+// have surfaced as sessionName); "" when the file is absent or
+// unreadable. Early-exit scan: this runs after every send.
 func (a *Adapter) fileTitle(ctx context.Context, userID, workspaceID, sessionID string) string {
 	rc, err := a.transport.OpenSessionFile(ctx, userID, workspaceID, sessionID)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = rc.Close() }()
-	sum, _ := scanSessionFile(rc)
-	if sum == nil {
-		return ""
-	}
-	return sum.title()
+	return scanFirstUserText(rc)
 }
 
 // ListSessions scans the session dir (pi has no list-sessions RPC;
