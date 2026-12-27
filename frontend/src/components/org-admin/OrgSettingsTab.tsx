@@ -7,6 +7,7 @@ import { Toggle } from "../ui/Toggle";
 import { Spinner } from "../ui";
 import type { OrgResponse } from "../../api/orgs";
 import { BedrockModelPicker } from "./BedrockModelPicker";
+import { isBedrockModelIdLike } from "../../lib/bedrockModelId";
 
 export function OrgAdminSettingsTab() {
   const { org } = useOutletContext<{ org: OrgResponse; isAdmin: boolean }>();
@@ -54,8 +55,8 @@ export function OrgAdminSettingsTab() {
       // keep the rest as free-form textarea lines, so a round-trip
       // (load -> save without touching anything) reproduces the exact
       // same allowed_models value. isBedrockModelIdLike mirrors the
-      // backend's isBedrockModelID shape test loosely (good enough for
-      // UI routing; the backend is the real authority at write time).
+      // backend's secrets.IsBedrockModelID vendor-agnostic shape test
+      // (lib/bedrockModelId; the backend is the authority at write time).
       setBedrockModels(models.filter(isBedrockModelIdLike));
       setModelsText(models.filter((m) => !isBedrockModelIdLike(m)).join("\n"));
 
@@ -361,23 +362,4 @@ function toInt(v: unknown, fallback: number): number {
 function toStringArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string");
   return [];
-}
-
-// isBedrockModelIdLike is a loose, UI-side mirror of the backend's
-// isBedrockModelID (api/internal/handlers/policies.go) — good enough
-// to route a loaded allowed_models value between the free-text
-// textarea and the Bedrock checkbox picker. The backend's check is the
-// real authority at write time; this only decides which widget shows
-// which string.
-function isBedrockModelIdLike(id: string): boolean {
-  const parts = id.split(".");
-  if (parts.length === 2) {
-    const [vendor, rest] = parts;
-    return vendor === "anthropic" && !!rest;
-  }
-  if (parts.length === 3) {
-    const [region, vendor, rest] = parts;
-    return !!region && /^[a-z]{1,6}$/.test(region) && vendor === "anthropic" && !!rest;
-  }
-  return false;
 }
