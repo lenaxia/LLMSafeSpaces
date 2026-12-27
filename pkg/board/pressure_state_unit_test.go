@@ -299,7 +299,7 @@ func TestPressureHoldSnapshot_BoundedByHoldMax(t *testing.T) {
 }
 
 // The ladder test (hermetic half; the PG half rides rc1Reclaims in
-// pressure_hold_integration_test.go): a lease whose progress clock went
+// pressure_integration_test.go (BP-B)): a lease whose progress clock went
 // stale ONLY because its pod was starved is not lapsed; once the
 // pressure clears, the clock resumes aging from where it froze and the
 // lapse arm fires on genuine silence.
