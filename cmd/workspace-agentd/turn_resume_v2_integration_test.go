@@ -245,6 +245,7 @@ func startResumeRig245(t *testing.T, healOnResume bool) *resumeRig245 {
 	// (type, data-payload).
 	tracker := newSessionStatusTracker()
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	tracker.onTurnEvent = supervisor.Observe
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())

@@ -146,6 +146,12 @@ The automated reviewer requested changes on the first head
   PR (#2534) against different files, with its own test battery,
   since the two defects are unrelated beyond both touching
   credentials.
+- Fixed the CI-budget regression by injecting a fake, always-ready
+  `credResolver` into every affected test's supervisor, rather than
+  raising `ci.yml`'s 900s timeout — the regression was real added
+  wall-clock time from this PR's own production change (the retry
+  budget going from ~1.75s to 8s), not a pre-existing budget-edge
+  flake; the tests, not the budget, were the correct place to fix it.
 
 ---
 
@@ -177,6 +183,50 @@ None.
 - Review round 0 fixes re-verified green after the four changes above
   (full package test re-run, same result).
 
+### Review round 1 — a real CI regression, fixed, not pre-existing
+
+The `Test (-short, with coverage)` CI lane (`go test -timeout 900s
+-race -short`) failed with `panic: test timed out after 15m0s` on
+`cmd/workspace-agentd`, hitting the lane's 900s per-package budget. My
+first read of this was wrong: I checked that the SAME failure class
+occurred on the PR's first head and concluded it was pre-existing —
+that check only proved the failure existed before my review-round-0
+fixes, not before this PR's actual production change (the runtime
+gate's budget going from ~1.75s to 8s), since the first head already
+carried that change.
+
+Corrected analysis, verified directly: grepped every
+`newTurnResumeSupervisor` / `newPiTurnResumeSupervisor` /
+`newTurnResumeSupervisorWithWatch` construction across the package's
+test files (8 files, ~30 call sites) and confirmed NONE set
+`credResolver` — every one fell through to the real
+`defaultAWSCredentialsResolver`, which fails in CI (no AWS
+credentials) and now retries for the FULL 8s budget per resume fire,
+instead of the old ~1.75s. Timed a representative slice of these
+tests before the fix: several at a flat 8.00s/8.25s/16.00s/32.01s, one
+at 72.02s — all suspiciously exact multiples of the new budget and its
+retry spacing, confirming the mechanism precisely.
+
+Fixed: every one of those ~30 construction sites now sets
+`credResolver = &fakeCredentialResolver{failUntil: 0}` (always-ready,
+zero retries) right after construction — these tests exercise resume/
+turn-resume BEHAVIOR, not the credential gate itself (which already
+has its own dedicated, fast-timer-driven test battery in
+`runtime_credential_gate_test.go`). Two tests
+(`TestPiTurnResumeBootLegScansWhenBridgeAnswers`,
+`TestPiTurnResumeBootDeadlineHandsOffToCadence`) go through
+`startPiTurnResumeSupervisor`, which constructs its OWN internal
+supervisor with no seam to inject a fake resolver from the test —
+fixed via `t.Setenv("AGENTD_CREDENTIAL_READINESS_GATE", "0")`, the
+gate's own documented kill-switch, since these two tests pin boot/scan
+TIMING, not the credential gate.
+
+Re-ran the exact CI lane command locally after the fix:
+`go test -timeout 900s -race -short ./cmd/workspace-agentd/...` —
+`ok ... 611.897s` (well under the 900s budget), full green, real time
+11m15s. Did NOT raise `ci.yml`'s timeout — the fix is in the tests,
+not the budget, per explicit instruction.
+
 ---
 
 ## Next Steps
@@ -193,6 +243,14 @@ head; merge only on a green, approved verdict (no self-approval).
 - `cmd/workspace-agentd/runtime_credential_gate_test.go`
 - `cmd/workspace-agentd/turn_resume.go`
 - `cmd/workspace-agentd/turn_resume_pi.go`
+- `cmd/workspace-agentd/admission_watch_test.go`
+- `cmd/workspace-agentd/refresh_workspace_test.go`
+- `cmd/workspace-agentd/turn_resume_1732_integration_test.go`
+- `cmd/workspace-agentd/turn_resume_1732_test.go`
+- `cmd/workspace-agentd/turn_resume_boot_replay_test.go`
+- `cmd/workspace-agentd/turn_resume_pi_2222_test.go`
+- `cmd/workspace-agentd/turn_resume_v2_integration_test.go`
+- `cmd/workspace-agentd/turn_resume_v2_test.go`
 - `CHANGELOG.md`
 - `COORDINATE.md`
 - `worklogs/NNNN_2026-12-26_agentd-runtime-credential-gate-hardening.md` (this file)
