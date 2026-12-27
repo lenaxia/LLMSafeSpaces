@@ -1693,8 +1693,56 @@ type authStoreMetadata struct {
 
 const authStoreEntryTypeAPI = "api"
 
+// authStoreEntryHasEmptyKey reports whether one auth.json entry is an
+// api/key-typed credential whose "key" field is present and empty.
+func authStoreEntryHasEmptyKey(raw json.RawMessage) bool {
+	var e struct {
+		Type string  `json:"type"`
+		Key  *string `json:"key"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return false
+	}
+	return (e.Type == authStoreEntryTypeAPI || e.Type == "key") && e.Key != nil && *e.Key == ""
+}
+
 func writeStagedProvidersToAuthStoreW(w io.Writer, authPath string, staged []sec.LLMProviderData) error {
-	if len(staged) == 0 {
+	auth := map[string]json.RawMessage{}
+	if existing, err := os.ReadFile(authPath); err == nil && len(existing) > 0 {
+		if jErr := json.Unmarshal(existing, &auth); jErr != nil {
+			if len(staged) == 0 {
+				// Drop-only mode (nothing staged): never rewrite a store
+				// this call cannot parse — there is nothing to replace
+				// it with.
+				return nil
+			}
+			// A non-empty corrupt store at BOOT is anomalous (opencode
+			// hasn't written yet) — surface it; the merge replaces it. A
+			// 0-byte file is the injector's fresh-create sentinel, not a
+			// corruption (the sibling writer guards the same).
+			auth = map[string]json.RawMessage{}
+			_, _ = fmt.Fprintf(w, "materialize: auth store unparseable at boot (%v) — replacing\n", jErr)
+		}
+	}
+	// #2534 follow-up, the 1.x arm: this file IS the 1.x live auth
+	// store (and the 2.x one-time migration source). A pre-#2534
+	// runtime push could leave an {"type":"api"|"key","key":""} entry
+	// here that a container restart keeps; the merge drops it so it is
+	// neither re-read by 1.x nor migrated by 2.x. Only entries whose
+	// key field is present and empty are dropped — a non-empty key, an
+	// oauth entry, or an entry that does not decode is kept as-is. The
+	// drop runs even when nothing is staged (a provider removed from
+	// the batch since the bad write): the store is then rewritten only
+	// if something was dropped.
+	dropped := 0
+	for slug, raw := range auth {
+		if authStoreEntryHasEmptyKey(raw) {
+			delete(auth, slug)
+			dropped++
+			_, _ = fmt.Fprintf(w, "materialize: auth store: dropped stale empty-key entry for %q\n", slug)
+		}
+	}
+	if len(staged) == 0 && dropped == 0 {
 		return nil
 	}
 	// The store's directory (or its symlink target) may not exist on a
@@ -1704,17 +1752,6 @@ func writeStagedProvidersToAuthStoreW(w io.Writer, authPath string, staged []sec
 	// managed-dir modes; the dir holds only the 0660 store.
 	if err := os.MkdirAll(filepath.Dir(authPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir auth store dir: %w", err)
-	}
-	auth := map[string]json.RawMessage{}
-	if existing, err := os.ReadFile(authPath); err == nil && len(existing) > 0 {
-		if jErr := json.Unmarshal(existing, &auth); jErr != nil {
-			// A non-empty corrupt store at BOOT is anomalous (opencode
-			// hasn't written yet) — surface it; the merge replaces it. A
-			// 0-byte file is the injector's fresh-create sentinel, not a
-			// corruption (the sibling writer guards the same).
-			auth = map[string]json.RawMessage{}
-			_, _ = fmt.Fprintf(w, "materialize: auth store unparseable at boot (%v) — replacing\n", jErr)
-		}
 	}
 	for _, p := range staged {
 		if p.Slug == "" || p.APIKey == "" {

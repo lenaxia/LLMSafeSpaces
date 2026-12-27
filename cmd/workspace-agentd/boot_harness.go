@@ -146,10 +146,11 @@ func (c *opencodeMaterializeChain) ApplyProviders(m *secrets.Materializer, stder
 	// shared-gid read+write across the uid split). Failure doctrine
 	// matches the pre-boot relay's auth write: log, continue — a
 	// CrashLoop over the auth store wedges harder than a degraded boot.
-	if staged := m.StagedProviders(); len(staged) > 0 {
-		if authErr := writeStagedProvidersToAuthStoreW(stderr, preBootAuthJSONPath(c.cfg.home), staged); authErr != nil {
-			_, _ = fmt.Fprintf(stderr, "materialize: auth store merge: %v\n", authErr)
-		}
+	// #2534 follow-up: called even when nothing is staged, so the
+	// writer's drop-only pass can remove a stale empty-key entry (it
+	// rewrites the store only when it dropped something).
+	if authErr := writeStagedProvidersToAuthStoreW(stderr, preBootAuthJSONPath(c.cfg.home), m.StagedProviders()); authErr != nil {
+		_, _ = fmt.Fprintf(stderr, "materialize: auth store merge: %v\n", authErr)
 	}
 	return nil
 }
@@ -649,6 +650,11 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 		opencode.WithServerGeneration(agentdServerGeneration.Load()))
 	return func(ctx context.Context, staged []sec.LLMProviderData) error {
 		oc.PinServerGeneration(agentdServerGeneration.Load())
+		// Serialized against the boot credential sweep's list→delete
+		// (boot_credential_sweep.go), so the sweep never deletes a key
+		// this push just bound.
+		opencodeCredentialWriteMu.Lock()
+		defer opencodeCredentialWriteMu.Unlock()
 		return oc.StageCredentials(ctx, staged)
 	}
 }
