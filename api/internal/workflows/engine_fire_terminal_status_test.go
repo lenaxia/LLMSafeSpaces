@@ -25,7 +25,7 @@ package workflows
 //  2. EXACTLY-ONCE: a run with node retries, and a re-driven run,
 //     update the SAME fire row once — no duplicate terminal write, no
 //     clobber of the first terminal outcome by a re-drive that lands a
-//     different one (the run row itself may flip; the fire row may not).
+//     different one (neither row may flip: both are terminal-absorbing, audit L1).
 
 import (
 	"context"
@@ -270,14 +270,11 @@ func TestReconciler_FireTerminal_ReDrivenRun_NoDoubleWrite(t *testing.T) {
 		store.mu.Unlock()
 		runEngine(t, rec, store)
 
-		// The run row reflects the LATEST attempt (its own semantics);
-		// the fire row does not — the first terminal outcome stands.
-		wantRun := types.RunStatusFailed
-		if secondDriveSucceeds {
-			wantRun = types.RunStatusSucceeded
-		}
-		if got := store.statuses["run-redrive"]; got != wantRun {
-			t.Fatalf("re-drive: run status got %q, want %q", got, wantRun)
+		// The run row is terminal-absorbing too (audit L1: the store's
+		// guarded status UPDATE): the first terminal outcome stands on
+		// BOTH rows — a re-drive cannot flip failed to succeeded.
+		if got := store.statuses["run-redrive"]; got != types.RunStatusFailed {
+			t.Fatalf("re-drive: run status got %q, want %q (terminal is absorbing)", got, types.RunStatusFailed)
 		}
 		if got := store.fireStatuses[fireID]; got != "failed" {
 			t.Fatalf("a re-driven run must not flip the fire's terminal status, got %q (clobbered)", got)
@@ -348,5 +345,50 @@ func TestReconciler_FireTerminal_StormWiring_RunFailureFailsTheFire(t *testing.T
 	}
 	if action.Code != types.RunErrorCodeNodeFailed {
 		t.Fatalf("actionResult.code: got %q, want node_failed", action.Code)
+	}
+}
+
+// Audit L1: the cancel API writes `canceled` to the run row while the
+// reconciler is mid-run (cross-replica, so the in-memory isCanceled check
+// never sees it). When the last node then finishes, the success write is
+// refused by the store's terminal guard — the run must stay canceled and
+// the success side effects (delivered fire mirror, trigger failure reset)
+// must not run. Likewise a node failure after the cancel must not count
+// against the trigger's auto-disable breaker.
+func TestReconciler_CanceledMidRun_OutcomeNotRecorded(t *testing.T) {
+	const trigID = "trig-cancel-midrun"
+	for _, nodeFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nodeFails=%v", nodeFails), func(t *testing.T) {
+			store := newMockStore()
+			store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 100}
+			store.triggerFail[trigID] = 2
+			agentd := newMockAgentd()
+			if nodeFails {
+				agentd.errors["end"] = fmt.Errorf("late failure")
+			} else {
+				agentd.outputs["start"] = json.RawMessage(`{"x":1}`)
+				agentd.outputs["end"] = json.RawMessage(`{"result":"done"}`)
+			}
+			rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			rec.canceledRuns = make(map[string]struct{})
+
+			fireID := "fire-cancel-midrun"
+			run := store.addRun("run-cancel-midrun", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), trigID)
+			run.TriggerFireID = &fireID
+			// The cancel API's write, committed while the run is executing.
+			store.statuses[run.ID] = types.RunStatusCanceled
+
+			runEngine(t, rec, store)
+
+			if got := store.statuses[run.ID]; got != types.RunStatusCanceled {
+				t.Fatalf("run status: got %q, want canceled — a cancel must not be overwritten by the run's late outcome", got)
+			}
+			if got, ok := store.fireStatuses[fireID]; ok {
+				t.Fatalf("the reconciler must not mirror a late outcome onto the fire of a canceled run, got %q", got)
+			}
+			if got := store.triggerFail[trigID]; got != 2 {
+				t.Fatalf("trigger failure count: got %d, want 2 — a canceled run neither resets nor increments the breaker", got)
+			}
+		})
 	}
 }

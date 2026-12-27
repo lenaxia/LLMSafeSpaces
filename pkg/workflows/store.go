@@ -27,6 +27,14 @@ import (
 // (or the caller's owner scope does not match). Handlers map this to 404.
 var ErrNotFound = errors.New("workflow: not found")
 
+// ErrRunTerminal is returned by UpdateWorkflowRunStatus when the run already
+// carries a terminal status (succeeded/failed/canceled/timed_out). Terminal
+// statuses are absorbing: the first terminal write wins, and a later writer
+// (the reconciler finishing a node after a cancel, or a cancel that read
+// "running" before the reconciler committed) is refused instead of
+// overwriting it. Handlers map this to 409.
+var ErrRunTerminal = errors.New("workflow: run is already in a terminal state")
+
 // ErrConcurrentRun is returned by CreateWorkflowRun when the single-in-flight
 // partial unique index (uq_workflow_run_single_inflight) rejects the insert
 // because another queued/running run exists for the same workflow_id.
@@ -763,6 +771,15 @@ func (s *Store) ListWorkflowRunsByWorkspace(ctx context.Context, workspaceID str
 // UpdateWorkflowRunStatus sets status + terminal fields. On a terminal
 // transition (succeeded/failed/canceled/timed_out), finished_at is set.
 // error_code + error are nullable (null on success).
+//
+// The UPDATE is guarded on the current status being non-terminal, so
+// terminal statuses are absorbing (audit L1): a run the cancel API marked
+// canceled cannot be flipped to succeeded by the reconciler finishing its
+// last node, and a cancel that read "running" cannot overwrite a success
+// that committed after the read. The guard is evaluated under the row lock,
+// so concurrent writers serialize and exactly one terminal write lands.
+// Returns ErrRunTerminal when the run is already terminal, ErrNotFound when
+// it does not exist.
 func (s *Store) UpdateWorkflowRunStatus(ctx context.Context, runID, status string, errorCode *string, errMsg json.RawMessage, output json.RawMessage) error {
 	err := s.pool.QueryRow(ctx, `
 		UPDATE workflow_runs
@@ -773,9 +790,17 @@ func (s *Store) UpdateWorkflowRunStatus(ctx context.Context, runID, status strin
 		    finished_at = CASE WHEN $2 IN ('succeeded','failed','canceled','timed_out') THEN COALESCE(finished_at, now()) ELSE finished_at END,
 		    updated_at = now()
 		WHERE id = $1
+		  AND status NOT IN ('succeeded','failed','canceled','timed_out')
 		RETURNING id
-	`, runID, status, nullableStrPtr(errorCode), nullableJSON(errMsg), nullableJSON(output)).Scan(&runID)
+	`, runID, status, nullableStrPtr(errorCode), nullableJSON(errMsg), nullableJSON(output)).Scan(new(string))
 	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if xerr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id = $1)`, runID).Scan(&exists); xerr != nil {
+			return fmt.Errorf("run status guard lookup: %w", xerr)
+		}
+		if exists {
+			return ErrRunTerminal
+		}
 		return ErrNotFound
 	}
 	return err
