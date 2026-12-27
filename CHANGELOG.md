@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit's summary, and it no longer re-runs the base suite. A monthly
   `coverage-ratchet.yml` bot PR raises the floors to
   `max(floor, main - 2)`.
+  CI's docs-only fast path no longer skips every test job on a large
+  diff: `git diff | grep -q` under `pipefail` misreported a PR with
+  more than a pipe buffer of changed file names as docs-only.
 
 ## [0.44.79] - 2026-12-27
 

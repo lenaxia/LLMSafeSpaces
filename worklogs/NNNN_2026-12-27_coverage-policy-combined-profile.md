@@ -79,6 +79,14 @@ Make CI coverage measure what the tests actually exercise, then gate on it:
 
   `TestDelta_DegradedOnUnreadableBase` was confirmed to fail against the previous `main.go`.
 
+### The docs-only fast path skipped the gate on large PRs
+
+- The AC2 fixture (#2604, 841 deleted test files) did not fail the gate. Every test job and the gate were **skipped** (run 52176214342). The `changes` job had reported `docs_only=true`.
+- Cause: `git diff --name-only origin/main...HEAD | grep -qvE …` under `set -o pipefail`. `grep -q` exits at the first match while `git diff` is still writing. `git diff` takes SIGPIPE (141), the pipeline fails, and the `if` falls through to `docs_only=true`. Any PR whose diff names exceed a pipe buffer (about 40 KB here) skipped all tests, so the coverage gate could be bypassed by deleting enough tests. Reproduced locally against the fixture branch.
+- Fix: capture the diff first, and let grep read all of it (no `-q`). A failed `git diff` now yields `docs_only=false`, which is what the job comment already claimed.
+- `tests/ghaworkflows/docs_only_detect_test.go` runs the real step script from `ci.yml` in temp repos: a 10k-file code diff, docs-only, mixed, and missing `origin/main`. Against the old script the 10k-file and missing-base cases fail.
+- Not changed: `secrets-integration.yml`'s detect step uses `printf | grep -qE`. A builtin `printf` of a captured variable finishes writing before grep exits for diffs below a pipe buffer, so #2604's PG lane did run. S10 (#2599) is editing that step.
+
 ## Key Decisions
 
 - **The coverage lanes re-run the gating lanes' commands instead of making those lanes emit profiles in place.** Artifacts cannot be combined across workflows in a way that gates a PR: `workflow_run` checks attach to the default branch, not the PR head. Both gating workflows are also path-gated, and a skipped PG lane would make `pkg/board` read 16% again. Reading the commands from the workflow files at run time keeps the measured set identical to the gating set by construction. `TestRepoLanes_RewriteCleanly` fails in the `-short` lane if a future step takes a shape the rewrite refuses. Cost: one extra PG run (~10 min) and one extra envtest run (~6 min) per PR, both off the critical path.
