@@ -92,4 +92,4 @@ See the PR body for the born-red evidence and command outputs.
 - pkg/agent/pi/adapter.go, pkg/agent/pi/sessionfile.go, pkg/agent/pi/session_title_test.go
 - pkg/workflows/spec.go
 - frontend/src/components/layout/Sidebar.workers.test.tsx
-- worklogs/1502_2026-12-27_session-titles-and-subagent-nesting.md
+- worklogs/NNNN_2026-12-27_session-titles-and-subagent-nesting.md
