@@ -715,6 +715,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// in the org init block below). The old calls at lines 483-484
 		// were nil-wired and silently dropped all audit events.
 
+		// Startup audit: remove MCP auto-apply rules/bindings outside their
+		// server owner's scope (logs the counts).
+		auditMCPAutoApplyScope(context.Background(), pgStore, log)
+
 		// Seed the free-tier opencode credential (Epic 30 US-30.4).
 		if err := ensureFreeTierCredential(context.Background(), pgStore, providerCredsProv, log); err != nil {
 			log.Warn("free-tier credential seeding skipped", "error", err.Error())
