@@ -1063,7 +1063,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			continue
 		}
 		o, ok := observations[v.assignee]
-		s.decideVictimV2(ctx, txQ{tx}, p, v, o, ok && o.Observed)
+		s.decideVictimV2(ctx, s.q(), p, v, o, ok && o.Observed)
 		s.vetoWedgeOnSessionActivity(ctx, p, v, nil)
 	}
 
