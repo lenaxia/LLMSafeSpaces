@@ -105,6 +105,10 @@ func isEmptyKeyCredential(value json.RawMessage) bool {
 // covers every slug the pre-fix push could have damaged, and cannot
 // reach a working credential.
 //
+// Each candidate is re-verified with a fresh list immediately before
+// its DELETE, so a value changed to a real key after the first list is
+// left alone.
+//
 // Returns the IDs removed. A 404 on delete is success
 // (DeleteCredentialV2's contract: already gone). A list failure
 // returns the error and removes nothing; per-entry delete failures are
@@ -131,6 +135,20 @@ func (c *Client) RemoveEmptyKeyCredentials(ctx context.Context) ([]string, error
 			errs = append(errs, fmt.Errorf("empty-key credential for integration %q has an id that is not path-safe (%q); not deleted", e.IntegrationID, e.ID))
 			continue
 		}
+		// Re-verify right before the DELETE: a writer (a secrets push,
+		// the user) may have bound a real key to this id since the
+		// list. agentd's own pushes are additionally serialized against
+		// the sweep by the caller (cmd/workspace-agentd's
+		// opencodeCredentialWriteMu); this check covers any other
+		// writer down to the re-list → DELETE gap.
+		still, verr := c.credentialStillEmptyKey(ctx, e.ID)
+		if verr != nil {
+			errs = append(errs, verr)
+			continue
+		}
+		if !still {
+			continue
+		}
 		if derr := c.DeleteCredentialV2(ctx, e.ID); derr != nil {
 			errs = append(errs, derr)
 			continue
@@ -144,4 +162,20 @@ func (c *Client) RemoveEmptyKeyCredentials(ctx context.Context) ([]string, error
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// credentialStillEmptyKey re-reads the store and reports whether id is
+// still present with an empty key value. Absent → false (nothing to
+// delete).
+func (c *Client) credentialStillEmptyKey(ctx context.Context, id string) (bool, error) {
+	entries, err := c.ListCredentialsV2(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.ID == id {
+			return isEmptyKeyCredential(e.Value), nil
+		}
+	}
+	return false, nil
 }

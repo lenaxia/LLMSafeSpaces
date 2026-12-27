@@ -21,11 +21,22 @@ package main
 // The sweep: once opencode is up (the 2.x generation latch resolved
 // and GET /api/credential answering), delete every stored credential
 // that is a key credential with an empty key
-// (opencode.Client.RemoveEmptyKeyCredentials), then reload the
-// location so opencode re-reads its store. It is keyed on the stored
+// (opencode.Client.RemoveEmptyKeyCredentials). It is keyed on the stored
 // VALUE, not on the secrets batch: an empty key credential is never
 // valid for any provider, the value check needs no batch decryption,
 // and it can never reach a credential that has a non-empty key.
+//
+// No location reload follows the delete. The live 091fa3f6 repair was
+// the DELETE alone, #2534's runtime cleanup deletes without a reload,
+// and applySecretsBatch's credential path does not dispose either. A
+// reload is a dispose-class operation that would abort in-flight turns,
+// so the sweep adds no new unattended trigger of one.
+//
+// Concurrency: each list→delete attempt holds opencodeCredentialWriteMu,
+// which every agentd credential push (newCredentialStager) also holds,
+// so a secrets push cannot bind a real key to an id between the
+// sweep's list and its delete. RemoveEmptyKeyCredentials also
+// re-verifies each entry right before deleting it.
 //
 // Never fatal, never blocks boot: the sweep runs in its own goroutine,
 // retries while opencode is still in its boot window, and gives up
@@ -41,6 +52,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -58,19 +70,24 @@ const (
 	// bootCredentialSweepRetry is the poll interval while the latch is
 	// unresolved or the list/delete fails.
 	bootCredentialSweepRetry = 1 * time.Second
-	// bootCredentialSweepAttemptTimeout bounds one list+delete+reload
-	// attempt.
+	// bootCredentialSweepAttemptTimeout bounds one list+delete attempt.
 	bootCredentialSweepAttemptTimeout = 10 * time.Second
 	// bootCredentialSweepReplayWait is how long main.go's boot sequence
 	// waits for the sweep before firing the boot turn replay.
 	bootCredentialSweepReplayWait = 5 * time.Second
 )
 
+// opencodeCredentialWriteMu serializes agentd's writes to opencode's
+// live credential store: every StageCredentials push
+// (newCredentialStager) and each boot-sweep list→delete attempt. One
+// sweep attempt is bounded by bootCredentialSweepAttemptTimeout, so a
+// push waits at most that long.
+var opencodeCredentialWriteMu sync.Mutex
+
 // bootCredentialSweeper is the opencode client surface the sweep uses
 // (opencode.Client satisfies it).
 type bootCredentialSweeper interface {
 	RemoveEmptyKeyCredentials(ctx context.Context) ([]string, error)
-	ReloadLocationV2(ctx context.Context) error
 }
 
 type bootCredentialSweepConfig struct {
@@ -113,7 +130,7 @@ func runBootCredentialSweep(ctx context.Context, cfg bootCredentialSweepConfig) 
 				sw = cfg.sweeper()
 			}
 			out.Attempts++
-			removed, err := sweepOnce(ctx, sw, cfg.attemptTimeout, lg)
+			removed, err := sweepOnce(ctx, sw, cfg.attemptTimeout)
 			out.Removed = append(out.Removed, removed...)
 			if err == nil {
 				out.Swept = true
@@ -148,20 +165,12 @@ func runBootCredentialSweep(ctx context.Context, cfg bootCredentialSweepConfig) 
 	return out
 }
 
-func sweepOnce(ctx context.Context, sw bootCredentialSweeper, timeout time.Duration, lg *zap.Logger) ([]string, error) {
+func sweepOnce(ctx context.Context, sw bootCredentialSweeper, timeout time.Duration) ([]string, error) {
+	opencodeCredentialWriteMu.Lock()
+	defer opencodeCredentialWriteMu.Unlock()
 	actx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	removed, err := sw.RemoveEmptyKeyCredentials(actx)
-	if len(removed) > 0 {
-		// Best-effort: the same reload applySecretsBatch runs after a
-		// credential change (DisposeInstance's 2.x arm), so opencode
-		// re-reads the store. A reload failure does not undo the
-		// delete and is not retried.
-		if rerr := sw.ReloadLocationV2(actx); rerr != nil {
-			lg.Warn("boot credential sweep: location reload after removing empty-key credentials failed (non-fatal)", zap.Error(rerr))
-		}
-	}
-	return removed, err
+	return sw.RemoveEmptyKeyCredentials(actx)
 }
 
 // startBootCredentialSweep launches the production sweep against the

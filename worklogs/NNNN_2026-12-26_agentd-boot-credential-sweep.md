@@ -61,8 +61,9 @@ are all left alone.
     [Credential.Entry]}`, openapi-2.4.5). A body that does not decode
     (the 1.x HTML catch-all) or has no `data` array is an error, never an
     empty store.
-  - `RemoveEmptyKeyCredentials` lists, then calls `DeleteCredentialV2`
-    (404 is success) for each matching entry by its listed id. It
+  - `RemoveEmptyKeyCredentials` lists, re-lists to confirm each match is
+    still an empty key, then calls `DeleteCredentialV2` (404 is success)
+    by its listed id. It
     returns the removed ids. Delete failures are joined and returned
     after every other match was attempted. An id that would need path
     escaping is skipped and reported (agentd writes slug ids). On a
@@ -75,9 +76,10 @@ are all left alone.
     list+delete (10s per attempt), retrying every 1s while opencode is in
     its boot window (503s) or a delete fails. The whole sweep is capped
     at 90s.
-  - After at least one removal it calls `ReloadLocationV2` (best-effort,
-    the same 2.x reload `applySecretsBatch` runs after a credential
-    change).
+  - It fires no location reload (see §6).
+  - Each attempt holds `opencodeCredentialWriteMu`, which the opencode
+    credential stager (`newCredentialStager`) also holds around every
+    `StageCredentials` push (see §6).
   - Every outcome is logged. None is fatal.
 - `cmd/workspace-agentd/main.go`: the sweep starts right after
   `startManagedProcess`. Before `startBootTurnReplay`, the boot sequence
@@ -92,9 +94,9 @@ are all left alone.
   `writeStagedProvidersToAuthStoreW` now drops existing entries typed
   `api` or `key` whose `key` field is present and empty, and logs each
   drop. This also keeps a stale entry out of the 2.x one-time
-  migration. The merge only runs when the batch stages at least one
-  provider. An IRSA-only workspace qualifies, because its IRSA provider
-  is staged.
+  migration. `boot_harness.go` now calls the writer even when nothing is
+  staged. In that drop-only mode the writer rewrites the store only when
+  it dropped something, and it leaves a corrupt or missing store alone.
 
 ## §3 Tests
 
@@ -106,8 +108,8 @@ delete, location reload). No test touches the AWS credential resolver.
   pin): the fake opencode starts with the live
   `amazon-bedrock {"type":"key","key":""}` row plus `openai` with a real
   key. After the sweep the bedrock row is gone, `openai` survives, the
-  only DELETE was for bedrock, and one reload was sent.
-- `TestBootCredentialSweep_CleanStoreNoReload`
+  only DELETE was for bedrock, and no reload was sent.
+- `TestBootCredentialSweep_CleanStore`
 - `TestBootCredentialSweep_DeleteFailureNotFatal`: DELETE answers 500
   every time. The sweep retries, stops at its bound, and returns. The
   non-empty credential survives.
@@ -121,6 +123,11 @@ delete, location reload). No test touches the AWS credential resolver.
 - `TestWriteStagedProvidersToAuthStore_DropsStaleEmptyKeyEntries` (the
   1.x arm): `api`/`key` entries with an empty key are dropped. A real
   key and an oauth entry with an empty `access` survive.
+- `TestWriteStagedProvidersToAuthStore_DropsStaleEmptyKeyEntries_NoProvidersStaged`
+  and `TestWriteStagedProvidersToAuthStore_NoProvidersStagedLeavesStoreAlone`
+  (drop-only mode).
+- `TestBootCredentialSweep_SerializedWithCredentialPush` and
+  `TestNewCredentialStager_HoldsCredentialWriteLock` (the shared lock).
 
 `pkg/agent/opencode/credential_sweep_test.go` pins
 `RemoveEmptyKeyCredentials`:
@@ -132,6 +139,9 @@ delete, location reload). No test touches the AWS credential resolver.
 - a list failure (HTML body, 503, no `data`) deletes nothing;
 - an unsafe id is skipped;
 - an unpinned (V1) client sends nothing;
+- `TestRemoveEmptyKeyCredentials_ConcurrentPushNotClobbered`: the fake
+  store binds a real key to the id after the first list, and no DELETE
+  lands;
 - `isEmptyKeyCredential` truth table.
 
 Born-red, first-hand, as scratch mutations that were reverted and never
@@ -145,6 +155,10 @@ committed:
 - the `auth.json` drop loop disabled →
   `TestWriteStagedProvidersToAuthStore_DropsStaleEmptyKeyEntries` RED (3
   assertion failures). Reverted → GREEN.
+- Round-0 fixes (§6): the re-verify skipped → the concurrent-push pin
+  RED; the lock removed from the stager and the sweep → both lock pins
+  RED; the drop-only early return restored → the no-providers-staged pin
+  RED. All reverted → GREEN.
 
 ## §4 Verification
 
@@ -169,3 +183,28 @@ Run locally on this branch (`go test -timeout 900s -race -short -count=1`):
   `faultmatrix` ok, `sessionstate` ok, `pkg/agent/opencode` ok 26.4s,
   `filediff` ok, `wire` ok.
 - `go run ./cmd/repolint`: all checks passed.
+
+## §6 Review round 0 (request-changes at e539b5e5d), all fixed
+
+- `sweep-list-delete-toctou`: a resync push could bind a real key to the
+  id between the sweep's list and its delete. Fixed two ways. First, a
+  new `opencodeCredentialWriteMu` is held by every opencode
+  `StageCredentials` push (the stager closure in `newCredentialStager`,
+  which every agentd push goes through) and by each sweep attempt. Note
+  that `applyMu` alone would not do: `applySecretsBatch` stages
+  credentials after it releases `applyMu`. A push waits at most one
+  attempt (10s). Second, `RemoveEmptyKeyCredentials` re-lists before
+  each delete, which covers writers outside agentd.
+- `sweep-reload-no-busy-gate` and `sweep-reload-precedent-claim`: the
+  `ReloadLocationV2` after removal is gone. The precedent the comment
+  claimed was wrong: `applySecretsBatch`'s credential path does not
+  dispose. The live 091fa3f6 repair was the DELETE alone, and #2534's
+  runtime cleanup deletes without a reload, so the sweep adds no
+  unattended dispose-class trigger.
+- `auth-store-drop-gated-on-staged`: the drop pass now runs when nothing
+  is staged (see §2).
+
+Local `go test -timeout 900s -race -short -count=1` over both trees was
+re-run on the fixed tree before pushing: `cmd/workspace-agentd` ok 608.4s,
+`faultmatrix` ok, `sessionstate` ok, `pkg/agent/opencode` ok 24.7s,
+`filediff` ok, `wire` ok; `go run ./cmd/repolint` all checks passed.

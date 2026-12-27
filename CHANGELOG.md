@@ -57,12 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sequences) waits for the opencode 2.x latch and credential routes,
   lists `GET /api/credential`, deletes only entries that are key
   credentials with an empty key (`DELETE /api/credential/{id}`, 404 is
-  success), and reloads the location if it removed anything. It never
-  deletes a credential with a non-empty key, needs no secrets batch,
-  runs async within a 90s bound, never fails boot, and the boot turn
-  replay waits at most 5s for it. On the 1.x arm (no list/delete
-  route), the `auth.json` merge in `writeStagedProvidersToAuthStoreW`
-  now drops `api`/`key` entries whose key is empty.
+  success). Each entry is re-checked right before its delete, and the
+  list→delete holds a lock shared with every agentd credential push,
+  so it never deletes a credential with a non-empty key. It needs no
+  secrets batch, fires no location reload, runs async within a 90s
+  bound, never fails boot, and the boot turn replay waits at most 5s
+  for it. On the 1.x arm (no list/delete route), the `auth.json` merge
+  in `writeStagedProvidersToAuthStoreW` now drops `api`/`key` entries
+  whose key is empty, including when the batch stages no provider.
 
 ## [0.44.77] - 2026-12-27
 

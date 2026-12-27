@@ -118,8 +118,8 @@ func always(v bool) func() bool { return func() bool { return v } }
 // TestBootCredentialSweep_RemovesStaleEmptyKeyBedrock is the born-red
 // pin for the live 091fa3f6 shape: opencode comes up with the stale
 // active amazon-bedrock {"type":"key","key":""} row its PVC store kept
-// across the restart; after the boot sweep it is gone, opencode was
-// told to reload, and the real key credential is untouched.
+// across the restart; after the boot sweep it is gone, no reload was
+// fired, and the real key credential is untouched.
 func TestBootCredentialSweep_RemovesStaleEmptyKeyBedrock(t *testing.T) {
 	store := newFakeOpencodeCredentialStore(map[string]string{
 		"amazon-bedrock": `{"type":"key","key":""}`,
@@ -137,11 +137,11 @@ func TestBootCredentialSweep_RemovesStaleEmptyKeyBedrock(t *testing.T) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	assert.Equal(t, []string{"amazon-bedrock"}, store.deletes, "no DELETE may target the non-empty key credential")
-	assert.Equal(t, 1, store.reloads, "opencode must re-read its store after a removal")
+	assert.Zero(t, store.reloads, "the sweep must not fire a dispose-class location reload")
 }
 
-// A clean store: nothing deleted, no reload.
-func TestBootCredentialSweep_CleanStoreNoReload(t *testing.T) {
+// A clean store: nothing deleted.
+func TestBootCredentialSweep_CleanStore(t *testing.T) {
 	store := newFakeOpencodeCredentialStore(map[string]string{"openai": `{"type":"key","key":"sk-live"}`})
 	srv := httptest.NewServer(store)
 	defer srv.Close()
@@ -296,4 +296,89 @@ func TestWriteStagedProvidersToAuthStore_DropsStaleEmptyKeyEntries(t *testing.T)
 	assert.Contains(t, got, "anthropic", "a non-empty key must survive the merge")
 	assert.Contains(t, got, "zen", "an oauth entry is not a key credential and must survive")
 	assert.Contains(t, log.String(), `dropped stale empty-key entry for "amazon-bedrock"`)
+}
+
+// The sweep's list→delete holds opencodeCredentialWriteMu: while an
+// agentd credential push holds it, the sweep sends nothing.
+func TestBootCredentialSweep_SerializedWithCredentialPush(t *testing.T) {
+	store := newFakeOpencodeCredentialStore(map[string]string{"amazon-bedrock": `{"type":"key","key":""}`})
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+
+	opencodeCredentialWriteMu.Lock()
+	cfg := fastSweepConfig(t, srv.URL, always(true))
+	cfg.bound = 5 * time.Second
+	done := make(chan bootCredentialSweepOutcome, 1)
+	go func() { done <- runBootCredentialSweep(context.Background(), cfg) }()
+	time.Sleep(100 * time.Millisecond)
+	assert.Zero(t, store.requests.Load(), "no list/delete may run while a credential push holds the lock")
+	opencodeCredentialWriteMu.Unlock()
+
+	select {
+	case out := <-done:
+		assert.True(t, out.Swept)
+		assert.False(t, store.has("amazon-bedrock"))
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep must proceed once the push releases the lock")
+	}
+}
+
+// The opencode credential stager takes the same lock, so a push waits
+// for an in-flight sweep attempt rather than racing it.
+func TestNewCredentialStager_HoldsCredentialWriteLock(t *testing.T) {
+	stage := newCredentialStager(func(string) string { return "" }, "pw", zaptest.NewLogger(t))
+	opencodeCredentialWriteMu.Lock()
+	returned := make(chan error, 1)
+	go func() { returned <- stage(context.Background(), nil) }()
+	select {
+	case <-returned:
+		opencodeCredentialWriteMu.Unlock()
+		t.Fatal("the stager must wait for opencodeCredentialWriteMu")
+	case <-time.After(100 * time.Millisecond):
+	}
+	opencodeCredentialWriteMu.Unlock()
+	select {
+	case err := <-returned:
+		assert.NoError(t, err) // empty batch: PushCredentials no-ops
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stager must proceed once the lock is free")
+	}
+}
+
+// The 1.x arm with nothing staged (the provider left the batch after
+// the bad write): the drop still runs and the store is rewritten.
+func TestWriteStagedProvidersToAuthStore_DropsStaleEmptyKeyEntries_NoProvidersStaged(t *testing.T) {
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "auth.json")
+	require.NoError(t, os.WriteFile(authPath, []byte(`{"amazon-bedrock":{"type":"api","key":""},"anthropic":{"type":"api","key":"sk-ant"}}`), 0o600))
+
+	require.NoError(t, writeStagedProvidersToAuthStoreW(&strings.Builder{}, authPath, nil))
+
+	raw, err := os.ReadFile(authPath)
+	require.NoError(t, err)
+	var got map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.NotContains(t, got, "amazon-bedrock")
+	assert.Contains(t, got, "anthropic")
+}
+
+// Drop-only mode never touches a store it has nothing to drop from,
+// a corrupt store, or a missing one.
+func TestWriteStagedProvidersToAuthStore_NoProvidersStagedLeavesStoreAlone(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"clean.json":   `{"anthropic":{"type":"api","key":"sk-ant"}}`,
+		"corrupt.json": `{not json`,
+	} {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		require.NoError(t, writeStagedProvidersToAuthStoreW(&strings.Builder{}, p, nil))
+		raw, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, content, string(raw), name)
+	}
+	missing := filepath.Join(dir, "sub", "auth.json")
+	require.NoError(t, writeStagedProvidersToAuthStoreW(&strings.Builder{}, missing, nil))
+	_, err := os.Stat(filepath.Dir(missing))
+	assert.True(t, os.IsNotExist(err), "nothing staged and nothing to drop must create nothing")
 }

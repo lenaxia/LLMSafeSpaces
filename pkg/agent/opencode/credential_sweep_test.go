@@ -29,6 +29,8 @@ type fakeCredentialStoreV2 struct {
 	deletes      []string
 	listStatus   int
 	listBody     string
+	lists        int
+	afterList    func(n int) // called (under the lock) after list n is served
 }
 
 func newFakeCredentialStoreV2(entries ...CredentialEntryV2) *fakeCredentialStoreV2 {
@@ -65,6 +67,10 @@ func (f *fakeCredentialStoreV2) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		f.lists++
+		if f.afterList != nil {
+			f.afterList(f.lists)
+		}
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/credential/"):
 		id := strings.TrimPrefix(r.URL.Path, "/api/credential/")
 		f.deletes = append(f.deletes, id)
@@ -220,4 +226,23 @@ func TestIsEmptyKeyCredential(t *testing.T) {
 	} {
 		assert.Equal(t, want, isEmptyKeyCredential(json.RawMessage(value)), value)
 	}
+}
+
+// A writer binds a real key to the id after the sweep's first list:
+// the re-verify sees it and no DELETE lands.
+func TestRemoveEmptyKeyCredentials_ConcurrentPushNotClobbered(t *testing.T) {
+	store := newFakeCredentialStoreV2(credEntry("amazon-bedrock", `{"type":"key","key":""}`))
+	store.afterList = func(n int) {
+		if n == 1 {
+			store.entries["amazon-bedrock"] = credEntry("amazon-bedrock", `{"type":"key","key":"sk-fresh"}`)
+		}
+	}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, removed)
+	assert.Empty(t, store.deletes, "a credential that gained a real key after the list must not be deleted")
+	assert.Equal(t, []string{"amazon-bedrock"}, store.ids())
 }
