@@ -51,7 +51,7 @@ The `form.created` event was therefore never seen, no ask was ever projected, an
   - converges when the process latch is 2.x;
   - 2.x is the only final verdict;
   - V1 evidence is held and re-probed at most every 30s.
-- `collectPresenceLocked`: an unaccounted record publishes `unknown`, with state_since = now, which is the boot rule's honest shape. It never publishes a state outside the vocabulary.
+- `presenceRowLocked` (new) is the ONE row builder behind both the production publisher (`publicationBatchLocked`) and the diagnostics snapshot (`collectPresenceLocked`). An unaccounted record publishes `unknown` with state_since = now, the boot rule's honest shape, and never a state outside the vocabulary. The publisher's dirty/republish checks compare the rendered state.
 
 ---
 
@@ -59,7 +59,7 @@ The `form.created` event was therefore never seen, no ask was ever projected, an
 
 - **V1 is still supported.** A real 1.x server answers the HTML shell steadily, so it still latches V1 after 10s. It just isn't trusted on a single answer.
 - **The re-verify flip uses the existing mid-flight flip contract.** That's the boot window's own: every arm reads the generation per call (`serverGenerationV2()`, `gen.v2(ctx)`, and the process latch at seam construction).
-- **The presence fix is at the collector, not only at record creation.** Every publication path goes through the collector, so no future record-creation path can reintroduce the 400.
+- **The presence fix is in the shared row builder, not at record creation.** Both publication surfaces render through it, so no future record-creation path (for example `RegisterDeliverySession` before a first harness event) can reintroduce the 400.
 
 ---
 
@@ -71,12 +71,14 @@ None. The live pod stays V1-latched until its agentd restarts. Its pending form 
 
 ## Tests Run
 
+- **Review round 1** (AI reviewer, CHANGES_REQUESTED, all four fixed): the publisher path missed the presence mapping, the pin was on the diagnostics surface, the test boot window raced the poll cadence (now wall-clock based), and three comment blocks were stale.
+
 - **New pins**, all red against origin/main and verified by swapping the fixed files out in a scratch copy:
   - `TestProbeServerGeneration_5xxIsNotAVerdict`;
   - `TestPinServerGeneration_BootWindowHTMLThen2xLatches2x`;
   - `TestPinServerGeneration_BootWindow503Then2xLatches2x`;
   - `TestOCAskGeneration_V1EvidenceIsReprobed`;
-  - `TestCollectPresence_UnaccountedRecordPublishesUnknown`;
+  - `TestPublicationBatch_UnaccountedRecordPublishesUnknown`, driven through `PresencePassForTest` against a recording sink (the rows that reach the wire), plus the snapshot twin;
   - `TestResolveServerGeneration_V1LatchReverifiesTo2x`, which is new behavior (the function didn't exist).
 - The existing `TestMain_*` generation pins pass unchanged, including "1.x HTML shell latches V1" under the shortened test tunables.
 - `go test -short -race -timeout 900s ./cmd/workspace-agentd/...`: see the PR.

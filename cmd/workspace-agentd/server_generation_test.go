@@ -26,7 +26,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,13 +39,16 @@ import (
 type fakeGenerationBackend struct {
 	infoBody string // 2.x JSON or the 1.x HTML shell
 	infoCode int
-	// bootWindow, when set, answers the FIRST bootWindow /api/info hits
-	// with bootBody/bootCode (a 2.x server's boot window) before the
-	// steady infoBody/infoCode answer.
-	bootWindow int32
-	bootBody   string
-	bootCode   int
-	infoHits   atomic.Int32
+	// bootFor, when set, answers /api/info with bootBody/bootCode (a 2.x
+	// server's boot window) for that WALL-CLOCK span from the first hit,
+	// then the steady infoBody/infoCode answer. Time-based, not
+	// hit-counted, so the pins never race the resolver's poll cadence
+	// on a loaded runner.
+	bootFor   time.Duration
+	bootBody  string
+	bootCode  int
+	bootOnce  sync.Once
+	bootUntil time.Time
 
 	activeHits int
 	statusHits int
@@ -55,7 +58,8 @@ func (f *fakeGenerationBackend) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
-			if n := f.infoHits.Add(1); n <= f.bootWindow {
+			f.bootOnce.Do(func() { f.bootUntil = time.Now().Add(f.bootFor) })
+			if f.bootFor > 0 && time.Now().Before(f.bootUntil) {
 				if f.bootCode != 0 {
 					w.WriteHeader(f.bootCode)
 					_, _ = w.Write([]byte("bootstrapping"))
@@ -207,7 +211,7 @@ func TestProbeServerGeneration_5xxIsNotAVerdict(t *testing.T) {
 }
 
 func TestPinServerGeneration_BootWindowHTMLThen2xLatches2x(t *testing.T) {
-	backend := &fakeGenerationBackend{bootWindow: 5, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	backend := &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
 	withGenerationBackend(t, backend)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
 	pinServerGenerationWhenKnown(context.Background(), client, nil)
@@ -216,7 +220,7 @@ func TestPinServerGeneration_BootWindowHTMLThen2xLatches2x(t *testing.T) {
 }
 
 func TestPinServerGeneration_BootWindow503Then2xLatches2x(t *testing.T) {
-	backend := &fakeGenerationBackend{bootWindow: 5, bootCode: http.StatusServiceUnavailable, infoBody: `{"version":"2.5.1","pid":1}`}
+	backend := &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootCode: http.StatusServiceUnavailable, infoBody: `{"version":"2.5.1","pid":1}`}
 	withGenerationBackend(t, backend)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
 	pinServerGenerationWhenKnown(context.Background(), client, nil)
@@ -224,9 +228,9 @@ func TestPinServerGeneration_BootWindow503Then2xLatches2x(t *testing.T) {
 }
 
 func TestResolveServerGeneration_V1LatchReverifiesTo2x(t *testing.T) {
-	// HTML long enough to outlast the confirm window (V1 latches), then
-	// the server answers 2.x JSON: the lifetime re-verify flips it.
-	backend := &fakeGenerationBackend{bootWindow: 40, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	// HTML long enough to outlast the 150ms confirm window (V1 latches),
+	// then the server answers 2.x JSON: the lifetime re-verify flips it.
+	backend := &fakeGenerationBackend{bootFor: 400 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
 	withGenerationBackend(t, backend)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -239,7 +243,7 @@ func TestResolveServerGeneration_V1LatchReverifiesTo2x(t *testing.T) {
 }
 
 func TestOCAskGeneration_V1EvidenceIsReprobed(t *testing.T) {
-	backend := &fakeGenerationBackend{bootWindow: 1, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+	backend := &fakeGenerationBackend{bootFor: 30 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
 	withGenerationBackend(t, backend)
 	orig := askGenerationReprobeEvery
 	askGenerationReprobeEvery = 20 * time.Millisecond

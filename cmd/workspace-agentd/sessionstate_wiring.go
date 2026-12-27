@@ -74,9 +74,12 @@ type opencodeStoreReader struct {
 // the authority wires) — and leaves the pin unresolved: the interim
 // serves the V1 arms byte-identically and the next store-surface call
 // re-probes, so the verdict converges exactly when the boot reseed's
-// retry loop does (opencode answering). A definitive answer LATCHES
-// for the authority's lifetime — no wire probing on any hot path
-// after the first definitive read.
+// retry loop does (opencode answering). Only a 2.x verdict LATCHES for
+// the authority's lifetime (no 1.x server answers a versioned JSON
+// /api/info). V1 evidence is held, never final: a 2.x server's boot
+// window can answer the same shape (the 2026-12-27 e845e1d1 incident),
+// so the pin converges on the process latch and re-probes at most every
+// askGenerationReprobeEvery.
 type ocAskGeneration struct {
 	mu      sync.Mutex
 	client  *OpenCodeClient
@@ -139,10 +142,11 @@ func (g *ocAskGeneration) v2(ctx context.Context) bool {
 }
 
 // probeServerGeneration is the ONE bounded /api/info read behind the
-// pin: 200-JSON carrying a version string ⇒ 2.x; any other HTTP answer
-// (the 1.18.x HTML catch-all, a 404, a versionless body) ⇒ the 1.x
-// line, definitively; a transport failure ⇒ indefinite (retried on the
-// next ask-surface read — never latched).
+// pin: 200-JSON carrying a version string ⇒ 2.x (definitive); any other
+// non-5xx HTTP answer (the 1.18.x HTML catch-all, a 404, a versionless
+// body) ⇒ V1 EVIDENCE (definitive for this read only — callers confirm
+// it over time and re-verify); a 5xx (the harness boot window) or a
+// transport failure ⇒ indefinite.
 func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, definitive bool) {
 	if client == nil {
 		return false, false

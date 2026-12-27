@@ -15,8 +15,11 @@ package main
 //
 // The discipline (the sessionstate fold wiring's probeServerGeneration
 // — the ONE bounded /api/info read): 200-JSON carrying a "version"
-// string ⇒ opencode 2.x (the rewritten HttpApi); anything else (the
-// 1.18.x HTML shell, a transport failure, a non-JSON body) ⇒ not-2.x.
+// string ⇒ opencode 2.x (the rewritten HttpApi), latched at once; the
+// 1.18.x HTML shell / a non-JSON body / a 404 ⇒ V1 evidence, latched
+// only after generationV1Confirm of UNBROKEN evidence and re-verified
+// for the process lifetime (reverifyServerGenerationWhileV1); a 5xx
+// or a transport failure ⇒ indefinite (the boot window).
 // This is a BODY READ, never a status code (the spike: every dead V1
 // GET returns 200 HTML — status-based detection is the silent-200
 // trap).
