@@ -127,7 +127,7 @@ func IssueBody(rep Report, row Row, runURL string) string {
 		}
 		b.WriteString("```\n\n")
 	}
-	b.WriteString("Filed by the nightly flake lane (`.github/workflows/flake-nightly.yml`, `hack/flake-issues.sh`). Later nights comment here while the test stays above the threshold. Profiles: `gomaxprocs1` = GOMAXPROCS=1; `cpuquota` = GOMAXPROCS=1 plus a cgroup CPU quota on the test and its opencode child.\n")
+	b.WriteString("Filed by the nightly flake lane (`.github/workflows/flake-nightly.yml`, `hack/flake-issues.sh`). Later nights comment here while the test stays above the threshold. Profiles (all GOMAXPROCS=1): `gomaxprocs1` alone; `cpuquota` adds a cgroup CPU quota on the test and its opencode child; `netlag` adds loopback latency (tc netem). See `hack/flake-leg.sh`.\n")
 	return b.String()
 }
 

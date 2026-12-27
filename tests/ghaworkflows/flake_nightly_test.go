@@ -110,8 +110,8 @@ func TestFlakeNightly_Wiring(t *testing.T) {
 		t.Error("flake-nightly.yml has no schedule trigger")
 	}
 	prof := strings.Join(fl.Jobs["legs"].Strategy.Matrix.Profile, ",")
-	if prof != "gomaxprocs1,cpuquota" {
-		t.Errorf("profiles = %q, want gomaxprocs1,cpuquota", prof)
+	if prof != "gomaxprocs1,cpuquota,netlag" {
+		t.Errorf("profiles = %q, want gomaxprocs1,cpuquota,netlag", prof)
 	}
 	b, _ := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/flake-nightly.yml"))
 	if !strings.Contains(string(b), "COUNT: ${{ inputs.count || '5' }}") {

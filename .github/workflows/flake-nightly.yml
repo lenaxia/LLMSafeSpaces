@@ -7,11 +7,15 @@ name: Flake nightly (real-binary legs)
 # and nothing tracked per-test failure rates, so the first signal was a
 # red merge gate on an unrelated PR and a misattributed regression hunt.
 #
-# This lane runs every Go leg of that job -count=N (default 5) under two
-# stress profiles (hack/flake-leg.sh):
-#   gomaxprocs1  GOMAXPROCS=1
-#   cpuquota     GOMAXPROCS=1 + a cgroup CPU quota on the test and its
-#                opencode child (default 50% of one CPU)
+# This lane runs every Go leg of that job -count=N (default 5) under
+# three stress profiles (hack/flake-leg.sh), all with GOMAXPROCS=1:
+#   gomaxprocs1  GOMAXPROCS=1 alone
+#   cpuquota     + a cgroup CPU quota (default 50% of one CPU) on the test,
+#                its opencode child and one busy loop that keeps the group
+#                at the quota (the step fails if nr_throttled stays 0)
+#   netlag       + loopback latency, tc netem 100ms ± 50ms on lo
+# Against the pre-#2566 TestIntegration1722 (the S10 revert test),
+# cpuquota failed 1/5 and netlag 5/5, both with the #2566 CI signature.
 # The report job (cmd/flakereport) tallies every test's pass/fail across
 # the cells, adds the previous scheduled nights (a 14-night rolling
 # window, read back from their flake-summary artifacts), publishes the
@@ -39,6 +43,9 @@ on:
       quota_pct:
         description: "cpuquota profile: % of one CPU for the test + opencode"
         default: "50"
+      lag_ms:
+        description: "netlag profile: loopback delay in ms (jitter = half)"
+        default: "100"
   pull_request:
     branches: [main]
     paths:
@@ -58,6 +65,7 @@ permissions:
 env:
   COUNT: ${{ inputs.count || '5' }}
   QUOTA_PCT: ${{ inputs.quota_pct || '50' }}
+  LAG_MS: ${{ inputs.lag_ms || '100' }}
 
 jobs:
   legs:
@@ -67,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [gomaxprocs1, cpuquota]
+        profile: [gomaxprocs1, cpuquota, netlag]
         leg:
           - { id: v2-lifecycle, pkg: ./pkg/agent/opencode/, run: TestV2LifecycleIntegration, binary: pin, needs_2x: true }
           - { id: origin-plugin, pkg: ./pkg/agent/opencode/, run: TestOriginPlugin, binary: pin, needs_2x: false }
@@ -129,7 +137,12 @@ jobs:
           PROFILE: ${{ matrix.profile }}
           FLAKE_OUT: ${{ runner.temp }}/flake-out
         run: |
-          echo "- \`${LEG_ID}/${PROFILE}\`: opencode v${OPENCODE_VERSION_USED}, -count=${COUNT}, GOMAXPROCS=1$([ "${PROFILE}" = cpuquota ] && echo ", cpu.max ${QUOTA_PCT}%")" >> "$GITHUB_STEP_SUMMARY"
+          case "${PROFILE}" in
+            cpuquota) extra=", cpu.max ${QUOTA_PCT}% + 1 in-group busy loop" ;;
+            netlag) extra=", lo netem ${LAG_MS}ms ± $((LAG_MS / 2))ms" ;;
+            *) extra="" ;;
+          esac
+          echo "- \`${LEG_ID}/${PROFILE}\`: opencode v${OPENCODE_VERSION_USED}, -count=${COUNT}, GOMAXPROCS=1${extra}" >> "$GITHUB_STEP_SUMMARY"
           bash hack/flake-leg.sh
 
       - name: Upload the leg's test2json stream
