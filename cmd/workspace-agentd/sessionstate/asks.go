@@ -34,7 +34,7 @@ package sessionstate
 // from "lost"). Verified on opencode v2.5.1 (2026-12-27): a SIGTERM or
 // SIGKILL restart drops the form from the registry with NO resolution
 // event (the asking tool part persists as error/aborted "Interaction
-// cancelled because the location shut down", or stays running) — so a
+// canceled because the location shut down", or stays running) — so a
 // restart never forgets the durable ask, and neither shape reads as
 // answered. Re-check on each opencode bump.
 
@@ -48,6 +48,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -105,7 +106,11 @@ func openAskStore(dir string) (*askStore, error) {
 		return s, nil
 	}
 	if err != nil {
-		return nil, err
+		// Review r3: an unreadable file (EIO on the PVC, a directory at the
+		// path) degrades exactly like a torn one — a functional empty store —
+		// never a nil store that silently turns persistence, recovery and
+		// the A1 double-resume guard off for the process lifetime.
+		return s, fmt.Errorf("pending-asks file unreadable, starting empty: %w", err)
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return s, nil
@@ -118,16 +123,42 @@ func openAskStore(dir string) (*askStore, error) {
 	return s, nil
 }
 
+// askSync is the fsync seam (tests count it; production syncs).
+var askSync = func(f *os.File) error { return f.Sync() }
+
+// persist writes the asks durably: file fsync before the rename, directory
+// fsync after it (the cursor.go discipline in this same directory) — a node
+// death before writeback must not lose the just-asked question.
 func (s *askStore) persist() error {
 	b, err := json.Marshal(s.asks)
 	if err != nil {
 		return err
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := askSync(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return askSync(d)
 }
 
 func (s *askStore) put(sid string, in *abiv1.InputRequest) error {
@@ -351,8 +382,22 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 		a.logger.Warn("sessionstate: recovered answer not persisted before its resume", zap.String("input", in.GetId()), zap.Error(err))
 	}
 	a.mu.Unlock()
-	if err := a.cfg.AnswerResumer(ctx, sid, RecoveredAnswerResumeID(in.GetId()), text); err != nil {
+	// Review r3: the resume rides the same deadline budget as the answer
+	// forward — never the caller's unbounded context — and the expiry is
+	// classified the same way (typed, retryable, counted).
+	rctx, cancel := context.WithTimeout(ctx, a.answerBudget())
+	defer cancel()
+	if err := a.cfg.AnswerResumer(rctx, sid, RecoveredAnswerResumeID(in.GetId()), text); err != nil {
 		// The row keeps the answer; the next reseed re-drives it.
+		if ctx.Err() != nil {
+			return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		}
+		if rctx.Err() == context.DeadlineExceeded {
+			a.mu.Lock()
+			a.answerBudgetExceeded++
+			a.mu.Unlock()
+			return nil, connect.NewError(connect.CodeDeadlineExceeded, errText("recovered answer resume exceeded its deadline budget; the harness did not respond in time — retry"))
+		}
 		return nil, fmt.Errorf("recovered answer resume: %w", err)
 	}
 	a.mu.Lock()
@@ -417,7 +462,10 @@ func (a *Authority) redriveAnsweredResumes(ctx context.Context) {
 	}
 	a.mu.Unlock()
 	for _, p := range todo {
-		if err := a.cfg.AnswerResumer(ctx, p.sid, RecoveredAnswerResumeID(p.id), p.text); err != nil {
+		rctx, cancel := context.WithTimeout(ctx, a.answerBudget())
+		err := a.cfg.AnswerResumer(rctx, p.sid, RecoveredAnswerResumeID(p.id), p.text)
+		cancel()
+		if err != nil {
 			a.logger.Warn("sessionstate: recovered answer re-drive failed — retried at the next reseed", zap.String("input", p.id), zap.Error(err))
 			continue
 		}
@@ -612,4 +660,13 @@ func (a *Authority) reapStillValidLocked(sid, id string, turn int64, epoch uint6
 	}
 	d, _, ok := a.asks.get(id)
 	return ok && d.AnswerText == "" && d.SessionID == sid
+}
+
+// answerBudget is the answer forward's deadline budget (AnswerTimeout, else
+// answerForwardBudget), shared by the recovered-answer resume and redrive.
+func (a *Authority) answerBudget() time.Duration {
+	if a.cfg.AnswerTimeout > 0 {
+		return a.cfg.AnswerTimeout
+	}
+	return answerForwardBudget
 }

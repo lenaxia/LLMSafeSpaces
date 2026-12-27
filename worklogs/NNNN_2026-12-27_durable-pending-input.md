@@ -97,6 +97,15 @@ The reaper holds the session admission lock (TryLock; a session mid-admission is
 
 - Test: `TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow`. Written while local Go runs were on hold, so CI is its first run; its fails-without-the-fix check is still to be done.
 
+## Review r3 fixes (each test verified red without its fix)
+
+- The recovered-answer resume and the reseed re-drive ride the answer deadline budget, with the same typed retryable DeadlineExceeded and `answerBudgetExceeded` count as the forward path: `TestAct_AnswerRecovered_SlowResumerSurfacesBudgetDeadline`.
+- `persist` fsyncs the temp file before the rename and the directory after it (the cursor.go discipline): `TestAsks_PersistSyncsBeforeRename`.
+- An unreadable store file degrades to a functional empty store, like a torn one, never a nil store: `TestAsks_UnreadableStoreFileKeepsTheStoreFunctional`, `TestAsks_TornFileDegradesToEmptyAndBoots`.
+- Recovery's unhappy shapes: an evidence-read error keeps the ask; a session gone from the seeds forgets it: `TestAsks_RecoveryEvidence_UnhappyShapes`.
+- The outcome counters ride the metrics snapshot and export as `llmsafespaces_durable_asks_total{outcome}`: `TestAsks_OutcomeCountersRideTheMetricsSnapshot`.
+- The reaper W1 window test (`TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow`) is now verified red with the under-lock re-check removed.
+
 **Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
 
 ---

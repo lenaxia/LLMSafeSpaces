@@ -1294,6 +1294,10 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
+	// after a restart, recovered asks answered (resume delivered), and asks
+	// the lost-input reaper re-surfaced.
+	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped int64
 	// PermissionAskDenied (#2127) is the cumulative count of permission
 	// asks on board-worker sessions resolved DENIED past the
 	// PermissionAskBound (resolve-by-absence races included) — every
@@ -1381,6 +1385,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
+	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures

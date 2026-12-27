@@ -1,0 +1,194 @@
+package sessionstate
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+)
+
+func durableIDs(a *Authority) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.asks == nil {
+		return nil
+	}
+	return a.asks.ids()
+}
+
+// Review r3: a torn pending-asks file never wedges boot — the store starts
+// empty and functional, and the first put persists over the garbage.
+func TestAsks_TornFileDegradesToEmptyAndBoots(t *testing.T) {
+	r := newAskRig(t)
+	if err := os.WriteFile(filepath.Join(r.dir, durableAsksFile), []byte("{\"frm_q1\": {torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := r.authority(t)
+	if err := a.Reseed(context.Background(), ReseedReasonBoot); err != nil {
+		t.Fatalf("a torn store file wedged the reseed: %v", err)
+	}
+	if ids := durableIDs(a); len(ids) != 1 || ids[0] != "frm_q1" {
+		t.Fatalf("the live ask must be stored durably over the torn file: %v", ids)
+	}
+	_ = a.Close()
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	b := r.authority(t)
+	_ = b.Reseed(context.Background(), ReseedReasonBoot)
+	if _, ok := pendingOf(b, "ses_a"); !ok {
+		t.Fatal("the put after the torn file did not persist (the next process lost the ask)")
+	}
+}
+
+// Review r3: an UNREADABLE file (a directory at the path stands in for an
+// EIO) degrades to the same functional empty store — never a nil store
+// that silently disables persistence, recovery and the A1 guard.
+func TestAsks_UnreadableStoreFileKeepsTheStoreFunctional(t *testing.T) {
+	r := newAskRig(t)
+	if err := os.Mkdir(filepath.Join(r.dir, durableAsksFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := r.authority(t)
+	_ = a.Reseed(context.Background(), ReseedReasonBoot)
+	if ids := durableIDs(a); len(ids) != 1 {
+		t.Fatalf("an unreadable store file must leave a functional store (asks=%v)", ids)
+	}
+	if !a.HasDurableAsk("ses_a") {
+		t.Fatal("the A1 double-resume guard is off: HasDurableAsk false with an ask stored")
+	}
+}
+
+// Review r3: persist syncs the file BEFORE the rename and the directory
+// after it (the cursor.go discipline) — a node death before writeback must
+// not lose the just-renamed file.
+func TestAsks_PersistSyncsBeforeRename(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openAskStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+	prev := askSync
+	askSync = func(f *os.File) error {
+		_, statErr := os.Stat(s.path)
+		synced = append(synced, filepath.Base(f.Name())+map[bool]string{true: "|target-exists", false: "|target-absent"}[statErr == nil])
+		return f.Sync()
+	}
+	t.Cleanup(func() { askSync = prev })
+	if err := s.put("ses_a", question()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{durableAsksFile + ".tmp|target-absent", filepath.Base(dir) + "|target-exists"}
+	if len(synced) != 2 || synced[0] != want[0] || synced[1] != want[1] {
+		t.Fatalf("syncs = %v, want the temp file before the rename then the directory: %v", synced, want)
+	}
+}
+
+// Review r3: recoveryCandidates' unhappy shapes. An evidence-read ERROR
+// keeps the ask (fail toward re-showing); a session gone from the seeds
+// forgets it (nothing left to resume).
+func TestAsks_RecoveryEvidence_UnhappyShapes(t *testing.T) {
+	cases := []struct {
+		name      string
+		evidence  func(context.Context, string, *abiv1.ToolRef) (bool, error)
+		seed      *SessionSeed // nil = the session is gone from the store
+		wantShown bool
+		wantKept  bool
+	}{
+		{"evidence error keeps the ask", func(context.Context, string, *abiv1.ToolRef) (bool, error) {
+			return true, errors.New("harness store unreadable")
+		}, &SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE}, true, true},
+		{"session absent from the seeds forgets it", nil, nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAskRig(t)
+			a := r.authority(t)
+			ctx := context.Background()
+			_ = a.Reseed(ctx, ReseedReasonBoot)
+			if tc.evidence != nil {
+				a.cfg.AskToolFinished = tc.evidence
+			}
+			if tc.seed == nil {
+				r.store.mu.Lock()
+				delete(r.store.states, "ses_a")
+				r.store.mu.Unlock()
+			} else {
+				r.store.set("ses_a", *tc.seed)
+			}
+			_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+			if _, shown := pendingOf(a, "ses_a"); shown != tc.wantShown {
+				t.Fatalf("question shown = %v, want %v", shown, tc.wantShown)
+			}
+			if kept := len(durableIDs(a)) == 1; kept != tc.wantKept {
+				t.Fatalf("durable ask kept = %v, want %v", kept, tc.wantKept)
+			}
+		})
+	}
+}
+
+// Review r3: the recovered-answer resume rides the answer deadline budget
+// (never the caller's unbounded context): a slow resumer surfaces the typed
+// retryable DeadlineExceeded, the expiry is counted, and the answer stays
+// durable for the next reseed's re-drive.
+func TestAct_AnswerRecovered_SlowResumerSurfacesBudgetDeadline(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	a.cfg.AnswerTimeout = 20 * time.Millisecond
+	a.cfg.AnswerResumer = func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+			AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"All MY workspaces"}},
+		}})
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recovered-answer resume rode the caller's unbounded context (no budget)")
+	}
+	if connect.CodeOf(err) != connect.CodeDeadlineExceeded {
+		t.Fatalf("err = %v (code %v), want the typed DeadlineExceeded", err, connect.CodeOf(err))
+	}
+	if got := a.Metrics().AnswerBudgetExceeded; got != 1 {
+		t.Fatalf("AnswerBudgetExceeded = %d, want 1", got)
+	}
+	a.mu.Lock()
+	d, _, ok := a.asks.get("frm_q1")
+	a.mu.Unlock()
+	if !ok || d.AnswerText == "" {
+		t.Fatal("the answer must stay durable for the re-drive")
+	}
+}
+
+// Review r3: the durable-ask outcome counters are exported, not write-only.
+func TestAsks_OutcomeCountersRideTheMetricsSnapshot(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+	_, _ = a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"yes"}},
+	}})
+	m := a.Metrics()
+	if m.AsksRecovered != 1 || m.AsksAnsweredAfterRecovery != 1 {
+		t.Fatalf("recovered=%d answered_after_recovery=%d, want 1 and 1", m.AsksRecovered, m.AsksAnsweredAfterRecovery)
+	}
+}
