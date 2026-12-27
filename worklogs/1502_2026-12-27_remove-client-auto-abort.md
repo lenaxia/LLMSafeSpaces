@@ -82,4 +82,4 @@ None.
 
 - `frontend/src/pages/ChatPage.tsx`
 - `frontend/src/pages/ChatPage.reconnect.test.tsx`
-- `worklogs/NNNN_2026-12-27_remove-client-auto-abort.md`
+- `worklogs/1502_2026-12-27_remove-client-auto-abort.md`
