@@ -48,6 +48,16 @@
 - The condition is cleared on resume, on proceed, and when the TTL is set to 0.
 - Docs: `docs/architecture/lifecycle.md` (TTL paragraph plus an apply-defaults note) and `docs/reference/crds.md`.
 
+### Review round 1 (CHANGES_REQUESTED on d9c9e1bc5)
+- **test-integrity:** the apply-defaults audit INSERT had no test. I ported the `admin_session_test.go` sqlmock pattern:
+  - `TestAdminApplyDefaults_AuditRowWritten` asserts the exact SQL shape, `admin-1` / `all-workspaces`, and the metadata JSON counts plus the applied snapshot.
+  - `_AuditLogFailure_DoesNotFailRequest` checks the request still returns 200.
+  - `_NilDB_DoesNotPanic`.
+  - `_ServiceError_WritesNoAuditRow`.
+  - Mutation check: renaming the action string turns `AuditRowWritten` red.
+- **docs-truth:** in `docs/api/rest.md`, the force-abort row said `GET`. It is now `POST` (pre-existing error).
+- CI note: the first "Workspace lifecycle (skewed CRD)" run failed in image setup with a GitHub API rate limit (mise python attestation 403). That is infra, not this change, so I re-ran it.
+
 ---
 
 ## Key Decisions
