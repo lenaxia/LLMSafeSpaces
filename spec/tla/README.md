@@ -8,6 +8,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 65,861 distinct | 12 safety invariants + 3 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
+| `TurnLifecycle.tla` | 5,857 distinct | 6 safety invariants + 3 liveness properties (design 0081, amended); 0081 as written fails 3 of them (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 
 Run them:
@@ -17,6 +18,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoard.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropagation
 java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnLifecycle
+java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -56,6 +58,7 @@ machine-checked in CI:
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
+  | `MC_TurnLifecycle` | 5,857 | 7,700 | 1,000 |
 
   - `distinct` drift (a run's count ≠ the documented count) = the docs are
     stale — update the TSV row AND this README table in the same PR; the lane
@@ -748,6 +751,97 @@ restart, drain, OOM and arch change are one action (`AgentdRestart`: agentd
 and its opencode child restart together). A user abort is explicit intent and
 is applied without a revision check. `CHECK_DEADLOCK FALSE`: the bounded run
 ends quiescent.
+
+## TurnLifecycle.tla — the server-authoritative turn lifecycle (design 0081, PR-3/PR-4 spec)
+
+This is the implementation spec for design note 0081. `SessionTurnLifecycle.tla`
+(above) reproduces the 2026-12-26 incident and checks an abstract fix. This module
+checks the concrete protocol: the code for PR-3 (the interrupt protocol) and PR-4
+(durable asks) is written against its invariants.
+
+The protocol:
+- agentd's per-session revision.
+- `Interrupt USER(if_turn)`: executes only if the in-flight turn is `if_turn`.
+- `Interrupt SYSTEM_STUCK_INPUT(if_rev)`: issued only by the lost-input reaper, after
+  two sweeps that see the same stuck state with a sweep interval between them. It is
+  checked under the session lock against a live harness registry read.
+- Durable asks, with recovery on every generation change: the turn ends
+  `INTERRUPTED_AWAITING_INPUT` and the ask stays answerable.
+- An idempotent answer-resume (`msg_answer_<id>`).
+- The #1732 infra-loss auto-resume.
+
+The ask takes two harness steps (the tool part starts, then the registry holds the
+ask), so a restart in between loses an ask agentd never saw. Environment faults:
+- `Restart`: any generation change (env or credential reload, OOM, drain, pod restart).
+- `RegistryDrop`: the harness loses an ask without a generation change that agentd
+  observes.
+- A Stop request delayed past its turn.
+
+`Variant = "as_designed"` is 0081 as written (`Design_TurnLifecycle.cfg`, outside the
+lane, expected to fail). `Variant = "amended"` adds A1–A3 (`MC_TurnLifecycle.cfg`,
+lane):
+
+| Amendment | Change |
+|---|---|
+| **A1** | #1732 does not resume a turn that ended `INTERRUPTED_AWAITING_INPUT`. That turn's resume belongs to the answer. |
+| **A2** | Answering a recovered ask marks its durable row `answered`. The row is deleted only when the resume prompt is admitted, and agentd re-drives it after a restart (the `msg_answer_<id>` dedupe makes the re-drive idempotent). |
+| **A3** | The reaper also recovers a **durable** ask that is missing from the live registry across two sweeps (the precondition then requires the live read to show no ask, rather than no pending input). |
+
+**Amended, in the lane:** TLC-complete, 17,653 generated / **5,857 distinct**, 0
+pruned. All invariants and properties hold:
+
+| Property | 0081 id | What it requires |
+|---|---|---|
+| `NoAbortOfLiveInput` | I-A1 | No system interrupt executes while the harness holds a live ask. A stale `if_rev` is refused by the precondition. |
+| `NoStaleUserAbort` | I-A2 | A user interrupt never stops a turn other than its `if_turn`. |
+| `OutcomeFidelity` | I-B1 | Every ended turn has exactly one outcome, and `empty_completion` occurs only with no content. In this model that holds by construction, because the outcome writers are the ledger and harness-record arms. The translation layers are `SessionTurnLifecycle`'s and PR-2's fixture table's job. |
+| `InputNeverSilentlyLost` | I-C1 | A projected, unanswered ask is always pending as `live` or `recovered`. |
+| `NoDoubleResume` | (added) | No turn is resumed twice: #1732 and the answer-resume never both fire. |
+| `RecoveredInputProgress` | L-C2 | Answering a recovered ask leads to its resume. With `NoDoubleResume`, that is exactly once. |
+| `AskBecomesAnswerable` | (added) | An open ask eventually becomes answerable (live in the registry, or recovered). |
+| `NoStuckBusy` | (added) | The session never stays BUSY with nothing running. |
+
+**As designed: counterexamples.** I-A1, I-A2, I-B1 and I-C1 hold. These fail:
+
+| Property | Trace | Gap |
+|---|---|---|
+| `NoDoubleResume` | Ask registered → **Restart** → Reconcile (recovered, `INTERRUPTED_AWAITING_INPUT`) → **#1732 InfraResume** (turn 2 runs *without the answer*) → Finish → AnswerRecovered → **AnswerResume**: `resumes[1] = 2` | G1. #1732 detects the cut from the harness wire, not from the outcome, and the two inbox ids differ, so the dedupe can't catch it. Fixed by A1. |
+| `RecoveredInputProgress` (L-C2) | Ask → Restart → Reconcile (recovered) → AnswerRecovered (row deleted, resume queued in memory) → **Restart** → nothing is left to resume, forever | G2. C1 deletes the row on answer. Fixed by A2. |
+| `AskBecomesAnswerable`, `NoStuckBusy` | Ask registered → **RegistryDrop** → BUSY forever, with the ask shown but not answerable | G3. C2 runs only on a generation change, and C3 excludes asks the durable store holds. Fixed by A3. |
+
+**Born-red (scratch mutations of the amended protocol):**
+
+| Mutation | Removed | Result |
+|---|---|---|
+| R1 | the `rev = if_rev` check | GREEN within the bound. The second sweep re-reads every other conjunct under the lock. Kept as defense in depth for ABA histories beyond the bound. |
+| R2 | the sweep interval between the two sightings | `NoAbortOfLiveInput` RED: ToolStart → Sweep → Sweep kills an ask in its registration gap. **Correctness rests on the timing assumption that registration completes within one sweep interval**. See the note below. |
+| R3 | the live registry read (in the condition and in the precondition) | `NoAbortOfLiveInput` RED: a registered, live ask is reaped. Under A3 the live read is the only guard left. |
+| R4 | the `if_turn` check | `NoStaleUserAbort` RED: Stop on turn 1 → Restart → #1732 resumes turn 2 → the delayed Stop kills turn 2. |
+| A1/A2/A3 off (one at a time) | the amendment | the matching as-designed counterexample above (`NoDoubleResume`; `RecoveredInputProgress`; `AskBecomesAnswerable` + `NoStuckBusy`). |
+
+**Timing note (R2).** The model disables the sweep-interval tick while the
+tool-start-to-registration gap is open, so the reaper is safe only if the
+harness registers an ask within 10 s of starting the tool part. A check that
+doesn't depend on timing: also require the tail part's own `time.start` to be
+older than the sweep interval, and treat a younger part as not stuck.
+
+**Action → code map** (0081's targets; PR-3/PR-4 add the starred items):
+
+| Spec action | Code |
+|---|---|
+| `ToolStart`, `Register` | the harness question/permission tool part, then `question.asked`/`permission.asked`; agentd's projection of `InputRequest` (`cmd/workspace-agentd/sessionstate/projection.go`) plus the durable write* (C1) |
+| `AnswerLive`, `AnswerRecovered` | `api/internal/handlers/proxy_input.go` `QuestionReply`; the recovered branch is the answer-resume* (C4) |
+| `UserStop`, `DeliverStop` | client Stop (`ChatPage.tsx`, `Sidebar`) with `if_turn_id`* → `AbortSession` → `actAbort` → the agentd `InterruptAction` precondition* |
+| `Restart`, `Reconcile` | a generation change (`restart_reason.go`, `refresh_workspace.go` restartGeneration, pod restart) → the agentd boot/generation reconcile* (C2), the zombie sweep |
+| `Sweep`, `Tick` | the lost-input reaper* (C3) |
+| `InfraResume` | `cmd/workspace-agentd/turn_resume.go` (#1732); A1 is an eligibility exclusion there |
+| `AnswerResume` | `turn_resume.go` `ResumeTurn` with inbox id `msg_answer_<id>`* |
+| `RegistryDrop` | an ask lost by the harness without an observed generation change (environment fault) |
+
+**Bounds:** 1 user prompt, 3 turn ids (the prompt plus resumes), 1 ask, 2 generation
+changes, 1 drop. At the turn-id bound a resume admission is still counted, but its
+turn is not explored, so the liveness properties are not artifacts of the bound.
+ADMIN and the board aborter are unconditional by design and outside I-A1.
 
 ## Scope notes
 
