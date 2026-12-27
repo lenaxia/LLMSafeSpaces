@@ -233,3 +233,102 @@ func (f *fakeCache) Delete(_ context.Context, key string) error {
 	delete(f.data, key)
 	return nil
 }
+
+// F20/design 0047 D3: allowed_image_configs must survive decode + intersect,
+// otherwise isImageConfigRestricted always sees nil and fails open.
+func TestGetEffectivePolicy_AllowedImageConfigs_Decoded(t *testing.T) {
+	store := newFakePolicyStore()
+	store.policies["org-1"] = []*types.OrgPolicy{
+		{Key: types.PolicyAllowedImageConfigs, Value: mustJSON(t, []string{"s-a", "s-b"})},
+	}
+	svc := New(store, nil)
+
+	pol, err := svc.GetEffectivePolicy(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pol.AllowedImageConfigs == nil {
+		t.Fatal("allowed_image_configs was dropped")
+	}
+	if got := *pol.AllowedImageConfigs; len(got) != 2 || got[0] != "s-a" || got[1] != "s-b" {
+		t.Errorf("allowed image configs = %v, want [s-a s-b]", got)
+	}
+}
+
+func TestGetEffectivePolicy_AllowedImageConfigs_Unset_Nil(t *testing.T) {
+	svc := New(newFakePolicyStore(), nil)
+	pol, err := svc.GetEffectivePolicy(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pol.AllowedImageConfigs != nil {
+		t.Errorf("unset policy must stay nil, got %v", *pol.AllowedImageConfigs)
+	}
+}
+
+func TestGetEffectivePolicy_AllowedImageConfigs_Malformed_Errors(t *testing.T) {
+	store := newFakePolicyStore()
+	store.policies["org-1"] = []*types.OrgPolicy{
+		{Key: types.PolicyAllowedImageConfigs, Value: json.RawMessage(`"not-a-list"`)},
+	}
+	svc := New(store, nil)
+	if _, err := svc.GetEffectivePolicy(context.Background(), "org-1"); err == nil {
+		t.Fatal("malformed allowed_image_configs must error, not fail open")
+	}
+}
+
+func TestGetEffectivePolicy_AllowedImageConfigs_PlatformIntersection(t *testing.T) {
+	store := newFakePolicyStore()
+	svc := New(store, nil)
+	platform := []string{"s-a", "s-b"}
+	svc.SetPlatformPolicy(types.OrgPolicyValues{AllowedImageConfigs: &platform})
+	store.policies["org-1"] = []*types.OrgPolicy{
+		{Key: types.PolicyAllowedImageConfigs, Value: mustJSON(t, []string{"s-b", "s-c"})},
+	}
+	pol, _ := svc.GetEffectivePolicy(context.Background(), "org-1")
+	if pol.AllowedImageConfigs == nil || len(*pol.AllowedImageConfigs) != 1 || (*pol.AllowedImageConfigs)[0] != "s-b" {
+		t.Errorf("want intersection [s-b], got %v", pol.AllowedImageConfigs)
+	}
+}
+
+// A stored 0 is "unlimited" (the UI's documented meaning); the platform
+// floor must still apply instead of 0 winning the min().
+func TestGetEffectivePolicy_ZeroLimit_IsUnlimited_PlatformFloorWins(t *testing.T) {
+	store := newFakePolicyStore()
+	svc := New(store, nil)
+	platformMax := 10
+	svc.SetPlatformPolicy(types.OrgPolicyValues{MaxWorkspacesPerMember: &platformMax, MaxMcpServersPerWorkspace: &platformMax})
+	store.policies["org-1"] = []*types.OrgPolicy{
+		{Key: types.PolicyMaxWorkspacesPerMember, Value: mustJSON(t, 0)},
+		{Key: types.PolicyMaxActiveWorkspacesPerMem, Value: mustJSON(t, 0)},
+		{Key: types.PolicyMaxMcpServersPerWorkspace, Value: mustJSON(t, 0)},
+	}
+	pol, err := svc.GetEffectivePolicy(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pol.MaxWorkspaces() != 10 {
+		t.Errorf("org 0 (unlimited) ∩ platform 10 = 10, got %d", pol.MaxWorkspaces())
+	}
+	if pol.MaxActive() != -1 {
+		t.Errorf("org 0 with no platform floor = unlimited, got %d", pol.MaxActive())
+	}
+	if pol.MaxMcpServers() != 10 {
+		t.Errorf("org MCP 0 (unlimited) ∩ platform 10 = 10, got %d", pol.MaxMcpServers())
+	}
+}
+
+func TestGetEffectivePolicy_ZeroLimit_NoPlatform_Unlimited(t *testing.T) {
+	store := newFakePolicyStore()
+	store.policies["org-1"] = []*types.OrgPolicy{
+		{Key: types.PolicyMaxWorkspacesPerMember, Value: mustJSON(t, 0)},
+		{Key: types.PolicyMaxMcpServersPerWorkspace, Value: mustJSON(t, 0)},
+	}
+	pol, _ := New(store, nil).GetEffectivePolicy(context.Background(), "org-1")
+	if pol.MaxWorkspaces() != -1 {
+		t.Errorf("stored 0 must be unlimited, got %d", pol.MaxWorkspaces())
+	}
+	if pol.MaxMcpServers() != -1 {
+		t.Errorf("stored MCP 0 must be unlimited, got %d", pol.MaxMcpServers())
+	}
+}

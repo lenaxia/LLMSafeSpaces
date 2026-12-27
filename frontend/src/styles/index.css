@@ -202,9 +202,6 @@ html.dark .shiki span {
 }
 
 /* Compact mode: reduce spacing globally */
-[data-compact="true"] {
-  --spacing-scale: 0.75;
-}
 [data-compact="true"] .gap-3 { gap: 0.5rem; }
 [data-compact="true"] .gap-4 { gap: 0.75rem; }
 [data-compact="true"] .py-3 { padding-top: 0.5rem; padding-bottom: 0.5rem; }

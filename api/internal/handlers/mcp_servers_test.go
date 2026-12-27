@@ -36,6 +36,8 @@ type stubMCPStore struct {
 	// Empty (default) means "personal workspace" → resolveWorkspaceQuota
 	// early-returns. Set non-empty to exercise the org-policy quota path.
 	wsOrgID string
+	// wsCount is returned by CountWorkspaceMCPServers (the bind quota input).
+	wsCount int
 	// autoApplyCalls records every CreateMCPServerAutoApply call;
 	// autoApplyErr is returned from it (store-level scope rejection).
 	autoApplyCalls []autoApplyCall
@@ -92,7 +94,7 @@ func (s *stubMCPStore) CountMCPServersByOwner(_ context.Context, _, _ string) (i
 	return s.count, s.countErr
 }
 func (s *stubMCPStore) CountWorkspaceMCPServers(_ context.Context, _ string) (int, error) {
-	return 0, nil
+	return s.wsCount, nil
 }
 func (s *stubMCPStore) GetWorkspaceOrgIDForMCP(_ context.Context, _ string) (string, error) {
 	return s.wsOrgID, nil

@@ -298,6 +298,14 @@ export type BoardConfig = {
    * the REPLACE-tier carry-through rule (never materialize {} when
    * nothing was stored; never delete a stored map). */
   stagePersonasSet?: boolean;
+  /** The epic wrap-up reviewer role reference (API/MCP-set; no panel
+   * control). Always present on the server's wire. */
+  wrapUpReviewer?: string;
+  /** Whether wrapUpReviewer was stored at any merged tier — the same
+   * REPLACE-tier carry-through rule as stagePersonasSet. */
+  wrapUpReviewerSet?: boolean;
+  /** Project tier only: the effective board-level model default. */
+  model?: string;
 };
 
 /** Partial config — absent keys inherit; never null on the wire. */
@@ -306,6 +314,9 @@ export type BoardConfigOverride = {
   autoAssignReviewer?: boolean;
   defaultWorkerSlots?: number;
   stagePersonas?: Record<string, BoardPersonaConfig>;
+  wrapUpReviewer?: string;
+  /** Project tier only (the user tier rejects it). */
+  model?: string;
 };
 
 /** The project tier's override input: defaultWorkerSlots is a
@@ -315,6 +326,8 @@ export type ProjectBoardConfigOverrideInput = {
   reviewColumn?: string;
   autoAssignReviewer?: boolean;
   stagePersonas?: Record<string, BoardPersonaConfig>;
+  wrapUpReviewer?: string;
+  model?: string;
 };
 
 export type ProjectBoardConfig = {
@@ -322,8 +335,6 @@ export type ProjectBoardConfig = {
   overrides: BoardConfigOverride;
   effective: BoardConfig;
 };
-
-export const BOARD_REVIEW_COLUMNS = ["off", "manual", "auto"] as const;
 
 // --- The 23 operations (router.go board groups, all AuthMiddleware) -------------
 

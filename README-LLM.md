@@ -2050,7 +2050,7 @@ External MCP servers give workspace agents access to third-party tools (GitHub, 
 **Injection path:** `mcp_server_bindings` → `GetWorkspaceMCPServers` (disabled servers skipped) → `loadMCPServers` in `pkg/secrets/injection.go` (3 decrypt paths) → `secrets.json` `mcp-server` entries → `Materializer.applyMCPServer` stages → `AgentConfigWriter.rebuild` merges `mcp` section into `agent-config.json`. On credential change (token rotation, bind/unbind), `agentpush.Service.Notify` triggers the pod's `POST /v1/resync-secrets` re-pull.
 
 **Governance:**
-- Org policy `max_mcp_servers_per_workspace` (default 5) enforced at bind time
+- Org policy `max_mcp_servers_per_workspace` (default 5 when unset; a stored 0 = unlimited) enforced at bind time. The org workspace limits (`max_workspaces_per_member`, `max_active_workspaces_per_member`) use the same rule: a stored 0 = unlimited (`pkg/types/orgs_policy.go` `limitOrUnlimited`)
 - Instance setting `mcp.allowOrgAdminServers` (default true, fail-closed) — platform kill-switch for all org-admin MCP mutations
 - SSRF validation: IP range blocking (RFC1918, loopback, link-local, CGNAT) + DNS resolution
 - Env var name validation reuses `validation.ValidateEnvVarName` (blocks `LD_PRELOAD`, etc.)

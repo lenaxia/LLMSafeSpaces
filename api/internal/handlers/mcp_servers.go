@@ -681,7 +681,7 @@ func (h *MCPServersHandler) Bind(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check workspace MCP quota"})
 			return
 		}
-		if current >= max {
+		if max != types.UnlimitedQuota && current >= max {
 			c.JSON(http.StatusConflict, gin.H{
 				"error": fmt.Sprintf("workspace MCP server limit reached (%d/%d)", current, max),
 			})
@@ -731,7 +731,8 @@ func (h *MCPServersHandler) verifyServerOwnership(c *gin.Context, serverID, owne
 
 // resolveWorkspaceQuota resolves max_mcp_servers_per_workspace from the org
 // policy of the workspace's owning org. Returns the default when the workspace
-// has no org (personal workspace) or no policy is set.
+// has no org (personal workspace) or no policy is set, and
+// types.UnlimitedQuota when the org stored 0 ("0 = unlimited").
 func (h *MCPServersHandler) resolveWorkspaceQuota(c *gin.Context, workspaceID string) int {
 	orgID, err := h.store.GetWorkspaceOrgIDForMCP(c.Request.Context(), workspaceID)
 	if err != nil || orgID == "" {
@@ -752,7 +753,7 @@ func (h *MCPServersHandler) resolveWorkspaceQuota(c *gin.Context, workspaceID st
 		if p.Key == types.PolicyMaxMcpServersPerWorkspace {
 			var n int
 			if json.Unmarshal(p.Value, &n) == nil {
-				return n
+				return (&types.OrgPolicyValues{MaxMcpServersPerWorkspace: &n}).MaxMcpServers()
 			}
 		}
 	}

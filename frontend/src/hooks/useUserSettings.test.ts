@@ -93,4 +93,29 @@ describe("useUserSettings", () => {
 
     expect(result.current.settings.theme).toBe("cached");
   });
+
+  it("rolls back the optimistic value when the PUT is rejected", async () => {
+    mockGetUserSettings.mockResolvedValue({ settings: { notifyAskWebhookURL: "https://ok.example" }, schemaVersion: 18 });
+    mockSetUserSetting.mockRejectedValue(new Error("invalid"));
+
+    const { result } = renderHook(() => useUserSettings());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await expect(result.current.setSetting("notifyAskWebhookURL", "http://bad")).rejects.toThrow("invalid");
+    await waitFor(() => {
+      expect(result.current.settings.notifyAskWebhookURL).toBe("https://ok.example");
+    });
+    const cached = JSON.parse(localStorage.getItem("llmsafespaces_user_settings")!);
+    expect(cached.notifyAskWebhookURL).toBe("https://ok.example");
+  });
+
+  it("rollback restores an absent key as absent", async () => {
+    mockGetUserSettings.mockResolvedValue({ settings: {}, schemaVersion: 18 });
+    mockSetUserSetting.mockRejectedValue(new Error("invalid"));
+    const { result } = renderHook(() => useUserSettings());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await expect(result.current.setSetting("fontSize", 99)).rejects.toThrow();
+    await waitFor(() => expect("fontSize" in result.current.settings).toBe(false));
+  });
 });
