@@ -2951,6 +2951,34 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /harnesses:
+    get:
+      tags: [workspaces]
+      summary: List the instance's harness catalog
+      description: >
+        Every harness in the platform registry with its flags: `enabled`
+        (offered for NEW workspace binds — new workspaces and workspaces
+        not yet bound) and `locked` (always enabled, not removable —
+        opencode). `enabled` (top level) is the effective offer list, the
+        same value workspace reads carry as `harnessOptions`. `fallback`
+        is true when the harness.enabled setting could not be read and
+        the list is the opencode-only degrade (any configured
+        non-default harness is hidden until the read recovers). Open to
+        every authenticated user. Workspaces already bound keep their
+        harness for life (bind-once); the enabled set is written by a
+        platform admin via PUT /admin/settings/harness.enabled (the FULL
+        list; unknown ids are a 400 naming the valid ones; opencode is
+        always kept).
+      operationId: listHarnesses
+      responses:
+        "200":
+          description: Harness catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HarnessCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   # --- MCP Servers (Epic 53) ---
   /admin/mcp-servers:
     get:
@@ -12214,6 +12242,40 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    HarnessCatalogEntry:
+      type: object
+      required: [id, description, enabled, locked]
+      properties:
+        id:
+          type: string
+          description: Harness identity (the spec.harness value)
+          example: pi
+        description:
+          type: string
+        enabled:
+          type: boolean
+          description: Offered for new workspace binds
+        locked:
+          type: boolean
+          description: Always enabled and not removable (opencode)
+    HarnessCatalog:
+      type: object
+      required: [harnesses, enabled]
+      properties:
+        harnesses:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessCatalogEntry"
+        enabled:
+          type: array
+          items:
+            type: string
+          description: Effective offer list in registry order
+        fallback:
+          type: boolean
+          description: True when the setting read failed and `enabled` is the opencode-only fallback
+        fallbackReason:
+          type: string
     BedrockStatus:
       type: object
       description: >

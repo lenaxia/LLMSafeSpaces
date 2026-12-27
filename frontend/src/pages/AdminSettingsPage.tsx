@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { settingsApi, type SettingDef } from "../api/settings";
 import { SettingsForm } from "../components/settings/SettingsForm";
+import { HarnessesControl, HARNESS_SETTING_KEY } from "../components/platform-admin/HarnessesControl";
 import { Button } from "../components/ui/Button";
 import { Spinner } from "../components/ui/Spinner";
 import { useToast } from "../providers/ToastProvider";
@@ -17,6 +18,10 @@ export function AdminSettingsPage() {
   const [sendingTest, setSendingTest] = useState(false);
 
   const hasEmailSection = schema.some((s) => s.category === "Email");
+  // harness.enabled gets its dedicated control (registry list, opencode
+  // locked) instead of the generic free-text tag list.
+  const harnessDef = schema.find((s) => s.key === HARNESS_SETTING_KEY);
+  const genericSchema = harnessDef ? schema.filter((s) => s.key !== HARNESS_SETTING_KEY) : schema;
 
   useEffect(() => {
     async function load() {
@@ -42,8 +47,11 @@ export function AdminSettingsPage() {
 
   const handleSave = async (key: string, value: unknown) => {
     try {
-      await settingsApi.setAdminSetting(key, value);
-      setValues((prev) => ({ ...prev, [key]: value }));
+      // The PUT echoes the value as STORED (normalized server-side —
+      // e.g. harness.enabled keeps opencode, registry order).
+      const res = await settingsApi.setAdminSetting(key, value);
+      const stored = res && "value" in res ? res.value : value;
+      setValues((prev) => ({ ...prev, [key]: stored }));
     } catch (e: unknown) {
       toast(e instanceof Error ? e.message : "Failed to save setting", "error");
       throw e;
@@ -78,7 +86,15 @@ export function AdminSettingsPage() {
   return (
     <div className="max-w-3xl mx-auto">
       <h1 className="text-lg font-semibold mb-6">Instance Settings</h1>
-      <SettingsForm schema={schema} values={values} onSave={handleSave} />
+      <SettingsForm schema={genericSchema} values={values} onSave={handleSave} />
+
+      {harnessDef && (
+        <HarnessesControl
+          def={harnessDef}
+          value={values[HARNESS_SETTING_KEY] ?? harnessDef.default}
+          onSave={handleSave}
+        />
+      )}
 
       {hasEmailSection && (
         <section className="mt-8">

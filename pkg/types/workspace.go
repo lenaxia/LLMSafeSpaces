@@ -272,3 +272,36 @@ type BindHarnessResult struct {
 	// HarnessOptions echoes the instance's enabled set (picker context).
 	HarnessOptions []string `json:"harnessOptions,omitempty"`
 }
+
+// HarnessCatalogEntry is one registry harness in the instance's
+// harness catalog (GET /api/v1/harnesses, the harness_list MCP tools,
+// the platform-admin Harnesses control).
+type HarnessCatalogEntry struct {
+	// ID is the harness identity (the spec.harness value).
+	ID string `json:"id"`
+	// Description is the registry's one-line summary.
+	Description string `json:"description"`
+	// Enabled reports whether the harness is offered for NEW binds
+	// (new workspaces and not-yet-bound ones).
+	Enabled bool `json:"enabled"`
+	// Locked reports the harness is always enabled and cannot be
+	// removed (opencode, the platform default harness).
+	Locked bool `json:"locked"`
+}
+
+// HarnessCatalog is the instance's harness catalog: every registry
+// harness with its flags, plus the effective enabled list. Workspaces
+// that are already bound keep their harness regardless of this set
+// (bind-once, owner ruling 2026-11-16).
+type HarnessCatalog struct {
+	Harnesses []HarnessCatalogEntry `json:"harnesses"`
+	// Enabled is the effective offer list in registry order — the
+	// same value workspace reads carry as harnessOptions.
+	Enabled []string `json:"enabled"`
+	// Fallback is true when the harness.enabled setting could not be
+	// read and Enabled is the opencode-only degrade (NOT the
+	// configured set — a configured pi is hidden until the read
+	// recovers). FallbackReason carries the read error.
+	Fallback       bool   `json:"fallback,omitempty"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
+}

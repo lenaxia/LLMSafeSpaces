@@ -975,6 +975,9 @@ func mcpToolCatalog() []mcpTool {
 		},
 	}...)
 	appendSessionBulkTools(&tools)
+	// tsk-torrid-sapling-kicks: the instance harness offer (read: any
+	// pod; write: the pod owner must be a platform admin).
+	tools = append(tools, harnessTools()...)
 
 	// #2030c: with AGENTD_STRICT_BOARD_ARGS=1, every board tool's
 	// InputSchema gains additionalProperties:false (the schema-side
@@ -1336,6 +1339,11 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	// ledger never blocks or fails the call). Both harness legs share
 	// this surface — the stamp is harness-agnostic.
 	boardAdvanceLedgerInst().observeToolCall(name, args)
+	// tsk-torrid-sapling-kicks: harness_list / harness_enabled_set
+	// (mcp_harness_tools.go) — split out to keep this switch's budget.
+	if out, handled, err := dispatchHarnessTool(ctx, name, args); handled {
+		return out, err
+	}
 	switch name {
 	case "session_list":
 		// #1735: archived sessions are opt-in on the listing — the

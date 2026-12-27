@@ -92,10 +92,23 @@ func (h *SettingsHandler) SetAdminSetting(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "setting is managed by Helm; edit the Helm values and upgrade"})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		resp := gin.H{"error": err.Error()}
+		// A vocabulary-bounded list (harness.enabled) also carries its
+		// valid values machine-readably, so a caller can self-correct
+		// without parsing the message.
+		if def, ok := settings.InstanceSettingIndex()[key]; ok && def.Type == settings.TypeStrings && len(def.Enum) > 0 {
+			resp["validValues"] = def.Enum
+		}
+		c.JSON(http.StatusBadRequest, resp)
 		return
 	}
 
+	// Echo the value as STORED (Normalize ran inside Set): for
+	// harness.enabled that is the effective list — opencode kept,
+	// registry order — not the caller's raw input.
+	if def, ok := settings.InstanceSettingIndex()[key]; ok {
+		value = settings.Normalize(def, value)
+	}
 	c.JSON(http.StatusOK, gin.H{"key": key, "value": value})
 }
 

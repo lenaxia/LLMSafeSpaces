@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Harness enablement can now be set from the platform-admin UI and from MCP (tsk-torrid-sapling-kicks). Before this, the only way to offer a harness other than opencode was a hand-issued `PUT /api/v1/admin/settings/harness.enabled`, which is why llmsafespaces-ops-prod had pi delivered but never offered.
+  - **Admin UI:** platform-admin → Settings has a new **Harnesses** control. It lists every registry harness, keeps opencode locked on, lets the admin toggle the others, saves through the admin settings PUT, then shows the effective list. It also says that workspaces already bound keep their harness.
+  - **Catalog:** `GET /api/v1/harnesses` (any authenticated user) returns every harness with `enabled` and `locked` flags.
+  - **MCP:** `harness_list` (any user) and `harness_enabled_set` (platform admin only; takes the full list, always keeps opencode, rejects unknown ids) exist on the platform MCP server and on the in-workspace agent registry. The agent registry uses the new pod-identity routes `/internal/v1/harnesses*`, and the API applies the workspace owner's role there.
+
 ### Changed
 
 - **Chart defaults / settings (S8, settings audit F22/F23) — operator action
@@ -33,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
+- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - `pkg/agent/opencode` permission floor: agents can read their own
   shell output again. opencode 2.x writes every background command's
   output to `/workspace/.local/opencode/shell/<project>/sh_<id>.out`

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "../providers/ToastProvider";
 import { ApiClientError } from "../api/client";
@@ -17,6 +17,18 @@ vi.mock("../api/settings", () => ({
     getAdminSettings: vi.fn().mockResolvedValue({ settings: {}, schemaVersion: 5 }),
     setAdminSetting: vi.fn(),
     testEmailSend: vi.fn(),
+  },
+}));
+
+vi.mock("../api/harnesses", () => ({
+  harnessesApi: {
+    list: vi.fn().mockResolvedValue({
+      harnesses: [
+        { id: "opencode", description: "default", enabled: true, locked: true },
+        { id: "pi", description: "second", enabled: false, locked: false },
+      ],
+      enabled: ["opencode"],
+    }),
   },
 }));
 
@@ -151,5 +163,40 @@ describe("AdminSettingsPage", () => {
     await waitFor(() => {
       expect(screen.getByText("Network error")).toBeInTheDocument();
     });
+  });
+});
+
+describe("AdminSettingsPage — Harnesses control (tsk-torrid-sapling-kicks)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const harnessDef = {
+    key: "harness.enabled", tier: 2, type: "strings" as const, default: ["opencode"],
+    enum: ["opencode", "pi"], locked: ["opencode"], category: "Harness", label: "Enabled Harnesses", description: "",
+  };
+
+  it("renders the dedicated Harnesses control instead of the generic tag list", async () => {
+    vi.mocked(settingsApi.getAdminSchema).mockResolvedValueOnce({ settings: [harnessDef], schemaVersion: 18 });
+    vi.mocked(settingsApi.getAdminSettings).mockResolvedValueOnce({ settings: { "harness.enabled": ["opencode"] }, schemaVersion: 18 });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Harnesses")).toBeInTheDocument());
+    expect(screen.queryByText("Enabled Harnesses")).not.toBeInTheDocument();
+    expect(screen.getByTestId("harness-row-pi")).toBeInTheDocument();
+  });
+
+  it("saves through the admin settings PUT and adopts the stored value", async () => {
+    vi.mocked(settingsApi.getAdminSchema).mockResolvedValueOnce({ settings: [harnessDef], schemaVersion: 18 });
+    vi.mocked(settingsApi.getAdminSettings).mockResolvedValueOnce({ settings: { "harness.enabled": ["opencode"] }, schemaVersion: 18 });
+    vi.mocked(settingsApi.setAdminSetting).mockResolvedValueOnce({ key: "harness.enabled", value: ["opencode", "pi"] });
+    renderPage();
+    const piRow = await screen.findByTestId("harness-row-pi");
+    await userEvent.click(within(piRow).getByRole("switch"));
+    await userEvent.click(screen.getByRole("button", { name: "Save harnesses" }));
+    await waitFor(() =>
+      expect(settingsApi.setAdminSetting).toHaveBeenCalledWith("harness.enabled", ["opencode", "pi"]),
+    );
+    // Stored value adopted: nothing left to save.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save harnesses" })).toBeDisabled());
   });
 });

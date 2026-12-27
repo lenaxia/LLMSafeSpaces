@@ -1,0 +1,32 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// The instance harness catalog (GET /api/v1/harnesses, any
+// authenticated user — tsk-torrid-sapling-kicks). Mirrors
+// pkg/types.HarnessCatalog. The enabled set is WRITTEN through the
+// generic admin settings PUT (settingsApi.setAdminSetting
+// "harness.enabled"), not here.
+
+import { api } from "./client";
+
+export interface HarnessCatalogEntry {
+  id: string;
+  description: string;
+  /** Offered for new workspaces (and workspaces not yet bound). */
+  enabled: boolean;
+  /** Always enabled, not removable (opencode). */
+  locked: boolean;
+}
+
+export interface HarnessCatalog {
+  harnesses: HarnessCatalogEntry[];
+  /** The effective offer list, registry order. */
+  enabled: string[];
+  /** True when the setting read failed and `enabled` is the opencode-only fallback. */
+  fallback?: boolean;
+  fallbackReason?: string;
+}
+
+export const harnessesApi = {
+  list: () => api.get<HarnessCatalog>("/harnesses"),
+};

@@ -355,6 +355,12 @@ var implOnlyAllowlist = map[route]bool{
 	// caller; pod identity scopes the rename to the caller's own
 	// workspace.
 	{method: "POST", path: "/internal/v1/workspace-rename"}: true,
+	// /internal/v1/harnesses — K8s projected SA token (TokenReview). The
+	// agentd harness_list / harness_enabled_set MCP tools; the PUT also
+	// requires the pod's OWNER to be a platform admin (403 otherwise).
+	// The public twin GET /api/v1/harnesses is documented.
+	{method: "GET", path: "/internal/v1/harnesses"}:         true,
+	{method: "PUT", path: "/internal/v1/harnesses/enabled"}: true,
 	// /internal/v1/automation/* — K8s projected SA token (TokenReview).
 	// The agentd trigger_/workflow_ MCP tools; delegation runs as the
 	// pod's resolved owner, trigger-create is workspace-scoped.
@@ -474,6 +480,7 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		// (#1043).
 		AdminProviderCredentialsHandler: &handlers.AdminProviderCredentialsHandler{},
 		BedrockStatusHandler:            &handlers.BedrockStatusHandler{},
+		HarnessesHandler:                &handlers.HarnessesHandler{},
 		UserProviderCredentialsHandler:  &handlers.UserProviderCredentialsHandler{},
 		ImageFactoryHandler:             &handlers.ImageFactoryHandler{},
 		ImageFactoryAdminHandler:        &handlers.ImageFactoryAdminHandler{},

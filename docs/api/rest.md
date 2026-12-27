@@ -342,6 +342,14 @@ Instance (admin) and user settings, each with a schema endpoint. Admin routes re
 
 Settings are declarative: each key has a schema-defined type, default, and tier (e.g. Helm-managed read-only, admin-mutable, user-mutable). Helm-managed overrides are promoted to read-only and return `409` on PUT.
 
+### Harnesses
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` / `locked` flags, the effective `enabled` list, and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
+
+The enabled set is the instance setting `harness.enabled`, written by a platform admin with `PUT /admin/settings/harness.enabled` and body `{"value": ["opencode", "pi"]}` — the FULL list. Values must be registry harness ids: an unknown id is a `400` whose `error` names every rejected value and every valid one, plus a machine-readable `validValues` array; nothing is stored. `opencode` is always kept (the stored and echoed value is the effective list, in registry order). Workspaces that are already bound keep their harness (bind-once); only new binds — new workspaces and ones not yet bound — see the change. The platform-admin console's Settings page has a Harnesses control for this.
+
 ---
 
 ## Account
