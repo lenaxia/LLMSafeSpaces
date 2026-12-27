@@ -15,20 +15,35 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
+// fakeGh records every call (newlines escaped, one call per line) and
+// serves REALISTIC gh JSON. When the script passes --jq, the fake pipes
+// that JSON through the real jq binary with the script's own expression,
+// as gh does. So the script's JSON→state mappings run for real: the
+// open-tracker lookup, the red-comment streak count, and the failed-step
+// listing.
+//
+//	FAKE_ISSUES_JSON    gh issue list --json number   (default [])
+//	FAKE_COMMENTS_JSON  gh issue view --json comments (default {"comments":[]})
+//	FAKE_JOBS_JSON      gh run view --json jobs       (default: one failed job/step)
+//	FAKE_FAIL           space-separated "<verb> <sub>" calls that exit 1
 const fakeGh = `#!/usr/bin/env bash
-# Fake gh: log argv (newlines escaped, one call per line), serve canned state.
 all="$*"; printf '%s\n' "${all//$'\n'/\\n}" >> "$FAKE_GH_LOG"
+if [[ " ${FAKE_FAIL:-} " == *" $1-$2 "* ]]; then echo "gh: HTTP 403" >&2; exit 1; fi
+jqexpr=""; prev=""
+for a in "$@"; do [[ "$prev" == "--jq" ]] && jqexpr="$a"; prev="$a"; done
+emit() { if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$1"; else printf '%s' "$1"; fi; }
+defcomments='{"comments":[]}'
+defjobs='{"jobs":[{"name":"Full system E2E (kind cluster)","conclusion":"failure","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run e2e test suite","conclusion":"failure"}]}]}'
 case "$1 $2" in
-  "issue list") printf '%s' "${FAKE_OPEN_ISSUE:-}" ;;
-  "issue view") printf '%s' "${FAKE_PRIOR_REDS:-0}" ;;
+  "issue list") emit "${FAKE_ISSUES_JSON:-[]}" ;;
+  "issue view") emit "${FAKE_COMMENTS_JSON:-$defcomments}" ;;
   "issue create") echo "https://github.com/o/r/issues/77" ;;
-  "run view")
-    if [[ -n "${FAKE_RUN_VIEW_FAIL:-}" ]]; then exit 1; fi
-    printf '%s' "- **Full system E2E (kind cluster)**: Run e2e test suite" ;;
+  "run view") emit "${FAKE_JOBS_JSON:-$defjobs}" ;;
 esac
 exit 0
 `
@@ -122,7 +137,10 @@ func TestNightlyRedTracker_FirstRedOpensIssue(t *testing.T) {
 // TestNightlyRedTracker_RepeatRedUpdatesSameIssue: an open tracker →
 // comment on it with the streak count, never a duplicate issue.
 func TestNightlyRedTracker_RepeatRedUpdatesSameIssue(t *testing.T) {
-	r := runTracker(t, "failure", map[string]string{"FAKE_OPEN_ISSUE": "41", "FAKE_PRIOR_REDS": "3"})
+	r := runTracker(t, "failure", map[string]string{
+		"FAKE_ISSUES_JSON":   `[{"number":41}]`,
+		"FAKE_COMMENTS_JSON": redComments(3, 1),
+	})
 	if r.rc != 0 {
 		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
 	}
@@ -141,7 +159,7 @@ func TestNightlyRedTracker_RepeatRedUpdatesSameIssue(t *testing.T) {
 
 // TestNightlyRedTracker_GreenClosesTracker: first green → comment + close.
 func TestNightlyRedTracker_GreenClosesTracker(t *testing.T) {
-	r := runTracker(t, "success", map[string]string{"FAKE_OPEN_ISSUE": "41"})
+	r := runTracker(t, "success", map[string]string{"FAKE_ISSUES_JSON": `[{"number":41}]`})
 	if r.rc != 0 {
 		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
 	}
@@ -167,7 +185,7 @@ func TestNightlyRedTracker_NoVerdictIsNoop(t *testing.T) {
 		env    map[string]string
 	}{
 		{"success", nil},
-		{ghResultCanceled, map[string]string{"FAKE_OPEN_ISSUE": "41"}},
+		{ghResultCanceled, map[string]string{"FAKE_ISSUES_JSON": `[{"number":41}]`}},
 		{"skipped", nil},
 	} {
 		r := runTracker(t, tc.result, tc.env)
@@ -186,7 +204,7 @@ func TestNightlyRedTracker_NoVerdictIsNoop(t *testing.T) {
 // point. A failure to list steps (missing actions:read, API blip) must
 // not stop the filing.
 func TestNightlyRedTracker_StepListingFailureStillFiles(t *testing.T) {
-	r := runTracker(t, "failure", map[string]string{"FAKE_RUN_VIEW_FAIL": "1"})
+	r := runTracker(t, "failure", map[string]string{"FAKE_FAIL": "run-view"})
 	if r.rc != 0 {
 		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
 	}
@@ -225,5 +243,86 @@ func TestNightlyRedTrackerWiredIntoScheduledLanes(t *testing.T) {
 		if strings.Contains(job, "contents: write") {
 			t.Errorf("%s track-red needs no contents:write", lane.file)
 		}
+	}
+}
+
+// redComments builds a realistic gh issue-view comments document: reds
+// tracker red reports, greens tracker green notes, plus noise a human
+// left (no marker, or a marker-less ❌), which must not count.
+func redComments(reds, greens int) string {
+	marker := "<!-- nightly-red-tracker:e2e-nightly-red -->"
+	var cs []string
+	for i := 0; i < reds; i++ {
+		cs = append(cs, `{"body":"`+marker+`\n❌ Still red: run `+strconv.Itoa(i)+`"}`)
+	}
+	for i := 0; i < greens; i++ {
+		cs = append(cs, `{"body":"`+marker+`\n✅ green again"}`)
+	}
+	cs = append(cs, `{"body":"looking into this ❌"}`, `{"body":"<!-- nightly-red-tracker:us2-kind-red -->\n❌ other lane"}`)
+	return `{"comments":[` + strings.Join(cs, ",") + `]}`
+}
+
+// TestNightlyRedTracker_RealJqOverRealisticState runs the script's own jq
+// mappings over realistic gh JSON. Several open trackers resolve to the
+// OLDEST and never produce a duplicate. The streak counts only this lane's
+// marker+❌ comments: not greens, not human noise, not another lane's
+// marker. The failed-step listing names only failed jobs and steps.
+func TestNightlyRedTracker_RealJqOverRealisticState(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available")
+	}
+	r := runTracker(t, "failure", map[string]string{
+		"FAKE_ISSUES_JSON":   `[{"number":58},{"number":41},{"number":63}]`,
+		"FAKE_COMMENTS_JSON": redComments(4, 2),
+		"FAKE_JOBS_JSON": `{"jobs":[
+			{"name":"Full system E2E (kind cluster)","conclusion":"failure","steps":[
+				{"name":"Set up job","conclusion":"success"},
+				{"name":"Run e2e test suite","conclusion":"failure"},
+				{"name":"Run secret-delivery e2e rows","conclusion":"failure"},
+				{"name":"Teardown","conclusion":"success"}]},
+			{"name":"Nightly red tracker","conclusion":"success","steps":[]}]}`,
+	})
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	if _, ok := r.has("issue create"); ok {
+		t.Fatalf("open trackers exist: must not open a duplicate: %v", r.calls)
+	}
+	c, ok := r.has("issue comment 41 ")
+	if !ok {
+		t.Fatalf("must update the OLDEST open tracker (#41): %v", r.calls)
+	}
+	// opening body (1) + 4 prior lane reds + this run = 6.
+	if !strings.Contains(c, "Consecutive red runs: **6**") {
+		t.Errorf("streak must count only this lane's marker+❌ comments (want 6): %s", c)
+	}
+	if !strings.Contains(c, "Run e2e test suite, Run secret-delivery e2e rows") || strings.Contains(c, "Teardown") || strings.Contains(c, "Nightly red tracker") {
+		t.Errorf("failed-step listing must name exactly the failed job's failed steps: %s", c)
+	}
+}
+
+// TestNightlyRedTracker_IssueViewFailureStillUpdates: a failed comments
+// read (permissions, API blip) degrades the streak to prior=0. It must
+// never skip the update.
+func TestNightlyRedTracker_IssueViewFailureStillUpdates(t *testing.T) {
+	r := runTracker(t, "failure", map[string]string{
+		"FAKE_ISSUES_JSON": `[{"number":41}]`,
+		"FAKE_FAIL":        "issue-view",
+	})
+	if r.rc != 0 {
+		t.Fatalf("rc=%d out=%s", r.rc, r.stdout)
+	}
+	if c, ok := r.has("issue comment 41 "); !ok || !strings.Contains(c, "Consecutive red runs: **2**") {
+		t.Fatalf("issue-view failure must still comment, with the degraded streak 2: %v", r.calls)
+	}
+}
+
+// TestNightlyRedTracker_IssueListFailureIsLoud: if the tracker lookup
+// itself fails, the job must FAIL (a red tracker job is visible on the
+// run). A silent exit 0 that files nothing is the class this exists to end.
+func TestNightlyRedTracker_IssueListFailureIsLoud(t *testing.T) {
+	r := runTracker(t, "failure", map[string]string{"FAKE_FAIL": "issue-list"})
+	if r.rc == 0 {
+		t.Fatalf("an issue-list failure must fail the tracker job, not exit 0 silently: %s", r.stdout)
 	}
 }
