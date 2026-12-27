@@ -60,7 +60,7 @@ live-deployment note (DB `memory = 4Gi` must keep rendering 4Gi / 16Gi).
   shows the caps and the ratio, and says "applies on next restart".
 
 ### Docs
-- Design note `design/NNNN_2026-12-27_explicit-workspace-limits.md`.
+- Design note `design/1523_2026-12-27_explicit-workspace-limits.md`.
 - `docs/operator/workspace-sizing.md`: packing ratio and eviction order.
 - README-LLM.md Storage Settings section and `docs/operator/storage.md`.
 
