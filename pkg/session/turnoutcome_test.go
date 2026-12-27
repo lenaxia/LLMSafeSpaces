@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -64,6 +65,7 @@ func TestAttachTurnFailure_OutcomeTable(t *testing.T) {
 		{"user abort kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeAborted, Message: "Step interrupted"}}, "", ErrCodeAborted, "Step interrupted"},
 		{"system abort kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeAbortedSystem, Message: "harness_restart"}}, "", ErrCodeAbortedSystem, "harness_restart"},
 		{"awaiting input kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeInterruptedAwaitingInput, Message: "q"}}, "", ErrCodeInterruptedAwaitingInput, "q"},
+		{"reaper-recovered turn kept as awaiting input", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeInterruptedAwaitingInput, Message: DetailLostInputRecovered}}, "", ErrCodeInterruptedAwaitingInput, DetailLostInputRecovered},
 		{"content → untouched", Message{Type: MessageAssistant, Parts: []Part{{Type: PartText, Text: "hi"}}}, "", "", ""},
 	}
 	for _, tc := range cases {
@@ -83,4 +85,29 @@ func TestAttachTurnFailure_OutcomeTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The 2026-12-27 ruling: a turn the lost-input reaper ended is
+// INTERRUPTED_AWAITING_INPUT — its recovery is answering the question,
+// never a retry (which ABORTED_SYSTEM / PROVIDER_ERROR would advise).
+func TestTurnOutcome_AwaitingInputRecoveryIsAnswerNotRetry(t *testing.T) {
+	raw, err := os.ReadFile("testdata/turn_outcomes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx outcomeFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range fx.Outcomes {
+		if o.Code != ErrCodeInterruptedAwaitingInput {
+			continue
+		}
+		h := strings.ToLower(o.Hint)
+		if !strings.Contains(h, "answer") || strings.Contains(h, "retry") {
+			t.Fatalf("interrupted_awaiting_input must direct the user to answer the question, never to retry: %q", o.Hint)
+		}
+		return
+	}
+	t.Fatal("interrupted_awaiting_input missing from the fixture")
 }

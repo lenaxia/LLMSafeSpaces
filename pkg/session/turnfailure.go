@@ -47,6 +47,13 @@ const (
 	// lost the harness's ask). The ask itself survives as a recovered
 	// pending input (design 0081 §3C).
 	ErrCodeInterruptedAwaitingInput = "interrupted_awaiting_input"
+	// DetailLostInputRecovered is the INTERRUPTED_AWAITING_INPUT detail
+	// when agentd's lost-input reaper ended the BUSY turn so the dropped
+	// question could be re-surfaced (TurnLifecycle.tla A3; the
+	// 2026-12-27 ruling). Never ABORTED_SYSTEM: that tells the user to
+	// retry, while the user's next action is to answer the recovered
+	// question card, which resumes the turn.
+	DetailLostInputRecovered = "lost_input_recovered"
 	// ErrCodeEmptyCompletion is the zero-part turn with NO observed
 	// error record and NO abort: the provider returned nothing (the
 	// 2026-12-13 empty-200 gateway shape). Split from provider_error

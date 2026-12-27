@@ -28,4 +28,11 @@ describe("turn outcome taxonomy", () => {
   it("an unknown code still renders as a failure, with no invented advice", () => {
     expect(turnOutcome("something_new")).toEqual({ code: "", label: "Turn failed", hint: "" });
   });
+
+  it("a reaper-recovered turn (interrupted_awaiting_input, lost_input_recovered) points at the question card, never Retry", () => {
+    const o = turnOutcome("interrupted_awaiting_input");
+    expect(o.hint).toMatch(/answer the question/i);
+    expect(o.hint).not.toMatch(/retry/i);
+    expect(o.label).not.toMatch(/failed/i);
+  });
 });
