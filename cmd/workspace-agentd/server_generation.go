@@ -160,7 +160,6 @@ func reverifyServerGenerationWhileV1(ctx context.Context, client *OpenCodeClient
 // against the now-resolved generation.
 func resolveServerGeneration(ctx context.Context, client *OpenCodeClient, lg *zap.Logger, onFlip func()) {
 	pinServerGenerationWhenKnown(ctx, client, lg)
-	if reverifyServerGenerationWhileV1(ctx, client, lg) && onFlip != nil {
-		onFlip()
-	}
+	reverifyServerGenerationWhileV1(ctx, client, lg) // REVERT DEMO (#2569): the flip runs no sweep
+	_ = onFlip
 }
