@@ -227,7 +227,7 @@ type RouterConfig struct {
 	// cluster-internal GET
 	// /api/v1/internal/workspaces/:workspaceID/board-pending endpoint the
 	// controller polls to drive the idle-suspend BOARD VETO
-	// (tsk-fuzzy-whistle-recants): pending non-terminal rows veto the
+	// (tsk-fuzzy-whistle-recants): pending board rows veto the
 	// AUTOMATIC idle-suspend. Same auth contract as
 	// InternalOrgStatusHandler (mandatory X-Internal-Token, fail-closed 403
 	// when unset). Returns pending-work counts only — never secrets, never

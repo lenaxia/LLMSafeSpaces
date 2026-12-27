@@ -1355,6 +1355,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		log,
 		cfg.Terminal.AllowedOrigins,
 	)
+	if proxyHandler != nil {
+		terminalHandler.SetActivityRecorder(proxyHandler)
+	}
 
 	// Epic 66: Dev Preview handler (authenticated HTTP/WS tunnel to dev servers).
 	// The ProxyHandler implements WorkspacePasswordProvider, so the dev-preview
@@ -1369,6 +1372,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			log,
 			devPreviewConfigFromSettings(ctx, instanceSettings, log),
 		)
+		devPreviewHandler.SetActivityRecorder(proxyHandler)
 	}
 
 	// Epic 66 Phase 1: per-workspace preview origins. Wraps the SAME
@@ -2357,6 +2361,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// route is unregistered and the controller's 404 contract
 			// decodes as an empty board (pre-fix semantics).
 			internalBoardPendingHandler = handlers.NewInternalBoardPendingHandler(boardSvc)
+			// Settings audit S3 / F6: max-active eviction bypasses the
+			// controller's idle veto (explicit Spec.Suspend), so it ranks
+			// candidates by the same pending-work answer itself.
+			if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+				wsSvc.SetBoardPendingReader(boardSvc)
+			}
 			go func() {
 				for {
 					select {

@@ -195,14 +195,28 @@ A specific, recoverable case: the pod disappeared but the PVC and configuration 
 
 ## Auto-suspend
 
-When `autoSuspend.enabled: true` (default), the controller watches for idle periods:
+When `autoSuspend.enabled: true` (default), the controller checks idleness on every `Active` reconcile. An Active workspace requeues every 15s (`requeueActive`); the timer is evaluated on that cadence, not on a timeout-scaled requeue. The logic lives in `controller/internal/workspace/phase_active.go` and `idle_suspend_veto.go`.
 
-1. On each `Active` reconcile, compute remaining idle time.
-2. Requeue at `idleTimeoutSeconds * 0.8` from last activity (scales with the timeout, not a fixed poll).
-3. If `time.Since(lastActivityAt) > idleTimeoutSeconds`, transition to `Suspending`.
-4. **Race guard:** immediately before deleting the pod, re-read the freshest activity. If activity arrived after the requeue trigger, cancel the suspend.
+1. **Idle clock.** The clock starts at the `llmsafespaces.dev/last-activity-at` annotation (falling back to the deprecated `status.lastActivityAt`). A workspace with neither, such as one created over the API and driven only by the board, triggers or workflows, starts the clock at its `creationTimestamp`.
+2. **Not yet idle.** If `now - clockStart <= idleTimeoutSeconds` (≤0 means 86400), nothing happens. Any lingering `IdleSuspendDeferred` condition is cleared.
+3. **Past the timeout,** the controller checks for reasons to defer, in order:
+   - **Busy agent session.** `status.sessions` (mirrored from agentd `/v1/statusz` every 60s) reports a session `busy`. The mirror is trusted only while the statusz poll is succeeding (`statuszConsecutiveFailures == 0`). This covers long human turns and unattended board, workflow and trigger turns.
+   - **Pending board work** (when `--api-service-url` is wired): claimable `backlog` rows under an active epic, `in_progress` rows, and `in_review` rows holding a live reviewer claim, in non-archived, unpaused projects targeting the workspace (`pkg/board/pending_counts.go`). `failed` rows, unclaimed `in_review` rows, paused rows, epics and projects, and archived projects do not defer.
+   - **Board answer unavailable.** The suspend is deferred (fail toward defer).
+4. **Deferral.** The cause is recorded on the `IdleSuspendDeferred` condition (reasons `AgentSessionBusy`, `PendingBoardWork`, `SourceUnavailable`) and in an edge-triggered Event. The condition's `lastTransitionTime` marks the start of the deferral. It is kept while the condition stays `True`, including when the cause changes.
+5. **Max-age.** A deferral older than `--idle-suspend-max-deferral` (Helm `controller.idleSuspendMaxDeferral`, default 24h) suspends anyway and emits an `IdleSuspendDeferralExpired` Event. The board resumes the workspace through `EnsureActive` when it next dispatches.
+6. Otherwise the workspace transitions to `Suspending`. There is no re-read of activity before the pod is deleted. The suspend path does not wait for busy sessions; the pod's termination grace (default 40s) bounds agentd's drain.
 
-Activity is recorded by the proxy handler on each proxied request and flushed to the `llmsafespaces.dev/last-activity-at` annotation at most once per 60s (batched, `RetryOnConflict` with 3-attempt backoff, strategic merge patch on only the annotation to minimize conflict surface).
+**Activity writers.** The API's `ActivityTracker` records activity in memory and flushes it to the annotation every 60s (merge patch on the annotation only). It is fed by specific handlers, not by every proxied request:
+- the chat send paths (`/prompt`, `/queue` on delivery, sync `/message`);
+- session reads and actions: history, get, abort and delete;
+- question and permission reads and replies;
+- web terminal input frames, at most once per 30s per connection;
+- path-based dev-preview requests (`/workspaces/:id/dev-preview/...`, behind auth and workspace access).
+
+Resume paths (`ActivateWorkspace`, and `EnsureActive` on a Suspended or Failed workspace) also stamp the annotation. SSE streams, background polls and preview-origin host traffic do not record activity. Because of the batched flush, activity becomes visible to the controller up to ~60s late.
+
+**Other suspend paths do not consult these deferrals.** These are an explicit owner suspend (`spec.suspend`), org suspension, `spec.timeout`, and max-active eviction. Max-active eviction (`api/internal/services/workspace/max_active.go`) ranks candidates by the same board answer instead. It evicts workspaces with no board work first, then those with backlog only, then those with a live claim (or an unknown answer). Within a rank, the stalest goes first.
 
 If `ttlSecondsAfterSuspended > 0`, the reconciler also requeues for suspended workspaces and transitions to `Terminating` when the TTL expires — automatic garbage collection of stale workspaces.
 

@@ -54,17 +54,16 @@ func (s *stubBoardPendingClient) GetBoardPendingWork(context.Context, string) (*
 	return s.counts, s.ok
 }
 
-// incidentCounts is the b7e9c337 board at suspend time: six pending rows
-// (four backlog, one re-queued in_progress, one failed terminus) across two
+// incidentCounts is the b7e9c337 board at suspend time as the narrowed
+// count reports it (settings audit S3): five pending rows (four backlog, one
+// re-queued in_progress; the failed terminus no longer counts) across two
 // projects targeting the workspace — and zero live sessions, zero live
 // leases (the rows were between claim cycles).
 func incidentCounts() *BoardPendingWork {
 	return &BoardPendingWork{
-		Total:        6,
+		Total:        5,
 		Backlog:      4,
 		InProgress:   1,
-		InReview:     0,
-		Failed:       1,
 		PendingInput: 0,
 		Projects:     2,
 	}
@@ -146,16 +145,15 @@ func TestIdleSuspendDeferredByPendingBoardWork(t *testing.T) {
 	require.NotNil(t, cond, "IdleSuspendDeferred condition must be set")
 	require.Equal(t, "True", cond.Status)
 	require.Equal(t, string(v1.ReasonIdleSuspendDeferredByBoardWork), cond.Reason)
-	require.Contains(t, cond.Message, "6 pending row(s)")
+	require.Contains(t, cond.Message, "5 pending row(s)")
 	require.Contains(t, cond.Message, "4 backlog")
 	require.Contains(t, cond.Message, "1 in_progress")
-	require.Contains(t, cond.Message, "1 failed")
 	require.Contains(t, cond.Message, "2 project(s)")
 
 	events := drainEvents(r)
 	require.Len(t, events, 1, "the veto emits one edge-triggered event")
 	require.Contains(t, events[0], "IdleSuspendDeferred")
-	require.Contains(t, events[0], "6 pending row(s)")
+	require.Contains(t, events[0], "5 pending row(s)")
 }
 
 // TestIdleSuspendProceedsOnEmptyBoard is the pin's control arm (deliverable
@@ -254,12 +252,12 @@ func TestIdleSuspendDeferralConditionIsEdgeTriggered(t *testing.T) {
 
 	// Counts changed (a backlog row got granted) ⇒ re-surface with the new
 	// numbers immediately.
-	r.BoardPendingClient = &stubBoardPendingClient{counts: &BoardPendingWork{Total: 5, Backlog: 3, InProgress: 1, Failed: 1, Projects: 2}, ok: true}
+	r.BoardPendingClient = &stubBoardPendingClient{counts: &BoardPendingWork{Total: 4, Backlog: 3, InProgress: 1, Projects: 2}, ok: true}
 	_, err = r.handleActive(context.Background(), ws)
 	require.NoError(t, err)
 	third := idleSuspendDeferredCondition(ws)
 	require.NotNil(t, third)
-	require.Contains(t, third.Message, "5 pending row(s)",
+	require.Contains(t, third.Message, "4 pending row(s)",
 		"the surface must track the live counts, not the first observation")
 	require.Len(t, drainEvents(r), 1, "a changed deferral re-emits exactly one event")
 }
