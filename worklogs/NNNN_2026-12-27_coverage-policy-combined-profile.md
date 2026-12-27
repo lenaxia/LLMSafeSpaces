@@ -69,6 +69,16 @@ Make CI coverage measure what the tests actually exercise, then gate on it:
 - The initial group floors come from `covgate ratchet --initial` over that run's summary: `min(audit target, measured − 2)`.
 - `total.stmt` was put back to **68**, the story's number. `--initial` would have raised it to 77.2, and the first monthly ratchet will do that anyway.
 
+### Review round 0 (two findings)
+
+- **Unreadable delta base.** `covgate delta` now treats a base summary that fails to load the same way as a missing one. That covers a future `SummaryVersion` bump and corrupt JSON: the delta is reported but not enforced, and the comment gives the reason. Before this change it exited 2, which would have turned every PR's delta job red for the artifact's 90-day retention.
+- **CLI exit codes.** `cmd/covgate/main_test.go` builds and runs the binary. It pins:
+  - `report --require` failing when a required lane has no profile (an optional absent lane is fine);
+  - `gate` exiting 1 below a floor and 0 at the floor, and `--total-only`;
+  - `delta` exiting 1 on a touched drop, 0 on an untouched drop or no base, and 0 on an unreadable base.
+
+  `TestDelta_DegradedOnUnreadableBase` was confirmed to fail against the previous `main.go`.
+
 ## Key Decisions
 
 - **The coverage lanes re-run the gating lanes' commands instead of making those lanes emit profiles in place.** Artifacts cannot be combined across workflows in a way that gates a PR: `workflow_run` checks attach to the default branch, not the PR head. Both gating workflows are also path-gated, and a skipped PG lane would make `pkg/board` read 16% again. Reading the commands from the workflow files at run time keeps the measured set identical to the gating set by construction. `TestRepoLanes_RewriteCleanly` fails in the `-short` lane if a future step takes a shape the rewrite refuses. Cost: one extra PG run (~10 min) and one extra envtest run (~6 min) per PR, both off the critical path.
@@ -111,7 +121,7 @@ None.
 - `.gitignore`
 - `CHANGELOG.md`
 - `Makefile`
-- `cmd/covgate/main.go` (new)
+- `cmd/covgate/main.go`, `cmd/covgate/main_test.go` (new)
 - `docs/contributing/{testing,index,development}.md`
 - `hack/coverage-lane.sh`, `hack/coverage-base.sh` (new)
 - `pkg/covgate/{profile,report,policy,gate,lanes,render}.go`, `pkg/covgate/covgate_test.go` (new)

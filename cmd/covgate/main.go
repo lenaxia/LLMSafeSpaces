@@ -319,13 +319,22 @@ func cmdDelta(args []string) error {
 		}
 		return os.WriteFile(*mdOut, []byte(s), 0o644)
 	}
-	if *baseFile == "" {
+	var base *covgate.Summary
+	if *baseFile != "" {
+		// An unreadable base (a SummaryVersion bump, a corrupt artifact)
+		// degrades exactly like a missing one: the delta is reported, not
+		// enforced. Failing here would redden every PR for the artifact's
+		// whole retention window.
+		b, err := covgate.LoadSummary(*baseFile)
+		if err != nil {
+			*note = fmt.Sprintf("the base summary could not be read (%v)", err)
+		} else {
+			base = b
+		}
+	}
+	if base == nil {
 		fmt.Printf("::warning title=Coverage delta::base coverage unavailable (%s); the per-package delta is not enforced on this run\n", *note)
 		return write(covgate.RenderDelta(nil, nil, nil, pr, pol, *note))
-	}
-	base, err := covgate.LoadSummary(*baseFile)
-	if err != nil {
-		return err
 	}
 	changed, err := optLines(*changedFile)
 	if err != nil {
