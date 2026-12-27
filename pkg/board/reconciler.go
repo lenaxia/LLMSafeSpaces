@@ -998,7 +998,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// #2535 fix: txQ{tx} rides this transaction's own connection
 	// instead of a second acquire from the same board pool this
 	// Begin() already holds a connection on.
-	v3Active, v3Rows, v2Victims := s.ladderV3PartitionQ(ctx, txQ{tx}, victims)
+	v3Active, v3Rows, v2Victims := s.ladderV3PartitionQ(ctx, s.q(), victims)
 
 	// --- the seamless-lease ladder (000050) ------------------------------
 	// Observe FIRST; the wall-clock reclaim below is the fallback for
