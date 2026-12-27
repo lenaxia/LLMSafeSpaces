@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Michael Kao
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package handlers
+package githubrunner
 
 import (
 	"bytes"
@@ -10,14 +10,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// ghActionsDispatcher implements buildDispatcher by calling the GitHub
-// Actions API (workflow_dispatch endpoint). Production implementation.
+// ghActionsDispatcher calls the GitHub Actions API (workflow_dispatch
+// endpoint). Moved verbatim from handlers/imagefactory_dispatcher.go
+// (image-factory story S3); the only changes are the per-instance API base
+// URL and clock (both were package globals / time.Now) and status errors
+// that keep their text but carry the status for classification.
 //
 // Authentication: uses a GitHub App (not a PAT). The App credentials
 // (appID + privateKey) are used to mint a short-lived JWT, which is
@@ -32,6 +36,10 @@ type ghActionsDispatcher struct {
 	workflowID string
 	ref        string
 	client     *http.Client
+	// apiBase is the GitHub API origin ("https://api.github.com").
+	apiBase string
+	// now is the clock (token-cache expiry and JWT claims).
+	now func() time.Time
 
 	// Cached installation token (avoids re-minting on every dispatch).
 	// Protected by tokenMu — concurrent dispatches must not race on the cache.
@@ -40,12 +48,21 @@ type ghActionsDispatcher struct {
 	cachedTokenExp time.Time
 }
 
-// NewGHActionsDispatcher constructs a production dispatcher. The appID
+// newGHActionsDispatcher constructs a production dispatcher. The appID
 // and privateKey are the GitHub App credentials. The ref parameter is
 // the git ref to dispatch against (e.g. "main", "master").
-func NewGHActionsDispatcher(appID, privateKey, owner, repo, workflowID, ref string) buildDispatcher {
+func newGHActionsDispatcher(appID, privateKey, owner, repo, workflowID, ref, apiBase string, client *http.Client, now func() time.Time) *ghActionsDispatcher {
 	if ref == "" {
 		ref = "main"
+	}
+	if apiBase == "" {
+		apiBase = defaultAPIBase
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	if now == nil {
+		now = time.Now
 	}
 	return &ghActionsDispatcher{
 		appID:      appID,
@@ -54,19 +71,57 @@ func NewGHActionsDispatcher(appID, privateKey, owner, repo, workflowID, ref stri
 		repo:       repo,
 		workflowID: workflowID,
 		ref:        ref,
-		client:     &http.Client{Timeout: 15 * time.Second},
+		client:     client,
+		apiBase:    apiBase,
+		now:        now,
 	}
 }
 
-// dispatchURL is the format string for the GH Actions workflow_dispatch
-// endpoint. Overridable in tests.
-var dispatchURL = "https://api.github.com/repos/%s/%s/actions/workflows/%s/dispatches"
+// defaultAPIBase is the GitHub API base URL.
+const defaultAPIBase = "https://api.github.com"
 
-// cancelURL is the runs-cancel endpoint (var for test injection).
-var cancelURL = "https://api.github.com/repos/%s/%s/actions/runs/%d/cancel"
+func (d *ghActionsDispatcher) base() string {
+	if d.apiBase == "" {
+		return defaultAPIBase
+	}
+	return strings.TrimRight(d.apiBase, "/")
+}
 
-// ghBaseURL is the GitHub API base URL. Overridable in tests.
-var ghBaseURL = "https://api.github.com"
+func (d *ghActionsDispatcher) clock() time.Time {
+	if d.now == nil {
+		return time.Now()
+	}
+	return d.now()
+}
+
+// dispatchRequest is the input to the GH Actions workflow_dispatch. Mirrors
+// the dispatch contract in design/0046 "Build dispatch contract".
+type dispatchRequest struct {
+	BuildID       string
+	CallbackURL   string
+	CallbackToken string
+	Hash          string
+	BaseName      string
+	BaseVersion   string
+	Architectures []string
+	Dockerfile    string
+}
+
+// statusError is an unexpected GitHub API status. Its text is exactly
+// today's ("unexpected status %d: %s"); the status and headers let the
+// provider classify it (error taxonomy, design §3.3).
+type statusError struct {
+	code   int
+	body   string
+	header http.Header
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("unexpected status %d: %s", e.code, e.body) }
+
+func newStatusError(resp *http.Response) *statusError {
+	raw, _ := io.ReadAll(resp.Body)
+	return &statusError{code: resp.StatusCode, body: string(raw), header: resp.Header.Clone()}
+}
 
 type ghDispatchPayload struct {
 	Ref    string            `json:"ref"`
@@ -79,7 +134,7 @@ func (d *ghActionsDispatcher) Dispatch(ctx context.Context, req dispatchRequest)
 		return 0, fmt.Errorf("gh dispatch: get token: %w", err)
 	}
 
-	url := fmt.Sprintf(dispatchURL, d.owner, d.repo, d.workflowID)
+	url := fmt.Sprintf("%s/repos/%s/%s/actions/workflows/%s/dispatches", d.base(), d.owner, d.repo, d.workflowID)
 
 	payload := ghDispatchPayload{
 		Ref: d.ref,
@@ -118,8 +173,7 @@ func (d *ghActionsDispatcher) Dispatch(ctx context.Context, req dispatchRequest)
 	// GitHub's workflow_dispatch endpoint returns 204 No Content on success
 	// (not 201 Created). Accept either as success to be robust to API changes.
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-		raw, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("gh dispatch: unexpected status %d: %s", resp.StatusCode, string(raw))
+		return 0, fmt.Errorf("gh dispatch: %w", newStatusError(resp))
 	}
 
 	return 0, nil
@@ -138,7 +192,7 @@ func (d *ghActionsDispatcher) Cancel(ctx context.Context, ghRunID int64) error {
 	if err != nil {
 		return fmt.Errorf("gh cancel: get token: %w", err)
 	}
-	url := fmt.Sprintf(cancelURL, d.owner, d.repo, ghRunID)
+	url := fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/cancel", d.base(), d.owner, d.repo, ghRunID)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, nil)
 	if err != nil {
 		return fmt.Errorf("gh cancel: request: %w", err)
@@ -153,8 +207,7 @@ func (d *ghActionsDispatcher) Cancel(ctx context.Context, ghRunID int64) error {
 	defer func() { _ = resp.Body.Close() }()
 	// 202 Accepted = cancellation queued; 409 = already completed.
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusConflict {
-		raw, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("gh cancel: unexpected status %d: %s", resp.StatusCode, string(raw))
+		return fmt.Errorf("gh cancel: %w", newStatusError(resp))
 	}
 	return nil
 }
@@ -169,7 +222,7 @@ func (d *ghActionsDispatcher) getInstallationToken(ctx context.Context) (string,
 	d.tokenMu.Unlock()
 
 	// Check cache (50-minute window).
-	if cached != "" && time.Now().Before(exp) {
+	if cached != "" && d.clock().Before(exp) {
 		return cached, nil
 	}
 
@@ -193,7 +246,7 @@ func (d *ghActionsDispatcher) getInstallationToken(ctx context.Context) (string,
 
 	d.tokenMu.Lock()
 	d.cachedToken = token
-	d.cachedTokenExp = time.Now().Add(50 * time.Minute)
+	d.cachedTokenExp = d.clock().Add(50 * time.Minute)
 	d.tokenMu.Unlock()
 
 	return token, nil
@@ -206,7 +259,7 @@ func (d *ghActionsDispatcher) mintAppJWT() (string, error) {
 		return "", fmt.Errorf("parse private key: %w", err)
 	}
 
-	now := time.Now()
+	now := d.clock()
 	claims := jwt.RegisteredClaims{
 		IssuedAt:  jwt.NewNumericDate(now.Add(-60 * time.Second)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(10 * time.Minute)),
@@ -219,7 +272,7 @@ func (d *ghActionsDispatcher) mintAppJWT() (string, error) {
 
 // getInstallationID finds the App's installation on the owner/repo.
 func (d *ghActionsDispatcher) getInstallationID(ctx context.Context, appJWT string) (int64, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/installation", ghBaseURL, d.owner, d.repo)
+	url := fmt.Sprintf("%s/repos/%s/%s/installation", d.base(), d.owner, d.repo)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return 0, err
@@ -235,8 +288,7 @@ func (d *ghActionsDispatcher) getInstallationID(ctx context.Context, appJWT stri
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, string(raw))
+		return 0, newStatusError(resp)
 	}
 
 	var installation struct {
@@ -251,7 +303,7 @@ func (d *ghActionsDispatcher) getInstallationID(ctx context.Context, appJWT stri
 // createInstallationToken exchanges the App JWT for an installation
 // access token (the token used for API calls as the App).
 func (d *ghActionsDispatcher) createInstallationToken(ctx context.Context, appJWT string, installID int64) (string, error) {
-	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", ghBaseURL, installID)
+	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", d.base(), installID)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, nil)
 	if err != nil {
 		return "", err
@@ -267,8 +319,7 @@ func (d *ghActionsDispatcher) createInstallationToken(ctx context.Context, appJW
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusCreated {
-		raw, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("unexpected status %d: %s", resp.StatusCode, string(raw))
+		return "", newStatusError(resp)
 	}
 
 	var tokenResp struct {

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Michael Kao
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package handlers
+package githubrunner
 
 import (
 	"context"
@@ -45,9 +45,7 @@ func TestGHActionsDispatcher_Dispatch_Success(t *testing.T) {
 		cachedToken:    "fake-installation-token",
 		cachedTokenExp: time.Now().Add(1 * time.Hour),
 	}
-	oldURL := dispatchURL
-	dispatchURL = srv.URL + "/repos/%s/%s/actions/workflows/%s/dispatches"
-	defer func() { dispatchURL = oldURL }()
+	d.apiBase = srv.URL
 
 	_, err := d.Dispatch(context.Background(), dispatchRequest{
 		BuildID:       "build-1",
@@ -77,9 +75,7 @@ func TestGHActionsDispatcher_Dispatch_Accepts201(t *testing.T) {
 		cachedToken:    "tok",
 		cachedTokenExp: time.Now().Add(1 * time.Hour),
 	}
-	oldURL := dispatchURL
-	dispatchURL = srv.URL + "/repos/%s/%s/actions/workflows/%s/dispatches"
-	defer func() { dispatchURL = oldURL }()
+	d.apiBase = srv.URL
 
 	_, err := d.Dispatch(context.Background(), dispatchRequest{Dockerfile: "FROM x\n"})
 	require.NoError(t, err, "201 Created must be accepted as success")
@@ -103,9 +99,7 @@ func TestGHActionsDispatcher_Dispatch_GHError(t *testing.T) {
 		cachedToken:    "fake-installation-token",
 		cachedTokenExp: time.Now().Add(1 * time.Hour),
 	}
-	oldURL := dispatchURL
-	dispatchURL = srv.URL + "/repos/%s/%s/actions/workflows/%s/dispatches"
-	defer func() { dispatchURL = oldURL }()
+	d.apiBase = srv.URL
 
 	_, err := d.Dispatch(context.Background(), dispatchRequest{
 		BuildID: "b", Dockerfile: "FROM x\n",
@@ -122,7 +116,6 @@ func TestJoinArchs(t *testing.T) {
 }
 
 func TestGHActionsDispatcher_TokenCaching(t *testing.T) {
-	// NOT t.Parallel() — overrides ghBaseURL global.
 	t.Parallel()
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,9 +142,7 @@ func TestGHActionsDispatcher_TokenCaching(t *testing.T) {
 		ref:        "main",
 		client:     srv.Client(),
 	}
-	oldGH := ghBaseURL
-	ghBaseURL = srv.URL
-	defer func() { ghBaseURL = oldGH }()
+	d.apiBase = srv.URL
 
 	// First call: mints token (2 API calls: installation + access_token)
 	token1, err := d.getInstallationToken(context.Background())
@@ -195,7 +186,6 @@ LPxUGo39LjLnfvu6VboF
 -----END PRIVATE KEY-----`
 
 func TestGHActionsDispatcher_GetInstallationID_NotFound(t *testing.T) {
-	// NOT t.Parallel() — overrides ghBaseURL global.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -209,9 +199,7 @@ func TestGHActionsDispatcher_GetInstallationID_NotFound(t *testing.T) {
 		repo:       "repo",
 		client:     srv.Client(),
 	}
-	oldGH := ghBaseURL
-	ghBaseURL = srv.URL
-	defer func() { ghBaseURL = oldGH }()
+	d.apiBase = srv.URL
 
 	jwt, err := d.mintAppJWT()
 	require.NoError(t, err)
@@ -221,7 +209,6 @@ func TestGHActionsDispatcher_GetInstallationID_NotFound(t *testing.T) {
 }
 
 func TestGHActionsDispatcher_CreateInstallationToken_Unauthorized(t *testing.T) {
-	// NOT t.Parallel() — overrides ghBaseURL global.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, `{"message":"Forbidden"}`)
@@ -233,9 +220,7 @@ func TestGHActionsDispatcher_CreateInstallationToken_Unauthorized(t *testing.T) 
 		privateKey: testRSAKey,
 		client:     srv.Client(),
 	}
-	oldGH := ghBaseURL
-	ghBaseURL = srv.URL
-	defer func() { ghBaseURL = oldGH }()
+	d.apiBase = srv.URL
 
 	jwt, err := d.mintAppJWT()
 	require.NoError(t, err)
@@ -302,10 +287,8 @@ func TestGHActionsDispatcher_Cancel_Accepted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldCU := cancelURL
-	cancelURL = srv.URL + "/repos/%s/%s/actions/runs/%d/cancel"
-	defer func() { cancelURL = oldCU }()
 	d := &ghActionsDispatcher{owner: "owner", repo: "repo", client: srv.Client(), cachedToken: "tok", cachedTokenExp: time.Now().Add(time.Hour)}
+	d.apiBase = srv.URL
 	require.NoError(t, d.Cancel(context.Background(), 4242))
 }
 
@@ -316,10 +299,8 @@ func TestGHActionsDispatcher_Cancel_AlreadyCompleted_409_IsSuccess(t *testing.T)
 	}))
 	defer srv.Close()
 
-	oldCU := cancelURL
-	cancelURL = srv.URL + "/repos/%s/%s/actions/runs/%d/cancel"
-	defer func() { cancelURL = oldCU }()
 	d := &ghActionsDispatcher{owner: "owner", repo: "repo", client: srv.Client(), cachedToken: "tok", cachedTokenExp: time.Now().Add(time.Hour)}
+	d.apiBase = srv.URL
 	require.NoError(t, d.Cancel(context.Background(), 4242))
 }
 
@@ -330,10 +311,8 @@ func TestGHActionsDispatcher_Cancel_UnexpectedStatus_Errors(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldCU := cancelURL
-	cancelURL = srv.URL + "/repos/%s/%s/actions/runs/%d/cancel"
-	defer func() { cancelURL = oldCU }()
 	d := &ghActionsDispatcher{owner: "owner", repo: "repo", client: srv.Client(), cachedToken: "tok", cachedTokenExp: time.Now().Add(time.Hour)}
+	d.apiBase = srv.URL
 	err := d.Cancel(context.Background(), 4242)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "403")

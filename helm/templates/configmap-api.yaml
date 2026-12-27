@@ -122,6 +122,13 @@ data:
     {{- end }}
     {{- if .Values.imageFactory }}
     imageFactory:
+      {{- with .Values.imageFactory.provider }}
+      provider: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.imageFactory.providers }}
+      providers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imageFactory.imageRepo }}
       imageRepo: {{ . | quote }}
       {{- end }}
