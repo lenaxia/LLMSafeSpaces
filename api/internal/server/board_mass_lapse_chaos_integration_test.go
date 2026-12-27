@@ -145,7 +145,13 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	defer pool.Close()
 
 	cfg := board.EngineConfig{
-		AttemptsCap:        1000, // the victims are re-claimed every sweep — never exhaust
+		AttemptsCap: 1000, // the victims are re-claimed every sweep — never exhaust
+		// The probes' start/rearm routes claim bystander tasks every
+		// round; the claim caps must never be what stops a victim from
+		// being re-claimed for the next lapse.
+		UserClaimCap:       1000,
+		GlobalClaimCap:     1000,
+		WorkerCap:          1000,
 		LadderV3:           sh.ladderV3,
 		LeaseDuration:      200 * time.Millisecond,
 		NudgeMeasureWindow: 200 * time.Millisecond,
@@ -168,7 +174,7 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 			VALUES ($1, now() - interval '1 hour', 'agentd-dead-pod', $2)`, victimWS, massLapseVictims)
 	}
 	require.NoError(t, err)
-	vp, err := seedSvc.CreateProject(ctx, owner, board.ProjectInput{Name: "victims-" + sh.name, TargetWorkspaceID: victimWS, WorkerSlots: massLapseVictims, Tags: []string{}}, "")
+	vp, err := seedSvc.CreateProject(ctx, owner, board.ProjectInput{Name: "victims-" + sh.name, TargetWorkspaceID: victimWS, WorkerSlots: 1000, Tags: []string{}}, "")
 	require.NoError(t, err)
 	ve := seedMassLapseEpic(t, seedSvc, seedPool, owner, vp.ID)
 	for i := 0; i < massLapseVictims; i++ {
@@ -184,7 +190,18 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	gen := 0
 	lapseAll := func() int {
 		gen++
-		for i := 0; i < massLapseVictims; i++ {
+		if gen > 1 {
+			// A fresh batch of 8 per cycle: the previous batch's rows
+			// move through the ladder (nudged, reclaimed, cooled down)
+			// and are swept again as they lapse, but every sweep must
+			// see at least 8 workers that just lost their pod.
+			for i := 0; i < massLapseVictims; i++ {
+				_, err := seedSvc.CreateTask(ctx, owner, ve, "", board.TaskInput{Title: fmt.Sprintf("victim-%d-%d", gen, i), Description: "mass lapse",
+					Tags: []string{}, AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
+				require.NoError(t, err)
+			}
+		}
+		for i := 0; i < 2*massLapseVictims; i++ {
 			c, err := seedSvc.ClaimNext(ctx, fmt.Sprintf("worker-%d-%d", gen, i), victimWS)
 			if err != nil || c == nil || c.Task == nil {
 				break
@@ -222,25 +239,38 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	require.NotEmpty(t, routes)
 
 	bystanderWS := seedMassLapseWorkspace(t, seedPool, "bystander")
-	round := func(collect func(rt gin.RouteInfo, code int, took time.Duration, answered bool)) {
-		fx := seedMassLapseBystander(t, seedSvc, seedPool, owner, bystanderWS)
+	// round may run on the prober goroutine: it returns errors instead
+	// of calling require (FailNow is only legal on the test goroutine).
+	round := func(collect func(rt gin.RouteInfo, code int, took time.Duration, answered bool)) error {
+		fx, err := seedMassLapseBystander(seedSvc, seedPool, owner, bystanderWS)
+		if err != nil {
+			return err
+		}
 		for _, rt := range routes {
-			method, path, body := massLapseRequest(t, rt, fx)
+			method, path, body, err := massLapseRequest(rt, fx)
+			if err != nil {
+				return err
+			}
 			code, took, answered := massLapseCall(r, method, path, body)
 			collect(rt, code, took, answered)
 		}
+		return nil
 	}
 
 	// Baseline on a quiet pool: the 5xx a route renders with no load at
 	// all (a template the handler rejects as a server error) is not the
 	// sweep's doing.
 	baseline5xx := map[string]bool{}
-	round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
-		require.True(t, answered, "quiet baseline: %s %s did not answer within %s", rt.Method, rt.Path, massLapseRouteBound)
+	var quietSlow []string
+	require.NoError(t, round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
+		if !answered {
+			quietSlow = append(quietSlow, rt.Method+" "+rt.Path)
+		}
 		if code >= 500 {
 			baseline5xx[rt.Method+" "+rt.Path] = true
 		}
-	})
+	}))
+	require.Empty(t, quietSlow, "quiet baseline: these routes did not answer within %s with no load at all", massLapseRouteBound)
 
 	// --- chaos: repeated sweeps of 8 simultaneous lapses ----------------
 	var (
@@ -251,6 +281,12 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	)
 	stopProbe := make(chan struct{})
 	probeDone := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() { close(stopProbe) })
+		<-probeDone
+	}
+	defer stop() // a failing require below must not leave the prober running past the test
 	go func() {
 		defer close(probeDone)
 		for {
@@ -259,7 +295,7 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 				return
 			default:
 			}
-			round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
+			err := round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
 				key := rt.Method + " " + rt.Path
 				mu.Lock()
 				defer mu.Unlock()
@@ -273,6 +309,12 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 					failures = append(failures, fmt.Sprintf("%s: %d after %s (quiet baseline was not 5xx)", key, code, took.Round(time.Millisecond)))
 				}
 			})
+			if err != nil {
+				mu.Lock()
+				failures = append(failures, "probe round: "+err.Error())
+				mu.Unlock()
+				return
+			}
 			rounds.Add(1)
 		}
 	}()
@@ -282,7 +324,7 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	firstSweepNudges := int64(-1)
 	for i := 0; i < massLapseSweeps || rounds.Load() < massLapseMinRounds; i++ {
 		n := lapseAll()
-		require.Equal(t, massLapseVictims, n, "sweep %d must start with all %d victims lapsed", i, massLapseVictims)
+		require.GreaterOrEqual(t, n, massLapseVictims, "sweep %d must start with at least %d lapsed victims", i, massLapseVictims)
 		before := nudger.n.Load()
 		_, err := recon.Sweep(sweepCtx)
 		require.NoError(t, err, "sweep %d", i)
@@ -293,8 +335,7 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 			t.Fatalf("the prober completed only %d rounds in %d sweeps", rounds.Load(), i)
 		}
 	}
-	close(stopProbe)
-	<-probeDone
+	stop()
 
 	if sh.name == "sessions_gone" {
 		require.Equal(t, int64(massLapseVictims), firstSweepNudges,
@@ -353,8 +394,7 @@ type massLapseFixture struct{ project, epic, task, task2 string }
 // massLapseRequest renders one route against the round's fixtures.
 // Every path parameter must have a template, so a new board route with
 // a new parameter fails here instead of going unprobed.
-func massLapseRequest(t *testing.T, rt gin.RouteInfo, fx massLapseFixture) (method, path, body string) {
-	t.Helper()
+func massLapseRequest(rt gin.RouteInfo, fx massLapseFixture) (method, path, body string, err error) {
 	segs := strings.Split(rt.Path, "/")
 	for i, s := range segs {
 		if !strings.HasPrefix(s, ":") {
@@ -372,7 +412,7 @@ func massLapseRequest(t *testing.T, rt gin.RouteInfo, fx massLapseFixture) (meth
 		case s == ":subId":
 			segs[i] = uuid.New().String()
 		default:
-			t.Fatalf("board route %s %s has path parameter %s with no request template in massLapseRequest", rt.Method, rt.Path, s)
+			return "", "", "", fmt.Errorf("board route %s %s has path parameter %s with no request template in massLapseRequest", rt.Method, rt.Path, s)
 		}
 	}
 	path = strings.Join(segs, "/")
@@ -384,7 +424,7 @@ func massLapseRequest(t *testing.T, rt gin.RouteInfo, fx massLapseFixture) (meth
 	case http.MethodPost, http.MethodPut, http.MethodPatch:
 		body = `{}`
 	}
-	return rt.Method, path, body
+	return rt.Method, path, body, nil
 }
 
 // massLapseCall serves one request with the bound. A request that has
@@ -480,18 +520,29 @@ func seedMassLapseEpic(t *testing.T, svc *board.Service, pool *pgxpool.Pool, own
 
 // seedMassLapseBystander mints one round's fixtures in their own
 // workspace/project: the routes' writes (archive, delete, pause …) land
-// here, never on the victims.
-func seedMassLapseBystander(t *testing.T, svc *board.Service, pool *pgxpool.Pool, owner board.Actor, ws string) massLapseFixture {
-	t.Helper()
+// here, never on the victims. Runs on the prober goroutine: errors, not
+// require.
+func seedMassLapseBystander(svc *board.Service, pool *pgxpool.Pool, owner board.Actor, ws string) (massLapseFixture, error) {
 	ctx := context.Background()
 	p, err := svc.CreateProject(ctx, owner, board.ProjectInput{Name: "bystander-" + uuid.New().String()[:8], TargetWorkspaceID: ws, Tags: []string{}}, "")
-	require.NoError(t, err)
-	e := seedMassLapseEpic(t, svc, pool, owner, p.ID)
-	mk := func(title string) string {
-		tk, err := svc.CreateTask(ctx, owner, e, "", board.TaskInput{Title: title, Description: "bystander", Tags: []string{},
-			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
-		require.NoError(t, err)
-		return tk.ID
+	if err != nil {
+		return massLapseFixture{}, err
 	}
-	return massLapseFixture{project: p.ID, epic: e, task: mk("bystander-1"), task2: mk("bystander-2")}
+	e, err := svc.CreateEpic(ctx, owner, p.ID, "", board.EpicInput{Title: "bystander", Outcome: "probe"}, "")
+	if err != nil {
+		return massLapseFixture{}, err
+	}
+	if _, err := pool.Exec(ctx, `UPDATE epics SET status=$1 WHERE id=$2`, board.EpicActive, e.ID); err != nil {
+		return massLapseFixture{}, err
+	}
+	fx := massLapseFixture{project: p.ID, epic: e.ID}
+	for i, dst := range []*string{&fx.task, &fx.task2} {
+		tk, err := svc.CreateTask(ctx, owner, e.ID, "", board.TaskInput{Title: fmt.Sprintf("bystander-%d", i), Description: "bystander", Tags: []string{},
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
+		if err != nil {
+			return massLapseFixture{}, err
+		}
+		*dst = tk.ID
+	}
+	return fx, nil
 }
