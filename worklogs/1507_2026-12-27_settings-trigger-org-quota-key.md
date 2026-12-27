@@ -116,4 +116,4 @@ Toolchain: image Go `/usr/local/share/mise/installs/go/1.26.6` with `GOTOOLCHAIN
 - `sdks/canary/python/scenarios/s_user_settings.py`
 - `sdks/canary/typescript/scenarios/s-user-settings.ts`
 - `CHANGELOG.md` ([Unreleased] → Fixed)
-- `worklogs/NNNN_2026-12-27_settings-trigger-org-quota-key.md` (this file; the post-merge bot assigns the number)
+- `worklogs/1507_2026-12-27_settings-trigger-org-quota-key.md` (this file; the post-merge bot assigns the number)
