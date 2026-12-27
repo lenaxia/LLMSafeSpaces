@@ -67,6 +67,11 @@ Every Tier-2 instance setting must do what it says. Per `settings-audit/00-summa
   - The `BedrockStatusPanel` warning now says an API restart applies the setting.
 - **Docs:** updated `README-LLM.md` (config table), `docs/api/authentication.md`, `docs/operator/configuration.md`, `docs/reference/helm-values.md` and `helm/README.md`, plus the CHANGELOG.
 
+### Review round 0 (CHANGES_REQUESTED on `574268e36`)
+
+- **test-integrity (rule:14)**: the 000072 populated pin had no executor. Fixed by adding a step to `ci.yml` `board-generation-suite` (the PG job that already provisions Postgres). It runs `go test -tags integration -v -run TestMigration000072 ./api/migrations/` with `TEST_DATABASE_URL` pointing at the job's service, and it greps for the PASS line so that a silent skip cannot count as green (the #2411 landed-pin-rides-executed-lane pattern).
+- Frontend lane red on `574268e36`: `ChatPage.composer-history.test.tsx` ("Unable to find … placeholder Type a message..."). This is unrelated to this diff, which touches no chat files. It passes locally (3/3). I treated it as a CI-load flake.
+
 ---
 
 ## Key Decisions
