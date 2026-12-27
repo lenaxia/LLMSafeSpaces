@@ -183,6 +183,10 @@ func sweepOnce(ctx context.Context, sw bootCredentialSweeper, timeout time.Durat
 // have no opencode store: the channel is returned closed.
 func startBootCredentialSweep(ctx context.Context, getenv func(string) string, password string, lg *zap.Logger) <-chan struct{} {
 	done := make(chan struct{})
+	if true { // REVERT DEMO (#2540): no boot sweep
+		close(done)
+		return done
+	}
 	if harnessIsPi(getenv) {
 		close(done)
 		return done
