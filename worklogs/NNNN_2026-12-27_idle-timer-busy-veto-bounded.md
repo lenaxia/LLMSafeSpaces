@@ -48,6 +48,10 @@ Pending = `backlog` under an `active` epic, `in_progress`, or `in_review` with a
 
 ---
 
+### Rebase over #2548 (explicit limits)
+
+#2548 appended `legacyLimits workspace.LegacyLimitsBackfillConfig` to `SetupControllers`; this PR appended `idleSuspendMaxDeferral time.Duration`. Resolved by keeping both, in that order (`controller.go`, `controller/main.go`, both envtest wiring callers pass `workspace.LegacyLimitsBackfillConfig{}, 0`). No settings-schema change in this PR, so no `SchemaVersion` bump. No other semantic overlap: the deferral path (phase_active / idle_suspend_veto) does not touch resources or the limits backfill.
+
 ## Key Decisions
 
 - **Busy session = deferral, not activity stamp.** The alternative (controller stamps `last-activity-at` or keeps an in-memory last-busy time) either needs a metadata patch inside `handleActive` (which would clobber in-memory status edits made earlier in the reconcile) or loses state on controller restart. A deferral is persisted on the CRD, observable, and bounded by the same max-age. Consequence: once a long turn ends after the timeout has passed, the workspace can suspend at the next reconcile (≤15s + ≤60s mirror lag) rather than restarting the full idle window. Accepted: no human interaction was recorded in that window.
