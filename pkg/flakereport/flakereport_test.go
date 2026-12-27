@@ -250,3 +250,36 @@ func TestLoadCellsHistoryAndOutputs(t *testing.T) {
 		t.Fatalf("flake-summary.json does not round-trip: %v %+v", err, back.RunID)
 	}
 }
+
+// Review round 0 (#2601): tee creates results.jsonl before the binary
+// runs, so a binary that dies before its first event leaves an EMPTY
+// stream; a -run regex that matches nothing leaves a stream with only a
+// package pass. Both must tally as a dead leg, and one such night must
+// stay above the threshold.
+func TestLoadCells_EmptyStreamIsAPackageFailure(t *testing.T) {
+	for name, stream := range map[string]string{
+		"empty":         "",
+		"no test match": ev("output", pkgA, "", "testing: warning: no tests to run\n") + "\n" + ev("pass", pkgA, "", "") + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := filepath.Join(t.TempDir(), "cells", "flake-results-abort-1722-cpuquota")
+			if err := os.MkdirAll(d, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			m, _ := json.Marshal(CellMeta{Leg: "abort-1722", Profile: "cpuquota"})
+			_ = os.WriteFile(filepath.Join(d, "meta.json"), m, 0o600)
+			_ = os.WriteFile(filepath.Join(d, "results.jsonl"), []byte(stream), 0o600)
+			s, err := LoadCells(filepath.Dir(d), "1", "sha")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := s.Tests["(leg).abort-1722"]
+			if got == nil || got.Total != (Counts{Fail: 1}) {
+				t.Fatalf("a cell with no verdict must tally (leg).abort-1722 Fail=1, got %+v", s.Tests)
+			}
+			if fl := Build(s, nil, 0.01).Flaky(); len(fl) != 1 || fl[0].Key != "(leg).abort-1722" {
+				t.Fatalf("the dead leg must be above the threshold: %+v", fl)
+			}
+		})
+	}
+}

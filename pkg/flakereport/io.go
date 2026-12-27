@@ -19,9 +19,10 @@ type CellMeta struct {
 }
 
 // LoadCells reads every <dir>/<cell>/{meta.json,results.jsonl} pair into
-// one night's summary. A cell directory with a meta.json but no stream
-// (the job died before producing one) is tallied as a package-level
-// failure of that cell, so a dead leg is visible in the report.
+// one night's summary. A cell directory with a meta.json but no stream,
+// an empty stream, or a stream with no test verdict (the binary died at
+// startup, or -run matched nothing) is tallied as a failure of
+// "(leg).<id>", so a dead leg is visible in the report.
 func LoadCells(dir, runID, sha string) (RunSummary, error) {
 	s := RunSummary{RunID: runID, SHA: sha, Tests: map[string]*TestSummary{}}
 	metas, err := filepath.Glob(filepath.Join(dir, "*", "meta.json"))
@@ -41,10 +42,7 @@ func LoadCells(dir, runID, sha string) (RunSummary, error) {
 		cell := Cell(m)
 		f, err := os.Open(filepath.Join(filepath.Dir(mp), "results.jsonl"))
 		if err != nil {
-			s.AddCell(cell, map[string]*TestResult{
-				"(leg)." + cell.Leg: {Package: "(leg)", Test: cell.Leg, Counts: Counts{Fail: 1},
-					FailTail: []string{"the leg produced no test2json stream: " + err.Error()}},
-			})
+			s.AddCell(cell, deadLeg(cell, "the leg produced no test2json stream: "+err.Error()))
 			continue
 		}
 		res, err := ParseStream(f)
@@ -52,9 +50,23 @@ func LoadCells(dir, runID, sha string) (RunSummary, error) {
 		if err != nil {
 			return s, fmt.Errorf("%s: %w", mp, err)
 		}
+		if len(res) == 0 {
+			// tee creates the file before the binary runs, so a binary
+			// that died before its first event leaves an EMPTY stream; a
+			// stale -run regex matching nothing leaves one with no test.
+			// Either way the cell tested nothing: a failure, not a zero.
+			res = deadLeg(cell, "the leg's test2json stream carries no test verdict (binary died at startup, or -run matched no test)")
+		}
 		s.AddCell(cell, res)
 	}
 	return s, nil
+}
+
+// deadLeg is the tally of a cell that produced no test verdict.
+func deadLeg(c Cell, why string) map[string]*TestResult {
+	return map[string]*TestResult{
+		"(leg)." + c.Leg: {Package: "(leg)", Test: c.Leg, Counts: Counts{Fail: 1}, FailTail: []string{why}},
+	}
 }
 
 // LoadHistory reads every flake-summary.json under dir (one per earlier
