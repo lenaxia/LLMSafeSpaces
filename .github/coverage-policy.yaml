@@ -21,116 +21,116 @@
 # header are not preserved.
 deltaMaxDrop: 1
 groups:
-- err: 0
+- err: 18
   name: pkg/board
   packages:
   - pkg/board
-  stmt: 0
+  stmt: 75
   targetErr: 50
   targetStmt: 75
-- err: 0
+- err: 34.1
   name: pkg/secrets
   packages:
   - pkg/secrets
-  stmt: 0
+  stmt: 67.5
   targetErr: 60
   targetStmt: 80
 - err: 0
   name: api/internal/services/keyrewrap
   packages:
   - api/internal/services/keyrewrap
-  stmt: 0
+  stmt: 76.2
   targetErr: 60
   targetStmt: 80
-- err: 0
+- err: 32.4
   name: cmd/rotate-kek
   packages:
   - cmd/rotate-kek
-  stmt: 0
+  stmt: 67.7
   targetErr: 60
   targetStmt: 80
-- err: 0
+- err: 26.8
   name: cmd/migrate-kek
   packages:
   - cmd/migrate-kek
-  stmt: 0
+  stmt: 49.4
   targetErr: 60
   targetStmt: 80
-- err: 0
+- err: 33
   name: controller/internal/workspace
   packages:
   - controller/internal/workspace
-  stmt: 0
+  stmt: 85
   targetErr: 50
   targetStmt: 85
-- err: 0
+- err: 50
   name: controller/internal/webhooks
   packages:
   - controller/internal/webhooks
-  stmt: 0
+  stmt: 84.8
   targetErr: 50
   targetStmt: 85
-- err: 0
+- err: 49.2
   name: cmd/workspace-agentd
   packages:
   - cmd/workspace-agentd
-  stmt: 0
+  stmt: 80
   targetErr: 50
   targetStmt: 80
-- err: 0
+- err: 29.2
   name: pkg/agent/opencode
   packages:
   - pkg/agent/opencode
-  stmt: 0
+  stmt: 80
   targetErr: 45
   targetStmt: 80
-- err: 0
+- err: 30.4
   name: pkg/agent/pi
   packages:
   - pkg/agent/pi
-  stmt: 0
+  stmt: 76
   targetErr: 45
   targetStmt: 80
-- err: 0
+- err: 32.6
   name: pkg/mcp
   packages:
   - pkg/mcp
-  stmt: 0
+  stmt: 78.2
   targetErr: 50
   targetStmt: 80
-- err: 0
-  name: api/internal/handlers/mcp*
+- err: 29.6
   files:
   - api/internal/handlers/mcp*.go
-  stmt: 0
+  name: api/internal/handlers/mcp*
+  stmt: 63.2
   targetErr: 50
   targetStmt: 80
-- err: 0
+- err: 48.6
   name: api/internal/services/auth
   packages:
   - api/internal/services/auth
-  stmt: 0
+  stmt: 80
   targetErr: 55
   targetStmt: 80
-- err: 0
+- err: 30.8
   name: api/internal/services/sso
   packages:
   - api/internal/services/sso
-  stmt: 0
+  stmt: 80
   targetErr: 55
   targetStmt: 80
-- err: 0
+- err: 19.9
   name: api/internal/services/passkey
   packages:
   - api/internal/services/passkey
-  stmt: 0
+  stmt: 75.3
   targetErr: 55
   targetStmt: 80
-- err: 0
+- err: 46.9
   name: api/internal/handlers
   packages:
   - api/internal/handlers
-  stmt: 0
+  stmt: 77.7
   targetErr: 50
   targetStmt: 80
 ratchetSlack: 2

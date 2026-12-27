@@ -51,6 +51,24 @@ Make CI coverage measure what the tests actually exercise, then gate on it:
 
 ---
 
+### First combined measurement and the initial floors (PR #2595, CI run 52161515070)
+
+- All five lanes contributed. Profile counts: `short` 1, `pg` 21, `envtest` 8, `board-suite` 5, `real-binary` 7. None of the 29 re-run commands failed. The PG coverage lane took about 5 min.
+- Total: **79.3%** combined against **71.7%** for `-short` alone. Error branches: **38.6%** combined against 35.6% (of 7,123 blocks).
+- `pkg/board`: **81.5%** stmt / **20.0%** error-branch combined. On `-short` alone it is 18.4% / 4.4%.
+- Other gains from the integration lanes:
+
+  | package | `-short` | combined |
+  |---|---:|---:|
+  | `pkg/secrets` | 56.8% | 69.6% |
+  | `cmd/rotate-kek` | 31.2% | 69.7% |
+  | `cmd/migrate-kek` | 29.4% | 51.4% |
+  | `api/internal/services/passkey` | 62.1% | 77.3% |
+  | `pkg/agent/opencode` | 82.1% | 85.0% |
+
+- The initial group floors come from `covgate ratchet --initial` over that run's summary: `min(audit target, measured − 2)`.
+- `total.stmt` was put back to **68**, the story's number. `--initial` would have raised it to 77.2, and the first monthly ratchet will do that anyway.
+
 ## Key Decisions
 
 - **The coverage lanes re-run the gating lanes' commands instead of making those lanes emit profiles in place.** Artifacts cannot be combined across workflows in a way that gates a PR: `workflow_run` checks attach to the default branch, not the PR head. Both gating workflows are also path-gated, and a skipped PG lane would make `pkg/board` read 16% again. Reading the commands from the workflow files at run time keeps the measured set identical to the gating set by construction. `TestRepoLanes_RewriteCleanly` fails in the `-short` lane if a future step takes a shape the rewrite refuses. Cost: one extra PG run (~10 min) and one extra envtest run (~6 min) per PR, both off the critical path.
@@ -81,7 +99,6 @@ None.
 
 ## Next Steps
 
-- Set the initial per-group floors from the first combined CI run with `covgate ratchet --initial --write`.
 - Demonstrate the floors with a fixture PR that deletes tests, and the blocking delta with a fixture PR stacked on this branch. Record the red runs in the PR.
 
 ---
