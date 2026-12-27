@@ -16,7 +16,8 @@ export interface FileSpec {
 
 export interface Extension {
   id: string;
-  type: "apt" | "mise" | "file";
+  // npm: value is a package-lock.json (integrity-pinned `npm ci`), not a display string.
+  type: "apt" | "mise" | "file" | "npm";
   value: string;
   fileSpec?: FileSpec;
   supportedBases: string[];

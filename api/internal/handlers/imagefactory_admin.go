@@ -169,18 +169,20 @@ func (h *ImageFactoryAdminHandler) PublishExtension(c *gin.Context) {
 	}
 	// Validate type is one of the allowed kinds (design/0046: no run/env).
 	switch req.Type {
-	case imagefactory.ExtensionTypeApt, imagefactory.ExtensionTypeMise, imagefactory.ExtensionTypeFile:
+	case imagefactory.ExtensionTypeApt, imagefactory.ExtensionTypeMise, imagefactory.ExtensionTypeFile, imagefactory.ExtensionTypeNpm:
 	default:
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "type must be apt, mise, or file"})
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "type must be apt, mise, file, or npm"})
 		return
 	}
 	// File extensions must have a valid FileSpec (absolute path, valid mode).
-	if req.Type == imagefactory.ExtensionTypeFile {
-		if req.FileSpec == nil || req.FileSpec.Path == "" {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "file extensions require fileSpec with a path"})
-			return
-		}
-		// Reuse the pure-logic validator from the imagefactory package.
+	if req.Type == imagefactory.ExtensionTypeFile && (req.FileSpec == nil || req.FileSpec.Path == "") {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "file extensions require fileSpec with a path"})
+		return
+	}
+	// Reuse the pure-logic validator from the imagefactory package for
+	// file (path/mode) and npm (lockfile pinning — npm.go) entries, so a
+	// malformed entry is rejected at publish time, not at build time.
+	if req.Type == imagefactory.ExtensionTypeFile || req.Type == imagefactory.ExtensionTypeNpm {
 		dummy := imagefactory.ResolvedValues{req.ID: {
 			Type: req.Type, Value: req.Value, FileSpec: req.FileSpec,
 		}}
