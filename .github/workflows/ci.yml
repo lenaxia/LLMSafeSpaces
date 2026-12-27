@@ -12,7 +12,8 @@ on:
     # Pinned by pkg/repolint/ci_semver_tag_race_test.go.
 
   pull_request:
-    branches: [main]
+    # FIXTURE ONLY (S7 AC3): also run for PRs stacked on the S7 branch.
+    branches: [main, cov-s7-coverage-policy]
   # Manual trigger so a branch can produce a registry-pushed image set
   # (sha-<short>, ts-<timestamp>) for live cluster verification before
   # merge. The build steps gate on `event_name != 'pull_request'`, so
@@ -580,6 +581,13 @@ jobs:
           REPO: ${{ github.repository }}
           BASE_REF: ${{ github.base_ref }}
         run: bash hack/coverage-base.sh cov/base
+
+      # FIXTURE ONLY (S7 AC3): a missing base would degrade the delta to
+      # reported-not-enforced and record a false green. Fail loudly instead.
+      - name: "FIXTURE: require a base summary"
+        run: |
+          cat cov/base/note.txt || true
+          test -f cov/base/coverage-summary.json || { echo "::error::FIXTURE: no base coverage-summary found; the AC3 evidence would be a false green"; exit 1; }
 
       - name: Compute the per-package delta
         id: delta
