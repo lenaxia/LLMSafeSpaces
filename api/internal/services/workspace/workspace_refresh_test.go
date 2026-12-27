@@ -24,7 +24,8 @@ import (
 )
 
 // RefreshWorkspaceCompute re-syncs a workspace CRD with the platform's current
-// defaults (resources, security level, storage class, max active sessions) and
+// defaults (resources, security level, max active sessions — NOT the storage
+// class, settings audit S5 / F9: the PVC class is immutable) and
 // bumps spec.restartGeneration so the controller rebuilds the pod — picking up
 // the latest image version (resolved from the RuntimeEnvironment CR at build
 // time) and the refreshed resource requests.
@@ -50,6 +51,7 @@ func TestRefreshWorkspaceCompute_Active_OverwritesResourcesAndBumpsGeneration(t 
 	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", Memory: "512Mi"}
 	crd.Spec.SecurityLevel = "standard"
 	crd.Spec.MaxActiveSessions = 5
+	crd.Spec.Storage.StorageClassName = "slow-hdd"
 	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	f.ws.On("Update", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
@@ -58,7 +60,9 @@ func TestRefreshWorkspaceCompute_Active_OverwritesResourcesAndBumpsGeneration(t 
 			ws.Spec.Resources.CPU == "1000m" &&
 			ws.Spec.Resources.Memory == "2Gi" &&
 			ws.Spec.SecurityLevel == "high" &&
-			ws.Spec.Storage.StorageClassName == "fast-ssd" &&
+			// Settings audit S5 / F9: the PVC's class is immutable, so
+			// refresh must NOT rewrite the CRD's class (drift).
+			ws.Spec.Storage.StorageClassName == "slow-hdd" &&
 			ws.Spec.MaxActiveSessions == 8
 	})).Return(crd, nil)
 
