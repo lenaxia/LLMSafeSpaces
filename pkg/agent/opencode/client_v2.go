@@ -392,6 +392,12 @@ type V2ToolState struct {
 		Text string `json:"text"`
 	} `json:"content,omitempty"`
 	Structured json.RawMessage `json:"structured,omitempty"`
+	// Error is the failed tool's own record (live-probed 2026-12-27 on
+	// 2.5.1: {"type":"tool.execution","message":"…Command interrupted by
+	// the user…"} / {"type":"aborted","message":"Tool execution
+	// interrupted"}); carried onto session.ToolState.Error (design 0081
+	// §3B field-loss audit — it was dropped).
+	Error *V2MessageError `json:"error,omitempty"`
 	// Time is the state-level time anchor. NO pinned V2 wire emits it
 	// (both pins place time at the part level); it stays readable so
 	// a future wire that nests it still maps — with the part-level

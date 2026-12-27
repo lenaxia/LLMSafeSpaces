@@ -1033,8 +1033,8 @@ func translateV2History(rawMsgs []V2Message) []session.Message {
 		case "assistant":
 			lastAssistant = len(msgs) - 1
 		case "idle":
-			if raw.Outcome == "failed" && lastAssistant >= 0 {
-				msgs[lastAssistant] = session.AttachPartialTurnFailure(msgs[lastAssistant], "")
+			if lastAssistant >= 0 {
+				msgs[lastAssistant] = applyV2IdleOutcome(msgs[lastAssistant], raw.Outcome, raw.Error)
 			}
 			lastAssistant = -1
 		}
@@ -1047,11 +1047,23 @@ func translateV2History(rawMsgs []V2Message) []session.Message {
 // repair): outcome "failed" with parts and no attached error marks the
 // turn failed-with-reason while preserving the partial content;
 // "interrupted" is the user-interrupt analog — never marked.
-func applyV2IdleOutcome(msg session.Message, outcome string) session.Message {
-	if outcome == "failed" {
-		return session.AttachPartialTurnFailure(msg, "")
+func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageError) session.Message {
+	if outcome != "failed" {
+		return msg
 	}
-	return msg
+	verbatim := ""
+	if e := translateV2MessageError(idleErr); e != nil && e.Code == session.ErrCodeProviderError {
+		verbatim = e.Message
+	}
+	// The idle record's own reason (design 0081 §3B, a field the fold
+	// used to drop): a zero-part turn the repair could only label
+	// empty_completion gains the provider's verbatim reason — the turn
+	// FAILED with a reason, the provider did not return nothing.
+	if verbatim != "" && msg.Error != nil && msg.Error.Code == session.ErrCodeEmptyCompletion && len(msg.Parts) == 0 {
+		msg.Error = &session.Error{Code: session.ErrCodeProviderError, Message: verbatim}
+		return msg
+	}
+	return session.AttachPartialTurnFailure(msg, verbatim)
 }
 
 // translateV2Tool maps a V2 content tool part onto the contract
@@ -1091,6 +1103,13 @@ func translateV2Tool(cp V2ContentPart) *session.ToolPart {
 			tp.Output = stripEmbeddedImageData(cp.State.Structured)
 		}
 		tp.State.Status = translateToolStatus(cp.State.Status)
+		if e := cp.State.Error; e != nil {
+			if msg := strings.TrimSpace(e.Message); msg != "" {
+				tp.State.Error = e.Message
+			} else {
+				tp.State.Error = e.Type
+			}
+		}
 	}
 	// Time anchor: the pinned V2 wires (1.18.15, 2.4.5) place the tool
 	// part's times at the PART level; a state-level time (never yet

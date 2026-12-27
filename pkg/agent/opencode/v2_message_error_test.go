@@ -99,7 +99,7 @@ func TestTranslateV2History_NoErrorRecordKeepsCanonicalZeroPartReason(t *testing
 		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],"finish":"stop"}
 	]}`)
 	m := lastAssistant(t, msgs)
-	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError || m.Error.Message != session.ZeroPartTurnReason {
+	if m.Error == nil || m.Error.Code != session.ErrCodeEmptyCompletion || m.Error.Message != session.ZeroPartTurnReason {
 		t.Fatalf("silent empty turn must keep the canonical zero-part failure, got %+v", m.Error)
 	}
 }
@@ -130,5 +130,36 @@ func TestTranslateV2MessageError_Shapes(t *testing.T) {
 				t.Fatalf("got %+v, want {%s %s}", got, tc.wantCode, tc.wantMsg)
 			}
 		})
+	}
+}
+
+// The idle record's own reason (design 0081 §3B): on 2.5.1 a "failed"
+// idle record carries the provider's error, e.g. the #2534 incident's
+// {"type":"provider.auth","message":"Missing auth credential: value"}.
+// A zero-part step with no record of its own must surface THAT reason
+// as provider_error, never empty_completion (the provider did not
+// return nothing — the turn failed with a reason).
+func TestTranslateV2History_IdleFailureReasonRidesTheEmptyStep(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_idle","time":{"created":2},"type":"idle","outcome":"failed","error":{"type":"provider.auth","message":"Missing auth credential: value"}},
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],"finish":"stop"}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError || m.Error.Message != "Missing auth credential: value" {
+		t.Fatalf("want provider_error with the idle record's verbatim reason, got %+v", m.Error)
+	}
+}
+
+func TestTranslateV2History_IdleFailureReasonRidesThePartialStep(t *testing.T) {
+	msgs := decodeV2History(t, `{"data":[
+		{"id":"msg_idle","time":{"created":2},"type":"idle","outcome":"failed","error":{"type":"provider.stream","message":"stream reset by peer"}},
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[{"type":"text","id":"p1","text":"half"}],"finish":"stop"}
+	]}`)
+	m := lastAssistant(t, msgs)
+	if len(m.Parts) != 1 {
+		t.Fatalf("partial content lost: %+v", m.Parts)
+	}
+	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError || m.Error.Message != "stream reset by peer" {
+		t.Fatalf("want the idle record's verbatim reason on the partial turn, got %+v", m.Error)
 	}
 }
