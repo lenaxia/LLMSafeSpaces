@@ -94,7 +94,7 @@ func TestEnvtest_WorkspaceDefaultsAppliedByAPIServer(t *testing.T) {
 	fetched := &v1.Workspace{}
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "ws-envtest-defaults", Namespace: "default"}, fetched))
 
-	assert.Equal(t, "amd64", fetched.Spec.Architecture, "Architecture default must be applied by admission webhook")
+	assert.Equal(t, "arm64", fetched.Spec.Architecture, "Architecture default must be applied by admission webhook")
 	assert.Equal(t, "standard", fetched.Spec.SecurityLevel, "SecurityLevel default must be applied")
 	assert.Equal(t, int32(5), fetched.Spec.MaxActiveSessions, "MaxActiveSessions default must be applied")
 	assert.Equal(t, "ReadWriteOnce", fetched.Spec.Storage.AccessMode, "Storage.AccessMode default must be applied")

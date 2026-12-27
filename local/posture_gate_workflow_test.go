@@ -670,6 +670,15 @@ var goldenInventories = map[string][]string{
 		"owner:",
 		"userID: posture-gate",
 		"runtime: base",
+		// Pinned amd64: this gate's kind cluster nodes are amd64-only
+		// (kind has no arm64 node pool), while the Workspace CRD's
+		// shipped default moved to arm64 (2026-12-26, the Graviton
+		// migration) -- an unpinned workspace here would never
+		// schedule (FailedScheduling: node affinity/selector), which
+		// is exactly the posture this gate is checking the OPPOSITE
+		// of (the pod object existing proves reconcile proceeded past
+		// runtime resolution, not an arch-scheduling concern).
+		"architecture: amd64",
 		"storage:",
 		"size: 1Gi",
 		"EOF",
@@ -708,6 +717,11 @@ var goldenInventories = map[string][]string{
 		`userID: posture-gate-pi`,
 		`runtime: base`,
 		`harness: pi`,
+		// Pinned amd64 -- see the comment on Assert 5's workspace; this
+		// one needs it even more, since this assertion gates on the
+		// pod reaching Running, not just existing, and kind's nodes
+		// are amd64-only.
+		`architecture: amd64`,
 		`storage:`,
 		`size: 1Gi`,
 		`EOF`,
