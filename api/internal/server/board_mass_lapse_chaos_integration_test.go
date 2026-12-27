@@ -52,6 +52,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -337,10 +338,6 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	}
 	stop()
 
-	if sh.name == "sessions_gone" {
-		require.Equal(t, int64(massLapseVictims), firstSweepNudges,
-			"the first sweep must nudge all %d lapsed victims (the 8-wide fan-out this test exists for)", massLapseVictims)
-	}
 
 	keys := make([]string, 0, len(worst))
 	for k := range worst {
@@ -354,7 +351,13 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	t.Logf("%s: %d routes × %d rounds during %d+ sweeps of %d victims (pool MaxConns=%d), nudges=%d\n%s",
 		sh.name, len(routes), rounds.Load(), massLapseSweeps, massLapseVictims, massLapsePoolMaxConns, nudger.n.Load(), report.String())
 	require.Equal(t, len(routes), len(worst), "every board route must have been probed during the sweeps")
-	require.Empty(t, failures, "every board route must answer within %s while %d victims are swept", massLapseRouteBound, massLapseVictims)
+	// The acceptance assertion first (non-fatal), so a red run always
+	// names the routes that stalled, then the fan-out evidence.
+	assert.Empty(t, failures, "every board route must answer within %s while %d victims are swept", massLapseRouteBound, massLapseVictims)
+	if sh.name == "sessions_gone" {
+		assert.Equal(t, int64(massLapseVictims), firstSweepNudges,
+			"the first sweep must nudge all %d lapsed victims (the 8-wide fan-out this test exists for)", massLapseVictims)
+	}
 }
 
 // massLapseBoardRoutes is the board REST inventory, read from the
