@@ -44,6 +44,12 @@ Find why opencode 2.5.1 generated no session titles, title board workers at crea
 
 - `TestV2SessionTitle_UntitledCreateGetsGeneratedTitle` now also subscribes to the binary's live `/api/event` stream and asserts that the frame carrying the generated title, parsed by `ABITranslator`, is a session update with that title. That ABI event is the usagestream consumer's `SessionTitle` bridge input, so the #2495 sync leg is pinned against the 2.5.1 wire, not only the spec fixtures. It is a regression pin (the sync leg was already correct), not born-red.
 
+### Salvage pass 2 (tsk-arctic-branch-paints)
+
+- Rebased onto main; restored the worklog's `NNNN_` sentinel. The r0 commit had renamed it to a picked number (`1502_`), which collided with main's `1502` and tripped numbering-gate. README-LLM says never pick a number.
+- CI now runs both real-binary pins (`TestV2SessionTitle_|TestV2SessionParent_`) in the origin-plugin pin job against the Dockerfile-pinned binary, gated on `PIN_IS_2X` like the #2469 pin. Before this, no CI step ran them.
+- `TestPiSessionTitle_SeamCreateNamesTheBoardWorker` covers the pi board-worker leg at the surface agentd calls (`SeamBridgeClient.SessionCreate` → `set_session_name`). It is a regression pin, not born-red.
+
 ### pi titles
 
 - `ListSessions` already returned the session_info name, else the first user message.
@@ -91,5 +97,6 @@ See the PR body for the born-red evidence and command outputs.
 - pkg/agent/opencode/client_245.go, adapter_v2.go, translate_abi.go, session_title_v2_test.go, session_title_integration_test.go
 - pkg/agent/pi/adapter.go, pkg/agent/pi/sessionfile.go, pkg/agent/pi/session_title_test.go
 - pkg/workflows/spec.go
+- .github/workflows/ci.yml (the real-binary title/parent pin step)
 - frontend/src/components/layout/Sidebar.workers.test.tsx
 - worklogs/NNNN_2026-12-27_session-titles-and-subagent-nesting.md

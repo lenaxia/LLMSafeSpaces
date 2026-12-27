@@ -65,6 +65,36 @@ func TestPiSessionTitle_CreateTitleIsTheName(t *testing.T) {
 	}
 }
 
+// TestPiSessionTitle_SeamCreateNamesTheBoardWorker pins the board
+// worker's pi leg at the surface agentd actually calls: on a pi pod
+// execAgentNode's createOpencodeSession(ctx, password, spec.title) is
+// seamClientWithPassword → SeamBridgeClient.SessionCreate. The worker's
+// "<short id> <story title>" must reach set_session_name there and be
+// readable back by ID (the platform's title sync read). A regression
+// pin (the seam already forwarded the title), not born-red.
+func TestPiSessionTitle_SeamCreateNamesTheBoardWorker(t *testing.T) {
+	c, ft := newSeamFixtureClient(t)
+	ctx := context.Background()
+	const title = "tsk-alpha Fix missing session titles"
+	id, err := c.SessionCreate(ctx, title)
+	if err != nil {
+		t.Fatalf("SessionCreate: %v", err)
+	}
+	if got := ft.lastCommand(id, "set_session_name"); got == nil || got["name"] != title {
+		t.Fatalf("the seam create (agentd's board-worker path on a pi pod) must set pi's session name: %v", got)
+	}
+
+	// Untitled (an interactive top-level create through the seam): no
+	// name is set — the title comes from the first-user-message fallback.
+	id2, err := c.SessionCreate(ctx, "")
+	if err != nil {
+		t.Fatalf("SessionCreate untitled: %v", err)
+	}
+	if got := ft.lastCommand(id2, "set_session_name"); got != nil {
+		t.Fatalf("an untitled seam create must not set a name: %v", got)
+	}
+}
+
 // tripwireReader fails the test if the scan reads past the first prompt.
 type tripwireReader struct{ t *testing.T }
 
