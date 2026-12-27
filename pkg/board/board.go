@@ -317,6 +317,33 @@ type EngineConfig struct {
 	// DefaultEngineConfig remains the test/hand-built helper).
 	// Default 5m.
 	ResumeReconcileGrace time.Duration
+	// NudgeDeliveryConcurrency bounds deliverLadderNudges' and
+	// dispatchQuietWakes' per-sweep concurrent goroutine count — each
+	// goroutine holds a board-pool connection across its own short
+	// stamp transaction (issue #2535's defense-in-depth half: the
+	// double-acquire that caused the deadlock is fixed at its source,
+	// but staying comfortably below the board pool's MaxConns means a
+	// future regression degrades to slow/serialized delivery instead
+	// of hanging the whole sweep). <=0 clamps to
+	// boardNudgeDeliveryConcurrency (8) at use — never raised above it
+	// (that constant is also the hardcoded default every existing
+	// deployment already runs at, so an unset config changes nothing).
+	// A deployment with a smaller board-pool MaxConns should set this
+	// explicitly below that MaxConns.
+	NudgeDeliveryConcurrency int
+	// NudgeAcquireTimeout bounds EVERY board-pool acquire the nudge
+	// stamp/delivery path makes (stampLadderNudgeTx's Begin(),
+	// stampQuietWakeTx's Begin(), and the presence consult each runs
+	// inside that transaction) — issue #2535's other defense-in-depth
+	// half: before this fix's txQ threading, a full pool meant an
+	// unbounded hang; this is the backstop for pool exhaustion from
+	// ANY cause (not just this bug), so exhaustion fails loudly with a
+	// WARN log line and the row lapses to the next sweep, instead of
+	// hanging the delivery goroutine (and, transitively, the whole
+	// sweep's wg.Wait()) forever. <=0 clamps to 15s at use — comfortably
+	// above a healthy acquire, comfortably below leaving an operator
+	// with a silently wedged board engine.
+	NudgeAcquireTimeout time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747
@@ -400,6 +427,34 @@ func (c EngineConfig) nudgeMeasureWindowOrDefault() time.Duration {
 		return 10 * time.Minute
 	}
 	return c.NudgeMeasureWindow
+}
+
+// nudgeDeliveryConcurrencyOrDefault renders the validated per-sweep
+// nudge/quiet-wake delivery concurrency (#2535 defense-in-depth): an
+// unset or non-positive value clamps to boardNudgeDeliveryConcurrency,
+// the long-standing hardcoded default every deployment already runs
+// at, so leaving this unset changes nothing. A configured value is
+// NEVER raised, only ever used as-is or clamped down — this is a cap
+// on concurrent board-pool connections held by nudge delivery, not a
+// floor.
+func (c EngineConfig) nudgeDeliveryConcurrencyOrDefault() int {
+	if c.NudgeDeliveryConcurrency <= 0 {
+		return boardNudgeDeliveryConcurrency
+	}
+	return c.NudgeDeliveryConcurrency
+}
+
+// nudgeAcquireTimeoutOrDefault renders the validated board-pool
+// acquire deadline for the nudge stamp/delivery path (#2535
+// defense-in-depth: bounds every Begin()/QueryRow the stamp's
+// transaction makes, so pool exhaustion from any cause fails loudly —
+// a WARN log line, the row lapsing to the next sweep — instead of
+// hanging the delivery goroutine forever).
+func (c EngineConfig) nudgeAcquireTimeoutOrDefault() time.Duration {
+	if c.NudgeAcquireTimeout <= 0 {
+		return 15 * time.Second
+	}
+	return c.NudgeAcquireTimeout
 }
 
 // quietWakeThresholdOrDefault renders the validated quiet-threshold

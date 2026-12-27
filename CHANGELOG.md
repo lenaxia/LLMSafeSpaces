@@ -42,6 +42,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     resolver that exceeds the old ~1.75s budget but resolves within the
     new one).
 
+### Fixed
+
+- `pkg/board`: fixed a board-pool connection-pool deadlock in the lease
+  ladder's nudge delivery (#2535). `deliverLadderNudges`' and
+  `dispatchQuietWakes`' per-victim goroutines each hold one board-pool
+  connection across their own short stamp transaction
+  (`stampLadderNudgeTx`/`stampQuietWakeTx`'s `Begin()`), and while that
+  connection was held, `nudgeOrdinalAnchorTx` called `ladderV3Active` →
+  `ChannelState`, which acquired a SECOND connection from the
+  identical pool — with N concurrent deliveries at or above the pool's
+  `MaxConns`, every goroutine held slot 1 waiting on a slot 2 no
+  goroutine could ever free, and the acquire has no deadline, so the
+  whole sweep (and every other board route sharing the pool) hung
+  forever. The same pattern independently existed in `rc1Reclaims`'s
+  main sweep transaction (`stalePresenceChannels`/`ladderV3Partition`
+  called while that transaction's own `Begin()` was still open) and
+  in `decideVictimV2`'s busy-belt veto (`busyBeltRowVeto` calling the
+  pool-bound `RowForAssignee` from the same open sweep transaction —
+  live on the default `board.ladderV3: false` posture, since every
+  victim takes `decideVictimV2` there). Fixed by threading the
+  caller's own transaction through every presence read reached from
+  inside a held board-pool transaction (new `Queryer`-accepting
+  forms: `ChannelStateQ`, `ladderV3ActiveQ`, `ladderV3PartitionQ`,
+  `presenceConsultQ`, `stalePresenceChannelsQ`, `RowForAssigneeQ`),
+  so they ride the existing connection instead of acquiring a new one.
+  Defense in depth: `EngineConfig.NudgeDeliveryConcurrency` (bounds
+  per-sweep nudge/quiet-wake delivery concurrency, default unchanged)
+  and `EngineConfig.NudgeAcquireTimeout` (bounds every acquire the
+  stamp path makes, default 15s, so pool exhaustion from any cause
+  fails loudly instead of hanging); `api/internal/app/app.go`'s board
+  pool now sets `MaxConns` explicitly (16) instead of relying on
+  pgxpool's `max(4, NumCPU())` default. Born-red integration test:
+  `pkg/board/nudge_pool_deadlock_2535_integration_test.go` (hangs 20s
+  pre-fix with a 3-connection pool and 6 concurrent victims; 0.3s
+  post-fix). The live mitigation, ops-prod PR #22
+  (`board.ladderV3: false`), should be reverted once this ships and
+  deploys (a separate ops action, not done here).
+
 ## [0.44.77] - 2026-12-27
 
 ### Fixed
