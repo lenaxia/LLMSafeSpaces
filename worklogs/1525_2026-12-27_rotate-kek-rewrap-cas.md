@@ -102,4 +102,4 @@ None.
 - `pkg/secrets/rotation_test.go`
 - `helm/KEK-ROTATION.md`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_rotate-kek-rewrap-cas.md` (new)
+- `worklogs/1525_2026-12-27_rotate-kek-rewrap-cas.md` (new)

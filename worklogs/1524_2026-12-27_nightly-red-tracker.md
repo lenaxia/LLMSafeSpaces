@@ -102,4 +102,4 @@ confirm that the first green run after #2521 closes it.
 - `.github/workflows/e2e-nightly.yml`
 - `.github/workflows/us2-kind-integration.yml`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_nightly-red-tracker.md` (new)
+- `worklogs/1524_2026-12-27_nightly-red-tracker.md` (new)
