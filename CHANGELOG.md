@@ -275,6 +275,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
   counter. A `restore`/`recover` increment means an entry waits in staging
   until the next API start.
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission

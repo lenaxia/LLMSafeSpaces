@@ -350,3 +350,35 @@ func TestReconciler_FireTerminal_StormWiring_RunFailureFailsTheFire(t *testing.T
 		t.Fatalf("actionResult.code: got %q, want node_failed", action.Code)
 	}
 }
+
+// Audit L4: a run recovered by the orphaned-run sweep is a platform
+// failure — its fire is mirrored failed (the audit row goes terminal) but
+// the trigger's auto-disable breaker is not charged.
+func TestReconciler_OrphanSweep_MirrorsFireWithoutAccounting(t *testing.T) {
+	const trigID = "trig-orphan"
+	store := newMockStore()
+	store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 1}
+	fireID := "fire-orphan"
+	tid := trigID
+	store.staleRuns = []*wf.WorkflowRunRow{{ID: "run-orphan", Status: types.RunStatusRunning, TriggerID: &tid, TriggerFireID: &fireID}}
+	rec := &Reconciler{Store: store, AgentdClient: newMockAgentd(), Activator: &mockActivator{}, Logger: noopLogger{}}
+	rec.canceledRuns = make(map[string]struct{})
+
+	rec.claimAndDispatch(context.Background(), noopLogger{}, make(chan struct{}, 1))
+
+	if got := store.statuses["run-orphan"]; got != types.RunStatusFailed {
+		t.Fatalf("run status: got %q, want failed", got)
+	}
+	if got := store.fireStatuses[fireID]; got != types.TriggerFireFailed {
+		t.Fatalf("fire status: got %q, want failed — the orphan's fire must go terminal", got)
+	}
+	if !strings.Contains(string(store.fireActions[fireID]), types.RunErrorCodeAPIRestart) {
+		t.Fatalf("fire action must carry the api_restart cause, got %s", store.fireActions[fireID])
+	}
+	if got := store.triggerFail[trigID]; got != 0 {
+		t.Fatalf("an orphaned run is the platform's failure, not the trigger's: failures=%d", got)
+	}
+	if store.disabled[trigID] != 0 {
+		t.Fatal("the sweep must not trip the trigger's auto-disable")
+	}
+}
