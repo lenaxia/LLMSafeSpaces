@@ -57,8 +57,8 @@ func TestAttachTurnFailure_NeverOverwritesAnExistingError(t *testing.T) {
 func TestAttachTurnFailure_MarksTheSilentShape(t *testing.T) {
 	m := AssistantMessage("a1", nil, testTime())
 	got := AttachTurnFailure(m, "")
-	if got.Error == nil || got.Error.Code != ErrCodeProviderError {
-		t.Fatalf("zero-part assistant turn must be marked provider_error, got %+v", got.Error)
+	if got.Error == nil || got.Error.Code != ErrCodeEmptyCompletion {
+		t.Fatalf("zero-part assistant turn with no observed error must be marked empty_completion (design 0081 §3B), got %+v", got.Error)
 	}
 	if got.Error.Message != ZeroPartTurnReason {
 		t.Fatalf("no verbatim observed: canonical reason expected, got %q", got.Error.Message)
@@ -88,8 +88,12 @@ func TestTurnFailure_ClassEveryFailureKind(t *testing.T) {
 			if got.Error == nil {
 				t.Fatal("no failure kind may render as a silent empty turn")
 			}
-			if got.Error.Code != ErrCodeProviderError {
-				t.Fatalf("code: got %q", got.Error.Code)
+			wantCode := ErrCodeProviderError
+			if k.verbatim == "" {
+				wantCode = ErrCodeEmptyCompletion // design 0081 §3B: nothing observed
+			}
+			if got.Error.Code != wantCode {
+				t.Fatalf("code: got %q, want %q", got.Error.Code, wantCode)
 			}
 			want := k.verbatim
 			if want == "" {

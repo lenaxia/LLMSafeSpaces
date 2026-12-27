@@ -232,7 +232,7 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 		// message — the partial content is PRESERVED alongside the
 		// failure marker (never a silent truncation). "interrupted" is
 		// the user-interrupt analog — never marked.
-		msg := applyV2IdleOutcome(translateV2Message(*res.final), res.idleOutcome)
+		msg := applyV2IdleOutcome(translateV2Message(*res.final), res.idleOutcome, res.idleError)
 		return &msg, nil
 	}
 	// The provider-429 first line of defense (2026-12-13 incident):

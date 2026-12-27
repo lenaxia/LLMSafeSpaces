@@ -54,6 +54,9 @@ type v2TurnResult struct {
 	// idleOutcome is the idle item's outcome ("succeeded" |
 	// "failed" | "interrupted") — the turn-end record.
 	idleOutcome string
+	// idleError is the idle item's own failure record (a "failed"
+	// outcome carries the provider's reason there on 2.5.1).
+	idleError *V2MessageError
 }
 
 // awaitTurnEndV2 blocks until the turn anchored on anchorID (the inbox
@@ -83,6 +86,7 @@ func (c *Client) awaitTurnEndV2(ctx context.Context, sessionID, anchorID string)
 				case "idle":
 					if res.idleOutcome == "" {
 						res.idleOutcome = m.Outcome
+						res.idleError = m.Error
 					}
 				case "compaction", "system", "synthetic":
 					// turn-scoped records; not terminal signals

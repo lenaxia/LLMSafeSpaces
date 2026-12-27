@@ -38,7 +38,7 @@ func TestTranslateMessage_ZeroPartAssistant_FailsWithReason(t *testing.T) {
 	if msg.Error == nil {
 		t.Fatalf("zero-part assistant translated WITHOUT a failure: %+v", msg)
 	}
-	if msg.Error.Code != session.ErrCodeProviderError {
+	if msg.Error.Code != session.ErrCodeEmptyCompletion { // design 0081 §3B
 		t.Fatalf("error code: %q", msg.Error.Code)
 	}
 	if msg.Error.Message != session.ZeroPartTurnReason {
@@ -105,7 +105,7 @@ func TestTranslateV2Message_ZeroPartAssistant_FailsWithReason(t *testing.T) {
 	if sm.Error == nil {
 		t.Fatalf("V2 zero-part assistant translated WITHOUT a failure: %+v", sm)
 	}
-	if sm.Error.Code != session.ErrCodeProviderError {
+	if sm.Error.Code != session.ErrCodeEmptyCompletion { // design 0081 §3B
 		t.Fatalf("error code: %q", sm.Error.Code)
 	}
 	if sm.Error.Message != session.ZeroPartTurnReason {
@@ -244,7 +244,7 @@ func TestTranslateV2Message_FinishError_PartialMarked(t *testing.T) {
 // the partial turn; succeeded/interrupted never do.
 func TestApplyV2IdleOutcome_SendSeam(t *testing.T) {
 	partial := session.AssistantMessage("m_send", []session.Part{{Type: session.PartText, Text: "so far"}}, time.Unix(0, 0).UTC())
-	got := applyV2IdleOutcome(partial, "failed")
+	got := applyV2IdleOutcome(partial, "failed", nil)
 	if got.Error == nil {
 		t.Fatal("send seam delivered a failed partial turn as clean")
 	}
@@ -252,10 +252,10 @@ func TestApplyV2IdleOutcome_SendSeam(t *testing.T) {
 		t.Fatalf("partial content lost: %+v", got.Parts)
 	}
 	clean := session.AssistantMessage("m_send2", []session.Part{{Type: session.PartText, Text: "done"}}, time.Unix(0, 0).UTC())
-	if got := applyV2IdleOutcome(clean, "succeeded"); got.Error != nil {
+	if got := applyV2IdleOutcome(clean, "succeeded", nil); got.Error != nil {
 		t.Fatalf("succeeded turn marked: %+v", got.Error)
 	}
-	if got := applyV2IdleOutcome(clean, "interrupted"); got.Error != nil {
+	if got := applyV2IdleOutcome(clean, "interrupted", nil); got.Error != nil {
 		t.Fatalf("interrupted turn marked: %+v", got.Error)
 	}
 }

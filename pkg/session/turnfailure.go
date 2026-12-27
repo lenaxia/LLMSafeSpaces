@@ -36,6 +36,30 @@ const (
 	// ErrCodeAborted is the user-abort marker — NOT a provider failure;
 	// the zero-part repair must never overwrite it.
 	ErrCodeAborted = "aborted"
+	// ErrCodeAbortedSystem marks a turn the PLATFORM cut (a harness or
+	// pod restart, an env/credential reload, a drain) — never the
+	// user's stop. Stamped only by agentd, which alone knows who
+	// interrupted (design 0081 §3B); a harness translation never
+	// infers it.
+	ErrCodeAbortedSystem = "aborted_system"
+	// ErrCodeInterruptedAwaitingInput marks a turn that ended while a
+	// question or permission it asked was still unanswered (a restart
+	// lost the harness's ask). The ask itself survives as a recovered
+	// pending input (design 0081 §3C).
+	ErrCodeInterruptedAwaitingInput = "interrupted_awaiting_input"
+	// DetailLostInputRecovered is the INTERRUPTED_AWAITING_INPUT detail
+	// when agentd's lost-input reaper ended the BUSY turn so the dropped
+	// question could be re-surfaced (TurnLifecycle.tla A3; the
+	// 2026-12-27 ruling). Never ABORTED_SYSTEM: that tells the user to
+	// retry, while the user's next action is to answer the recovered
+	// question card, which resumes the turn.
+	DetailLostInputRecovered = "lost_input_recovered"
+	// ErrCodeEmptyCompletion is the zero-part turn with NO observed
+	// error record and NO abort: the provider returned nothing (the
+	// 2026-12-13 empty-200 gateway shape). Split from provider_error
+	// (design 0081 §3B) so "empty assistant turn" is never the label
+	// of an abort or of a failure whose reason was dropped.
+	ErrCodeEmptyCompletion = "empty_completion"
 
 	// ZeroPartTurnReason is the canonical turn-failure reason when no
 	// provider error text was observed: the generation ended with no
@@ -77,7 +101,8 @@ func IsZeroPartAssistant(m Message) bool {
 }
 
 // AttachTurnFailure returns m marked as a FAILED-WITH-REASON turn:
-// Error{provider_error, reason}. Pure — callers reassign. The rule is
+// Error{provider_error, verbatim} when a provider error was observed,
+// else Error{empty_completion, the canonical zero-part reason}. Pure — callers reassign. The rule is
 // total: an assistant message with no parts NEVER renders as a clean
 // completed turn, and an existing error is preserved verbatim (the
 // repair only fills the silent shape).
@@ -85,8 +110,36 @@ func AttachTurnFailure(m Message, verbatim string) Message {
 	if !IsZeroPartAssistant(m) {
 		return m
 	}
-	m.Error = &Error{Code: ErrCodeProviderError, Message: TurnFailureReason(verbatim)}
+	code := ErrCodeProviderError
+	if !hasNonWhitespace(verbatim) {
+		code = ErrCodeEmptyCompletion
+	}
+	m.Error = &Error{Code: code, Message: TurnFailureReason(verbatim)}
 	return m
+}
+
+// TurnOutcomeCodes is the closed failure-outcome vocabulary a terminal
+// assistant message's Error.Code carries end to end (design 0081 §3B):
+// harness translation → agentd → API → frontend. A completed turn
+// carries no error. Every layer pins against this list
+// (testdata/turn_outcomes.json is the shared fixture the frontend
+// render pins read too).
+var TurnOutcomeCodes = []string{
+	ErrCodeProviderError,
+	ErrCodeEmptyCompletion,
+	ErrCodeAborted,
+	ErrCodeAbortedSystem,
+	ErrCodeInterruptedAwaitingInput,
+}
+
+// IsTurnOutcomeCode reports whether code is in the closed vocabulary.
+func IsTurnOutcomeCode(code string) bool {
+	for _, c := range TurnOutcomeCodes {
+		if c == code {
+			return true
+		}
+	}
+	return false
 }
 
 // hasNonWhitespace reports whether verbatim carries any real text

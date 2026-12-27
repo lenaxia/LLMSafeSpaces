@@ -1,0 +1,14 @@
+{"_doc":"Design 0081 §3B field-loss audit. A SANITIZED key-shape capture of opencode 2.5.1's GET /api/session/:id/message (every record and part type observed on a live 932-message session, 2026-12-27). Values are synthetic; KEYS are the live wire's. v2_decode_completeness_test.go fails on any key the V2 structs neither model nor list as a documented drop.","data":[
+{"id":"m1","time":{"created":1},"type":"idle","outcome":"failed","error":{"type":"provider.auth","message":"x"}},
+{"id":"m2","time":{"created":1,"completed":2},"type":"assistant","agent":"build","model":{"id":"x","providerID":"y","variant":"default"},"content":[
+  {"type":"reasoning","text":"","native":{"signature":"s"},"time":{"created":1,"completed":2}},
+  {"type":"text","text":"t"},
+  {"type":"tool","id":"tu1","name":"shell","executed":false,"state":{"status":"completed","input":{"command":"c"},"content":[{"type":"text","text":"o"}],"metadata":{"k":"v"}},"time":{"created":1,"ran":1,"completed":2}},
+  {"type":"tool","id":"tu2","name":"shell","executed":false,"state":{"status":"error","input":{},"error":{"type":"aborted","message":"Tool execution interrupted"},"metadata":{"k":"v"}},"time":{"created":1,"completed":2}}
+ ],"finish":"error","rawFinish":"x","cost":0.1,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":1,"write":1}},"error":{"type":"aborted","message":"Step interrupted"}},
+{"id":"m3","time":{"created":1},"type":"user","text":"hi","metadata":{"k":"v"}},
+{"id":"m4","time":{"created":1},"type":"synthetic","text":"x","description":"d","metadata":{"k":"v"}},
+{"id":"m5","time":{"created":1},"type":"system","text":"x","description":"d","metadata":{"k":"v"}},
+{"id":"m6","time":{"created":1},"type":"model-switched","model":{"id":"x","providerID":"y"}},
+{"id":"m7","time":{"created":1},"type":"compaction","status":"completed","reason":"manual","summary":"s","model":{"id":"x","providerID":"y"},"cost":0,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}},"metadata":{"k":"v"}}
+]}
