@@ -751,7 +751,7 @@ Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL
 - **Caps.** Helm `webhooks.maxWorkspace{CPUMillicores,MemoryMi}` is the single source: controller webhook flags AND the API ConfigMap (`workspace.maxCPUMillicores`/`maxMemoryMi` → `config.Workspace.Max*` → `workspace.Config` + `InstanceService.SetResourceCaps`). With no derived limit, the caps bound the effective pod limit.
 - **Per-workspace resize.** `GET`/`PATCH /api/v1/workspaces/:id/resources` (owner or org admin) — partial update or `resetToDefaults`; CR updated in place, pod NOT restarted (applies on next restart/refresh/resume); stamps `llmsafespaces.dev/custom-resources` so Refresh compute keeps it; audit-logged `workspace.resources.update`. UI: workspace kebab → Settings → Resources.
 - **Migration.** One-time controller backfill (`controller/internal/workspace/limits_backfill.go`): pre-change CRs (no limits) get the limit they already ran with (4 × request, clamped to caps); the Creating phase gates limitless CRs until it completes; marker ConfigMap `llmsafespaces-controller-migrations`. Delete the file + gate once every deployment has the marker.
-- **Build-cache coupling.** The `/sandbox-cache` tmpfs bound is `min(memoryLimit/4, 8Gi)` — it now follows the **maximum**, not the guarantee (4Gi at the 16Gi default). Its pages charge the memory cgroup, so a full cache counts as usage above the guarantee for node-pressure eviction (operator guide: `docs/operator/workspace-sizing.md`).
+- **Build cache is not memory.** `GOCACHE=/home/sandbox/.cache/go-build` and `GOTMPDIR=/tmp` are on the workspace PVC (no memory-medium cache volume; the `controller.workspaceBuildCacheSizeLimit` dial is removed), so a warm cache no longer counts as usage above the guarantee. See "Go build cache on the PVC" below.
 
 ### `workspace.defaultStorageSize` — full trace
 
@@ -778,9 +778,16 @@ The pod builder does NOT set `ephemeral-storage` requests or limits on workspace
 | `/workspace` (PVC `subPath: workspace`) | No | PVC-backed |
 | `/home/sandbox` (PVC `subPath: home`) | No | PVC-backed |
 | `/sandbox-cfg` (emptyDir, `Medium: Memory`) | No | Counts toward memory, not ephemeral storage |
-| `/sandbox-cache` (emptyDir, `Medium: Memory`, `SizeLimit` = min(memoryLimit/4, 8Gi), #1758 → #2420) | No | tmpfs since #2420 — counts toward memory (ENOSPC on the build at the bound, never eviction for this volume); was disk-backed 8Gi under #1758 |
 
 Pre-#1758 the only consumer was container logs, and kubelet's own log rotation already bounded them. #1758 introduced the disk-backed build cache (`GOCACHE`/`GOTMPDIR`) and resolved the original "limits would need to come back" warning by amendment, not by restoring per-pod limits: the per-volume 8Gi `SizeLimit` bounds exactly the new surface where the concern lives (a container `ephemeral-storage` limit would re-blend kubelet logs and writable-layer noise into one spurious-eviction trigger while adding no bound the `SizeLimit` doesn't already provide). Enforcement is eviction-manager scan-based, not instantaneous — overshoot-tolerant by design for a regenerable, pod-lifecycle cache. The full decision record lives in `docs/operator/storage.md` ("Why ephemeral-storage limits are not set").
+
+### Go build cache on the PVC
+
+`platformBaseEnv` (`controller/internal/workspace/platform_env.go`) sets `GOCACHE=/home/sandbox/.cache/go-build` (the PVC `home` subPath) and `GOTMPDIR=/tmp` (the PVC `tmp` subPath) on the main container and the `workspace-setup` init (which mounts the `home` subPath for this). There is no `/sandbox-cache` volume.
+
+- **History.** #1758 used a disk emptyDir with an 8Gi `SizeLimit` to stop an unbounded cache filling PVCs. #2420 measured kubelet ephemeral-storage eviction killing pods mid-turn and switched to `Medium: Memory`. tmpfs pages are charged to the memory cgroup and never reclaimed while the files exist (855 MB shmem measured live), so a warm cache pinned the pod above its request and builds hit `ENOSPC` at limit/4. The PVC is neither ephemeral storage nor memory.
+- **Size bound.** agentd (`cmd/workspace-agentd/gocache_trim.go` → `pkg/gocachetrim`) trims GOCACHE every 10 minutes. It runs in whichever agentd process has `GOCACHE` in its env: single-container agentd, or the supervisor in sidecar mode. Above `min(PVC/5, 8Gi)` it deletes the least recently used entry files down to 3/4 of the cap. It never deletes entries used in the last 2h, and it only touches a dir carrying Go's cache README and files named like cache entries. `go clean -cache` is always safe. The disk-pressure notice says so, and `go-build-cache` is a disk-recovery class.
+- **Mixed arch.** GOOS/GOARCH and the toolchain version are part of every Go action ID, so an amd64→arm64 PVC reattach shares no entries. Stale entries from the old architecture are removed first by the size bound.
 
 ### Disk-pressure prompt injection (LLM disk-space nudges)
 
@@ -795,8 +802,8 @@ When a workspace's `/workspace` PVC crosses **90% usage**, the API proxy prepend
 **Behavior contract:**
 
 - **< 90%** — no injection. Body passes through byte-identical.
-- **90–95% (warning)** — notice states the usage % and instructs the agent to gently suggest the user free up space; **no deletion authority**.
-- **≥ 95% (critical)** — stronger notice: informs the user, and with user approval may delete ONLY easily-replaceable files (build artifacts, caches); logs are explicitly the last resort because they cannot be reproduced; nothing may be deleted without explicit user approval.
+- **90–95% (warning)** — notice states the usage % and instructs the agent to gently suggest the user free up space (naming `go clean -cache` as a safe option); **no deletion authority**.
+- **≥ 95% (critical)** — stronger notice: informs the user, and with user approval may delete ONLY easily-replaceable files (build artifacts, caches); names `go clean -cache` as always safe and the best first step (the Go build cache lives on the PVC, so it counts toward the ratio); logs are explicitly the last resort because they cannot be reproduced; nothing may be deleted without explicit user approval.
 - **Fail-open** — unknown disk state (`totalBytes == 0`, CRD read error, malformed/empty body) passes the request through unchanged.
 
 **Configuration:** thresholds are package-level vars overridable via API env vars `DISK_WARNING_THRESHOLD` (default `0.90`) and `DISK_CRITICAL_THRESHOLD` (default `0.95`). Values outside `(0,1)` are ignored.
