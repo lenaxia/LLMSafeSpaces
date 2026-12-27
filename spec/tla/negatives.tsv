@@ -15,3 +15,7 @@ NEG_NoVerifyGate          ImageBuildLifecycle  PublishedIsMultiArch
 NEG_Unguarded             ImageBuildLifecycle  TerminalAbsorbing
 NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
 NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
+NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
+NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
+NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
+NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
