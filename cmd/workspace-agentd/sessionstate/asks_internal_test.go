@@ -2,9 +2,11 @@ package sessionstate
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
@@ -246,5 +248,117 @@ func TestAsks_UserStopAbandonsTheAsks(t *testing.T) {
 	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
 	if _, ok := pendingOf(a, "ses_a"); ok {
 		t.Fatal("a stopped turn's question was re-surfaced after a restart")
+	}
+}
+
+// TurnLifecycle.tla A2 (G2 RecoveredInputProgress, #2560): a recovered
+// ask answered while its resume never got ADMITTED (the resume failed,
+// or agentd died first) keeps the answer durably, and the next reseed —
+// in a fresh process over the same directory — re-drives it once. The
+// answer is never lost, and the user is never asked again.
+func TestAsks_AnswerSurvivesAnAgentdRestartBeforeTheResumeIsAdmitted(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange) // re-surfaced as recovered
+
+	// The resume POST fails (or agentd dies before it lands).
+	failing := true
+	a.cfg.AnswerResumer = func(_ context.Context, sid, id, text string) error {
+		if failing {
+			return errors.New("harness unreachable (injected)")
+		}
+		r.resumes = append(r.resumes, resumeCall{sid, id, text})
+		return nil
+	}
+	_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"All MY workspaces"}},
+	}})
+	if err == nil {
+		t.Fatal("the failed resume must surface as an error, not a silent success")
+	}
+	_ = a.Close()
+
+	// A fresh process over the same PVC directory: the reseed re-drives.
+	b := r.authority(t)
+	if err := b.Reseed(ctx, ReseedReasonBoot); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.resumes) != 1 || !strings.Contains(r.resumes[0].text, "All MY workspaces") || r.resumes[0].id != RecoveredAnswerResumeID("frm_q1") {
+		t.Fatalf("the persisted answer must be re-driven exactly once with its idempotent id: %+v", r.resumes)
+	}
+	if _, ok := pendingOf(b, "ses_a"); ok {
+		t.Fatal("an answered ask must not be shown again")
+	}
+	b.mu.Lock()
+	_, _, still := b.asks.get("frm_q1")
+	b.mu.Unlock()
+	if still {
+		t.Fatal("the re-driven answer's row must be forgotten once the resume is admitted")
+	}
+}
+
+// TurnLifecycle.tla A3 (G3 AskBecomesAnswerable/NoStuckBusy, #2560): the
+// harness drops a durable ask WITHOUT a generation change agentd sees.
+// The lost-input reaper, after the absence is confirmed across sweeps
+// AND the ask is past its registration grace (the tail-part-age check),
+// stops the stuck turn with its own revision-guarded interrupt and
+// re-surfaces the ask as answerable.
+func TestAsks_ReaperRecoversAnAskTheHarnessDroppedWithoutARestart(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	a.cfg.LostAskConfirmSweeps, a.cfg.LostAskConfirmSpan, a.cfg.LostAskRegistrationGrace = 2, time.Millisecond, time.Millisecond
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	a.mu.Lock()
+	a.sessions["ses_a"].busy = true
+	a.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	// The harness drops the ask; agentd sees no generation change.
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	if _, _, err := a.diffPendingLeases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, _, err := a.diffPendingLeases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in, ok := pendingOf(a, "ses_a")
+	if !ok {
+		t.Fatal("the dropped ask must be re-surfaced (answerable), never left unanswerable on a BUSY session")
+	}
+	if _, marked := in.GetMetadata()[RecoveredMetadataKey]; !marked {
+		t.Fatal("the reaped ask must be marked recovered")
+	}
+	r.actor.mu.Lock()
+	calls := r.actor.calls
+	r.actor.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("the reaper must stop the stuck BUSY turn exactly once (actor calls=%d)", calls)
+	}
+}
+
+// The tail-part-age guard (R2 in #2560): an ask still inside its
+// registration grace is never reaped, however many sweeps miss it.
+func TestAsks_ReaperNeverReapsAnAskStillRegistering(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	a.cfg.LostAskConfirmSweeps, a.cfg.LostAskConfirmSpan, a.cfg.LostAskRegistrationGrace = 2, time.Millisecond, time.Hour
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	for i := 0; i < 4; i++ {
+		time.Sleep(2 * time.Millisecond)
+		_, _, _ = a.diffPendingLeases(ctx)
+	}
+	if _, ok := pendingOf(a, "ses_a"); ok {
+		t.Fatal("an ask inside its registration grace must not be re-surfaced")
+	}
+	r.actor.mu.Lock()
+	defer r.actor.mu.Unlock()
+	if r.actor.calls != 0 {
+		t.Fatal("no interrupt may be applied to an ask still registering (I-A1)")
 	}
 }

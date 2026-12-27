@@ -72,6 +72,20 @@ None.
 
 ---
 
+## TurnLifecycle.tla (#2560) amendments A1–A3
+
+Thread 221's model of design 0081 found three gaps (G1–G3) that #2545 doesn't cover. All three amendments are implemented, each with a test that fails without it:
+
+| Gap | Property | Amendment | Code | Test (red without it) |
+|---|---|---|---|---|
+| G1 | NoDoubleResume | **A1:** the #1732 auto-resume skips a turn whose session holds an unresolved durable ask (it ended INTERRUPTED_AWAITING_INPUT; the answer resumes it) | `turnResumeSupervisor.awaitingInput` = `Authority.HasDurableAsk` (main + sidecar) | `TestTurnResume_SkipsATurnThatEndedAwaitingInput` (plus `…StillResumesWhenNoAskIsPending`) |
+| G2 | L-C2 RecoveredInputProgress | **A2:** a recovered ask's answer is persisted (`answerText`) BEFORE the resume, and the row stays until the resume is admitted. Every reseed, including a fresh process's boot, re-drives it with the idempotent `msg_answer_<id>` | `askStore.markAnswered`, `redriveAnsweredResumes` (deferred in `Reseed`) | `TestAsks_AnswerSurvivesAnAgentdRestartBeforeTheResumeIsAdmitted` |
+| G3 | AskBecomesAnswerable, NoStuckBusy | **A3:** the lost-input reaper on the lease gather. It acts on a durable ask the live registry lacks across N=2 consecutive gathers spanning at least 10s, with the ask at least 30s old (the tail-part-age check, so a question still registering is never reaped), and not shown COMPLETED in the harness store. agentd stops a BUSY stuck turn with its own `SYSTEM_STUCK_INPUT` interrupt, guarded by the revision it observed (I-A1), then re-surfaces the ask as recovered. A harness 404 on a durable ask is now answered by resuming, while a reject still abandons it | `reapLostAsks` (lease.go → asks.go); the `actAnswer` 404 arm | `TestAsks_ReaperRecoversAnAskTheHarnessDroppedWithoutARestart`; `TestAsks_ReaperNeverReapsAnAskStillRegistering` (the age guard, the model's R2) |
+
+**Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
+
+---
+
 ## Next Steps
 
 - The agentd interrupt/restart ledger, to stamp `aborted_system` / `interrupted_awaiting_input`.

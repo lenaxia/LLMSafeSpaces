@@ -235,6 +235,16 @@ type Config struct {
 	// recovered asks are still re-surfaced but answering them is refused
 	// (NotSupported) rather than silently dropped.
 	AnswerResumer func(ctx context.Context, sessionID, resumeID, text string) error
+	// LostAskConfirmSweeps / LostAskConfirmSpan / LostAskRegistrationGrace
+	// bound the lost-input reaper (TurnLifecycle.tla A3; 221's tail-part-
+	// age check): a durable ask is reaped only after it was absent from
+	// the live registry on N consecutive gathers spanning at least the
+	// span, AND it was first asked at least the grace ago — so an ask
+	// still registering (the cut→observe window) is never reaped,
+	// independent of sweep timing. Zero = defaults (2, 10s, 30s).
+	LostAskConfirmSweeps     int
+	LostAskConfirmSpan       time.Duration
+	LostAskRegistrationGrace time.Duration
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny
@@ -350,6 +360,11 @@ type Authority struct {
 	asks                      *askStore
 	asksRecovered             int64
 	asksAnsweredAfterRecovery int64
+	// askAbsence tracks durable asks the live registry lacks, per input
+	// id: the first gather that saw it absent and the consecutive count
+	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
+	askAbsence map[string]*askAbsence
+	asksReaped int64
 
 	mu  sync.Mutex
 	seq uint64
@@ -795,6 +810,9 @@ func (a *Authority) fanoutLocked(frame *abiv1.StreamFrame) {
 func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	a.reseedMu.Lock()
 	defer a.reseedMu.Unlock()
+	// TurnLifecycle.tla A2: after the rebuild, re-drive answered recovered
+	// asks whose resume an earlier process never saw admitted.
+	defer a.redriveAnsweredResumes(ctx)
 
 	if a.cfg.Store == nil {
 		return ErrNoStore

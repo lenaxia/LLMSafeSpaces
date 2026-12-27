@@ -129,6 +129,10 @@ func (a *Authority) diffPendingLeases(ctx context.Context) (resolved, appeared i
 		appeared += ap
 		lock.Unlock()
 	}
+	// TurnLifecycle.tla A3/G3: the lost-input reaper over the same
+	// gather — a durable ask the live registry dropped WITHOUT a
+	// generation change agentd can see.
+	a.reapLostAsks(ctx, live)
 	return resolved, appeared, nil
 }
 

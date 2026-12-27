@@ -63,6 +63,12 @@ type durableAsk struct {
 	SessionID string          `json:"sessionId"`
 	Input     json.RawMessage `json:"input"` // protojson InputRequest
 	AskedAt   time.Time       `json:"askedAt"`
+	// AnswerText, when set, is a recovered ask's answer whose resume has
+	// not yet been ADMITTED (TurnLifecycle.tla A2/G2): the row stays
+	// durable until the harness admits the resume, and a reseed re-drives
+	// it (the resume id is idempotent) — an agentd restart between the
+	// answer and the admission never loses the answer.
+	AnswerText string `json:"answerText,omitempty"`
 }
 
 type askStore struct {
@@ -134,6 +140,17 @@ func (s *askStore) get(id string) (durableAsk, *abiv1.InputRequest, bool) {
 	return d, &in, true
 }
 
+// markAnswered records a recovered ask's pending resume text (A2).
+func (s *askStore) markAnswered(id, text string) error {
+	d, ok := s.asks[id]
+	if !ok {
+		return nil
+	}
+	d.AnswerText = text
+	s.asks[id] = d
+	return s.persist()
+}
+
 // ids returns the stored ask ids in a stable order.
 func (s *askStore) ids() []string {
 	out := make([]string, 0, len(s.asks))
@@ -192,6 +209,9 @@ func (a *Authority) recoveryCandidates(ctx context.Context, seeds map[string]Ses
 		d, in, ok := a.asks.get(id)
 		if !ok {
 			continue
+		}
+		if d.AnswerText != "" {
+			continue // answered, resume not yet admitted: re-driven, not re-shown (A2)
 		}
 		live := false
 		for _, p := range seeds[d.SessionID].PendingInputs {
@@ -300,7 +320,15 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 	if a.cfg.AnswerResumer == nil {
 		return nil, notSupported("abi.actions.answer_recovered", "no resume seam wired for recovered asks")
 	}
-	if err := a.cfg.AnswerResumer(ctx, sid, RecoveredAnswerResumeID(in.GetId()), recoveredAnswerText(in, ans)); err != nil {
+	text := recoveredAnswerText(in, ans)
+	// A2: the answer is durable BEFORE the resume is attempted.
+	a.mu.Lock()
+	if err := a.asks.markAnswered(in.GetId(), text); err != nil {
+		a.logger.Warn("sessionstate: recovered answer not persisted before its resume", zap.String("input", in.GetId()), zap.Error(err))
+	}
+	a.mu.Unlock()
+	if err := a.cfg.AnswerResumer(ctx, sid, RecoveredAnswerResumeID(in.GetId()), text); err != nil {
+		// The row keeps the answer; the next reseed re-drives it.
 		return nil, fmt.Errorf("recovered answer resume: %w", err)
 	}
 	a.mu.Lock()
@@ -342,5 +370,187 @@ func (a *Authority) forgetSessionAsks(sid string) {
 		if d, _, ok := a.asks.get(id); ok && d.SessionID == sid {
 			a.forgetAskLocked(id)
 		}
+	}
+}
+
+// redriveAnsweredResumes re-delivers every answered-but-unadmitted
+// recovered ask (TurnLifecycle.tla A2): the idempotent resume id makes
+// a re-drive of an already-admitted resume a harness-side no-op. Runs
+// OUTSIDE a.mu (the resume is harness I/O).
+func (a *Authority) redriveAnsweredResumes(ctx context.Context) {
+	if a.cfg.AnswerResumer == nil {
+		return
+	}
+	type pend struct{ sid, id, text string }
+	var todo []pend
+	a.mu.Lock()
+	if a.asks != nil {
+		for _, id := range a.asks.ids() {
+			if d, _, ok := a.asks.get(id); ok && d.AnswerText != "" {
+				todo = append(todo, pend{d.SessionID, id, d.AnswerText})
+			}
+		}
+	}
+	a.mu.Unlock()
+	for _, p := range todo {
+		if err := a.cfg.AnswerResumer(ctx, p.sid, RecoveredAnswerResumeID(p.id), p.text); err != nil {
+			a.logger.Warn("sessionstate: recovered answer re-drive failed — retried at the next reseed", zap.String("input", p.id), zap.Error(err))
+			continue
+		}
+		a.mu.Lock()
+		if rec := a.sessions[p.sid]; rec != nil {
+			if _, projected := rec.pending[p.id]; projected {
+				a.applyLocked(&abiv1.Event{SessionId: p.sid, Type: abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED, Input: &abiv1.InputRequest{Id: p.id}})
+			}
+		}
+		a.forgetAskLocked(p.id)
+		a.asksAnsweredAfterRecovery++
+		a.mu.Unlock()
+	}
+}
+
+// HasDurableAsk reports whether the session holds an unresolved durable
+// ask (pending, recovered, or answered with its resume not yet admitted).
+// The #1732 infra-loss auto-resume consults it (TurnLifecycle.tla A1/G1):
+// a turn that ended while waiting for the user's input is resumed by the
+// ANSWER, never by a blind auto-resume — two resumes of one turn.
+func (a *Authority) HasDurableAsk(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.asks == nil {
+		return false
+	}
+	for _, id := range a.asks.ids() {
+		if d, _, ok := a.asks.get(id); ok && d.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+type askAbsence struct {
+	first  time.Time
+	sweeps int
+}
+
+func (a *Authority) lostAskBounds() (int, time.Duration, time.Duration) {
+	n, span, grace := a.cfg.LostAskConfirmSweeps, a.cfg.LostAskConfirmSpan, a.cfg.LostAskRegistrationGrace
+	if n <= 0 {
+		n = 2
+	}
+	if span <= 0 {
+		span = 10 * time.Second
+	}
+	if grace <= 0 {
+		grace = 30 * time.Second
+	}
+	return n, span, grace
+}
+
+// reapLostAsks is the lost-input reaper (TurnLifecycle.tla A3 / design
+// 0081 §3C C3): a durable ask that the live registry has NOT held across
+// N consecutive gathers (spanning >= the confirm span), first asked at
+// least the registration grace ago (the tail-part-age check — never a
+// question still registering), whose asking tool part the harness store
+// does not show COMPLETED, was dropped by the harness. agentd stops the
+// stuck turn (its own SYSTEM_STUCK_INPUT interrupt, guarded by the
+// revision it observed — I-A1) and re-surfaces the ask as recovered, so
+// the session is no longer BUSY and the question is answerable (G3).
+func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.InputRequest) {
+	n, span, grace := a.lostAskBounds()
+	now := time.Now()
+	type cand struct {
+		sid  string
+		in   *abiv1.InputRequest
+		rev  uint64
+		busy bool
+	}
+	var due []cand
+	a.mu.Lock()
+	if a.asks == nil {
+		a.mu.Unlock()
+		return
+	}
+	if a.askAbsence == nil {
+		a.askAbsence = map[string]*askAbsence{}
+	}
+	seen := map[string]bool{}
+	for _, id := range a.asks.ids() {
+		d, in, ok := a.asks.get(id)
+		if !ok || d.AnswerText != "" {
+			continue
+		}
+		seen[id] = true
+		rec := a.sessions[d.SessionID]
+		if rec == nil || rec.recovered[id] {
+			delete(a.askAbsence, id)
+			continue
+		}
+		isLive := false
+		for _, p := range live[d.SessionID] {
+			if p.GetId() == id {
+				isLive = true
+				break
+			}
+		}
+		if isLive {
+			delete(a.askAbsence, id)
+			continue
+		}
+		ab := a.askAbsence[id]
+		if ab == nil {
+			ab = &askAbsence{first: now}
+			a.askAbsence[id] = ab
+		}
+		ab.sweeps++
+		if ab.sweeps >= n && now.Sub(ab.first) >= span && now.Sub(d.AskedAt) >= grace {
+			due = append(due, cand{d.SessionID, in, rec.revision, rec.busy})
+		}
+	}
+	for id := range a.askAbsence {
+		if !seen[id] {
+			delete(a.askAbsence, id)
+		}
+	}
+	a.mu.Unlock()
+
+	for _, c := range due {
+		if a.cfg.AskToolFinished != nil && c.in.GetTool() != nil {
+			if done, err := a.cfg.AskToolFinished(ctx, c.sid, c.in.GetTool()); err == nil && done {
+				a.mu.Lock()
+				a.forgetAskLocked(c.in.GetId())
+				delete(a.askAbsence, c.in.GetId())
+				a.mu.Unlock()
+				continue
+			}
+		}
+		if c.busy && a.cfg.Actor != nil {
+			// I-A1: the interrupt is applied only if nothing touched the
+			// session since this pass observed it (an answer, a new ask, a
+			// new step — any of them bumps the revision).
+			a.mu.Lock()
+			cur := a.sessions[c.sid]
+			stale := cur == nil || cur.revision != c.rev
+			a.mu.Unlock()
+			if stale {
+				continue // re-evaluated on the next gather
+			}
+			rev := c.rev
+			if _, err := a.cfg.Actor.Act(ctx, c.sid, &abiv1.ActionRequest{
+				SessionId: c.sid,
+				Action: &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{
+					Reason: abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT, IfRevision: &rev,
+				}},
+			}); err != nil {
+				a.logger.Warn("sessionstate: lost-input reaper could not stop the stuck turn — retried next gather", zap.String("session", c.sid), zap.Error(err))
+				continue
+			}
+		}
+		a.mu.Lock()
+		delete(a.askAbsence, c.in.GetId())
+		a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil)
+		a.asksReaped++
+		a.mu.Unlock()
+		a.logger.Info("sessionstate: lost-input reaper re-surfaced an ask the harness dropped", zap.String("session", c.sid), zap.String("input", c.in.GetId()))
 	}
 }

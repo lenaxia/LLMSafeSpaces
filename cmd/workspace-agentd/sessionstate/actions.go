@@ -234,7 +234,21 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 			// clear on the resolved event) and succeed. Answer-only:
 			// every other verb's NotFound stays a typed error.
 			if cerr.Code() == connect.CodeNotFound {
-				return a.resolveByAbsence(m.GetSessionId(), m.GetAnswerQuestion().GetInputId())
+				ans := m.GetAnswerQuestion()
+				// TurnLifecycle.tla G3/A3: the harness dropped an ask agentd
+				// still holds durably (no generation change seen). A real
+				// answer resumes the session with it — never dropped; a
+				// dismissal (reject — the user's or the #2127 deny bound's)
+				// abandons the ask. Without a resume seam, S6 as before.
+				if durable && a.cfg.AnswerResumer != nil && ans.GetReply() != "reject" {
+					return a.answerRecovered(ctx, sid, durableIn, ans)
+				}
+				if ans.GetReply() == "reject" {
+					a.mu.Lock()
+					a.forgetAskLocked(inputID)
+					a.mu.Unlock()
+				}
+				return a.resolveByAbsence(m.GetSessionId(), ans.GetInputId())
 			}
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
