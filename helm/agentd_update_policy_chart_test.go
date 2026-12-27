@@ -62,7 +62,8 @@ func TestAgentdUpdatePolicy_InvalidValueFailsRender(t *testing.T) {
     updatePolicy: Onrestart
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
-		"--kube-version", testKubeVersion, "-f", valuesPath,
+		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid", "-f", valuesPath,
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999")
 	out, err := cmd.CombinedOutput()

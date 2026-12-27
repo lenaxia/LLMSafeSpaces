@@ -1480,6 +1480,11 @@ func buildWorkspaceCRD(workspaceID, userID string, req types.CreateWorkspaceRequ
 	labels["app"] = "llmsafespaces"
 	labels["user-id"] = userID
 	labels["llmsafespaces.dev/tenant"] = tenantIDVal
+	// The human owner (never the org) — mirrors the controller's
+	// llmsafespaces.dev/owner-user pod label (the k8s MCP grant
+	// selector) so CRD and pod selectors agree. Set after the user merge
+	// so a request-body label can never override it.
+	labels["llmsafespaces.dev/owner-user"] = userID
 
 	spec := v1.WorkspaceSpec{
 		Owner: owner,

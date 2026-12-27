@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -296,18 +297,25 @@ func (s *Service) inFlightUnder(ctx context.Context, predicate, id string) []inF
 // surface the informational note.
 func (s *Service) ReportResourcePressure(ctx context.Context, workspaceID string, sample PressureSample) error {
 	sample.At = time.Now().UTC()
-	s.pressureMu.Lock()
-	s.pressure[workspaceID] = sample
-	s.pressureMu.Unlock()
+	h := s.pressureHub()
+	h.mu.Lock()
+	h.samples[workspaceID] = sample
+	h.mu.Unlock()
+	// 2026-12-27: the debounced board backpressure state folds the
+	// fresh sample's guard verdict in at push time (the reconciler's
+	// sweep re-evaluates between pushes, so a silent reporter clears).
+	raw, _, reasons := sampleAdmissionVerdict(&sample)
+	s.observePressure(ctx, workspaceID, raw, reasons, sample.At)
 	return nil
 }
 
 // ActivePressure returns the workspace's live sample (nil when absent
 // or stale past the TTL — silence heals).
 func (s *Service) ActivePressure(workspaceID string) *PressureSample {
-	s.pressureMu.RLock()
-	sample, ok := s.pressure[workspaceID]
-	s.pressureMu.RUnlock()
+	h := s.pressureHub()
+	h.mu.RLock()
+	sample, ok := h.samples[workspaceID]
+	h.mu.RUnlock()
 	if !ok || time.Since(sample.At) > s.cfg.PressureSampleTTL {
 		return nil
 	}
@@ -389,23 +397,9 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 			t.WaitingOn = "worker_cap"
 		}
 	}
-	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
-		// #2265 M3: the memory guard's waiting note — the row is ready,
-		// the workspace is below the spawn-admission floor. The note
-		// carries the numbers (the same string the mint site logs).
-		note := sample.Summary()
-		if sample.SpawnDefer {
-			if note != "" {
-				note += "; "
-			}
-			note += sample.SpawnAdmissionReason()
-			if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-				(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
-				t.WaitingOn = "memory_guard"
-			}
-		}
-		t.Backpressure = note
-	}
+	ready := t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
+		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now()))
+	s.decorateTaskPressure(t, p.TargetWorkspaceID, ready)
 	// #2307 §7.1: the read-edge model render — the resolved chain
 	// ({model, source}) + the live-catalog stale advisory, re-derived
 	// here where the project row is already at hand (p resolved above;
@@ -416,6 +410,63 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 	}
 	s.decorateTaskModel(ctx, t, b)
 	return p
+}
+
+// decorateTaskPressure is decorateTask's backpressure arm (factored out
+// DB-free so the hermetic pins drive the exact read path): the live
+// sample's note + waiting_on, then the debounced state's arm for a
+// ready row the sample did not explain.
+func (s *Service) decorateTaskPressure(t *Task, workspaceID string, ready bool) {
+	if sample := s.ActivePressure(workspaceID); sample != nil {
+		// #2265 M3: the memory guard's waiting note — the row is ready,
+		// the workspace is below the spawn-admission floor. The note
+		// carries the numbers (the same string the mint site logs).
+		note := sample.Summary()
+		if sample.SpawnDefer {
+			if note != "" {
+				note += "; "
+			}
+			note += sample.SpawnAdmissionReason()
+			if ready {
+				t.WaitingOn = "memory_guard"
+			}
+		} else if sample.Pressured() && ready {
+			// 2026-12-27: the #1747 pressure latch defers admission too
+			// (admissionDeferred folds it) — the ready row says so
+			// instead of reading as an unexplained idle board.
+			t.WaitingOn = "backpressure"
+		}
+		t.Backpressure = note
+	}
+	if workspaceID == "" {
+		return
+	}
+	snap := s.pressureState().snapshot(workspaceID)
+	if snap.active && ready && t.WaitingOn == "" {
+		// The debounced state gates admission (admissionDeferred folds
+		// it). The note follows the LIVE verdict (review
+		// bp-clearing-note-truth): "clearing" only when the guard's raw
+		// verdict reads open (the clear dwell). A raw-TRUE verdict here
+		// means the guard is still deferring without a live sample to
+		// explain it (the sample TTL'd; the CRD stale-sample backstop
+		// holds the verdict) — the note must not claim it is clearing.
+		t.WaitingOn = "backpressure"
+		if t.Backpressure == "" {
+			since := snap.since.UTC().Format(time.RFC3339)
+			if !snap.raw {
+				t.Backpressure = "backpressure clearing (active since " + since + ")"
+			} else {
+				state := "guard deferring"
+				if s.ActivePressure(workspaceID) == nil {
+					state += ", sample stale"
+				}
+				t.Backpressure = "backpressure active (" + state + "; active since " + since + ")"
+				if len(snap.reasons) > 0 {
+					t.Backpressure += ": " + strings.Join(snap.reasons, "; ")
+				}
+			}
+		}
+	}
 }
 
 // workspaceFleetAtCap answers the M2 read-side question for one target
@@ -482,6 +533,9 @@ func (s *Service) decorateProject(ctx context.Context, p *Project) {
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		p.Backpressure = sample.Summary()
 	}
+	// 2026-12-27: the board-level pressure state (debounced) rides every
+	// project read — board_list's project row, the UI's banner source.
+	p.Pressure = s.BoardPressureFor(p.TargetWorkspaceID)
 	// The underived signature: a target present, both provenance fields
 	// still zero-valued. Any derived state (name rendered, or the
 	// impossible-per-FK hard-missing row's orphaned=true) skips — the

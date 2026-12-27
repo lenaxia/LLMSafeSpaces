@@ -221,6 +221,73 @@ var platformPermissionTiers = map[string]string{
 	"/sandbox-runtime/rt/secrets/*": "deny",
 }
 
+// shellExemptTierDenies are the floor's system-directory denies. They
+// govern the external_directory plane only and never render as 2.x
+// shell rules: a substring shell rule for a system root matches any
+// command that mentions the path (`2>/dev/null`), which denied ordinary
+// commands. Shell is allowed by default; the credential denies remain
+// the shell plane's tripwires.
+var shellExemptTierDenies = map[string]bool{
+	"/dev/*":  true,
+	"/etc/*":  true,
+	"/home/*": true,
+	"/proc/*": true,
+	"/root/*": true,
+	"/run/*":  true,
+	"/sys/*":  true,
+	"/var/*":  true,
+}
+
+// opencodeDataDirDeny is the #1777 children deny over the opencode data
+// dir (XDG_DATA_HOME/opencode = /workspace/.local/opencode on the pod).
+const opencodeDataDirDeny = "/workspace/.local/opencode/*"
+
+// shellCarveOuts are the shell-plane ALLOW carve-outs under a credential
+// deny, keyed by the deny they carve. They render ONLY on the shell plane
+// (the external_directory plane is unchanged).
+//
+// Why: the opencode 2.x shell tool writes every command's output to
+// <data>/shell/<project-id>/sh_<id>.out — in the pinned v2.5.1 binary,
+// `mc="shell"` and `Ti.join(R.data,mc,e.project.id)` + `${id}.out`; the
+// path derives from Global.Path.data and has no separate config/env knob
+// (moving XDG_DATA_HOME also moves auth.json and opencode.db). Truncated
+// tool output lands in <data>/tool-output/tool_<id> (`WS="tool-output"`,
+// `join(s.data,WS)`). The tools' own messages tell the agent to read
+// those files, and the substring tripwire "*/workspace/.local/opencode/**"
+// denied every such `cat`/`tail` with permission.rejected — agents read
+// it as "shell revoked" and stopped.
+var shellCarveOuts = map[string][]string{
+	opencodeDataDirDeny: {
+		"/workspace/.local/opencode/shell/*",
+		"/workspace/.local/opencode/tool-output/*",
+	},
+}
+
+// shellCarvedCredentialFiles are the credential file NAMES inside a
+// carved deny, re-asserted as shell denies AFTER the carve-out allows so
+// a command naming both a carve-out path and a credential still denies
+// under last-match-wins. Each renders as "*<dir>/*<name>*" — the infix
+// wildcard also catches traversal out of a carve-out
+// (".../opencode/shell/../auth.json", "cd …/shell && cat ../auth.json").
+// Enumerated from the pinned v2.5.1 binary's data-dir writers:
+//   - auth.json — the legacy credential store (`join(i.data,"auth.json")`,
+//     imported by migration 20260805200742_import_legacy_credentials; on
+//     the pod a symlink into /sandbox-runtime/rt).
+//   - opencode*.db (+ -wal/-shm, and the per-channel opencode-<ch>.db) —
+//     the 2.x credential table lives in the database (`SELECT id FROM
+//     credential WHERE integration_id = …`), so the db is a credential
+//     store too.
+//
+// Everything else under the data dir (log/, blobs/, snapshot/, …) stays
+// covered by the directory deny for any command that does not also name
+// a carve-out path.
+var shellCarvedCredentialFiles = map[string][]string{
+	opencodeDataDirDeny: {
+		"auth.json",
+		"opencode*.db",
+	},
+}
+
 // tierRule is one rendered external_directory rule (pattern, action).
 type tierRule struct{ pattern, action string }
 
@@ -322,20 +389,29 @@ type PermissionRuleV2 struct {
 //     credential-name denies sorting after the root allows) carries
 //     over verbatim. Read/edit/glob paths match these (2.x keeps the
 //     external_directory action for the directory-boundary checks).
-//   - shell rules: the 1.x harness typed bash arguments against the
-//     floor's paths (the "bash-typed tripwire"); 2.x gates the shell
-//     action on the scanner-produced command string (V1's "bash"
-//     action renamed "shell"), so EVERY floor entry also renders as a
-//     shell rule whose resource is the path embedded in whole-value
-//     wildcards ("*<path>*" — any command carrying the path), in the
-//     same sorted order so the last-match-wins precedence matches the
-//     V1 findLast (a broad allow runs commands, a later deny stops
-//     them — the #1759 ordering, byte-for-byte). Includes the ALLOW
-//     entries: without them an allow-only control boot leaves the
-//     shell action ruleless and 2.x's default ask denies the command.
-//     Best-effort, the same class of string gate the 1.x tripwire
-//     was: the file-read boundary above and the credential files'
-//     own permissions remain the load-bearing boundary.
+//   - shell rules: opencode 2.x gates the shell action on the
+//     scanner-produced command string. The shell plane opens with a
+//     catch-all {shell, "*", allow}: shell is allowed by default. It
+//     then carries only the floor's CREDENTIAL denies as tripwires
+//     ("*<path>*" — any command naming the path), appended after the
+//     allow so last-match-wins makes them bite. The system-directory
+//     denies (shellExemptTierDenies) are deliberately NOT rendered on
+//     this plane: as substring rules they matched any command that
+//     merely mentioned the path, so `2>/dev/null` and
+//     `curl -o /dev/null` hit "*/dev/**" and `/usr/local/etc/x` hit
+//     "*/etc/**" — ordinary commands denied outright. Allow entries
+//     are not rendered either; the catch-all covers them — EXCEPT the
+//     shellCarveOuts (the opencode data dir's shell/ and tool-output/
+//     subtrees, where the harness itself writes command output and
+//     tells the agent to read it), which render as allows right after
+//     the deny they carve, ahead of every other credential deny, with
+//     the carved dir's credential files (shellCarvedCredentialFiles)
+//     re-denied last. Best-effort,
+//     the same class of string gate the 1.x tripwire was: the
+//     external_directory plane above (which 2.x also checks for the
+//     directories its scanner infers from a command) and the
+//     credential files' own permissions remain the load-bearing
+//     boundary.
 //   - web-access grants (#2464, the owner-reported "web search and web
 //     fetch seem to be DISABLED by default" on 2.4.5+/1.10+): TWO
 //     rules, {action "websearch", resource "*", effect "allow"} and
@@ -393,7 +469,7 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	rules := make([]PermissionRuleV2, 0, 2*len(keys)+len(webAccessGrantActionsV2))
+	rules := make([]PermissionRuleV2, 0, 2*len(keys)+1+len(webAccessGrantActionsV2))
 	for _, k := range keys {
 		rules = append(rules, PermissionRuleV2{
 			Action:   "external_directory",
@@ -401,12 +477,39 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 			Effect:   extDir[k],
 		})
 	}
+	rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*", Effect: "allow"})
+	// Shell-plane order (last match wins): catch-all allow; each CARVED
+	// credential deny followed by its carve-out allows; then every other
+	// credential deny; then the carved dirs' credential files. Every
+	// credential deny except the carved directory deny itself therefore
+	// sorts AFTER the carve-out allows — a carve-out path can only
+	// reopen the directory deny, never another credential guard.
+	shellDeny := func(k string) bool { return extDir[k] == "deny" && !shellExemptTierDenies[k] }
+	var carved []string
 	for _, k := range keys {
+		if shellDeny(k) && len(shellCarveOuts[k]) > 0 {
+			carved = append(carved, k)
+			rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*" + k + "*", Effect: "deny"})
+			for _, c := range shellCarveOuts[k] {
+				rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*" + c + "*", Effect: "allow"})
+			}
+		}
+	}
+	for _, k := range keys {
+		if !shellDeny(k) || len(shellCarveOuts[k]) > 0 {
+			continue
+		}
 		rules = append(rules, PermissionRuleV2{
 			Action:   "shell",
 			Resource: "*" + k + "*",
-			Effect:   extDir[k],
+			Effect:   "deny",
 		})
+	}
+	for _, k := range carved {
+		dir := strings.TrimSuffix(k, "*") // "X/"
+		for _, f := range shellCarvedCredentialFiles[k] {
+			rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*" + dir + "*" + f + "*", Effect: "deny"})
+		}
 	}
 	// The #2464 web-access grants, LAST: under last-match-wins a later
 	// rule wins its action, and the grants' actions intersect nothing

@@ -55,18 +55,32 @@ func knownHarness(h string) bool {
 // registry harness the instance lists (settings key
 // harness.enabled; v1 platform config per the ruling). The registry
 // drives the offer (#2222 gap 3: the former pi hardcode here was a
-// third-harness edit site); values outside the registry are ignored.
-// A settings failure degrades to opencode-only (the pre-ruling
-// offer), never to an error: reads must not 500 on a settings hiccup.
+// third-harness edit site). Unknown values cannot be written any more
+// (PUT validates against the registry, tsk-torrid-sapling-kicks);
+// values that predate that check are ignored here. A settings failure
+// degrades to opencode-only (the pre-ruling offer), never to an
+// error: reads must not 500 on a settings hiccup — but the degrade is
+// OBSERVABLE: it ticks llmsafespaces_harness_enabled_read_fallback_total
+// (the LLMSafeSpacesHarnessEnabledReadFallback alert) and HarnessCatalog
+// flags it for the admin UI and the harness_list MCP tools.
 func (s *Service) EnabledHarnesses(ctx context.Context) []string {
+	enabled, _ := s.enabledHarnessSet(ctx)
+	return enabled
+}
+
+// enabledHarnessSet is the one computation behind EnabledHarnesses and
+// HarnessCatalog. The error is non-nil only on the read-failure
+// fallback (the returned set is then opencode-only).
+func (s *Service) enabledHarnessSet(ctx context.Context) ([]string, error) {
 	out := []string{string(v1.HarnessOpencode)}
 	if s.instanceSettings == nil {
-		return out
+		return out, nil
 	}
 	list, err := s.instanceSettings.GetStrings(ctx, settings.KeyHarnessEnabled.Name())
 	if err != nil {
+		countHarnessEnabledReadFallback()
 		s.logger.Warn("harness enabled-set read failed; serving opencode-only", "error", err.Error())
-		return out
+		return out, err
 	}
 	// Canonical registry order, no duplicates: one pass over the
 	// registry, membership-tested against the settings list.
@@ -82,7 +96,35 @@ func (s *Service) EnabledHarnesses(ctx context.Context) []string {
 			out = append(out, string(spec.Type))
 		}
 	}
-	return out
+	return out, nil
+}
+
+// HarnessCatalog returns every registry harness with its enabled and
+// locked flags (GET /api/v1/harnesses; the harness_list MCP tools; the
+// platform-admin Harnesses control). Fallback/FallbackReason flag the
+// read-failure degrade so a hidden pi is never silent.
+func (s *Service) HarnessCatalog(ctx context.Context) types.HarnessCatalog {
+	enabled, err := s.enabledHarnessSet(ctx)
+	on := make(map[string]bool, len(enabled))
+	for _, h := range enabled {
+		on[h] = true
+	}
+	cat := types.HarnessCatalog{Enabled: enabled}
+	for _, spec := range agent.KnownHarnesses() {
+		id := string(spec.Type)
+		cat.Harnesses = append(cat.Harnesses, types.HarnessCatalogEntry{
+			ID:          id,
+			Description: spec.Description,
+			Enabled:     on[id],
+			Locked:      spec.Type == agent.AgentTypeOpenCode,
+		})
+	}
+	if err != nil {
+		cat.Fallback = true
+		cat.FallbackReason = "the harness.enabled setting could not be read (" + err.Error() +
+			"); serving the opencode-only fallback — any other configured harness is hidden from new-workspace pickers until the settings read recovers"
+	}
+	return cat
 }
 
 // harnessEnabled reports whether h is bindable on this instance.

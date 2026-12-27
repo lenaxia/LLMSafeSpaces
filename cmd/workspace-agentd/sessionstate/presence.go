@@ -342,31 +342,53 @@ func (a *Authority) PresenceSnapshot() []PresenceRow {
 // this snapshot by the publisher pass). a.mu must be held.
 func (a *Authority) collectPresenceLocked() []PresenceRow {
 	out := make([]PresenceRow, 0, len(a.sessions))
+	now := a.presenceClock()
 	for sid, rec := range a.sessions {
 		if rec == nil {
 			continue
 		}
-		row := PresenceRow{
-			SessionID:   sid,
-			State:       rec.PresenceState,
-			StateSince:  rec.PresenceStateSince,
-			ReactionSeq: rec.reactionSeq,
-			TurnSeq:     rec.turnSeq,
-			AskEpisodes: rec.askEpisodes,
-			Harness:     a.cfg.PresenceHarness,
-		}
-		switch rec.PresenceState {
-		case PresenceStateMidTurn, PresenceStateSuspendedAsk:
-			if !rec.busySince.IsZero() {
-				t := rec.busySince
-				row.TurnStartedAt = &t
-			}
-		}
-		if !rec.lastFrameAt.IsZero() {
-			t := rec.lastFrameAt
-			row.LastFrameAt = &t
-		}
-		out = append(out, row)
+		out = append(out, a.presenceRowLocked(sid, rec, now))
 	}
 	return out
+}
+
+// presenceRowLocked renders ONE session's publication row — the single
+// row builder behind BOTH the production publisher
+// (publicationBatchLocked) and the diagnostics snapshot
+// (collectPresenceLocked), so the two can never diverge. A record the
+// fold has not yet accounted (created by a path that skips the
+// presence transition, e.g. RegisterDeliverySession before its first
+// harness event — the 2026-12-27 e845e1d1 pod published state "" every
+// tick and the board writer refused the WHOLE chunk as wire drift, so
+// no session's presence landed) renders the boot rule's honest shape:
+// unknown, since now. a.mu must be held.
+func (a *Authority) presenceRowLocked(sid string, rec *sessionRecord, now time.Time) PresenceRow {
+	state, since := rec.PresenceState, rec.PresenceStateSince
+	if state == "" {
+		state = PresenceStateUnknown
+	}
+	if since.IsZero() {
+		since = now
+	}
+	row := PresenceRow{
+		SessionID:   sid,
+		State:       state,
+		StateSince:  since,
+		ReactionSeq: rec.reactionSeq,
+		TurnSeq:     rec.turnSeq,
+		AskEpisodes: rec.askEpisodes,
+		Harness:     a.cfg.PresenceHarness,
+	}
+	switch state {
+	case PresenceStateMidTurn, PresenceStateSuspendedAsk:
+		if !rec.busySince.IsZero() {
+			t := rec.busySince
+			row.TurnStartedAt = &t
+		}
+	}
+	if !rec.lastFrameAt.IsZero() {
+		t := rec.lastFrameAt
+		row.LastFrameAt = &t
+	}
+	return row
 }

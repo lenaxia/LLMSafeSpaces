@@ -77,6 +77,13 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		LabelRuntime:   sanitizeLabelValue(workspace.Spec.Runtime),
 		LabelTenant:    sanitizeLabelValue(tenantID(workspace.Spec.Owner)),
 	}
+	// The label map is a CLOSED literal: nothing from the Workspace's
+	// metadata.labels/annotations (where the API's user-supplied
+	// CreateWorkspaceRequest.Labels land) is ever copied onto the pod.
+	// LabelOwnerUser is the k8s MCP grant selector — spec.owner only.
+	if owner := ownerUserLabelValue(workspace.Spec.Owner); owner != "" {
+		labels[LabelOwnerUser] = owner
+	}
 
 	annotations := map[string]string{
 		"llmsafespaces.dev/created-by": "controller",
@@ -410,6 +417,9 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 	// container instead. Credentialess address + secretKeyRef password;
 	// nil (no env) when unconfigured.
 	mainContainer.Env = append(mainContainer.Env, r.eventbusEnv()...)
+	// S8: the board.presenceV2 kill-switch for the main container's
+	// agentd process (single-container mode). See boardPresenceEnv.
+	mainContainer.Env = append(mainContainer.Env, r.boardPresenceEnv()...)
 
 	// Workspace setup init (packages + initScript).
 	if len(workspace.Spec.Packages) > 0 || workspace.Spec.InitScript != "" {

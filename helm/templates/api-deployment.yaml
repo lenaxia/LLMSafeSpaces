@@ -53,11 +53,34 @@ spec:
               value: /etc/llmsafespaces/config.yaml
             - name: BEDROCK_INVOKE_MODEL_IDS
               value: {{ .Values.bedrock.invokeModelIds | default "" | quote }}
+            {{- $extraEnvNames := list }}
             {{- with .Values.api.extraEnv }}
             {{- range . }}
+            {{- $extraEnvNames = append $extraEnvNames .name }}
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
+            {{- end }}
+            {{- /* S8 (settings audit F23, 05 §6 #3): the delivery-regime
+                    flags as first-class values (default ON — both live
+                    deploys hand-injected them via extraEnv). An extraEnv
+                    entry of the same name still wins and suppresses this
+                    one (no duplicate env names: strategic-merge upgrades
+                    choke on them). The API refuses authority-on/V2-off at
+                    boot (ValidateDeliveryFlags); the chart refuses to
+                    render it. */}}
+            {{- $v2 := dig "opencodeV2Delivery" true .Values.api }}
+            {{- $authority := dig "agentdStateAuthority" true .Values.api }}
+            {{- if and $authority (not $v2) }}
+            {{- fail "api.agentdStateAuthority requires api.opencodeV2Delivery (design 0055 M4: single delivery regime — ValidateDeliveryFlags rejects authority-on/V2-off at API boot)" }}
+            {{- end }}
+            {{- if not (has "OPENCODE_V2_DELIVERY" $extraEnvNames) }}
+            - name: OPENCODE_V2_DELIVERY
+              value: {{ ternary "1" "0" $v2 | quote }}
+            {{- end }}
+            {{- if not (has "AGENTD_STATE_AUTHORITY" $extraEnvNames) }}
+            - name: AGENTD_STATE_AUTHORITY
+              value: {{ ternary "1" "0" $authority | quote }}
             {{- end }}
             - name: LLMSAFESPACES_DATABASE_PASSWORD
               valueFrom:
@@ -210,7 +233,8 @@ spec:
             - name: LLMSAFESPACES_BOARD_QUIETWAKESECONDS
               value: {{ dig "quietWakeSeconds" 900 .Values.board | quote }}
             # #2100: the store-native evidence transport's engine-side
-            # kill-switch (the agentd half reads the same env).
+            # kill-switch (the agentd half reads the same env, injected by
+            # the controller's --board-presence-v2 — controller-deployment.yaml).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2
               value: {{ dig "presenceV2" true .Values.board | quote }}
             # Design 0073 (lease ladder v3, §11): the engine-side
@@ -247,6 +271,39 @@ spec:
               value: {{ dig "quotaMaxTopLevelSessions" 75 .Values.board | quote }}
             - name: LLMSAFESPACES_API_QUOTAMAXWORKERSESSIONS
               value: {{ dig "quotaMaxWorkerSessions" 25 .Values.board | quote }}
+            {{- /* S8 (settings audit F23, 05 §4 X10 / §6 #2): ONE value arms
+                    BOTH halves of the workspace event bus. The API half
+                    (board publishers + lease nudges + SSE consumer; the
+                    API config cross-fills LEASEEVENTBUS from these) reads
+                    the same coordinate the controller passes to agentd —
+                    the "arm both or neither" rule (config.go) is now the
+                    only expressible state. The address check mirrors
+                    controller-deployment.yaml (credentialess); the
+                    password rides a secretKeyRef, never a plain value. An
+                    api.extraEnv entry of the same name wins (no
+                    duplicate env names). */}}
+            {{- with .Values.controller.workspaceEventbusAddr }}
+            {{- if contains "@" . }}
+            {{- fail "controller.workspaceEventbusAddr must be credentialess (host:port or redis:// URL) — pass the password via controller.workspaceEventbusPasswordSecret instead" }}
+            {{- end }}
+            {{- if not (has "LLMSAFESPACES_BOARD_EVENTBUS_ADDR" $extraEnvNames) }}
+            - name: LLMSAFESPACES_BOARD_EVENTBUS_ADDR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $.Values.controller.workspaceEventbusPasswordSecret }}
+            {{- $ref := splitList ":" . }}
+            {{- if or (ne (len $ref) 2) (not (index $ref 0)) (not (index $ref 1)) }}
+            {{- fail "controller.workspaceEventbusPasswordSecret must be NAME:KEY (e.g. llmsafespaces-credentials:redis-password)" }}
+            {{- end }}
+            {{- if not (has "LLMSAFESPACES_BOARD_EVENTBUS_PASSWORD" $extraEnvNames) }}
+            - name: LLMSAFESPACES_BOARD_EVENTBUS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ index $ref 0 | quote }}
+                  key: {{ index $ref 1 | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: LLMSAFESPACES_KUBERNETES_PODNAME
               valueFrom:
                 fieldRef:

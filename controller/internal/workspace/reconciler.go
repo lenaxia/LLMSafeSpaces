@@ -163,6 +163,15 @@ type WorkspaceReconciler struct {
 	// pre-0072 posture. Same value as --workspace-eventbus-addr.
 	EventbusAddr string
 
+	// BoardPresenceV2Disabled (S8, settings audit F23 / 05 §4 X9): the
+	// agentd half of the board.presenceV2 kill-switch. When true, every
+	// workspace pod's agentd process gets LLMSAFESPACES_BOARD_PRESENCEV2=
+	// false (agentd's boardTransportV2Enabled reads it; unset = ON). False
+	// (the zero value and the default) injects nothing — pod specs stay
+	// byte-identical to the pre-S8 default. Same value as
+	// !--board-presence-v2.
+	BoardPresenceV2Disabled bool
+
 	// EventbusPasswordSecretName/Key carry the bus Redis credentials to
 	// the sidecar as a secretKeyRef (AGENTD_EVENTBUS_PASSWORD) — the
 	// platform credentials secret the API itself uses is the natural

@@ -70,6 +70,21 @@ const (
 	testPiPin       = "ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999"
 )
 
+// testOriginArgs satisfies the S8 allowedOrigins render gate (the
+// frontend is enabled by default and refuses an empty origin list) for
+// tests that exercise something OTHER than the gate itself — the
+// delivery-pin pattern above. Synthetic origin, render sanity only.
+var testOriginArgs = []string{"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid"}
+
+// originArgsUnless returns testOriginArgs unless the test's own values
+// set allowedOrigins (a --set would override them).
+func originArgsUnless(valuesYAML string) []string {
+	if strings.Contains(valuesYAML, "allowedOrigins") {
+		return nil
+	}
+	return testOriginArgs
+}
+
 func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
@@ -79,7 +94,7 @@ func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	// image fails the render. Tests that don't exercise a given pin get
 	// a synthetic one (per-pin: delivery-focused tests override only
 	// their pin in values and still need the other to render).
-	extraSets := []string{}
+	extraSets := append([]string{}, originArgsUnless(valuesYAML)...)
 	if !strings.Contains(valuesYAML, "agentdDelivery") {
 		extraSets = append(extraSets, "--set", "controller.agentdDelivery.image="+testAgentdPin)
 	}
@@ -2619,6 +2634,9 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// refused).
 		"LLMSafeSpacesCRDSkew",
 		"LLMSafeSpacesHarnessBindNotPersisted",
+		// tsk-torrid-sapling-kicks: the harness enabled-set read
+		// fallback (a configured pi silently hidden from pickers).
+		"LLMSafeSpacesHarnessEnabledReadFallback",
 		// #2141: the aged-arg poison-posture alert — the drift
 		// detector's standing guard (expr/shape pinned by
 		// TestAgedArgRecentToolCalls_DriftAlertRenders in
@@ -2730,6 +2748,16 @@ func TestMonitoring_PrometheusRule_CRDSkewAlerts(t *testing.T) {
 	require.Equal(t, "warning", echoLabels["severity"],
 		"the counter is the user-impact echo; the critical gauge alert is the pager")
 	require.Equal(t, "5m", echoAlert["for"])
+
+	fallbackAlert := findAlert("LLMSafeSpacesHarnessEnabledReadFallback")
+	require.NotNil(t, fallbackAlert, "LLMSafeSpacesHarnessEnabledReadFallback must render")
+	require.Contains(t, fallbackAlert["expr"], "llmsafespaces_harness_enabled_read_fallback_total",
+		"the fallback alert must query the API's read-fallback counter")
+	fallbackLabels, _ := fallbackAlert["labels"].(map[string]any)
+	require.Equal(t, "warning", fallbackLabels["severity"])
+	require.Contains(t, fallbackAlert["expr"], "[5m]",
+		"the increase window must be shorter than `for` so a single blip cannot fire")
+	require.Equal(t, "10m", fallbackAlert["for"])
 }
 
 // TestMonitoring_DatasourceConfigMap_RendersWithLabel verifies the
@@ -4234,7 +4262,8 @@ orgSubdomainRouting:
 	require.NoError(t, writeFile(valuesPath, values))
 
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
-		"--kube-version", testKubeVersion, "-f", valuesPath)
+		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid", "-f", valuesPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

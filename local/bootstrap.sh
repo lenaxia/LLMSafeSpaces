@@ -323,6 +323,10 @@ fi
 # Phase 6: helm install LLMSafeSpaces
 # -----------------------------------------------------------------------------
 log "Phase 6/6 — helm install LLMSafeSpaces"
+# frontend.enabled=false: the chart ships the frontend ON (S8) and refuses
+# to render it without api.config.security.allowedOrigins; the dev
+# bootstrap builds no frontend image, so it opts out. local/demo.sh's
+# HELM_EXTRA_ARGS re-enables it (later --set wins).
 helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install "${RELEASE_NAME}" \
     "${REPO_ROOT}/helm" \
     -n "${NS}" --create-namespace \
@@ -353,6 +357,7 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install "${RELEASE_NAME}" \
     --set "controller.piDelivery.image=${PI_REF}" \
     --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
     --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
+    --set "frontend.enabled=false" \
     ${HELM_EXTRA_ARGS:+${HELM_EXTRA_ARGS}} \
     --wait --timeout 5m
 

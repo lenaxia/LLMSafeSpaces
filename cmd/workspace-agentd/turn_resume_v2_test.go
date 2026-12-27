@@ -101,6 +101,7 @@ func (f *fakeResumePrompter) ids() []string {
 func TestV2TurnResume_FinishUnknownFiresOneResumeWithIdempotentID(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2UserPrompt, v2Cut)
 	assert.Equal(t, 1, p.count("ses_a"),
 		"2.x finish-unknown with no abort marker must fire exactly one resume")
@@ -128,6 +129,7 @@ func TestV2TurnResume_FinishUnknownFiresOneResumeWithIdempotentID(t *testing.T) 
 func TestV2TurnResume_UserAbortNeverResumes(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	// The #1722-proven order, 2.x-first-class: the interrupt verdict
 	// lands before the step terminal.
 	feedV2(t, s, v2UserPrompt, v2ExecAbort, v2Cut)
@@ -144,6 +146,7 @@ func TestV2TurnResume_UserAbortNeverResumes(t *testing.T) {
 func TestV2TurnResume_AbortSignatureStepFailedStampsErrorClock(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	// The abort burst's step companion ("aborted" error type) stamps
 	// the error clock — the later finish-unknown terminal is
 	// recency-blocked, exactly as V1's MessageAbortedError was.
@@ -162,6 +165,7 @@ func TestV2TurnResume_ProviderStepFailedIsMidTurnNonInterference(t *testing.T) {
 	// persistent-cut resume that follows).
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2UserPrompt, v2StepProviderFail, v2Stop, v2ExecOK)
 	assert.Equal(t, 0, p.count("ses_a"),
 		"the binary's own retry owns a provider-class step.failed — zero supervisor re-prompts (double-fire guard)")
@@ -179,6 +183,7 @@ func TestV2TurnResume_PersistentCutFiresOnExecutionFailedWithLedgerID(t *testing
 	// terminal (the assistant-message ledger).
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2UserPrompt, v2StepProviderFail, v2ExecFail)
 	assert.Equal(t, 1, p.count("ses_a"),
 		"the persistent cut's execution.failed terminal must fire the resume")
@@ -194,6 +199,7 @@ func TestV2TurnResume_ExecutionFailedWithoutLedgerFiresWithServerID(t *testing.T
 	// budget still bounds fires.
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2ExecFail)
 	assert.Equal(t, 1, p.count("ses_a"))
 	require.Len(t, p.ids(), 1)
@@ -206,6 +212,7 @@ func TestV2TurnResume_ExecutionFailedWithoutLedgerFiresWithServerID(t *testing.T
 func TestV2TurnResume_CleanTurnNeverResumes(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2UserPrompt, v2Stop, v2ExecOK)
 	assert.Equal(t, 0, p.count("ses_a"),
 		"finish stop is a clean end — nothing to resume")
@@ -214,6 +221,7 @@ func TestV2TurnResume_CleanTurnNeverResumes(t *testing.T) {
 func TestV2TurnResume_CleanVerdictDoesNotPoisonLaterLoss(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2ExecOK, v2Cut)
 	assert.Equal(t, 1, p.count("ses_a"),
 		"execution.succeeded never stamps the error clock — a later infra cut still resumes")
@@ -228,6 +236,7 @@ func TestV2TurnResume_LiveCapturesNeverMisfire(t *testing.T) {
 	// abort markers, would misfire here.
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	for _, fixture := range []string{
 		"../../pkg/agent/opencode/testdata/sse_events_2_4_5_live.jsonl",
 		"../../pkg/agent/opencode/testdata/sse_events_2_4_5_asks_live.jsonl",
@@ -264,6 +273,7 @@ func TestV2TurnResume_InboxUserAdmissionStampsTakeoverClock(t *testing.T) {
 	// poison the clock for the NEWER interruption.
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	feedV2(t, s, v2UserPrompt, v2Cut)
 	assert.Equal(t, 1, p.count("ses_a"))
 }
@@ -300,6 +310,7 @@ func TestV2TurnResume_SecondOccurrenceDoesNotLoop(t *testing.T) {
 
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	now := time.Now()
 	s.now = func() time.Time { return now }
 

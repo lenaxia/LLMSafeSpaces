@@ -43,3 +43,26 @@ func init() {
 func countBindNotPersisted(surface string) {
 	harnessBindNotPersistedTotal.WithLabelValues(surface).Inc()
 }
+
+// harnessEnabledReadFallbackTotal counts EnabledHarnesses/HarnessCatalog
+// reads that could not read the harness.enabled setting and served the
+// opencode-only fallback (tsk-torrid-sapling-kicks). Each tick is a
+// read whose answer may be hiding a configured harness (pi) from the
+// new-workspace picker; the LLMSafeSpacesHarnessEnabledReadFallback
+// alert rides it, and the catalog's Fallback flag is the admin-visible
+// twin. A healthy instance never ticks it.
+var harnessEnabledReadFallbackTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "llmsafespaces_harness_enabled_read_fallback_total",
+		Help: "Harness enabled-set reads that failed to read the harness.enabled instance setting and served the opencode-only fallback (a configured non-default harness is hidden from new-workspace pickers while this ticks)",
+	},
+)
+
+func init() {
+	prometheus.MustRegister(harnessEnabledReadFallbackTotal)
+}
+
+// countHarnessEnabledReadFallback ticks the fallback counter.
+func countHarnessEnabledReadFallback() {
+	harnessEnabledReadFallbackTotal.Inc()
+}

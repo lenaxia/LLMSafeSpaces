@@ -104,7 +104,7 @@ func TestBeltPin_2132_QuiescentMapAloneNeverRenews_V2(t *testing.T) {
 	s := beltTestService(fakeBusySource{})
 	v := mkV3Victim()
 	p := newLadderPass(1)
-	s.decideVictimV2(context.Background(), p, v, AssigneeObservation{Observed: true, Exists: true, Busy: false}, true)
+	s.decideVictimV2(context.Background(), s.q(), p, v, AssigneeObservation{Observed: true, Exists: true, Busy: false}, true)
 	if p.decisions[v.id] != ladderNudge {
 		t.Fatalf("no busy say: the quiet arms own the row (nudge), got %v", p.decisions[v.id])
 	}
@@ -210,7 +210,7 @@ func TestBeltPin_V2BusyBeltIsADeferralNotARenewal(t *testing.T) {
 	s := beltTestService(fakeBusySource{})
 	v := mkV3Victim()
 	p := newLadderPass(1)
-	s.decideVictimV2(context.Background(), p, v, AssigneeObservation{Observed: true, Exists: true, Busy: true}, true)
+	s.decideVictimV2(context.Background(), s.q(), p, v, AssigneeObservation{Observed: true, Exists: true, Busy: true}, true)
 	if p.decisions[v.id] != ladderDefer || p.renewSource[v.id] != RenewSourceBusyBelt {
 		t.Fatalf("the v2 busy arm is the busy_belt deferral (the slot survives), got %v/%q",
 			p.decisions[v.id], p.renewSource[v.id])
@@ -223,7 +223,7 @@ func TestBeltPin_V2BusyBeltIsADeferralNotARenewal(t *testing.T) {
 	v2 := mkV3Victim()
 	v2.busyRenews = boardBusyRenewCap
 	p2 := newLadderPass(1)
-	s.decideVictimV2(context.Background(), p2, v2, AssigneeObservation{Observed: true, Exists: true, Busy: true}, true)
+	s.decideVictimV2(context.Background(), s.q(), p2, v2, AssigneeObservation{Observed: true, Exists: true, Busy: true}, true)
 	if p2.decisions[v2.id] == ladderDefer {
 		t.Fatal("past boardBusyRenewCap the v2 belt is exhausted (the latched-true-forever bound)")
 	}

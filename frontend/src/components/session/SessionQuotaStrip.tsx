@@ -1,0 +1,62 @@
+import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { workspacesApi } from "../../api/workspaces";
+import { cn } from "../../lib/utils";
+
+// SessionQuotaStrip renders the workspace's session caps in the session
+// list (S8, settings audit F22 / 03 §2: the owner's 2026-12-21 ruling —
+// the limits are CLEARLY DISPLAYED in mcp/api/sdk/ux; before this the
+// GET /session-quota surface had no UI consumer).
+//
+// Its cache key is deliberately NOT under ["sessions", wsId]: several
+// consumers iterate every ["sessions", <wsId>] entry and read it as the
+// session-list shape (SessionActivityProvider's seedBusy), so a quota
+// object there would be misread. Freshness instead rides the session
+// count the list already holds: a create/delete moves it and refetches.
+export function SessionQuotaStrip({ workspaceId, sessionCount }: { workspaceId: string; sessionCount: number }) {
+  const { data, isError, refetch } = useQuery({
+    queryKey: ["session-quota", workspaceId],
+    queryFn: () => workspacesApi.getSessionQuota(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+
+  const lastCount = useRef(sessionCount);
+  useEffect(() => {
+    if (lastCount.current !== sessionCount) {
+      lastCount.current = sessionCount;
+      void refetch();
+    }
+  }, [sessionCount, refetch]);
+
+  if (isError || !data) return null;
+
+  const state = data.degraded ? "degraded" : data.creationDisabled ? "full" : "ok";
+  return (
+    <div
+      className={cn(
+        "px-2 py-0.5 text-[11px] leading-tight text-muted-foreground/80",
+        state === "full" && "text-amber-600 dark:text-amber-400",
+      )}
+      data-testid="session-quota"
+      data-state={state}
+      title="Session limits for this workspace (set by the administrator)"
+    >
+      {data.degraded ? (
+        <span>
+          Sessions max {data.maxTopLevelSessions} · Workers max {data.maxWorkerSessions} (counts unavailable)
+        </span>
+      ) : (
+        <span>
+          Sessions {data.topLevelSessions}/{data.maxTopLevelSessions} · Workers {data.workerSessions}/
+          {data.maxWorkerSessions}
+        </span>
+      )}
+      {data.creationDisabled && data.reason && (
+        <div data-testid="session-quota-reason">{data.reason}</div>
+      )}
+    </div>
+  );
+}

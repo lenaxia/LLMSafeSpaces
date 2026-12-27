@@ -30,8 +30,45 @@ export interface BoardProject {
   slot_cooldown_until?: string | null;
   tags: string[];
   status: string;
+  /** #1747 round 3: the informational pressure note ("backpressure: disk 92%"). */
+  backpressure?: string;
+  /** 2026-12-27: the board-level backpressure state of the project's
+   * target workspace (pkg/board/pressure_state.go) — DEBOUNCED over the
+   * spawn-admission guard. Absent when the workspace has nothing to say. */
+  pressure?: BoardPressure | null;
   created_at: string;
   updated_at: string;
+}
+
+/** The board-level backpressure state of one workspace (2026-12-27,
+ * pkg/board/pressure_state.go BoardPressure — verbatim snake_case). */
+export interface BoardPressure {
+  workspace_id: string;
+  /** The DEBOUNCED state: claim mints into the workspace are deferred and
+   * in-flight leases are held (not aged) while true. */
+  active: boolean;
+  /** The episode's start (absent when inactive). */
+  since?: string;
+  /** The guard's instantaneous verdict (true + !active = start dwell;
+   * false + active = clear dwell). */
+  deferring: boolean;
+  /** The memory guard's hysteresis band (above the floor, below the
+   * release mark). */
+  recovering?: boolean;
+  /** Utilization fractions 0..1 from the latest sample. */
+  cpu?: number;
+  memory?: number;
+  disk?: number;
+  /** Memory guard byte figures (available counts reclaimable page cache). */
+  available?: number;
+  floor?: number;
+  reopen_above?: number;
+  limit?: number;
+  /** The guard's own reason lines. */
+  reasons: string[];
+  /** What an active state gates. */
+  gated?: string;
+  sampled_at?: string;
 }
 
 export interface BoardEpic {
@@ -298,6 +335,14 @@ export type BoardConfig = {
    * the REPLACE-tier carry-through rule (never materialize {} when
    * nothing was stored; never delete a stored map). */
   stagePersonasSet?: boolean;
+  /** The epic wrap-up reviewer role reference (API/MCP-set; no panel
+   * control). Always present on the server's wire. */
+  wrapUpReviewer?: string;
+  /** Whether wrapUpReviewer was stored at any merged tier — the same
+   * REPLACE-tier carry-through rule as stagePersonasSet. */
+  wrapUpReviewerSet?: boolean;
+  /** Project tier only: the effective board-level model default. */
+  model?: string;
 };
 
 /** Partial config — absent keys inherit; never null on the wire. */
@@ -306,6 +351,9 @@ export type BoardConfigOverride = {
   autoAssignReviewer?: boolean;
   defaultWorkerSlots?: number;
   stagePersonas?: Record<string, BoardPersonaConfig>;
+  wrapUpReviewer?: string;
+  /** Project tier only (the user tier rejects it). */
+  model?: string;
 };
 
 /** The project tier's override input: defaultWorkerSlots is a
@@ -315,6 +363,8 @@ export type ProjectBoardConfigOverrideInput = {
   reviewColumn?: string;
   autoAssignReviewer?: boolean;
   stagePersonas?: Record<string, BoardPersonaConfig>;
+  wrapUpReviewer?: string;
+  model?: string;
 };
 
 export type ProjectBoardConfig = {
@@ -322,8 +372,6 @@ export type ProjectBoardConfig = {
   overrides: BoardConfigOverride;
   effective: BoardConfig;
 };
-
-export const BOARD_REVIEW_COLUMNS = ["off", "manual", "auto"] as const;
 
 // --- The 23 operations (router.go board groups, all AuthMiddleware) -------------
 

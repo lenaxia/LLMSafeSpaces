@@ -74,15 +74,27 @@ type opencodeStoreReader struct {
 // the authority wires) — and leaves the pin unresolved: the interim
 // serves the V1 arms byte-identically and the next store-surface call
 // re-probes, so the verdict converges exactly when the boot reseed's
-// retry loop does (opencode answering). A definitive answer LATCHES
-// for the authority's lifetime — no wire probing on any hot path
-// after the first definitive read.
+// retry loop does (opencode answering). Only a 2.x verdict LATCHES for
+// the authority's lifetime (no 1.x server answers a versioned JSON
+// /api/info). V1 evidence is held, never final: a 2.x server's boot
+// window can answer the same shape (the 2026-12-27 e845e1d1 incident),
+// so the pin converges on the process latch and re-probes at most every
+// askGenerationReprobeEvery.
 type ocAskGeneration struct {
 	mu      sync.Mutex
 	client  *OpenCodeClient
 	verdict bool
 	done    bool
+	// lastV1Probe stamps the last V1-evidence probe: a V1 answer is
+	// never latched for good (a boot-window answer from a 2.x server
+	// looks the same), so the pin re-probes at most every
+	// askGenerationReprobeEvery while it reads V1.
+	lastV1Probe time.Time
 }
+
+// askGenerationReprobeEvery bounds the V1-verdict re-probe cadence of
+// the fold's ask-surface pin (a var so tests can shorten it).
+var askGenerationReprobeEvery = 30 * time.Second
 
 // newOCAskGeneration builds the pin; newStateAuthority resolves it once
 // at the construction entry (the construction-time dispatch).
@@ -106,17 +118,35 @@ func (g *ocAskGeneration) v2(ctx context.Context) bool {
 	if g.done {
 		return g.verdict
 	}
+	// The process latch flipped to 2.x (the boot resolver or its V1
+	// re-verify loop): converge without a probe of our own.
+	if agentdServerGeneration.Load() {
+		g.verdict, g.done = true, true
+		return true
+	}
+	if !g.lastV1Probe.IsZero() && time.Since(g.lastV1Probe) < askGenerationReprobeEvery {
+		return g.verdict
+	}
 	if v2, definitive := probeServerGeneration(ctx, g.client); definitive {
-		g.verdict, g.done = v2, true
+		if v2 {
+			// 2.x is the only final verdict: no 1.x server answers
+			// /api/info with a versioned JSON body.
+			g.verdict, g.done = true, true
+		} else {
+			// V1 evidence: hold it, re-probe on the bounded cadence.
+			g.verdict = false
+			g.lastV1Probe = time.Now()
+		}
 	}
 	return g.verdict
 }
 
 // probeServerGeneration is the ONE bounded /api/info read behind the
-// pin: 200-JSON carrying a version string ⇒ 2.x; any other HTTP answer
-// (the 1.18.x HTML catch-all, a 404, a versionless body) ⇒ the 1.x
-// line, definitively; a transport failure ⇒ indefinite (retried on the
-// next ask-surface read — never latched).
+// pin: 200-JSON carrying a version string ⇒ 2.x (definitive); any other
+// non-5xx HTTP answer (the 1.18.x HTML catch-all, a 404, a versionless
+// body) ⇒ V1 EVIDENCE (definitive for this read only — callers confirm
+// it over time and re-verify); a 5xx (the harness boot window) or a
+// transport failure ⇒ indefinite.
 func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, definitive bool) {
 	if client == nil {
 		return false, false
@@ -131,6 +161,14 @@ func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, def
 		return false, false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		// A 5xx is the harness's own boot window (opencode answers 503
+		// while its routes come up) — never a generation verdict. The
+		// 2026-12-27 e845e1d1 incident: a boot-window answer latched a
+		// 2.5.1 server V1 for the process lifetime (every arm then read
+		// the HTML shell; no ask ever registered).
+		return false, false
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false, true // a real answer that is not the 2.x info route
 	}
@@ -1490,6 +1528,16 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err != nil {
 				return nil, seamErrToConnect(err)
 			}
+			// #2470 user-session variant: register AT THE MINT — the
+			// creation seam that just minted the harness session asks
+			// the control plane to register it before returning (the
+			// #2474 spawner fix's shape; idempotent with the caller's
+			// own API-side registration). Best-effort: a degraded mint
+			// logs, the warm arms converge, creation never fails.
+			if _, ok := registerFreshSessionAtMint(ctx, sid); !ok {
+				log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+					zap.String("session", sid))
+			}
 			s := &session.Session{ID: sid, WorkspaceID: "", Title: title, Status: session.StatusIdle}
 			return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 				CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
@@ -1510,6 +1558,12 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		s, perr := opencode.ParseSessionWire(raw, "")
 		if perr != nil {
 			return nil, connect.NewError(connect.CodeInternal, perr)
+		}
+		// #2470 user-session variant: the V1 arm registers at the mint
+		// exactly like the 2.x arm above (one seam, both generations).
+		if _, ok := registerFreshSessionAtMint(ctx, s.ID); !ok {
+			log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+				zap.String("session", s.ID))
 		}
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},

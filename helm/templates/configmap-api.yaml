@@ -58,11 +58,31 @@ data:
           requests: {{ $limit.requests }}
           window: {{ $limit.window }}
         {{- end }}
+    {{- /* S8 (settings audit 05 §5.1/§6 #9): no maintainer hostname
+            baked into the chart default — the operator must name the UI's
+            origin whenever the frontend is deployed (an empty list would
+            render a UI with no CORS allowance for its own origin). The
+            env spelling (LLMSAFESPACES_SECURITY_ALLOWEDORIGINS via
+            api.extraEnv, which the API reads over this file) also
+            satisfies the check. */}}
+    {{- $originsViaEnv := false }}
+    {{- range .Values.api.extraEnv }}
+    {{- if and (eq .name "LLMSAFESPACES_SECURITY_ALLOWEDORIGINS") .value }}
+    {{- $originsViaEnv = true }}
+    {{- end }}
+    {{- end }}
+    {{- if and .Values.frontend.enabled (empty .Values.api.config.security.allowedOrigins) (not $originsViaEnv) }}
+    {{- fail "api.config.security.allowedOrigins must list the frontend's origin (e.g. [\"https://app.example.com\"]) when frontend.enabled is true" }}
+    {{- end }}
     security:
+      {{- with .Values.api.config.security.allowedOrigins }}
       allowedOrigins:
-        {{- range .Values.api.config.security.allowedOrigins }}
+        {{- range . }}
         - {{ . | quote }}
         {{- end }}
+      {{- else }}
+      allowedOrigins: []
+      {{- end }}
       allowCredentials: {{ .Values.api.config.security.allowCredentials }}
     {{- if .Values.email.enabled }}
     email:

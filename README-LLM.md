@@ -495,7 +495,7 @@ Multi-tenant isolation rests on layered controls in a **shared namespace** (no p
 |---------|--------|-----------|
 | Network isolation | Shipped | Chart-level default-deny ingress + RFC1918/CGNAT-filtered egress NetworkPolicies (default posture), with an opt-in destination-allowlist egress mode — data-plane/tooling split — via `networkPolicy.workspaceEgress.mode=allowlist` (#821, Epic 67) |
 | Secret scoping | Shipped | `rbac.scope=namespace` default; namespace-scoped Secrets Role |
-| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD; `llmsafespaces.dev/tenant` pod label |
+| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD (`spec.owner` immutable at the workspace webhook); `llmsafespaces.dev/tenant` pod label (OrgID if set, else UserID); `llmsafespaces.dev/owner-user` pod label (always the human owner's UserID — the selector for per-user grants such as the k8s MCP; backfilled in place on running pods) |
 | Container-runtime isolation | Opt-in (Epic 51 S51.1) | gVisor (`runsc`) RuntimeClass — the primary control against kernel-exploitation container escape; `--default-runtime-class=gvisor` + `gvisor.defaultRuntimeClass`; per-workspace opt-out via `spec.runtimeClass: "runc"` |
 | Per-tenant resource quotas | Opt-in (Epic 51 S51.2) | `PodTenantQuotaValidator` admission webhook keyed on the tenant label — caps max-workspaces / max-cpu-millis / max-memory-mi per tenant; disabled when all limits are 0; fails open on transient errors |
 
@@ -2050,7 +2050,7 @@ External MCP servers give workspace agents access to third-party tools (GitHub, 
 **Injection path:** `mcp_server_bindings` → `GetWorkspaceMCPServers` (disabled servers skipped) → `loadMCPServers` in `pkg/secrets/injection.go` (3 decrypt paths) → `secrets.json` `mcp-server` entries → `Materializer.applyMCPServer` stages → `AgentConfigWriter.rebuild` merges `mcp` section into `agent-config.json`. On credential change (token rotation, bind/unbind), `agentpush.Service.Notify` triggers the pod's `POST /v1/resync-secrets` re-pull.
 
 **Governance:**
-- Org policy `max_mcp_servers_per_workspace` (default 5) enforced at bind time
+- Org policy `max_mcp_servers_per_workspace` (default 5 when unset; a stored 0 = unlimited) enforced at bind time. The org workspace limits (`max_workspaces_per_member`, `max_active_workspaces_per_member`) use the same rule: a stored 0 = unlimited (`pkg/types/orgs_policy.go` `limitOrUnlimited`)
 - Instance setting `mcp.allowOrgAdminServers` (default true, fail-closed) — platform kill-switch for all org-admin MCP mutations
 - SSRF validation: IP range blocking (RFC1918, loopback, link-local, CGNAT) + DNS resolution
 - Env var name validation reuses `validation.ValidateEnvVarName` (blocks `LD_PRELOAD`, etc.)

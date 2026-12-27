@@ -3,6 +3,8 @@
 
 package settings
 
+import "github.com/lenaxia/llmsafespaces/pkg/agent"
+
 // SchemaVersion is incremented on any schema change (add/remove/modify keys).
 // Used by the seed job to detect orphaned keys and by the frontend to cache-bust.
 //
@@ -71,7 +73,28 @@ package settings
 // default false) — the admin/org-level flag gating whether the platform
 // seeds the Bedrock-via-IRSA admin credential (bedrock-irsa-design-sketch.md
 // §2, §4). Off by default so Bedrock access is opt-in per the design.
-const SchemaVersion = 17
+// Bumped to 18 (2026-12-27): added triggers.maxPerOrg (TypeInt, default
+// 100, Min 0 = unlimited) — the org trigger quota read by
+// TriggersHandler.checkQuota had no schema entry, so InstanceService
+// rejected it as unknown and every POST /orgs/:id/triggers returned 500
+// (settings-audit F1; same class as #946). New key; admin UI schema cache
+// must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 19 (2026-12-27): removed the user settings
+// notifyOnSessionComplete and notifyOnWorkspaceReady — default-on toggles
+// with no reader anywhere (settings audit F20). Stored rows are inert:
+// UserService.GetAll returns schema keys only. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 20 (2026-12-27, tsk-torrid-sapling-kicks; rebased over the
+// triggers.maxPerOrg bump to 18 and the S7 bump to 19): harness.enabled
+// gained its element vocabulary (Enum = the harness registry,
+// pkg/agent.HarnessTypeNames) and the new SettingDef.Locked field
+// (values always present — opencode); PUT now rejects unknown harness
+// ids with a 400 naming the valid ones instead of storing them for the
+// read side to silently drop. Schema response shape changed (new
+// field); admin UI schema caches must refresh. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 20
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -87,17 +110,25 @@ const (
 // SettingDef defines a single mutable setting. Every setting has a default —
 // there is no concept of a "required" setting that can be missing.
 type SettingDef struct {
-	Key         string      `json:"key"`
-	Tier        int         `json:"tier"` // 2=instance, 3=user
-	Type        SettingType `json:"type"`
-	Default     any         `json:"default"`
-	Min         *int        `json:"min,omitempty"`     // int range
-	Max         *int        `json:"max,omitempty"`     // int range
-	Pattern     string      `json:"pattern,omitempty"` // string regex
-	Enum        []string    `json:"enum,omitempty"`    // enum values
-	Category    string      `json:"category"`          // UI grouping
-	Label       string      `json:"label"`             // UI display name
-	Description string      `json:"description"`       // UI help text
+	Key     string      `json:"key"`
+	Tier    int         `json:"tier"` // 2=instance, 3=user
+	Type    SettingType `json:"type"`
+	Default any         `json:"default"`
+	Min     *int        `json:"min,omitempty"`     // int range
+	Max     *int        `json:"max,omitempty"`     // int range
+	Pattern string      `json:"pattern,omitempty"` // string regex
+	// Enum is the allowed-value vocabulary: the single value of a
+	// TypeEnum setting, or EVERY element of a TypeStrings setting
+	// (empty = free-form list).
+	Enum []string `json:"enum,omitempty"`
+	// Locked lists TypeStrings values that are always present: Normalize
+	// unions them in and the admin UI renders them as non-removable
+	// (harness.enabled's opencode — the platform default harness can
+	// never be withdrawn).
+	Locked      []string `json:"locked,omitempty"`
+	Category    string   `json:"category"`    // UI grouping
+	Label       string   `json:"label"`       // UI display name
+	Description string   `json:"description"` // UI help text
 	// ReadOnly is set to true when the key is managed by Helm (Tier 1
 	// helm-precedence model, US-49.2). The admin UX must disable edits to
 	// these keys and show a "Managed by Helm" badge. Set() rejects writes
@@ -136,6 +167,12 @@ func InstanceSettings() []SettingDef {
 		{Key: "workspace.defaultStorageSize", Tier: 2, Type: TypeString, Default: "15Gi", Pattern: StorageQuantityPattern, Category: "Workspace", Label: "Default Storage", Description: "Default PVC size"},
 		{Key: "workspace.defaultStorageClass", Tier: 2, Type: TypeString, Default: "", Category: "Workspace", Label: "Storage Class", Description: "K8s StorageClass (empty = cluster default)"},
 		{Key: "workspace.maxActiveWorkspacesPerUser", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(50), Category: "Workspace", Label: "Max Active Workspaces", Description: "Max running pods per user; oldest auto-suspended"},
+		// S8 (settings audit F22): the per-user TOTAL quota, formerly the
+		// env-only LLMSAFESPACES_MAX_WORKSPACES_PER_USER. Read per request
+		// at POST /workspaces. Distinct from maxActiveWorkspacesPerUser
+		// (running pods, oldest auto-suspended) — this one counts every
+		// non-deleted workspace and rejects the create with 429.
+		{Key: "workspace.maxWorkspacesPerUser", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(10000), Category: "Workspace", Label: "Max Workspaces Per User", Description: "Max total (non-deleted) workspaces a user can own; creates beyond it get 429 (0 = unlimited)"},
 		{Key: "workspace.defaultMaxActiveSessions", Tier: 2, Type: TypeInt, Default: 5, Min: intPtr(1), Max: intPtr(20), Category: "Workspace", Label: "Max Sessions", Description: "Concurrent sessions per workspace"},
 		// workspace.allowedExternalDirectories: glob patterns pre-approved as
 		// opencode external_directory "allow" rules, injected into every
@@ -198,6 +235,7 @@ func InstanceSettings() []SettingDef {
 
 		// Triggers (Epic 64)
 		{Key: "triggers.maxPerUser", Tier: 2, Type: TypeInt, Default: 20, Min: intPtr(0), Max: intPtr(1000), Category: "Triggers", Label: "Max Triggers Per User", Description: "Maximum triggers a single user can own (0 = unlimited)"},
+		{Key: "triggers.maxPerOrg", Tier: 2, Type: TypeInt, Default: 100, Min: intPtr(0), Max: intPtr(100000), Category: "Triggers", Label: "Max Triggers Per Org", Description: "Maximum triggers per org (0 = unlimited)"},
 		{Key: "triggers.cronMinIntervalSec", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(10), Max: intPtr(86400), Category: "Triggers", Label: "Cron Min Interval (sec)", Description: "Floor on cron interval (anti-abuse)"},
 		{Key: "triggers.webhookRateLimitPerSec", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(1000), Category: "Triggers", Label: "Webhook Rate Limit (per sec)", Description: "Default per-webhook token-bucket rate"},
 
@@ -210,6 +248,16 @@ func InstanceSettings() []SettingDef {
 		{Key: "devPreview.maxResponseBytes", Tier: 2, Type: TypeInt, Default: 52428800, Min: intPtr(1024), Max: intPtr(1073741824), Category: "Dev Preview", Label: "Max Response (bytes)", Description: "Per-response body cap on the dev-preview proxy (default 50 MiB)"},
 		{Key: "devPreview.maxConnsPerWorkspace", Tier: 2, Type: TypeInt, Default: 50, Min: intPtr(1), Max: intPtr(1000), Category: "Dev Preview", Label: "Max Conns Per Workspace", Description: "Concurrent dev-preview connections per workspace (separate from the agent-session budget)"},
 
+		// Uploads (S8, settings audit F22 / 05 §4 X11): formerly the
+		// UPLOAD_MAX_BYTES / UPLOAD_TIMEOUT_MS env pair, duplicated on the
+		// API and agentd hops. The API reads these per request and
+		// forwards them to agentd, so one value governs both hops. Max
+		// values mirror agentd.UploadMaxBytesCeiling /
+		// UploadTimeoutMsCeiling (agentd ignores a forwarded value above
+		// them).
+		{Key: "uploads.maxBytes", Tier: 2, Type: TypeInt, Default: 25 << 20, Min: intPtr(1024), Max: intPtr(1 << 30), Category: "Uploads", Label: "Max Upload Size (bytes)", Description: "Per-file chat upload cap (default 25 MiB). Applies to the next upload, no restart."},
+		{Key: "uploads.timeoutMs", Tier: 2, Type: TypeInt, Default: 300000, Min: intPtr(1000), Max: intPtr(3600000), Category: "Uploads", Label: "Upload Timeout (ms)", Description: "Stream deadline for one upload body (default 5 min). Applies to the next upload, no restart."},
+
 		// Harness (owner ruling 2026-11-16: bind-once harness — no
 		// switching, ever). The instance-level enablement set: which
 		// harnesses this deployment offers at workspace create/bind.
@@ -218,7 +266,7 @@ func InstanceSettings() []SettingDef {
 		// cannot be withdrawn); add "pi" when the second harness is
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
-		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (e.g. [\"opencode\", \"pi\"]). opencode is always enabled; pi only when listed AND deployed. Bound workspaces are unaffected by later changes — harness is bind-once, immutable forever."},
+		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled. Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
 	}
 }
 
@@ -247,8 +295,6 @@ func UserSettings() []SettingDef {
 		{Key: "preferredRuntime", Tier: 3, Type: TypeString, Default: "", Category: "Workspace", Label: "Default Image", Description: "Image-factory config hash to use for new workspaces (empty = use org/platform default)"},
 
 		// Notifications
-		{Key: "notifyOnSessionComplete", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Session Complete", Description: "Notify when session completes"},
-		{Key: "notifyOnWorkspaceReady", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Workspace Ready", Description: "Notify when workspace is ready"},
 		// #2152 (ask-notification outbox): the out-of-band ask channels.
 		// The webhook is the owner-configured endpoint every ask is POSTed
 		// to (retry/backoff, 2xx acks); the digest toggle opts the

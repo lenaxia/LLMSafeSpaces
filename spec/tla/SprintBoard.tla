@@ -61,11 +61,24 @@ VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           suspByHeuristic, \* the suspend was the engine's OWN idle-suspend
                            \* heuristic (the veto's subject - an external/
                            \* user suspend legitimately carries pending work)
-          sessGone     \* the holder session of story s's claim is gone
+          sessGone,    \* the holder session of story s's claim is gone
                        \* (refresh-killed; the 24h lease outlives it)
+          \* --- the 2026-12-27 wedge-liveness state ----------------------
+          working,     \* the holder session of story s's claim is ACTIVELY
+                       \* executing: busy (mid-turn - streaming or an
+                       \* in-flight tool call) or a worker-activity frame
+                       \* inside the activity window. The platform's session
+                       \* signal - NOT the board progress clock.
+          \* --- the 2026-12-27 board-backpressure state ------------------
+          pressured    \* the workspace pod is under DEBOUNCED board
+                       \* backpressure (pkg/board/pressure_state.go: the
+                       \* spawn-admission guard deferring continuously
+                       \* past the engine's start dwell). Admission is
+                       \* deferred AND the lease clock is frozen while it
+                       \* holds (pkg/board/pressure_hold.go).
 
 vars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
-          slotInUse, suspended, suspByHeuristic, sessGone >>
+          slotInUse, suspended, suspByHeuristic, sessGone, working, pressured >>
 
 Story == 1..NStories
 Worker == 1..NWorkers
@@ -136,6 +149,8 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
         /\ suspended  = FALSE
         /\ suspByHeuristic = FALSE
         /\ sessGone   = [s \in Story |-> FALSE]
+        /\ working    = [s \in Story |-> FALSE]
+        /\ pressured  = FALSE
 
 \* The engine claims the FIFO-first ready story and assigns a worker.
 \* THE SLOT GATE (IC-SG1): the mint is refused when the slots are full -
@@ -143,6 +158,7 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
 \* mint consumes one slot. The engine is down while suspended (the pod
 \* is deleted): every engine action is gated on ~suspended.
 EngineClaim == /\ ~suspended
+               /\ ~pressured   \* admission deferral (2026-12-27): no mint under backpressure
                /\ \E w \in Worker :
                     LET ready == {s \in Story : Ready(s)}
                     IN /\ ready # {}
@@ -157,7 +173,8 @@ EngineClaim == /\ ~suspended
                              /\ nextToken' = nextToken + 1
                              /\ slotInUse' = slotInUse + 1
                              /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                             /\ UNCHANGED << crit, evidence, cooldown, now,
+                             /\ working' = [working EXCEPT ![s] = FALSE]
+                             /\ UNCHANGED << pressured, crit, evidence, cooldown, now,
                                              suspended, suspByHeuristic >>
 
 \* A dead holder session cannot act: the lease persists but the SESSION
@@ -169,8 +186,8 @@ Heartbeat(s, w) == /\ ~suspended
                    /\ claim[s].holder = w
                    /\ claim[s].role = "implementer"
                    /\ claim' = [claim EXCEPT ![s] = [@ EXCEPT !.expiry = now + LeaseTime]]
-                   /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken,
-                                   slotInUse, sessGone, suspended, suspByHeuristic >>
+                   /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now, nextToken,
+                                   slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 \* in_progress -> in_review: the worker's claim is consumed; the row re-arms
 \* (NoClaim) for the reviewer's claim. The implementer's slot is released.
@@ -184,7 +201,8 @@ ToReview(s, w) == /\ ~suspended
                   /\ claim' = [claim EXCEPT ![s] = NoClaim]
                   /\ slotInUse' = slotInUse - 1
                   /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                  /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
+                  /\ working' = [working EXCEPT ![s] = FALSE]
+                  /\ UNCHANGED << pressured, attempts, cooldown, crit, evidence, now, nextToken,
                                   suspended, suspByHeuristic >>
 
 \* The reviewer claim mints a session too - but it is NOT a slot member
@@ -195,6 +213,7 @@ ToReview(s, w) == /\ ~suspended
 \* arithmetic (composable - the fleet counter is a different cell).
 \* The mint is therefore UNGATED by slotInUse and consumes no slot.
 ReviewerClaim(s, w) == /\ ~suspended
+                       /\ ~pressured   \* admission deferral (2026-12-27)
                        /\ stage[s] = "in_review"
                        /\ IsNoClaim(claim[s])
                        /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
@@ -203,8 +222,8 @@ ReviewerClaim(s, w) == /\ ~suspended
                                                          expiry |-> now + LeaseTime]]
                        /\ nextToken' = nextToken + 1
                        /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                       /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now,
-                                       slotInUse, suspended, suspByHeuristic >>
+                       /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now,
+                                       slotInUse, suspended, suspByHeuristic, working >>
 
 \* The reviewer (in_review claimant) checks off a criterion. Workers cannot
 \* self-certify (the #1946 ruling): the guard requires the reviewer claim.
@@ -215,8 +234,8 @@ CheckCriterion(s, c, w) == /\ ~suspended
                            /\ claim[s].holder = w
                            /\ claim[s].role = "reviewer"
                            /\ crit' = [crit EXCEPT ![s] = [@ EXCEPT ![c] = TRUE]]
-                           /\ UNCHANGED << stage, claim, attempts, cooldown, evidence, now, nextToken,
-                                           slotInUse, sessGone, suspended, suspByHeuristic >>
+                           /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, evidence, now, nextToken,
+                                           slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 AttachEvidence(s, w) == /\ ~suspended
                         /\ ~sessGone[s]
@@ -225,8 +244,8 @@ AttachEvidence(s, w) == /\ ~suspended
                         /\ claim[s].holder = w
                         /\ claim[s].role = "reviewer"
                         /\ evidence' = [evidence EXCEPT ![s] = TRUE]
-                        /\ UNCHANGED << stage, claim, attempts, cooldown, crit, now, nextToken,
-                                        slotInUse, sessGone, suspended, suspByHeuristic >>
+                        /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, now, nextToken,
+                                        slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 \* Approve: the Done guard - ALL criteria met AND evidence, else refusal.
 \* The claim being cleared is the REVIEWER's - it holds no project slot
@@ -242,8 +261,8 @@ Approve(s, w) == /\ ~suspended
                  /\ stage' = [stage EXCEPT ![s] = "done"]
                  /\ claim' = [claim EXCEPT ![s] = NoClaim]
                  /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                 /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
-                                 slotInUse, suspended, suspByHeuristic >>
+                 /\ UNCHANGED << pressured, attempts, cooldown, crit, evidence, now, nextToken,
+                                 slotInUse, suspended, suspByHeuristic, working >>
 
 \* The re-claim: a bounced story (in_progress, claim dropped by Fail's
 \* ELSE arm) re-enters the pool through the engine, gated by the same
@@ -255,6 +274,7 @@ Approve(s, w) == /\ ~suspended
 \* (the round-6 review finding, measured). The re-claim is ALSO a mint:
 \* the slot gate applies and a slot is consumed.
 Reclaim(s, w) == /\ ~suspended
+               /\ ~pressured   \* admission deferral (2026-12-27)
                /\ slotInUse < WorkerSlots
                /\ stage[s] = "in_progress"
                /\ IsNoClaim(claim[s])
@@ -268,7 +288,8 @@ Reclaim(s, w) == /\ ~suspended
                /\ nextToken' = nextToken + 1
                /\ slotInUse' = slotInUse + 1
                /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-               /\ UNCHANGED << stage, cooldown, crit, evidence, now,
+               /\ working' = [working EXCEPT ![s] = FALSE]
+               /\ UNCHANGED << pressured, stage, cooldown, crit, evidence, now,
                                suspended, suspByHeuristic >>
 
 \* Fail: findings embedded, bounce to a fresh implementer; at the cap
@@ -292,8 +313,8 @@ Fail(s, w) == /\ ~suspended
                       /\ cooldown' = cooldown
               /\ claim'    = [claim EXCEPT ![s] = NoClaim]
               /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-              /\ UNCHANGED << attempts, crit, evidence, now, nextToken,
-                              slotInUse, suspended, suspByHeuristic >>
+              /\ UNCHANGED << pressured, attempts, crit, evidence, now, nextToken,
+                              slotInUse, suspended, suspByHeuristic, working >>
 
 \* The rearm: failed -> backlog once the cooldown set at the failure
 \* terminus has passed (the cooldown is LOAD-BEARING: Fail writes it,
@@ -305,8 +326,8 @@ Rearm(s) == /\ ~suspended
             /\ stage'    = [stage EXCEPT ![s] = "backlog"]
             /\ attempts' = [attempts EXCEPT ![s] = 0]
             /\ cooldown' = [cooldown EXCEPT ![s] = 0]
-            /\ UNCHANGED << claim, crit, evidence, now, nextToken,
-                            slotInUse, sessGone, suspended, suspByHeuristic >>
+            /\ UNCHANGED << pressured, claim, crit, evidence, now, nextToken,
+                            slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 \* The clock tick IS the lease-ladder sweep: every claim whose expiry has
 \* passed is cleared atomically (the supervisor's periodic poll semantics -
@@ -321,16 +342,38 @@ Rearm(s) == /\ ~suspended
 \* survives past the Tick that advances the clock. The README's
 \* finding #2 records the design: the clock tick IS the lease-ladder
 \* sweep, not an adjunct to it.)
+\*
+\* THE ACTIVE-SESSION DEFERRAL (2026-12-27): a lapsed claim whose holder
+\* session is WORKING (busy, or a worker-activity frame inside the
+\* window - pkg/board/session_activity.go) is NOT cleared: the sweep
+\* renews it in place (the defer write; production bounds the hold by
+\* the busy cap and then parks the row for the owner - stuck_turn,
+\* claim HELD - never a clear). The board progress clock is not
+\* consulted: a worker mid-tool-call for 100 minutes is alive.
+\*
+\* THE PRESSURE FREEZE (2026-12-27, pkg/board/pressure_hold.go): while the
+\* workspace is under debounced backpressure the sweep does NOT clear a
+\* lapsed claim either - it renews it in place (source=backpressure). A
+\* worker starved of CPU/memory by its own pod cannot answer the ladder
+\* in time; starvation is never read as a lapse or a wedge. Once the
+\* pressure clears the clock ages normally again (PressureAgingResumes).
+\* (Production also excludes the pressured interval from the
+\* heartbeat-lapse arm's progress-clock age and bounds one hold episode
+\* by PressureHoldMax - finite-trace refinements the model's 3-tick
+\* horizon collapses.)
+Lapsed(s) == ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
+Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured
 Tick == /\ ~suspended
         /\ now' = now + 1
-        /\ claim' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
-                                    THEN NoClaim ELSE claim[s]]
+        /\ claim' = [s \in Story |-> IF Cleared(s) THEN NoClaim
+                                    ELSE IF Lapsed(s)
+                                         THEN [claim[s] EXCEPT !.expiry = now + 1 + LeaseTime]
+                                         ELSE claim[s]]
         /\ slotInUse' = slotInUse
-                        - Cardinality({s \in Story : ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
-                                                   /\ claim[s].role = "implementer"})
-        /\ sessGone' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
-                                       THEN FALSE ELSE sessGone[s]]
-        /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, nextToken,
+                        - Cardinality({s \in Story : Cleared(s) /\ claim[s].role = "implementer"})
+        /\ sessGone' = [s \in Story |-> IF Cleared(s) THEN FALSE ELSE sessGone[s]]
+        /\ working'  = [s \in Story |-> IF Cleared(s) THEN FALSE ELSE working[s]]
+        /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, nextToken,
                         suspended, suspByHeuristic >>
 
 \* --- the 2026-12-15 machinery: kill / suspend / resume-reconcile ---------
@@ -344,7 +387,10 @@ Tick == /\ ~suspended
 RefreshKill == /\ \E s \in Story : ~IsNoClaim(claim[s]) /\ ~sessGone[s]
                /\ sessGone' = [s \in Story |-> IF ~IsNoClaim(claim[s])
                                               THEN TRUE ELSE sessGone[s]]
-               /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+               \* a dead session emits nothing: it is not working
+               /\ working' = [s \in Story |-> IF ~IsNoClaim(claim[s])
+                                             THEN FALSE ELSE working[s]]
+               /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                slotInUse, suspended, suspByHeuristic >>
 
 \* The idle-suspend heuristic - WITH THE BOARD-STATE VETO (IC-SG3). The
@@ -358,8 +404,9 @@ SuspendIdle == /\ ~suspended
                /\ ~PendingRows
                /\ suspended' = TRUE
                /\ suspByHeuristic' = TRUE
+               /\ pressured' = FALSE   \* the pod is gone: its sample goes stale (silence heals)
                /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
-                               slotInUse, sessGone >>
+                               slotInUse, sessGone, working >>
 
 \* The external suspend (user pause, maintenance, node drain): legitimate
 \* with pending work - this is the path that makes the resume-time
@@ -370,8 +417,9 @@ SuspendIdle == /\ ~suspended
 SuspendExternal == /\ ~suspended
                    /\ suspended' = TRUE
                    /\ suspByHeuristic' = FALSE
+                   /\ pressured' = FALSE   \* the pod is gone: its sample goes stale (silence heals)
                    /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
-                                   slotInUse, sessGone >>
+                                   slotInUse, sessGone, working >>
 
 \* THE RESUME-TIME LEASE RECONCILE (IC-SG2): reaps every lease whose
 \* holder session is gone BEFORE the dispatch resumes - the reap and the
@@ -400,7 +448,64 @@ Resume == /\ suspended
                 /\ sessGone' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE sessGone[s]]
                 /\ suspended' = FALSE
                 /\ suspByHeuristic' = FALSE
-                /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken >>
+                /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now, nextToken,
+                                working >>
+
+\* --- the 2026-12-27 machinery: session activity / the wedge verdict -----
+
+\* The environment: the holder session's ACTIVITY flips (a turn starts or
+\* settles; a tool call runs; frames stream). Only a LIVE session on a
+\* live implementer claim can be working - a dead (sessGone) session
+\* emits nothing.
+WorkerActivity(s) == /\ ~suspended
+                     /\ ~sessGone[s]
+                     /\ stage[s] = "in_progress"
+                     /\ ~IsNoClaim(claim[s])
+                     /\ claim[s].role = "implementer"
+                     /\ working' = [working EXCEPT ![s] = ~@]
+                     /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                                     nextToken, slotInUse, sessGone, suspended, suspByHeuristic >>
+
+\* THE WEDGE VERDICT (pkg/board/reconciler.go ladderWedge; the 2026-12-27
+\* incident): a lease-due implementer claim whose holder session is NOT
+\* working (idle, no tool progress, or dead) and never answered the
+\* sentinel is failed outright - the claim, its slot, and the session
+\* die with it. The production nudge/measure-window rung is collapsed
+\* into the guard (an unanswered sentinel is the wedge's premise). THE
+\* FIX: ~working[s]. The pre-fix guard keyed on the board progress
+\* clock (last_progress_at stale past HeartbeatLapseThreshold), which
+\* says nothing about whether the session is executing - the model
+\* drops it entirely: progress staleness is not a wedge input.
+Wedge(s) == /\ ~suspended
+            /\ stage[s] = "in_progress"
+            /\ ~IsNoClaim(claim[s])
+            /\ claim[s].role = "implementer"
+            /\ claim[s].expiry \leq now
+            /\ ~working[s]
+            /\ ~pressured   \* the backpressure hold: a held victim never reaches the ladder
+            /\ stage'     = [stage EXCEPT ![s] = "failed"]
+            /\ claim'     = [claim EXCEPT ![s] = NoClaim]
+            /\ cooldown'  = [cooldown EXCEPT ![s] = now + Cooldown]
+            /\ slotInUse' = slotInUse - 1
+            /\ sessGone'  = [sessGone EXCEPT ![s] = FALSE]
+            /\ working'   = [working EXCEPT ![s] = FALSE]
+            /\ UNCHANGED << pressured, attempts, crit, evidence, now, nextToken,
+                            suspended, suspByHeuristic >>
+
+\* --- the 2026-12-27 machinery: board backpressure ------------------------
+
+\* The environment: the pod's DEBOUNCED pressure state flips (the engine's
+\* start/clear dwell over the reporter's hysteresis latches -
+\* pkg/board/pressure_state.go). Only a running (unsuspended) pod reports.
+PressureStart == /\ ~suspended
+                 /\ ~pressured
+                 /\ pressured' = TRUE
+                 /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                                 slotInUse, suspended, suspByHeuristic, sessGone, working >>
+PressureClear == /\ pressured
+                 /\ pressured' = FALSE
+                 /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                                 slotInUse, suspended, suspByHeuristic, sessGone, working >>
 
 Next == \/ EngineClaim
         \/ \E s \in Story, w \in Worker : \/ Heartbeat(s, w)
@@ -413,11 +518,15 @@ Next == \/ EngineClaim
         \/ \E s \in Story, c \in Criterion, w \in Worker :
                CheckCriterion(s, c, w)
         \/ \E s \in Story : Rearm(s)
+        \/ \E s \in Story : WorkerActivity(s)
+        \/ \E s \in Story : Wedge(s)
         \/ Tick
         \/ RefreshKill
         \/ SuspendIdle
         \/ SuspendExternal
         \/ Resume
+        \/ PressureStart
+        \/ PressureClear
 
 \* The story-claim mint surface as 0-arg actions (the ENABLED/fairness
 \* forms - defined after the actions they quantify, as TLA+ requires).
@@ -436,6 +545,8 @@ TypeOK == /\ stage \in [Story -> Stage]
           /\ suspended \in BOOLEAN
           /\ suspByHeuristic \in BOOLEAN
           /\ sessGone \in [Story -> BOOLEAN]
+          /\ working \in [Story -> BOOLEAN]
+          /\ pressured \in BOOLEAN
 
 \* At most one live claim per story, and claim tokens are globally unique.
 ClaimExclusivity == \A s1, s2 \in Story :
@@ -506,6 +617,73 @@ SuspendVeto == ~(suspended /\ suspByHeuristic /\ PendingRows)
 NoClaimOnTerminal == \A s \in Story :
     []( [ (stage[s] \in {"done", "failed"}) => claim'[s].token = 0 ]_vars )
 
+\* --- the 2026-12-27 invariants (the wedge-liveness class, IC-WL) ---------
+
+\* IC-WL0 (well-formedness): only a live, un-killed implementer claim on
+\* an in_progress row can be working - every claim clear and every kill
+\* resets the flag.
+WorkingNeedsLiveSession == \A s \in Story :
+    working[s] => /\ stage[s] = "in_progress"
+                  /\ ~IsNoClaim(claim[s])
+                  /\ claim[s].role = "implementer"
+                  /\ ~sessGone[s]
+
+\* IC-WL1 (the incident): a row is never failed out of in_progress while
+\* its holder session is working. The 2026-12-27 shape - board progress
+\* stale 100 minutes, the session mid-lint 5 minutes ago - is a working
+\* session; dropping ~working from Wedge reddens this (born-red).
+NoWedgeWhileWorking == \A s \in Story :
+    []( [ (stage[s] = "in_progress" /\ stage'[s] = "failed") => ~working[s] ]_vars )
+
+\* IC-WL2 (the active claim is never taken): while the holder session is
+\* working, the PLATFORM never clears its claim - the only clear of a
+\* working claim is the worker's own forward write (in_progress ->
+\* in_review). Reverting Tick's deferral reddens this (born-red).
+ActiveClaimNeverTaken == \A s \in Story :
+    []( [ (working[s] /\ ~IsNoClaim(claim[s]) /\ IsNoClaim(claim'[s]))
+          => stage'[s] = "in_review" ]_vars )
+
+\* IC-WL3 (detection preserved): a lease-due implementer claim whose
+\* session is NOT working (idle, no tool progress, dead) is still
+\* wedge-able - the fix narrows the verdict to idle sessions, it does
+\* not remove it.
+StuckIsWedgeable == \A s \in Story :
+    (/\ ~suspended
+     /\ stage[s] = "in_progress"
+     /\ ~IsNoClaim(claim[s])
+     /\ claim[s].role = "implementer"
+     /\ claim[s].expiry \leq now
+     /\ ~working[s]
+     /\ ~pressured) => ENABLED Wedge(s)
+
+\* --- the 2026-12-27 invariants (the backpressure class, IC-BP) ----------
+
+\* IC-BP1 (the incident: three working stories wedge-failed under 100%
+\* CPU / 98% memory): neither the lease sweep nor the wedge verdict takes
+\* a claim while the pod is under backpressure. The only clear of a live
+\* claim under pressure is the worker's own forward write (in_review
+\* entry) or a reviewer verdict. Dropping ~pressured from Cleared
+\* reddens this (born-red M8).
+NoLapseUnderPressure == \A s \in Story :
+    []( [ (pressured /\ now' # now /\ ~IsNoClaim(claim[s])) => ~IsNoClaim(claim'[s]) ]_vars )
+NoWedgeUnderPressure == \A s \in Story :
+    []( [ (pressured /\ stage[s] = "in_progress" /\ stage'[s] = "failed") => FALSE ]_vars )
+
+\* IC-BP2 (aging resumes): the freeze is pressure-scoped - once the
+\* pressure is clear, a lapsed claim of a non-working session is cleared
+\* by the next sweep exactly as before (the freeze is not a permanent
+\* lease). A Tick that renews regardless of pressure reddens this
+\* (born-red M9).
+PressureAgingResumes == \A s \in Story :
+    []( [ (~pressured /\ now' # now /\ Lapsed(s) /\ ~working[s]) => IsNoClaim(claim'[s]) ]_vars )
+
+\* IC-BP3 (admission): no claim is minted under backpressure - the
+\* memory guard's deferral at every mint site (pkg/board/admission.go;
+\* admissionDeferred folds the debounced state in).
+NoMintUnderPressure ==
+    pressured => /\ ~ENABLED EngineClaim
+                 /\ ~ENABLED TheReclaim
+
 -----------------------------------------------------------------------------
 
 (************************ LIVENESS ******************************************)
@@ -532,11 +710,13 @@ NoClaimOnTerminal == \A s \in Story :
 
 ResumeUnstarves ==
     /\ WF_vars(Resume)
+    /\ WF_vars(PressureClear)
     /\ SF_vars(EngineClaim)
     /\ SF_vars(TheReclaim)
     => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
 
 Fairness == /\ WF_vars(Resume)
+            /\ WF_vars(PressureClear)
             /\ SF_vars(EngineClaim)
             /\ SF_vars(TheReclaim)
 

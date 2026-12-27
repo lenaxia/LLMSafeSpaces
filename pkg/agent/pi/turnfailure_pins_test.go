@@ -76,7 +76,7 @@ func TestTranslateAssistant_ZeroPartCleanStop_FailsWithReason(t *testing.T) {
 	if m.Error == nil {
 		t.Fatalf("zero-part assistant turn translated WITHOUT a failure: %+v", m)
 	}
-	if m.Error.Code != session.ErrCodeProviderError {
+	if m.Error.Code != session.ErrCodeEmptyCompletion { // design 0081 §3B
 		t.Fatalf("error code: %q", m.Error.Code)
 	}
 	if m.Error.Message != session.ZeroPartTurnReason {
@@ -125,8 +125,12 @@ func TestTranslateAssistant_TurnFailureKinds(t *testing.T) {
 			if m.Error == nil {
 				t.Fatalf("kind %s rendered as a silent empty turn: %+v", tc.kind, m)
 			}
-			if m.Error.Code != session.ErrCodeProviderError {
-				t.Fatalf("kind %s: error code %q", tc.kind, m.Error.Code)
+			wantCode := session.ErrCodeProviderError
+			if tc.wantText == session.ZeroPartTurnReason {
+				wantCode = session.ErrCodeEmptyCompletion // design 0081 §3B: nothing observed
+			}
+			if m.Error.Code != wantCode {
+				t.Fatalf("kind %s: error code %q, want %q", tc.kind, m.Error.Code, wantCode)
 			}
 			if m.Error.Message != tc.wantText {
 				t.Fatalf("kind %s: reason %q, want %q", tc.kind, m.Error.Message, tc.wantText)

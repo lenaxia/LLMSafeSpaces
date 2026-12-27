@@ -94,8 +94,10 @@ type Bridge interface {
 	// lifecycle.
 	InputRequested(workspaceID string, req *abiv1.InputRequest)
 	InputResolved(workspaceID, sessionID, inputID string)
-	// SessionTitle fires when a session update carries a title.
-	SessionTitle(workspaceID, sessionID, title string)
+	// SessionTitle fires when a session update carries a title or a
+	// parent link (a subagent child's created record — the sidebar's
+	// nesting key, tsk-spurious-wagon-types). Either may be empty.
+	SessionTitle(workspaceID, sessionID, title, parentID string)
 	// ContextUsed carries the per-step context occupancy numerator
 	// (input + cacheRead + cacheWrite).
 	ContextUsed(workspaceID, sessionID string, used int64)
@@ -1020,8 +1022,8 @@ func (c *Consumer) onEvent(workspaceID string, g *gate, evt *abiv1.Event, seq ui
 		}
 	case abiv1.EventType_EVENT_TYPE_SESSION_UPDATED:
 		if c.cfg.Bridge != nil {
-			if s := evt.GetSession(); s != nil && s.GetTitle() != "" {
-				c.cfg.Bridge.SessionTitle(workspaceID, s.GetId(), s.GetTitle())
+			if s := evt.GetSession(); s != nil && (s.GetTitle() != "" || s.GetParentId() != "") {
+				c.cfg.Bridge.SessionTitle(workspaceID, s.GetId(), s.GetTitle(), s.GetParentId())
 			}
 		}
 	}

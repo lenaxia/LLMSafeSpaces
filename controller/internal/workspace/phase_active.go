@@ -205,6 +205,11 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		return result, err
 	}
 
+	// Owner-user label: in-place metadata patch on the running pod —
+	// backfills pods built before the label existed, restores a drifted
+	// value; never recycles the pod (see reconcileOwnerUserLabel).
+	r.reconcileOwnerUserLabel(ctx, workspace, pod)
+
 	// Detect architecture drift: if the running pod's nodeSelector doesn't
 	// match the desired architecture, delete the pod so it gets recreated
 	// on a node with the correct arch. Skip if pod has no nodeSelector

@@ -201,7 +201,9 @@ func main() {
 	// and every later seam construction (the process latch) converges
 	// on it. Without this, the dual-stack arms take V1 routes against
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
-	go pinServerGenerationWhenKnown(bgCtx, client, log)
+	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
+	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
+	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
@@ -315,6 +317,13 @@ func main() {
 	startedAt := time.Now()
 	gr := newGateRecorder(startedAt, agentdGateDurationSeconds, log)
 	proc := startManagedProcess(bgCtx, supervise, sseTracker, stateAuthority, servingHealthCache, restartLog)
+
+	// #2534 follow-up: remove any stale {"type":"key","key":""}
+	// credential opencode's PVC-backed store kept across the restart
+	// (boot_credential_sweep.go). Async and bounded — it waits for the
+	// 2.x latch and the credential routes itself; the boot replay below
+	// waits for it briefly so the first LLM call sees the clean store.
+	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 	if stateAuthority != nil {
 		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
 		// US-69.12 + #1311: the convergence watchdog — store-evidence
@@ -380,6 +389,7 @@ func main() {
 	// #1732-A2 seam. Async off the boot path, bounded (the harness wait
 	// gives up loudly); the shared supervisor keeps the budget ledger
 	// common with the runtime classification.
+	waitBootCredentialSweep(bgCtx, bootCredentialSweepDone, bootCredentialSweepReplayWait)
 	startBootTurnReplay(bgCtx, client, bootPendingTurnHint, bootHasPendingTurn, turnResumeSup)
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired

@@ -767,6 +767,8 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	s.healthDefaultModel(ctx, h)
+	s.healthBackpressure(ctx, h, `SELECT DISTINCT target_workspace_id::text FROM projects
+		WHERE user_id=$1 AND status <> 'archived' AND target_workspace_id IS NOT NULL`, userID)
 	if err := s.healthProjectSlots(ctx, userID, h); err != nil {
 		return nil, err
 	}
@@ -1532,5 +1534,6 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	s.healthDefaultModel(ctx, h)
+	h.Backpressure = healthBackpressureOf([]*BoardPressure{s.BoardPressureFor(workspaceID)})
 	return h, nil
 }

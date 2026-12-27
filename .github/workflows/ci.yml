@@ -574,17 +574,27 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin)
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
+
+      - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
+        run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
 
       - name: The AC8 cross-layer chaos chain (dead gateway → breaker → store → probe → wake)
         run: go test -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
+
+      - name: The session-warm integration (the #2470 user-session convergence at first observation + the #2469 register arm)
+        # The #2411 executor-restoration pattern - the changed behaviour's
+        # real-state pin executes here over the job's postgres (it skips
+        # loudly everywhere else, naming the gate). -v is the r1 rule's
+        # own evidence - the family's tests must appear in the output.
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -695,7 +705,10 @@ jobs:
 
   origin-plugin-pin:
     name: Origin plugin freeze pin (pinned opencode + plugin + stub MCP)
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 with frontend-test: the #2480 D4 step installs
+    # Playwright chromium, which @playwright/test 1.60.0 cannot install
+    # on the 26.04 ubuntu-latest image. Unpin together with it.
+    runs-on: ubuntu-24.04
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
     # #1465: the tool.execute.before hook contract is load-bearing
@@ -830,6 +843,17 @@ jobs:
       - name: "Run the #2469 real-binary livestream pin (real opencode at the Dockerfile pin, mid-turn render)"
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
+
+      # tsk-spurious-wagon-types: the real-binary session-title and
+      # subagent parent-link pins. The untitled create must reach the
+      # binary WITHOUT a title key (an explicit "" disarms its title
+      # agent: every 2.x session stayed untitled, "New chat"), and a
+      # task-tool child's parentID must survive the row mapping and the
+      # live session.created frame (the sidebar's nesting key). 2.x-only
+      # (the /api/session create route), so gated like the #2469 pin.
+      - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the

@@ -146,6 +146,9 @@ helm-package:
 # render — synthetic digests are injected so bundled-defaults rendering
 # stays a syntax check, NOT a pin check (chart tests own the
 # mandatory-pin gate).
+# S8: the frontend is enabled by default and refuses an empty
+# api.config.security.allowedOrigins, so a synthetic origin is injected
+# the same way (the chart tests own that gate too).
 # Output is discarded; we only care about the exit code. Pre-commit
 # and CI use this; for debugging use helm-template or
 # helm-template-debug to see the rendered manifests.
@@ -158,6 +161,7 @@ helm-render:
 		--set controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@$(SYNTHETIC_AGENTD_DIGEST) \
 		--set controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@$(SYNTHETIC_OPENCODE_DIGEST) \
 		--set controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@$(SYNTHETIC_PI_DIGEST) \
+		--set 'api.config.security.allowedOrigins[0]=https://render.invalid' \
 		>/dev/null
 
 # helm-chart-test: run the Go-based chart rendering tests (chart_test.go).
@@ -728,6 +732,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118|TestBoardWakeWorker_AttemptLeaseSerializesReplicas'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
 	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
+	@echo "-- the pending_input lifecycle (the 2026-12-16 owner directive 'what about questions/callbacks?'): the question/answer/resume legs + the wait-freeze + the slot/lease interaction, the REAL board.Service over the PG board lane (skips typed when TEST_DATABASE_URL is absent — the suite runs on the CI PG lane)"
+	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/questioncallback/
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
@@ -746,6 +752,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness|TestV2TurnResume'
 	@echo "-- B7 boot-readiness leg (2026-12-24): the credential-resolution gate + the SSE-connect gate that close the boot-replay race the bounded re-arm's own decision couldn't prevent (confirmed live: a correctly-decided re-drive still failed on opencode's unresolved credential chain and a not-yet-subscribed event stream)"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_CredReady_|TestPin_SSEConnected_'
+	@echo "-- B7 runtime credential gate (2026-12-25): the SAME credential race recurring post-boot, for the entire pod lifetime, via the live event-driven auto-resume path (Observe) the #2499 boot gate never covered -- confirmed live on a real v0.44.74 pod ~6 minutes after a clean boot"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_RuntimeCredReady_|TestPin_AwaitRuntimeCredentialReadiness_|TestPin_RuntimeGate_|TestPin_ResumeWithID_|TestPin_PiResume_|TestPin_OpencodeResume_UsesTheSameReusableGateHarness'
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"
@@ -755,6 +763,16 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_ER_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestPin_2469_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/abi/abiclient/ -run 'TestPin_2469_'
+	@echo "-- MA meta-action classes (#2503, §2.11): MA-1 the edit-execution class (the suite's apply/failure/history-parity legs over both harnesses + the adapters' edit-translation pins) + MA-2 the undo class (the registry-agreement leg — the undo arm skips loudly naming undo.revert)"
+	$(GOTEST) -tags integration -count=1 -timeout 300s ./tests/harness/metaaction/
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslate_ToolFusion|TestToolExecutionEndPreservesInput|TestToolcallEndThenArglessStart'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestGetHistory_245EditToolStillDiffs|TestGetHistory_245WriteToolCarriesInput'
+	@echo "-- MA-3 the archive/delete class: the #1882 delete-propagation convergence family + the #1879 archive-visibility verdict family + the SSE archived/unarchived stream + the harness-side typed-miss delete"
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestPropagateSessionDeleted|TestApplySessionDeleteEffects|TestHardDeleteSession_UserRouteMarksDeletedAt|TestPublishSessionArchived'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestMCPSessionArchive|TestSessionList_StaleArchivedSet_StampedUnfiltered|TestSessionList_FreshArchivedSet_NoMarker'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapterV2Arms_DeleteSession'
+	@echo "-- MA-4 the clear class: the #1310 pending-input lease lifecycle (resolve-by-absence + the lease-diff clear)"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestAct_ResolveByAbsence|TestLeasePass_DiffMatrix|TestLeasePass_EmptyLiveEmpties'
 	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
 	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
 	@echo "-- the REV-2 real-failure lane: the stub-relay wire pins (the scripted provider's own shapes — the arms' gate)"

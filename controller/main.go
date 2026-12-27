@@ -144,6 +144,12 @@ var errInvalidEventbusSecretRef = fmt.Errorf("malformed workspace eventbus secre
 type eventbusFlags struct {
 	addr           string
 	passwordSecret string
+	// boardPresenceV2 (S8, settings audit F23 / 05 §4 X9): the agentd
+	// half of the board.presenceV2 kill-switch. Default true; false makes
+	// the controller inject LLMSAFESPACES_BOARD_PRESENCEV2=false into
+	// every workspace pod's agentd process (the API reads the same env
+	// for the engine half — the chart sets both from one value).
+	boardPresenceV2 bool
 }
 
 func registerEventbusFlags() *eventbusFlags {
@@ -169,6 +175,11 @@ func registerEventbusFlagsInto(fs *flag.FlagSet) *eventbusFlags {
 			"(AGENTD_EVENTBUS_PASSWORD) so the password never appears in a pod spec. "+
 			"Required when --workspace-eventbus-addr is set and the Redis requires auth; the controller "+
 			"refuses to boot on a set address with a malformed secret reference (missing name/key).")
+	fs.BoolVar(&f.boardPresenceV2, "board-presence-v2", true,
+		"#2100 store-native board evidence transport, the AGENTD half (ungated turn-end emission). "+
+			"false injects LLMSAFESPACES_BOARD_PRESENCEV2=false into every workspace pod's agentd process "+
+			"(the kill-switch; pair it with the API's same-named env — Helm board.presenceV2 sets both). "+
+			"true (the default) injects nothing: agentd defaults ON.")
 	return &f
 }
 
@@ -574,7 +585,7 @@ func main() {
 		Image:             piImage,
 		BinarySHA256AMD64: piBinarySHA256AMD64,
 		BinarySHA256ARM64: piBinarySHA256ARM64,
-	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit); err != nil {
+	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit, !eventbusFlags.boardPresenceV2); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}

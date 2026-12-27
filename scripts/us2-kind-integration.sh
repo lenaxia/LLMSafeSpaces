@@ -224,6 +224,7 @@ helm upgrade --install "$RELEASE" helm \
   -n "$NS" --create-namespace \
   --set api.enabled=false \
   --set mcp.enabled=false \
+  --set frontend.enabled=false \
   --set migrations.enabled=false \
   --set rbac.scope=cluster \
   --set relayOnlyKeyDelivery.enabled=false \

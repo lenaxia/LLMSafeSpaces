@@ -447,6 +447,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		})
 	}
 
+	// S8 (settings audit F22): the upload cap + stream timeout are the
+	// instance settings uploads.maxBytes / uploads.timeoutMs, read per
+	// upload request (and forwarded to agentd on the hop).
+	proxyHandler.SetUploadSettings(instanceSettings)
+
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)
@@ -714,6 +719,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// BOTH admin and user handlers (pgOrgStore is nil here — created
 		// in the org init block below). The old calls at lines 483-484
 		// were nil-wired and silently dropped all audit events.
+
+		// Startup audit: remove MCP auto-apply rules/bindings outside their
+		// server owner's scope (logs the counts).
+		auditMCPAutoApplyScope(context.Background(), pgStore, log)
 
 		// Seed the free-tier opencode credential (Epic 30 US-30.4).
 		if err := ensureFreeTierCredential(context.Background(), pgStore, providerCredsProv, log); err != nil {
@@ -1742,6 +1751,24 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		boardCfg, boardErr := pgxpool.ParseConfig(boardDSN)
 		if boardErr == nil {
 			boardCfg.ConnConfig.Tracer = database.NewQueryTracer()
+			// #2535: MaxConns was left at pgxpool's default
+			// (max(4, runtime.NumCPU())) — on a host with NumCPU < 8
+			// that is BELOW deliverLadderNudges'/dispatchQuietWakes'
+			// boardNudgeDeliveryConcurrency (8), so an ordinary sweep
+			// with that many concurrent lapsed-task nudges could
+			// already exhaust every connection in the pool before this
+			// issue's actual trigger (the stamp transaction's
+			// now-removed double-acquire) ever came into it. Pinned to
+			// 16 here — comfortably above the delivery concurrency
+			// bound (board.EngineConfig.NudgeDeliveryConcurrency, which
+			// itself defaults to and never exceeds 8) with headroom for
+			// the engine's other concurrent board-pool users (the
+			// dispatch drive, health reads, the HTTP handlers' board
+			// reads) — rather than leaving the pool's real concurrency
+			// ceiling an accident of the host's CPU count. Revisit
+			// together if NudgeDeliveryConcurrency is ever raised past
+			// this.
+			boardCfg.MaxConns = 16
 			boardPool, boardErr = pgxpool.NewWithConfig(context.Background(), boardCfg)
 		}
 		if boardErr != nil {
@@ -1881,6 +1908,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// the platform vocabulary already carries the slug).
 				if err := seedBuiltinBoardRoles(seedCtx, pgOrgStore); err != nil {
 					log.Warn("board: built-in stage-persona role seeding skipped", "error", err.Error())
+				}
+				// The built-in orchestrator (multi-stream manager charter):
+				// selectable as a workspace role on both harnesses. Same
+				// best-effort posture and create-only idempotency.
+				if err := seedBuiltinOrchestratorRole(seedCtx, pgOrgStore); err != nil {
+					log.Warn("board: built-in orchestrator role seeding skipped", "error", err.Error())
+				} else {
+					log.Info("board: built-in orchestrator agent role ensured (slug orchestrator)")
 				}
 				seedCancel()
 			}
@@ -2264,10 +2299,20 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// backstop — when the pod's pressure reporter is dead (exactly
 			// the starvation shape), the controller-polled CRD memory still
 			// answers, and a pod at/over the admit ratio defers mints.
+			// 2026-12-27: ONE pressure hub for the API Service (where agentd's
+			// samples land) and the reconciler's Service (where the sweep
+			// runs the debounced backpressure state, its transition events,
+			// and the ladder's lease hold) — pre-fix the two instances held
+			// separate sample maps and the sweep side never saw a sample.
+			boardPressureHub := board.NewPressureHub()
+			pressureOpts := []board.Option{board.WithPressureHub(boardPressureHub)}
 			if k8sClient != nil {
-				healthOpts = append(healthOpts, board.WithCRDMemoryProbe(
+				// The same stale-sample backstop on both sides: the
+				// sweep's guard verdict must be the mint sites' verdict.
+				pressureOpts = append(pressureOpts, board.WithCRDMemoryProbe(
 					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
 			}
+			healthOpts = append(healthOpts, pressureOpts...)
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			// The worker quota's count seam (the board's live worker
 			// census — the quota surface's worker leg; the owner's
@@ -2305,7 +2350,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					}
 				}
 			}()
-			boardReconciler = board.NewReconciler(boardPool, engineCfg, spawnOpts...)
+			boardReconciler = board.NewReconciler(boardPool, engineCfg, append(append([]board.Option{}, spawnOpts...), pressureOpts...)...)
 			// Design 0073 lane 1 (§3): the presence store — the
 			// ground-truth publisher's tables (agentd is the only writer
 			// class, via the /presence publication route installed beside
@@ -2555,6 +2600,21 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			errors.New("svc.Workspace type assertion failed"))
 	}
 
+	// Harness catalog + enabled-set write (tsk-torrid-sapling-kicks):
+	// GET /api/v1/harnesses (any user), and the agentd harness_list /
+	// harness_enabled_set pod-identity routes. The catalog is the
+	// workspace service's own computation (the picker offer's), the
+	// write goes through the same InstanceService the admin PUT uses.
+	var harnessesHandler *handlers.HarnessesHandler
+	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+		harnessesHandler = handlers.NewHarnessesHandler(wsSvc, instanceSettings)
+		harnessesHandler.SetLogger(log)
+		harnessesHandler.SetPodIdentityFromClientset(k8sClient.Clientset(), dbSvc, dbSvc, cfg.Kubernetes.Namespace)
+	} else {
+		log.Error("harnesses wiring: workspace service is not the concrete type; the harness catalog routes are NOT installed",
+			errors.New("svc.Workspace type assertion failed"))
+	}
+
 	router := server.NewRouter(svc, log, proxyHandler, server.RouterConfig{
 		Debug:                           cfg.Logging.Development,
 		LoggingConfig:                   server.DefaultRouterConfig().LoggingConfig,
@@ -2566,6 +2626,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		InstanceSettings:                instanceSettings,
 		AdminProviderCredentialsHandler: adminProvCredHandler,
 		BedrockStatusHandler:            bedrockStatusHandler,
+		HarnessesHandler:                harnessesHandler,
 		UserProviderCredentialsHandler:  userProvCredHandler,
 		ImageFactoryHandler:             imageFactoryHandler,
 		ImageFactoryAdminHandler:        imageFactoryAdminHandler,

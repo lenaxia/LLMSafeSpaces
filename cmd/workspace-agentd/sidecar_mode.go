@@ -187,7 +187,12 @@ func runSidecarCommand(_ []string) int {
 	// the bounded /api/info body-read once the supervisor's child
 	// answers; the latch feeds this client and every later seam
 	// construction). See server_generation.go.
-	go pinServerGenerationWhenKnown(bgCtx, client, log)
+	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
+
+	// #2534 follow-up: the sidecar twin of main.go's boot credential
+	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a
+	// pi workspace starts nothing.
+	_ = startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 
 	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
 	// selection point for the boot-time config chain, #2167): the

@@ -185,7 +185,12 @@ func TestListModels_FiltersNonInvokableBedrockEntries(t *testing.T) {
 	}
 	providerResp := `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{` +
 		`"anthropic.claude-opus-5-5":{"id":"anthropic.claude-opus-5-5","name":"Claude Opus 5.5"},` +
-		`"us.anthropic.claude-opus-5-5":{"id":"us.anthropic.claude-opus-5-5","name":"Claude Opus 5.5 (US)"}` +
+		`"us.anthropic.claude-opus-5-5":{"id":"us.anthropic.claude-opus-5-5","name":"Claude Opus 5.5 (US)"},` +
+		// OpenAI on Bedrock (2026-12-27): its model card says bare
+		// in-Region invocation is NOT supported on bedrock-runtime, so
+		// the bare openai.* foundation ID is the same trap.
+		`"openai.gpt-6.2-sol":{"id":"openai.gpt-6.2-sol","name":"GPT-6.2 Sol"},` +
+		`"global.openai.gpt-6.2-sol":{"id":"global.openai.gpt-6.2-sol","name":"GPT-6.2 Sol (Global)"}` +
 		`}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -206,7 +211,7 @@ func TestListModels_FiltersNonInvokableBedrockEntries(t *testing.T) {
 
 	handler := newTestModelsHandler(testPassword)
 	handler.SetBedrockModelSource(func() []string {
-		return []string{"us.anthropic.claude-opus-5-5"}
+		return []string{"us.anthropic.claude-opus-5-5", "global.openai.gpt-6.2-sol"}
 	})
 
 	router := gin.New()
@@ -224,6 +229,10 @@ func TestListModels_FiltersNonInvokableBedrockEntries(t *testing.T) {
 	require.Contains(t, w.Body.String(), "us.anthropic.claude-opus-5-5")
 	require.NotContains(t, w.Body.String(), `"anthropic.claude-opus-5-5"`,
 		"the bare, non-invokable foundation-model ID must not be offered as a selectable entry")
+	require.Contains(t, w.Body.String(), "global.openai.gpt-6.2-sol",
+		"an invokable OpenAI-on-Bedrock profile must be served")
+	require.NotContains(t, w.Body.String(), `"openai.gpt-6.2-sol"`,
+		"the bare openai.* foundation ID is not invocable in-Region and must be dropped")
 }
 
 // TestListModels_NoBedrockSourceWired_ServesCatalogUnfiltered confirms the

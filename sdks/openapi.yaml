@@ -2951,6 +2951,34 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /harnesses:
+    get:
+      tags: [workspaces]
+      summary: List the instance's harness catalog
+      description: >
+        Every harness in the platform registry with its flags: `enabled`
+        (offered for NEW workspace binds — new workspaces and workspaces
+        not yet bound) and `locked` (always enabled, not removable —
+        opencode). `enabled` (top level) is the effective offer list, the
+        same value workspace reads carry as `harnessOptions`. `fallback`
+        is true when the harness.enabled setting could not be read and
+        the list is the opencode-only degrade (any configured
+        non-default harness is hidden until the read recovers). Open to
+        every authenticated user. Workspaces already bound keep their
+        harness for life (bind-once); the enabled set is written by a
+        platform admin via PUT /admin/settings/harness.enabled (the FULL
+        list; unknown ids are a 400 naming the valid ones; opencode is
+        always kept).
+      operationId: listHarnesses
+      responses:
+        "200":
+          description: Harness catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HarnessCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   # --- MCP Servers (Epic 53) ---
   /admin/mcp-servers:
     get:
@@ -12214,6 +12242,40 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    HarnessCatalogEntry:
+      type: object
+      required: [id, description, enabled, locked]
+      properties:
+        id:
+          type: string
+          description: Harness identity (the spec.harness value)
+          example: pi
+        description:
+          type: string
+        enabled:
+          type: boolean
+          description: Offered for new workspace binds
+        locked:
+          type: boolean
+          description: Always enabled and not removable (opencode)
+    HarnessCatalog:
+      type: object
+      required: [harnesses, enabled]
+      properties:
+        harnesses:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessCatalogEntry"
+        enabled:
+          type: array
+          items:
+            type: string
+          description: Effective offer list in registry order
+        fallback:
+          type: boolean
+          description: True when the setting read failed and `enabled` is the opencode-only fallback
+        fallbackReason:
+          type: string
     BedrockStatus:
       type: object
       description: >
@@ -13806,6 +13868,14 @@ components:
             Always present on the wire; empty means "default" (only
             reachable through storage drift — set-time validation
             never stores an empty reference).
+        wrapUpReviewerSet:
+          type: boolean
+          description: |
+            Whether wrapUpReviewer was stored at any merged tier. The
+            REPLACE-tier carry-through rule (as stagePersonasSet): a
+            client saving other keys carries wrapUpReviewer back only
+            when this is true. Render-only (a PUT carrying this key
+            rejects as unknown).
         model:
           type: string
           description: |
@@ -14014,6 +14084,8 @@ components:
         backpressure:
           type: string
           description: 'Informational — e.g. "backpressure: disk 92%" (#1747)'
+        pressure:
+          $ref: "#/components/schemas/BoardPressure"
         creator_model_ref:
           type: string
           description: |
@@ -14234,7 +14306,7 @@ components:
           description: "#1747: the scheduling lever — claim candidacy off, forward writes refused while paused"
         waiting_on:
           type: string
-          description: Informational — "concurrency_limit" when the ready row waits on a cap (#1747)
+          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27)
         waitOn:
           type: string
           enum: [user, event]
@@ -14623,7 +14695,10 @@ components:
         question, done, generation_unhealthy, session_hung; epic:
         failed, question, gaps, completed, paused,
         resumed, archived, unarchived; project: failed, question,
-        gaps, completed, paused, resumed, archived, unarchived).
+        gaps, completed, paused, resumed, archived, unarchived,
+        backpressure_started, backpressure_cleared — the project's
+        target workspace entering / leaving DEBOUNCED board
+        backpressure: local to project watches, filterable).
         Progress never wakes: stage_changed and drained are retired
         as wake events and refuse loudly as filter names.
       required: [entity, entityId, sessionId]
@@ -14692,6 +14767,78 @@ components:
           description: "Typed wait (claim-wait lifecycle §2.3): every waiting claimed row — user-waits (flagged) AND event-waits — with its facts beside active_leases"
           items:
             $ref: "#/components/schemas/BoardHealthWait"
+        backpressure:
+          type: object
+          description: "The board backpressure line (2026-12-27): the DEBOUNCED pressure state of every workspace the perimeter's projects target"
+          required: [active, workspaces]
+          properties:
+            active:
+              type: boolean
+              description: True when ANY perimeter workspace's state is active
+            workspaces:
+              type: array
+              items:
+                $ref: "#/components/schemas/BoardPressure"
+    BoardPressure:
+      type: object
+      readOnly: true
+      description: |
+        The board-level backpressure state of one workspace (2026-12-27):
+        the DEBOUNCED state over the spawn-admission guard (start dwell,
+        clear dwell, minimum episode length). While active, claim mints
+        into the workspace are deferred and in-flight leases are held,
+        not aged. Derived per read; never stored.
+      required: [workspace_id, active, deferring, reasons]
+      properties:
+        workspace_id:
+          type: string
+        active:
+          type: boolean
+          description: The debounced state
+        since:
+          type: string
+          format: date-time
+          description: The episode's start (absent when inactive)
+        deferring:
+          type: boolean
+          description: The guard's instantaneous verdict (the debounce's raw input)
+        recovering:
+          type: boolean
+          description: The memory guard's hysteresis band — available above the floor, below the release mark
+        cpu:
+          type: number
+          description: CPU utilization fraction (0..1) from the latest sample
+        memory:
+          type: number
+          description: Memory working-set fraction (0..1; reclaimable page cache excluded)
+        disk:
+          type: number
+        available:
+          type: integer
+          format: int64
+          description: Available memory bytes (counts reclaimable page cache; shmem/tmpfs stays used)
+        floor:
+          type: integer
+          format: int64
+          description: The spawn-admission floor (min(15% × limit, 8 GiB))
+        reopen_above:
+          type: integer
+          format: int64
+          description: The latched guard's release mark (floor + 25% × limit)
+        limit:
+          type: integer
+          format: int64
+        reasons:
+          type: array
+          items:
+            type: string
+          description: The guard's own reason lines
+        gated:
+          type: string
+          description: What an active state gates
+        sampled_at:
+          type: string
+          format: date-time
     BoardHealthWait:
       type: object
       required: [task_id, short_id, title, project_id, wait_on]

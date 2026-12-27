@@ -89,6 +89,7 @@ func piTurnResumeRig(t *testing.T, sessionID, script string) (*piTurnResumeSuper
 	require.NotNil(t, seam)
 
 	resumer := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
+	resumer.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	base := piAuthServe(t, authority, nil)
 	return resumer, authority, base, fixture
 }
@@ -292,6 +293,17 @@ func TestPiTurnStaleTailNotResumed(t *testing.T) {
 // runs without waiting a cadence — a restarted pod's interrupted
 // turns resume within the boot, not 30s later.
 func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
+	// startPiTurnResumeSupervisor constructs its OWN internal
+	// piTurnResumeSupervisor (not the rig's resumer below, which this
+	// test never uses for resume firing) -- there is no seam to inject
+	// a fake credResolver into that internal instance from here, so the
+	// real default resolver would retry the full
+	// runtimeCredentialReadinessBudget (8s) with no AWS credentials in
+	// this sandbox/CI. The gate's own documented kill-switch is the
+	// right tool: this test is pinning the SCAN TIMING, not the
+	// credential gate, so disabling the gate entirely is the correct
+	// scope (PR #2533 review round 1 finding).
+	t.Setenv("AGENTD_CREDENTIAL_READINESS_GATE", "0")
 	sid := "pinboot1"
 	script := `{"type":"agent_start"}` + "\n" + `{"type":"agent_settled"}` + "\n"
 	// Hand-build the rig pieces the starter needs (the seam, not the
@@ -489,6 +501,7 @@ func piTurnResumeStubRig(t *testing.T, stub *piTurnResumeStub, clockStart time.T
 	seam := newPiAuthoritySeam("pi-resume-pw", nil, platformDirFromEnv())
 	clock := &fakeTurnClock{t: clockStart}
 	sup := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
+	sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	sup.now = clock.Now
 	return sup, clock
 }
@@ -608,6 +621,12 @@ func TestPiTurnResumeScanStoreFailureDedupsWarn(t *testing.T) {
 // the moment it comes back. The pre-pin risk: the deadline arm
 // redden nothing if the hand-off regressed into a stuck boot loop.
 func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
+	// Same seam gap as TestPiTurnResumeBootLegScansWhenBridgeAnswers:
+	// startPiTurnResumeSupervisor's internal supervisor has no
+	// resolver-injection seam reachable from here, and this test pins
+	// the boot-deadline/cadence hand-off timing, not the credential
+	// gate (PR #2533 review round 1 finding).
+	t.Setenv("AGENTD_CREDENTIAL_READINESS_GATE", "0")
 	logs := withObservedGlobalLog(t)
 	sid := "pinbootdl1"
 	now := time.Now().UTC().Format(time.RFC3339Nano)

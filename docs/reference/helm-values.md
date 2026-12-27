@@ -29,6 +29,8 @@ The Gin API service. Stateless, horizontally scalable.
 |---|---|---|---|
 | `api.enabled` | bool | `true` | Deploy the API service. |
 | `api.replicaCount` | int | `2` | Number of API replicas. Stateless — no sticky sessions required. Bump to scale. |
+| `api.opencodeV2Delivery` | bool | `true` | Renders `OPENCODE_V2_DELIVERY` ("1"/"0") — V2 inboard delivery (design 0052). An `api.extraEnv` entry of the same name wins. |
+| `api.agentdStateAuthority` | bool | `true` | Renders `AGENTD_STATE_AUTHORITY` ("1"/"0") — the agentd session-state authority (design 0055). Requires `api.opencodeV2Delivery`; the render fails otherwise. |
 | `api.image.repository` | string | `ghcr.io/lenaxia/llmsafespaces/api` | API image repository. |
 | `api.image.tag` | string | `""` | Image tag. Falls back to `Chart.AppVersion`. **Pin to immutable `sha-<7char>` or `ts-<unix>` tags in production** — moving tags (`dev`, `latest`) interact poorly with kubelet image caching. |
 | `api.image.digest` | string | `""` | Immutable digest pin (#476). When set, takes precedence over `tag` — image reference becomes `repository@digest`. Avoids GHCR tag-GC issues (#454); makes the ref content-addressable. Format: `sha256:<64 hex>`. |
@@ -95,7 +97,7 @@ Rendered into a ConfigMap. Sensitive fields (passwords, JWT secret) come from th
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `api.config.security.allowedOrigins` | list | `["https://safespace.thekao.cloud"]` | CORS allow-list. **Replace with your own origin in production.** |
+| `api.config.security.allowedOrigins` | list | `[]` | CORS allow-list. **Required when `frontend.enabled` is true** — the render fails on an empty list (the env spelling `LLMSAFESPACES_SECURITY_ALLOWEDORIGINS` via `api.extraEnv` also satisfies it). |
 | `api.config.security.allowCredentials` | bool | `false` | Set `Access-Control-Allow-Credentials: true`. **Cannot be `true` with `allowedOrigins=["*"]`** — the API refuses to start in that state (CORS spec violation, fail-closed guard). |
 
 ### `api.livenessProbe` / `api.readinessProbe`
@@ -177,11 +179,9 @@ Platform requirements for workspace pods.
 |---|---|---|---|
 | `terminal.allowedOrigins` | list | `[]` | Additional origins accepted by the WebSocket terminal proxy. Default is same-origin only (G39 fix). Non-browser clients (no Origin) authenticate via the single-use ticket. `"*"` disables Origin checking entirely — use only if you understand the cross-site WebSocket hijacking risk. |
 
-## `crds`
+## CRDs
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `crds.install` | bool | `true` | Install CRDs from the chart's `crds/` directory. **Set `false` and manage CRDs out-of-band in production** — Helm 3 does not upgrade CRDs in `crds/`. |
+There is no values toggle (the former `crds.install` key was read by no template). Helm 3 installs `crds/` on first install and never upgrades it; to manage CRDs out-of-band, install with `helm install --skip-crds` and apply `helm/crds/` yourself before every upgrade.
 
 ## `externalSecret`
 
@@ -318,12 +318,6 @@ blockedEgressCIDRs:
   - 224.0.0.0/4       # multicast
 ```
 
-## `kyverno`
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `kyverno.enabled` | bool | `false` | Deploy Kyverno admission policies (deferred). Requires Kyverno installed in the cluster. |
-
 ## `serviceAccount`
 
 | Key | Type | Default | Description |
@@ -386,7 +380,7 @@ Optional web UI. React 19 + TypeScript + Vite.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `frontend.enabled` | bool | `false` | Deploy the frontend. |
+| `frontend.enabled` | bool | `true` | Deploy the frontend. Requires `api.config.security.allowedOrigins`. |
 | `frontend.replicaCount` | int | `1` | |
 | `frontend.image.repository` / `tag` / `pullPolicy` | | `ghcr.io/lenaxia/llmsafespaces/frontend` / `""` / `IfNotPresent` | |
 | `frontend.apiBaseUrl` | string | `"/api/v1"` | API base URL injected at container start. |
@@ -404,9 +398,8 @@ The MCP server (stdio/SSE). Delegates auth to the API.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `mcp.enabled` | bool | `true` | Deploy the MCP server. |
+| `mcp.enabled` | bool | `false` | Deploy the MCP server (the default image is not published). |
 | `mcp.replicaCount` | int | `1` | |
-| `mcp.transport` | string | `"sse"` | `sse` (HTTP SSE) or `stdio` (sidecar/subprocess). |
 | `mcp.service.type` / `port` | | `ClusterIP` / `3001` | |
 | `mcp.apiBaseUrl` | string | `"http://{{ .Release.Name }}-api:8080"` | In-cluster API URL. |
 | `mcp.timeout` | duration | `300s` | `session_message` timeout. |

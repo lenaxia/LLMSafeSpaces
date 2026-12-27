@@ -185,13 +185,36 @@ func (a *Adapter) GetSession(ctx context.Context, userID, workspaceID, sessionID
 	if err != nil {
 		return nil, err
 	}
-	s := sessionFromState(st, workspaceID, st.SessionName)
+	title := st.SessionName
+	if title == "" {
+		// tsk-spurious-wagon-types: an unnamed session's title is the
+		// first user message — the same fallback ListSessions applies
+		// (sum.title()). get_state alone answered "" here, so the API's
+		// post-send title fetch never synced a title for an interactive
+		// pi session and its sidebar row stayed "New chat". Best-effort:
+		// an unreadable file leaves the title empty, never fails the read.
+		title = a.fileTitle(ctx, userID, workspaceID, sessionID)
+	}
+	s := sessionFromState(st, workspaceID, title)
 	// Context usage is best-effort (stats are a second RPC; omission
 	// is normal right after compaction — tokens/percent go null).
 	if stats, serr := a.stats(ctx, c); serr == nil && stats != nil && stats.ContextUsage != nil {
 		s.ContextUsage = contextUsageFromStats(stats.ContextUsage)
 	}
 	return s, nil
+}
+
+// fileTitle is the persisted file's first user message (the fallback
+// for a session get_state reports unnamed — a session_info name would
+// have surfaced as sessionName); "" when the file is absent or
+// unreadable. Early-exit scan: this runs after every send.
+func (a *Adapter) fileTitle(ctx context.Context, userID, workspaceID, sessionID string) string {
+	rc, err := a.transport.OpenSessionFile(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = rc.Close() }()
+	return scanFirstUserText(rc)
 }
 
 // ListSessions scans the session dir (pi has no list-sessions RPC;

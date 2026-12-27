@@ -595,7 +595,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	sessionID := data.SessionID
 	if sessionID == "" {
 		var failCode, failDetail string
-		sessionID, failCode, failDetail = createOpencodeSession(ctx, password)
+		sessionID, failCode, failDetail = createOpencodeSession(ctx, password, data.Title)
 		if sessionID == "" {
 			// #1457: a FAILED CREATE is never a missing session — a
 			// transient opencode 5xx here must stay distinguishable
@@ -1199,8 +1199,13 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 // ErrorCode=="" there — a phantom delivered fire). Only the message
 // leg's gone verdict reports session_not_found — a session that
 // existed at create and vanished before/during the turn.
-func createOpencodeSession(ctx context.Context, password string) (sessionID, failCode, failDetail string) {
-	id, err := seamClientWithPassword(password).SessionCreate(ctx, "")
+//
+// title names the created session (the board worker's "<short id>
+// <story title>", tsk-spurious-wagon-types); "" creates untitled — the
+// seam omits the key so the harness auto-titles after the first
+// exchange.
+func createOpencodeSession(ctx context.Context, password, title string) (sessionID, failCode, failDetail string) {
+	id, err := seamClientWithPassword(password).SessionCreate(ctx, title)
 	if err != nil {
 		var se *agent.HTTPStatusError
 		if errors.As(err, &se) {
@@ -1213,6 +1218,16 @@ func createOpencodeSession(ctx context.Context, password string) (sessionID, fai
 	// as ErrorCode=="" at the engine (the #1457 collapse).
 	if id == "" {
 		return "", "session_create_failed", "cannot parse created session: empty id"
+	}
+	// #2470 user-session variant: register AT THE MINT — the dispatch
+	// seam that just minted the harness session asks the control plane
+	// to register it before the id leaves the pod (the #2474 spawner
+	// fix's shape; idempotent with the engine's own API-side
+	// EnsureSessionRegistered). Best-effort: a degraded mint never fails
+	// the dispatch — the warm arms converge the phrase later.
+	if _, ok := registerFreshSessionAtMint(ctx, id); !ok {
+		slog.Warn("workflow dispatch: create-session mint registration degraded (session still created)",
+			"session", id)
 	}
 	return id, "", ""
 }

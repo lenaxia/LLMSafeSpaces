@@ -278,11 +278,16 @@ type ProxyHandler struct {
 	// SetStateStore.
 	modelPolicyChecker OrgPolicyChecker
 
-	// Epic 68 US-68.2 upload overrides. Zero → env-derived defaults
-	// (UPLOAD_MAX_BYTES / UPLOAD_TIMEOUT_MS); set via SetUploadLimitsForTest.
-	// Written only before Start (test wiring), read on the upload path.
+	// Epic 68 US-68.2 upload overrides. Zero → the live instance
+	// settings (uploadSettings) or the code defaults; set via
+	// SetUploadLimitsForTest. Written only before Start (test wiring),
+	// read on the upload path.
 	uploadMaxBytesOverride      int64
 	uploadStreamTimeoutOverride time.Duration
+	// uploadSettings (S8): the uploads.maxBytes / uploads.timeoutMs
+	// reader, consulted per upload request. Nil → code defaults. Set
+	// once before Start via SetUploadSettings.
+	uploadSettings UploadSettingsReader
 
 	// agentdPortOverride redirects the ABI-surface port (terminus +
 	// actions) at a test stub; zero → agentd.AgentdPort.

@@ -134,6 +134,16 @@ type turnResumeSupervisor struct {
 	watch *admissionWatch
 	// now is the clock seam (tests).
 	now func() time.Time
+	// credResolver is awaitRuntimeCredentialReadiness's AWS credential
+	// check seam; nil uses the real AWS SDK chain
+	// (runtimeCredentialsLikelyReady's own default). Injectable for
+	// tests (fakeCredentialResolver).
+	credResolver awsCredentialsResolver
+	// credGetenv is awaitRuntimeCredentialReadiness's env-lookup seam
+	// (the AGENTD_CREDENTIAL_READINESS_GATE=0 disable switch);
+	// defaults to credentialReadinessGetenv (the real os.Getenv
+	// binding) when nil. Injectable for tests.
+	credGetenv func(string) string
 
 	mu    sync.Mutex
 	state map[string]*turnResumeSession
@@ -457,6 +467,25 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 	s.resumeWithID(sessionID, s.resumeIDFor(sessionID))
 }
 
+// awaitRuntimeCredentialReadiness is resumeWithID's credential gate:
+// retries runtimeCredentialsLikelyReady (via the shared
+// awaitRuntimeCredentialReadinessBounded helper, credential_readiness.go)
+// up to runtimeCredentialReadinessBudget (default 8s, env-overridable)
+// before firing the resume regardless of the outcome -- never drops the
+// resume itself, since a real interrupted turn must still get its one
+// bounded re-prompt even if the credential chain stays down (the
+// existing admission-timeout/wedge-suspect machinery further down
+// resumeWithIDCtx is the backstop for a resume that still fails after
+// this gate).
+func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
+	getenv := s.credGetenv
+	if getenv == nil {
+		getenv = credentialReadinessGetenv
+	}
+	//nolint:contextcheck // resumeWithID has no caller ctx to thread (Observe is event-driven off the tracker's read loop, the same shape resumeWithIDCtx's own nolint documents) -- context.Background() here is explicit and deliberate, not a fabricated substitute for a real one
+	awaitRuntimeCredentialReadinessBounded(context.Background(), s.credResolver, getenv, "turn auto-resume")
+}
+
 // resumeWithID is resume's explicit-id form: the runtime classification
 // path passes resumeIDFor(sessionID) (the ledger's interrupted-turn
 // message id); the #2420 boot-time replay passes the instruction-derived
@@ -465,7 +494,33 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 // verbatim: the fixed audit text, the gate stack (error clock, takeover,
 // cooldown, hourly cap), the ledger stamped only on success, the R4
 // admission-canary feeding.
+//
+// Confirmed live (2026-12-25, a real v0.44.74 pod, ~6 minutes after a
+// clean boot where the #2499 boot-time credential gate had already
+// passed): this runtime path fired the exact same "AI.Error.Authentication:
+// Missing auth credential: value" failure the #2499 boot gate exists to
+// close, because this path -- Observe's live, event-driven classifier,
+// which runs for the ENTIRE lifetime of the agentd process, not just at
+// boot -- had no credential-readiness check of its own. #2499's gate
+// only covers the ONE-TIME boot replay; a long-lived pod's turn can be
+// interrupted and auto-resumed (a browser reconnect mid-generation, a
+// roll-classified "lane torn" event) at any later point, and that fire
+// was completely unprotected. runtimeCredentialsLikelyReady (new,
+// credential_readiness.go) closes this with ONE fast, bounded,
+// non-retried check per call; awaitRuntimeCredentialReadiness (above)
+// is what RETRIES that check in a bounded loop (up to
+// runtimeCredentialReadinessBudget, default 8s) before firing
+// regardless -- the original shipped shape here was a single fixed
+// grace delay (~1.75s total), confirmed live to still be too short;
+// the bounded retry loop is the fix, not a change to
+// runtimeCredentialsLikelyReady's own one-shot contract. Never drops
+// the resume outright on a failed check -- that would silently lose a
+// real interrupted turn -- it retries within the bound and fires
+// regardless afterward (same "never block indefinitely" philosophy as
+// the boot gate, with a shorter budget appropriate to running on the
+// SSE read loop).
 func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
+	s.awaitRuntimeCredentialReadiness()
 	//nolint:contextcheck // the runtime classification path has NO caller ctx to thread (Observe is event-driven off the tracker's read loop — the same shape the #1732 resume() landed with); the boot pass threads its real ctx through resumeWithIDCtx
 	s.resumeWithIDCtx(context.Background(), sessionID, resumeID)
 }
