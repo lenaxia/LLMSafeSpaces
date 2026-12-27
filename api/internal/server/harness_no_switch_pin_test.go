@@ -21,6 +21,20 @@ import (
 // (Round-0/r2 review history: earlier rounds claimed this pin existed
 // while it had never been committed — the router comment, CHANGELOG
 // and worklog cited a phantom. This file is the pin, for real.)
+//
+// tsk-torrid-sapling-kicks amendment: the INSTANCE-level harness
+// catalog routes are admitted by name (instanceHarnessCatalogRoutes).
+// They read or write the instance's offer list for NEW binds
+// (harness.enabled) and never address any workspace's binding — no
+// workspace id in the path, no spec.harness write anywhere behind them —
+// so they are not a switch/recreate surface. Every OTHER harness-bearing
+// route still fails this pin.
+var instanceHarnessCatalogRoutes = map[string]string{
+	"/api/v1/harnesses":              "GET",
+	"/internal/v1/harnesses":         "GET",
+	"/internal/v1/harnesses/enabled": "PUT",
+}
+
 func TestHarnessNoSwitchOrRecreateEndpointExists(t *testing.T) {
 	// --- 1. The effective gin route table (the real registration ---
 	// surface; catches routes registered by any builder path).
@@ -28,6 +42,9 @@ func TestHarnessNoSwitchOrRecreateEndpointExists(t *testing.T) {
 	harnessRouteCount := 0
 	for _, r := range router.Routes() {
 		path := strings.ToLower(r.Path)
+		if m, ok := instanceHarnessCatalogRoutes[r.Path]; ok && m == r.Method {
+			continue // the instance offer list, not a workspace binding
+		}
 		if strings.Contains(path, "harness") {
 			harnessRouteCount++
 			if r.Method != "PUT" || !strings.HasSuffix(path, "/workspaces/:id/harness") {
@@ -60,6 +77,9 @@ func TestHarnessNoSwitchOrRecreateEndpointExists(t *testing.T) {
 		t.Errorf("expected the bind route PUT /harness in router.go registrations; got %v", found)
 	}
 	for path := range found {
+		if _, ok := instanceHarnessCatalogRoutes[path]; ok {
+			continue
+		}
 		if path != "/harness" {
 			t.Errorf("unexpected harness-bearing route registration %q in router.go: exactly one (the bind) is admitted", path)
 		}

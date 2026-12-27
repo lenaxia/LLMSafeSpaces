@@ -120,6 +120,12 @@ type RouterConfig struct {
 	// separate, read-only surface from AdminProviderCredentialsHandler.
 	BedrockStatusHandler *handlers.BedrockStatusHandler
 
+	// HarnessesHandler serves the harness catalog (GET /api/v1/harnesses,
+	// any authenticated user) and — when its pod identity is wired — the
+	// agentd harness_list / harness_enabled_set internal routes
+	// (tsk-torrid-sapling-kicks). Nil leaves all three unregistered.
+	HarnessesHandler *handlers.HarnessesHandler
+
 	// ImageFactoryHandler serves the consumer-facing image-factory endpoints
 	// (catalog, configs). Optional; nil when image-factory is disabled.
 	ImageFactoryHandler *handlers.ImageFactoryHandler
@@ -678,9 +684,9 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		}
 	}
 
-	// Settings routes (admin + user)
+	// Settings routes (admin + user) + the harness catalog read (whose write IS the admin settings PUT)
 	if cfg.SettingsHandler != nil {
-		registerSettingsRoutes(router, services, cfg.SettingsHandler)
+		registerSettingsRoutes(router, services, cfg.SettingsHandler, cfg.HarnessesHandler)
 	}
 
 	// Auth-gated pprof (#901 G6): goroutine/heap/trace dumps for live
@@ -1373,6 +1379,15 @@ func registerInternalPodRoutes(router *gin.Engine, cfg RouterConfig) {
 		router.POST("/internal/v1/session-archive", cfg.PodSessionArchiveHandler.Archive)
 		router.POST("/internal/v1/session-delete", cfg.PodSessionArchiveHandler.Delete)
 		router.GET("/internal/v1/session-archived", cfg.PodSessionArchiveHandler.ArchivedSet)
+	}
+
+	// Pod-identity harness catalog + enabled-set write (agentd
+	// harness_list / harness_enabled_set; the write requires the pod
+	// owner to be a platform admin — tsk-torrid-sapling-kicks). An
+	// unwired pod identity answers 503, never a silent 404.
+	if cfg.HarnessesHandler != nil {
+		router.GET("/internal/v1/harnesses", cfg.HarnessesHandler.PodList)
+		router.PUT("/internal/v1/harnesses/enabled", cfg.HarnessesHandler.PodSetEnabled)
 	}
 
 	// Pod-identity automation CRUD (agentd trigger_/workflow_ MCP tools).
@@ -2279,9 +2294,25 @@ func respondWithError(c *gin.Context, err error) {
 	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 }
 
+// registerHarnessCatalogRoute mounts GET /api/v1/harnesses
+// (tsk-torrid-sapling-kicks): every registry harness with enabled/locked
+// flags + the read-failure fallback flag. Read-only and open to every
+// authenticated user (the picker's offer is not a secret); the
+// enabled-set write stays on the generic admin
+// PUT /api/v1/admin/settings/harness.enabled. Nil h leaves it unmounted.
+func registerHarnessCatalogRoute(router *gin.Engine, services interfaces.Services, h *handlers.HarnessesHandler) {
+	if h == nil {
+		return
+	}
+	harnesses := router.Group("/api/v1/harnesses")
+	harnesses.Use(services.GetAuth().AuthMiddleware())
+	harnesses.GET("", h.List)
+}
+
 // registerSettingsRoutes adds admin and user settings routes.
-func registerSettingsRoutes(router *gin.Engine, services interfaces.Services, h *handlers.SettingsHandler) {
+func registerSettingsRoutes(router *gin.Engine, services interfaces.Services, h *handlers.SettingsHandler, harnessesH *handlers.HarnessesHandler) {
 	authMW := services.GetAuth().AuthMiddleware()
+	registerHarnessCatalogRoute(router, services, harnessesH)
 
 	// Admin settings (authenticated + admin guard)
 	admin := router.Group("/api/v1/admin/settings")

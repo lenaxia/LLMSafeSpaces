@@ -3,6 +3,8 @@
 
 package settings
 
+import "github.com/lenaxia/llmsafespaces/pkg/agent"
+
 // SchemaVersion is incremented on any schema change (add/remove/modify keys).
 // Used by the seed job to detect orphaned keys and by the frontend to cache-bust.
 //
@@ -83,7 +85,16 @@ package settings
 // with no reader anywhere (settings audit F20). Stored rows are inert:
 // UserService.GetAll returns schema keys only. Canary twins updated in
 // lockstep (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 19
+// Bumped to 20 (2026-12-27, tsk-torrid-sapling-kicks; rebased over the
+// triggers.maxPerOrg bump to 18 and the S7 bump to 19): harness.enabled
+// gained its element vocabulary (Enum = the harness registry,
+// pkg/agent.HarnessTypeNames) and the new SettingDef.Locked field
+// (values always present — opencode); PUT now rejects unknown harness
+// ids with a 400 naming the valid ones instead of storing them for the
+// read side to silently drop. Schema response shape changed (new
+// field); admin UI schema caches must refresh. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 20
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -99,17 +110,25 @@ const (
 // SettingDef defines a single mutable setting. Every setting has a default —
 // there is no concept of a "required" setting that can be missing.
 type SettingDef struct {
-	Key         string      `json:"key"`
-	Tier        int         `json:"tier"` // 2=instance, 3=user
-	Type        SettingType `json:"type"`
-	Default     any         `json:"default"`
-	Min         *int        `json:"min,omitempty"`     // int range
-	Max         *int        `json:"max,omitempty"`     // int range
-	Pattern     string      `json:"pattern,omitempty"` // string regex
-	Enum        []string    `json:"enum,omitempty"`    // enum values
-	Category    string      `json:"category"`          // UI grouping
-	Label       string      `json:"label"`             // UI display name
-	Description string      `json:"description"`       // UI help text
+	Key     string      `json:"key"`
+	Tier    int         `json:"tier"` // 2=instance, 3=user
+	Type    SettingType `json:"type"`
+	Default any         `json:"default"`
+	Min     *int        `json:"min,omitempty"`     // int range
+	Max     *int        `json:"max,omitempty"`     // int range
+	Pattern string      `json:"pattern,omitempty"` // string regex
+	// Enum is the allowed-value vocabulary: the single value of a
+	// TypeEnum setting, or EVERY element of a TypeStrings setting
+	// (empty = free-form list).
+	Enum []string `json:"enum,omitempty"`
+	// Locked lists TypeStrings values that are always present: Normalize
+	// unions them in and the admin UI renders them as non-removable
+	// (harness.enabled's opencode — the platform default harness can
+	// never be withdrawn).
+	Locked      []string `json:"locked,omitempty"`
+	Category    string   `json:"category"`    // UI grouping
+	Label       string   `json:"label"`       // UI display name
+	Description string   `json:"description"` // UI help text
 	// ReadOnly is set to true when the key is managed by Helm (Tier 1
 	// helm-precedence model, US-49.2). The admin UX must disable edits to
 	// these keys and show a "Managed by Helm" badge. Set() rejects writes
@@ -247,7 +266,7 @@ func InstanceSettings() []SettingDef {
 		// cannot be withdrawn); add "pi" when the second harness is
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
-		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (e.g. [\"opencode\", \"pi\"]). opencode is always enabled; pi only when listed AND deployed. Bound workspaces are unaffected by later changes — harness is bind-once, immutable forever."},
+		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled. Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
 	}
 }
 

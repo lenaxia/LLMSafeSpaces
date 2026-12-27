@@ -8,7 +8,10 @@ export interface SettingDef {
   min?: number;
   max?: number;
   pattern?: string;
+  /** enum: the allowed values; for "strings" settings, every element's vocabulary. */
   enum?: string[];
+  /** "strings" values that are always present and not removable (harness.enabled → opencode). */
+  locked?: string[];
   category: string;
   label: string;
   description: string;

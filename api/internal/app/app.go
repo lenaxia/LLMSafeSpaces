@@ -2590,6 +2590,21 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			errors.New("svc.Workspace type assertion failed"))
 	}
 
+	// Harness catalog + enabled-set write (tsk-torrid-sapling-kicks):
+	// GET /api/v1/harnesses (any user), and the agentd harness_list /
+	// harness_enabled_set pod-identity routes. The catalog is the
+	// workspace service's own computation (the picker offer's), the
+	// write goes through the same InstanceService the admin PUT uses.
+	var harnessesHandler *handlers.HarnessesHandler
+	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+		harnessesHandler = handlers.NewHarnessesHandler(wsSvc, instanceSettings)
+		harnessesHandler.SetLogger(log)
+		harnessesHandler.SetPodIdentityFromClientset(k8sClient.Clientset(), dbSvc, dbSvc, cfg.Kubernetes.Namespace)
+	} else {
+		log.Error("harnesses wiring: workspace service is not the concrete type; the harness catalog routes are NOT installed",
+			errors.New("svc.Workspace type assertion failed"))
+	}
+
 	router := server.NewRouter(svc, log, proxyHandler, server.RouterConfig{
 		Debug:                           cfg.Logging.Development,
 		LoggingConfig:                   server.DefaultRouterConfig().LoggingConfig,
@@ -2601,6 +2616,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		InstanceSettings:                instanceSettings,
 		AdminProviderCredentialsHandler: adminProvCredHandler,
 		BedrockStatusHandler:            bedrockStatusHandler,
+		HarnessesHandler:                harnessesHandler,
 		UserProviderCredentialsHandler:  userProvCredHandler,
 		ImageFactoryHandler:             imageFactoryHandler,
 		ImageFactoryAdminHandler:        imageFactoryAdminHandler,
