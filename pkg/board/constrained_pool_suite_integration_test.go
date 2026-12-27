@@ -147,6 +147,10 @@ func (d *acquireDetector) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool
 		if !d.seen[site] {
 			d.seen[site] = true
 			d.violations = append(d.violations, site)
+			// Also say so NOW: when the pool is already full this
+			// acquire never returns (the #2535 hang itself), so
+			// TearDownTest never runs — the log must still name the site.
+			fmt.Fprintf(os.Stderr, "board-pool double-acquire (#2535 class) — acquire site:\n\t\t%s\n", site)
 		}
 		break
 	}
