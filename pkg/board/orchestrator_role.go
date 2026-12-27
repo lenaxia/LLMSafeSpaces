@@ -19,7 +19,7 @@ import (
 // (api/internal/app/board_role_directory.go). A separate package for
 // one constant would add an import edge and no isolation.
 //
-// Delivery (orchestrator-role/01-toolmap.md §1.4/§1.5): the role is
+// Delivery (tool map of story tsk-able-varnish-blooms, §1.4/§1.5): the role is
 // meant to be assigned as the WORKSPACE role — the only path that
 // reaches a session on both harnesses (opencode: agent.build.prompt;
 // pi: APPEND_SYSTEM.md, which pi has no named-agent alternative to).

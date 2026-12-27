@@ -28,7 +28,7 @@ import (
 // workspace RoleSelector and stagePersonas validate against), and the
 // pi leg: a pi workspace assigned the role receives its charter in
 // pi's APPEND_SYSTEM.md (the only pi delivery path — pi has no named
-// agents; see orchestrator-role/01-toolmap.md §1.4).
+// agents; see the tool map of story tsk-able-varnish-blooms, §1.4).
 
 func TestSeedBuiltinOrchestratorRole_ExactShape(t *testing.T) {
 	store := &fakeBuiltinRoleSeedStore{}
@@ -87,7 +87,7 @@ func TestSeedBuiltinOrchestratorRole_StoreErrorsPropagate(t *testing.T) {
 // composition GET /auth/me/agent-roles serves the RoleSelector) and
 // the bare slug resolves to it.
 func TestSeedBuiltinOrchestratorRole_ResolvableAsRoleReference(t *testing.T) {
-	// A standing neighbour role (distinct id — the fake store stamps one
+	// A standing sibling role (distinct id — the fake store stamps one
 	// fixed id on every created row) so resolution must pick by slug/id.
 	store := &fakeBuiltinRoleSeedStore{roles: []*types.AgentRole{
 		{ID: "88888888-8888-8888-8888-888888888883", Scope: "platform", Name: "Reviewer", Slug: board.DefaultReviewerRoleSlug},

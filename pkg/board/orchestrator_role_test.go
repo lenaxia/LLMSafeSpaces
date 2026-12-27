@@ -17,7 +17,7 @@ import (
 // session runs on, on BOTH harnesses — see orchestrator_role.go).
 // Pins: the slug/name verbatim, the charter's required sections, the
 // exact tool names it instructs (each cross-checked against the
-// verified tool map, orchestrator-role/01-toolmap.md), its length
+// verified tool map of story tsk-able-varnish-blooms), its length
 // budget, and the customer-neutral rule (no codebase-specific rules —
 // the role ships to every workspace).
 
@@ -78,10 +78,10 @@ func TestOrchestratorRole_CharterCoversRequiredSections(t *testing.T) {
 }
 
 // toolmapPlatformTools is the llmsafespaces MCP catalog the tool map
-// verified as available on BOTH harnesses (01-toolmap.md §2.2) — the
+// verified as available on BOTH harnesses (tool map of story tsk-able-varnish-blooms, §2.2) — the
 // subset this charter may name. Any snake_case tool-looking name the
 // charter backticks must be one of these or a known config key, so an
-// invented or misspelt tool name fails here.
+// invented or misspelled tool name fails here.
 var toolmapPlatformTools = map[string]bool{
 	"board_list_projects": true, "board_list": true, "board_health": true, "board_read": true,
 	"board_get_config": true, "board_set_config": true, "board_validate_file": true, "board_import_plan": true,
