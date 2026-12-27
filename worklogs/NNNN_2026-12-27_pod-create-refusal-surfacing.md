@@ -71,3 +71,9 @@ None for this class.
 - `api/internal/app/app.go`
 - `helm/templates/rbac.yaml`
 - `worklogs/NNNN_2026-12-27_pod-create-refusal-surfacing.md`
+
+## Rebased onto main after #2548 (explicit guaranteed and maximum CPU/memory)
+
+#2548 removed the hidden 4x limit: a container's limit is now the explicit maximum, else the request (Guaranteed QoS), and a maximum below the request clamps the request. `workspaceresources.Compute` now implements exactly that rule (it is the controller's pod-builder computation, moved), so the API pre-check and the controller still agree number for number. The incident-shape tests now state the 4-CPU limit as an explicit maximum (`cpuLimit: "4.0"`) instead of relying on the removed burst. The refusal surfacing, the 422 and the pre-check are unchanged.
+
+Review r1: an unchanged refusal now writes no status (`TestReconcile_Creating_PodRefused_SecondPassWritesNoStatus`), and the pre-check's fail-open path and the within-caps create are pinned (`TestCreateWorkspace_LimitRangePreCheck_PassesThrough`). Both tests fail without their fix.
