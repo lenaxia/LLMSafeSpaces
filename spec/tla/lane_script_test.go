@@ -14,7 +14,7 @@ package tla_test
 // the loud outcomes, so a regression like capturing the rc inside a
 // negated `if` (always 0 — failure mode 1 dead) lands as red, not silently.
 //
-// The stub never touches the network or a JVM: the jar path/sha are a
+// The stub never touches a JVM: the jar path/sha are a
 // temp dummy + its real digest (the lane's pin check passes), and `java`
 // is resolved from a stub dir prepended to PATH.
 
@@ -465,5 +465,84 @@ func TestLane_EntryPointsAgree(t *testing.T) {
 	}
 	if !strings.Contains(mk, "tla:") {
 		t.Fatal("the Makefile must have a `tla:` target")
+	}
+}
+
+// TestLane_JarShaMismatchFails — the checker pin: a jar whose digest is not
+// the pinned sha256 must kill the lane before any model runs. The lane has no
+// network fallback, so a mismatch is never "repaired" by re-fetching a
+// mutable release asset.
+func TestLane_JarShaMismatchFails(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	t.Setenv("TLA2TOOLS_SHA256", strings.Repeat("0", 64))
+	code, out := runLane(t, root)
+	if code == 0 {
+		t.Fatalf("a jar failing its sha256 pin must fail the lane:\n%s", out)
+	}
+	for _, want := range []string{"failed its sha256 pin", "refusing to run an unpinned checker"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("pin-mismatch output must contain %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "--- MC_X") {
+		t.Fatalf("no model may run under an unpinned checker:\n%s", out)
+	}
+}
+
+// TestLane_MissingJarFails — a missing jar is a loud lane error naming the
+// vendored location, not a download.
+func TestLane_MissingJarFails(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	if err := os.Remove(filepath.Join(root, "tla2tools.jar")); err != nil {
+		t.Fatalf("remove dummy jar: %v", err)
+	}
+	code, out := runLane(t, root)
+	if code == 0 {
+		t.Fatalf("a missing jar must fail the lane:\n%s", out)
+	}
+	if !strings.Contains(out, "tla2tools.jar not found") || !strings.Contains(out, "never downloads it") {
+		t.Fatalf("missing-jar output must name the vendored jar and say there is no download:\n%s", out)
+	}
+}
+
+// TestVendoredJar_MatchesPin — the committed checker IS the pinned checker:
+// the vendored jar's real sha256 equals the script's default TLA2TOOLS_SHA256,
+// and the script contains no download path (the v1.8.0 GitHub release asset
+// is mutable — "immutable": false — and was replaced on 2026-12-27, which is
+// why the jar is vendored; see README "The checker jar").
+func TestVendoredJar_MatchesPin(t *testing.T) {
+	script, err := os.ReadFile(laneScript)
+	if err != nil {
+		t.Fatalf("read lane script: %v", err)
+	}
+	s := string(script)
+	const key = `TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-`
+	i := strings.Index(s, key)
+	if i < 0 {
+		t.Fatalf("lane script must set a default TLA2TOOLS_SHA256 pin")
+	}
+	pin := s[i+len(key):]
+	pin = pin[:strings.Index(pin, "}")]
+	if len(pin) != 64 {
+		t.Fatalf("default pin %q is not a sha256 hex digest", pin)
+	}
+	jar, err := os.ReadFile(filepath.Join("vendor", "tla2tools-v1.8.0.jar"))
+	if err != nil {
+		t.Fatalf("read vendored jar: %v", err)
+	}
+	sum := sha256.Sum256(jar)
+	if got := hex.EncodeToString(sum[:]); got != pin {
+		t.Fatalf("vendored jar sha256 %s != script pin %s — re-vendor and re-pin in the same PR", got, pin)
+	}
+	if !strings.Contains(s, `vendor/tla2tools-${TLA2TOOLS_VERSION}.jar`) {
+		t.Fatal("the lane's default jar path must be the vendored spec/tla/vendor/tla2tools-<version>.jar")
+	}
+	for _, banned := range []string{"curl ", "wget ", "releases/download"} {
+		if strings.Contains(s, banned) {
+			t.Fatalf("lane script must not download the checker (found %q): the release asset is mutable", banned)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("vendor", "LICENSE-tla2tools")); err != nil {
+		t.Fatalf("the vendored jar must ship with its MIT license: %v", err)
 	}
 }
