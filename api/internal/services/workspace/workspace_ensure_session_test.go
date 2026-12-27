@@ -20,13 +20,18 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+
+	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
 
 	apiinterfaces "github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	imocks "github.com/lenaxia/llmsafespaces/api/internal/mocks"
@@ -36,6 +41,7 @@ import (
 	agentoc "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -343,4 +349,62 @@ func TestEnsureSession_DegradedPath_CarriesDeprecatedSessionID(t *testing.T) {
 		"degraded window: the harness id is the fallback identifier")
 	assert.Equal(t, "sess-abc-123", resp.DeprecatedSessionID,
 		"the degraded response must NAME its deprecated form")
+}
+
+// 2026-12-27 e845e1d1: the cluster refused the workspace pod (LimitRange
+// max); the controller records PodCreateFailed with the apiserver's own
+// message. The session-create wait must return THAT cause at once — never
+// a generic workspace_timeout after 60s while the UI shows "Creating".
+func TestEnsureSession_PodRefusedByCluster_ReturnsTheCause(t *testing.T) {
+	f := newEnsureFixture(t)
+	crd := &v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-1", Namespace: "default"},
+		Spec:       v1.WorkspaceSpec{Runtime: "python:3.11", Owner: v1.WorkspaceOwner{UserID: "user-1"}, Harness: v1.HarnessOpencode},
+		Status: v1.WorkspaceStatus{Phase: v1.WorkspacePhaseCreating, Conditions: []v1.WorkspaceCondition{{
+			Type: v1.WorkspaceConditionPodCreateFailed, Status: "True", Reason: "Forbidden",
+			Message: `pods "ws-1-abc" is forbidden: maximum cpu usage per Container is 2, but limit is 4`,
+		}}},
+	}
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
+	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{UserID: "user-1"}, nil)
+
+	start := time.Now()
+	_, err := f.svc.EnsureSession(context.Background(), "user-1", "ws-1", "")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 10*time.Second, "a refusal returns at once, not after the 60s wait")
+	var apiErr *apierrors.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, "workspace_pod_refused", apiErr.Code)
+	assert.Contains(t, apiErr.Message, "maximum cpu usage per Container is 2, but limit is 4")
+	assert.NotEqual(t, http.StatusInternalServerError, apiErr.StatusCode(), "a cluster refusal is not a server fault")
+}
+
+// 2026-12-27 e845e1d1: a 1-CPU request (× 4 burst = 4 CPU limit) against a
+// 2-CPU LimitRange max. The create must be refused up front with a clear
+// 4xx naming the cap — never accepted and refused invisibly at pod create.
+func TestCreateWorkspace_ExceedsNamespaceLimitRange_Refused422(t *testing.T) {
+	f := newHarnessFixture(t, false)
+	// The instance default the incident ran with: a 1-CPU request.
+	isvc := settings.NewInstanceService(stubSettingsStore{}, lmocks.NewMockLogger())
+	isvc.SetHelmOverrides(map[string]any{settings.KeyWorkspaceDefaultResourcesCPU.Name(): "1"})
+	f.svc.SetInstanceSettings(isvc)
+	f.svc.SetLimitRangeLister(func(context.Context, string) ([]corev1.LimitRange, error) {
+		return []corev1.LimitRange{{
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-defaults"},
+			Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+				Type: corev1.LimitTypeContainer,
+				Max:  corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+			}}},
+		}}, nil
+	})
+	req := types.CreateWorkspaceRequest{
+		Name: "ws", Runtime: "python:3.11", StorageSize: "5Gi", Harness: "opencode",
+	}
+	_, err := f.svc.CreateWorkspace(context.Background(), "user-1", req)
+	var apiErr *apierrors.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode())
+	assert.Equal(t, "workspace_resources_exceed_limits", apiErr.Code)
+	assert.Contains(t, apiErr.Message, "maximum cpu usage per Container is 2, but limit is 4")
+	// The CRD-create mock has NO expectations: reaching it fails the test.
 }

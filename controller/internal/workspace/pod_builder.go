@@ -15,6 +15,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/controller/internal/freemodels"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 )
 
 func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Workspace) (*corev1.Pod, error) {
@@ -666,69 +667,8 @@ func toolParallelismEnv(reqs corev1.ResourceRequirements) []corev1.EnvVar {
 }
 
 func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirements {
-	const (
-		defaultCPU    = "500m"
-		defaultMemory = "512Mi"
-		burstFactor   = 4
-	)
-	cpu := defaultCPU
-	memory := defaultMemory
-	cpuLimit := ""
-	memoryLimit := ""
-	if r := workspace.Spec.Resources; r != nil {
-		if r.CPU != "" {
-			cpu = r.CPU
-		}
-		if r.Memory != "" {
-			memory = r.Memory
-		}
-		cpuLimit = r.CPULimit
-		memoryLimit = r.MemoryLimit
-	}
-	parseOrDefault := func(s, fallback string) resource.Quantity {
-		if q, err := resource.ParseQuantity(s); err == nil {
-			return q
-		}
-		return resource.MustParse(fallback)
-	}
-
-	cpuReq := parseOrDefault(cpu, defaultCPU)
-	memReq := parseOrDefault(memory, defaultMemory)
-
-	// CPU limit: explicit > 4× request
-	var cpuLim resource.Quantity
-	if cpuLimit != "" {
-		if q, err := resource.ParseQuantity(cpuLimit); err == nil {
-			cpuLim = q
-		} else {
-			cpuLim = multiplyQuantity(cpuReq, burstFactor)
-		}
-	} else {
-		cpuLim = multiplyQuantity(cpuReq, burstFactor)
-	}
-
-	// Memory limit: explicit > 4× request
-	var memLim resource.Quantity
-	if memoryLimit != "" {
-		if q, err := resource.ParseQuantity(memoryLimit); err == nil {
-			memLim = q
-		} else {
-			memLim = multiplyQuantity(memReq, burstFactor)
-		}
-	} else {
-		memLim = multiplyQuantity(memReq, burstFactor)
-	}
-
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuReq,
-			corev1.ResourceMemory: memReq,
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuLim,
-			corev1.ResourceMemory: memLim,
-		},
-	}
+	// The ONE computation, shared with the API's LimitRange pre-check.
+	return workspaceresources.Compute(workspace.Spec.Resources)
 }
 
 // buildCacheSizeLimitFor (#2420) derives the build-cache tmpfs bound
@@ -773,13 +713,6 @@ func buildCacheSizeLimitFor(memLimit resource.Quantity, ceiling string) resource
 		return *fraction
 	}
 	return ceil
-}
-
-func multiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {
-	if q.Format == resource.DecimalSI {
-		return *resource.NewMilliQuantity(q.MilliValue()*factor, resource.DecimalSI)
-	}
-	return *resource.NewQuantity(q.Value()*factor, q.Format)
 }
 
 func buildPodSecurityContext(workspace *v1.Workspace) *corev1.PodSecurityContext {
