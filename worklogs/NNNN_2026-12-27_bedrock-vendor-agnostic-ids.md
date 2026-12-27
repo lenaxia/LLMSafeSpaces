@@ -104,12 +104,28 @@ None.
 
 ## Tests Run
 
-See the PR description for the commands and outputs. These ran in
-targeted packages only, after checking the memory gate:
+The commands and outputs are in the PR's gate-evidence comments. Go tests
+and lint ran one package at a time, after checking the memory gate:
 `go test ./pkg/secrets/ ./pkg/agent/opencode/ ./pkg/agent/pi/`,
 `go test ./api/internal/handlers/ -run 'Bedrock|Policy|Models'`, and
-`go test ./api/internal/app/ -run 'Bedrock'`. I also ran the frontend
-vitest for `bedrockModelId` and `OrgSettingsTab`.
+`go test ./api/internal/app/ -run 'Bedrock'`, plus
+`golangci-lint run --concurrency 1` on each of those five packages.
+
+Born-red runs:
+- The policy PUT rejection tests fail against origin/main's
+  `policies.go` (200 instead of 400).
+- `TestApply_IRSABedrock_OpenAIModels_RenderedUnderAmazonBedrock` and
+  `TestApply_IRSABedrock_ByteParityWithFormatter` fail when the IRSA
+  branch of `openCodeProviderFromEntry` is reverted to region-only (the
+  `models` key is missing, and the runtime render diverges from the boot
+  formatter).
+
+I did **not** run the frontend vitest (`bedrockModelId`, `OrgSettingsTab`)
+locally because node_modules is not installed in this memory-constrained
+pod. CI's Frontend job covers it.
+
+`TestListModels_FiltersNonInvokableBedrockEntries` skips locally because
+port 4096 is reserved in the sandbox. CI runs it.
 
 ---
 
