@@ -26,6 +26,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -34,6 +35,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
@@ -269,4 +272,45 @@ func TestOwnerUserLabel_ActiveNoopWhenAlreadyCorrect(t *testing.T) {
 
 	after := getPod(t, r, before.Name)
 	require.Equal(t, before.ResourceVersion, after.ResourceVersion, "a correct label must not cost a pod write")
+}
+
+func TestOwnerUserLabel_ActivePatchFailureIsNonFatal(t *testing.T) {
+	// The rollout contract: a failed label patch is logged and retried on
+	// the next reconcile — it never fails handleActive (error-requeue
+	// storm) and never recycles the pod (a transient API error must not
+	// restart every workspace's agent). The grant stays closed meanwhile.
+	r, ws, before := ownerLabelActiveFixture(t, "ws-patch-fail", ownerUUID, map[string]string{
+		LabelWorkspace: "ws-patch-fail", LabelTenant: ownerUUID,
+	})
+	base, ok := r.Client.(client.WithWatch)
+	require.True(t, ok, "fixture client must be a client.WithWatch")
+	podPatches := 0
+	r.Client = interceptor.NewClient(base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, isPod := obj.(*corev1.Pod); isPod {
+				podPatches++
+				return errors.New("injected: apiserver unavailable")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	_, err := r.handleActive(context.Background(), ws)
+	require.NoError(t, err, "a failed owner-user patch must not fail the reconcile")
+	require.Equal(t, 1, podPatches, "the backfill patch must have been attempted")
+
+	after := getPod(t, r, before.Name)
+	require.Equal(t, before.UID, after.UID, "patch failure must not recreate the pod")
+	require.Nil(t, after.DeletionTimestamp, "patch failure must not delete the pod")
+	_, present := after.Labels[LabelOwnerUser]
+	require.False(t, present, "label absent while the patch fails (grant stays closed)")
+	require.Equal(t, v1.WorkspacePhaseActive, ws.Status.Phase, "the workspace stays Active")
+
+	// Next reconcile, API healthy again: the label converges.
+	r.Client = base
+	_, err = r.handleActive(context.Background(), ws)
+	require.NoError(t, err)
+	healed := getPod(t, r, before.Name)
+	require.Equal(t, ownerUUID, healed.Labels[LabelOwnerUser], "retried on the next reconcile")
+	require.Equal(t, before.UID, healed.UID)
 }

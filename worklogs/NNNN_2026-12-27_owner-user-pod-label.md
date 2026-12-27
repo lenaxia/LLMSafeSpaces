@@ -53,7 +53,7 @@ None.
 
 ## Tests Run
 
-- `go test -timeout 1800s ./controller/internal/workspace/` — ok (incl. 13 new `TestOwnerUserLabel_*`; the 3 backfill tests verified RED with the handleActive hook commented out).
+- `go test -timeout 1800s ./controller/internal/workspace/` — ok (incl. 14 new `TestOwnerUserLabel_*`; the 3 backfill tests verified RED with the handleActive hook commented out; `ActivePatchFailureIsNonFatal` verified RED under a delete-on-patch-failure mutation).
 - `go test -timeout 600s ./controller/internal/webhooks/` — ok (6 new `TestOwnerImmutable_*`, 4 RED before the fix).
 - `go test -timeout 900s ./api/internal/services/workspace/` — ok (4 new `TestOwnerUserLabel_*`, all RED before the fix — the CRD label was spoofable via request labels).
 - `golangci-lint run --new-from-merge-base=origin/main` on the three packages — 0 issues.
