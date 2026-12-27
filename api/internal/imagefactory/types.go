@@ -16,6 +16,11 @@ const (
 	ExtensionTypeApt  ExtensionType = "apt"
 	ExtensionTypeMise ExtensionType = "mise"
 	ExtensionTypeFile ExtensionType = "file"
+	// ExtensionTypeNpm: Value is a package-lock.json (v3) locking exactly
+	// one top-level npm package; rendered as an integrity-checked
+	// `npm ci --ignore-scripts` into /opt/llmsafespaces/<package> plus
+	// `npm audit signatures`. Validation + rendering live in npm.go.
+	ExtensionTypeNpm ExtensionType = "npm"
 )
 
 // FileSpec is the target for a type=file extension. Path must be absolute
