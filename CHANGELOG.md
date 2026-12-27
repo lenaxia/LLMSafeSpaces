@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     catalog (shared by AC-1b/1c/1d, deployed before AC-1b), keeping
     every original assertion (XDG copy-not-symlink, the registry vs
     lying-view distinction); AC-1c/1d ride the same reachable catalog.
+  - Review round 1 (tsk-scenic-whistle-mines): the mock upstream moved
+    into a shared `deploy_mock_llm` helper (`local/lib/us70-common.sh`)
+    so the faults suite's F6 registry row — which carried the identical
+    dead unreachable-stub class — binds the same live catalog;
+    `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
+    backoff is now executed by a behavior test, which caught a cap bug
+    (the 7th delay was 64s, not the documented 60s cap).
 
 ## [0.44.79] - 2026-12-27
 

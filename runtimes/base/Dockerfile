@@ -113,7 +113,7 @@ RUN set -eux; \
             fi; \
             echo "gh download attempt ${gh_attempt}/8 failed (HTTP/transport); backing off ${gh_delay}s" >&2; \
             sleep "${gh_delay}"; \
-            gh_delay=$(( gh_delay < 60 ? gh_delay * 2 : 60 )); \
+            gh_delay=$(( gh_delay * 2 > 60 ? 60 : gh_delay * 2 )); \
         done; \
         echo "FATAL: gh download exhausted 8 attempts over ~3.5 min: ${gh_url}" >&2; \
         return 1; \

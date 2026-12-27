@@ -201,3 +201,49 @@ stub-model-1"); with the fixes restored, all pass.
 - The 12-10-era Test-6 `HTTP 000` (session create) was the 0.44.34-era
   raw-V1-create incident (#2255's subject), since closed by the port;
   not today's surface.
+
+## §8 Review round 1 (adopted by tsk-scenic-whistle-mines, 2026-12-27)
+
+The originating task row is gone from the board; the coverage-audit
+story S4 adopted this PR after choosing it over #2520 on first-hand
+evidence (below). Changes answering the review ledger:
+
+- **us70-f6-dead-registry-row** — the mock manifest moved verbatim into
+  `deploy_mock_llm` (`local/lib/us70-common.sh`); the catalog now also
+  vouches `f6-model-1`; `local/us-70-faults-e2e.sh` F6 deploys it before
+  its seam re-arm and binds `f6-stub` against
+  `http://mock-llm.${NS}.svc/v1`. `create_stub_credential`'s BASEURL is
+  now required (`${3:?}`), and the stale "allowlist render is the model
+  source" doc comment is rewritten. Pin: `TestUS70FaultsF6StubUsesALiveCatalog`
+  plus the extended `127.0.0.1:9`-as-code sweep across delivery, faults
+  and the shared lib.
+- **gh-fetch-behavior-unpinned** — `local/gh_fetch_behavior_test.go`
+  extracts `gh_fetch` from the Dockerfile, joins continuations as the
+  builder does, and runs it under `/bin/sh` against refusing and healing
+  `httptest` servers with `sleep` shadowed by a recorder. It went red on
+  the original helper: the backoff ran `1 2 4 8 16 32 64 60` (the
+  `< 60 ? *2 : 60` test lets 32→64 through). Fixed to
+  `*2 > 60 ? 60 : *2`; sequence now `1 2 4 8 16 32 60 60`.
+- **testsh-header-stale-probe-doc** — header names both verdicts.
+- **mock-die-misattributes-ac1d** — the rollout die now names the shared
+  pre-AC-1b / pre-F6 catalog stage.
+
+### Why this PR and not #2520 (the AC-1b decision, #2519)
+
+Live opencode **2.5.1** (the current pin), run in the sandbox with the
+platform's provider-block shape and `OPENCODE_SERVER_PASSWORD` auth:
+
+| config | `GET /api/model` admits `ac1b-stub/stub-model-1` |
+|---|---|
+| `models: {stub-model-1}`, baseURL unreachable `127.0.0.1:9` | **yes** |
+| `models: {stub-model-1}`, baseURL a live mock | **yes** |
+| no `models` block, baseURL a live mock serving `/v1/models` | no |
+| `models: {}`, baseURL unreachable | no |
+
+So at 2.5.1 opencode admits config-declared models and never fetches
+`/v1/models` itself. The models block is rendered only by the platform's
+enricher (`cmd/workspace-agentd/model_enricher.go`), which on fetch
+failure leaves it empty (#1575, no synthesis). The row's unreachable stub
+starved that render. This is #2521's diagnosis. #2520's "registry omits
+config-declared models" holds for 2.4.5 at most and does not reproduce at
+the current pin.

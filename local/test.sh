@@ -9,7 +9,8 @@
 #   2. CRDs are installed (workspaces, sandboxes, sandboxprofiles, runtimeenvironments)
 #   3. A Workspace can be created and reaches Phase=Active (PVC binds)
 #   4. A Workspace created and reaches Phase=Active (pod schedules,
-#      opencode serve responds to /global/health on port 4096 inside the pod)
+#      opencode serve is healthy on port 4096 inside the pod — 2.x: GET /api/info
+#      returns a JSON version; 1.x fallback: GET /global/health)
 #   5. Sandbox CRUD endpoints (Create / List / Get / Status / Delete) work via API
 #   6. API proxy: session create + list + prompt round-trip with assistant reply
 #   7. Verbose flag (?verbose=true) preserves "patch" parts; default strips them
