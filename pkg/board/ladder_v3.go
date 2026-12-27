@@ -828,7 +828,7 @@ func (s *Service) decideVictimV3(ctx context.Context, p *ladderPass, v victim, r
 // deferral's bounds are freshness/ceiling, not the strike budget).
 // landed=false when the stage guard lost the race (converged by the
 // superseding writer — nothing written, nothing counted).
-func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, source string, row *PresenceRow, busyOnly bool) (evt Event, landed bool, err error) {
+func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, source string, row *PresenceRow, busyOnly bool, activityEvidence string) (evt Event, landed bool, err error) {
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
 			last_renewed_at=now(), updated_at=now(),
@@ -849,11 +849,17 @@ func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, 
 		if row.TurnStartedAt != nil {
 			payload["turn_started_at"] = row.TurnStartedAt.UTC().Format(time.RFC3339)
 		}
-	} else {
+	} else if source != RenewSourceSessionActive {
 		// The belt: the advisory busy map is the holding input — the
 		// audit row carries the fact and the counter it moved (the
 		// #2100-R4 "an orbit reads as its counters climbing" shape).
 		payload["busy_map"] = true
+		payload["busy_renews"] = int(v.busyRenews) + 1
+	}
+	if source == RenewSourceSessionActive {
+		// The 2026-12-27 wedge veto: the signal that proved the session
+		// was executing, and the cap counter the hold moved.
+		payload["session_activity"] = activityEvidence
 		payload["busy_renews"] = int(v.busyRenews) + 1
 	}
 	evt, err = recordEventTx(ctx, tx, v.project, "reconciler:defer:"+v.id+":"+v.episode, "defer",

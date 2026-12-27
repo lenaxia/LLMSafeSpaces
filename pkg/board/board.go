@@ -101,6 +101,17 @@ type EngineConfig struct {
 	// is lapsed-by-default. Default 90m (2 lease windows: one window of
 	// nudge measurement + one of response grace before the arm hardens).
 	HeartbeatLapseThreshold time.Duration
+	// SessionActivityWindow / SessionBusyQuietBound are the wedge
+	// verdict's session-activity veto bounds (the 2026-12-27 incident,
+	// session_activity.go): a holder session with a worker-activity
+	// frame inside SessionActivityWindow (default 10m), or derived-busy
+	// (a tool call in flight) with frame silence inside
+	// SessionBusyQuietBound (default 60m), is executing — its wedge is
+	// vetoed (deferred below the busy cap, escalated stuck_turn at it).
+	// HeartbeatLapseThreshold stays the progress clock; it is no longer
+	// sufficient on its own to kill an executing worker. Zero = default.
+	SessionActivityWindow time.Duration
+	SessionBusyQuietBound time.Duration
 	// NoAdvanceHeartbeatCap is K — the heartbeat-orbit budget (#2044,
 	// the third #2040 orbit channel): the ceiling on CONSECUTIVE
 	// heartbeat responses whose declared watermark never crosses the

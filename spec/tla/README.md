@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 56,263 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
+| `SprintBoard.tla` | 65,861 distinct | 12 safety invariants + 3 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
@@ -52,7 +52,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 56,263 | 74,000 | 58,000 |
+  | `MC_SprintBoard` | 65,861 | 86,000 | 65,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -67,7 +67,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 28,674,
+    exists to prevent (~2× the current prune count: SprintBoard 32,486,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -116,8 +116,8 @@ its session, the idle-suspend heuristic with its board-state veto (and the
 external suspend that legitimately bypasses it), and the resume-time lease
 reconcile. The escalation ladder is LIVE and measured: attempts counts
 CLAIMS (EngineClaim and Reclaim each consume one), Fail's cap arm fires
-(1,526:12,576 over 56,263 states), `"failed"` is reachable, `Rearm` fires
-(133:240), and the cooldown is load-bearing (Fail writes it, Rearm honors
+(1,573:13,952 over 65,861 states), `"failed"` is reachable, `Rearm` fires
+(173:296), and the cooldown is load-bearing (Fail writes it, Rearm honors
 it, Tick advances the clock past it). Every action fires into NEW distinct
 states — the one delete was the redundant `LeaseLapse` (0:0 in every
 profile: the Tick sweep is atomic and strictly stronger). `Heartbeat` is
@@ -248,14 +248,52 @@ exploration):
 | M4 | the ready-set stage predicate deleted (the dispatch's stale read: its ready set computes `~Blocked(s) /\ cooldown[s] \leq now /\ IsNoClaim(claim[s])` with no stage clause) | `NoClaimOnTerminal` **VIOLATED** — the dispatch mints on a done row (the 2m36s-after-done race); the state-form terminal hygiene stays green under M4, which is why the pin is a transition property |
 | M5 | ToReview's slot decrement forgotten | `SlotCounterTracksClaims` **VIOLATED** — the counter-drift class (the gate starves instead of oversubscribing) |
 
-### The coverage profile (56,263 distinct states, TLC complete)
+### The 2026-12-27 extension: the wedge verdict keys on session activity (IC-WL)
 
-`EngineClaim` 517:2,284 · `Heartbeat` 168:3,963 · `ToReview` 498:3,963 ·
-`ReviewerClaim` 742:6,578 · `CheckCriterion` 3,388:25,152 ·
-`AttachEvidence` 421:12,576 · `Approve` 212:1,572 · `Reclaim` 729:8,107 ·
-`Fail` 1,526:12,576 · `Rearm` 133:240 · `Tick` 6,205:29,373 ·
-`RefreshKill` 10,587:33,078 · `SuspendIdle` 3:3 · `SuspendExternal`
-28,130:29,373 · `Resume` 3,003:32,641. Every action fires into NEW distinct
+The 2026-12-27 incident: three workers were failed by the reconciler's wedge
+verdict while they were executing tool calls (lint/test steps that took ~12
+minutes each on a CPU-starved pod). The pre-fix ladder keyed the verdict's
+eligibility on the BOARD progress clock (`last_progress_at` stale past
+`HeartbeatLapseThreshold`, 90m — `pkg/board/reconciler.go`, the #2043 lapse
+arm), which suppressed the session's busy evidence; an unanswerable sentinel
+(the worker was mid-turn) then became a wedge. The model now carries:
+
+- `working[s]` — the holder session is actively executing (busy, or a
+  worker-activity frame inside the activity window): the platform's session
+  signal, never the board progress clock. Set/cleared by the environment
+  action `WorkerActivity(s)`; every claim clear and every `RefreshKill`
+  resets it (a dead session emits nothing).
+- `Wedge(s)` — the verdict itself: a lease-due implementer claim whose
+  session is NOT working is failed outright (claim, slot, session die with
+  it). The production nudge/measure-window rung is collapsed into the guard.
+- `Tick`'s active-session deferral — a lapsed claim whose session is working
+  is renewed in place instead of cleared (production: the `session_active`
+  defer, bounded by the busy cap, then the `stuck_turn` owner question with
+  the claim HELD — never a clear).
+
+| Invariant / property | The production property it pins |
+|---|---|
+| `WorkingNeedsLiveSession` | **IC-WL0** — only a live, un-killed implementer claim on an in_progress row can be working |
+| `NoWedgeWhileWorking` (transition safety) | **IC-WL1** — a row never leaves in_progress for failed while its session is working (the incident: progress stale 100m, session mid-lint 5m ago) |
+| `ActiveClaimNeverTaken` (transition safety) | **IC-WL2** — the platform never clears a working session's claim; the only clear of a working claim is the worker's own in_progress → in_review |
+| `StuckIsWedgeable` | **IC-WL3** — detection is preserved: a lease-due claim whose session is idle, tool-silent, or dead is still wedge-able |
+
+Born-red (TLC 1.8.0, same config, complete exploration):
+
+| Mutation | The reverted fix | Result |
+|---|---|---|
+| M6 | `~working[s]` deleted from `Wedge` (the pre-fix verdict, blind to session activity) | `NoWedgeWhileWorking` **VIOLATED** |
+| M7 | `Tick` clears every lapsed claim (`Cleared(s) == Lapsed(s)` — the lapse ignores session activity) | `ActiveClaimNeverTaken` **VIOLATED** |
+
+### The coverage profile (65,861 distinct states, TLC complete)
+
+`EngineClaim` 534:2,332 · `Heartbeat` 336:7,992 · `ToReview` 525:7,992 ·
+`ReviewerClaim` 825:7,132 · `CheckCriterion` 3,502:27,904 ·
+`AttachEvidence` 440:13,952 · `Approve` 224:1,744 · `Reclaim` 753:8,303 ·
+`Fail` 1,573:13,952 · `Rearm` 173:296 · `Tick` 7,806:34,273 ·
+`RefreshKill` 10,844:43,888 · `SuspendIdle` 45:45 · `SuspendExternal`
+32,908:34,273 · `Resume` 3,263:37,583 · `WorkerActivity` 1,737:7,992 ·
+`Wedge` 372:1,380. Every action fires into NEW distinct
 states — the v1 profile's `Heartbeat` fingerprint-redundancy (0:1,887 there;
 0:452 pre-extension) was an artifact of the v1 reviewer-gating shape and is
 retired with it: with the reviewer mint ungated, renewals reach fresh
