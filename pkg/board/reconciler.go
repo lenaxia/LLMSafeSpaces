@@ -3430,7 +3430,7 @@ func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspace
 	// deliveries each hold slot 1 waiting on a slot 2 that no
 	// goroutine ever releases once N >= the pool's MaxConns, with no
 	// deadline on the acquire.
-	if !s.ladderV3ActiveQ(ctx, txQ{tx}, workspaceID) {
+	if !s.ladderV3Active(ctx, workspaceID) {
 		return nil
 	}
 	var a *int64
