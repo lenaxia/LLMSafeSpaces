@@ -5,7 +5,8 @@ import { describe, it, expect } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { SequencedEventSchema } from "../abi/llmsafespaces/abi/v1/abi_pb";
 import { EventSchema, EventType, SessionStatus } from "../abi/llmsafespaces/abi/v1/contract_pb";
-import { applySequenced, newFold } from "./fold";
+import { applySequenced, applySnapshot, newFold } from "./fold";
+import { PodSnapshotSchema, SessionSnapshotSchema, SnapshotFrameSchema } from "../abi/llmsafespaces/abi/v1/abi_pb";
 
 function seqed(n: number, partial: Record<string, unknown>) {
   return create(SequencedEventSchema, {
@@ -31,5 +32,18 @@ describe("fold — the stop precondition's view (design 0081 §3A)", () => {
     // An unstamped event (an older emitter) never resets the view.
     applySequenced(fold, seqed(3, { type: EventType.PART_START, partId: "p2" }));
     expect(fold.sessions.get("s1")!.turnSeq).toBe(4n);
+  });
+
+  it("a snapshot reseed keeps the turn identity and revision (the stop's view after a reconnect)", () => {
+    const fold = newFold();
+    applySnapshot(fold, create(SnapshotFrameSchema, {
+      atSeq: 40n,
+      snapshot: create(PodSnapshotSchema, {
+        sessions: [create(SessionSnapshotSchema, { sessionId: "s1", status: SessionStatus.BUSY, turnSeq: 7n, revision: 39n })],
+      }),
+    }));
+    const s = fold.sessions.get("s1")!;
+    expect(s.turnSeq).toBe(7n);
+    expect(s.revision).toBe(39n);
   });
 });

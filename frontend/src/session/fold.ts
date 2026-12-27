@@ -127,6 +127,11 @@ export function cloneSessionSnapshot(s: SessionSnapshot): SessionSnapshot {
     // clone (the Go reference clone and applyEvent now preserve it; the TS
     // port must match).
     internalSessionId: s.internalSessionId,
+    // Design 0081 §3A: the stop precondition's view (revision + per-turn
+    // identity) must survive every snapshot reseed — omitting them sent
+    // ifTurnSeq 0 after a reconnect and the server refused a live turn.
+    revision: s.revision,
+    turnSeq: s.turnSeq,
   });
 }
 
