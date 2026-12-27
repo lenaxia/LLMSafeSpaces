@@ -356,31 +356,23 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 
 // awaitRuntimeCredentialReadiness is resume's credential gate, the
 // pi twin of turnResumeSupervisor.awaitRuntimeCredentialReadiness
-// (turn_resume.go) -- same seam, same one-short-wait-then-fire-anyway
-// contract. Kept as a separate method (not shared) because the two
-// supervisors have no common embedding and this is the simplest form
-// that avoids a wider refactor for a two-line check.
+// (turn_resume.go) -- same seam, same shared bounded-retry contract
+// (awaitRuntimeCredentialReadinessBounded, credential_readiness.go).
+// Kept as a separate method (not shared) because the two supervisors
+// have no common embedding; the retry logic itself IS shared, via the
+// helper both call into.
 //
 // Unlike opencode's twin, pi's resume(ctx, sessionID) genuinely owns a
 // real caller ctx (the scan pass's own budget) -- threaded through
-// rather than fabricating a background one.
+// rather than fabricating a background one. The bounded retry loop
+// respects that ctx's cancellation (scan-budget expiry mid-wait returns
+// promptly, same as a single check always did).
 func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Context) {
 	getenv := s.credGetenv
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
-	if runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
-		return
-	}
-	log.Warn("pi turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
-	select {
-	case <-time.After(runtimeCredentialGraceDelay):
-	case <-ctx.Done():
-		return
-	}
-	if !runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
-		log.Warn("pi turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own failure ledger is the backstop)")
-	}
+	awaitRuntimeCredentialReadinessBounded(ctx, s.credResolver, getenv, "pi turn auto-resume")
 }
 
 // resume fires the single bounded re-prompt (the #1732 shape:

@@ -467,37 +467,23 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 	s.resumeWithID(sessionID, s.resumeIDFor(sessionID))
 }
 
-// runtimeCredentialGraceDelay is the ONE bounded wait
-// awaitRuntimeCredentialReadiness grants a failed credential check
-// before firing the resume anyway. Deliberately short: this runs
-// synchronously on the SSE tracker's read loop and must not meaningfully
-// stall other event processing, unlike the boot gate's multi-attempt
-// retry loop.
-var runtimeCredentialGraceDelay = 1 * time.Second
-
 // awaitRuntimeCredentialReadiness is resumeWithID's credential gate:
-// one fast check (runtimeCredentialsLikelyReady), and on failure ONE
-// short bounded wait before a single re-check, then fires the resume
-// regardless of the outcome -- never drops the resume itself, since a
-// real interrupted turn must still get its one bounded re-prompt even
-// if the credential chain stays down (the existing admission-timeout/
-// wedge-suspect machinery further down resumeWithIDCtx is the backstop
-// for a resume that still fails after this gate).
+// retries runtimeCredentialsLikelyReady (via the shared
+// awaitRuntimeCredentialReadinessBounded helper, credential_readiness.go)
+// up to runtimeCredentialReadinessBudget (default 8s, env-overridable)
+// before firing the resume regardless of the outcome -- never drops the
+// resume itself, since a real interrupted turn must still get its one
+// bounded re-prompt even if the credential chain stays down (the
+// existing admission-timeout/wedge-suspect machinery further down
+// resumeWithIDCtx is the backstop for a resume that still fails after
+// this gate).
 func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 	getenv := s.credGetenv
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
 	//nolint:contextcheck // resumeWithID has no caller ctx to thread (Observe is event-driven off the tracker's read loop, the same shape resumeWithIDCtx's own nolint documents) -- context.Background() here is explicit and deliberate, not a fabricated substitute for a real one
-	if runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
-		return
-	}
-	log.Warn("turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
-	time.Sleep(runtimeCredentialGraceDelay)
-	//nolint:contextcheck // same as above
-	if !runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
-		log.Warn("turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own admission-timeout path is the backstop)")
-	}
+	awaitRuntimeCredentialReadinessBounded(context.Background(), s.credResolver, getenv, "turn auto-resume")
 }
 
 // resumeWithID is resume's explicit-id form: the runtime classification
@@ -520,13 +506,19 @@ func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 // interrupted and auto-resumed (a browser reconnect mid-generation, a
 // roll-classified "lane torn" event) at any later point, and that fire
 // was completely unprotected. runtimeCredentialsLikelyReady (new,
-// credential_readiness.go) closes this: one short, bounded, non-retried
-// check (the SSE tracker's own read loop calls this synchronously and
-// must not be stalled) before the prompt fires. Never drops the resume
-// outright on a failed check -- that would silently lose a real
-// interrupted turn -- it waits out one short, bounded grace period and
-// fires regardless afterward (same "never block indefinitely"
-// philosophy as the boot gate).
+// credential_readiness.go) closes this with ONE fast, bounded,
+// non-retried check per call; awaitRuntimeCredentialReadiness (above)
+// is what RETRIES that check in a bounded loop (up to
+// runtimeCredentialReadinessBudget, default 8s) before firing
+// regardless -- the original shipped shape here was a single fixed
+// grace delay (~1.75s total), confirmed live to still be too short;
+// the bounded retry loop is the fix, not a change to
+// runtimeCredentialsLikelyReady's own one-shot contract. Never drops
+// the resume outright on a failed check -- that would silently lose a
+// real interrupted turn -- it retries within the bound and fires
+// regardless afterward (same "never block indefinitely" philosophy as
+// the boot gate, with a shorter budget appropriate to running on the
+// SSE read loop).
 func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
 	s.awaitRuntimeCredentialReadiness()
 	//nolint:contextcheck // the runtime classification path has NO caller ctx to thread (Observe is event-driven off the tracker's read loop — the same shape the #1732 resume() landed with); the boot pass threads its real ctx through resumeWithIDCtx

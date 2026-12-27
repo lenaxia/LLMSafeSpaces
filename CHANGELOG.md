@@ -5,6 +5,43 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `cmd/workspace-agentd`: hardened agentd's own runtime credential
+  check (`runtimeCredentialsLikelyReady` / `awaitRuntimeCredentialReadiness`,
+  `credential_readiness.go` / `turn_resume.go` / `turn_resume_pi.go`) on
+  two points found while investigating the empty-assistant-turn /
+  `provider_unhealthy` breaker trips:
+  - `awsSDKCredentialsResolver.ResolveOnce` called
+    `awsconfig.LoadDefaultConfig` fresh on every invocation, which
+    constructs a brand-new, cold `aws.CredentialsCache` each time — so
+    the SDK's own credential caching never actually warmed across
+    repeated calls, contrary to this file's own prior comment. Now
+    resolved once (`sync.Once`) and reused via a shared
+    `defaultAWSCredentialsResolver`.
+  - The runtime resume gate's credential check was a fixed ~1.75s
+    budget (one 750ms check, one 1s sleep, one recheck, fire
+    regardless). It is now a bounded retry loop (8s default, 500ms
+    spacing, env-overridable via `AGENTD_RUNTIME_CREDENTIAL_READINESS_BUDGET`
+    / `AGENTD_RUNTIME_CREDENTIAL_READINESS_RETRY_DELAY`), shared by
+    both the opencode and pi resume paths.
+  - **This does not fix the user-facing "generation produced no
+    content" / "Missing auth credential" empty-turn failures.** Those
+    were confirmed live (real pod, real timestamps) to come from
+    opencode's own separate, Node-side Bedrock credential resolution
+    (a different process, a different AWS SDK), which this change does
+    not touch and has no visibility into. That investigation continues
+    in a separate thread. This change only hardens agentd's own,
+    independent credential check against a real but different latency
+    problem it had.
+  - Born-red pins added/extended in `credential_readiness_test.go` and
+    `runtime_credential_gate_test.go` for both the caching fix (pointer-
+    identity assertion) and the bounded-retry shape (a scripted slow
+    resolver that exceeds the old ~1.75s budget but resolves within the
+    new one).
+
 ## [0.44.77] - 2026-12-27
 
 ### Fixed
