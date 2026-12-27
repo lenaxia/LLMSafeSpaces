@@ -263,6 +263,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
   counter. A `restore`/`recover` increment means an entry waits in staging
   until the next API start.
+- A suspend or resume requested while the controller is acknowledging the
+  previous one is no longer lost (coverage audit L5). After acting on
+  `Spec.Suspend`, the controller cleared the field whatever it held. So a
+  user who resumed a workspace and immediately suspended it again could
+  have the suspend wiped, and the workspace kept running. The same was true
+  for a resume right after a suspend. The clear is now a compare-and-swap
+  on the value the controller acted on. A different, newer request is left
+  in place and handled on the next reconcile.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
 - A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - The memory guard's reason now says "recovering — available X, admission
