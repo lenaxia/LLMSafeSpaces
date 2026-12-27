@@ -1730,21 +1730,22 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 			return
 		}
 
-		// G32 (Epic 17): per-user workspace quota. When the env var
-		// LLMSAFESPACES_MAX_WORKSPACES_PER_USER is set to a positive
-		// integer, count the user's existing non-deleted workspaces
-		// and reject CreateWorkspace if at or above the limit.
-		// Default unset = unbounded (single-tenant deployments).
-		if maxWS := os.Getenv("LLMSAFESPACES_MAX_WORKSPACES_PER_USER"); maxWS != "" {
-			if cap, parseErr := strconv.Atoi(maxWS); parseErr == nil && cap > 0 {
-				_, page, err := services.GetDatabase().ListWorkspaces(c.Request.Context(), userID, 1, 0)
-				if err == nil && page != nil && page.Total >= cap {
-					c.JSON(http.StatusTooManyRequests, gin.H{
-						"error": "workspace quota exceeded",
-						"limit": cap,
-					})
-					return
-				}
+		// G32 (Epic 17) / S8 (settings audit F22): per-user TOTAL
+		// workspace quota — the instance setting
+		// workspace.maxWorkspacesPerUser, read per request so an admin
+		// change binds on the next create (formerly the env-only
+		// LLMSAFESPACES_MAX_WORKSPACES_PER_USER). 0 (the default) =
+		// unlimited.
+		if limit := maxWorkspacesPerUser(c.Request.Context(), cfg.InstanceSettings); limit > 0 {
+			_, page, err := services.GetDatabase().ListWorkspaces(c.Request.Context(), userID, 1, 0)
+			// A count failure fails OPEN (pre-existing posture: the quota
+			// is a policy cap, not a security boundary).
+			if err == nil && page != nil && page.Total >= limit {
+				c.JSON(http.StatusTooManyRequests, gin.H{
+					"error": "workspace quota exceeded",
+					"limit": limit,
+				})
+				return
 			}
 		}
 
@@ -2307,6 +2308,23 @@ func getMaxActiveSessions(ctx context.Context, instanceSettings *settings.Instan
 		}
 	}
 	return 5
+}
+
+// maxWorkspacesPerUser resolves the per-user total-workspace quota
+// (workspace.maxWorkspacesPerUser) for THIS request — no caching beyond
+// the InstanceService's own TTL, which Set invalidates, so an admin change
+// binds on the next create. Nil service (unit/dev harness), a read error
+// (settings DB unreachable), or a non-positive value all mean "no quota":
+// the quota is a policy cap and keeps its pre-S8 fail-open posture.
+func maxWorkspacesPerUser(ctx context.Context, instanceSettings *settings.InstanceService) int {
+	if instanceSettings == nil {
+		return 0
+	}
+	v, err := instanceSettings.GetInt(ctx, settings.KeyWorkspaceMaxWorkspacesPerUser.Name())
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }
 
 // registerOrgRoutes adds all /api/v1/orgs routes.

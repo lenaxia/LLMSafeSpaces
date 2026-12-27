@@ -234,6 +234,7 @@ jobs:
             --set controller.image.tag=$IMAGE_TAG \
             --set controller.image.pullPolicy=IfNotPresent \
             --set mcp.enabled=false \
+            --set frontend.enabled=false \
             --set postgresql.host=postgres \
             --set postgresql.port=5432 \
             --set postgresql.user=llmsafespaces \

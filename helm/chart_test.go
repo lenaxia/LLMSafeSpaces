@@ -70,6 +70,21 @@ const (
 	testPiPin       = "ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999"
 )
 
+// testOriginArgs satisfies the S8 allowedOrigins render gate (the
+// frontend is enabled by default and refuses an empty origin list) for
+// tests that exercise something OTHER than the gate itself — the
+// delivery-pin pattern above. Synthetic origin, render sanity only.
+var testOriginArgs = []string{"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid"}
+
+// originArgsUnless returns testOriginArgs unless the test's own values
+// set allowedOrigins (a --set would override them).
+func originArgsUnless(valuesYAML string) []string {
+	if strings.Contains(valuesYAML, "allowedOrigins") {
+		return nil
+	}
+	return testOriginArgs
+}
+
 func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
@@ -79,7 +94,7 @@ func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	// image fails the render. Tests that don't exercise a given pin get
 	// a synthetic one (per-pin: delivery-focused tests override only
 	// their pin in values and still need the other to render).
-	extraSets := []string{}
+	extraSets := append([]string{}, originArgsUnless(valuesYAML)...)
 	if !strings.Contains(valuesYAML, "agentdDelivery") {
 		extraSets = append(extraSets, "--set", "controller.agentdDelivery.image="+testAgentdPin)
 	}
@@ -4234,7 +4249,8 @@ orgSubdomainRouting:
 	require.NoError(t, writeFile(valuesPath, values))
 
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
-		"--kube-version", testKubeVersion, "-f", valuesPath)
+		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid", "-f", valuesPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

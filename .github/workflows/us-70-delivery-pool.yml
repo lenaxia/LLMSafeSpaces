@@ -379,6 +379,7 @@ jobs:
             --set controller.image.pullPolicy=${PULL_POLICY:-IfNotPresent} \
             --set controller.maxConcurrentReconciles=8 \
             --set mcp.enabled=false \
+            --set frontend.enabled=false \
             --set postgresql.host=postgres \
             --set postgresql.port=5432 \
             --set postgresql.user=llmsafespaces \

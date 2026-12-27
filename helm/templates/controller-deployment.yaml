@@ -236,6 +236,17 @@ spec:
             {{- fail "controller.workspaceEventbusPasswordSecret requires controller.workspaceEventbusAddr" }}
             {{- end }}
             {{- end }}
+            {{- /* S8 (settings audit F23, 05 §4 X9 / §6 #4): board.presenceV2
+                    is ONE switch with two halves. The API (engine half)
+                    reads LLMSAFESPACES_BOARD_PRESENCEV2 from its own env
+                    (api-deployment.yaml); this flag makes the controller
+                    inject the same env into every workspace pod's agentd
+                    (the emitter half). Rendered only when OFF — the
+                    controller default is ON, so default pod specs are
+                    unchanged. */}}
+            {{- if not (dig "presenceV2" true .Values.board) }}
+            - --board-presence-v2=false
+            {{- end }}
             {{- /* #1332: the PUBLIC API origin for user-facing dev-preview
                     URLs (LLMSAFESPACE_API_PUBLIC_URL on workspace pods).
                     Optional — when previewOrigin is enabled the controller

@@ -447,6 +447,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		})
 	}
 
+	// S8 (settings audit F22): the upload cap + stream timeout are the
+	// instance settings uploads.maxBytes / uploads.timeoutMs, read per
+	// upload request (and forwarded to agentd on the hop).
+	proxyHandler.SetUploadSettings(instanceSettings)
+
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)

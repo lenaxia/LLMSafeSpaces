@@ -136,6 +136,12 @@ func InstanceSettings() []SettingDef {
 		{Key: "workspace.defaultStorageSize", Tier: 2, Type: TypeString, Default: "15Gi", Pattern: StorageQuantityPattern, Category: "Workspace", Label: "Default Storage", Description: "Default PVC size"},
 		{Key: "workspace.defaultStorageClass", Tier: 2, Type: TypeString, Default: "", Category: "Workspace", Label: "Storage Class", Description: "K8s StorageClass (empty = cluster default)"},
 		{Key: "workspace.maxActiveWorkspacesPerUser", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(50), Category: "Workspace", Label: "Max Active Workspaces", Description: "Max running pods per user; oldest auto-suspended"},
+		// S8 (settings audit F22): the per-user TOTAL quota, formerly the
+		// env-only LLMSAFESPACES_MAX_WORKSPACES_PER_USER. Read per request
+		// at POST /workspaces. Distinct from maxActiveWorkspacesPerUser
+		// (running pods, oldest auto-suspended) — this one counts every
+		// non-deleted workspace and rejects the create with 429.
+		{Key: "workspace.maxWorkspacesPerUser", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(10000), Category: "Workspace", Label: "Max Workspaces Per User", Description: "Max total (non-deleted) workspaces a user can own; creates beyond it get 429 (0 = unlimited)"},
 		{Key: "workspace.defaultMaxActiveSessions", Tier: 2, Type: TypeInt, Default: 5, Min: intPtr(1), Max: intPtr(20), Category: "Workspace", Label: "Max Sessions", Description: "Concurrent sessions per workspace"},
 		// workspace.allowedExternalDirectories: glob patterns pre-approved as
 		// opencode external_directory "allow" rules, injected into every
@@ -209,6 +215,16 @@ func InstanceSettings() []SettingDef {
 		{Key: "devPreview.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Dev Preview", Label: "Enable Dev Preview", Description: "ON: workspaces that also enable Dev Preview in their own settings can serve live previews of in-workspace dev servers. OFF: every preview URL returns 503 platform-wide. Takes effect after an API restart."},
 		{Key: "devPreview.maxResponseBytes", Tier: 2, Type: TypeInt, Default: 52428800, Min: intPtr(1024), Max: intPtr(1073741824), Category: "Dev Preview", Label: "Max Response (bytes)", Description: "Per-response body cap on the dev-preview proxy (default 50 MiB)"},
 		{Key: "devPreview.maxConnsPerWorkspace", Tier: 2, Type: TypeInt, Default: 50, Min: intPtr(1), Max: intPtr(1000), Category: "Dev Preview", Label: "Max Conns Per Workspace", Description: "Concurrent dev-preview connections per workspace (separate from the agent-session budget)"},
+
+		// Uploads (S8, settings audit F22 / 05 §4 X11): formerly the
+		// UPLOAD_MAX_BYTES / UPLOAD_TIMEOUT_MS env pair, duplicated on the
+		// API and agentd hops. The API reads these per request and
+		// forwards them to agentd, so one value governs both hops. Max
+		// values mirror agentd.UploadMaxBytesCeiling /
+		// UploadTimeoutMsCeiling (agentd ignores a forwarded value above
+		// them).
+		{Key: "uploads.maxBytes", Tier: 2, Type: TypeInt, Default: 25 << 20, Min: intPtr(1024), Max: intPtr(1 << 30), Category: "Uploads", Label: "Max Upload Size (bytes)", Description: "Per-file chat upload cap (default 25 MiB). Applies to the next upload, no restart."},
+		{Key: "uploads.timeoutMs", Tier: 2, Type: TypeInt, Default: 300000, Min: intPtr(1000), Max: intPtr(3600000), Category: "Uploads", Label: "Upload Timeout (ms)", Description: "Stream deadline for one upload body (default 5 min). Applies to the next upload, no restart."},
 
 		// Harness (owner ruling 2026-11-16: bind-once harness — no
 		// switching, ever). The instance-level enablement set: which

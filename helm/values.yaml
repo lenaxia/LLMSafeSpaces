@@ -27,26 +27,28 @@ namespace:
 api:
   enabled: true
   replicaCount: 2
+  # Delivery-regime flags (S8, settings audit F23 — first-class values;
+  # both live deploys used to hand-inject them via extraEnv). Rendered as
+  # OPENCODE_V2_DELIVERY / AGENTD_STATE_AUTHORITY ("1"/"0") on the API
+  # container — never kubectl set env, which drifts from the release and
+  # reverts on the next upgrade.
+  #   opencodeV2Delivery — V2 inboard delivery (design 0052); requires
+  #     runtime opencode >= 1.18.15.
+  #   agentdStateAuthority — the agentd session-state authority (design
+  #     0055, Epic 69): moves the outbox delivery terminus and
+  #     session-state truth into the pod's ledger. REQUIRES
+  #     opencodeV2Delivery — the chart refuses to render
+  #     authority-on/V2-off and ValidateDeliveryFlags rejects it at API
+  #     boot (M4: single delivery regime). Flip/rollback procedure:
+  #     docs/runbooks/authority-flip.md (drain-or-park first).
+  # An api.extraEnv entry with the same name still wins (and suppresses
+  # the first-class one — no duplicate env names), so existing overlays
+  # keep working unchanged.
+  opencodeV2Delivery: true
+  agentdStateAuthority: true
   # Extra environment variables for the API container. Standard
   # [{name, value}] passthrough (valueFrom is NOT supported — mount
   # secrets via the existing secret mechanisms instead).
-  # Notable flags (both set via this block — never kubectl set env,
-  # which drifts from the release and reverts on the next upgrade):
-  #   OPENCODE_V2_DELIVERY=1  — V2 inboard delivery (design 0052);
-  #     requires runtime opencode >= 1.18.15; see the rollout runbook
-  #     before enabling in production.
-  #   AGENTD_STATE_AUTHORITY=1 — the agentd session-state authority
-  #     (design 0055, Epic 69): moves the outbox delivery terminus and
-  #     session-state truth into the pod's ledger. REQUIRES
-  #     OPENCODE_V2_DELIVERY=1 — ValidateDeliveryFlags rejects
-  #     authority-on/V2-off as an illegal combination at API boot (M4:
-  #     single delivery regime). Flip/rollback procedure:
-  #     docs/runbooks/authority-flip.md (drain-or-park first).
-  # extraEnv:
-  #   - name: OPENCODE_V2_DELIVERY
-  #     value: "1"
-  #   - name: AGENTD_STATE_AUTHORITY
-  #     value: "1"
   extraEnv: []
   # US-70.0 (#1182): deterministic API fault injection for the e2e chaos
   # harness ONLY — never set in production. Rule format
@@ -199,8 +201,11 @@ api:
 
     security:
       # allowedOrigins: list of origins permitted to make cross-origin
-      # requests to this API. Default is the production hostname; replace
-      # with your own.
+      # requests to this API (e.g. ["https://app.example.com"]). Empty by
+      # default — no operator's hostname is baked into the public chart
+      # (S8, settings audit 05 §5.1). REQUIRED when frontend.enabled is
+      # true: the render fails on an empty list, because the browser UI
+      # cannot reach the API without its origin here.
       #
       # allowCredentials: when true, the API sets
       # Access-Control-Allow-Credentials: true on CORS responses, allowing
@@ -209,8 +214,7 @@ api:
       # and the API refuses to start in that state (fail-closed guard in
       # config.validateSecurity). If you need credentials, list each
       # origin explicitly.
-      allowedOrigins:
-        - "https://safespace.thekao.cloud"
+      allowedOrigins: []
       allowCredentials: false
 
   # Liveness / readiness probes hit /livez and /readyz.
@@ -787,16 +791,11 @@ workspace:
 terminal:
   allowedOrigins: []
 
-# ----------------------------------------------------------------------------
-# CRDs
-# ----------------------------------------------------------------------------
-# CRDs are installed from the chart's crds/ directory by default.
-# Set install: false to manage CRDs out-of-band (recommended for production
-# upgrade safety, since Helm 3 does not upgrade CRDs in crds/).
-crds:
-  install: true
-  # If install is false, you MUST apply the CRDs from helm/crds/
-  # before installing this chart.
+# CRDs: Helm 3 installs the chart's crds/ directory on first install and
+# never upgrades it. There is no values toggle (the former crds.install
+# key was read by no template — S8, settings audit 05 §6 #7); to manage
+# CRDs out-of-band, install with `helm install --skip-crds` and apply
+# helm/crds/ yourself (kubectl apply -f helm/crds/) before every upgrade.
 
 # ----------------------------------------------------------------------------
 # External dependencies
@@ -1252,17 +1251,6 @@ networkPolicy:
     - 224.0.0.0/4       # multicast
 
 # ----------------------------------------------------------------------------
-# Kyverno admission policies (Section 9.6 of EVOLUTION-V2.md)
-# ----------------------------------------------------------------------------
-# DEFERRED to V2.1 in EVOLUTION-V2.md, but US-5.4 acceptance criteria require
-# the chart to support them. Disabled by default; opt in by setting
-# enabled: true. Requires Kyverno to be installed in the cluster.
-kyverno:
-  enabled: false
-  # If enabled is false, the chart prints a warning in NOTES.txt that
-  # Kyverno-enforced workspace pod security is not active.
-
-# ----------------------------------------------------------------------------
 # Service accounts
 # ----------------------------------------------------------------------------
 serviceAccount:
@@ -1490,9 +1478,12 @@ imageFactory:
       name: ""
       key: "llm-api-key"
 
-# --- Frontend (optional web UI) ---
+# --- Frontend (web UI) ---
+# Enabled by default (S8, settings audit 05 §5.1: every live deploy runs
+# it). Requires api.config.security.allowedOrigins to list the UI's
+# origin — the render fails otherwise.
 frontend:
-  enabled: false
+  enabled: true
   replicaCount: 1
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/frontend
@@ -1527,13 +1518,16 @@ frontend:
       # Build and push this yourself, then set repository/tag here.
       repository: ""
       tag: ""
+    # 256Mi limit (S8, settings audit 05 §5.1): the former 64Mi limit
+    # OOM-killed the sidecar in production (AWS ran an override until
+    # this default was raised).
     resources:
       requests:
         cpu: 25m
-        memory: 32Mi
+        memory: 128Mi
       limits:
         cpu: 100m
-        memory: 64Mi
+        memory: 256Mi
   resources:
     requests:
       cpu: 50m
@@ -1579,15 +1573,15 @@ frontend:
     # Each entry: { host: "chat.example.com" [, tlsSecret: "override-secret"] }
     additionalHosts: []
 
+# MCP server deployment. Disabled by default (S8, settings audit 05 §5.1:
+# every live deploy disables it; the default image is not published).
 mcp:
-  enabled: true
+  enabled: false
   replicaCount: 1
   image:
     repository: llmsafespaces/mcp
     tag: ""
     pullPolicy: IfNotPresent
-  # Transport mode: "sse" for HTTP SSE server, "stdio" for sidecar/subprocess use
-  transport: "sse"
   service:
     type: ClusterIP
     port: 3001
@@ -2183,12 +2177,12 @@ board:
   # #2100 store-native evidence transport — the ENGINE half's switch:
   # false makes the API derive no advance store-side (the emitter's
   # declared flag is trusted verbatim). The AGENTD half (ungated
-  # emission) reads the same LLMSAFESPACES_BOARD_PRESENCEV2 env
-  # directly; its pod-spec injection from this chart is a sequenced
-  # follow-up — until it lands, flipping this value flips the engine
-  # half only (a mixed state that nudges every turn: safe-direction,
-  # loud, not a recommended steady state). Default true — the
-  # class-kill IS the fix.
+  # emission) reads the same LLMSAFESPACES_BOARD_PRESENCEV2 env: false
+  # here also renders the controller's --board-presence-v2=false, which
+  # injects the env into every workspace pod's agentd (S8). Pods pick
+  # it up when they are next (re)created — until then a running pod
+  # keeps its old value (the mixed state nudges every turn:
+  # safe-direction, loud). Default true — the class-kill IS the fix.
   presenceV2: true
   # Design 0073 (lease ladder v3, §11 lane 2): the board engine's
   # presence consult — the v3 decision rungs (store-native ordinal

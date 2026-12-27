@@ -84,3 +84,18 @@ func TestParseEventbusWiring(t *testing.T) {
 		})
 	}
 }
+
+// S8 (settings audit F23, 05 §4 X9): --board-presence-v2 is the agentd
+// half of the board.presenceV2 kill-switch. It registers through the same
+// Into seam (the #1548 orphaning posture) and defaults ON.
+func TestRegisterEventbusFlags_BoardPresenceV2(t *testing.T) {
+	fs := flag.NewFlagSet("probe-presence", flag.ContinueOnError)
+	regs := registerEventbusFlagsInto(fs)
+	require.NoError(t, fs.Parse(nil))
+	assert.True(t, regs.boardPresenceV2, "default ON — the class-kill is the fix")
+
+	fs = flag.NewFlagSet("probe-presence-off", flag.ContinueOnError)
+	regs = registerEventbusFlagsInto(fs)
+	require.NoError(t, fs.Parse([]string{"--board-presence-v2=false"}))
+	assert.False(t, regs.boardPresenceV2, "the parsed kill-switch MUST land in the struct the caller reads")
+}

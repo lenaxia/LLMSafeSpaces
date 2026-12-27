@@ -146,6 +146,9 @@ helm-package:
 # render — synthetic digests are injected so bundled-defaults rendering
 # stays a syntax check, NOT a pin check (chart tests own the
 # mandatory-pin gate).
+# S8: the frontend is enabled by default and refuses an empty
+# api.config.security.allowedOrigins, so a synthetic origin is injected
+# the same way (the chart tests own that gate too).
 # Output is discarded; we only care about the exit code. Pre-commit
 # and CI use this; for debugging use helm-template or
 # helm-template-debug to see the rendered manifests.
@@ -158,6 +161,7 @@ helm-render:
 		--set controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@$(SYNTHETIC_AGENTD_DIGEST) \
 		--set controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@$(SYNTHETIC_OPENCODE_DIGEST) \
 		--set controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@$(SYNTHETIC_PI_DIGEST) \
+		--set 'api.config.security.allowedOrigins[0]=https://render.invalid' \
 		>/dev/null
 
 # helm-chart-test: run the Go-based chart rendering tests (chart_test.go).
