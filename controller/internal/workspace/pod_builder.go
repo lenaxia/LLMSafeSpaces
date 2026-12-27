@@ -611,32 +611,31 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 // the controller never applied the operator-supplied resource limits,
 // so workspace pods ran without quota and could DoS the node.
 //
-// Behavior:
-//   - If spec.resources is nil, fall back to a sane default (matches
-//     the kubebuilder defaults documented on `WorkspaceSpec`):
-//     500m CPU, 512Mi memory. This guarantees every workspace carries
-//     at least basic limits even when the operator submits a minimal
-//     YAML.
+// Behavior (explicit workspace limits, design
+// NNNN_2026-12-27_explicit-workspace-limits — there is NO derived limit):
+//   - requests = spec.resources.{cpu,memory} (the GUARANTEED values).
+//     Missing/unparseable falls back to the CRD's kubebuilder defaults
+//     (500m CPU, 512Mi memory) so a minimal kubectl CR still schedules.
+//   - limits = spec.resources.{cpuLimit,memoryLimit} (the MAXIMUM
+//     values). The API writes both into every Workspace CR it creates;
+//     pre-existing CRs were backfilled once by the legacy-limits
+//     migration (limits_backfill.go) to the limit they ran with before.
+//     A CR that still has no (or an unparseable) limit — a hand-made
+//     kubectl CR — gets limit == request (Guaranteed QoS): the safe
+//     reading of "no maximum was stated" is "no burst above the
+//     guarantee", never a hidden multiple.
+//   - a limit below its request (only reachable when the webhook's
+//     limit>=request check is bypassed) clamps the request down to the
+//     limit — the kubelet would otherwise reject the pod outright.
 //   - ephemeral-storage is intentionally NOT set on the pod. The
 //     workspace's writable surfaces (PVC subPaths for /workspace,
 //     /home, /tmp; Memory-backed emptyDirs for /sandbox-cfg,
 //     /sandbox-runtime and — since #2420 — /sandbox-cache) do not
 //     count toward node ephemeral storage. The only node-disk consumer
 //     is kubelet's container log files (kubelet already rotates them,
-//     ~50 MiB per pod): #1758's build-cache emptyDir was the second
-//     one (disk-backed, 8Gi SizeLimit, eviction-based enforcement),
-//     but #2420 moved it to tmpfs with a derived SizeLimit after the
-//     eviction-based shape killed pods mid-turn (issue #2420) —
-//     tmpfs consumes no node disk, so a per-pod ephemeral limit would
-//     bound ONLY the rotated logs while sweeping them into a
-//     spurious-eviction trigger with nothing else. The decision record
-//     (including the #1758 and #2420 amendments) lives in
-//     docs/operator/storage.md "Why ephemeral-storage limits are not
-//     set".
-//   - Quantity parsing failures fall back to the default rather than
-//     panicking. The CRD pattern + (future) webhook caps protect
-//     against bad input; if both are bypassed (e.g. CRD validation
-//     disabled cluster-wide), we degrade gracefully.
+//     ~50 MiB per pod). The decision record (including the #1758 and
+//     #2420 amendments) lives in docs/operator/storage.md "Why
+//     ephemeral-storage limits are not set".
 
 // toolParallelismEnv caps the parallelism of the build tools the agent
 // spawns inside the workspace (design 0050 D7, #892). During the
@@ -676,58 +675,21 @@ func toolParallelismEnv(reqs corev1.ResourceRequirements) []corev1.EnvVar {
 }
 
 func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirements {
-	const (
-		defaultCPU    = "500m"
-		defaultMemory = "512Mi"
-		burstFactor   = 4
-	)
-	cpu := defaultCPU
-	memory := defaultMemory
-	cpuLimit := ""
-	memoryLimit := ""
+	cpuReq := resource.MustParse(LegacyDefaultCPURequest)
+	memReq := resource.MustParse(LegacyDefaultMemoryRequest)
+	var cpuLimit, memoryLimit string
 	if r := workspace.Spec.Resources; r != nil {
-		if r.CPU != "" {
-			cpu = r.CPU
+		if q, err := resource.ParseQuantity(r.CPU); r.CPU != "" && err == nil {
+			cpuReq = q
 		}
-		if r.Memory != "" {
-			memory = r.Memory
+		if q, err := resource.ParseQuantity(r.Memory); r.Memory != "" && err == nil {
+			memReq = q
 		}
 		cpuLimit = r.CPULimit
 		memoryLimit = r.MemoryLimit
 	}
-	parseOrDefault := func(s, fallback string) resource.Quantity {
-		if q, err := resource.ParseQuantity(s); err == nil {
-			return q
-		}
-		return resource.MustParse(fallback)
-	}
-
-	cpuReq := parseOrDefault(cpu, defaultCPU)
-	memReq := parseOrDefault(memory, defaultMemory)
-
-	// CPU limit: explicit > 4× request
-	var cpuLim resource.Quantity
-	if cpuLimit != "" {
-		if q, err := resource.ParseQuantity(cpuLimit); err == nil {
-			cpuLim = q
-		} else {
-			cpuLim = multiplyQuantity(cpuReq, burstFactor)
-		}
-	} else {
-		cpuLim = multiplyQuantity(cpuReq, burstFactor)
-	}
-
-	// Memory limit: explicit > 4× request
-	var memLim resource.Quantity
-	if memoryLimit != "" {
-		if q, err := resource.ParseQuantity(memoryLimit); err == nil {
-			memLim = q
-		} else {
-			memLim = multiplyQuantity(memReq, burstFactor)
-		}
-	} else {
-		memLim = multiplyQuantity(memReq, burstFactor)
-	}
+	cpuReq, cpuLim := explicitLimit(cpuReq, cpuLimit)
+	memReq, memLim := explicitLimit(memReq, memoryLimit)
 
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
@@ -739,6 +701,22 @@ func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirement
 			corev1.ResourceMemory: memLim,
 		},
 	}
+}
+
+// explicitLimit resolves one resource's (request, limit) pair: the
+// stated limit when it parses, else limit == request (Guaranteed QoS).
+// A limit below the request clamps the request down to it.
+func explicitLimit(req resource.Quantity, limit string) (resource.Quantity, resource.Quantity) {
+	lim := req.DeepCopy()
+	if limit != "" {
+		if q, err := resource.ParseQuantity(limit); err == nil {
+			lim = q
+		}
+	}
+	if lim.Cmp(req) < 0 {
+		req = lim.DeepCopy()
+	}
+	return req, lim
 }
 
 // buildCacheSizeLimitFor (#2420) derives the build-cache tmpfs bound
@@ -783,13 +761,6 @@ func buildCacheSizeLimitFor(memLimit resource.Quantity, ceiling string) resource
 		return *fraction
 	}
 	return ceil
-}
-
-func multiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {
-	if q.Format == resource.DecimalSI {
-		return *resource.NewMilliQuantity(q.MilliValue()*factor, resource.DecimalSI)
-	}
-	return *resource.NewQuantity(q.Value()*factor, q.Format)
 }
 
 func buildPodSecurityContext(workspace *v1.Workspace) *corev1.PodSecurityContext {

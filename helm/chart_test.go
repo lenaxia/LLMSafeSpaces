@@ -3393,14 +3393,17 @@ func TestEmail_OperatorOverride_FlowsThrough(t *testing.T) {
 	require.Contains(t, cfg, `baseUrl: "https://chat.acme.io"`)
 }
 
-// TestWorkspace_DefaultRender_OmitsWorkspaceBlock asserts that when
-// workspace.defaultStorageClass is empty (the chart default), the rendered
-// config.yaml does NOT contain a top-level `workspace:` block. The API
-// then leaves the `workspace.defaultStorageClass` instance setting fully
-// admin-mutable. Guards against the block appearing with an empty value
-// (which would still trip SetHelmOverrides gate in app.go — the gate
-// checks non-empty).
-func TestWorkspace_DefaultRender_OmitsWorkspaceBlock(t *testing.T) {
+// TestWorkspace_DefaultRender_CarriesCapsWithoutStorageClass asserts the
+// default render's top-level `workspace:` block carries the resource caps
+// (explicit workspace limits: webhooks.maxWorkspace{CPUMillicores,MemoryMi}
+// threaded into the API so create/resize/settings saves above them are a
+// clear 422, not an opaque webhook denial) and does NOT carry
+// defaultStorageClass when it is empty (the chart default) — the API then
+// leaves the `workspace.defaultStorageClass` instance setting fully
+// admin-mutable (an empty value rendered would still be ignored by the
+// non-empty SetHelmOverrides gate in app.go, but omitting it keeps the
+// contract explicit).
+func TestWorkspace_DefaultRender_CarriesCapsWithoutStorageClass(t *testing.T) {
 	docs := helmTemplate(t, "")
 	cm := findAPIConfigMap(t, docs)
 	require.NotNil(t, cm, "API config ConfigMap must render by default")
@@ -3408,8 +3411,27 @@ func TestWorkspace_DefaultRender_OmitsWorkspaceBlock(t *testing.T) {
 	// Match `workspace:` only at the start of a line (top-level block).
 	// The string `create_workspace:` appears in the rateLimiting.limits
 	// map, so a plain Contains check gives false positives.
-	require.NotRegexp(t, `(?m)^workspace:`, cfg,
-		"top-level workspace block must NOT render when defaultStorageClass empty (default); config.yaml was:\n%s", cfg)
+	require.Regexp(t, `(?m)^workspace:\n  maxCPUMillicores: 16000\n  maxMemoryMi: 65536$`, cfg,
+		"the webhook caps must reach the API config by default; config.yaml was:\n%s", cfg)
+	require.NotContains(t, cfg, "defaultStorageClass:",
+		"defaultStorageClass must NOT render when empty (default); config.yaml was:\n%s", cfg)
+}
+
+// TestWorkspace_Caps_MirrorWebhookValues asserts the API's caps are the
+// SAME Helm values the controller's validating webhook reads (one source
+// of truth): an operator override reaches both, and 0 (cap disabled)
+// renders as 0 on both sides.
+func TestWorkspace_Caps_MirrorWebhookValues(t *testing.T) {
+	docs := helmTemplate(t, `webhooks:
+  maxWorkspaceCPUMillicores: 8000
+  maxWorkspaceMemoryMi: 0
+`)
+	cfg := configYAML(t, findAPIConfigMap(t, docs))
+	require.Contains(t, cfg, "maxCPUMillicores: 8000", "config.yaml was:\n%s", cfg)
+	require.Contains(t, cfg, "maxMemoryMi: 0", "config.yaml was:\n%s", cfg)
+	args := findControllerArgs(t, docs)
+	require.Contains(t, args, "--max-workspace-cpu-millicores=8000")
+	require.Contains(t, args, "--max-workspace-memory-mi=0")
 }
 
 // TestWorkspace_DefaultStorageClass_RendersBlock asserts that when the
@@ -3423,7 +3445,7 @@ func TestWorkspace_DefaultStorageClass_RendersBlock(t *testing.T) {
 	cm := findAPIConfigMap(t, docs)
 	require.NotNil(t, cm)
 	cfg := configYAML(t, cm)
-	require.Contains(t, cfg, "workspace:\n  defaultStorageClass: \"longhorn-2r\"",
+	require.Contains(t, cfg, "workspace:\n  defaultStorageClass: \"longhorn-2r\"\n  maxCPUMillicores: 16000",
 		"workspace.defaultStorageClass must render into config.yaml; config.yaml was:\n%s", cfg)
 }
 

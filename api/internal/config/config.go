@@ -255,8 +255,19 @@ type Config struct {
 	// Wired via: values.yaml `workspace.defaultStorageClass` → API
 	// ConfigMap `workspace.defaultStorageClass` → this field → app.go
 	// SetHelmOverrides → workspace service Create path.
+	//
+	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
+	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
+	// maximum CPU/memory. Sourced from the SAME Helm values the
+	// controller's validating webhook reads (webhooks.maxWorkspace
+	// {CPUMillicores,MemoryMi} → API ConfigMap workspace.max*), defaulting
+	// to the controller flags' defaults (16000 / 65536) when unset, so the
+	// API rejects create/resize/settings saves above the caps with a clear
+	// 4xx instead of an opaque webhook denial. 0 = uncapped.
 	Workspace struct {
 		DefaultStorageClass string `mapstructure:"defaultStorageClass"`
+		MaxCPUMillicores    int64  `mapstructure:"maxCPUMillicores"`
+		MaxMemoryMi         int64  `mapstructure:"maxMemoryMi"`
 	} `mapstructure:"workspace"`
 
 	// Canary is the epic-71 / 0c production canary (#1312, metrics-only):
@@ -625,6 +636,11 @@ func Load(path string) (*Config, error) {
 	// M2: the fallback mode env (chart default migration).
 	_ = v.BindEnv("relayOnlyKeyDelivery.fallbackMode", "LLMSAFESPACES_RELAYONLYKEYDELIVERY_FALLBACK_MODE")
 	v.SetDefault("relayOnlyKeyDelivery.fallbackMode", "migration")
+
+	// Explicit workspace limits: mirror the controller's
+	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
+	v.SetDefault("workspace.maxCPUMillicores", 16000)
+	v.SetDefault("workspace.maxMemoryMi", 65536)
 
 	// Board (design 0067, ruling R6): platform-deploy knobs, chart → env.
 	v.SetDefault("board.enabled", true)

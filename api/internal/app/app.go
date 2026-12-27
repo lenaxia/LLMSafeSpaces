@@ -454,6 +454,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// upload request (and forwarded to agentd on the hop).
 	proxyHandler.SetUploadSettings(instanceSettings)
 
+	// Explicit workspace limits: the cluster caps (Helm
+	// webhooks.maxWorkspace*) bound the resource defaults at save time,
+	// so an admin cannot save a default that makes every create fail.
+	instanceSettings.SetResourceCaps(settings.ResourceCaps{
+		MaxCPUMillicores: cfg.Workspace.MaxCPUMillicores,
+		MaxMemoryMi:      cfg.Workspace.MaxMemoryMi,
+	})
+
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)
@@ -1215,6 +1223,8 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			wsSvc.SetCredentialProvisioner(pgStore)
 			wsSvc.SetSecretAutoProvisioner(secretService)
 			wsSvc.SetOrgStore(pgOrgStore)
+			// Explicit workspace limits: per-workspace resizes are audit-logged.
+			wsSvc.SetAuditLogger(pgOrgStore)
 			// Image-factory launch integration (design/0046). Wrap dbSvc
 			// so database.ErrNotFound is translated to the workspace
 			// package's ErrConfigNotLaunchable sentinel — keeps the

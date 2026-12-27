@@ -585,7 +585,11 @@ func main() {
 		Image:             piImage,
 		BinarySHA256AMD64: piBinarySHA256AMD64,
 		BinarySHA256ARM64: piBinarySHA256ARM64,
-	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit, !eventbusFlags.boardPresenceV2); err != nil {
+	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit, !eventbusFlags.boardPresenceV2, workspace.LegacyLimitsBackfillConfig{
+		Enabled:   true,
+		Namespace: controllerNamespace(),
+		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
+	}); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
@@ -689,6 +693,16 @@ func (s *workspaceGaugeSeeder) Start(ctx context.Context) error {
 		logger.Info("seeded recovery gauges", "in_recovery", inRecovery)
 	}
 	return nil
+}
+
+// controllerNamespace is the controller's own namespace (POD_NAMESPACE,
+// the downward-API env the chart sets), defaulting like the relay and
+// free-models wiring.
+func controllerNamespace() string {
+	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+		return ns
+	}
+	return "llmsafespaces"
 }
 
 // clampConcurrenctReconciles bounds -max-concurrent-reconciles to 1..64:

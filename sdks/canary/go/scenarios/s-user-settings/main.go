@@ -15,7 +15,7 @@ import (
 	canary "github.com/lenaxia/llmsafespaces/sdks/canary/go"
 )
 
-const expectedSchemaVersion = 20
+const expectedSchemaVersion = 21
 
 func Handler(w http.ResponseWriter, r *http.Request) {
 	run := canary.NewRunner("user-settings", "go-sdk")

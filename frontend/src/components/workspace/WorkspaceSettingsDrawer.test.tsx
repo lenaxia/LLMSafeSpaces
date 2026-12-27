@@ -452,3 +452,36 @@ describe("WorkspaceSettingsDrawer – Custom Instructions copy hides jargon (#48
     expect(screen.queryByText(/^Appended/)).not.toBeInTheDocument();
   });
 });
+
+// Explicit workspace limits: the drawer (kebab → Settings) hosts the
+// per-workspace resize, wired to GET/PATCH /workspaces/:id/resources.
+describe("WorkspaceSettingsDrawer — resources", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (secretsApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ secrets: [] });
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/workspaces/ws-1/resources"
+          ? {
+              resources: { cpu: "500m", cpuLimit: "4.0", memory: "4Gi", memoryLimit: "16Gi" },
+              defaults: { cpu: "500m", cpuLimit: "4.0", memory: "4Gi", memoryLimit: "16Gi" },
+              custom: false, maxCPUMillicores: 16000, maxMemoryMi: 65536, appliesOnRestart: true,
+            }
+          : { bindings: [] },
+      ),
+    );
+    (api.patch as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+  });
+
+  it("renders the resize control and PATCHes /workspaces/:id/resources", async () => {
+    render(<WorkspaceSettingsDrawer workspace={mockWorkspace} open={true} onOpenChange={vi.fn()} />);
+    const max = await screen.findByLabelText("Maximum memory");
+    expect(max).toHaveValue("16Gi");
+    expect(screen.getByText(/Changes apply on the next restart/)).toBeInTheDocument();
+    fireEvent.change(max, { target: { value: "24Gi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply on next restart" }));
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith("/workspaces/ws-1/resources", { memoryLimit: "24Gi" }),
+    );
+  });
+});
