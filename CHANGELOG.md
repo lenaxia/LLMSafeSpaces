@@ -5,6 +5,17 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Scheduled-lane red tracker: when the e2e-nightly (kind) or
+  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
+  opens the lane's tracking issue (labels `e2e-nightly-red` /
+  `us2-kind-red`). Each later red run comments there with the failed
+  steps and a streak count, and the first green run closes it. Both lanes
+  had been red since 2026-08-27 with no issue filed.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
