@@ -5,6 +5,17 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `e2e-pr-smoke.yml`: a slim real-stack smoke that runs on PRs touching
+  the stack (api, controller, agentd, pkg, helm, runtimes). It uses the
+  e2e-nightly's own kind setup, held step-for-step identical by
+  `tests/ghaworkflows/e2e_pr_smoke_test.go`, then runs `local/test.sh`.
+  Before this, the nightly was the only real-stack lane, because
+  `e2e-pr.yml`'s full-stack job had been `if: false` since mid-2026.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
