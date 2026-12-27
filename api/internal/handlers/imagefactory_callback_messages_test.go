@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -64,4 +65,27 @@ func TestIF_Callback_LostRaceIs204(t *testing.T) {
 	r := newCallbackRouter(t, bs)
 	w := postCallback(t, r, "b-1", "tok", callbackRequest{Status: "succeeded", Digest: "sha256:x"})
 	assert.Equal(t, http.StatusNoContent, w.Code)
+}
+
+// With no provider (builds disabled) the callback route stays registered
+// but answers 503, never dereferencing a nil build core, and the build row
+// is left untouched (image-factory S3).
+func TestIF_Callback_NoProviderIs503(t *testing.T) {
+	t.Parallel()
+	bs := &fakeBuildStore{builds: map[string]imagefactory.Build{
+		"b-1": {ID: "b-1", ConfigID: "c-1", Hash: "s-abc", BaseName: "bookworm", BaseVersion: "0.20.1",
+			Status: imagefactory.BuildDispatched, CallbackToken: "tok"},
+	}}
+	h := &ImageFactoryHandler{buildStore: bs} // nil provider
+	require.Nil(t, h.BuildService())
+	r := gin.New()
+	r.POST("/internal/image-factory/builds/:id/callback", h.Callback)
+
+	w := postCallback(t, r, "b-1", "tok", callbackRequest{Status: "succeeded", Digest: "sha256:x"})
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	var got map[string]string
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, "image builds are not configured", got["error"])
+	assert.Equal(t, imagefactory.BuildDispatched, bs.builds["b-1"].Status, "no transition")
+	assert.Empty(t, bs.builds["b-1"].ImageRef)
 }
