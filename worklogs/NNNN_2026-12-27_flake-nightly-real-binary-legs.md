@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-27
 **Session:** Board task `tsk-bronze-cyclone-triumphs` (coverage audit S10, gap 9; `test-audit/01-matrix.md` §4 row "TestIntegration1722 flake #2566", §5 gap 9).
-**Status:** Complete (pending the CI evidence linked from the PR)
+**Status:** Complete
 
 ---
 
@@ -10,7 +10,7 @@
 
 The real-binary legs of `ci.yml`'s `origin-plugin-pin` run once per PR on a 4-vCPU runner. `TestIntegration1722` failed 4 of 183 freeze-pin jobs because of two test-side races (#2566). Nothing tracked per-test failure rates, so the first signal was a red merge gate on an unrelated PR.
 
-## Design
+## Work Completed
 
 - **`.github/workflows/flake-nightly.yml`** runs nightly at 03:41 UTC, on `workflow_dispatch` (inputs `count`, `quota_pct`), and on PRs that touch its own files.
   - The matrix is 7 legs × 3 profiles. The legs are every Go `go test -tags=integration -run … ./pkg` step of `origin-plugin-pin`.
@@ -21,7 +21,9 @@ The real-binary legs of `ci.yml`'s `origin-plugin-pin` run once per PR on a 4-vC
   - `netlag`: adds `tc netem` on `lo`, LAG_MS ± LAG_MS/2 (default 100ms).
   - The stream goes to `results.jsonl`, and a readable copy goes to the job log (jq).
 
-## Calibration: the revert test drove the profile design
+## Key Decisions
+
+### Calibration: the revert test drove the profile design
 
 All runs below are on throwaway PR #2602, against the pre-#2566 `abort_busy_clear_1722_integration_test.go`, with `-count=5` per cell unless stated.
 
@@ -46,18 +48,51 @@ All runs below are on throwaway PR #2602, against the pre-#2566 `abort_busy_clea
   - Writes `flake-report.md` (to the run summary and the artifact), `flake-report.json`, `flake-summary.json` (the next nights' history) and `flaky.tsv` with issue bodies.
 - **`hack/flake-issues.sh`** opens one `flaky-test` issue per flaky leaf test, titled `Flaky test: <pkg>.<Test>`. If an open issue with that exact title exists, it comments on it instead. It does not auto-close (a quiet fortnight is not a fix). Pull-request and branch-dispatch runs are DRY_RUN.
 
-## Why 1% over a window
+### Why 1% over a window
 
 With `-count=5` × 3 profiles, one night gives 15 executions per test, so any single failure is 10% or more. The window makes the rate meaningful for tests that fail rarely: 14 nights give about 210 executions, so 1% is about 2 failures. Tonight's tallies are shown next to the window figures.
 
-## Verification
+### Other decisions
 
-- `pkg/flakereport` unit tests: `-count` tallies, the subtest/parent leaf rule, no double count of a package fail, in-flight-at-EOF, the strict threshold (1/100 is not flaky), history-only failures staying flaky, the markdown and issue body, and an output round-trip.
-- `tests/ghaworkflows/flake_nightly_test.go`:
-  - the matrix covers every `origin-plugin-pin` Go leg (checked by deleting one leg locally → red);
-  - wiring: schedule, `report` `if: always()`, issues:write, DRY_RUN fencing;
-  - `flake-leg.sh` executed against a fake test binary (GOMAXPROCS=1, `-test.count`, cwd, stream contents);
-  - `flake-issues.sh` against the fake gh (create, exact-title update, fuzzy-title non-match, dry run, empty).
-- CI evidence (linked from the PR):
-  - this PR's own run (all 21 cells on current main, with the fixed test);
-  - the final revert run on #2602 with the nightly configuration (red, with the report flagging the 1722 test above 1%).
+- Go decides, bash gathers (the runwatchdog pattern). All counting lives in `pkg/flakereport`, and the scripts only run the binary and call `gh`.
+- A cell that tested nothing tallies as a failure of `(leg).<id>`: no stream, an empty stream, or no test verdict (review round 0). It never shows up as a zero.
+- `max-parallel: 6` keeps the 21 cells from taking every runner away from PR CI.
+- Issues are filed for leaf tests only, deduplicated on the exact title, and never auto-closed.
+
+## Blockers
+
+None. Mode A of #2566 could not be reproduced by any profile without editing the test; see above.
+
+## Tests Run
+
+- `go test ./pkg/flakereport/` passes. It covers:
+  - `-count` tallies and the leaf rule;
+  - no double count of a package failure;
+  - in-flight at EOF, and empty or verdict-less streams;
+  - the strict threshold, and history-only failures;
+  - markdown, the issue body, and output round-trip.
+- `go test -run Flake ./tests/ghaworkflows/` passes. It covers:
+  - the drift guard (deleting a leg locally turns it red);
+  - the wiring;
+  - `flake-leg.sh` against a fake test binary;
+  - `flake-issues.sh` against the fake gh.
+- **Revert test (AC1).** Final run 52176079839 on throwaway PR #2602, nightly configuration, pre-#2566 test: `netlag` failed 5/5 with `expected: 2 actual: 3 … the published settle must carry the evidence status`. `cpuquota` passed 5/5 (`nr_throttled 1224`; an earlier calibration run failed 1/5). `gomaxprocs1` passed 5/5. The run is red.
+- **Report and issue (AC2).** The report job of that run published `5/15 33.3% **yes**` for `TestIntegration1722_AbortedLongToolSettlesBusy`, and its `flaky.tsv` lists the test (DRY_RUN on a PR).
+  - Running `hack/flake-issues.sh` live on that artifact opened #2606 (label `flaky-test`). A second run commented on #2606 instead of opening a duplicate.
+  - #2606 was then closed as a demonstration.
+- **Control.** This PR's own run executes all 21 cells with the fixed test; it is linked from the PR.
+
+## Next Steps
+
+- After merge, watch the first scheduled nights for noise under `netlag`/`cpuquota` in the other legs, and tune `LAG_MS`/`QUOTA_PCT` if a profile flags a test for a reason that is not a race.
+- Close throwaway PR #2602.
+
+## Files Modified
+
+- `.github/workflows/flake-nightly.yml` (new)
+- `hack/flake-leg.sh`, `hack/flake-issues.sh` (new)
+- `pkg/flakereport/{flakereport.go,io.go,flakereport_test.go}` (new)
+- `cmd/flakereport/main.go` (new)
+- `tests/ghaworkflows/flake_nightly_test.go` (new)
+- `CHANGELOG.md`
+- this worklog
