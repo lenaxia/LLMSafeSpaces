@@ -52,6 +52,17 @@
  * Design_TurnLifecycle.cfg checks "as_designed" outside the lane; it is
  * expected to fail.
  *
+ * THE PR-3 INTERRUPT WINDOW (2026-12-27): Atomic = FALSE splits each
+ * interrupt into a precondition check, which arms it, and a harness abort
+ * that lands later on the CURRENT state. That is PR-3 as built: check
+ * under a.mu, release, then call the harness. Identity selects the USER
+ * interrupt's turn identity, and QueueNoIdle lets a queued prompt start at
+ * the step boundary with no idle edge. PR-3 as built
+ * (PR3_TurnLifecycle.cfg) fails NoStaleUserAbort, SysActsOnCheckedState and
+ * NoDoubleResume. The fixes W1 (AdmissionLock, plus a re-present
+ * conditioned on the revision) and W2 (a per-turn identity: the message id)
+ * pass in the lane (MC_TurnLifecycle.cfg).
+ *
  * MODELING CHOICES:
  *   - One session, one client. The stale-view hazards that remain once
  *     clients cannot auto-abort are the delayed Stop (a request in flight
@@ -77,7 +88,17 @@ CONSTANTS
     MaxTurns,      \* turn ids: prompts plus resumes
     MaxAsks,
     MaxRestarts,   \* harness generation changes (env/credential reload, OOM, drain, pod restart)
-    MaxDrops       \* asks lost by the harness WITHOUT a generation change agentd observes
+    MaxDrops,      \* asks lost by the harness WITHOUT a generation change agentd observes
+    Atomic,        \* TRUE: an interrupt's precondition check and its harness abort are one step
+                   \* FALSE (PR-3 as built): agentd checks under a.mu, releases it, then aborts
+    AdmissionLock, \* with ~Atomic: the interrupt holds the session ADMISSION lock from its
+                   \* check until its harness abort returns (no new turn can start in the
+                   \* window), and the system interrupt re-presents the ask only if the
+                   \* revision is still the one it checked
+    Identity,      \* the USER interrupt's turn identity: "message" (the in-flight assistant
+                   \* message id) | "turn_seq" (PR-3 as built: count of folded busy->idle edges)
+    QueueNoIdle    \* TRUE: a prompt queued while BUSY can start at the step boundary with no
+                   \* busy->idle edge in between (opencode 2.x queue-at-boundary delivery)
 
 Amended == Variant = "amended"
 None == "none"
@@ -113,9 +134,17 @@ VARIABLES
     killLive,    \* witness: a system interrupt executed while the harness held a live ask
     staleStop,   \* witness: a user interrupt stopped a turn other than the one it named
     dupOutcome,  \* witness: a turn was assigned a second outcome
+    seq,         \* agentd turn_seq: busy->idle edges folded (stamped on every event)
+    armStop,     \* non-atomic USER interrupt: the precondition passed for this turn id; the
+                 \* harness abort has not run yet (0 = none)
+    armSys,      \* non-atomic SYSTEM_STUCK_INPUT: the precondition passed, abort pending
+    armSysTurn,  \* the turn it was checked against
+    armSysRev,   \* the revision it was checked at
+    sysWrong,    \* witness: the system interrupt's abort/re-present acted on a different state
+                 \* than the one its precondition checked
     nextTurn, prompts, asks, restarts, drops
 
-vars == <<hs, registering, reg, tailOpen, parts, inflight, busy, pending,
+vars == <<seq, armStop, armSys, armSysTurn, armSysRev, sysWrong, hs, registering, reg, tailOpen, parts, inflight, busy, pending,
           durable, recTurn, rev, genChanged, answerDue, infraDue, infraFor,
           engagedAfter, seen, ticked, view, stopReq, outcome, resumes, askOpen,
           ansWait, killLive, staleStop, dupOutcome, nextTurn, prompts, asks,
@@ -139,8 +168,11 @@ TypeOK ==
     /\ infraDue \in BOOLEAN /\ infraFor \in 0..MaxTurns
     /\ engagedAfter \in 0..MaxTurns
     /\ seen \in {NoSeen} \cup 0..MaxRev /\ ticked \in BOOLEAN
-    /\ view \in [busy: BOOLEAN, pending: BOOLEAN, turn: 0..MaxTurns]
-    /\ stopReq \in 0..MaxTurns
+    /\ view \in [busy: BOOLEAN, pending: BOOLEAN, turn: 0..MaxTurns, seq: 0..MaxTurns]
+    /\ stopReq \in [t: 0..MaxTurns, s: 0..MaxTurns]
+    /\ seq \in 0..MaxTurns /\ armStop \in 0..MaxTurns
+    /\ armSys \in BOOLEAN /\ armSysTurn \in 0..MaxTurns /\ sysWrong \in BOOLEAN
+    /\ armSysRev \in {NoSeen} \cup 0..MaxRev
     /\ outcome \in [Turns -> Outcomes \cup {None}]
     /\ resumes \in [Turns -> 0..2]
     /\ askOpen \in BOOLEAN /\ ansWait \in 0..MaxTurns
@@ -154,7 +186,11 @@ SetOutcome(t, o) ==
     /\ dupOutcome' = (dupOutcome \/ outcome[t] /= None)
 
 (* A new turn starts: a user prompt or an admitted resume prompt.           *)
+(* The admission lock is held across an armed interrupt's window.           *)
+Admitting == ~(AdmissionLock /\ (armStop /= 0 \/ armSys))
+
 StartTurn ==
+    /\ Admitting
     /\ nextTurn < MaxTurns
     /\ nextTurn' = nextTurn + 1
     /\ inflight' = nextTurn + 1
@@ -232,41 +268,85 @@ Finish ==
 (* THE CLIENT                                                                 *)
 
 ClientSync ==
-    /\ view /= [busy |-> busy, pending |-> pending, turn |-> inflight]
-    /\ view' = [busy |-> busy, pending |-> pending, turn |-> inflight]
+    /\ view /= [busy |-> busy, pending |-> pending, turn |-> inflight, seq |-> seq]
+    /\ view' = [busy |-> busy, pending |-> pending, turn |-> inflight, seq |-> seq]
     /\ UNCHANGED <<hs, registering, reg, tailOpen, parts, inflight, busy,
                    pending, durable, recTurn, rev, genChanged, answerDue,
                    infraDue, infraFor, engagedAfter, seen, ticked, stopReq,
                    outcome, resumes, askOpen, ansWait, killLive, staleStop,
                    dupOutcome, nextTurn, prompts, asks, restarts, drops>>
 
-(* Stop: names the turn the client saw (if_turn).                           *)
+NoStop == [t |-> 0, s |-> 0]
+
+(* Stop: carries the client's turn identity. The witness compares the turn   *)
+(* actually killed with the turn the client SAW (view.turn), whichever       *)
+(* identity the precondition uses.                                           *)
 UserStop ==
-    /\ view.busy /\ view.turn /= 0 /\ stopReq = 0
-    /\ stopReq' = view.turn
+    /\ view.busy /\ view.turn /= 0 /\ stopReq = NoStop
+    /\ stopReq' = [t |-> view.turn, s |-> view.seq]
     /\ UNCHANGED <<hs, registering, reg, tailOpen, parts, inflight, busy,
                    pending, durable, recTurn, rev, genChanged, answerDue,
                    infraDue, infraFor, engagedAfter, seen, ticked, view,
                    outcome, resumes, askOpen, ansWait, killLive, staleStop,
                    dupOutcome, nextTurn, prompts, asks, restarts, drops>>
 
-(* Interrupt USER, under the session lock: execute iff inflight = if_turn.  *)
-(* Executing it rejects a live ask (the user chose to stop instead).        *)
+(* The USER precondition, under the session lock.                           *)
+StopPass ==
+    IF Identity = "message" THEN busy /\ inflight = stopReq.t
+    ELSE (busy \/ pending) /\ seq = stopReq.s     \* PR-3: (busy || pendingInputs != {}) && turnSeq == T
+
+(* The harness abort plus agentd's bookkeeping, applied to the CURRENT state *)
+(* (target = the turn the user saw). It rejects a live or recovered ask.    *)
+UserKill(target) ==
+    /\ IF inflight /= 0 THEN SetOutcome(inflight, "aborted_user")
+                        ELSE UNCHANGED <<outcome, dupOutcome>>
+    /\ staleStop' = (staleStop \/ (inflight /= 0 /\ inflight /= target))
+    /\ hs' = "idle" /\ registering' = FALSE /\ reg' = FALSE
+    /\ tailOpen' = FALSE /\ busy' = FALSE /\ inflight' = 0
+    /\ pending' = FALSE
+    /\ durable' = IF durable \in {"live", "recovered"} THEN "none" ELSE durable
+    /\ askOpen' = FALSE
+    /\ rev' = rev + 1
+
+KillVars == <<outcome, dupOutcome, staleStop, hs, registering, reg, tailOpen,
+              busy, inflight, pending, durable, askOpen, rev>>
+
+(* Interrupt USER arrives at agentd. Atomic: check and abort in one step.   *)
+(* Not atomic (PR-3): the check arms the abort, StopAct runs it later.      *)
 DeliverStop ==
-    /\ stopReq /= 0
-    /\ stopReq' = 0
-    /\ IF inflight = stopReq /\ busy
-         THEN /\ SetOutcome(inflight, "aborted_user")
-              /\ staleStop' = (staleStop \/ inflight /= stopReq)
-              /\ hs' = "idle" /\ registering' = FALSE /\ reg' = FALSE
-              /\ tailOpen' = FALSE /\ busy' = FALSE /\ inflight' = 0
-              /\ pending' = FALSE /\ durable' = "none" /\ askOpen' = FALSE
-              /\ rev' = rev + 1
-         ELSE UNCHANGED <<outcome, dupOutcome, staleStop, hs, registering, reg,
-                          tailOpen, busy, inflight, pending, durable, askOpen, rev>>
+    /\ stopReq /= NoStop
+    /\ stopReq' = NoStop
+    /\ IF ~StopPass THEN UNCHANGED KillVars /\ UNCHANGED armStop
+       ELSE IF Atomic THEN UserKill(stopReq.t) /\ UNCHANGED armStop
+       ELSE armStop' = stopReq.t /\ UNCHANGED KillVars
     /\ UNCHANGED <<parts, recTurn, genChanged, answerDue, infraDue, infraFor,
                    engagedAfter, seen, ticked, view, resumes, ansWait, killLive,
-                   nextTurn, prompts, asks, restarts, drops>>
+                   nextTurn, prompts, asks, restarts, drops, armSys, armSysTurn, armSysRev,
+                   sysWrong>>
+
+(* The armed harness abort lands (milliseconds later in production; any      *)
+(* number of steps later in the model).                                      *)
+StopAct ==
+    /\ armStop /= 0
+    /\ armStop' = 0
+    /\ IF inflight /= 0 \/ pending THEN UserKill(armStop) ELSE UNCHANGED KillVars
+    /\ UNCHANGED <<parts, recTurn, genChanged, answerDue, infraDue, infraFor,
+                   engagedAfter, seen, ticked, view, stopReq, resumes, ansWait,
+                   killLive, nextTurn, prompts, asks, restarts, drops, armSys,
+                   armSysTurn, armSysRev, sysWrong>>
+
+(* A prompt queued while BUSY starts at the step boundary without an idle   *)
+(* edge (only when QueueNoIdle): the previous turn completes, the next      *)
+(* begins, busy never drops.                                                *)
+QueuedContinue ==
+    /\ QueueNoIdle /\ hs = "gen" /\ inflight /= 0 /\ prompts < MaxPrompts
+    /\ SetOutcome(inflight, IF parts THEN "completed" ELSE "empty_completion")
+    /\ StartTurn
+    /\ prompts' = prompts + 1
+    /\ UNCHANGED <<registering, reg, pending, durable, recTurn, genChanged,
+                   answerDue, infraDue, infraFor, engagedAfter, seen, ticked,
+                   view, stopReq, resumes, askOpen, ansWait, killLive,
+                   staleStop, asks, restarts, drops>>
 
 (* The user answers an ask the client shows. A LIVE ask goes to the harness *)
 (* (which must still hold it: a dropped ask's reply is refused). A RECOVERED *)
@@ -404,6 +484,36 @@ Tick ==
                    outcome, resumes, askOpen, ansWait, killLive, staleStop,
                    dupOutcome, nextTurn, prompts, asks, restarts, drops>>
 
+(* SYSTEM_STUCK_INPUT's harness abort plus the re-present, applied to the   *)
+(* CURRENT state (target = the turn the precondition checked).              *)
+SysKill(target) ==
+    /\ killLive' = (killLive \/ (hs = "ask" /\ (reg \/ registering)))
+    /\ sysWrong' = (sysWrong \/ inflight /= target \/ durable = "answered")
+    /\ IF inflight /= 0 THEN SetOutcome(inflight, "interrupted_awaiting_input")
+                        ELSE UNCHANGED <<outcome, dupOutcome>>
+    /\ hs' = "idle" /\ registering' = FALSE /\ tailOpen' = FALSE
+    /\ busy' = FALSE /\ inflight' = 0
+    /\ pending' = TRUE /\ durable' = "recovered" /\ recTurn' = target
+    /\ askOpen' = TRUE
+    /\ rev' = rev + 1
+    /\ UNCHANGED reg
+
+(* The armed system abort lands.                                            *)
+SysAct ==
+    /\ armSys
+    /\ armSys' = FALSE /\ armSysTurn' = 0 /\ armSysRev' = NoSeen
+    /\ IF AdmissionLock /\ rev /= armSysRev
+         THEN \* the state moved in the window (a restart's reconcile): the harness
+              \* abort finds an idle harness, the re-present is skipped
+              /\ sysWrong' = (sysWrong \/ inflight /= 0)
+              /\ UNCHANGED <<hs, registering, reg, tailOpen, inflight, busy, pending,
+                             durable, recTurn, rev, outcome, dupOutcome, askOpen,
+                             killLive>>
+         ELSE SysKill(armSysTurn)
+    /\ UNCHANGED <<parts, genChanged, answerDue, infraDue, infraFor,
+                   engagedAfter, seen, ticked, view, stopReq, resumes, ansWait,
+                   staleStop, nextTurn, prompts, asks, restarts, drops, armStop>>
+
 (* The interrupt's precondition, evaluated under the session lock with a   *)
 (* live registry read.                                                       *)
 StuckPrecondition(ifRev) ==
@@ -419,36 +529,44 @@ Sweep ==
        /\ seen' = NoSeen /\ ticked' = FALSE
        /\ UNCHANGED <<hs, registering, reg, tailOpen, inflight, busy, pending,
                       durable, recTurn, rev, outcome, dupOutcome, askOpen,
-                      killLive>>
+                      killLive, armSys, armSysTurn, armSysRev, sysWrong>>
     \/ /\ StuckCond /\ (seen = NoSeen \/ (seen /= rev))
        /\ seen' = rev /\ ticked' = FALSE
        /\ UNCHANGED <<hs, registering, reg, tailOpen, inflight, busy, pending,
                       durable, recTurn, rev, outcome, dupOutcome, askOpen,
-                      killLive>>
+                      killLive, armSys, armSysTurn, armSysRev, sysWrong>>
     \/ /\ StuckCond /\ seen = rev /\ ticked
        /\ seen' = NoSeen /\ ticked' = FALSE
        /\ IF StuckPrecondition(seen)
-            THEN /\ killLive' = (killLive \/ (hs = "ask" /\ (reg \/ registering)))
-                 /\ SetOutcome(inflight, "interrupted_awaiting_input")
-                 /\ hs' = "idle" /\ registering' = FALSE /\ tailOpen' = FALSE
-                 /\ busy' = FALSE /\ inflight' = 0
-                 /\ pending' = TRUE /\ durable' = "recovered" /\ recTurn' = inflight
-                 /\ askOpen' = TRUE
-                 /\ rev' = rev + 1
-                 /\ UNCHANGED reg
+            THEN IF Atomic
+                   THEN SysKill(inflight) /\ UNCHANGED <<armSys, armSysTurn, armSysRev>>
+                   ELSE /\ armSys' = TRUE /\ armSysTurn' = inflight /\ armSysRev' = rev
+                        /\ UNCHANGED <<hs, registering, reg, tailOpen, inflight,
+                                       busy, pending, durable, recTurn, rev,
+                                       outcome, dupOutcome, askOpen, killLive,
+                                       sysWrong>>
             ELSE UNCHANGED <<hs, registering, reg, tailOpen, inflight, busy,
                              pending, durable, recTurn, rev, outcome,
-                             dupOutcome, askOpen, killLive>>
+                             dupOutcome, askOpen, killLive, armSys, armSysTurn,
+                             armSysRev, sysWrong>>
     /\ UNCHANGED <<parts, genChanged, answerDue, infraDue, infraFor,
                    engagedAfter, view, stopReq, resumes, ansWait, staleStop,
-                   nextTurn, prompts, asks, restarts, drops>>
+                   nextTurn, prompts, asks, restarts, drops, armStop>>
 
 -------------------------------------------------------------------------------
+ArmVars == <<armStop, armSys, armSysTurn, armSysRev, sysWrong>>
+
+(* turn_seq: agentd folds a busy->idle edge on every step that drops BUSY.  *)
+SeqStep == seq' = IF busy /\ ~busy' THEN seq + 1 ELSE seq
+
 Next ==
-    \/ Prompt \/ Content \/ ToolStart \/ Register \/ Finish
-    \/ ClientSync \/ UserStop \/ DeliverStop \/ AnswerLive \/ AnswerRecovered
-    \/ Restart \/ RegistryDrop \/ Reconcile \/ InfraResume \/ AnswerResume
-    \/ Tick \/ Sweep
+    /\ \/ /\ \/ Prompt \/ Content \/ ToolStart \/ Register \/ Finish
+             \/ ClientSync \/ UserStop \/ AnswerLive \/ AnswerRecovered
+             \/ Restart \/ RegistryDrop \/ Reconcile \/ InfraResume \/ AnswerResume
+             \/ Tick \/ QueuedContinue
+          /\ UNCHANGED ArmVars
+       \/ DeliverStop \/ StopAct \/ Sweep \/ SysAct
+    /\ SeqStep
 
 Init ==
     /\ hs = "idle" /\ registering = FALSE /\ reg = FALSE /\ tailOpen = FALSE
@@ -457,8 +575,10 @@ Init ==
     /\ genChanged = FALSE /\ answerDue = FALSE
     /\ infraDue = FALSE /\ infraFor = 0 /\ engagedAfter = 0
     /\ seen = NoSeen /\ ticked = FALSE
-    /\ view = [busy |-> FALSE, pending |-> FALSE, turn |-> 0]
-    /\ stopReq = 0
+    /\ view = [busy |-> FALSE, pending |-> FALSE, turn |-> 0, seq |-> 0]
+    /\ stopReq = NoStop
+    /\ seq = 0 /\ armStop = 0 /\ armSys = FALSE /\ armSysTurn = 0 /\ armSysRev = NoSeen
+    /\ sysWrong = FALSE
     /\ outcome = [t \in Turns |-> None]
     /\ resumes = [t \in Turns |-> 0]
     /\ askOpen = FALSE /\ ansWait = 0
@@ -469,10 +589,16 @@ Init ==
 (* and ends steps, and agentd reconciles, sweeps, waits out the sweep       *)
 (* interval, and admits resumes. The user, the client, restarts and drops   *)
 (* stay unfair. A Stop already sent is eventually delivered.                *)
+(* Each fair action as a full Next step (it leaves the arm variables alone  *)
+(* and folds turn_seq like every step).                                       *)
+F(A) == A /\ UNCHANGED ArmVars /\ SeqStep
+G(A) == A /\ SeqStep
+
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(Register) /\ WF_vars(Finish) /\ WF_vars(Reconcile)
-        /\ WF_vars(Sweep) /\ WF_vars(Tick) /\ WF_vars(InfraResume)
-        /\ WF_vars(AnswerResume) /\ WF_vars(DeliverStop)
+        /\ WF_vars(F(Register)) /\ WF_vars(F(Finish)) /\ WF_vars(F(Reconcile))
+        /\ WF_vars(G(Sweep)) /\ WF_vars(F(Tick)) /\ WF_vars(F(InfraResume))
+        /\ WF_vars(F(AnswerResume)) /\ WF_vars(G(DeliverStop))
+        /\ WF_vars(G(StopAct)) /\ WF_vars(G(SysAct))
 
 -------------------------------------------------------------------------------
 (* 0081's INVARIANTS                                                         *)
@@ -482,6 +608,11 @@ Spec == Init /\ [][Next]_vars
 (* conjunct of StuckPrecondition: an execution with a stale if_rev is       *)
 (* refused by construction, so no separate witness is needed.)              *)
 NoAbortOfLiveInput == ~killLive
+
+(* I-A1, the window half: the system interrupt's abort and re-present act   *)
+(* on the state its precondition checked (the same turn, the ask not        *)
+(* answered in between).                                                     *)
+SysActsOnCheckedState == ~sysWrong
 
 (* I-A2: a user interrupt never stops a turn other than its if_turn.       *)
 NoStaleUserAbort == ~staleStop

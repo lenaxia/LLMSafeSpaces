@@ -8,7 +8,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 65,861 distinct | 12 safety invariants + 3 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 5,857 distinct | 6 safety invariants + 3 liveness properties (design 0081, amended); 0081 as written fails 3 of them (recorded below) |
+| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 
 Run them:
@@ -58,7 +58,7 @@ machine-checked in CI:
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
-  | `MC_TurnLifecycle` | 5,857 | 7,700 | 1,000 |
+  | `MC_TurnLifecycle` | 141,689 | 185,000 | 1,000 |
 
   - `distinct` drift (a run's count ≠ the documented count) = the docs are
     stale — update the TSV row AND this README table in the same PR; the lane
@@ -787,12 +787,15 @@ lane):
 | **A2** | Answering a recovered ask marks its durable row `answered`. The row is deleted only when the resume prompt is admitted, and agentd re-drives it after a restart (the `msg_answer_<id>` dedupe makes the re-drive idempotent). |
 | **A3** | The reaper also recovers a **durable** ask that is missing from the live registry across two sweeps (the precondition then requires the live read to show no ask, rather than no pending input). |
 
-**Amended, in the lane:** TLC-complete, 17,653 generated / **5,857 distinct**, 0
-pruned. All invariants and properties hold:
+**Amended, in the lane:** TLC-complete, 503,936 generated / **141,689 distinct**, 0
+pruned. This includes the PR-3 interrupt-window fixes below, checked against a
+non-atomic check/abort and queue-at-boundary prompts. All invariants and properties
+hold:
 
 | Property | 0081 id | What it requires |
 |---|---|---|
 | `NoAbortOfLiveInput` | I-A1 | No system interrupt executes while the harness holds a live ask. A stale `if_rev` is refused by the precondition. |
+| `SysActsOnCheckedState` | I-A1 (window half) | The system interrupt's harness abort and re-present act on the state its precondition checked: the same turn, and an ask not answered in between. |
 | `NoStaleUserAbort` | I-A2 | A user interrupt never stops a turn other than its `if_turn`. |
 | `OutcomeFidelity` | I-B1 | Every ended turn has exactly one outcome, and `empty_completion` occurs only with no content. In this model that holds by construction, because the outcome writers are the ledger and harness-record arms. The translation layers are `SessionTurnLifecycle`'s and PR-2's fixture table's job. |
 | `InputNeverSilentlyLost` | I-C1 | A projected, unanswered ask is always pending as `live` or `recovered`. |
@@ -838,10 +841,53 @@ older than the sweep interval, and treat a younger part as not stuck.
 | `AnswerResume` | `turn_resume.go` `ResumeTurn` with inbox id `msg_answer_<id>`* |
 | `RegistryDrop` | an ask lost by the harness without an observed generation change (environment fault) |
 
-**Bounds:** 1 user prompt, 3 turn ids (the prompt plus resumes), 1 ask, 2 generation
+**Bounds:** 2 user prompts, 3 turn ids (the prompt plus resumes), 1 ask, 2 generation
 changes, 1 drop. At the turn-id bound a resume admission is still counted, but its
 turn is not explored, so the liveness properties are not artifacts of the bound.
 ADMIN and the board aborter are unconditional by design and outside I-A1.
+
+### PR-3 as built: the check/abort window and turn identity
+
+PR-3 checks the interrupt precondition under `a.mu`, releases the lock, then calls
+the harness abort; the interrupt verb skips the session lock so it can preempt. The
+USER interrupt names its turn by `turn_seq`, the count of folded busy→idle edges.
+The module models both explicitly:
+- `Atomic = FALSE` splits each interrupt into a check (`DeliverStop` / `Sweep`), which
+  arms the abort, and an act (`StopAct` / `SysAct`), which applies to whatever state
+  is current, any number of steps later.
+- `Identity` selects `"message"` (the in-flight assistant message id) or
+  `"turn_seq"`.
+- `QueueNoIdle` lets a prompt queued while BUSY start at the step boundary with no
+  idle edge in between (`QueuedContinue`).
+
+`PR3_TurnLifecycle.cfg` is PR-3 as built (outside the lane, expected to fail):
+
+| Property | Trace | Cause |
+|---|---|---|
+| `NoStaleUserAbort` (I-A2) | Prompt → Stop(turn 1, seq 0) → **QueuedContinue** (turn 1 completes, turn 2 starts, no idle edge, seq still 0) → check passes → abort kills **turn 2** | `turn_seq` doesn't change across a queue-at-boundary prompt. This fails even with an atomic check/abort (`Identity="turn_seq"`, `Atomic=TRUE`, `QueueNoIdle=TRUE`). |
+| `NoStaleUserAbort` (I-A2) | Stop(turn 1) check passes (armed) → turn 1 finishes (seq 1) → a new turn starts (a queued prompt or a resume admitted the moment the session idles) → the armed abort kills **turn 2** | the window itself, with `QueueNoIdle = FALSE` too |
+| `SysActsOnCheckedState` (I-A1, window half) | reaper check passes for turn 1 (armed) → **Restart** → reconcile (recovered, `INTERRUPTED_AWAITING_INPUT`) → the armed abort and re-present land on the reconciled state | the window plus a restart, the thing that makes asks stuck in the first place |
+| `NoDoubleResume` | as above, then answer → answer-resume starts turn 2 → the late `SysAct` **kills turn 2** and re-presents the already-answered ask → answered again → second resume | the window lets the re-present resurrect an answered ask |
+
+`NoAbortOfLiveInput` (a live ask killed) **holds** under the window (1,760,876
+generated / 486,783 distinct). The argument that a stuck session can't gain a live ask
+in the window is right. What it misses is everything else that can happen there.
+
+**The fixes, checked in the lane** (`MC_TurnLifecycle.cfg`: `Atomic = FALSE`, still
+the strict environment):
+- **W1 `AdmissionLock`:** the interrupt holds the session admission lock from its check
+  until the harness abort returns, so no turn (prompt, queued prompt, #1732, answer-resume)
+  can start in the window. The system interrupt re-presents the ask only if the revision
+  is still the one it checked (a restart's reconcile in the window bumps it).
+- **W2 turn identity per turn:** `if_turn` must change on every new turn: the assistant
+  message id, or a `turn_seq` bumped at each turn **admission** rather than each idle
+  edge. With `Identity = "turn_seq"` the lane config fails I-A2 through the
+  queue-at-boundary trace. It passes only if every queued prompt is preceded by a folded
+  idle edge (`Identity="turn_seq"`, `QueueNoIdle=FALSE`, AdmissionLock: green, 102,941
+  distinct).
+
+The preemption PR-3 wants doesn't need the session lock: the admission lock only blocks
+starting a NEW turn, so the abort still preempts the running one.
 
 ## Scope notes
 
