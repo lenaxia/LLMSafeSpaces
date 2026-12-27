@@ -303,6 +303,17 @@ func (h *MCPServersHandler) create(c *gin.Context, ownerType, ownerID string, en
 		c.JSON(http.StatusBadRequest, gin.H{"error": verr.Error()})
 		return
 	}
+	// Validate the auto-apply target against the owner's scope BEFORE any
+	// write, so a rejected target leaves no server row behind.
+	var autoApply *types.MCPServerAutoApplyTarget
+	if req.AutoApply != nil {
+		t, terr := types.ResolveMCPAutoApplyTarget(ownerType, ownerID, *req.AutoApply)
+		if terr != nil {
+			c.JSON(autoApplyErrStatus(terr), gin.H{"error": terr.Error()})
+			return
+		}
+		autoApply = &t
+	}
 
 	payload := &types.MCPServerSecretPayload{Env: req.Env, Headers: req.Headers}
 	plaintext, err := payload.Encode()
@@ -382,10 +393,15 @@ func (h *MCPServersHandler) create(c *gin.Context, ownerType, ownerID string, en
 
 	metrics.RecordMCPServerOp(ownerType, "create")
 
-	// Auto-apply rule if requested.
-	if req.AutoApply != nil {
-		_ = h.store.CreateMCPServerAutoApply(c.Request.Context(), row.ID, req.AutoApply.TargetType, req.AutoApply.TargetID)
-		_, _ = h.store.BackfillMCPServerAutoApply(c.Request.Context(), row.ID)
+	// Auto-apply rule if requested (target already scope-validated above).
+	if autoApply != nil {
+		if err := h.store.CreateMCPServerAutoApply(c.Request.Context(), row.ID, autoApply.TargetType, autoApply.TargetID); err != nil {
+			if h.logger != nil {
+				h.logger.Warn("mcp: auto-apply rule on create failed", "serverID", row.ID, "error", err.Error())
+			}
+		} else {
+			_, _ = h.store.BackfillMCPServerAutoApply(c.Request.Context(), row.ID)
+		}
 	}
 
 	// Audit the creation. Best-effort: failure does not affect the response.
@@ -639,11 +655,19 @@ func (h *MCPServersHandler) Bind(c *gin.Context) {
 			return
 		}
 	} else if _, uerr := h.store.GetWorkspaceUserIDForMCP(c.Request.Context(), body.WorkspaceID); uerr != nil {
-		// Admin/org scopes: EXISTENCE only (the workspace need not
-		// belong to the acting admin); the owner-scoped lookup errors on
-		// a nonexistent row exactly as the user arm requires.
+		// Admin/org scopes: EXISTENCE (the workspace need not belong to
+		// the acting admin); the owner-scoped lookup errors on a
+		// nonexistent row exactly as the user arm requires.
 		c.JSON(http.StatusNotFound, gin.H{"error": "workspace not found"})
 		return
+	} else if h.ownerType == types.MCPServerOwnerOrg {
+		// Org scope: the workspace must belong to the server's org — an
+		// org server never reaches another tenant's workspace.
+		wsOrgID, oerr := h.store.GetWorkspaceOrgIDForMCP(c.Request.Context(), body.WorkspaceID)
+		if oerr != nil || wsOrgID == "" || wsOrgID != ownerID {
+			c.JSON(http.StatusNotFound, gin.H{"error": "workspace not found"})
+			return
+		}
 	}
 
 	// Enforce org policy quota: max_mcp_servers_per_workspace. The bound
@@ -783,6 +807,10 @@ func (h *MCPServersHandler) ListAutoApply(c *gin.Context) {
 	if serverID == "" {
 		serverID = c.Param("id")
 	}
+	if !h.verifyServerOwnership(c, serverID, h.resolveOwnerID(c)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "MCP server not found"})
+		return
+	}
 	rules, err := h.store.ListMCPServerAutoApply(c.Request.Context(), serverID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list auto-apply rules"})
@@ -811,7 +839,19 @@ func (h *MCPServersHandler) CreateAutoApply(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := h.store.CreateMCPServerAutoApply(c.Request.Context(), serverID, body.TargetType, body.TargetID); err != nil {
+	// Scope the target to the server's owner: user → own user, org → own
+	// org, all → platform-admin servers only.
+	target, terr := types.ResolveMCPAutoApplyTarget(h.ownerType, h.resolveOwnerID(c),
+		types.MCPServerAutoApplyTarget{TargetType: body.TargetType, TargetID: body.TargetID})
+	if terr != nil {
+		c.JSON(autoApplyErrStatus(terr), gin.H{"error": terr.Error()})
+		return
+	}
+	if err := h.store.CreateMCPServerAutoApply(c.Request.Context(), serverID, target.TargetType, target.TargetID); err != nil {
+		if errors.Is(err, secrets.ErrMCPAutoApplyOutOfScope) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "auto-apply target is outside the server owner's scope"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create auto-apply rule"})
 		return
 	}
@@ -823,6 +863,10 @@ func (h *MCPServersHandler) DeleteAutoApply(c *gin.Context) {
 	serverID := c.Param("serverId")
 	if serverID == "" {
 		serverID = c.Param("id")
+	}
+	if !h.verifyServerOwnership(c, serverID, h.resolveOwnerID(c)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "MCP server not found"})
+		return
 	}
 	targetType := c.Param("targetType")
 	var targetID *string
@@ -837,6 +881,15 @@ func (h *MCPServersHandler) DeleteAutoApply(c *gin.Context) {
 }
 
 // --- helpers ---
+
+// autoApplyErrStatus maps a ResolveMCPAutoApplyTarget error to its HTTP
+// status: malformed target → 400, out-of-scope target → 403.
+func autoApplyErrStatus(err error) int {
+	if errors.Is(err, types.ErrMCPAutoApplyOutOfScope) {
+		return http.StatusForbidden
+	}
+	return http.StatusBadRequest
+}
 
 func validateMCPServerCreate(req *types.CreateMCPServerRequest) error {
 	if err := validateMCPServerFields(req.Transport, req.URL, req.Command); err != nil {
