@@ -9,7 +9,7 @@ BINARY_NAME=llmsafespaces
 BINARY_UNIX=$(BINARY_NAME)_unix
 
 # Build targets
-.PHONY: all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
+.PHONY: txacquire-lint all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
         helm-lint helm-template helm-template-debug helm-install-dry-run helm-package helm-render \
         helm-chart-test helm-deploy \
         openapi-validate \
@@ -292,6 +292,14 @@ tla:
 # The plain `repolint` target builds THEN runs checks, so it returns
 # non-zero on a worklog collision — making it useless as a build step
 # inside the very hook that resolves the collision.
+# txacquire-lint: the #2535 double-acquire analyzer (pkg/lint/txacquire)
+# — flags a pgxpool acquire (pool.Query/QueryRow/Exec/Begin/…) reachable
+# while a pgx.Tx begun from a pool is live. Production code only
+# (-test=false): tests open concurrent transactions on purpose. Run by
+# the Lint job in .github/workflows/ci.yml.
+txacquire-lint:
+	$(GOCMD) run ./cmd/txacquirelint -test=false ./...
+
 repolint-build:
 	$(GOBUILD) -o bin/repolint ./cmd/repolint
 
