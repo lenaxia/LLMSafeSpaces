@@ -108,3 +108,43 @@ factory image is a linux/amd64 + linux/arm64 index, verified by the core),
 ## Blockers
 
 None.
+
+---
+
+## Tests Run
+
+- `GOCACHE=/workspace/.cache/go-build go test -race -count=1 -timeout 300s ./api/internal/imagefactory/...`
+  passes (provider, provider/all, provider/fake, provider/providertest, and
+  the existing imagefactory package). `-count=2` also passes.
+- Coverage-mode run as CI does it (`-race -short -coverprofile -coverpkg=./api/internal/imagefactory/...`)
+  passes, including the meta-test child processes.
+- `golangci-lint run ./api/internal/imagefactory/provider/...` reports 0
+  issues. `go vet` and `goimports -l` are clean. `misspell -w -locale US`
+  on a copy of the tree mutates nothing (the CI pre-commit-fix smoke step).
+- Negative check: a temporary `import _ ".../services/database"` in `fake`
+  failed `TestDependencyRule`, then was removed.
+
+---
+
+## Next Steps
+
+- **S2 (`buildsvc` + migration 000071):** make `buildsvc` pass the
+  `providertest` cases. Either drive the suite through `buildsvc`, or prove
+  that `buildsvc`'s transitions match `providertest/core.go` and delete the
+  reference core. Use `"canceled"` for `failure_class`.
+- **S3 (github-runner):** add `provider/githubrunner` with a
+  `FakeBackend` keyed by BuildID (its Ref is empty), plus one line in
+  `provider/all/all.go`. `TestEveryRegisteredProviderHasConformanceTest`
+  then requires `githubrunner_conformance_test.go`.
+- **S4 (codebuild-ecr):** the fake's `poll`/Strict shape is the reference.
+
+---
+
+## Files Modified
+
+- `api/internal/imagefactory/provider/{README.md,doc.go,provider.go,errors.go,registry.go,multiarch.go}`
+- `api/internal/imagefactory/provider/{provider_test.go,registry_test.go,multiarch_test.go,dependency_test.go}`
+- `api/internal/imagefactory/provider/providertest/{providertest.go,core.go,cases.go,providertest_test.go}`
+- `api/internal/imagefactory/provider/fake/{config.go,backend.go,fake.go,fake_test.go,fake_conformance_test.go}`
+- `api/internal/imagefactory/provider/all/{all.go,all_test.go}`
+- `worklogs/NNNN_2026-12-27_imagefactory-provider-interface-s1.md`
