@@ -153,19 +153,6 @@ func (s *Service) ladderV3ActiveQ(ctx context.Context, q Queryer, workspaceID st
 	return !ch.Stale
 }
 
-// ladderV3Partition splits one sweep's victims by the coverage gate:
-// per workspace, the flag AND a fresh presence channel decide which
-// graph a victim takes — v3 (the presence consult REPLACES the
-// three-exhaust-legs composition, §3.4) or v2 (today's graph
-// verbatim, so the v3-on/publisher-off skew degrades to the v2 arms
-// instead of the 2026-10-29 mid-tool false-wedge). The v3 workspaces
-// get ONE batched presence consult each (every victim's assignee in a
-// single read, raw + phrase forms — presenceConsult's keying); the v2
-// side is the victim list the composition still observes. Extracted
-// from rc1Reclaims verbatim (the sweep's single partition point).
-//
-// Reads over the service's own board pool (s.q()). NEVER call this
-// from code already holding a board-pool transaction (issue #2535) —
 // ladderV3PartitionQ splits one sweep's victims by the coverage gate:
 // per workspace, the flag AND a fresh presence channel decide which
 // graph a victim takes — v3 (the presence consult REPLACES the
@@ -192,7 +179,7 @@ func (s *Service) ladderV3PartitionQ(ctx context.Context, q Queryer, victims []v
 		}
 	}
 	// One consult per v3 workspace: every victim's assignee in one
-	// batched read (raw + phrase forms — presenceConsult's keying).
+	// batched read (raw + phrase forms — presenceConsultQ's keying).
 	v3Rows := make(map[string]map[string]PresenceRow)
 	for _, v := range victims {
 		if !v3Active[v.ws] || v.assignee == "" {
@@ -218,13 +205,6 @@ func (s *Service) ladderV3PartitionQ(ctx context.Context, q Queryer, victims []v
 	return v3Active, v3Rows, v2Victims
 }
 
-// presenceConsult reads the v3 decision facts for one workspace's
-// victims: the assignees' presence rows keyed by EVERY form the
-// assignee column may carry (the raw harness id — the spawn stamp's
-// form — and the wire phrase, resolved through session_index, the
-// RowForAssignee idiom batched). One query per workspace; the sweep's
-// per-victim map lookup then hits the same key the victim carried.
-//
 // presenceConsultQ reads the v3 decision facts for one workspace's
 // victims: the assignees' presence rows keyed by EVERY form the
 // assignee column may carry (the raw harness id — the spawn stamp's
@@ -303,19 +283,6 @@ func (s *Service) taskLadderV3Active(ctx context.Context, t *Task) bool {
 	return s.ladderV3Active(ctx, ws)
 }
 
-// stalePresenceChannels resolves which of one sweep's victim
-// workspaces carry a STALE presence channel row (0073 §8.1, lane 3's
-// re-route). POSITIVE evidence only, the suspension snapshot's own
-// posture: an unreadable consult, a missing row (the feature-off
-// shape — the publisher flag default-on since §11 lane 4, but the pod
-// predates the flip or resolved the kill-switch), or a fresh beat all
-// answer nil (NOT stale) and the ladder keeps the workspace's victims
-// — the honest lapse path never freezes on an unmeasured channel. A
-// stale row answers the channel state (the freeze's audit key rides
-// LastBeatAt).
-//
-// Reads over the service's own board pool (s.q()). NEVER call this
-// from code already holding a board-pool transaction — rc1Reclaims'
 // stalePresenceChannelsQ resolves which of one sweep's victim
 // workspaces carry a STALE presence channel row (0073 §8.1, lane 3's
 // re-route). POSITIVE evidence only, the suspension snapshot's own
@@ -366,11 +333,18 @@ func (s *Service) stalePresenceChannelsQ(ctx context.Context, q Queryer, victims
 // published truth contradicts the map, and the belt (the soak's
 // temporary 2026-10-29 protection) keeps it. Unreadable consults
 // answer false (the belt's own direction is holding, never killing).
-func (s *Service) busyBeltRowVeto(ctx context.Context, v victim) (bool, *PresenceRow) {
+//
+// Takes an explicit Queryer: decideVictimV2 passes rc1Reclaims' own
+// tx (txQ{tx}) so this never double-acquires from the SAME pool the
+// caller's Begin() already holds a connection on (issue #2535 — this
+// was the fix's fourth live instance, reached on the default
+// board.ladderV3:false path whenever an advisory-busy v2 victim is
+// decided).
+func (s *Service) busyBeltRowVeto(ctx context.Context, q Queryer, v victim) (bool, *PresenceRow) {
 	if s.presence == nil || s.presence.pool == nil || v.ws == "" || v.assignee == "" {
 		return false, nil
 	}
-	row, ok, err := s.presence.RowForAssignee(ctx, v.ws, v.assignee, s.cfg.presenceFreshnessOrDefault(), time.Now())
+	row, ok, err := s.presence.RowForAssigneeQ(ctx, q, v.ws, v.assignee, s.cfg.presenceFreshnessOrDefault(), time.Now())
 	if err != nil || !ok || !row.Authority {
 		return false, nil
 	}

@@ -57,11 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole sweep (and every other board route sharing the pool) hung
   forever. The same pattern independently existed in `rc1Reclaims`'s
   main sweep transaction (`stalePresenceChannels`/`ladderV3Partition`
-  called while that transaction's own `Begin()` was still open). Fixed
-  by threading the caller's own transaction through every presence
-  read reached from inside a held board-pool transaction (new
-  `Queryer`-accepting forms: `ChannelStateQ`, `ladderV3ActiveQ`,
-  `ladderV3PartitionQ`, `presenceConsultQ`, `stalePresenceChannelsQ`),
+  called while that transaction's own `Begin()` was still open) and
+  in `decideVictimV2`'s busy-belt veto (`busyBeltRowVeto` calling the
+  pool-bound `RowForAssignee` from the same open sweep transaction —
+  live on the default `board.ladderV3: false` posture, since every
+  victim takes `decideVictimV2` there). Fixed by threading the
+  caller's own transaction through every presence read reached from
+  inside a held board-pool transaction (new `Queryer`-accepting
+  forms: `ChannelStateQ`, `ladderV3ActiveQ`, `ladderV3PartitionQ`,
+  `presenceConsultQ`, `stalePresenceChannelsQ`, `RowForAssigneeQ`),
   so they ride the existing connection instead of acquiring a new one.
   Defense in depth: `EngineConfig.NudgeDeliveryConcurrency` (bounds
   per-sweep nudge/quiet-wake delivery concurrency, default unchanged)

@@ -1035,7 +1035,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			continue
 		}
 		o, ok := observations[v.assignee]
-		s.decideVictimV2(ctx, p, v, o, ok && o.Observed)
+		s.decideVictimV2(ctx, txQ{tx}, p, v, o, ok && o.Observed)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -1474,7 +1474,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 // contract, exactly the evolve ruling's pin-survival row. v3 victims
 // never reach this arm (the coverage partition routes them to
 // decideVictimV3).
-func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
+func (s *Service) decideVictimV2(ctx context.Context, q Queryer, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
 	// The heartbeat-orbit budget at cap (#2044, the third #2040
 	// orbit channel): K consecutive motionless heartbeat responses
 	// (the handler's response arm only COUNTS them — re-declaring a
@@ -1612,7 +1612,7 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 	var rowVeto bool
 	var vetoRow *PresenceRow
 	if o.Busy {
-		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, v)
+		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, q, v)
 		if rowVeto {
 			s.alertPresenceInconsistent(ctx, v, vetoRow)
 		}

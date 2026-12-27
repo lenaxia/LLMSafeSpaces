@@ -461,13 +461,32 @@ func (s *PresenceStore) ChannelStateQ(ctx context.Context, q Queryer, workspaceI
 // consult shape (the same phrase→raw resolution every board comms seam
 // rides). ok=false: no row (the session never published — the
 // feature-off shape; the caller keeps today's behavior verbatim).
+//
+// Reads over the store's own pool. NEVER call this from code already
+// holding a board-pool transaction (issue #2535: busyBeltRowVeto's use
+// of this from inside rc1Reclaims' open sweep transaction was exactly
+// this bug's fourth live instance — a held Begin() plus this acquiring
+// one or two more connections from the SAME pool). A caller inside a
+// transaction must use RowForAssigneeQ with the caller's own tx
+// instead.
 func (s *PresenceStore) RowForAssignee(ctx context.Context, workspaceID, assigneeSession string, freshness time.Duration, now time.Time) (PresenceRow, bool, error) {
 	if s == nil || s.pool == nil {
 		return PresenceRow{}, false, errors.New("board: presence store unwired")
 	}
+	return s.RowForAssigneeQ(ctx, poolQ{s.pool}, workspaceID, assigneeSession, freshness, now)
+}
+
+// RowForAssigneeQ is RowForAssignee over an explicit Queryer: pass
+// poolQ{pool} for a standalone read, or txQ{tx} to ride a transaction
+// the caller already holds on the SAME underlying pool — the #2535
+// fix's whole point. Both internal reads (the phrase resolution via
+// LookupSessionIDByPhrase, which accepts any PhraseQueryer — Queryer
+// satisfies it structurally — and the session_presence row read) ride
+// the SAME passed-in connection.
+func (s *PresenceStore) RowForAssigneeQ(ctx context.Context, q Queryer, workspaceID, assigneeSession string, freshness time.Duration, now time.Time) (PresenceRow, bool, error) {
 	raw := assigneeSession
 	if shortid.IsShortIDForm(assigneeSession) {
-		resolved, err := LookupSessionIDByPhrase(ctx, s.pool, workspaceID, assigneeSession)
+		resolved, err := LookupSessionIDByPhrase(ctx, q, workspaceID, assigneeSession)
 		if err != nil {
 			return PresenceRow{}, false, err
 		}
@@ -478,7 +497,7 @@ func (s *PresenceStore) RowForAssignee(ctx context.Context, workspaceID, assigne
 	}
 	var r PresenceRow
 	var turnStart, lastFrame *time.Time
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT session_id, workspace_id::text, state, state_since, turn_started_at, last_frame_at,
 		       reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at
 		FROM session_presence WHERE session_id=$1`, raw).

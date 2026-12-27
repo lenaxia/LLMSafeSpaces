@@ -77,24 +77,30 @@ to what `migrate up` does).
 caller's own transaction instead of a fresh pool acquire, everywhere it is called
 from inside a held board-pool transaction. Added a `Queryer`-accepting form of
 every presence-reading function on this path, using the package's existing
-`Queryer`/`poolQ`/`txQ` abstraction (`store.go`) rather than inventing a new one:
+`Queryer`/`poolQ`/`txQ` abstraction (`store.go`) rather than inventing a new one.
+
+Two already had an external pool-bound caller (two tests calling
+`store.ChannelState` directly, and `stage.go`'s `taskLadderV3Active` calling
+`ladderV3Active`) and so KEEP a thin pool-bound wrapper beside the new `Q` form:
 
 - `PresenceStore.ChannelState` → thin wrapper over new `ChannelStateQ(ctx, q
   Queryer, ...)`.
 - `(*Service).ladderV3Active` → thin wrapper over new `ladderV3ActiveQ(ctx, q
   Queryer, ...)`.
-- `(*Service).ladderV3Partition` → thin wrapper over new
-  `ladderV3PartitionQ(ctx, q Queryer, ...)`.
-- `(*Service).presenceConsult` → thin wrapper over new `presenceConsultQ(ctx, q
-  Queryer, ...)` (also fixed `presencePhraseFor`'s call inside the row loop,
-  which was still reaching for `s.q()` instead of the passed-in `q`).
-- `(*Service).stalePresenceChannels` → thin wrapper over new
-  `stalePresenceChannelsQ(ctx, q Queryer, ...)`.
+- `PresenceStore.RowForAssignee` → thin wrapper over new `RowForAssigneeQ(ctx,
+  q Queryer, ...)` (added in the review-round-0 fix below).
 
-Every existing external caller (two tests calling `store.ChannelState` directly,
-`taskLadderV3Active` in `stage.go` which runs outside any transaction) is
-untouched — the pool-bound wrapper forms keep their exact original signatures and
-behavior.
+Three had NO external caller once their one internal call site switched to
+passing `txQ{tx}`, so they were RENAMED to their `Q` form outright rather than
+kept as dead pool-bound wrappers (`golangci-lint`'s `unused` check caught the
+first attempt at keeping them — see "Review round 0" below):
+
+- `ladderV3Partition` → renamed to `ladderV3PartitionQ(ctx, q Queryer, ...)`.
+- `presenceConsult` → renamed to `presenceConsultQ(ctx, q Queryer, ...)` (also
+  fixed `presencePhraseFor`'s call inside the row loop, which was still
+  reaching for `s.q()` instead of the passed-in `q`).
+- `stalePresenceChannels` → renamed to `stalePresenceChannelsQ(ctx, q Queryer,
+  ...)`.
 
 Call sites updated to pass `txQ{tx}` instead of letting the callee fall back to
 `s.q()`/the pool:
@@ -103,6 +109,8 @@ Call sites updated to pass `txQ{tx}` instead of letting the callee fall back to
   one change fixes both reported-mechanism instances).
 - `rc1Reclaims`'s two calls (`stalePresenceChannelsQ`, `ladderV3PartitionQ`),
   closing the third instance found in the audit.
+- `decideVictimV2`'s call to `busyBeltRowVeto` (closing the fourth instance,
+  found in review round 0 — see below).
 
 `taskLadderV3Active` (stage.go, the `Heartbeat` handler) was audited and left
 calling the pool-bound `ladderV3Active`: `Heartbeat` never opens a `pgx.Tx`
@@ -160,6 +168,65 @@ anywhere in its body, so there is no held connection to conflict with.
   **green across the entire repository, zero failures, zero data races**
   (`pkg/board` 9.7s). This is the strongest signal that the `tx`-threading
   introduced here has no synchronization bugs.
+
+## Review round 0 (AI reviewer, head `352fd3a91`): CHANGES_REQUESTED
+
+Four findings, all verified correct against the code and fixed:
+
+1. **correctness — a fourth live instance, missed by the original audit.**
+   `busyBeltRowVeto` (`decideVictimV2`'s busy-belt veto, reached from inside
+   `rc1Reclaims`' own open sweep transaction — `Begin` near the top of the
+   function, `Commit` after the decision loop) called the pool-bound
+   `PresenceStore.RowForAssignee`, a second (or third, for a phrase-form
+   assignee — it also calls `LookupSessionIDByPhrase`) acquire from the SAME
+   pool. This path is LIVE on the *default*, currently-deployed posture
+   (`board.ladderV3: false`, ops-prod PR #22's mitigation): with `LadderV3`
+   off, every victim takes `decideVictimV2`, and any victim whose advisory busy
+   map says busy reaches this call — unlike the other three instances, this one
+   needs no concurrency at all to deadlock: a single-threaded sweep with
+   `MaxConns=1` self-deadlocks on its own `Begin()` plus this one acquire.
+   Fixed the same way as the others: `RowForAssigneeQ(ctx, q Queryer, ...)`,
+   `busyBeltRowVeto` and `decideVictimV2` both gained a `Queryer` parameter,
+   `rc1Reclaims`' call now passes `txQ{tx}`.
+2. **test-integrity — the born-red pin covered only the ladder-nudge lane.**
+   Reverting `rc1Reclaims`' two `txQ{tx}` call sites, or re-breaking
+   `stampQuietWakeTx` specifically, would have passed the whole committed
+   suite (the original pin's `MaxConns=3` pool had headroom during the sweep
+   transaction itself, and the quiet-wake lane was never exercised against a
+   constrained pool). Added two more pins to the same suite:
+   `TestPin_2535_RC1ReclaimsBusyBeltVeto_PoolExhaustion` (a single advisory-busy
+   v2 victim against a dedicated `MaxConns=1` pool — deterministic with zero
+   concurrency, exactly finding 1's shape) and
+   `TestPin_2535_QuietWakePoolExhaustion` (the nudge-lane pin's mirror, driving
+   `dispatchQuietWakes` directly). Verified each pin is independently
+   discriminating by reverting each of the three fix directions in isolation
+   and confirming exactly the matching pin (and only that one) goes red:
+   reverting `busyBeltRowVeto`'s `Queryer` threading reddens only the new
+   RC1Reclaims pin (20s timeout); reverting `nudgeOrdinalAnchorTx`'s `txQ{tx}`
+   reddens both the original nudge-lane pin AND the new quiet-wake pin (they
+   share that function), while the RC1Reclaims pin stays green.
+3. **docs-truth — "every pool-bound original is now a thin wrapper" was false
+   for three of the five functions.** `ladderV3Partition`, `presenceConsult`,
+   and `stalePresenceChannels` had no external caller left once their one
+   internal call site switched to the `Q` form, so they were RENAMED outright
+   (and `golangci-lint`'s `unused` check caught the first draft, which had kept
+   them as genuinely dead wrappers — see the next commit's message). Only
+   `ChannelState`, `ladderV3Active`, and the new `RowForAssignee` are real thin
+   wrappers, because each keeps an external pool-bound caller. Corrected the
+   wording above (and in the PR body) to say which functions were renamed vs.
+   which kept a wrapper.
+4. **style — botched comment merges.** `ladderV3PartitionQ` and
+   `stalePresenceChannelsQ` had retained the deleted non-`Q` function's stale
+   doc text ("NEVER call this from code already holding a board-pool
+   transaction" — the exact opposite of what the `Q` form is for) followed by
+   a duplicated re-description; `presenceConsultQ` duplicated its paragraph
+   verbatim. Deleted the stale/duplicated text, left one correct `Q`-form doc
+   comment per function.
+
+Local verification after the round-0 fixes: `gofmt`/`go build`/`go vet` (unit +
+integration tags) clean; `go test ./pkg/board/...` (unit) green; `go test -tags
+integration ./pkg/board/...` against the local PG green (now covering all 5
+pins); full CI-matching race suite green across the whole repo again.
 
 ## Scope notes
 
