@@ -62,6 +62,7 @@ func (f *fakeOwnerLookup) GetUser(_ context.Context, _ string) (*types.User, err
 type harnessFixture struct {
 	router *gin.Engine
 	store  *mockSettingsStore
+	isvc   *settings.InstanceService
 	owner  *fakeOwnerLookup
 	review *fakeTokenReviewer
 }
@@ -83,7 +84,7 @@ func newHarnessHandlerFixture(t *testing.T, ownerRole string) *harnessFixture {
 	r.GET("/api/v1/harnesses", h.List)
 	r.GET("/internal/v1/harnesses", h.PodList)
 	r.PUT("/internal/v1/harnesses/enabled", h.PodSetEnabled)
-	return &harnessFixture{router: r, store: store, owner: owner, review: review}
+	return &harnessFixture{router: r, store: store, isvc: isvc, owner: owner, review: review}
 }
 
 func (f *harnessFixture) do(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
@@ -150,6 +151,22 @@ func TestHarnesses_PodSetEnabled_AdminRoundTrip(t *testing.T) {
 		`{"workspaceID":"`+harnessTestWS+`","enabled":[]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, []string{"opencode"}, decodeCatalog(t, w).Enabled)
+}
+
+// TestHarnesses_PodSetEnabled_HelmReadOnlyConflict covers the
+// settings.ErrReadOnly arm of applyEnabled: when Helm manages
+// harness.enabled the pod-identity write answers 409 "managed by Helm"
+// and persists nothing.
+func TestHarnesses_PodSetEnabled_HelmReadOnlyConflict(t *testing.T) {
+	f := newHarnessHandlerFixture(t, "admin")
+	f.isvc.SetHelmOverrides(map[string]any{settings.KeyHarnessEnabled.Name(): []string{"opencode"}})
+
+	w := f.do(t, http.MethodPut, "/internal/v1/harnesses/enabled",
+		`{"workspaceID":"`+harnessTestWS+`","enabled":["opencode","pi"]}`)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, strings.ToLower(w.Body.String()), "managed by helm")
+	_, persisted := f.store.instanceData[settings.KeyHarnessEnabled.Name()]
+	assert.False(t, persisted, "a Helm-managed key must not be written to the store")
 }
 
 func TestHarnesses_PodSetEnabled_NonAdminForbidden(t *testing.T) {

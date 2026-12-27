@@ -2755,6 +2755,9 @@ func TestMonitoring_PrometheusRule_CRDSkewAlerts(t *testing.T) {
 		"the fallback alert must query the API's read-fallback counter")
 	fallbackLabels, _ := fallbackAlert["labels"].(map[string]any)
 	require.Equal(t, "warning", fallbackLabels["severity"])
+	require.Contains(t, fallbackAlert["expr"], "[5m]",
+		"the increase window must be shorter than `for` so a single blip cannot fire")
+	require.Equal(t, "10m", fallbackAlert["for"])
 }
 
 // TestMonitoring_DatasourceConfigMap_RendersWithLabel verifies the

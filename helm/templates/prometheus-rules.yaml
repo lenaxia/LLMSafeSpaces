@@ -523,14 +523,16 @@ spec:
         # and served the opencode-only fallback — every configured
         # non-default harness (pi) is HIDDEN from new-workspace pickers
         # while it ticks. Before this counter the degrade was one log
-        # line. Warning tier; increase() over 15m held 10m so a single
-        # settings-cache blip during a DB failover does not fire; no
-        # absent() arm (a healthy instance never ticks it). The admin
-        # UI's Harnesses control and the harness_list MCP tools show the
+        # line. Warning tier; increase() over a 5m window held for 10m:
+        # the window is SHORTER than `for`, so a single settings-cache
+        # blip (e.g. one DB failover) leaves the expression true for at
+        # most ~5m and can never fire — only a fallback that keeps
+        # recurring for 10m pages. No absent() arm (a healthy instance
+        # never ticks it). The admin UI's Harnesses control and the harness_list MCP tools show the
         # same condition inline (catalog fallback flag).
         - alert: LLMSafeSpacesHarnessEnabledReadFallback
           expr: |
-            sum(increase(llmsafespaces_harness_enabled_read_fallback_total{job=~"{{ $apiJob }}"}[15m])) > 0
+            sum(increase(llmsafespaces_harness_enabled_read_fallback_total{job=~"{{ $apiJob }}"}[5m])) > 0
           for: 10m
           labels:
             severity: warning
