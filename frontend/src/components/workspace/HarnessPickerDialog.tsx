@@ -30,9 +30,10 @@ interface Props {
 }
 
 /**
- * unavailableHarnesses — the harnesses the operator ENABLED that the
- * platform's controller reports it cannot build (catalog `buildable:
- * false`, #2660). The server already drops them from the offer list;
+ * unavailableHarnesses — the harnesses harness.enabled lists that the
+ * platform's controller reports it cannot build (catalog `withheld`,
+ * with `buildable: false`). The server already drops them from the
+ * offer list and reports them `enabled: false`;
  * the picker names them with the controller's reason so the omission is
  * visible, never silent (tsk-crimson-tanker-endures: pi was offered but
  * unbuildable on a single-container controller).
@@ -40,7 +41,7 @@ interface Props {
 export function unavailableHarnesses(catalog: HarnessCatalog | undefined, offer: string[]): { id: string; reason: string }[] {
   if (!catalog) return [];
   return catalog.harnesses
-    .filter((h) => h.enabled && h.buildable === false && !offer.includes(h.id))
+    .filter((h) => h.withheld === true && h.buildable === false && !offer.includes(h.id))
     .map((h) => ({ id: h.id, reason: h.unbuildableReason || "the platform's controller cannot build this harness" }));
 }
 

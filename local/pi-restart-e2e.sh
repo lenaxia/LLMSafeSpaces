@@ -147,9 +147,17 @@ log "P0 — pi is offered by default on the sidecar topology"
 CATALOG=$(api GET /harnesses)
 echo "${CATALOG}" | jq -e '
     (.enabled | index("pi")) != null and
-    ([.harnesses[] | select(.id == "pi" and .enabled == true and (.buildable != false))] | length) == 1
+    ([.harnesses[] | select(.id == "pi" and .enabled == true and .buildable == true)] | length) == 1
 ' >/dev/null || die "pi is not offered by default: $(jq -c . <<<"${CATALOG}")"
 ok "catalog offers pi (enabled by default, buildable): $(jq -c '.enabled' <<<"${CATALOG}")"
+# The API fails OPEN when the controller's verdicts are absent, so a
+# buildable catalog alone does not prove the channel (#2660's
+# llmsafespaces-controller-harnesses ConfigMap). Pin that the controller
+# published pi buildable on this sidecar topology.
+VERDICTS=$(kc get configmap llmsafespaces-controller-harnesses -o jsonpath='{.data.harnesses\.json}' 2>/dev/null || true)
+jq -e '.pi.buildable == true and .opencode.buildable == true' <<<"${VERDICTS:-null}" >/dev/null ||
+    die "the controller did not publish pi buildable in llmsafespaces-controller-harnesses: ${VERDICTS:-<missing>}"
+ok "controller verdicts: $(jq -c . <<<"${VERDICTS}")"
 
 # -----------------------------------------------------------------------------
 # P1 — create the pi workspace through the API (create-time bind)
