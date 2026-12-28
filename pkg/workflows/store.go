@@ -790,7 +790,6 @@ func (s *Store) UpdateWorkflowRunStatus(ctx context.Context, runID, status strin
 		    finished_at = CASE WHEN $2 IN ('succeeded','failed','canceled','timed_out') THEN COALESCE(finished_at, now()) ELSE finished_at END,
 		    updated_at = now()
 		WHERE id = $1
-		  AND status NOT IN ('succeeded','failed','canceled','timed_out')
 		RETURNING id
 	`, runID, status, nullableStrPtr(errorCode), nullableJSON(errMsg), nullableJSON(output)).Scan(new(string))
 	if errors.Is(err, pgx.ErrNoRows) {
