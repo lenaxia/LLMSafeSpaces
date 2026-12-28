@@ -68,16 +68,26 @@ func invitationTokenHash(token string) string {
 
 func TestIntegrationRouterRunScope(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
+	// When the lane sets TEST_DATABASE_URL (secrets-integration.yml), an
+	// unreachable database is a lane failure, not a skip: a silent skip
+	// would turn this pin into a green no-op.
+	explicit := dsn != ""
+	if !explicit {
 		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+	}
+	skipOrFail := func(err error) {
+		if explicit {
+			t.Fatalf("TEST_DATABASE_URL set but Postgres unusable: %v", err)
+		}
+		t.Skipf("Skipping PG integration test: %v", err)
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Skipf("Skipping PG integration test: %v", err)
+		skipOrFail(err)
 	}
 	if err := pool.Ping(ctx); err != nil {
-		t.Skipf("Skipping PG integration test: %v", err)
+		skipOrFail(err)
 	}
 	t.Cleanup(pool.Close)
 	sqlDB, err := sql.Open("pgx", dsn)
