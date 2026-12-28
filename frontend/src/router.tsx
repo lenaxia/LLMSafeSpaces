@@ -24,6 +24,7 @@ import { PromptsTab } from "./components/settings/PromptsTab";
 import { MyOrganisationTab } from "./components/settings/MyOrganisationTab";
 import { PasskeySettings } from "./components/settings/PasskeySettings";
 import { WorkspaceImagesTab } from "./components/settings/WorkspaceImagesTab";
+import { PlatformImageFactoryPage } from "./components/platform-admin/ImageFactoryHealthPanel";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { TriggersPage } from "./pages/TriggersPage";
 import { BoardPage } from "./pages/BoardPage";
@@ -183,7 +184,14 @@ export const router = createBrowserRouter([
           { path: "organisations", element: <OrgSettingsTab /> },
           { path: "credentials", element: <AdminProviderCredentialsTab /> },
           { path: "mcp-servers", element: <AdminMcpServersTab scope="admin" /> },
-          { path: "image-factory", element: <WorkspaceImagesTab scope="platform" /> },
+          {
+            path: "image-factory",
+            element: (
+              <PlatformImageFactoryPage>
+                <WorkspaceImagesTab scope="platform" />
+              </PlatformImageFactoryPage>
+            ),
+          },
           { path: "relay", element: <RelayTab /> },
           { path: "settings", element: <AdminSettingsPage /> },
           { path: "agent-config", element: <PlatformAgentConfigTab /> },

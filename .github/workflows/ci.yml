@@ -597,12 +597,16 @@ jobs:
           if [ -f cov/base/coverage-summary.json ]; then
             base_args=(--base cov/base/coverage-summary.json --intervening cov/base/intervening.txt)
           fi
+          # GitHub runs this as `bash -e {0}`: capture the exit code with
+          # `|| rc=$?` so a blocking drop (exit 1) still writes rc, the
+          # summary and the comment; "Enforce the delta" fails the job.
+          rc=0
           ./bin/covgate delta "${base_args[@]}" \
             --pr cov/pr/coverage-summary.json \
             --changed cov/base/changed.txt \
             --note "$(cat cov/base/note.txt)" \
-            --markdown-out coverage-comment.md
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
+            --markdown-out coverage-comment.md || rc=$?
+          echo "rc=${rc}" >> "$GITHUB_OUTPUT"
           cat coverage-comment.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post coverage comment
@@ -780,15 +784,6 @@ jobs:
         # own evidence - the family's tests must appear in the output.
         run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-05.out" -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
 
-      - name: Upload this lane's coverage profiles
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-lane-board-suite
-          path: ${{ runner.temp }}/cov
-          retention-days: 7
-          if-no-files-found: warn
-
       - name: The 000072 populated-migration pin (settings audit S6 — the inert instance-setting rows are deleted, admin values kept)
         # The #2411 executor-restoration pattern: the pin is
         # `//go:build integration` and skips without TEST_DATABASE_URL,
@@ -812,6 +807,15 @@ jobs:
         env:
           TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
         run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-08.out" -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
+
+      - name: Upload this lane's coverage profiles
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-lane-board-suite
+          path: ${{ runner.temp }}/cov
+          retention-days: 7
+          if-no-files-found: warn
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)

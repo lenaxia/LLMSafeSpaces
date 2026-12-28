@@ -117,6 +117,23 @@ func TestCoverageGateWiring(t *testing.T) {
 			}
 		}
 	}
+	// Each in-workflow lane uploads its profile dir after the last step
+	// that writes to it: a profile written after the upload is silently
+	// dropped from the combined profile (those lanes are not --require'd).
+	for job, art := range map[string]string{"board-generation-suite": "coverage-lane-board-suite", "origin-plugin-pin": "coverage-lane-real-binary"} {
+		upload, lastWriter := -1, -1
+		for i, st := range wf.Jobs[job].Steps {
+			if strings.HasPrefix(st.Uses, "actions/upload-artifact@") && st.With["name"] == art {
+				upload = i
+			}
+			if strings.Contains(st.Run, `-coverprofile="${COVDIR}/`) {
+				lastWriter = i
+			}
+		}
+		if upload < lastWriter {
+			t.Errorf("%s uploads %s at step %d, before step %d (%q) writes a COVDIR profile — move the upload to the end of the job", job, art, upload, lastWriter, wf.Jobs[job].Steps[lastWriter].Name)
+		}
+	}
 	// The old hard-coded 50% floor is gone from the -short job.
 	for _, st := range wf.Jobs["test"].Steps {
 		if strings.Contains(st.Name, "coverage floor") {
@@ -145,6 +162,67 @@ func TestCoverageDeltaWiring(t *testing.T) {
 	}
 	if !sawBase || !sawDelta || !sawEnforce {
 		t.Errorf("coverage-delta steps: base lookup %v, delta %v, enforcement %v — all three are required (an unenforced delta is the pre-S7 informational comment)", sawBase, sawDelta, sawEnforce)
+	}
+}
+
+// The delta step runs under GitHub's default `bash -e {0}`. On a blocking
+// drop `covgate delta` exits 1; the step must still record rc, the step
+// summary and the comment body, and "Enforce the delta" must then fail.
+func TestCoverageDeltaStep_RcCapturedOnFailure(t *testing.T) {
+	requireTools(t, "bash")
+	var compute, enforce string
+	for _, st := range loadCI(t).Jobs["coverage-delta"].Steps {
+		if strings.Contains(st.Run, "covgate delta") {
+			compute = st.Run
+		}
+		if strings.Contains(st.Run, "steps.delta.outputs.rc") {
+			enforce = st.Run
+		}
+	}
+	if compute == "" || enforce == "" {
+		t.Fatal("coverage-delta lacks the delta or the enforce step")
+	}
+	for _, code := range []int{0, 1} {
+		t.Run(fmt.Sprintf("covgate_exit_%d", code), func(t *testing.T) {
+			dir := t.TempDir()
+			for _, d := range []string{"bin", "cov/base", "cov/pr"} {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, f := range []string{"cov/base/note.txt", "cov/base/changed.txt", "cov/pr/coverage-summary.json"} {
+				if err := os.WriteFile(filepath.Join(dir, f), []byte("x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeExec(t, filepath.Join(dir, "bin/covgate"), fmt.Sprintf(`#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  if [ "$1" = --markdown-out ]; then echo "delta comment" > "$2"; fi
+  shift
+done
+exit %d
+`, code))
+			out := filepath.Join(dir, "github_output")
+			summary := filepath.Join(dir, "step_summary")
+			cmd := exec.Command("bash", "-e", "-c", compute) // GitHub's default `bash -e {0}`
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "GITHUB_STEP_SUMMARY="+summary)
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the delta step itself failed (covgate exit %d) — rc, the summary and the comment are lost: %v\n%s", code, err, b)
+			}
+			want := fmt.Sprintf("rc=%d", code)
+			if got := strings.TrimSpace(readFile(t, out)); got != want {
+				t.Fatalf("GITHUB_OUTPUT = %q, want %q", got, want)
+			}
+			if !strings.Contains(readFile(t, summary), "delta comment") {
+				t.Error("the step summary lacks the delta comment")
+			}
+			enf := exec.Command("bash", "-e", "-c", strings.ReplaceAll(enforce, "${{ steps.delta.outputs.rc }}", fmt.Sprint(code)))
+			b, err := enf.CombinedOutput()
+			if (err != nil) != (code != 0) {
+				t.Errorf("enforce step with rc=%d: err=%v, want failure=%v\n%s", code, err, code != 0, b)
+			}
+		})
 	}
 }
 
