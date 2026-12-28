@@ -11,6 +11,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `BoardSweepConcurrency.tla` | 149,008 distinct | 3 safety invariants + 3 liveness properties (the #2535 board-pool deadlock class); 3 counterexample regressions (`NEG_NestedAcquire`, `NEG_NoAcquireTimeout`, `NEG_BusyBeltInSweepTx`) that must keep failing |
 
 Run them:
 
@@ -23,6 +24,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_BoardSweepConcurrency.cfg BoardSweepConcurrency
+java -cp tla2tools.jar tlc2.TLC -config NEG_NestedAcquire.cfg BoardSweepConcurrency            # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -67,6 +70,8 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_BoardSweepConcurrency` | 149,008 | 194,000 | 100 |
+  | `MC_BoardSweepConcurrency_NoTimeout` | 149,008 | 194,000 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1239,6 +1244,89 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## BoardSweepConcurrency.tla — the board sweep against one shared connection pool
+
+`SprintBoard.tla` treats a sweep as one atomic `Tick`, so it cannot see the
+#2535 outage: the board reconciler deadlocked its own pgxpool and every board
+API route sharing that pool hung (fixed by #2537, release 0.44.78). This model
+is the resource view of one sweep (coverage audit 2026-12-28, gap 1, §7.2 M1).
+
+**Processes.** `0` is the sweep goroutine: `rc1Reclaims` Begin()s its sweep
+transaction, makes its presence consults inside it, commits, then runs the
+post-commit nudge pass (#2129) and waits for it (`wg.Wait()`). `1..Fanout` are
+the nudge-delivery goroutines: each `stampLadderNudgeTx` Begin()s, consults
+presence (`nudgeOrdinalAnchorTx` → `ladderV3Active` → `ChannelState`), and
+commits. `api` is one board API request that acquires a connection from the
+same pool and releases it.
+
+**State.** `pool` (idle connections), `pc[p]`, `held[p] ⊆ {"tx","q"}` (the
+transaction's connection, and a second connection for a consult made on the
+pool), `api ∈ {idle, want, has, served}`. The per-goroutine acquire deadline is
+abstracted by the **deadline premise** `Stalled`: a timeout fires only when
+the pool is empty and every holder is itself blocked on the pool. The 15s
+deadline outlasts every healthy hold, so a progressing holder always
+releases first.
+
+| Constant | Defense (TRUE in `MC_BoardSweepConcurrency.cfg`) | Go code site |
+|---|---|---|
+| `NudgeThreaded` | the delivery's consult rides its own tx (`txQ{tx}`) | `pkg/board/reconciler.go:3482` (`nudgeOrdinalAnchorTx` → `ladderV3ActiveQ(ctx, txQ{tx}, …)`), reached from `stampLadderNudgeTx`'s Begin at `reconciler.go:3534` / `:3541`; `pkg/board/ladder_v3.go:135` (`ladderV3ActiveQ`) → `pkg/board/presence.go:438` (`ChannelStateQ`) |
+| `BeltThreaded` | the sweep tx's busy-belt veto rides the sweep tx | `pkg/board/reconciler.go:1115` (`decideVictimV2(ctx, txQ{tx}, …)`) → `reconciler.go:1693` (`busyBeltRowVeto(ctx, q, v)`) → `pkg/board/ladder_v3.go:343` → `pkg/board/presence.go:486` (`RowForAssigneeQ`); the sweep tx is `reconciler.go:809`; the sibling in-tx consults are `reconciler.go:964` and `:1050` |
+| `AcquireTimeout` | `NudgeAcquireTimeout` bounds the stamp path's acquires (delivery goroutines only) | `pkg/board/reconciler.go:3532` (`context.WithTimeout(ctx, s.cfg.nudgeAcquireTimeoutOrDefault())`); `pkg/board/board.go:371` (the field), `board.go:491-496` (default 15s). `rc1Reclaims` runs under the reconciler's root context (`reconciler.go:3234`), with no acquire deadline |
+| `Fanout` | — (environment) the delivery concurrency | `pkg/board/reconciler.go:57` (`boardNudgeDeliveryConcurrency = 8`), the semaphore at `reconciler.go:3406`, `wg.Wait()` at `:3457`; `pkg/board/board.go:358` (`NudgeDeliveryConcurrency`) |
+| `MaxConns` | — (environment) the pool size | `api/internal/app/app.go:1800` (`boardCfg.MaxConns = 16`; before #2537 it was pgxpool's default `max(4, NumCPU)`) |
+
+| Check | Kind | The production property it pins | Go code site |
+|---|---|---|---|
+| `PoolConservation` | invariant | every connection is idle in the pool or held by exactly one owner | pgxpool's accounting; `defer tx.Rollback` on every path (`reconciler.go:813`, `:3540`) |
+| `NoHoldAndWait` | invariant | no goroutine waits on the pool while holding a tx from it: the #2535 class | the static check `pkg/lint/txacquire` (`make txacquire-lint`, CI `ci.yml:157`) |
+| `SweepTerminates` | liveness | the sweep's `wg.Wait()` returns | `pkg/board/reconciler.go:3457` |
+| `EverySweepCompletes` | liveness | the sweep returns **and** every delivery stamped its row (none lapsed on a timed-out acquire) | `stampLadderNudgeTx`, `reconciler.go:3531-3566` |
+| `ApiRouteServed` | liveness | a board API route that asks for a connection eventually gets one | the board pool shared by the handlers (`app.go:1800`) |
+
+`MC_BoardSweepConcurrency.cfg` checks the post-#2537 design at the incident's
+ratio (`Fanout = 8`, `MaxConns = 4`) with deadlock checking on:
+149,008 distinct states, no deadlock, every check green. With the consults
+threaded `Timeout` never fires (coverage 0), because no holder ever waits on
+the pool.
+
+Counterexample regressions (`negatives.tsv`; the NEG configs turn deadlock
+checking off so that the wedge shows up as the pinned liveness violation, since
+the lane matches violations by property name):
+
+| Config | Pinned property | Defense removed | What TLC finds |
+|---|---|---|---|
+| `NEG_NestedAcquire` | `EverySweepCompletes` | `NudgeThreaded = FALSE` (pre-#2537 `ChannelState` on the pool inside the stamp tx), `Fanout = 8`, `MaxConns = 4` | sweep commits → 4 deliveries Begin and Consult into `wantQ` (each holds its tx; the pool is empty, `Stalled`) → **Timeout ×4** (three lapse in `begin`, one lapses holding its tx) → the survivors acquire their second connection and stamp → SweepReturns with 4 rows lapsed. `SweepTerminates` and `ApiRouteServed` hold; the deadlock became lost work |
+| `NEG_NoAcquireTimeout` | `ApiRouteServed` | `NEG_NestedAcquire` plus `AcquireTimeout = FALSE`, which is the literal pre-#2537 code (it had neither defense) | ApiRequest → sweep commits → 4 deliveries Begin and Consult into `wantQ` → stutter: the pool is empty forever, the API request is never served (#2535's API-wide hang) |
+| `NEG_BusyBeltInSweepTx` | `SweepTerminates` | `BeltThreaded = FALSE` (`busyBeltRowVeto` → `RowForAssignee` on the pool inside `rc1Reclaims`' tx), `MaxConns = 1`, `Fanout = 0` | ApiRequest → Begin(sweep) → Consult(sweep) into `wantQ` → stutter: the sweep holds the only connection and waits on it |
+
+**Why `NEG_NoAcquireTimeout` removes two defenses.** The acquire timeout is
+a backstop. With the consults threaded it is not load-bearing for any
+property. `MC_BoardSweepConcurrency_NoTimeout.cfg` (`AcquireTimeout = FALSE`, everything else as the MC) passes every check, and the lane enforces that. It matters only when a nested acquire has come
+back, which is the case it was added for ("pool exhaustion from ANY cause",
+`board.go:359-371`). So it is checked against that regression.
+`NEG_NestedAcquire` (timeout armed) keeps `ApiRouteServed` and
+`SweepTerminates` green, because the backstop drains the pool, but it loses
+deliveries. `NEG_NoAcquireTimeout` (no timeout) hangs the API route: that is
+the #2535 outage.
+
+**Modeling choices.** There is one sweep (the lane's finite space; a second
+sweep restarts from the same shape). A finished run stutters explicitly (`Finished`),
+so MC deadlock checking flags only a wedged pool. The
+per-goroutine deadline is the `Stalled` premise above, not a clock. The
+semaphore (`NudgeDeliveryConcurrency`) is folded into `Fanout`, the effective
+concurrency. The quiet-wake lane (`dispatchQuietWakes` / `stampQuietWakeTx`,
+the same shape) is the same model with another `Fanout`. The API is **one request** that arrives at any
+point, not a loop, so every step advances a finite program counter, the graph
+is acyclic apart from the terminal stutter (`Finished`), and weak fairness is
+exact. A looping route under weak fairness admits a spurious lasso: the
+route recycles the one free connection forever while a blocked delivery's
+acquire flickers enabled. The first lane run found exactly that lasso for
+`NEG_NestedAcquire`. pgxpool's FIFO acquire queue (puddle's
+`x/sync/semaphore.Weighted`) excludes it, but strong fairness on every
+acquire, the direct encoding, made TLC's liveness tableau run out of a 4g heap. `StateConstraint`
+is `pool ≤ MaxConns`, a lane formality that prunes nothing: the space is
+finite by construction.
 
 ## Scope notes
 
