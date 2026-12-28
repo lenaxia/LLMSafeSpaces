@@ -106,6 +106,11 @@ The reaper holds the session admission lock (TryLock; a session mid-admission is
 - The outcome counters ride the metrics snapshot and export as `llmsafespaces_durable_asks_total{outcome}`: `TestAsks_OutcomeCountersRideTheMetricsSnapshot`.
 - The reaper W1 window test (`TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow`) is now verified red with the under-lock re-check removed.
 
+## Review r4 fixes (each test verified red without its fix)
+
+- The recovered-answer resume and its re-drive take the session admission lock (bounded by the answer budget; past it the answer is refused retryable and not recorded). The reaper holds the same lock from its re-check through its abort, so its abort can never land on the turn an answer just resumed: `TestAsks_ReaperAbortDoesNotKillAResumedTurn`.
+- `AskToolFinished` read the asking tool part by its PART id, but an ask's ToolRef carries the CALL id (V1: `prt_…` vs the call id), so the part was never found and every answered ask would have been re-surfaced. The closure is now `askToolFinishedFrom` and matches the call id: `TestAskToolFinished_ReadsTheAskingToolPartByCallID`, driven through the fake harness store (completed → answered; running or error → lost; empty ref or missing message → no evidence).
+
 **Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
 
 ---

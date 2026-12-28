@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,5 +191,85 @@ func TestAsks_OutcomeCountersRideTheMetricsSnapshot(t *testing.T) {
 	m := a.Metrics()
 	if m.AsksRecovered != 1 || m.AsksAnsweredAfterRecovery != 1 {
 		t.Fatalf("recovered=%d answered_after_recovery=%d, want 1 and 1", m.AsksRecovered, m.AsksAnsweredAfterRecovery)
+	}
+}
+
+// notFoundAnswerActor answers ANSWER with the harness 404 (the dropped
+// ask), and runs onAbort inside the reaper's interrupt.
+type notFoundAnswerActor struct {
+	countingActor
+	onAbort func()
+}
+
+func (n *notFoundAnswerActor) Act(ctx context.Context, sid string, m *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+	if m.GetAnswerQuestion() != nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("no such question"))
+	}
+	if n.onAbort != nil {
+		n.onAbort()
+	}
+	return n.countingActor.Act(ctx, sid, m)
+}
+
+// Review r4 (W1, the answer-resume arm): the user answers the dropped ask
+// while the reaper's abort is in flight (harness 404 → answerRecovered →
+// resume admits a turn). The resume must wait for the reaper's lock, so
+// the abort can never land on the turn the answer resumed.
+func TestAsks_ReaperAbortDoesNotKillAResumedTurn(t *testing.T) {
+	r := newAskRig(t)
+	n := &notFoundAnswerActor{}
+	r.actor = &n.countingActor
+	a := r.authority(t)
+	a.cfg.Actor = n
+	var mu sync.Mutex
+	resumes := 0
+	a.cfg.AnswerResumer = func(context.Context, string, string, string) error {
+		mu.Lock()
+		resumes++
+		mu.Unlock()
+		return nil
+	}
+	a.cfg.LostAskConfirmSweeps, a.cfg.LostAskConfirmSpan, a.cfg.LostAskRegistrationGrace = 2, time.Millisecond, time.Millisecond
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	a.mu.Lock()
+	a.sessions["ses_a"].busy = true
+	a.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+
+	answered := make(chan error, 1)
+	resumedDuringAbort := -1
+	n.onAbort = func() {
+		go func() {
+			_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+				AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"All MY workspaces"}},
+			}})
+			answered <- err
+		}()
+		time.Sleep(200 * time.Millisecond) // the abort is in flight
+		mu.Lock()
+		resumedDuringAbort = resumes
+		mu.Unlock()
+	}
+	_, _, _ = a.diffPendingLeases(ctx)
+	time.Sleep(5 * time.Millisecond)
+	_, _, _ = a.diffPendingLeases(ctx)
+
+	if resumedDuringAbort != 0 {
+		t.Fatalf("the answer resumed a turn while the reaper's abort was in flight (resumes=%d): the abort lands on it", resumedDuringAbort)
+	}
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("the answer must land once the reaper releases the session: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the answer never landed")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if resumes != 1 {
+		t.Fatalf("resumes = %d, want exactly 1 after the abort", resumes)
 	}
 }

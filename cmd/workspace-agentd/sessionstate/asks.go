@@ -376,6 +376,17 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 		return nil, notSupported("abi.actions.answer_recovered", "no resume seam wired for recovered asks")
 	}
 	text := recoveredAnswerText(in, ans)
+	// TurnLifecycle W1 (#2572, review r4): the resume ADMITS a turn, so it
+	// takes the session admission lock (bounded by the answer budget) and
+	// holds it through the resume. The lost-input reaper holds the same
+	// lock from its re-check through its abort, so its abort can never
+	// land on the turn this answer resumes. Past the bound the answer is
+	// refused retryable and NOT recorded: the card stays answerable.
+	lock := a.sessionLock(sid)
+	if !lockWithin(lock, a.answerBudget()) {
+		return nil, connect.NewError(connect.CodeUnavailable, errText("the session is being stopped or a turn is being admitted; retry the answer"))
+	}
+	defer lock.Unlock()
 	// A2: the answer is durable BEFORE the resume is attempted.
 	a.mu.Lock()
 	if err := a.asks.markAnswered(in.GetId(), text); err != nil {
@@ -462,9 +473,18 @@ func (a *Authority) redriveAnsweredResumes(ctx context.Context) {
 	}
 	a.mu.Unlock()
 	for _, p := range todo {
+		// W1: the re-driven resume admits a turn too — under the session
+		// admission lock, skipped (re-driven at the next reseed) when the
+		// session is held past the bound.
+		lock := a.sessionLock(p.sid)
+		if !lockWithin(lock, a.answerBudget()) {
+			a.logger.Warn("sessionstate: recovered answer re-drive deferred — the session is held; retried at the next reseed", zap.String("input", p.id))
+			continue
+		}
 		rctx, cancel := context.WithTimeout(ctx, a.answerBudget())
 		err := a.cfg.AnswerResumer(rctx, p.sid, RecoveredAnswerResumeID(p.id), p.text)
 		cancel()
+		lock.Unlock()
 		if err != nil {
 			a.logger.Warn("sessionstate: recovered answer re-drive failed — retried at the next reseed", zap.String("input", p.id), zap.Error(err))
 			continue
@@ -600,8 +620,9 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 		}
 		// TurnLifecycle.tla W1 (#2572): hold the session ADMISSION lock
 		// from the re-check through the harness abort and the re-present,
-		// so no turn (the answer-resume, a queued prompt) can be admitted
-		// in the window. A session mid-admission is skipped (next gather).
+		// so no lock-taking admission can start a turn in the window — the
+		// recovered-answer resume and its re-drive take this lock (review
+		// r4), so the abort never lands on the turn an answer resumed. A session mid-admission is skipped (next gather).
 		lock := a.sessionLock(c.sid)
 		if !lock.TryLock() {
 			continue
