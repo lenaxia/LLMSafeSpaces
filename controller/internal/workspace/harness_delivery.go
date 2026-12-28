@@ -109,16 +109,34 @@ func harnessSupervisorSubcommand(ws *v1.Workspace) string {
 // configuration mismatch the operator must resolve on the controller
 // (helm agentdSidecar.enabled) — not something to half-build.
 func (r *WorkspaceReconciler) validateWorkspaceHarness(workspace *v1.Workspace) error {
-	h := workspaceHarness(workspace)
-	d, ok := r.harnessDeliveries()[h]
+	return harnessBuildError(workspaceHarness(workspace), r.harnessDeliveries(), r.AgentdSidecarEnabled)
+}
+
+// podBuildConfigError is a DETERMINISTIC pod-build configuration error:
+// the controller's own configuration (not the cluster, not a transient
+// read) makes this workspace's pod unbuildable, so retrying cannot help
+// until the workspace spec or the controller configuration changes
+// (2026-12-27 57d76dfa: a pi workspace on a sidecar-off controller cycled
+// enterRecovery every 5 minutes forever with no reason surfaced).
+// handleCreating surfaces it as PodBuildFailed and parks instead of
+// entering recovery.
+type podBuildConfigError struct{ msg string }
+
+func (e *podBuildConfigError) Error() string { return e.msg }
+
+// harnessBuildError is the pure buildability check for a harness: nil =
+// buildable; otherwise a *podBuildConfigError naming the missing
+// prerequisite.
+func harnessBuildError(h v1.HarnessType, deliveries map[v1.HarnessType]harnessDeliverySpec, agentdSidecarEnabled bool) error {
+	d, ok := deliveries[h]
 	if !ok {
-		return fmt.Errorf("workspace harness %q has no delivery configured on this controller", h)
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q has no delivery configured on this controller", h)}
 	}
 	if d.Image == "" {
-		return fmt.Errorf("workspace harness %q requires its overlay delivery (--%s-image) configured on this controller", h, h)
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q requires its overlay delivery (--%s-image) configured on this controller", h, h)}
 	}
-	if h == v1.HarnessPi && !r.AgentdSidecarEnabled {
-		return fmt.Errorf("workspace harness %q requires the agentd sidecar topology (supervise-pi is a PID-1 supervisor; set helm agentdSidecar.enabled on this controller)", h)
+	if h == v1.HarnessPi && !agentdSidecarEnabled {
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q requires the agentd sidecar topology (supervise-pi is a PID-1 supervisor; set helm agentdSidecar.enabled on this controller)", h)}
 	}
 	return nil
 }

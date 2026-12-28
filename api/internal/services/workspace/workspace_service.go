@@ -2052,8 +2052,21 @@ func (s *Service) checkWorkspaceLimitRanges(ctx context.Context, crd *v1.Workspa
 
 // podCreateRefusal returns the typed refusal when the controller recorded
 // that the apiserver refused the workspace pod (PodCreateFailed=True),
-// carrying the apiserver's message verbatim; nil otherwise.
+// carrying the apiserver's message verbatim, or that the controller
+// cannot build the pod with its configuration (PodBuildFailed=True —
+// 2026-12-27 57d76dfa: a pi workspace on a sidecar-off controller); nil
+// otherwise. Either way waiting cannot help, so the wait returns at once.
 func podCreateRefusal(crd *v1.Workspace) *apierrors.APIError {
+	for _, c := range crd.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" {
+			return &apierrors.APIError{
+				Type:    apierrors.ErrorTypeValidation,
+				Code:    "workspace_pod_build_failed",
+				Message: "this workspace's pod cannot be built by the platform's controller: " + c.Message,
+				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
+			}
+		}
+	}
 	for _, c := range crd.Status.Conditions {
 		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" {
 			return &apierrors.APIError{
