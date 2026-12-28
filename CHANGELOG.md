@@ -200,6 +200,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Settings: inert instance settings are wired or removed (settings audit S6,
+  F12–F16). A new test asserts every Tier-2 key has a non-test reader
+  outside `pkg/settings` (statically read-only Helm projections excepted,
+  and those must be projected by a `SetHelmOverrides` call).
+  - **Wired (read live):** `workflows.workspaceActivationTimeoutSec`
+    replaces the hard-coded 120s at all three activation sites (workflow
+    run, on-missing-create retry, routine fire). `workflows.maxRunDurationSec`
+    is now a hard deadline on a run's node dispatch: a run that outlives it
+    ends `timed_out` (error code `timed_out`, which regains an emitting
+    path) and counts as a trigger failure. **Behavior change:** runs
+    longer than the default 3600s, which used to run unbounded, now time
+    out; raise the setting (max 86400) if you rely on them.
+    `triggers.cronMinIntervalSec` rejects (400) a cron create/update whose
+    shortest gap between fires is below the floor (existing triggers are
+    not re-checked; the 60s default admits every valid schedule).
+    `triggers.webhookRateLimitPerSec` replaces the hard-coded 10/s (burst
+    = 2× rate) and is read per delivery.
+  - **Removed:** `credentials.autoProvision` (seeding was always
+    unconditional), `workspace.defaultSecurityLevel` (only a metric label;
+    no longer stamped into new or refreshed workspaces — the CRD default
+    `standard` applies) and `workflows.maxNodeOutputBytes` (node output is
+    uncapped by design). Migration 000072 deletes their stored rows.
+  - **`email.*` are Helm-only:** statically read-only projections of the
+    Helm `email` block, pinned on every boot. `PUT` returns 409 even when
+    Helm sets nothing, the admin UI shows "Not configured" for empty
+    values, the seed job writes no rows for them, and migration 000072
+    deletes stored ones (they were never read). The false "restart the
+    API" schema comment is gone.
+  - **Restart-only keys:** `SettingDef.requiresRestart` is set on
+    `credentials.bedrockEnabled` and `devPreview.*`; the admin settings
+    form shows a "Restart required" badge. The Bedrock status panel now
+    says a restart applies the setting instead of "refresh in a moment".
+  - **Rate limiting:** `rateLimiting.defaultLimit` now says it is requests
+    per second per API replica under `token_bucket`; `windowMinutes`
+    says it only applies to the window strategies. The shadowed
+    `api.config.rateLimiting` Helm block, the `rateLimiting` config
+    struct and the `LLMSAFESPACES_RATELIMITING_*` / `LLMSAFESPACES_AUTH_LOCKOUT*`
+    env reads are deleted; the instance settings are the single source
+    (schema defaults cover a settings outage). `SchemaVersion` 22 → 23,
+    canary twins in lockstep.
+
 - `rotate-kek` no longer overwrites a credential that changes while the
   rotation runs (coverage audit L2). The runbook calls the rotation
   zero-downtime, with the API live, but the re-wrap was a blind

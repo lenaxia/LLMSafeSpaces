@@ -16,10 +16,20 @@ package types
 
 import "testing"
 
+// Settings audit S6 amendment: timed_out regained an emitting path (the
+// workflows.maxRunDurationSec deadline, Reconciler.timeoutRun), so only
+// output_oversize stays out of the vocabulary — node outputs remain
+// uncapped (workflows.maxNodeOutputBytes was deleted rather than wired).
 func TestRunErrorCode_Ledger7b_DeadCodesRemoved(t *testing.T) {
-	for _, c := range []string{"timed_out", "output_oversize"} {
+	for _, c := range []string{"output_oversize"} {
 		if ValidRunErrorCode(c) {
 			t.Errorf("%q was removed from the run error-code vocabulary (no emitting path — ledger 7b rationale); it must be invalid", c)
 		}
+	}
+}
+
+func TestRunErrorCode_TimedOutHasEmittingPath(t *testing.T) {
+	if !ValidRunErrorCode(RunErrorCodeTimedOut) || RunErrorCodeTimedOut != "timed_out" {
+		t.Error("timed_out is minted by the run deadline (workflows.maxRunDurationSec) and must be valid")
 	}
 }
