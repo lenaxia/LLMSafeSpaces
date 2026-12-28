@@ -3069,17 +3069,13 @@ func (a *App) Run() error {
 		a.logger.Info("presence watcher started (lane 4b, v3-gated)")
 	}
 
-	// Start instance settings (loads cache from DB).
-	if err := a.instanceSettings.Start(); err != nil {
-		a.logger.Warn("Instance settings failed to start (will use defaults)", "error", err.Error())
-		// Non-fatal: settings will fall back to schema defaults.
-	}
-
-	// Seed instance settings defaults (idempotent).
-	if result, err := settings.Seed(a.ctx, a.services.Database.(*database.Service), a.logger); err != nil {
+	// Seed instance settings defaults (idempotent, may upgrade an
+	// untouched superseded default), THEN load the cache, so the first
+	// reads see the upgraded rows (settings.SeedThenLoad).
+	if result, err := settings.SeedThenLoad(a.ctx, a.services.Database.(*database.Service), a.instanceSettings, a.logger); err != nil {
 		a.logger.Warn("Settings seed failed", "error", err.Error())
 	} else {
-		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "orphaned", len(result.Orphaned))
+		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "upgraded", result.Upgraded, "orphaned", len(result.Orphaned))
 	}
 
 	if err := a.k8sClient.Start(); err != nil {
