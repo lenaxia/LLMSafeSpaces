@@ -101,6 +101,7 @@ type App struct {
 	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
 	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
 	imageBuildReconciler  *buildsvc.Reconciler       // image-factory design §3.5: in-flight build poller / deadline owner
+	imageFactorySel       imageFactorySelection      // image-factory design §3.6: the selected build provider
 	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
 	boardModelProbe       *boardModelProbe           // 2026-12-13 incident: the workspace model health probe (default_model line)
 	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
@@ -202,6 +203,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// than a misleading K8s/DB error, and makes the enforcement unit-testable
 	// without a live cluster (see TestApp_New_FailsWithoutMasterSecret).
 	if err := validateMasterSecret(log); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// Image-factory provider selection (design §3.6) is also pure config
+	// validation, so it runs before any infrastructure: an explicit but
+	// unregistered or invalid imageFactory.provider fails boot here with
+	// the registry's "registered: …" message.
+	imageFactorySel, err := selectImageFactoryProvider(cfg, log)
+	if err != nil {
 		cancel()
 		return nil, err
 	}
@@ -437,26 +448,36 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		})
 	}
 
-	// When workspace.defaultStorageClass is set in the Helm values, pin the
-	// `workspace.defaultStorageClass` instance setting to that value so the
-	// operator's chart-declared choice can't be silently overridden via the
-	// admin UI. Empty (the chart default) leaves the setting admin-mutable
-	// and it falls through to the DB-backed value (schema default "" =
-	// cluster-default StorageClass).
-	if cfg.Workspace.DefaultStorageClass != "" {
-		instanceSettings.SetHelmOverrides(map[string]any{
-			"workspace.defaultStorageClass": cfg.Workspace.DefaultStorageClass,
-		})
-	}
+	// workspace.defaultStorageClass is infrastructure policy (settings
+	// audit S5): a non-empty Helm value pins the setting read-only (PUT
+	// 409) AND is enforced on create — a differing request-body
+	// storageClass is a 422 (workspace_service.go), and the chart renders
+	// webhooks.allowedStorageClassNames to the pin when unset. An unpinned
+	// value stays admin-mutable but is checked at save time against the
+	// cluster (non-existent StorageClass → 422).
+	configureStorageClassPolicy(instanceSettings, cfg.Workspace.DefaultStorageClass, k8sClient.Clientset())
 
 	// S8 (settings audit F22): the upload cap + stream timeout are the
 	// instance settings uploads.maxBytes / uploads.timeoutMs, read per
 	// upload request (and forwarded to agentd on the hop).
 	proxyHandler.SetUploadSettings(instanceSettings)
 
+	// Explicit workspace limits: the cluster caps (Helm
+	// webhooks.maxWorkspace*) bound the resource defaults at save time,
+	// so an admin cannot save a default that makes every create fail.
+	instanceSettings.SetResourceCaps(settings.ResourceCaps{
+		MaxCPUMillicores: cfg.Workspace.MaxCPUMillicores,
+		MaxMemoryMi:      cfg.Workspace.MaxMemoryMi,
+	})
+
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)
+		// 2026-12-27 e845e1d1: refuse at create/refresh a spec the
+		// namespace LimitRange would refuse at pod create.
+		if cs := k8sClient.Clientset(); cs != nil {
+			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+		}
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
@@ -1054,27 +1075,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Catalog rows advance by operator-reviewed seed updates, not
 		// release-train auto-bumping.
 
-		imageRepo := cfg.ImageFactory.ImageRepo
-		if imageRepo == "" {
-			imageRepo = "ghcr.io/lenaxia/llmsafespaces-images/ws"
-		}
-		callbackURL := cfg.ImageFactory.CallbackURL
-		if callbackURL == "" {
-			callbackURL = "/internal/image-factory"
-		}
-		imageFactoryHandler.SetBuildStore(dbSvc, imageRepo, callbackURL)
-
-		// Wire the GH Actions dispatcher via GitHub App (enables image builds).
-		if cfg.ImageFactory.GHDispatcher.AppID != "" && cfg.ImageFactory.GHDispatcher.PrivateKey != "" {
-			imageFactoryHandler.SetDispatcher(
-				handlers.NewGHActionsDispatcher(
-					cfg.ImageFactory.GHDispatcher.AppID,
-					cfg.ImageFactory.GHDispatcher.PrivateKey,
-					cfg.ImageFactory.GHDispatcher.Owner,
-					cfg.ImageFactory.GHDispatcher.Repo,
-					cfg.ImageFactory.GHDispatcher.WorkflowID,
-					cfg.ImageFactory.GHDispatcher.Ref,
-				))
+		// The build provider (design §3.6): selected at the top of New.
+		// The legacy GitHub Actions path is github-runner with a config
+		// synthesized from the legacy keys; without its App credentials,
+		// builds are disabled (POST /configs → 503), as before.
+		imageFactoryHandler.SetBuildStore(dbSvc, imageFactoryCallbackURL(cfg))
+		if imageFactorySel.Provider != nil {
+			imageFactoryHandler.SetProvider(imageFactorySel.Provider)
+			log.Info("image factory provider selected", "provider", imageFactorySel.Provider.Name(), "explicit", imageFactorySel.Explicit)
+		} else if imageFactorySel.Disabled != nil {
+			log.Info("image factory builds disabled", "reason", imageFactorySel.Disabled.Error())
 		}
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
@@ -1087,11 +1097,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			imageFactoryHandler.SetExtensionReviewer(dbSvc)
 		}
 		// Image-factory design §3.5: the build reconciler shares the
-		// handler's build core (provider, explainer, reviewer). It is inert
-		// for a push-only provider without a deadline — today's GitHub
-		// Actions path — so this changes no behavior until a polling or
-		// deadline-enforcing provider is selected.
-		imageBuildReconciler = imageFactoryHandler.BuildService().NewReconciler(dbSvc)
+		// handler's build core (provider, explainer, reviewer). It polls
+		// (codebuild-ecr), enforces the core deadline (github-runner: 45m
+		// since story S3b) and retries multi-arch verifications deferred by
+		// a registry outage. It is inert only for a push-only provider with
+		// no deadline, a shape no registered provider has any more.
+		if svc := imageFactoryHandler.BuildService(); svc != nil {
+			imageBuildReconciler = svc.NewReconciler(dbSvc)
+		}
 		orgsHandler = handlers.NewOrgsHandler(pgOrgStore, svc.GetAuth())
 		// Wire the logger at construction: rollbackOrgCreation logs ORPHAN
 		// ORG rows at alert grade when the best-effort Option B rollback
@@ -1215,6 +1228,8 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			wsSvc.SetCredentialProvisioner(pgStore)
 			wsSvc.SetSecretAutoProvisioner(secretService)
 			wsSvc.SetOrgStore(pgOrgStore)
+			// Explicit workspace limits: per-workspace resizes are audit-logged.
+			wsSvc.SetAuditLogger(pgOrgStore)
 			// Image-factory launch integration (design/0046). Wrap dbSvc
 			// so database.ErrNotFound is translated to the workspace
 			// package's ErrConfigNotLaunchable sentinel — keeps the
@@ -1343,6 +1358,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		log,
 		cfg.Terminal.AllowedOrigins,
 	)
+	if proxyHandler != nil {
+		terminalHandler.SetActivityRecorder(proxyHandler)
+	}
 
 	// Epic 66: Dev Preview handler (authenticated HTTP/WS tunnel to dev servers).
 	// The ProxyHandler implements WorkspacePasswordProvider, so the dev-preview
@@ -1357,6 +1375,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			log,
 			devPreviewConfigFromSettings(ctx, instanceSettings, log),
 		)
+		devPreviewHandler.SetActivityRecorder(proxyHandler)
 	}
 
 	// Epic 66 Phase 1: per-workspace preview origins. Wraps the SAME
@@ -1532,6 +1551,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	} else {
 		adminSessionHandler = handlers.NewAdminSessionHandler(proxyHandler, nil, log)
 	}
+	adminWorkspaceDefaultsHandler := newAdminWorkspaceDefaultsHandler(svc, log)
 
 	var checkoutProvider billing.CheckoutProvider
 	var webhookHandler *handlers.StripeWebhookHandler
@@ -2345,6 +2365,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// route is unregistered and the controller's 404 contract
 			// decodes as an empty board (pre-fix semantics).
 			internalBoardPendingHandler = handlers.NewInternalBoardPendingHandler(boardSvc)
+			// Settings audit S3 / F6: max-active eviction bypasses the
+			// controller's idle veto (explicit Spec.Suspend), so it ranks
+			// candidates by the same pending-work answer itself.
+			if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+				wsSvc.SetBoardPendingReader(boardSvc)
+			}
 			go func() {
 				for {
 					select {
@@ -2669,6 +2695,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		RelayAdminHandler:               relayAdminHandler,
 		PlatformInfoHandler:             platformInfoHandler,
 		AdminSessionHandler:             adminSessionHandler,
+		AdminWorkspaceDefaultsHandler:   adminWorkspaceDefaultsHandler,
 		AuthorityFlipHandler:            handlers.NewAuthorityFlipHandler(proxyHandler, log),
 		PlatformAdminHandler:            platformAdminHandler,
 		InternalOrgStatusHandler:        internalOrgStatusHandler,
@@ -2745,6 +2772,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		wfScheduler:           wfScheduler,
 		boardReconciler:       boardReconciler,
 		imageBuildReconciler:  imageBuildReconciler,
+		imageFactorySel:       imageFactorySel,
 		boardPresenceWatchdog: boardPresenceWatchdog,
 		boardModelProbe:       boardModelProbeInst,
 		boardPool:             boardPool,
@@ -2962,6 +2990,11 @@ func (a *App) Run() error {
 	// at once (logged) when the provider needs no polling or deadline.
 	if a.imageBuildReconciler != nil {
 		go a.imageBuildReconciler.Run(a.ctx)
+	}
+	// Design §3.6 step 5: one non-fatal readiness probe for an explicitly
+	// selected provider (the legacy path keeps today's no-call boot).
+	if sel := a.imageFactorySel; sel.Explicit && sel.Provider != nil {
+		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API

@@ -36,20 +36,23 @@ func register(k Key) Key {
 
 // Workspace settings
 var (
-	KeyWorkspaceDefaultStorageSize       = register(Key{"workspace.defaultStorageSize", "workspace", "15Gi"})
-	KeyWorkspaceDefaultStorageClass      = register(Key{"workspace.defaultStorageClass", "workspace", ""})
-	KeyWorkspaceDefaultImage             = register(Key{"workspace.defaultImage", "workspace", ""})
-	KeyWorkspaceDefaultSecurityLevel     = register(Key{"workspace.defaultSecurityLevel", "workspace", "standard"})
-	KeyWorkspaceDefaultResourcesCPU      = register(Key{"workspace.defaultResources.cpu", "workspace", "500m"})
-	KeyWorkspaceDefaultResourcesMemory   = register(Key{"workspace.defaultResources.memory", "workspace", "1Gi"})
-	KeyWorkspaceAutoSuspendEnabled       = register(Key{"workspace.autoSuspend.enabled", "workspace", true})
-	KeyWorkspaceAutoSuspendIdleTimeout   = register(Key{"workspace.autoSuspend.idleTimeoutMinutes", "workspace", 60})
-	KeyWorkspaceTTLDaysAfterSuspended    = register(Key{"workspace.ttlDaysAfterSuspended", "workspace", 0})
-	KeyWorkspaceDefaultNetworkIngress    = register(Key{"workspace.defaultNetworkAccess.ingress", "workspace", false})
-	KeyWorkspaceDefaultNetworkEgress     = register(Key{"workspace.defaultNetworkAccess.egressDomains", "workspace", []string{}})
-	KeyWorkspaceDefaultMaxActiveSessions = register(Key{"workspace.defaultMaxActiveSessions", "workspace", 5})
-	KeyWorkspaceMaxActivePerUser         = register(Key{"workspace.maxActiveWorkspacesPerUser", "workspace", 10})
-	KeyWorkspaceAllowedExternalDirs      = register(Key{"workspace.allowedExternalDirectories", "workspace", []string{"/tmp/*"}})
+	KeyWorkspaceDefaultStorageSize     = register(Key{"workspace.defaultStorageSize", "workspace", "15Gi"})
+	KeyWorkspaceDefaultStorageClass    = register(Key{"workspace.defaultStorageClass", "workspace", ""})
+	KeyWorkspaceDefaultImage           = register(Key{"workspace.defaultImage", "workspace", ""})
+	KeyWorkspaceDefaultSecurityLevel   = register(Key{"workspace.defaultSecurityLevel", "workspace", "standard"})
+	KeyWorkspaceDefaultResourcesCPU    = register(Key{"workspace.defaultResources.cpu", "workspace", "500m"})
+	KeyWorkspaceDefaultResourcesMemory = register(Key{"workspace.defaultResources.memory", "workspace", "2Gi"})
+	// Explicit maxima (owner decision 2026-12-27): the Kubernetes limits.
+	KeyWorkspaceDefaultResourcesCPULimit    = register(Key{"workspace.defaultResources.cpuLimit", "workspace", "4.0"})
+	KeyWorkspaceDefaultResourcesMemoryLimit = register(Key{"workspace.defaultResources.memoryLimit", "workspace", "16Gi"})
+	KeyWorkspaceAutoSuspendEnabled          = register(Key{"workspace.autoSuspend.enabled", "workspace", true})
+	KeyWorkspaceAutoSuspendIdleTimeout      = register(Key{"workspace.autoSuspend.idleTimeoutMinutes", "workspace", 60})
+	KeyWorkspaceTTLDaysAfterSuspended       = register(Key{"workspace.ttlDaysAfterSuspended", "workspace", 0})
+	KeyWorkspaceDefaultNetworkIngress       = register(Key{"workspace.defaultNetworkAccess.ingress", "workspace", false})
+	KeyWorkspaceDefaultNetworkEgress        = register(Key{"workspace.defaultNetworkAccess.egressDomains", "workspace", []string{}})
+	KeyWorkspaceDefaultMaxActiveSessions    = register(Key{"workspace.defaultMaxActiveSessions", "workspace", 5})
+	KeyWorkspaceMaxActivePerUser            = register(Key{"workspace.maxActiveWorkspacesPerUser", "workspace", 10})
+	KeyWorkspaceAllowedExternalDirs         = register(Key{"workspace.allowedExternalDirectories", "workspace", []string{"/tmp/*"}})
 	// S8 (settings audit F22): the per-user TOTAL workspace quota
 	// (non-deleted workspaces, 429 at create), formerly the env-only
 	// LLMSAFESPACES_MAX_WORKSPACES_PER_USER. 0 = unlimited.

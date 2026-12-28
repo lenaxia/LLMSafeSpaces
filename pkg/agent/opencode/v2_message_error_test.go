@@ -192,3 +192,28 @@ func TestAdapterSendV2_IdleErrorRidesTheSend(t *testing.T) {
 		t.Fatalf("the send must carry the idle record's verbatim reason as provider_error, got %+v", msg.Error)
 	}
 }
+
+// 2026-12-27 aacdc929: a provider POLICY refusal translates to the
+// non-retryable provider_policy_refusal code with the provider's text
+// verbatim — on the step's own error record and on the idle verdict.
+func TestTranslateV2History_PolicyRefusalCarriesTheNonRetryableCode(t *testing.T) {
+	const refusal = "validationException: cyber_policy: This request has been flagged for potentially high-risk cyber activity"
+	for name, history := range map[string]string{
+		"step error record": `{"data":[
+		{"id":"msg_idle","time":{"created":2},"type":"idle","outcome":"failed"},
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],
+		 "finish":"error","error":{"type":"provider.invalid-request","message":"` + refusal + `"}}
+	]}`,
+		"idle verdict only": `{"data":[
+		{"id":"msg_idle","time":{"created":2},"type":"idle","outcome":"failed","error":{"type":"provider.invalid-request","message":"` + refusal + `"}},
+		{"id":"msg_step","time":{"created":1,"completed":1},"type":"assistant","content":[],"finish":"stop"}
+	]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := lastAssistant(t, decodeV2History(t, history))
+			if m.Error == nil || m.Error.Code != session.ErrCodeProviderPolicyRefusal || m.Error.Message != refusal {
+				t.Fatalf("want {%s, the provider text verbatim}, got %+v", session.ErrCodeProviderPolicyRefusal, m.Error)
+			}
+		})
+	}
+}

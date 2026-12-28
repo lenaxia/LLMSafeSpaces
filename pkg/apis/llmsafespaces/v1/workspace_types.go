@@ -40,6 +40,14 @@ const (
 	// automated lifecycle action.
 	AnnotationForceRecycle = "llmsafespaces.dev/force-recycle"
 
+	// AnnotationCustomResources marks a workspace whose
+	// spec.resources were set per-workspace by an owner/admin via
+	// PATCH /workspaces/:id/resources (explicit workspace limits, design
+	// NNNN_2026-12-27). Refresh compute keeps such resources instead of
+	// re-applying the instance defaults; a resize with resetToDefaults
+	// removes the marker. Value "true"; written and read by the API only.
+	AnnotationCustomResources = "llmsafespaces.dev/custom-resources"
+
 	// AnnotationLastActivityAt stores the last user-activity timestamp
 	// (RFC3339). Written by the API service (activity tracker + activate
 	// flow); read by the controller for idle auto-suspend. Lives in
@@ -104,8 +112,16 @@ type WorkspaceEgressRule struct {
 
 // WorkspaceAutoSuspend configures automatic workspace suspension after idle.
 type WorkspaceAutoSuspend struct {
+	// Enabled is serialized WITHOUT omitempty (settings audit F2,
+	// tsk-gusty-shanty-upholds): with omitempty an explicit false was
+	// dropped on the wire and the CRD's structural `default: true`
+	// restored it, so workspace.autoSuspend.enabled=false never took
+	// effect. The default still applies when the whole block (or the
+	// key, for non-Go writers like kubectl manifests) is omitted.
+	// Go writers constructing this struct MUST set Enabled explicitly:
+	// the zero value now means "disabled" on the wire.
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled bool `json:"enabled"`
 	// +kubebuilder:default=86400
 	// +kubebuilder:validation:Minimum=1
 	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
@@ -406,6 +422,13 @@ const (
 	// (marker-less) workspaces — those are backfilled to opencode
 	// instead.
 	WorkspaceConditionHarnessBindingPending WorkspaceConditionType = "HarnessBindingPending"
+	// WorkspaceConditionPodCreateFailed (2026-12-27 e845e1d1 incident):
+	// True when the apiserver REFUSED the workspace pod (admission — a
+	// LimitRange max, a ResourceQuota, a policy webhook), carrying the
+	// apiserver's own message verbatim so the API can return the real
+	// cause instead of a generic workspace_timeout. Flips False once a
+	// pod create succeeds.
+	WorkspaceConditionPodCreateFailed WorkspaceConditionType = "PodCreateFailed"
 	// WorkspaceReasonBindNotPersisted (#2092): the DEGRADED reason on a
 	// True HarnessBindingPending condition — the workspace is not merely
 	// waiting for a choice; bind attempts are FAILING to persist because
@@ -447,14 +470,24 @@ const (
 	// wiring (PI_IMAGE_VOLUME=1).
 	WorkspaceConditionPiVerified WorkspaceConditionType = "PiVerified"
 	// WorkspaceConditionIdleSuspendDeferred (tsk-fuzzy-whistle-recants,
-	// 2026-12-15 b7e9c337) is True while the AUTOMATIC idle-suspend is
-	// vetoed by pending board work (or the board answer is unavailable):
-	// the observable why-not-suspended surface. Reason carries WHY
-	// (PendingBoardWork with the counts in Message, or SourceUnavailable);
-	// the condition is stripped when the board empties and the suspend
-	// proceeds. It never gates the explicit owner suspend — Spec.Suspend
-	// is honored regardless of board state.
+	// 2026-12-15 b7e9c337; settings audit S3) is True while the AUTOMATIC
+	// idle-suspend is deferred past the idle timeout: the observable
+	// why-not-suspended surface. Reason carries WHY (AgentSessionBusy,
+	// PendingBoardWork with the counts in Message, or SourceUnavailable).
+	// LastTransitionTime is the deferral start; a deferral older than the
+	// controller's --idle-suspend-max-deferral suspends anyway. The
+	// condition is stripped when the suspend proceeds or activity resumes.
+	// It never gates the explicit owner suspend.
 	WorkspaceConditionIdleSuspendDeferred WorkspaceConditionType = "IdleSuspendDeferred"
+	// WorkspaceConditionTTLDeletionDeferred (settings audit S2 / F11,
+	// tsk-gusty-shanty-upholds) is True while a Suspended workspace's
+	// elapsed TTL deletion (Terminating deletes the PVC — all workspace
+	// data) is held back because the board still has pending work
+	// targeting it, or the board answer is unavailable. Reasons reuse the
+	// idle-suspend veto's: PendingBoardWork (counts in Message) and
+	// SourceUnavailable. Cleared when the deletion proceeds, the
+	// workspace resumes, or its TTL is removed.
+	WorkspaceConditionTTLDeletionDeferred WorkspaceConditionType = "TTLDeletionDeferred"
 	// WorkspaceConditionBootReady reports the platform boot phase
 	// (design 0051 sidecar migration, step 1): init-fs, bootstrap, and
 	// materialize as executed by the platform containers. False with
@@ -611,12 +644,15 @@ const (
 	ReasonPiVerificationFailed = "PiVerificationFailed"
 	ReasonPiOverlayMissing     = "PiOverlayMissing"
 	ReasonPiVerified           = "PiVerified"
-	// Idle-suspend veto (tsk-fuzzy-whistle-recants): why an idle workspace
-	// at its threshold did NOT suspend. PendingBoardWork carries the
-	// pending row counts in the condition Message; SourceUnavailable is
-	// the fail-toward-defer degradation (counts unknown, suspend deferred).
-	ReasonIdleSuspendDeferredByBoardWork = "PendingBoardWork"
-	ReasonIdleSuspendSourceUnavailable   = "SourceUnavailable"
+	// Idle-suspend deferral (tsk-fuzzy-whistle-recants; settings audit S3):
+	// why an idle workspace past its threshold did NOT suspend.
+	// PendingBoardWork carries the pending row counts in the condition
+	// Message; SourceUnavailable is the fail-toward-defer degradation
+	// (counts unknown); AgentSessionBusy means agentd reports a turn in
+	// flight.
+	ReasonIdleSuspendDeferredByBoardWork   = "PendingBoardWork"
+	ReasonIdleSuspendSourceUnavailable     = "SourceUnavailable"
+	ReasonIdleSuspendDeferredBySessionBusy = "AgentSessionBusy"
 	// Design 0051 sidecar migration step 1: platform boot-phase outcomes
 	// (init-fs / bootstrap / materialize in the platform containers).
 	ReasonPlatformBootFailed = "PlatformBootFailed"

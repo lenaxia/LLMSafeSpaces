@@ -254,9 +254,22 @@ type Config struct {
 	//
 	// Wired via: values.yaml `workspace.defaultStorageClass` → API
 	// ConfigMap `workspace.defaultStorageClass` → this field → app.go
-	// SetHelmOverrides → workspace service Create path.
+	// configureStorageClassPolicy (SetHelmOverrides) → workspace service
+	// Create path, where a differing request-body storageClass is a 422
+	// (settings audit S5).
+	//
+	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
+	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
+	// maximum CPU/memory. Sourced from the SAME Helm values the
+	// controller's validating webhook reads (webhooks.maxWorkspace
+	// {CPUMillicores,MemoryMi} → API ConfigMap workspace.max*), defaulting
+	// to the controller flags' defaults (16000 / 65536) when unset, so the
+	// API rejects create/resize/settings saves above the caps with a clear
+	// 4xx instead of an opaque webhook denial. 0 = uncapped.
 	Workspace struct {
 		DefaultStorageClass string `mapstructure:"defaultStorageClass"`
+		MaxCPUMillicores    int64  `mapstructure:"maxCPUMillicores"`
+		MaxMemoryMi         int64  `mapstructure:"maxMemoryMi"`
 	} `mapstructure:"workspace"`
 
 	// Canary is the epic-71 / 0c production canary (#1312, metrics-only):
@@ -481,16 +494,30 @@ type Config struct {
 		} `mapstructure:"eventbus"`
 	} `mapstructure:"board"`
 
-	// ImageFactory holds the image-factory config (design/0046).
-	// When GHDispatcher.APIToken is empty, image builds are disabled
-	// (POST /configs returns 503). When LLMExplainer.BaseURL is empty,
-	// the failure explainer uses a fallback string.
+	// ImageFactory holds the image-factory config (design/0046; provider
+	// seam: image-factory design §3.6).
+	//
+	// Provider selects the build provider by its registered name
+	// ("github-runner", "codebuild-ecr", …) and Providers holds each
+	// provider's own config subtree; a provider decodes ONLY its own
+	// (imageFactory.providers.<name>), so adding a provider never touches
+	// this struct. An explicit but unregistered or invalid Provider fails
+	// boot. Provider secrets are NOT config: each provider reads its
+	// declared env vars itself (provider.Meta.SecretEnv).
+	//
+	// Legacy keys (Provider unset): ImageRepo, CallbackURL and
+	// GHDispatcher configure "github-runner" exactly as before; without
+	// its GitHub App credentials (env LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) image builds are disabled (POST /configs returns
+	// 503). CallbackURL is also the core's callback base URL for any push
+	// provider. When LLMExplainer.BaseURL is empty, the failure explainer
+	// uses a fallback string.
 	ImageFactory struct {
-		ImageRepo    string `mapstructure:"imageRepo"`
-		CallbackURL  string `mapstructure:"callbackURL"`
+		Provider     string                    `mapstructure:"provider"`
+		Providers    map[string]map[string]any `mapstructure:"providers"`
+		ImageRepo    string                    `mapstructure:"imageRepo"`
+		CallbackURL  string                    `mapstructure:"callbackURL"`
 		GHDispatcher struct {
-			AppID      string `mapstructure:"appId"`
-			PrivateKey string `mapstructure:"privateKey"`
 			Owner      string `mapstructure:"owner"`
 			Repo       string `mapstructure:"repo"`
 			WorkflowID string `mapstructure:"workflowId"`
@@ -625,6 +652,11 @@ func Load(path string) (*Config, error) {
 	// M2: the fallback mode env (chart default migration).
 	_ = v.BindEnv("relayOnlyKeyDelivery.fallbackMode", "LLMSAFESPACES_RELAYONLYKEYDELIVERY_FALLBACK_MODE")
 	v.SetDefault("relayOnlyKeyDelivery.fallbackMode", "migration")
+
+	// Explicit workspace limits: mirror the controller's
+	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
+	v.SetDefault("workspace.maxCPUMillicores", 16000)
+	v.SetDefault("workspace.maxMemoryMi", 65536)
 
 	// Board (design 0067, ruling R6): platform-deploy knobs, chart → env.
 	v.SetDefault("board.enabled", true)
@@ -797,12 +829,9 @@ func validateCanary(config *Config) error {
 // from applyEnvOverrides to keep cyclomatic complexity under the linter
 // threshold.
 func applyImageFactoryEnvOverrides(config *Config) {
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_ID"); v != "" {
-		config.ImageFactory.GHDispatcher.AppID = v
-	}
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY"); v != "" {
-		config.ImageFactory.GHDispatcher.PrivateKey = v
-	}
+	// The GitHub App credentials (LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) are no longer config: the github-runner provider
+	// reads them itself (image-factory design §3.7).
 	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_LLM_KEY"); v != "" {
 		config.ImageFactory.LLMExplainer.APIKey = v
 	}

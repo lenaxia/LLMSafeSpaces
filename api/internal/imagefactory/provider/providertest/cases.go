@@ -174,11 +174,49 @@ func caseBackendFails(t *testing.T, h Harness) {
 	}
 }
 
+// baselineCancelStops cancels a fresh hung build before anything else
+// happens and returns the backend stops that produced: the provider's own
+// answer to "does Cancel reach the backend for a live build?". A provider
+// whose BuildRef carries no backend id (github-runner's "0":
+// workflow_dispatch returns no run id) stops nothing; one with a real id
+// stops exactly that build.
+func baselineCancelStops(t *testing.T, c *core) []string {
+	t.Helper()
+	r := c.mustStart()
+	c.b.Hang(r.handle.BuildID)
+	before := len(c.b.Stops())
+	c.cancel(r)
+	stops := c.b.Stops()[before:]
+	if len(stops) > 1 || (len(stops) == 1 && stops[0] != r.handle.BuildID) {
+		t.Fatalf("Cancel of one live build stopped %v, want at most [%s]", stops, r.handle.BuildID)
+	}
+	if r.handle.Ref == "" && len(stops) != 0 {
+		t.Fatalf("Cancel with an empty Ref reached the backend: %v", stops)
+	}
+	return stops
+}
+
+// wantStopsLikeBaseline asserts a later Cancel of build id (after a
+// deadline or a restart) reaches the backend exactly as the baseline did.
+func wantStopsLikeBaseline(t *testing.T, what string, baseline, got []string, id string) {
+	t.Helper()
+	if len(baseline) == 0 {
+		if len(got) != 0 {
+			t.Fatalf("%s: backend stops %v, but a direct Cancel of a live build stops nothing for this provider", what, got)
+		}
+		return
+	}
+	if len(got) != 1 || got[0] != id {
+		t.Fatalf("%s: backend stops %v, want exactly [%s]", what, got, id)
+	}
+}
+
 func caseHangThenDeadline(t *testing.T, h Harness) {
 	c := newCore(t, h)
 	if c.caps.MaxBuildDuration == 0 {
 		t.Skip("MaxBuildDuration = 0: the core enforces no deadline (push-only: see TestTrace_PushNoDeadlineStaysOpen)")
 	}
+	baseline := baselineCancelStops(t, c)
 	r := c.mustStart()
 	c.b.Hang(r.handle.BuildID)
 	stopsBefore := len(c.b.Stops())
@@ -200,10 +238,7 @@ func caseHangThenDeadline(t *testing.T, h Harness) {
 	if r.cancelCalls != 1 {
 		t.Fatalf("Cancel called again after timing out (%d calls)", r.cancelCalls)
 	}
-	stops := c.b.Stops()[stopsBefore:]
-	if r.handle.Ref != "" && (len(stops) != 1 || stops[0] != r.handle.BuildID) {
-		t.Fatalf("backend stops after deadline = %v, want exactly [%s]", stops, r.handle.BuildID)
-	}
+	wantStopsLikeBaseline(t, "after the deadline", baseline, c.b.Stops()[stopsBefore:], r.handle.BuildID)
 }
 
 func casePushNoDeadlineStaysOpen(t *testing.T, h Harness) {
@@ -495,6 +530,7 @@ func caseCancelThenLateSuccess(t *testing.T, h Harness) {
 
 func caseRestartMidBuild(t *testing.T, h Harness) {
 	c := newCore(t, h)
+	baseline := baselineCancelStops(t, c)
 	done := c.mustStart()
 	canceled := c.mustStart()
 	c.b.Hang(canceled.handle.BuildID)
@@ -507,12 +543,7 @@ func caseRestartMidBuild(t *testing.T, h Harness) {
 	stopsBefore := len(c.b.Stops())
 	c.cancel(canceled)
 	wantState(t, canceled, stCancelled)
-	if canceled.handle.Ref != "" {
-		stops := c.b.Stops()[stopsBefore:]
-		if len(stops) != 1 || stops[0] != canceled.handle.BuildID {
-			t.Fatalf("Cancel after restart reached the backend as %v, want [%s]", stops, canceled.handle.BuildID)
-		}
-	}
+	wantStopsLikeBaseline(t, "Cancel after restart", baseline, c.b.Stops()[stopsBefore:], canceled.handle.BuildID)
 }
 
 func caseCrashBetweenDispatchAndCommit(t *testing.T, h Harness) {

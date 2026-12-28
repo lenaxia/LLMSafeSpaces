@@ -92,6 +92,27 @@ func (h *SettingsHandler) SetAdminSetting(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "setting is managed by Helm; edit the Helm values and upgrade"})
 			return
 		}
+		// Workspace resource rules (limit >= request, cluster caps): the
+		// value is well-formed but semantically refused — a 422 naming the
+		// offending field, the same status create/resize use for the
+		// same rules (design NNNN_2026-12-27_explicit-workspace-limits §2).
+		var resErr *settings.ResourceError
+		if errors.As(err, &resErr) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "field": resErr.Field})
+			return
+		}
+		// Settings audit S5 / F10: a save-time ValueValidator verdict.
+		// Rejected = the value is wrong (422, e.g. "StorageClass not
+		// found"); unavailable = the check could not run (503, nothing
+		// persisted — fail closed).
+		if errors.Is(err, settings.ErrValueRejected) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, settings.ErrValidatorUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+			return
+		}
 		resp := gin.H{"error": err.Error()}
 		// A vocabulary-bounded list (harness.enabled) also carries its
 		// valid values machine-readably, so a caller can self-correct

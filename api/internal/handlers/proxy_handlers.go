@@ -728,15 +728,42 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 	// #1372 (S1): the write rides Act's interrupt verb in the authority
 	// regime (the actor posts the SAME V1 abort route); flag-off keeps
 	// the adapter call.
+	// Design 0081 §3A: an optional body carries the client's view of the
+	// turn this stop targets; agentd refuses a stale one (409) instead of
+	// killing whatever turn is in flight now. An empty body is the legacy
+	// unconditional stop.
+	var pre abortPrecondition
+	if c.Request.Body != nil {
+		raw, rerr := io.ReadAll(io.LimitReader(c.Request.Body, 4096))
+		if rerr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid abort body: " + rerr.Error()})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &pre); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid abort body: " + err.Error()})
+				return
+			}
+		}
+	}
 	var err error
 	abortLog := "AbortSession: adapter abort failed"
 	if h.agentdTerminus.Load() {
 		abortLog = "AbortSession: Act abort failed"
-		err = h.actAbort(c.Request.Context(), wid, sid)
+		err = h.actAbort(c.Request.Context(), wid, sid, pre)
 	} else {
+		// The legacy adapter path cannot check a precondition; it keeps
+		// the unconditional stop (flag-off rollback posture only).
 		err = h.adapter.Abort(c.Request.Context(), "", wid, sid)
 	}
 	if err != nil {
+		var cce *connectCodeError
+		if errors.As(err, &cce) && cce.code == "failed_precondition" {
+			// The view was stale: the targeted turn already ended. Not an
+			// error to log loudly — the client renders "already finished".
+			c.JSON(http.StatusConflict, gin.H{"error": "the turn this stop targeted is no longer in flight", "code": "stale_turn", "detail": cce.msg})
+			return
+		}
 		h.logger.Error(abortLog, err, "workspaceID", wid, "sessionID", sid)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to abort session"})
 		return

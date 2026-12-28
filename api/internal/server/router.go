@@ -197,6 +197,11 @@ type RouterConfig struct {
 	// US-44.11: force-abort a workspace session stuck in activeSess after the
 	// workspace pod was deleted/unreachable.
 	AdminSessionHandler *handlers.AdminSessionHandler
+	// AdminWorkspaceDefaultsHandler serves the admin-only
+	// POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3:
+	// re-stamp current auto-suspend/TTL/CPU/memory defaults onto existing
+	// workspaces). Optional — nil leaves the route unmounted.
+	AdminWorkspaceDefaultsHandler *handlers.AdminWorkspaceDefaultsHandler
 
 	// PlatformAdminHandler handles platform-admin org/user suspension
 	// endpoints (US-43.19, D19/D20). Mounted behind AuthMiddleware + AdminGuard.
@@ -227,7 +232,7 @@ type RouterConfig struct {
 	// cluster-internal GET
 	// /api/v1/internal/workspaces/:workspaceID/board-pending endpoint the
 	// controller polls to drive the idle-suspend BOARD VETO
-	// (tsk-fuzzy-whistle-recants): pending non-terminal rows veto the
+	// (tsk-fuzzy-whistle-recants): pending board rows veto the
 	// AUTOMATIC idle-suspend. Same auth contract as
 	// InternalOrgStatusHandler (mandatory X-Internal-Token, fail-closed 403
 	// when unset). Returns pending-work counts only — never secrets, never
@@ -816,13 +821,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		platformInfo.GET("", cfg.PlatformInfoHandler.GetPlatformInfo)
 	}
 
-	// Admin session recovery routes (US-44.11)
-	if cfg.AdminSessionHandler != nil {
-		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
-		adminSessions.Use(services.GetAuth().AuthMiddleware())
-		adminSessions.Use(middleware.AdminGuard())
-		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
-	}
+	registerAdminWorkspaceRoutes(router, services, cfg)
 
 	// US-69.13: the authority flip gate (park / unpark / in-flight).
 	if cfg.AuthorityFlipHandler != nil {
@@ -1925,6 +1924,7 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	// that function rides the gocyclo 65 ceiling and each new
 	// conditional route tips it.
 	registerWorkspaceMaintenanceRoutes(idGroup, cfg)
+	registerWorkspaceResourceRoutes(idGroup, wsSvc, authSvc)
 
 	idGroup.GET("/status", func(c *gin.Context) {
 		userID := authSvc.GetUserID(c)
@@ -2307,6 +2307,27 @@ func registerHarnessCatalogRoute(router *gin.Engine, services interfaces.Service
 	harnesses := router.Group("/api/v1/harnesses")
 	harnesses.Use(services.GetAuth().AuthMiddleware())
 	harnesses.GET("", h.List)
+}
+
+// registerAdminWorkspaceRoutes mounts the admin-only /api/v1/admin/workspaces
+// surface (both behind AuthMiddleware + AdminGuard; nil handlers stay
+// unmounted):
+//   - US-44.11 session recovery: POST /:workspaceId/sessions/:sessionId/force-abort
+//   - settings audit S2 / F3: POST /apply-defaults — re-stamp the current
+//     auto-suspend/TTL/CPU/memory defaults onto existing workspaces.
+func registerAdminWorkspaceRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig) {
+	if cfg.AdminSessionHandler != nil {
+		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
+		adminSessions.Use(services.GetAuth().AuthMiddleware())
+		adminSessions.Use(middleware.AdminGuard())
+		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
+	}
+	if cfg.AdminWorkspaceDefaultsHandler != nil {
+		adminWorkspaces := router.Group("/api/v1/admin/workspaces")
+		adminWorkspaces.Use(services.GetAuth().AuthMiddleware())
+		adminWorkspaces.Use(middleware.AdminGuard())
+		adminWorkspaces.POST("/apply-defaults", cfg.AdminWorkspaceDefaultsHandler.ApplyDefaults)
+	}
 }
 
 // registerSettingsRoutes adds admin and user settings routes.
@@ -2729,6 +2750,48 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 // recovery (#1601 — owner-only via idGroup's AuthMiddleware +
 // WorkspaceAccessMiddleware; dryRun=true renders report-before-free).
 // Both are optional wirings: absent handlers simply do not register.
+// registerWorkspaceResourceRoutes mounts GET/PATCH /workspaces/:id/resources
+// (explicit workspace limits, design NNNN_2026-12-27): the per-workspace
+// guaranteed + maximum CPU/memory. Owner or org admin (the idGroup's
+// WorkspaceAccessMiddleware + the service's verifyOwner). A resize is
+// bounded by limit >= request and the cluster caps (422 naming the field),
+// written to the CR without restarting the pod (applied on the next pod
+// rebuild), and audit-logged. Extracted for the same gocyclo reason as
+// registerWorkspaceMaintenanceRoutes.
+func registerWorkspaceResourceRoutes(idGroup *gin.RouterGroup, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService) {
+	idGroup.GET("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		res, err := wsSvc.GetWorkspaceResources(c.Request.Context(), userID, c.Param("id"))
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+	idGroup.PATCH("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		var req types.UpdateWorkspaceResourcesRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "request body must be JSON: {memory, memoryLimit, cpu, cpuLimit} or {resetToDefaults: true}"})
+			return
+		}
+		res, err := wsSvc.UpdateWorkspaceResources(c.Request.Context(), userID, c.Param("id"), req)
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+}
+
 func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConfig) {
 	if cfg.AgentReloadHandler != nil {
 		idGroup.POST("/agent/reload", cfg.AgentReloadHandler.Reload)

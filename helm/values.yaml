@@ -271,18 +271,13 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
-  # #2420: workspace pods' build-cache tmpfs CEILING override. The
-  # build-cache emptyDir is MEMORY-backed tmpfs (the disk-backed 8Gi
-  # SizeLimit shape was enforced by kubelet eviction and killed pods
-  # mid-turn), and its SizeLimit is DERIVED min(memoryLimit/4, ceiling)
-  # so cache growth alone can never OOM the pod. This dial overrides the
-  # CEILING only (default 8Gi — the #1758 addendum's bound, kept as the
-  # fleet-wide RAM ceiling); the bound can be LOWERED but never lifted
-  # past the memoryLimit/4 fraction, so the invariant (the build fails
-  # ENOSPC, the pod survives) is not dialable away. Empty keeps the
-  # default. Must parse as a Kubernetes quantity and be positive —
-  # anything else is rejected at controller startup.
-  workspaceBuildCacheSizeLimit: ""
+  # Settings audit S3: ceiling on how long the automatic idle-suspend may
+  # stay deferred once a workspace's idle timeout has passed (busy agent
+  # session, pending board work, or the board answer unavailable). A
+  # deferral older than this suspends anyway; the board resumes the
+  # workspace when it next dispatches. Go duration ("24h", "90m"). Empty
+  # keeps the controller default (24h).
+  idleSuspendMaxDeferral: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag
@@ -755,9 +750,14 @@ workspace:
   # `workspace.defaultStorageClass` instance setting to this value at API
   # boot (SetHelmOverrides). The admin UX will show it disabled with a
   # "Managed by Helm" badge; PUT /admin/settings/workspace.defaultStorageClass
-  # returns 409. When empty (default), the setting stays admin-mutable via
-  # the settings UI/API — falling through to the DB-backed value (schema
-  # default "" = use cluster-default StorageClass).
+  # returns 409. The pin is POLICY, not just a default (settings audit S5):
+  # POST /workspaces with a different `storageClass` returns 422, and when
+  # webhooks.allowedStorageClassNames is unset the chart renders the
+  # admission allow-list to this class (an explicit list must include it,
+  # or the render fails). When empty (default), the setting stays
+  # admin-mutable via the settings UI/API — falling through to the
+  # DB-backed value (schema default "" = use cluster-default StorageClass)
+  # — and a save naming a StorageClass that does not exist returns 422.
   #
   # Set this when the cluster provides a dedicated lower-durability
   # StorageClass for ephemeral workspaces (e.g. Longhorn 2-replica) that
@@ -1355,9 +1355,12 @@ webhooks:
     - "ghcr.io/lenaxia/"
   #
   # allowedStorageClassNames: optional. If non-empty, the
-  # Spec.Storage.StorageClassName must be one of these. Empty means
-  # any StorageClassName is allowed (operator-defined cluster default
-  # always passes; this list constrains user-supplied values).
+  # Spec.Storage.StorageClassName must be one of these on CREATE (and on
+  # an UPDATE that changes it; an unchanged class is grandfathered — the
+  # PVC's class is immutable). Empty StorageClassName (cluster default)
+  # always passes. Unset + workspace.defaultStorageClass pinned → renders
+  # as [<pin>]; unset + no pin → any class allowed. An explicit list
+  # must contain the pin, or the render fails.
   allowedStorageClassNames: []
   #
   # maxWorkspaceStorageGi: maximum requested workspace storage in GiB.
@@ -1448,14 +1451,54 @@ runtimeEnvironments:
 
 # --- Image Factory (custom workspace images, design/0046) ---
 #
-# When ghDispatcher.apiToken is empty, image builds are disabled (POST
-# /configs returns 503). Set all four ghDispatcher fields to enable.
-# The apiToken is a GitHub PAT with `repo` + `workflow` scopes.
+# Builds run on a provider (image-factory design §3): one registered
+# implementation of the build backend + registry. Two shapes:
 #
-# llmExplainer wires the build-failure LLM seam. When empty, the
-# callback handler uses a fallback string. Point at your in-cluster
-# LiteLLM/vLLM instance.
+# 1. Explicit (recommended for new deployments): set `provider` to a
+#    registered name and its config under `providers.<name>`. Each
+#    provider decodes ONLY its own subtree; the chart passes it through
+#    verbatim, so a new provider needs no template change. An unknown
+#    provider name, or an invalid subtree, FAILS API boot with the
+#    registry's message ("… is not a registered provider (registered:
+#    …)"). Provider secrets go in `providerSecretEnv` (or, for
+#    github-runner, ghDispatcher.appCredentials below).
+#
+#      provider: github-runner
+#      providers:
+#        github-runner:
+#          owner: lenaxia                # required
+#          repo: llmsafespaces-images    # required
+#          workflowId: image-build.yml   # required
+#          ref: main                     # default main
+#          imageRepo: ghcr.io/lenaxia/llmsafespaces-images/ws   # default; must equal the workflow's IMAGE_NAME
+#          callbackURL: ""               # optional override of callbackURL below
+#
+# 2. Legacy (provider unset — today's keys, unchanged behavior):
+#    imageRepo, callbackURL and ghDispatcher configure github-runner. Image
+#    builds are disabled (POST /configs returns 503) until
+#    ghDispatcher.appCredentials.secretName names a Secret holding the
+#    GitHub App credentials (a GitHub App, not a PAT; it needs
+#    Actions: write on ghDispatcher.owner/repo).
+#
+# callbackURL is the API's completion endpoint base for push providers
+# (github-runner's workflow POSTs ${callbackURL}/builds/<id>/callback);
+# it must be reachable from the build runner.
+#
+# llmExplainer wires the build-failure LLM seam (any provider). When
+# empty, a fallback string is used. Point at your in-cluster LiteLLM/vLLM
+# instance.
 imageFactory:
+  # Registered provider name ("github-runner", …). "" = legacy keys.
+  provider: ""
+  # Per-provider config, passed through verbatim to
+  # imageFactory.providers in the API config.
+  providers: {}
+  # Provider secrets as env vars from Secrets: a list of
+  # {name, secretName, key}. Each provider reads only the env names it
+  # declares (its README lists them), e.g. for github-runner:
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_ID, secretName: if-gh-app, key: app-id}
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY, secretName: if-gh-app, key: app-private-key}
+  providerSecretEnv: []
   imageRepo: "ghcr.io/lenaxia/llmsafespaces-images/ws"
   callbackURL: "/internal/image-factory"
   ghDispatcher:
@@ -1466,7 +1509,8 @@ imageFactory:
     appCredentials:
       # Name of a Kubernetes Secret containing the GitHub App credentials.
       # The Secret must have keys: app-id, app-private-key.
-      # When empty, image builds are disabled (POST /configs returns 503).
+      # When empty (and provider unset), image builds are disabled
+      # (POST /configs returns 503).
       secretName: ""
       appIdKey: "app-id"
       privateKeyKey: "app-private-key"

@@ -79,7 +79,7 @@ Nine phases. **Suspend** deletes the pod but retains the PVC. **Activate** re-cr
 
 ### Capacity
 
-The number of concurrently Active sessions per workspace is capped (`workspace.defaultMaxActiveSessions`, default 5). Activating a workspace when the cap is reached auto-suspends the oldest active workspace.
+The number of concurrently Active sessions per workspace is capped (`workspace.defaultMaxActiveSessions`, default 5). Separately, the number of Active workspaces per user is capped (`workspace.maxActiveWorkspacesPerUser`, default 10). Activating a workspace at that cap auto-suspends another Active one. Workspaces without board work go first, and the stalest goes first among equals.
 
 ---
 

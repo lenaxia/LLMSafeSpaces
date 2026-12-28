@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, workspaceBuildCacheSizeLimit string, boardPresenceV2Disabled bool) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, idleSuspendMaxDeferral time.Duration) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -91,6 +91,22 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		logger.Info("idle-suspend board veto disabled (--api-service-url unset)")
 	}
 
+	// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits
+	// §3): the one-time legacy-limits backfill + its Creating-phase gate.
+	var explicitLimitsReady func() bool
+	if legacyLimits.Enabled {
+		backfill := &workspace.LegacyLimitsBackfill{
+			Client:    mgr.GetClient(),
+			Reader:    mgr.GetAPIReader(),
+			Namespace: legacyLimits.Namespace,
+			Caps:      legacyLimits.Caps,
+		}
+		if err := mgr.Add(backfill); err != nil {
+			return fmt.Errorf("add legacy-limits backfill: %w", err)
+		}
+		explicitLimitsReady = backfill.Done
+	}
+
 	if err := (&workspace.WorkspaceReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -102,6 +118,7 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		InferenceRelayURL:          inferenceRelayURL,
 		OrgStatusClient:            orgStatusClient,
 		BoardPendingClient:         boardPendingClient,
+		IdleSuspendMaxDeferral:     idleSuspendMaxDeferral,
 		DefaultRuntimeClass:        defaultRuntimeClass,
 		APIServiceURL:              apiServiceURL,
 		APIPublicURL:               apiPublicURL,
@@ -142,8 +159,8 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		RelayStaging: relayStaging,
 		// #1507: 0 keeps the pod_builder default (40s).
 		WorkspaceTerminationGraceSeconds: workspaceTerminationGrace,
-		// #2420: "" keeps the derived default ceiling (8Gi).
-		BuildCacheSizeLimit: workspaceBuildCacheSizeLimit,
+		ExplicitLimitsReady:              explicitLimitsReady,
+		LegacyLimitsCaps:                 legacyLimits.Caps,
 	}).SetupWithManager(mgr); err != nil {
 		logger.Error(err, "unable to create Workspace controller")
 		return err
