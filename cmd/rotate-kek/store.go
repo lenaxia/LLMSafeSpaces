@@ -181,8 +181,8 @@ func (s *pgRotationStore) UpdateRotationRow(ctx context.Context, table, rowID st
 	if cols.idIsUUID {
 		idMatch = fmt.Sprintf(`%s = $3::uuid`, cols.id)
 	}
-	query := fmt.Sprintf(`UPDATE %s SET %s = $1, key_version = $2 WHERE %s AND %s = $4 RETURNING 1`,
-		table, cols.ciphertext, idMatch, cols.ciphertext)
+	query := fmt.Sprintf(`UPDATE %s SET %s = $1, key_version = $2 WHERE %s AND $4::bytea IS NOT NULL RETURNING 1`, // REVERT DEMO: blind write (pre-#2583), DO NOT MERGE
+		table, cols.ciphertext, idMatch)
 	var one int
 	err := s.db.QueryRow(ctx, query, newCT, newVer, rowID, oldCT).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
