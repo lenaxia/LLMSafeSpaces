@@ -116,6 +116,7 @@ func plantLegacyAgentdState(t *testing.T, pvc string) {
 	require.NoError(t, os.Chmod(exch, 0o770))
 	for _, f := range []string{
 		"platform/seq-cursor", "platform/session-subscriptions.json", "platform/pi-delivery/s.jsonl",
+		"platform/pending-asks.json",
 		"exchange/.opencode-board-advances", "exchange/.opencode-board-workers", "exchange/user-payload.md",
 	} {
 		p := filepath.Join(pvc, f)
@@ -137,6 +138,7 @@ func assertLegacyStateMigrated(t *testing.T, pvc string) {
 	assert.Equal(t, os.FileMode(0o770), modeOf(t, filepath.Join(pvc, "platform", "pi-delivery")))
 	for _, f := range []string{
 		"platform/seq-cursor", "platform/session-subscriptions.json", "platform/pi-delivery/s.jsonl",
+		"platform/pending-asks.json",
 		"exchange/.opencode-board-advances", "exchange/.opencode-board-workers",
 	} {
 		assert.Equal(t, os.FileMode(0o660), modeOf(t, filepath.Join(pvc, f)), f)

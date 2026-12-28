@@ -54,6 +54,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // RecoveredMetadataKey marks a re-surfaced ask on the wire
@@ -135,7 +136,10 @@ func (s *askStore) persist() error {
 		return err
 	}
 	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// pkg/agentd/sharedmode: born 0660, a stale temp from the other
+	// mode's uid replaced rather than truncated (the flip-safe rule the
+	// rest of platform/ follows).
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
 	if err != nil {
 		return err
 	}

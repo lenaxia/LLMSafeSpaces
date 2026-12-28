@@ -88,6 +88,22 @@ case "${path}" in
       fi
     fi
     ;;
+  # The pi-restart e2e surfaces (tsk-crimson-tanker-endures), armed by
+  # SMOKE_PI_RESTART_STATE only: the default catalog offering pi
+  # buildable, the session list, and a history carrying both turn
+  # markers. Inert for every other script.
+  */harnesses)
+    [[ -n "${SMOKE_PI_RESTART_STATE:-}" ]] && body='{"enabled":["opencode","pi"],"harnesses":[{"id":"opencode","enabled":true,"locked":true,"buildable":true},{"id":"pi","enabled":true,"locked":false,"buildable":true}]}'
+    ;;
+  */workspaces/smoke/sessions)
+    [[ -n "${SMOKE_PI_RESTART_STATE:-}" ]] && body='[{"id":"smoke"}]'
+    ;;
+  */workspaces/smoke/sessions/smoke/message)
+    if [[ -n "${SMOKE_PI_RESTART_STATE:-}" ]]; then
+      body="[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"text\":\"${MARKER1}\"},{\"type\":\"text\",\"text\":\"${MARKER2}\"}]}]"
+      [[ "${method}" == "POST" ]] && code=200
+    fi
+    ;;
   */session-events) body=$'data: {"type":"session.event","event":{"type":"message.part.updated","kind":"text"}}\n\ndata: {"type":"session.event","event":{"type":"turn.completed"}}\n\n' ;;
   *)
     [[ "${method}" == "POST" ]] && code=201
@@ -129,6 +145,31 @@ printf '%s\n' "$*" >> "${SMOKE_KC_TRACE:-/dev/null}"
 for a in "$@"; do
   if [[ "${a}" == "-" ]]; then cat >/dev/null; break; fi
 done
+# The pi-restart e2e surfaces (tsk-crimson-tanker-endures), armed by
+# SMOKE_PI_RESTART_STATE only (a dir): the controller's verdict
+# ConfigMap, a pod JSON with the agentd native sidecar wired
+# AGENTD_HARNESS=pi, a pod UID that changes once "delete pod" ran, pod
+# phase Running, and mock logs carrying both turn markers.
+# SMOKE_PI_RESTART_VERDICTS overrides the published verdicts.
+if [[ -n "${SMOKE_PI_RESTART_STATE:-}" ]]; then
+  args=" $* "
+  case "${args}" in
+    *" delete pod "*) : > "${SMOKE_PI_RESTART_STATE}/deleted"; exit 0 ;;
+    *"harnesses\.json"*)
+      verdicts='{"opencode":{"buildable":true},"pi":{"buildable":true}}'
+      printf '%s' "${SMOKE_PI_RESTART_VERDICTS:-${verdicts}}"; exit 0 ;;
+    *"{.metadata.uid}"*)
+      # SMOKE_PI_RESTART_SAME_UID pins P4's must-fail: a pod that was
+      # never rebuilt keeps its UID.
+      if [[ -e "${SMOKE_PI_RESTART_STATE}/deleted" && -z "${SMOKE_PI_RESTART_SAME_UID:-}" ]]; then printf 'uid-2'; else printf 'uid-1'; fi
+      exit 0 ;;
+    *" get pod "*"{.status.phase}"*) printf 'Running'; exit 0 ;;
+    *" get pod "*" -o json "*)
+      printf '{"spec":{"initContainers":[{"name":"agentd","restartPolicy":"Always","env":[{"name":"AGENTD_HARNESS","value":"pi"}]}],"containers":[{"name":"workspace","env":[]}]}}'
+      exit 0 ;;
+    *" logs "*) printf 'reply=%s\nreply=%s\n' "${MARKER1:-}" "${MARKER2:-}"; exit 0 ;;
+  esac
+fi
 for a in "$@"; do
   case "${a}" in
     jsonpath='{.status.phase}'*) printf '%s\n' "${SMOKE_PHASE_ANSWER:-Active}"; exit 0 ;;
