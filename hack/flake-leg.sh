@@ -42,9 +42,21 @@
 #   QUOTA_PCT                cpuquota only; default 50
 #   LAG_MS                   netlag only; default 100
 #   TEST_TIMEOUT             -test.timeout for the whole binary; default 170m
-#   FLAKE_OUT                output dir: meta.json, results.jsonl, and
-#                            cpu.stat (cpuquota) / netem.stat (netlag)
-# Exit status: the test binary's.
+#   FLAKE_OUT                output dir: meta.json, results.jsonl,
+#                            cpu.stat (cpuquota) / netem.stat (netlag), and
+#                            harness-error when the harness failed
+#   TEST_FAILURES_GATE       1 (default): a failing test fails the step.
+#                            0: report-only. A failing test is logged and
+#                            tallied by the report job, and the step exits 0.
+#                            The workflow sets 0 on pull_request runs, so
+#                            the lane's own PR is gated on the harness and
+#                            not on the flakes it finds (S10 decision A).
+#
+# Exit status. A harness-integrity failure always exits 2, whatever the
+# gate: the cgroup move failed, the quota never throttled, netem is not on
+# lo, or the leg produced no test verdict (a dead or empty stream).
+# Otherwise it is the test binary's status when TEST_FAILURES_GATE=1, and
+# 0 when TEST_FAILURES_GATE=0.
 set -euo pipefail
 
 : "${LEG_ID:?}" "${LEG_PKG:?}" "${LEG_RUN:?}" "${LEG_TEST_BINARY:?}" "${PROFILE:?}" "${COUNT:?}" "${FLAKE_OUT:?}"
@@ -52,6 +64,10 @@ quota="${QUOTA_PCT:-50}"
 timeout="${TEST_TIMEOUT:-170m}"
 
 mkdir -p "${FLAKE_OUT}"
+harness_err="${FLAKE_OUT}/harness-error"
+rm -f "${harness_err}"
+# harness_fail REASON: record a harness-integrity failure (never a test's).
+harness_fail() { echo "flake-leg: HARNESS: $*" | tee -a "${harness_err}" >&2; }
 printf '{"leg":"%s","profile":"%s"}\n' "${LEG_ID}" "${PROFILE}" >"${FLAKE_OUT}/meta.json"
 
 pkgdir=$(go list -tags=integration -f '{{.Dir}}' "${LEG_PKG}")
@@ -103,7 +119,7 @@ case "${PROFILE}" in
             self="${BASHPID}"
             echo "${self}" | sudo tee "${cg}/cgroup.procs" >/dev/null
             if ! grep -q "flake-leg-$$" /proc/self/cgroup; then
-                echo "flake-leg: failed to enter ${cg} ($(cat /proc/self/cgroup))" >&2
+                harness_fail "failed to enter ${cg} ($(cat /proc/self/cgroup))"
                 exit 2
             fi
             start_hogs 1
@@ -115,8 +131,7 @@ case "${PROFILE}" in
         # Evidence the quota bit: nr_throttled / throttled_usec.
         tee "${FLAKE_OUT}/cpu.stat" <"${cg}/cpu.stat"
         if ! grep -qE '^nr_throttled [1-9]' "${cg}/cpu.stat"; then
-            echo "flake-leg: the cpu quota never throttled — the profile did not apply" >&2
-            [[ "${rc}" -ne 0 ]] || rc=3
+            harness_fail "the cpu quota never throttled — the profile did not apply"
         fi
         ;;
     netlag | netlag-*)
@@ -134,7 +149,11 @@ case "${PROFILE}" in
         sudo tc qdisc replace dev lo root netem delay "${ms}ms" "$((ms / 2))ms"
         trap 'sudo tc qdisc del dev lo root 2>/dev/null || true; stop_hogs' EXIT
         echo "flake-leg: lo qdisc: $(tc qdisc show dev lo)"
-        (run_leg) || rc=$?
+        if ! tc qdisc show dev lo | grep -q "netem.*delay"; then
+            harness_fail "netem delay is not on lo — the profile did not apply"
+        else
+            (run_leg) || rc=$?
+        fi
         tc -s qdisc show dev lo | tee "${FLAKE_OUT}/netem.stat"
         sudo tc qdisc del dev lo root 2>/dev/null || true
         ;;
@@ -143,5 +162,24 @@ case "${PROFILE}" in
         exit 2
         ;;
 esac
+
+# A leg that tested nothing is a harness failure, never a silent pass: no
+# stream, an empty one, or one without a single test verdict (a binary
+# that died at startup, or a -run regex that matches nothing).
+if [[ ! -s "${harness_err}" ]] &&
+    ! jq -e -s 'any(.[]; .Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' \
+        "${results}" >/dev/null 2>&1; then
+    harness_fail "the leg produced no test verdict (dead or empty stream)"
+fi
+
+if [[ -s "${harness_err}" ]]; then
+    echo "flake-leg: ${LEG_ID}/${PROFILE} harness failure (test exit ${rc})"
+    exit 2
+fi
+if [[ "${rc}" -ne 0 && "${TEST_FAILURES_GATE:-1}" == "0" ]]; then
+    echo "flake-leg: ${LEG_ID}/${PROFILE} test exit ${rc}: report-only (TEST_FAILURES_GATE=0); the report job tallies it"
+    echo "::warning title=flake-leg ${LEG_ID}/${PROFILE}::tests failed (exit ${rc}); report-only on this event, see the Flake report job"
+    exit 0
+fi
 echo "flake-leg: ${LEG_ID}/${PROFILE} exit ${rc}"
 exit "${rc}"

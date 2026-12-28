@@ -52,6 +52,25 @@ All runs below are on throwaway PR #2602, against the pre-#2566 `abort_busy_clea
 
 With `-count=5` × 3 profiles, one night gives 15 executions per test, so any single failure is 10% or more. The window makes the rate meaningful for tests that fail rarely: 14 nights give about 210 executions, so 1% is about 2 failures. Tonight's tallies are shown next to the window figures.
 
+### PR runs gate on harness integrity only (orchestrator decision A)
+
+The first full 21-cell run of this PR (run 52182047509, head 955509653) found two suites that fail under `netlag`. Both are filed as #2621.
+
+| Cell | Failed | Failure |
+|---|---|---|
+| `origin-e2e/netlag` | 61/65 | `require.NotEmpty(toolResults)` read once, right after `SessionSend` |
+| `origin-plugin/netlag` | 6/15 | stub `send_message` never called within 30s |
+
+The other 19 cells were green. Under "a red cell is the flake signal", the detector would have blocked its own landing on the flakes it exists to find. So `TEST_FAILURES_GATE` was added to `hack/flake-leg.sh`, and the workflow sets it to `0` on `pull_request` only.
+
+- **A harness-integrity failure always exits 2, under either gate.** It is recorded in `harness-error` in the cell's artifact. The cases are:
+  - the cgroup move failed;
+  - `nr_throttled` stayed 0;
+  - no netem `delay` qdisc on `lo`;
+  - the stream has no test verdict (dead, empty, crashed at startup, or a `-run` matching nothing).
+- **A test failure** exits with the binary's status when gated. When report-only, it exits 0 with a `::warning`. The stream keeps the fail verdict, so the report job still tallies it.
+- **Scheduled and dispatched runs** keep the gate on and file issues as before.
+
 ### Other decisions
 
 - Go decides, bash gathers (the runwatchdog pattern). All counting lives in `pkg/flakereport`, and the scripts only run the binary and call `gh`.
@@ -80,7 +99,12 @@ None. Mode A of #2566 could not be reproduced by any profile without editing the
 - **Report and issue (AC2).** The report job of that run published `5/15 33.3% **yes**` for `TestIntegration1722_AbortedLongToolSettlesBusy`, and its `flaky.tsv` lists the test (DRY_RUN on a PR).
   - Running `hack/flake-issues.sh` live on that artifact opened #2606 (label `flaky-test`). A second run commented on #2606 instead of opening a duplicate.
   - #2606 was then closed as a demonstration.
-- **Control.** This PR's own run executes all 21 cells with the fixed test; it is linked from the PR.
+- **Control.** This PR's first full run (52182047509) executes all 21 cells with the fixed #1722 test: 19 green, plus the two #2621 cells above.
+- `go test -run Flake ./tests/ghaworkflows/` also covers the gate.
+  - `TestFlakeLeg_ReportOnlyGateStillCapturesFailures` checks that report-only exits 0, emits a warning, and keeps the fail verdict in the stream.
+  - `TestFlakeLeg_DeadLegIsAHarnessFailureUnderEitherGate` checks three dead-leg shapes × both gates → exit 2.
+  - The wiring test pins `TEST_FAILURES_GATE` to `pull_request`.
+  - Both new tests fail against the previous `flake-leg.sh`.
 
 ## Next Steps
 

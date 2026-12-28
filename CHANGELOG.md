@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nightly flake lane for the real-binary integration legs
   (`flake-nightly.yml`). Every Go leg of the origin-plugin freeze pin
-  runs `-count=5` under `GOMAXPROCS=1`, and again with a cgroup CPU
-  quota. Per-test failure rates over a 14-night window are published to
-  the run summary and the `flake-summary` artifact. A test above 1%
-  gets a `flaky-test` issue.
+  runs `-count=5` under `GOMAXPROCS=1`, again with a cgroup CPU quota,
+  and again with 100ms of loopback latency. Per-test failure rates over a
+  14-night window are published to the run summary and the
+  `flake-summary` artifact. A test above 1% gets a `flaky-test` issue.
+  Scheduled runs fail on a failing test. Pull-request runs of the lane
+  fail only when the harness itself breaks; test failures there are
+  reported, not gating.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /

@@ -28,9 +28,14 @@ name: Flake nightly (real-binary legs)
 # real-binary leg there fails that test until it is added here. Not
 # here: LEG 5 (a shell contract script) and the #2480 Playwright cell.
 #
-# Leg jobs fail when a test fails, so a red run here IS the flake signal.
-# The issues are the durable record. Pull-request runs (this lane's own
-# files changed) execute the full matrix but file no issues (DRY_RUN).
+# On scheduled and dispatched runs, leg jobs fail when a test fails, so a
+# red night IS the flake signal. The issues are the durable record.
+# Pull-request runs (this lane's own files changed) execute the full
+# matrix, but a cell fails there only on HARNESS INTEGRITY: the cgroup
+# move failed, the quota never throttled, netem is not on lo, or the leg
+# produced no test verdict. A failing test is a warning plus a row in the
+# report, and no issue is filed (DRY_RUN). The lane's findings (e.g.
+# #2621) must not block its own PRs (TEST_FAILURES_GATE, hack/flake-leg.sh).
 
 on:
   schedule:
@@ -139,6 +144,7 @@ jobs:
           LEG_TEST_BINARY: ${{ runner.temp }}/leg.test
           PROFILE: ${{ matrix.profile }}
           FLAKE_OUT: ${{ runner.temp }}/flake-out
+          TEST_FAILURES_GATE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
         run: |
           case "${PROFILE}" in
             cpuquota) extra=", cpu.max ${QUOTA_PCT}% + 1 in-group busy loop" ;;

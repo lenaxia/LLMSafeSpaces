@@ -142,6 +142,17 @@ func TestFlakeNightly_Wiring(t *testing.T) {
 	if !sawReport || !sawIssues {
 		t.Errorf("report job: flakereport step %v, issues step %v", sawReport, sawIssues)
 	}
+	// S10 decision A: a PR run of the lane gates on harness integrity only;
+	// scheduled and dispatched runs stay red on a failing test.
+	var gate string
+	for _, st := range fl.Jobs["legs"].Steps {
+		if strings.Contains(st.Run, "bash hack/flake-leg.sh") {
+			gate = st.Env["TEST_FAILURES_GATE"]
+		}
+	}
+	if gate != "${{ github.event_name == 'pull_request' && '0' || '1' }}" {
+		t.Errorf("the leg step's TEST_FAILURES_GATE must be 0 on pull_request only, got %q", gate)
+	}
 }
 
 // fakeTestBinary stands in for a compiled `go test -c` binary: it records
@@ -159,30 +170,105 @@ echo "FAIL"
 exit 1
 `
 
-func TestFlakeLeg_RunsCountUnderGOMAXPROCS1AndCapturesStream(t *testing.T) {
+// runFlakeLeg runs hack/flake-leg.sh (profile gomaxprocs1, -count=3)
+// against a fake test binary. gate "" leaves TEST_FAILURES_GATE unset.
+func runFlakeLeg(t *testing.T, bin, out, logp, gate string) (string, int) {
+	t.Helper()
 	for _, tool := range []string{"bash", "jq", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " not available")
 		}
 	}
 	root := repoRoot(t)
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "leg.test")
-	if err := os.WriteFile(bin, []byte(fakeTestBinary), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(dir, "out")
-	logp := filepath.Join(dir, "bin.log")
 	cmd := exec.Command("bash", filepath.Join(root, "hack/flake-leg.sh"))
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(),
 		"LEG_ID=fake", "LEG_PKG=./pkg/flakereport/", "LEG_RUN=TestFake",
 		"LEG_TEST_BINARY="+bin, "PROFILE=gomaxprocs1", "COUNT=3",
-		"FLAKE_OUT="+out, "FAKE_BIN_LOG="+logp, "GOMAXPROCS=",
+		"FLAKE_OUT="+out, "FAKE_BIN_LOG="+logp, "GOMAXPROCS=", "TEST_FAILURES_GATE=",
 	)
+	if gate != "" {
+		cmd.Env = append(cmd.Env, "TEST_FAILURES_GATE="+gate)
+	}
 	o, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatalf("a failing leg must exit non-zero\n%s", o)
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("flake-leg.sh: %v\n%s", err, o)
+	}
+	return string(o), code
+}
+
+func writeFakeBinary(t *testing.T, dir, script string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "leg.test")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// TestFlakeLeg_ReportOnlyGateStillCapturesFailures — TEST_FAILURES_GATE=0
+// (pull_request runs): a failing test exits 0 with a warning, and the
+// stream still carries the fail verdict for the report job.
+func TestFlakeLeg_ReportOnlyGateStillCapturesFailures(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakeBinary(t, dir, fakeTestBinary)
+	out := filepath.Join(dir, "out")
+	o, code := runFlakeLeg(t, bin, out, filepath.Join(dir, "bin.log"), "0")
+	if code != 0 {
+		t.Fatalf("report-only: a test failure must not fail the step, got exit %d\n%s", code, o)
+	}
+	if !strings.Contains(o, "::warning") || !strings.Contains(o, "report-only") {
+		t.Errorf("report-only: the test failure must be surfaced as a warning:\n%s", o)
+	}
+	res, _ := os.ReadFile(filepath.Join(out, "results.jsonl"))
+	if !strings.Contains(string(res), `"Action":"fail","Package":"github.com/lenaxia/llmsafespaces/pkg/flakereport","Test":"TestFake"`) {
+		t.Errorf("report-only: the fail verdict must still be in the stream:\n%s", res)
+	}
+	if _, err := os.Stat(filepath.Join(out, "harness-error")); err == nil {
+		t.Error("a test failure is not a harness failure")
+	}
+}
+
+// TestFlakeLeg_DeadLegIsAHarnessFailureUnderEitherGate — a leg that emits
+// no test verdict (died at startup, or a -run that matches nothing) fails
+// the step with exit 2 even in report-only mode.
+func TestFlakeLeg_DeadLegIsAHarnessFailureUnderEitherGate(t *testing.T) {
+	cases := map[string]string{
+		"silent exit 0":  "#!/usr/bin/env bash\nexit 0\n",
+		"crash exit 2":   "#!/usr/bin/env bash\necho 'fatal error: out of memory' >&2\nexit 2\n",
+		"no tests match": "#!/usr/bin/env bash\necho 'testing: warning: no tests to run'\necho PASS\nexit 0\n",
+	}
+	for name, script := range cases {
+		for _, gate := range []string{"0", "1"} {
+			t.Run(name+"/gate="+gate, func(t *testing.T) {
+				dir := t.TempDir()
+				bin := writeFakeBinary(t, dir, script)
+				out := filepath.Join(dir, "out")
+				o, code := runFlakeLeg(t, bin, out, filepath.Join(dir, "bin.log"), gate)
+				if code != 2 {
+					t.Fatalf("a dead leg must exit 2 (harness), got %d\n%s", code, o)
+				}
+				herr, err := os.ReadFile(filepath.Join(out, "harness-error"))
+				if err != nil || !strings.Contains(string(herr), "no test verdict") {
+					t.Errorf("harness-error must name the dead stream, got %q (%v)", herr, err)
+				}
+			})
+		}
+	}
+}
+
+func TestFlakeLeg_RunsCountUnderGOMAXPROCS1AndCapturesStream(t *testing.T) {
+	root := repoRoot(t)
+	dir := t.TempDir()
+	bin := writeFakeBinary(t, dir, fakeTestBinary)
+	out := filepath.Join(dir, "out")
+	logp := filepath.Join(dir, "bin.log")
+	o, code := runFlakeLeg(t, bin, out, logp, "")
+	if code != 1 {
+		t.Fatalf("a failing leg must exit with the test binary's status (1) when gated, got %d\n%s", code, o)
 	}
 	calls, _ := os.ReadFile(logp)
 	c := string(calls)
@@ -202,7 +288,7 @@ func TestFlakeLeg_RunsCountUnderGOMAXPROCS1AndCapturesStream(t *testing.T) {
 	if !strings.Contains(string(res), `"Action":"fail","Package":"github.com/lenaxia/llmsafespaces/pkg/flakereport","Test":"TestFake"`) {
 		t.Errorf("no fail verdict in the stream:\n%s", res)
 	}
-	if !strings.Contains(string(o), "fake_test.go:1: boom") {
+	if !strings.Contains(o, "fake_test.go:1: boom") {
 		t.Errorf("the readable test output must reach the job log:\n%s", o)
 	}
 }
