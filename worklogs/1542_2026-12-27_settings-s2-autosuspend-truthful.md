@@ -141,4 +141,4 @@ None. Environment notes:
 - controller/internal/workspace/phase_suspend.go, constants.go, ttl_board_gate.go (new), ttl_board_gate_test.go (new), autosuspend_envtest_test.go (new)
 - frontend/src/api/settings.ts, frontend/src/pages/AdminSettingsPage.tsx, AdminSettingsPage.test.tsx
 - .github/workflows/envtest.yml
-- worklogs/NNNN_2026-12-27_settings-s2-autosuspend-truthful.md
+- worklogs/1542_2026-12-27_settings-s2-autosuspend-truthful.md

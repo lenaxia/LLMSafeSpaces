@@ -127,4 +127,4 @@ Green:
 - `api/internal/app/app.go`, `api/internal/server/router.go`
 - `helm/templates/controller-deployment.yaml`, `helm/values.yaml`, `helm/idle_suspend_chart_test.go` (new)
 - `docs/architecture/lifecycle.md`, `docs/architecture/components.md`, `docs/getting-started/concepts.md`
-- `worklogs/NNNN_2026-12-27_idle-timer-busy-veto-bounded.md`
+- `worklogs/1539_2026-12-27_idle-timer-busy-veto-bounded.md`
