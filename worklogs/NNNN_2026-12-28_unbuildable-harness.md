@@ -91,8 +91,49 @@ Local Go builds and tests were **not run**: free space on `/` stayed between 31G
 
 - The workspace `57d76dfa` itself needs no manual action beyond the deploy: it converges to PodBuildFailed on the first reconcile after its backoff elapses, and `sessions/new` then returns the 422. Fixing it for real is an operator decision (enable the agentd sidecar on ops-prod, or recreate the workspace on opencode).
 - The published verdicts are not refreshed while the controller runs; none of their inputs can change without a restart.
-- origin/main did not compile when this branch was cut (`controller/internal/workspace/ttl_board_gate.go`, fixed by #2634). CI on this PR is red until #2634 lands; this PR does not include that fix.
 
 ## Error code (agreed with the workspace orchestrator)
 
 One code for every "this harness cannot be built" answer: `workspace_harness_unbuildable` (422). It covers the create/bind refusal and the sessions/new PodBuildFailed path, with the controller's message verbatim on the latter. #2647 (workspace) rebases onto this PR and owns no ConfigMap or checks of its own.
+
+## Review r1 fixes
+
+- The verdict read's fail-open degrade is observable: `llmsafespaces_harness_buildability_read_fallback_total` ticks on every failed read (asserted in `TestHarnessBuildability_ReadErrorFailsOpen`).
+- `recordPodBuildFailed` decrements `WorkspacesInRecovery` only after the status write lands, matching `enterRecovery`'s ordering, so a conflicted write cannot Dec twice: `TestReconcile_Creating_UnbuildableHarness_RecoveryGaugeDecsOnceAcrossAConflict`.
+
+## Blockers
+
+None.
+
+## Next Steps
+
+- #2647 (workspace) rebases onto this PR. It owns no ConfigMap or checks of its own.
+- Workspace 57d76dfa converges to PodBuildFailed after deploy. Fixing it is an operator decision: enable the agentd sidecar, or recreate the workspace on opencode.
+
+## Files Modified
+
+- `api/internal/app/app.go`
+- `api/internal/handlers/harnesses.go`
+- `api/internal/handlers/harnesses_test.go`
+- `api/internal/services/workspace/harness_binding.go`
+- `api/internal/services/workspace/harness_buildability.go`
+- `api/internal/services/workspace/harness_buildability_test.go`
+- `api/internal/services/workspace/workspace_service.go`
+- `cmd/workspace-agentd/mcp_harness_tools.go`
+- `controller/internal/workspace/harness_capabilities.go`
+- `controller/internal/workspace/harness_delivery.go`
+- `controller/internal/workspace/phase_creating.go`
+- `controller/internal/workspace/pod_build_failed_test.go`
+- `controller/main.go`
+- `controller/watch_namespaces.go`
+- `frontend/src/api/harnesses.ts`
+- `frontend/src/components/platform-admin/HarnessesControl.test.tsx`
+- `frontend/src/components/platform-admin/HarnessesControl.tsx`
+- `helm/chart_test.go`
+- `helm/harness_capabilities_chart_test.go`
+- `helm/templates/controller-deployment.yaml`
+- `helm/templates/rbac.yaml`
+- `pkg/apis/llmsafespaces/v1/workspace_types.go`
+- `pkg/types/harness_buildability.go`
+- `pkg/types/workspace.go`
+- `worklogs/NNNN_2026-12-28_unbuildable-harness.md`

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -105,7 +106,10 @@ func TestHarnessBuildability_ReadErrorFailsOpen(t *testing.T) {
 		return nil, errors.New("configmaps is forbidden")
 	})
 	ctx := context.Background()
+	before := testutil.ToFloat64(harnessBuildabilityReadFallbackTotal)
 	assert.Equal(t, []string{"opencode", "pi"}, f.svc.EnabledHarnesses(ctx))
+	assert.Greater(t, testutil.ToFloat64(harnessBuildabilityReadFallbackTotal), before,
+		"the fail-open degrade must be observable (the counter the alert rides), never log-only")
 	for _, h := range f.svc.HarnessCatalog(ctx).Harnesses {
 		assert.True(t, h.Buildable, h.ID)
 	}

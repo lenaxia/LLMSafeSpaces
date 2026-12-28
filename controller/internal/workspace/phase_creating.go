@@ -612,15 +612,18 @@ func (r *WorkspaceReconciler) recordPodBuildFailed(ctx context.Context, ws *v1.W
 	logger.Info("Workspace pod cannot be built with this controller's configuration; surfacing on status and parking (no retry until the spec or controller configuration changes)", "message", msg)
 	r.setCondition(ws, v1.WorkspaceConditionPodBuildFailed, "True", v1.ReasonPodBuildConfigurationError, msg)
 	ws.Status.Message = statusMsg
-	if ws.Status.ConsecutiveFailures > 0 {
-		// The recovery episode ends here (parked, not recovering): keep
-		// the in-recovery gauge balanced with enterRecovery's Inc.
-		metrics.WorkspacesInRecovery.Dec()
-	}
+	endsRecoveryEpisode := ws.Status.ConsecutiveFailures > 0
 	clearRecoveryState(ws)
 	if err := r.Status().Update(ctx, ws); err != nil {
 		recordStatusUpdateConflictOnError("handleCreating_pod_build_failed", err)
 		return ctrl.Result{}, err
+	}
+	if endsRecoveryEpisode {
+		// The recovery episode ends here (parked, not recovering): keep
+		// the in-recovery gauge balanced with enterRecovery's Inc. AFTER
+		// the write (enterRecovery's own ordering): a conflicted write
+		// re-reads ConsecutiveFailures > 0 next pass and must not Dec twice.
+		metrics.WorkspacesInRecovery.Dec()
 	}
 	if r.Recorder != nil {
 		r.Recorder.Eventf(ws, corev1.EventTypeWarning, string(v1.ReasonPodBuildConfigurationError), "%s", msg)

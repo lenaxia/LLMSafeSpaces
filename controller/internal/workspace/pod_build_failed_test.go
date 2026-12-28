@@ -10,17 +10,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/lenaxia/llmsafespaces/controller/internal/metrics"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -291,4 +294,37 @@ func TestHarnessCapabilityNamespaces(t *testing.T) {
 	assert.Equal(t, []string{"a", "ws"}, HarnessCapabilityNamespaces([]string{"ws", "a", "ws"}, "ws", "rel"))
 	assert.Equal(t, []string{"ws"}, HarnessCapabilityNamespaces(nil, "ws", "rel"))
 	assert.Equal(t, []string{"rel"}, HarnessCapabilityNamespaces(nil, "", "rel"))
+}
+
+// Review r1: the parked exit from a recovery episode decrements the
+// in-recovery gauge only once the status write lands. A conflicted write
+// re-reads ConsecutiveFailures > 0 on the next pass; decrementing before
+// the write would Dec twice for one enterRecovery Inc.
+func TestReconcile_Creating_UnbuildableHarness_RecoveryGaugeDecsOnceAcrossAConflict(t *testing.T) {
+	ws, objs := piBuildFixture(t, "ws-pi-conflict")
+	past := metav1.NewTime(time.Now().Add(-time.Minute))
+	ws.Status.ConsecutiveFailures = 3
+	ws.Status.LastFailureClass = string(FailureClassConfiguration)
+	ws.Status.LastFailureAt = &past
+	ws.Status.NextRetryAt = &past
+	failed := false
+	funcs := interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if _, ok := obj.(*v1.Workspace); ok && sub == "status" && !failed {
+				failed = true
+				return apierrors.NewConflict(schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"}, obj.GetName(), errors.New("the object has been modified"))
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	}
+	r, _ := reconcilerWithInterceptor(t, funcs, append(objs, ws)...)
+	before := testutil.ToFloat64(metrics.WorkspacesInRecovery)
+
+	_, err := r.Reconcile(context.Background(), reqFor(ws.Name, "default"))
+	require.Error(t, err, "the first write conflicts")
+	_, err = r.Reconcile(context.Background(), reqFor(ws.Name, "default"))
+	require.NoError(t, err)
+
+	assert.Equal(t, before-1, testutil.ToFloat64(metrics.WorkspacesInRecovery),
+		"one recovery episode ends: exactly one Dec, even across a conflicted write")
 }

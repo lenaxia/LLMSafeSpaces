@@ -74,6 +74,7 @@ func (s *Service) harnessBuildVerdicts(ctx context.Context) map[string]types.Har
 	}
 	v, err := s.harnessBuildability(ctx, ns)
 	if err != nil {
+		countHarnessBuildabilityReadFallback()
 		s.logger.Warn("harness buildability read failed; treating every harness as buildable (the controller surfaces any pod-build failure)", "error", err.Error())
 		return nil
 	}
