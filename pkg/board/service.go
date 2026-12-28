@@ -522,11 +522,29 @@ func (s *Service) q() Queryer { return poolQ{s.store.pool} }
 // requireOwner enforces R7 (user-level boards): manager actions belong to
 // the owning user. The engine paths (claim/lease/reconcile) never call
 // this — they are ownership-agnostic by construction (§4.7).
-func requireOwner(actor Actor, userID string) error {
+//
+// A foreign row answers the SAME 404 an unscoped miss of the caller's
+// own ref answers (item + the identifier the caller sent, no
+// suggestions — unscoped misses suggest nothing, scopeCandidates fails
+// closed): existence hiding, matching every other foreign-resource
+// route. Pre-fix this was a 403 GuardAuthz, which confirmed to any
+// authenticated caller that a guessed epic/task id exists (authz matrix
+// finding, coverage S5 / PR #2644). item is "project" | "epic" | "task"
+// — the kind the caller addressed, never the project it resolved through.
+func requireOwner(actor Actor, userID, item, ref string) error {
 	if actor.UserID == "" || actor.UserID != userID {
-		return &GuardError{Code: GuardAuthz, Detail: "board actions belong to the owning user (ruling R7)"}
+		return ForeignNotFound(item, ref)
 	}
 	return nil
+}
+
+// ForeignNotFound is the existence-hiding refusal for a row the caller
+// does not own: exactly the error an UNSCOPED miss of the same ref
+// produces (suggestTop3 over no candidates — the same empty, non-nil
+// list, so the rendered body is byte-identical). The single source for
+// the service guard and the REST read perimeter.
+func ForeignNotFound(item, ref string) *NotFoundError {
+	return &NotFoundError{Item: item, Identifier: ref, Suggestions: suggestTop3(ref, nil)}
 }
 
 // requireManagerAction enforces the #1747 manager-action scope on the
@@ -749,7 +767,7 @@ func (s *Service) UpdateProject(ctx context.Context, actor Actor, projectID, sho
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	// #1837 P1b: caps + corruption heuristics on name AND tags. Write
@@ -847,7 +865,7 @@ func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, dest
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", projectID); err != nil {
 		return nil, err
 	}
 	if destWorkspaceID == "" {
@@ -996,7 +1014,7 @@ func (s *Service) projectLifecycle(ctx context.Context, actor Actor, projectID, 
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1036,7 +1054,7 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1135,7 +1153,7 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1213,6 +1231,17 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 func (s *Service) EpicActivate(ctx context.Context, actor Actor, epicID, shortIDOrID string, ackInactiveDeps bool, requestID string) (*Epic, error) {
 	e, err := s.store.resolveEpic(ctx, s.q(), "", pick(epicID, shortIDOrID))
 	if err != nil {
+		return nil, err
+	}
+	// Ownership FIRST (authz matrix finding, PR #2644): the inactive-deps
+	// 409 below previously answered a foreign epic before epicLifecycle's
+	// owner check ran — a state oracle on someone else's board. A foreign
+	// epic is the plain 404 a miss is.
+	ep, err := s.store.resolveProject(ctx, s.q(), "", e.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOwner(actor, ep.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if !ackInactiveDeps {
@@ -1306,7 +1335,7 @@ func (s *Service) epicLifecycle(ctx context.Context, actor Actor, epicID, shortI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1380,7 +1409,7 @@ func (s *Service) CreateTask(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1543,7 +1572,7 @@ func (s *Service) UpdateTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1636,7 +1665,7 @@ func (s *Service) addDependency(ctx context.Context, actor Actor, taskRef, depen
 	if err != nil {
 		return err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", taskRef); err != nil {
 		return err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -1652,6 +1681,16 @@ func (s *Service) addDependency(ctx context.Context, actor Actor, taskRef, depen
 			nf.Suggestions = append(nf.Suggestions, suggestTop3(dependsOnID, s.store.scopeCandidates(ctx, s.q(), "task", p.ID, ""))...)
 		}
 		return err
+	}
+	// A prerequisite on ANOTHER user's board is the plain miss (authz
+	// matrix finding, PR #2644): the cross-workspace 409 below would
+	// otherwise confirm that a guessed foreign task id exists. Same-owner
+	// cross-workspace edges keep the R4a 409.
+	if dp, perr := s.store.resolveProject(ctx, s.q(), "", dep.ProjectID); perr != nil {
+		return perr
+	} else if dp.UserID != p.UserID {
+		return &NotFoundError{Item: "task", Identifier: dependsOnID,
+			Suggestions: suggestTop3(dependsOnID, s.store.scopeCandidates(ctx, s.q(), "task", p.ID, ""))}
 	}
 	if t.ID == dep.ID {
 		return &DependencyError{Code: "self", Detail: "a task cannot depend on itself",
@@ -1812,7 +1851,7 @@ func (s *Service) RemoveDependency(ctx context.Context, actor Actor, taskID, sho
 	if err != nil {
 		return err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return err
 	}
 	if err := requireManagerAction(actor, p); err != nil {

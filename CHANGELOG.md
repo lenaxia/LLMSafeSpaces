@@ -57,6 +57,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (still an org member) or org admin. Org-owned automations may only
   target workspaces that belong to their org, and the acting user must
   also have access. Found by the coverage S5 authz matrix (#2644).
+- Board routes no longer reveal whether another user's project, epic or
+  task exists. A foreign id now gets the same 404 and body a missing id
+  gets. Before, epic and task actions answered 403. Some actions also
+  answered before checking ownership:
+  - epic activate returned its inactive-dependency 409;
+  - task start returned its wrap-up 400;
+  - adding a dependency on another user's task returned the
+    cross-workspace 409.
+
+  The read routes also returned a body that differed from a real miss.
+  The board's own manager and worker flows are unchanged.
 
 ### Changed
 

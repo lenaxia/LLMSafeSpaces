@@ -137,7 +137,7 @@ func (s *Service) projectPause(ctx context.Context, actor Actor, projectID, shor
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -571,7 +571,7 @@ func (s *Service) taskProjectForActor(ctx context.Context, actor Actor, taskID, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
