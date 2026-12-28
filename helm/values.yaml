@@ -281,6 +281,8 @@ controller:
   # opencode retries a timed-out request a few times (measured on 2.5.1:
   # four attempts), so a hung provider ends a turn after about
   # 4 × firstTokenSeconds.
+  # Maximum per bound: 2147483 (about 24.8 days, the JavaScript timer
+  # ceiling); a larger value refuses controller startup.
   providerDeadlines:
     firstTokenSeconds: null
     stallSeconds: null

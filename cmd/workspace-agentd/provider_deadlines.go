@@ -13,9 +13,12 @@ package main
 //	LLMSAFESPACES_PROVIDER_STALL_TIMEOUT_SECONDS        → chunkTimeout
 //	LLMSAFESPACES_PROVIDER_REQUEST_TIMEOUT_SECONDS      → timeout
 //
-// Integer seconds. Unset, malformed or negative ⇒ the shipped default (a
-// broken knob must never silently remove the deadline); "0" is the
-// explicit operator opt-out for that bound.
+// Integer seconds. Unset, malformed, negative or above
+// opencode.MaxProviderDeadlineSeconds ⇒ the shipped default (a broken knob
+// must never silently remove the deadline); "0" is the explicit operator
+// opt-out for that bound. The ceiling matters: an unchecked huge value
+// overflowed time.Duration to a negative, which rendered the DISABLED
+// form with no warning (#2631 review r1).
 
 import (
 	"os"
@@ -48,11 +51,19 @@ func deadlineSecondsEnv(name string, def time.Duration) time.Duration {
 	if !ok || strings.TrimSpace(v) == "" {
 		return def
 	}
-	secs, err := strconv.Atoi(strings.TrimSpace(v))
+	secs, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 	if err != nil || secs < 0 {
 		if log != nil {
 			log.Warn("provider deadline knob malformed; using the default",
 				zap.String("env", name), zap.String("value", v), zap.Duration("default", def))
+		}
+		return def
+	}
+	if secs > opencode.MaxProviderDeadlineSeconds {
+		if log != nil {
+			log.Warn("provider deadline knob above the ceiling; using the default",
+				zap.String("env", name), zap.String("value", v),
+				zap.Int64("maxSeconds", opencode.MaxProviderDeadlineSeconds), zap.Duration("default", def))
 		}
 		return def
 	}

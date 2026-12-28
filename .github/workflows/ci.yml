@@ -906,6 +906,10 @@ jobs:
       # within the platform-rendered first-token deadline, and the user
       # must see a typed provider_timeout (not provider_error, not a
       # spinner). The writer renders the block the binary reads. 2.x-only.
+      # #2631 r1: the auth-store-delivered (zen) credential class too: the
+      # deadline-only block, a zen request into an HTTPS black-hole proxy,
+      # an unarmed twin that stays hung, and catalog parity (the block
+      # keeps what the auth-store credential unlocks).
       - name: "Run the provider-deadline pin (real opencode at the Dockerfile pin, #2585)"
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2ProviderDeadline_' ./pkg/agent/opencode/

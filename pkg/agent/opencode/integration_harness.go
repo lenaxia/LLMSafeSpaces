@@ -171,6 +171,21 @@ const legacyIntegrationConfig = `{
 // provider so sends complete offline).
 func startOpencodeServerWithConfig(t *testing.T, port int, configJSON string) *opencodeServer {
 	t.Helper()
+	return startOpencodeServerWithOptions(t, port, configJSON, serverBootOptions{})
+}
+
+// serverBootOptions are the optional boot inputs a few pins need: extra
+// child env (e.g. HTTPS_PROXY, layered over the fixed overrides, which
+// it may not replace) and a pre-boot auth.json for the synthetic
+// XDG_DATA_HOME (the production pre-boot auth-store write,
+// writeStagedProvidersToAuthStoreW).
+type serverBootOptions struct {
+	extraEnv map[string]string
+	authJSON string
+}
+
+func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, bo serverBootOptions) *opencodeServer {
+	t.Helper()
 
 	// Port ownership (r5): port 0 = claim a FREE port (bind :0, read
 	// it, close, immediately launch the child). A FIXED port can be
@@ -193,6 +208,10 @@ func startOpencodeServerWithConfig(t *testing.T, port int, configJSON string) *o
 	configDir := t.TempDir()
 	dataDir := filepath.Join(configDir, "data")
 	require.NoError(t, os.MkdirAll(dataDir, 0o755)) //nolint:gosec // G301 tempdir, tag-gated //nolint:gosec // G301 test-harness pattern (tag-gated)
+	if bo.authJSON != "" {
+		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "opencode"), 0o755))                                    //nolint:gosec // G301 tempdir, tag-gated
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "opencode", "auth.json"), []byte(bo.authJSON), 0o600)) //nolint:gosec // G306 tempdir, tag-gated
+	}
 
 	agentConfigPath := filepath.Join(configDir, "agent-config.json")
 	require.NoError(t, os.WriteFile(agentConfigPath, []byte(configJSON), 0o644)) //nolint:gosec // G302 test-harness pattern (tag-gated)
@@ -231,10 +250,20 @@ func startOpencodeServerWithConfig(t *testing.T, port int, configJSON string) *o
 	}
 	env := make([]string, 0, len(os.Environ())+len(childOverrides))
 	for _, kv := range os.Environ() {
-		if _, overridden := childOverrides[strings.SplitN(kv, "=", 2)[0]]; overridden {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if _, overridden := childOverrides[k]; overridden {
+			continue
+		}
+		if _, extra := bo.extraEnv[k]; extra {
 			continue
 		}
 		env = append(env, kv)
+	}
+	for k, v := range bo.extraEnv {
+		if _, fixed := childOverrides[k]; fixed {
+			continue
+		}
+		env = append(env, k+"="+v)
 	}
 	for k, v := range childOverrides {
 		env = append(env, k+"="+v)

@@ -33,7 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load-balancer black hole, a stalled self-hosted endpoint) no longer
   leaves the chat spinning until the user presses Stop (#2585). The
   platform now renders provider deadlines into every opencode provider
-  block: first token (`headerTimeout`, default 300s), stall between
+  block, including a deadline-only `opencode` block for the auth-store
+  (zen) credential, which has no block of its own: first token
+  (`headerTimeout`, default 300s), stall between
   streamed chunks (`chunkTimeout`, default 300s) and one request's total
   (`timeout`, default 3600s). opencode retries a timed-out request a few
   times (four attempts, measured) and then ends the turn. The turn shows
@@ -41,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   respond in time", with opencode's own reason ("Timed out waiting for
   response headers"). Operators set the bounds with Helm
   `controller.providerDeadlines.{firstTokenSeconds,stallSeconds,requestSeconds}`
-  (0 disables a bound). The S4 journey J4 now asserts this timeout path,
+  (0 disables a bound; above 2147483 seconds the controller refuses to
+  start and agentd falls back to the default). The S4 journey J4 now asserts this timeout path,
   and still asserts the user's abort.
 - The e2e-nightly (kind) lane's 2026-12-21→24 red (runs 50875779497,
   51114720536, 51384336140, 51625545452) — two distinct classes, both

@@ -26,6 +26,13 @@ const (
 	EnvProviderRequestTimeout    = "LLMSAFESPACES_PROVIDER_REQUEST_TIMEOUT_SECONDS"
 )
 
+// MaxProviderDeadlineSeconds is the largest bound agentd accepts
+// (mirrors opencode.MaxProviderDeadlineSeconds: the 32-bit JS timer
+// ceiling in whole seconds; the controller may not import the harness
+// package, so both sides pin the literal). agentd treats a larger value
+// as malformed and uses its default; the controller refuses to start.
+const MaxProviderDeadlineSeconds int64 = 2147483
+
 // ProviderDeadlineConfig carries the operator's bounds in seconds. nil
 // (the zero value) means unset: nothing injected, agentd's default
 // applies; 0 disables the bound.

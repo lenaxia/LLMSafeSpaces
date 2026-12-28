@@ -5,6 +5,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 
 	"github.com/lenaxia/llmsafespaces/controller/internal/workspace"
 )
@@ -27,6 +28,28 @@ func registerProviderDeadlineFlagsInto(fs *flag.FlagSet) *providerDeadlineFlags 
 	fs.IntVar(&f.request, "provider-request-timeout-seconds", -1,
 		"#2585: total seconds for one provider request (opencode timeout). -1 = agentd's default (3600); 0 disables.")
 	return &f
+}
+
+// validate refuses a bound above workspace.MaxProviderDeadlineSeconds
+// (#2631 review r1): the value would reach agentd, which treats it as
+// malformed and falls back to its default, so the operator's setting would
+// be silently ignored. Refusing startup puts the typo in front of the
+// operator instead. -1 (unset) and 0 (disabled) are valid.
+func (f *providerDeadlineFlags) validate() error {
+	for _, b := range []struct {
+		flag string
+		v    int
+	}{
+		{"provider-first-token-timeout-seconds", f.firstToken},
+		{"provider-stall-timeout-seconds", f.stall},
+		{"provider-request-timeout-seconds", f.request},
+	} {
+		if int64(b.v) > workspace.MaxProviderDeadlineSeconds {
+			return fmt.Errorf("--%s=%d exceeds the maximum %d seconds (about 24.8 days); use 0 to disable the bound",
+				b.flag, b.v, workspace.MaxProviderDeadlineSeconds)
+		}
+	}
+	return nil
 }
 
 // config converts the parsed flags.

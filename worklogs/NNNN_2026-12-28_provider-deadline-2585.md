@@ -58,7 +58,9 @@ after about 4 × firstToken.
 - `pkg/agent/opencode/providerdeadlines.go`: `ProviderDeadlines`,
   `WithProviderDeadlines`; `rebuildLocked` renders the bounds into every
   provider block (credential, relay, blocks carried over from the boot
-  materialize), overwriting a prior render. 0 renders the disabled form.
+  materialize), overwriting a prior render, plus a deadline-only
+  `opencode` block for the auth-store (zen) class (review r1, below).
+  0 renders the disabled form.
 - `translate.go`: `provider.transport` + "Timed out waiting for …" →
   `provider_timeout`, on the message and on the idle record.
 - `pkg/session`: `ErrCodeProviderTimeout` in the closed vocabulary;
@@ -85,6 +87,41 @@ after about 4 × firstToken.
   now streams headers first so J3's 90s window stays under both bounds.
 - Real-binary pin `TestV2ProviderDeadline_HungProviderEndsAsProviderTimeout`
   in ci.yml's 2.x lane.
+
+## Review r1 (CHANGES_REQUESTED on 2b18bdaab)
+
+- **Overflow.** A seconds value ≥ 9,223,372,037 wrapped
+  `time.Duration(secs)*time.Second` negative, and `setBound` rendered the
+  disabled form with no warning. `opencode.MaxProviderDeadlineSeconds` =
+  2,147,483 s (about 24.8 days, the largest whole-second millisecond value
+  in a signed 32-bit int; Node clamps a larger timer delay to 1 ms, checked
+  locally with `setTimeout(…, 2**31)` → TimeoutOverflowWarning "set to 1").
+  agentd treats a larger value as malformed (warn, default):
+  `TestProviderDeadlinesFromEnv_OverflowDefaults` ("9999999999" → shipped
+  defaults; RED with the clamp removed: −2346317h…). The controller
+  refuses startup for a larger flag value
+  (`TestProviderDeadlineFlags_ValidateRefusesOverflow`), so the operator
+  sees the typo instead of a silently ignored knob.
+- **The auth-store class (orchestrator decision: fix, not document).**
+  The zen credential (`AuthStoreDelivered`) reaches opencode through
+  auth.json and renders no provider block, so the writer had nothing to
+  stamp. The armed writer now adds a deadline-only block,
+  `provider.opencode = {"options":{headerTimeout,chunkTimeout,timeout}}`,
+  unless a relay is set (it disables the built-in provider) or a real
+  `opencode` block exists (stamped as before). The block is re-decided on
+  every render (a carried-over one is dropped first) and never counts
+  toward model resolution. Proven on the pinned 2.5.1
+  (`provider_deadline_authstore_integration_test.go`, in the ci.yml 2.x
+  lane): with the zen key in the pre-boot auth.json and every outbound
+  HTTPS request into a CONNECT black hole, the zen turn ends as
+  `provider_timeout` "Timed out waiting for response headers" (~54 s at a
+  3 s bound); the unarmed twin is still open after 45 s; the armed and
+  unarmed boots serve the same key-gated zen catalog, which is larger than
+  the keyless one (87 vs 9 models measured), so the block keeps what the
+  credential unlocks. Before the writer change the armed pin failed at
+  its render assertion. Also checked live once against opencode.ai with a
+  synthetic key: armed and unarmed fail identically ("Reconnect OpenCode
+  Console to continue."), so the block does not change the auth path.
 
 ## Follow-ups
 

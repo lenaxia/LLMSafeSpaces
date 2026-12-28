@@ -40,7 +40,15 @@ package opencode
 // The writer renders the bounds into EVERY provider block it emits
 // (credential providers, the relay entry, blocks carried over from the
 // boot materialize), overwriting a prior render so a changed knob takes
-// effect on the next rebuild. A zero bound renders "disabled" (false for
+// effect on the next rebuild. The auth-store-delivered class (the zen
+// credential, AuthStoreDelivered: delivered through auth.json, no block
+// of its own) gets a deadline-only "opencode" block, {"options":{the
+// three bounds}}: opencode 2.5.1 merges it with the auth-store
+// credential and the built-in zen catalog, and honors the bounds on the
+// zen request (provider_deadline_authstore_integration_test.go, #2631
+// review r1). It is omitted under a relay (the relay disables the
+// built-in opencode provider) and when a real "opencode" block exists
+// (which is stamped like any other). A zero bound renders "disabled" (false for
 // headerTimeout/timeout, the key removed for chunkTimeout, which has no
 // false form in 2.5.1's schema).
 
@@ -68,6 +76,17 @@ const (
 	DefaultProviderStallTimeout      = 5 * time.Minute
 	DefaultProviderRequestTimeout    = time.Hour
 )
+
+// MaxProviderDeadlineSeconds is the largest bound the platform renders:
+// 2,147,483 s (about 24.8 days), the largest whole-second millisecond value
+// that fits a signed 32-bit integer. JavaScript timers clamp a larger delay
+// to 1 ms (Node: TimeoutOverflowWarning, "Timeout duration was set to 1"),
+// so a bigger rendered value risks the opposite failure, a deadline that
+// fires at once. The ceiling also keeps time.Duration(secs)*time.Second
+// far from int64 overflow (≥ 9,223,372,037 s wraps negative, which
+// renders the DISABLED form). Knob readers treat a larger value as
+// malformed: warn, then use the default.
+const MaxProviderDeadlineSeconds int64 = (1<<31 - 1) / 1000
 
 // DefaultProviderDeadlines returns the shipped defaults.
 func DefaultProviderDeadlines() ProviderDeadlines {
@@ -139,4 +158,63 @@ func setBound(opts map[string]json.RawMessage, key string, d time.Duration, fals
 		return
 	}
 	delete(opts, key)
+}
+
+// authStoreProviderID is the provider id of the auth-store-delivered
+// class (AuthStoreDelivered: kind "opencode", opencode's built-in zen
+// provider).
+const authStoreProviderID = "opencode"
+
+// isDeadlineOnlyBlock reports whether raw is the writer's deadline-only
+// block: an object whose only key is "options", and whose options are
+// only deadline keys. Anything else is a real block (a credential, a
+// catalog, an operator's own settings) and is never dropped.
+func isDeadlineOnlyBlock(raw json.RawMessage) bool {
+	var entry map[string]json.RawMessage
+	if json.Unmarshal(raw, &entry) != nil || len(entry) != 1 {
+		return false
+	}
+	o, ok := entry["options"]
+	if !ok {
+		return false
+	}
+	var opts map[string]json.RawMessage
+	if json.Unmarshal(o, &opts) != nil {
+		return false
+	}
+	for k := range opts {
+		switch k {
+		case optHeaderTimeout, optChunkTimeout, optTimeout:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// dropDeadlineOnlyBlocks removes a carried-over deadline-only
+// auth-store block, in place, so each render re-decides it.
+func dropDeadlineOnlyBlocks(providers map[string]json.RawMessage) {
+	if raw, ok := providers[authStoreProviderID]; ok && isDeadlineOnlyBlock(raw) {
+		delete(providers, authStoreProviderID)
+	}
+}
+
+// withAuthStoreDeadlineBlock returns providers plus an empty "opencode"
+// block (stamped by applyProviderDeadlines) when want is set and no
+// "opencode" block exists. It copies the map, so the caller's view
+// (the model resolution's) never gains the block.
+func withAuthStoreDeadlineBlock(providers map[string]json.RawMessage, want bool) map[string]json.RawMessage {
+	if !want {
+		return providers
+	}
+	if _, ok := providers[authStoreProviderID]; ok {
+		return providers
+	}
+	out := make(map[string]json.RawMessage, len(providers)+1)
+	for k, v := range providers {
+		out[k] = v
+	}
+	out[authStoreProviderID] = json.RawMessage(`{}`)
+	return out
 }

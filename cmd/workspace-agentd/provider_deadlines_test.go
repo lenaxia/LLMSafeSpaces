@@ -44,6 +44,38 @@ func TestProviderDeadlinesFromEnv(t *testing.T) {
 	}
 }
 
+// TestProviderDeadlinesFromEnv_OverflowDefaults (#2631 review r1): a
+// parseable but huge value used to overflow time.Duration to a negative,
+// which setBound rendered as the disabled form: the deadline silently
+// vanished. Above the ceiling the knob is malformed: warn, then default.
+func TestProviderDeadlinesFromEnv_OverflowDefaults(t *testing.T) {
+	def := opencode.DefaultProviderDeadlines()
+	for _, v := range []string{"9999999999", "9223372037", "99999999999999999999", "2147484"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv(envProviderFirstTokenTimeout, v)
+			t.Setenv(envProviderStallTimeout, v)
+			t.Setenv(envProviderRequestTimeout, v)
+			got := providerDeadlinesFromEnv()
+			if got != def {
+				t.Fatalf("value %q: got %+v, want the shipped defaults %+v", v, got, def)
+			}
+			if got.FirstToken <= 0 || got.Stall <= 0 || got.Request <= 0 {
+				t.Fatalf("value %q disabled a bound: %+v", v, got)
+			}
+		})
+	}
+	// The literal is mirrored by the controller's flag validation
+	// (controller/internal/workspace.MaxProviderDeadlineSeconds).
+	if opencode.MaxProviderDeadlineSeconds != 2147483 {
+		t.Fatalf("MaxProviderDeadlineSeconds = %d; the controller mirrors 2147483", opencode.MaxProviderDeadlineSeconds)
+	}
+	// The ceiling itself is accepted verbatim.
+	t.Setenv(envProviderFirstTokenTimeout, "2147483")
+	if got := providerDeadlinesFromEnv().FirstToken; got != 2147483*time.Second {
+		t.Fatalf("the ceiling must be accepted: got %v", got)
+	}
+}
+
 // The production writer construction site renders the env's bounds into
 // the provider blocks: the knob reaches opencode.
 func TestNewOpenCodeConfigWriter_RendersProviderDeadlines(t *testing.T) {

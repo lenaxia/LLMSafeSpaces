@@ -9,6 +9,8 @@ package main
 // must refuse the two malformed arms while admitting the authless one.
 
 import (
+	"github.com/lenaxia/llmsafespaces/controller/internal/workspace"
+
 	"flag"
 	"testing"
 
@@ -121,4 +123,27 @@ func TestRegisterProviderDeadlineFlags(t *testing.T) {
 	assert.Equal(t, 0, *c.StallSeconds)
 	require.NotNil(t, c.RequestSeconds)
 	assert.Equal(t, 900, *c.RequestSeconds)
+}
+
+// #2631 review r1: a bound above the ceiling (the 10-digit typo that used
+// to overflow agentd's Duration into a silently disabled deadline) refuses
+// controller startup; the ceiling, 0 and unset are accepted.
+func TestProviderDeadlineFlags_ValidateRefusesOverflow(t *testing.T) {
+	for _, args := range [][]string{
+		{"--provider-first-token-timeout-seconds=9999999999"},
+		{"--provider-stall-timeout-seconds=2147484"},
+		{"--provider-request-timeout-seconds=9223372037"},
+	} {
+		fs := flag.NewFlagSet("probe-deadlines-overflow", flag.ContinueOnError)
+		f := registerProviderDeadlineFlagsInto(fs)
+		require.NoError(t, fs.Parse(args))
+		assert.Error(t, f.validate(), "%v must refuse startup", args)
+	}
+	fs := flag.NewFlagSet("probe-deadlines-ok", flag.ContinueOnError)
+	f := registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse([]string{"--provider-first-token-timeout-seconds=2147483", "--provider-stall-timeout-seconds=0"}))
+	assert.NoError(t, f.validate())
+	// The literal mirrors opencode.MaxProviderDeadlineSeconds (pinned on
+	// the agentd side too).
+	assert.Equal(t, int64(2147483), workspace.MaxProviderDeadlineSeconds)
 }

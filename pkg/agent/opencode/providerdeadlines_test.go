@@ -103,3 +103,106 @@ func TestProviderDeadlines_UnarmedWriterRendersNone(t *testing.T) {
 		require.False(t, has, "unarmed writer rendered %s", k)
 	}
 }
+
+// #2631 review r1: the auth-store-delivered class (the zen credential,
+// filtered out before the writer) renders no block of its own, so the
+// armed writer adds a deadline-only "opencode" block. Real-binary proof
+// that 2.5.1 honors it with the auth-store credential:
+// provider_deadline_authstore_integration_test.go.
+func TestProviderDeadlines_AuthStoreClassGetsDeadlineOnlyBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-config.json")
+	w := NewConfigWriter(path, WithProviderDeadlines(DefaultProviderDeadlines()))
+	require.NoError(t, w.Rebuild()) // zen-only: nothing staged
+	assertMatchesOpencodeSchema(t, path)
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var cfg struct {
+		Provider map[string]json.RawMessage `json:"provider"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+	require.Contains(t, cfg.Provider, "opencode", "the auth-store class must carry the deadline")
+	require.JSONEq(t, `{"options":{"headerTimeout":300000,"chunkTimeout":300000,"timeout":3600000}}`, string(cfg.Provider["opencode"]),
+		"deadline-only: no credential, no catalog, no baseURL (the auth store and the built-in catalog stay authoritative)")
+
+	// Alongside credential providers too (the writer cannot see whether a
+	// zen credential is staged; the block is inert without one).
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk"}}))
+	require.NoError(t, w.Rebuild())
+	opts := renderedProviderOptions(t, path)
+	require.Contains(t, opts, "opencode")
+	require.Equal(t, float64(300000), opts["openai"]["headerTimeout"])
+}
+
+func TestProviderDeadlines_AuthStoreBlockNotUnderRelayOrRealBlock(t *testing.T) {
+	// Under a relay the built-in opencode provider is disabled: no block.
+	path := filepath.Join(t.TempDir(), "agent-config.json")
+	w := NewConfigWriter(path, WithProviderDeadlines(DefaultProviderDeadlines()))
+	w.SetRelay("https://relay.example.test/x", []RelayModel{{ID: "glm", Name: "GLM", ContextLimit: 1000, OutputLimit: 100}})
+	require.NoError(t, w.Rebuild())
+	opts := renderedProviderOptions(t, path)
+	require.NotContains(t, opts, "opencode")
+	require.Contains(t, opts, "opencode-relay")
+
+	// A real opencode block (a first-party opencode key with a model
+	// allowlist) is stamped, never replaced.
+	path2 := filepath.Join(t.TempDir(), "agent-config.json")
+	w2 := NewConfigWriter(path2, WithProviderDeadlines(DefaultProviderDeadlines()))
+	require.NoError(t, w2.SetProviders([]agent.ProviderEntry{{ID: "opencode", APIKey: "sk-oc", Models: []agent.ProviderModelEntry{{ID: "m"}}}}))
+	require.NoError(t, w2.Rebuild())
+	o := renderedProviderOptions(t, path2)["opencode"]
+	require.Equal(t, "sk-oc", o["apiKey"])
+	require.Equal(t, float64(300000), o["headerTimeout"])
+}
+
+// The deadline-only block is re-decided every render: carried over from
+// disk it is dropped when a relay arrives, and an unarmed writer drops it.
+// It never counts toward the model resolution (a selection with no
+// rendered provider stays an UnresolvedModelError, as before).
+func TestProviderDeadlines_AuthStoreBlockReDecidedAndNeverResolves(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-config.json")
+	w := NewConfigWriter(path, WithProviderDeadlines(DefaultProviderDeadlines()))
+	require.NoError(t, w.Rebuild())
+	require.Contains(t, renderedProviderOptions(t, path), "opencode")
+
+	// A fresh writer loads the file (the block is now on disk), then a
+	// relay arrives: the carried-over block is dropped.
+	w2 := NewConfigWriter(path, WithProviderDeadlines(DefaultProviderDeadlines()))
+	w2.SetRelay("https://relay.example.test/x", []RelayModel{{ID: "glm", Name: "GLM", ContextLimit: 1000, OutputLimit: 100}})
+	require.NoError(t, w2.Rebuild())
+	require.NotContains(t, renderedProviderOptions(t, path), "opencode")
+
+	// The loaded relay persists across writers (still no block); an
+	// unarmed writer over a file carrying the block drops it.
+	require.NoError(t, NewConfigWriter(path, WithProviderDeadlines(DefaultProviderDeadlines())).Rebuild())
+	require.NotContains(t, renderedProviderOptions(t, path), "opencode")
+	pathU := filepath.Join(t.TempDir(), "agent-config.json")
+	require.NoError(t, NewConfigWriter(pathU, WithProviderDeadlines(DefaultProviderDeadlines())).Rebuild())
+	require.Contains(t, renderedProviderOptions(t, pathU), "opencode")
+	require.NoError(t, NewConfigWriter(pathU).Rebuild())
+	require.NotContains(t, renderedProviderOptions(t, pathU), "opencode")
+
+	// Resolution ignores the block, on the render and on the
+	// observability leg.
+	path3 := filepath.Join(t.TempDir(), "agent-config.json")
+	w3 := NewConfigWriter(path3, WithProviderDeadlines(DefaultProviderDeadlines()))
+	require.NoError(t, w3.Rebuild())
+	w4 := NewConfigWriter(path3, WithProviderDeadlines(DefaultProviderDeadlines()))
+	w4.SetModel("opencode/some-zen-model")
+	var unresolved *agent.UnresolvedModelError
+	require.ErrorAs(t, w4.Rebuild(), &unresolved, "the deadline-only block must not make an unbacked selection resolve")
+	require.False(t, w4.ModelSourceRouted().Routed)
+}
+
+func TestIsDeadlineOnlyBlock(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"options":{"headerTimeout":1,"chunkTimeout":2,"timeout":false}}`: true,
+		`{"options":{}}`: true,
+		`{"options":{"headerTimeout":1,"apiKey":"k"}}`: false,
+		`{"options":{"headerTimeout":1},"models":{}}`:  false,
+		`{}`:          false,
+		`"x"`:         false,
+		`{"npm":"x"}`: false,
+	} {
+		require.Equal(t, want, isDeadlineOnlyBlock(json.RawMessage(raw)), raw)
+	}
+}
