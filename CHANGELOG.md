@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had been red since 2026-08-27 with no issue filed.
 ### Fixed
 
+- CI: the secrets-integration path gate now treats any `database/sql/...`
+  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
+  PG-store signal, matching its own drift test. `main` had been red on
+  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
+  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
+
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
