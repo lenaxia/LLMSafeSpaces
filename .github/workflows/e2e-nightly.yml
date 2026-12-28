@@ -4,7 +4,7 @@ name: E2E Nightly (kind)
 # (schedule, manual dispatch, any future dispatch source) — whichever
 # run starts latest wins and the other is canceled.
 concurrency:
-  group: e2e-nightly
+  group: e2e-nightly-probe-2597  # THROWAWAY PROBE: never cancel the scheduled lane
   cancel-in-progress: true
 
 on:
@@ -30,7 +30,7 @@ jobs:
     # 60m: the Epic 70 US-70.1 secret-delivery step provisions a
     # RESUME_SCALE=10 (AC-13) batch of workspaces; prior steps had ~30m
     # of headroom.
-    timeout-minutes: 75  # +15m: the pi source-archive build (mandatory third overlay pin)
+    timeout-minutes: 170  # THROWAWAY PROBE; was 75  # +15m: the pi source-archive build (mandatory third overlay pin)
     steps:
       - uses: actions/checkout@v6
 
@@ -311,6 +311,7 @@ jobs:
       # and that a pod without that label cannot (the policy is enforced).
       # Runs as a bare pod with the migrate Job's labels so the NetworkPolicy allows it.
       - name: E2E — Valkey migrate-rule connectivity (F8 runtime verification)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         run: |
           set -euo pipefail
           NS=${{ env.NS }}
@@ -385,6 +386,7 @@ jobs:
           exit 0
 
       - name: Run e2e test suite
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         env:
           CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
           CTX: kind-${{ env.CLUSTER_NAME }}
@@ -396,6 +398,7 @@ jobs:
         run: bash local/test.sh
 
       - name: Run attachment e2e rows (Epic 68 E2/E10/E11)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Cluster-level upload rows: PVC persistence across
         # suspend/resume, multi-tenant isolation, pod-kill chaos. The
         # nightly installs with agentdSidecar.enabled=true; design 0060
@@ -410,6 +413,7 @@ jobs:
         run: bash local/us-68-attachments-e2e.sh
 
       - name: Run upload staging stress rows (design 0060 §6)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The §6 invariant harness: measured staging residency (gauge
         # pins), credential isolation under storm, disk-margin edges,
         # mid-stream kills, ack-latency baseline. SR-6 skips-DOWN loudly
@@ -424,6 +428,7 @@ jobs:
         run: bash local/us-1500-upload-stress-e2e.sh
 
       - name: Run exchange-dir e2e rows (design 0070 §2.4a)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The ONLY dual-uid EXECUTION of the payload exchange contract:
         # the runtime container (uid 1000) writes a payload directly
         # under /exchange, a real board_create_task through the
@@ -444,6 +449,7 @@ jobs:
         run: bash local/exchange-dir-e2e.sh
 
       - name: Run secret-delivery e2e rows (Epic 70 US-70.1 AC-1/2/13/17 + chaos)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Cluster-bound spawn-time-pull acceptance rows: cold-create env
         # (AC-1), suspend→resume env ≤90s with no reload (AC-2), concurrent
         # resumes with p95 budget + identical spawned_rev (AC-13/17), and
@@ -483,6 +489,7 @@ jobs:
         run: bash local/us-70-secret-delivery-e2e.sh
 
       - name: Run the born-red pi-chat e2e (#2192, epic #2164 Am. 10)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # THE epic-level row the per-PR charters let fall between them:
         # a pi-harness workspace chats end-to-end (create -> deliver ->
         # stream -> turn-end -> history) on THIS rail — the rail already
@@ -510,6 +517,7 @@ jobs:
         run: bash local/pi-chat-e2e.sh
 
       - name: Run graceful-restart e2e rows (#1342 incident replay + kill-9 backstop)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The 2026-09-11 incident at cluster scale: a credential change
         # landing mid-streaming-turn must defer (never force-kill), surface
         # CredentialsApplyPending, and apply via the interrupt-first force
@@ -539,6 +547,7 @@ jobs:
           bash local/issue-1342-graceful-restart-e2e.sh
 
       - name: Run automation trigger e2e rows (#1410/#1411/#1412/#1413)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # API-only rows for the automation defects the 2026-09-17 live
         # session proved broken: cron create validation + first-occurrence
         # slot (R1), reschedule moving nextFireAt immediately (R2), no-op
@@ -555,6 +564,7 @@ jobs:
         run: bash local/issue-1410-1412-automation-e2e.sh
 
       - name: Run cross-workspace routine-trigger e2e rows (#1729)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # API-only rows for the owner-scoped targetWorkspaceId gate:
         # cross-workspace create targets the NAMED workspace (R1),
         # nonexistent target 404 (R2), another user's workspace 403 with
@@ -571,6 +581,7 @@ jobs:
         run: bash local/issue-1729-cross-workspace-automation-e2e.sh
 
       - name: Run routine session-index e2e rows (#1452)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Preserved routine sessions must be discoverable in the platform
         # session list: the routine fire path never rides the adapter
         # routes that populate the session_index, so a PreserveAlways
@@ -589,6 +600,7 @@ jobs:
         run: bash local/issue1452-routine-session-index-e2e.sh
 
       - name: Run scriptenv e2e rows (#1455)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Script-node environment contract + http-node secrets
         # coordinate. The nightly installs agentdSidecar.enabled=true:
         # R1 asserts a script node fails LOUD there
@@ -608,6 +620,7 @@ jobs:
         run: bash local/issue-1455-scriptenv-e2e.sh
 
       - name: Run trigger gate e2e rows (#1812)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Trigger inline gate script: create-path validation (R0), the
         # closed gate's skipped fire + audit payload (R1), the open
         # gate's delivered fire + workspace side effect on a script-only
@@ -626,6 +639,7 @@ jobs:
         run: bash local/issue-1812-trigger-gate-e2e.sh
 
       - name: Run templating e2e rows (#1417)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Agent-prompt dotted-path rendering: a workflow run with
         # {{.body.topic}} + {{.missing.path}} executes against an
         # in-cluster echo-upstream; the run output must carry the
@@ -639,6 +653,7 @@ jobs:
         run: bash local/issue-1417-templating-e2e.sh
 
       - name: Run revisions e2e rows (Epic 70 US-70.2 REV-0..REV-4)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Two-tier-revision acceptance rows: v2 contract feature-detect
         # (REV-0 — loud-skips ALL rows when the deployed API predates the
         # envelope, so a mixed fleet / pre-merge nightly stays green),
@@ -654,6 +669,7 @@ jobs:
         run: bash local/us-70-revisions-e2e.sh
 
       - name: Run dev-preview tunnel e2e (#1332/#1333)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The 2026-09-10/11 "tunnel not passing CSS" incident legs:
         #   #1333: bare /dev-preview/:port 308s to the slash form (query
         #          preserved); follow → HTML + relative CSS resolve under
@@ -673,6 +689,7 @@ jobs:
         run: bash local/dev-preview-tunnel-e2e.sh
 
       - name: Run V2 session-queue behavioral e2e (US-63.3/63.4/63.9)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Hard-assert behavioral properties that unit tests cannot cover:
         #   US-63.3: enqueue while busy → runs after current turn
         #   US-63.4: abort mid-turn → queued messages survive and run
@@ -690,6 +707,7 @@ jobs:
         run: bash local/us-63-v2-behavior-e2e.sh
 
       - name: Run startup latency benchmarks (S18.10)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Benchmarks require LLM credentials so workspaces can reach Active.
         # Conservative CI thresholds catch gross regressions (e.g. re-adding
         # the provider-connectivity readyz gate) without being sensitive to
@@ -794,6 +812,7 @@ jobs:
           kubectl -n llm-relay rollout status deployment/llm-relay-router --timeout=10m
 
       - name: Run the relay-only flip + rollback drill (US-72.5, owner's #1534 script)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The drill depends on the mock-llm Service the us-70 suite step
         # creates above — it must stay ordered after those rows. Watch
         # item (first-run flake candidate, recorded in the worklog): the
@@ -811,10 +830,11 @@ jobs:
         # and poisons the executed-rollback evidence record — the
         # bare-always() trap).
         id: relay-drill
-        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' }}
         run: bash local/us-72-relay-only-flip-drill.sh
 
       - name: Run the rogue-agent sweep (US-72.6, #820 exit criterion)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # Design 0058 §8 line 201 — the epic's exit criterion: exec in a
         # live post-flip pod, grep every uid-1000-readable surface +
         # /proc/*/environ for a planted canary's bytes; R2 is the
@@ -839,7 +859,7 @@ jobs:
         # is ASSERTED for frontable kinds only; non-frontable kinds
         # (bedrock/vertex/azure_openai/opencode) are EXCLUDED pending
         # the owner's K1 decision.
-        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}
         env:
           CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
           CTX: kind-${{ env.CLUSTER_NAME }}
@@ -853,6 +873,7 @@ jobs:
           bash local/us-72-rogue-agent-sweep.sh
 
       - name: Run the M2/M4 migration-fallback e2e (design 0061 §10, #1548 AC1/AC4)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The migration scenario + the fallback arm, live: tokens stage on
         # the first post-flip reconcile; tearing the handoff delivers the
         # counted raw-key fallback and CredentialsStaged=False/
@@ -863,7 +884,7 @@ jobs:
         # infrastructure reasons, poisoning the incident-closure record.
         # Rides the sweep's end state (relay ON, namespaced scope).
         id: m2-fallback
-        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}
         env:
           CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
           CTX: kind-${{ env.CLUSTER_NAME }}
@@ -872,6 +893,7 @@ jobs:
         run: bash local/us72-m2-fallback-e2e.sh
 
       - name: Run the migration-recovery + exit-85 + posture e2e (design 0061 §10/§11, closes #1546/#1548)
+        continue-on-error: true  # THROWAWAY PROBE ONLY
         # The formally-closing half: the full migration ARC (fallback →
         # RECOVERY — the deleted handoff re-created, tokens back, the
         # condition healed), M1's exit-85 arming contract (the unarmable
@@ -883,7 +905,7 @@ jobs:
         # re-seats its own degraded state, but a failed fallback arm
         # means the relay plane itself is broken — posture assertions
         # against that would be infrastructure noise, not evidence).
-        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' && steps.m2-fallback.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' && steps.m2-fallback.outcome == 'success' }}
         env:
           CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
           CTX: kind-${{ env.CLUSTER_NAME }}
@@ -892,12 +914,14 @@ jobs:
         run: bash local/us61-migration-recovery-e2e.sh
 
       - name: Dump cluster state on failure
-        if: failure()
+        if: always()  # THROWAWAY PROBE
         run: |
           echo "=== Pod status ==="
           kubectl -n $NS get pods -o wide
           echo "=== API logs ==="
           kubectl -n $NS logs deployment/llmsafespaces-api --tail=50 || true
+          echo "=== API error/trigger lines (THROWAWAY PROBE) ==="
+          kubectl -n $NS logs deployment/llmsafespaces-api --tail=-1 2>/dev/null | grep -iE '"level":"(error|warn)"|scheduler|trigger|5[0-9][0-9]' | tail -600 || true
           echo "=== Controller logs ==="
           kubectl -n $NS logs deployment/llmsafespaces-controller --tail=50 || true
           echo "=== Events ==="
