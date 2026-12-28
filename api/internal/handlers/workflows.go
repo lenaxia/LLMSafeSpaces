@@ -26,6 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
@@ -75,6 +76,29 @@ type WorkflowsHandler struct {
 	// wsExistencer backs the targetWorkspaceId create contract (the
 	// parent-id audit): nil skips the check (legacy construction, tests).
 	wsExistencer workspaceExistencer
+	// wsOwnership backs the shared workspace-target predicate
+	// (apiwf.AuthorizeWorkspaceTarget — authz matrix finding, PR #2644):
+	// a targetWorkspaceId / run workspaceId the owner may not target is
+	// a 404 at write time. Nil falls back to the existence check
+	// (legacy construction, tests); the engine backstop still refuses.
+	wsOwnership apiwf.WorkspaceOwnershipChecker
+}
+
+// SetWorkspaceOwnershipAuthorizer wires the shared target predicate.
+func (h *WorkflowsHandler) SetWorkspaceOwnershipAuthorizer(a apiwf.WorkspaceOwnershipChecker) {
+	h.wsOwnership = a
+}
+
+// authorizeTarget runs the shared target predicate when wired; the bool
+// pair is (handled, ok): handled=false means no ownership seam (the
+// caller falls back to its existence check).
+func (h *WorkflowsHandler) authorizeTarget(c *gin.Context, ownerType, ownerID, actor, workspaceID string) (handled, ok bool) {
+	if h.wsOwnership == nil {
+		return false, true
+	}
+	return true, renderTargetAuthz(c, h.wsOwnership, ownerType, ownerID, actor, workspaceID, func(error) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check target workspace"})
+	})
 }
 
 // workspaceExistencer is the unscoped existence primitive the FK
@@ -308,10 +332,16 @@ func (h *WorkflowsHandler) createWithAudit(c *gin.Context, ownerType, ownerID, a
 		// The parent-id create contract (run 35617684178's finding): a
 		// nonexistent targetWorkspaceId previously fell through to the
 		// store insert and surfaced as an opaque 500 (FK shape, 9.3ms).
-		// Named 400; EXISTENCE only — cross-owner targets remain the
-		// fire-time loud class by design (#1440). Ordered after spec and
-		// schema validation so malformed specs keep their specific errors.
-		if h.wsExistencer != nil {
+		// Ordered after spec and schema validation so malformed specs
+		// keep their specific errors. With the ownership seam wired the
+		// shared target predicate answers (missing or foreign → the same
+		// 404; PR #2644 finding — pre-fix this was existence-only and no
+		// fire-time check existed); otherwise the legacy existence 400.
+		if handled, ok := h.authorizeTarget(c, ownerType, ownerID, actorID, req.TargetWorkspaceID); handled {
+			if !ok {
+				return
+			}
+		} else if h.wsExistencer != nil {
 			exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), req.TargetWorkspaceID)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check target workspace"})
@@ -474,8 +504,13 @@ func (h *WorkflowsHandler) update(c *gin.Context, ownerType, ownerID, workflowID
 	// PATCHED targetWorkspaceId must exist — the FK previously answered
 	// nonexistent targets with the opaque-500 class. Scoped to the
 	// PATCHED value only (stored targets are FK-anchored); existence
-	// only, cross-owner is #1440's post-persist business.
-	if req.TargetWorkspaceID != nil && *req.TargetWorkspaceID != "" && h.wsExistencer != nil {
+	// only without the ownership seam; with it, the shared target
+	// predicate (missing or foreign → 404, PR #2644 finding).
+	if req.TargetWorkspaceID != nil && *req.TargetWorkspaceID != "" && h.wsOwnership != nil {
+		if _, ok := h.authorizeTarget(c, ownerType, ownerID, c.GetString("userID"), *req.TargetWorkspaceID); !ok {
+			return
+		}
+	} else if req.TargetWorkspaceID != nil && *req.TargetWorkspaceID != "" && h.wsExistencer != nil {
 		exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), *req.TargetWorkspaceID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check target workspace"})
@@ -687,8 +722,14 @@ func (h *WorkflowsHandler) runWorkflow(c *gin.Context, ownerType, ownerID, workf
 		// user-supplied workspaceId override reached the FK unvalidated
 		// (opaque 500 on a nonexistent id). Named 400, matching every
 		// other surface; the workflow's STORED target stays untouched
-		// (FK-anchored at create time).
-		if h.wsExistencer != nil {
+		// (FK-anchored at create time). With the ownership seam wired
+		// the override must pass the shared target predicate (PR #2644
+		// finding: a foreign override executed in that pod) — 404.
+		if handled, ok := h.authorizeTarget(c, ownerType, ownerID, c.GetString("userID"), req.WorkspaceID); handled {
+			if !ok {
+				return
+			}
+		} else if h.wsExistencer != nil {
 			exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), req.WorkspaceID)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check target workspace"})

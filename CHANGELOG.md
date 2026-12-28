@@ -32,6 +32,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
   production default are unchanged.
 
+### Security
+
+- Automations could run in a workspace their owner has no access to.
+  A trigger's `workspaceId`, a workflow's `targetWorkspaceId` and the
+  `workspaceId` override on `POST …/workflows/:id/runs` were only
+  checked for existence. Nothing on the fire path checked ownership, so
+  a row that named another user's workspace UUID ran its prompt or
+  script in that pod. One shared check (`AuthorizeWorkspaceTarget`) now
+  runs in two places:
+  - **On create, update and run.** A target the owner cannot access is
+    refused with `404 target workspace not found`. This is the same
+    response a missing workspace gets, so a caller cannot tell whether
+    the workspace exists. With the ownership check wired (production),
+    a missing target now returns 404 instead of 400. A UUID-form
+    `targetWorkspaceId` the caller cannot access returns 404, not 403.
+  - **When the trigger or workflow fires.** The cron route, the webhook
+    and pending-fire drain, and the reconciler's run pickup all run the
+    check. A row stored before this fix is recorded as a failed fire or
+    run with reason `target_workspace_forbidden`, its workspace is never
+    activated, and the failure counts toward auto-disable.
+
+  User-owned automations follow the workspace access rule: creator
+  (still an org member) or org admin. Org-owned automations may only
+  target workspaces that belong to their org, and the acting user must
+  also have access. Found by the coverage S5 authz matrix (#2644).
+
 ### Changed
 
 - The Go build cache moved to the workspace PVC. `GOCACHE` is now
