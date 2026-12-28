@@ -119,7 +119,16 @@ func TestUS2KindScript_Step1MigrationChecks(t *testing.T) {
 	require.Contains(t, src, `fail K10 "pod did not recreate+Ready`,
 		"K10 (resumed legacy PVC) must be present")
 	require.Contains(t, src, `pass K11 "sidecar restarted`,
-		"K11 (restart guard, no bootstrap refetch) must be present")
+		"K11 (sidecar-restart idempotency of the boot secrets pull) must be present")
+	// K11 must keep its teeth under US-70.2's conditional pull: no retry
+	// loop on restart, a last-good keep, and the batch file untouched.
+	for _, want := range []string{
+		`CURR_RETRY=$(printf '%s\n' "$CURR_LOG" | grep -c '^bootstrap: fetch attempt'`,
+		`[ "${CURR_KEEP:-0}" -eq 1 ]`,
+		`[ "$BATCH_ID_AFTER" = "$BATCH_ID_BEFORE" ]`,
+	} {
+		require.Contains(t, src, want, "K11 assertion dropped: %s", want)
+	}
 	require.Contains(t, src, `MODE_ENV=`,
 		"K3 must check the secrets-env cross-uid mode")
 	require.Contains(t, src, `pass K12 "main=[overlay supervise-opencode]`,
@@ -243,4 +252,15 @@ func TestUS2KindScript_ExtractBlock_EmptyHashRejected(t *testing.T) {
 	out, code := runBlock(t, extractBlock(t), "ok", "", 1)
 	require.Equal(t, 1, code, "output: %s", out)
 	require.Contains(t, out, "[log] sha256sum failed on extracted binary", out)
+}
+
+// TestUS2KindScript_SocketReadNotTruncated: the control socket answers
+// one JSON reply and closes, and the `status` reply outgrew a 400-byte
+// read cap, which cut it mid-object and failed K5 on every run (the
+// reply carried a valid child_pid). The read must stay far above the
+// reply size.
+func TestUS2KindScript_SocketReadNotTruncated(t *testing.T) {
+	src := scriptSource(t)
+	require.NotContains(t, src, "head -c 400 <&3", "socket_json must not truncate the control-socket reply")
+	require.Contains(t, src, "head -c 65536 <&3", "socket_json reads the whole reply (bounded only against a misbehaving peer)")
 }
