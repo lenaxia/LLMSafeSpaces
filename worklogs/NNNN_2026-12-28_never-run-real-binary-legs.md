@@ -12,7 +12,7 @@ Give the real-opencode `//go:build integration` tests that no workflow `go test 
 - V1 wire (raw `POST /session`, `GET /event`) against the frozen 1.18.35 floor, the same one the #1722 repro uses: `TestLoopbackL2_*` (9), the `TestOpencode_*` endpoint and SSE-envelope shape pins (3), and `TestIntegration1732_*` (2).
 - 2.x wire against the Dockerfile pin, gated on `PIN_IS_2X` like the other 2.x legs: the `TestIntegrationV2_*` severance auto-resume rows (2).
 - No binary, ungated: `TestWaitForHealthy_*` (3), `TestWedgeRetryCreate_*` (3) and `TestWaitForPortFree`.
-- The `pkg/mcpserver` `TestE2E_*` tests (4), which run `opencode mcp list` against HTTP, SSE and stdio servers, at the Dockerfile pin.
+- The `pkg/mcpserver` `TestE2E_*` tests (4), which run `opencode mcp list` against HTTP, SSE and stdio servers, on the frozen V1 floor (1.18.35). CI run 52299121965 (job 161810713399) showed they fail at the 2.5.1 pin: `mcp list` rejects `--log-level INFO`, and with a valid level it still prints "No MCP servers configured" for a config `opencode debug config` shows as loaded. Locally all four pass on 1.18.35 and fail on 2.5.1. The 2.x MCP config contract is covered at the pin by `TestMCPToolsReachModel`.
 
 ## Key Decisions
 - The fake-fast readiness and wedge-retry pins get their own ungated step (review round 0). If they shared the `PIN_IS_2X` gate, a 1.x pin would silently unselect them again.
