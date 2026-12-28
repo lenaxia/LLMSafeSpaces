@@ -164,7 +164,7 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 				// fixes by itself. Surface the apiserver's own words on
 				// the workspace (the API's create-wait returns them) and
 				// back off instead of hot-looping the same refusal.
-				return ctrl.Result{}, err // S8 REVERT-DEMO: pre-#2568 shape, dropped in the next commit
+				return r.recordPodCreateRefused(ctx, workspace, err)
 			}
 			return ctrl.Result{}, err
 		}
