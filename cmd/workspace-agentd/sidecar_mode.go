@@ -302,7 +302,11 @@ func runSidecarCommand(_ []string) int {
 		// turn-resume supervisor on the sidecar's own tracker. Same
 		// kill-switch, same bounds.
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			deps.sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe
+			sup := newTurnResumeSupervisor(client)
+			if sidecarAuthority != nil {
+				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+			}
+			deps.sseTracker.onTurnEvent = sup.Observe
 		}
 	}
 
