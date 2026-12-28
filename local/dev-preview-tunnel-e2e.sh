@@ -279,8 +279,17 @@ start_fixture() {
     # and set -e ended the script (#2597, probe 52152397089).
     kc exec "${POD}" -c "${RCTNR}" -- sh -c 'pkill -f "[p]ython3 fix[.]py" 2>/dev/null || true'
     kc exec "${POD}" -c "${RCTNR}" -- sh -c 'cd /tmp/dpv0062 && nohup python3 fix.py > server.log 2>&1 & sleep 1'
-    code=$(kc exec "${POD}" -c "${RCTNR}" -- sh -c 'curl -sm 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:'"${FIXPORT}"'/')
-    [[ "${code}" == "401" ]] || die "fixture must reject pre-header requests (got ${code})"
+    # Bounded readiness wait: python's bind can trail the 1s sleep, and a
+    # not-yet-listening fixture made curl exit 7 — which killed the
+    # script under set -e instead of reaching the die (#2597, probe
+    # 52360472787; the same code passed in the previous probe).
+    code=""
+    for _ in $(seq 1 10); do
+        code=$(kc exec "${POD}" -c "${RCTNR}" -- sh -c 'curl -sm 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:'"${FIXPORT}"'/' 2>/dev/null || true)
+        [[ "${code}" == "401" ]] && break
+        sleep 1
+    done
+    [[ "${code}" == "401" ]] || die "fixture must reject pre-header requests (got ${code:-no answer})"
 }
 
 preview_code() { # → HTTP status of one preview GET on the fixture port
