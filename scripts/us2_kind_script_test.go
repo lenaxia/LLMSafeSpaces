@@ -37,6 +37,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -129,8 +130,8 @@ func TestUS2KindScript_Step1MigrationChecks(t *testing.T) {
 	} {
 		require.Contains(t, src, want, "K11 assertion dropped: %s", want)
 	}
-	require.Contains(t, src, `MODE_ENV=`,
-		"K3 must check the secrets-env cross-uid mode")
+	require.Contains(t, src, `pass K3-secrets-env "materialized env secret`,
+		"K3 must check the secrets-env cross-uid mode (K3-secrets-env)")
 	require.Contains(t, src, `pass K12 "main=[overlay supervise-opencode]`,
 		"K12 (supervisor Command bypass + relocated env) must be present")
 	require.Contains(t, src, `pass K13 "degraded base`,
@@ -284,4 +285,37 @@ func TestUS2KindScript_SocketReadNotTruncated(t *testing.T) {
 	src := scriptSource(t)
 	require.NotContains(t, src, "head -c 400 <&3", "socket_json must not truncate the control-socket reply")
 	require.Contains(t, src, "head -c 65536 <&3", "socket_json reads the whole reply (bounded only against a misbehaving peer)")
+}
+
+// TestUS2KindScript_K3SecretsEnvPredicate runs the script's own
+// k3_env_verdict function: only "640 2000 1000" passes. An absent file, a
+// wrong mode, a wrong owner uid and a wrong group must all fail. The old
+// check accepted "absent" and ran stat in the FROM-scratch agentd image,
+// so it never inspected the file.
+func TestUS2KindScript_K3SecretsEnvPredicate(t *testing.T) {
+	src := scriptSource(t)
+	start := strings.Index(src, "k3_env_verdict() {")
+	require.GreaterOrEqual(t, start, 0, "k3_env_verdict must be defined")
+	end := strings.Index(src[start:], "\n}\n")
+	require.Greater(t, end, 0)
+	fn := src[start : start+end+3]
+	cases := map[string]string{
+		"640 2000 1000": "ok",
+		"absent":        "bad",
+		"644 2000 1000": "bad",
+		"600 2000 1000": "bad",
+		"640 1000 1000": "bad",
+		"640 0 1000":    "bad",
+		"640 2000 2000": "bad",
+		"":              "bad",
+	}
+	for in, want := range cases {
+		out, err := exec.Command("bash", "-c", fn+`k3_env_verdict "$1"`, "_", in).Output()
+		require.NoError(t, err, "input %q", in)
+		assert.Equal(t, want, strings.TrimSpace(string(out)), "input %q", in)
+	}
+	// The check must not regress to the scratch image, nor accept absent.
+	require.NotContains(t, src, `-c agentd -- stat`, "agentd image is FROM scratch: stat there always fails")
+	require.Contains(t, src, `--subresource=ephemeralcontainers`, "K3-secrets-env inspects from a debug container on the real mount")
+	require.Contains(t, src, `pass K3-selftest`, "the red/green self-test must stay")
 }
