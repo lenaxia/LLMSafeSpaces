@@ -58,15 +58,6 @@ func statusWriteCounter(writes *int) interceptor.Funcs {
 	}
 }
 
-func findCondition(ws *v1.Workspace, ct v1.WorkspaceConditionType) *v1.WorkspaceCondition {
-	for i := range ws.Status.Conditions {
-		if ws.Status.Conditions[i].Type == ct {
-			return &ws.Status.Conditions[i]
-		}
-	}
-	return nil
-}
-
 func sidecarRefusal(t *testing.T, r *WorkspaceReconciler, ws *v1.Workspace) string {
 	t.Helper()
 	err := r.validateWorkspaceHarness(ws)
