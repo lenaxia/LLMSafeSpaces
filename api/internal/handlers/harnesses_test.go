@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,4 +287,26 @@ func TestAdminSettings_Schema_HarnessEnabledCarriesVocabulary(t *testing.T) {
 		}
 	}
 	t.Fatal("harness.enabled missing from the admin schema")
+}
+
+// 2026-12-27 57d76dfa: harness.enabled's save-time validator (the
+// workspace service's HarnessEnabledValidator in production) refuses
+// enabling a harness the controller cannot build. The pod-identity write
+// answers 422 naming the prerequisite — never a 500 — and persists
+// nothing.
+func TestHarnesses_PodSetEnabled_UnbuildableHarnessRejected422(t *testing.T) {
+	f := newHarnessHandlerFixture(t, "admin")
+	f.isvc.SetValueValidator(settings.KeyHarnessEnabled.Name(), func(_ context.Context, value any) error {
+		if list, _ := value.([]string); slices.Contains(list, "pi") {
+			return errors.Join(settings.ErrValueRejected,
+				errors.New(`harness "pi" cannot be enabled: requires the agentd sidecar topology (set helm agentdSidecar.enabled on this controller)`))
+		}
+		return nil
+	})
+	w := f.do(t, http.MethodPut, "/internal/v1/harnesses/enabled",
+		`{"workspaceID":"`+harnessTestWS+`","enabled":["opencode","pi"]}`)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "agentdSidecar.enabled")
+	_, persisted := f.store.instanceData[settings.KeyHarnessEnabled.Name()]
+	assert.False(t, persisted, "a rejected enable persists nothing")
 }

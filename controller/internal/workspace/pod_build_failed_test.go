@@ -5,6 +5,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -12,13 +13,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // The 2026-12-27 57d76dfa incident: a pi workspace on a controller
@@ -176,4 +180,115 @@ func TestValidateWorkspaceHarness_ReturnsPodBuildConfigError(t *testing.T) {
 	require.True(t, errors.As(err, &cfgErr), "got %T", err)
 }
 
+// HarnessBuildability and validateWorkspaceHarness share ONE check: for
+// every harness and both topologies, the published verdict matches the
+// pod builder's refusal exactly.
+func TestHarnessBuildability_MatchesValidateWorkspaceHarness(t *testing.T) {
+	for _, sidecar := range []bool{false, true} {
+		r := reconcilerWithAllOverlays(t, sidecar)
+		verdicts := r.HarnessBuildability()
+		require.Contains(t, verdicts, "opencode")
+		require.Contains(t, verdicts, "pi")
+		for h, v := range verdicts {
+			ws := newWorkspaceForSecurity(t)
+			ws.Spec.Harness = v1.HarnessType(h)
+			err := r.validateWorkspaceHarness(ws)
+			if err == nil {
+				assert.True(t, v.Buildable, "sidecar=%v harness=%s", sidecar, h)
+				assert.Empty(t, v.Reason)
+			} else {
+				assert.False(t, v.Buildable, "sidecar=%v harness=%s", sidecar, h)
+				assert.Equal(t, err.Error(), v.Reason)
+			}
+		}
+		assert.True(t, verdicts["opencode"].Buildable)
+		assert.Equal(t, sidecar, verdicts["pi"].Buildable)
+		if !sidecar {
+			assert.Contains(t, verdicts["pi"].Reason, "agentdSidecar.enabled")
+		}
+	}
+}
+
 // --- publisher ---------------------------------------------------------------
+
+func publisherFixture(t *testing.T, writes *int, objs ...client.Object) (*HarnessCapabilityPublisher, client.Client) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				*writes++
+				return cl.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				*writes++
+				return cl.Update(ctx, obj, opts...)
+			},
+		}).Build()
+	return &HarnessCapabilityPublisher{
+		Client: c, Reader: c, Namespaces: []string{"ws-ns"},
+		Verdicts: map[string]types.HarnessBuildability{
+			"opencode": {Buildable: true},
+			"pi":       {Buildable: false, Reason: "needs the sidecar"},
+		},
+		retryBase: time.Millisecond, retryMax: time.Millisecond,
+	}, c
+}
+
+func readPublished(t *testing.T, c client.Client) map[string]types.HarnessBuildability {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(context.Background(), k8stypes.NamespacedName{Namespace: "ws-ns", Name: types.HarnessBuildabilityConfigMapName}, cm))
+	out := map[string]types.HarnessBuildability{}
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[types.HarnessBuildabilityConfigMapKey]), &out))
+	return out
+}
+
+func TestHarnessCapabilityPublisher_CreatesThenWritesOnlyOnChange(t *testing.T) {
+	writes := 0
+	p, c := publisherFixture(t, &writes)
+	require.NoError(t, p.Start(context.Background()))
+	assert.Equal(t, 1, writes, "absent ConfigMap → one create")
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(context.Background(), k8stypes.NamespacedName{Namespace: "ws-ns", Name: types.HarnessBuildabilityConfigMapName}, cm))
+	assert.JSONEq(t, `{"opencode":{"buildable":true},"pi":{"buildable":false,"reason":"needs the sidecar"}}`,
+		cm.Data[types.HarnessBuildabilityConfigMapKey])
+
+	writes = 0
+	require.NoError(t, p.Start(context.Background()))
+	assert.Equal(t, 0, writes, "unchanged content → no write")
+
+	p.Verdicts = map[string]types.HarnessBuildability{"opencode": {Buildable: true}, "pi": {Buildable: true}}
+	require.NoError(t, p.Start(context.Background()))
+	assert.Equal(t, 1, writes, "changed content → one update")
+	assert.True(t, readPublished(t, c)["pi"].Buildable)
+}
+
+func TestHarnessCapabilityPublisher_RetriesFailedNamespace(t *testing.T) {
+	writes := 0
+	p, _ := publisherFixture(t, &writes)
+	fails := 2
+	inner := p.Client
+	p.Client = interceptClient(t, inner, &fails)
+	require.NoError(t, p.Start(context.Background()))
+	assert.Equal(t, 0, fails, "the failed publish is retried until it lands")
+}
+
+// interceptClient fails the first *fails creates with a server timeout.
+func interceptClient(t *testing.T, inner client.Client, fails *int) client.Client {
+	t.Helper()
+	return interceptor.NewClient(inner.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if *fails > 0 {
+				*fails--
+				return apierrors.NewServerTimeout(corev1.Resource("configmaps"), "create", 1)
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+}
+
+func TestHarnessCapabilityNamespaces(t *testing.T) {
+	assert.Equal(t, []string{"a", "ws"}, HarnessCapabilityNamespaces([]string{"ws", "a", "ws"}, "ws", "rel"))
+	assert.Equal(t, []string{"ws"}, HarnessCapabilityNamespaces(nil, "ws", "rel"))
+	assert.Equal(t, []string{"rel"}, HarnessCapabilityNamespaces(nil, "", "rel"))
+}

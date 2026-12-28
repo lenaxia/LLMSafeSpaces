@@ -14,6 +14,9 @@
 //     for descriptions and the live effective list);
 //   - `locked` harnesses (opencode) are shown always-on and cannot be
 //     toggled off;
+//   - a harness the controller reports it cannot build (`buildable:
+//     false`) shows the reason and cannot be turned on (one already on
+//     can still be turned off);
 //   - Save writes the FULL list through the existing admin settings PUT
 //     (the parent's onSave — the same path every other setting uses),
 //     then re-reads the catalog and shows the effective list;
@@ -113,6 +116,13 @@ export function HarnessesControl({ def, value, onSave }: HarnessesControlProps) 
   };
 
   const describe = (id: string) => catalog?.harnesses.find((h) => h.id === id)?.description ?? "";
+  // A harness the controller cannot build (2026-12-27 57d76dfa) cannot be
+  // turned on; one already on can still be turned off.
+  const unbuildableReason = (id: string): string | null => {
+    const h = catalog?.harnesses.find((x) => x.id === id);
+    if (!h || h.buildable !== false) return null;
+    return h.unbuildableReason || "the platform's controller cannot build this harness";
+  };
 
   return (
     <section className="mt-8" aria-labelledby="harnesses-heading">
@@ -145,6 +155,7 @@ export function HarnessesControl({ def, value, onSave }: HarnessesControlProps) 
             const isLocked = locked.includes(id);
             const checked = isLocked || draft.includes(id);
             const toggleId = `harness-${id}`;
+            const unbuildable = unbuildableReason(id);
             return (
               <li key={id} className="flex items-center justify-between gap-4 px-3 py-2" data-testid={`harness-row-${id}`}>
                 <div className="min-w-0">
@@ -157,12 +168,17 @@ export function HarnessesControl({ def, value, onSave }: HarnessesControlProps) 
                     )}
                   </div>
                   {describe(id) && <p className="text-xs text-muted-foreground mt-0.5">{describe(id)}</p>}
+                  {unbuildable && (
+                    <p data-testid={`harness-unbuildable-${id}`} className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                      Unavailable: {unbuildable}
+                    </p>
+                  )}
                 </div>
                 <Toggle
                   id={toggleId}
                   checked={checked}
                   onCheckedChange={(on) => toggle(id, on)}
-                  disabled={isLocked || readOnly || saving}
+                  disabled={isLocked || readOnly || saving || (unbuildable !== null && !checked)}
                 />
               </li>
             );

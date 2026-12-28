@@ -95,6 +95,11 @@ spec:
             - --watch-namespaces={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- end }}
             - --max-concurrent-reconciles={{ .Values.controller.maxConcurrentReconciles | default 4 }}
+            {{- /* 2026-12-27 57d76dfa: the controller publishes its harness
+                   buildability verdicts (ConfigMap
+                   llmsafespaces-controller-harnesses) in the workspace
+                   namespace, where the API reads them. */}}
+            - --workspace-namespace={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- if and .Values.controller.workspaceTerminationGraceSeconds (ne (int .Values.controller.workspaceTerminationGraceSeconds) 0) }}
             - --workspace-termination-grace-seconds={{ .Values.controller.workspaceTerminationGraceSeconds }}
             {{- end }}

@@ -81,11 +81,14 @@ type Service struct {
 	k8sClient pkginterfaces.KubernetesClient
 	// limitRanges feeds the create/refresh LimitRange pre-check (nil =
 	// disabled; wired by the app over the API's clientset).
-	limitRanges    LimitRangeLister
-	dbService      apiinterfaces.DatabaseService
-	cacheService   apiinterfaces.CacheService
-	metricsService apiinterfaces.MetricsService
-	sessionIndex   apiinterfaces.SessionIndexService
+	limitRanges LimitRangeLister
+	// harnessBuildability reads the controller's published harness
+	// verdicts (nil = disabled: every known harness counts as buildable).
+	harnessBuildability HarnessBuildabilityReader
+	dbService           apiinterfaces.DatabaseService
+	cacheService        apiinterfaces.CacheService
+	metricsService      apiinterfaces.MetricsService
+	sessionIndex        apiinterfaces.SessionIndexService
 	// sessionRefs backs EnsureSession's short-id registration (design
 	// 0066 §4.2): the registration seam is the API's one mint owner.
 	sessionRefs       sessionindex.RefResolver
@@ -2061,7 +2064,7 @@ func podCreateRefusal(crd *v1.Workspace) *apierrors.APIError {
 		if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" {
 			return &apierrors.APIError{
 				Type:    apierrors.ErrorTypeValidation,
-				Code:    "workspace_pod_build_failed",
+				Code:    "workspace_harness_unbuildable",
 				Message: "this workspace's pod cannot be built by the platform's controller: " + c.Message,
 				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
 			}
