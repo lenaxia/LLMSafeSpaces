@@ -43,6 +43,10 @@ The cap gates admission of new work (the drive's mint and task_start). A bounce 
 - `TestTaskWaitingGate_NamesTheStructuralGate`, `TestConcurrencyWaiting_NamesTheCapAndItsNumbers`, `TestClaimCapCensus_UsesTheSlotOccupancyPredicate` (unit).
 - Backpressure.test.tsx: the gate badge and the concurrency badge's title.
 
+## Existing pin that leaned on the bug
+
+`TestKill_WorkspaceCapCrossProjectRace` failed on the first CI run: 3 grants instead of 1, and a fleet of 10 instead of 8. The suite's lease is 200ms, and the pin's racers wait up to 5s at the pre-mint barrier, so the pre-filled claims lapse mid-race and the lease-aware fleet gate frees their seats. The pin had passed only because the per-user cap counted those lapsed rows and stopped the overshoot at 8. The pin now runs with a 1h lease, so the fleet gate answers over claims that are actually live. The two new integration tests use a 1h lease for the same reason.
+
 ## Operational follow-up
 
 - Bridge applied in llmsafespaces-ops-prod: `board.userClaimCap` 8 → 11 (TEMPORARY). **Revert to 8 once this fix is deployed.**

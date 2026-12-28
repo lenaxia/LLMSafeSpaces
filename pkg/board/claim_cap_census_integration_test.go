@@ -7,6 +7,7 @@ package board_test
 
 import (
 	"context"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
@@ -34,6 +35,10 @@ func (s *BoardSuite) TestClaimCap_ParkedAndLapsedRowsDoNotHoldSeats() {
 
 	capped := s.cfg
 	capped.UserClaimCap = 2
+	// The suite's 200ms lease would lapse the "live" claims mid-test;
+	// the census now (correctly) ignores lapsed leases, so the live
+	// phase needs a lease that outlives it.
+	capped.LeaseDuration = time.Hour
 	svc := board.NewService(s.pool, capped, board.WithWorkerSpawner(s.spawner.Spawn))
 
 	s.Equal(parked.ID, s.claimWith(svc, wsA).TaskID)
@@ -83,6 +88,7 @@ func (s *BoardSuite) TestWaitingOn_NamesDraftAndPausedEpicsNotTheCap() {
 
 	capped := s.cfg
 	capped.UserClaimCap = 1
+	capped.LeaseDuration = time.Hour // the live claim must stay live through the reads
 	svc := board.NewService(s.pool, capped, board.WithWorkerSpawner(s.spawner.Spawn))
 	s.Require().NotNil(s.claimWith(svc, ws).Task)
 
