@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
   #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
+- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
+  run) no longer leaves the page on a spinner forever. It shows the cause
+  with Back and Retry. A failed node-runs load no longer reads as "No node
+  runs recorded.", and a refused cancel (409 once the run is already
+  terminal) is shown and refreshes the run's status.
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
