@@ -77,13 +77,39 @@ metadata:
   namespace: llmsafespaces
 data:
   serve.py: |
+    # #2597: two contracts the pre-fix mock missed.
+    #  - GET {baseURL}/models: under #1575 a custom-endpoint credential's
+    #    model is delivered iff the live catalog vouches for it (no
+    #    allowlist synthesis), so a POST-only mock meant the registry
+    #    could never admit mock-1417-model (probe 52320186377).
+    #  - stream:true: the AI SDK streams by default — answer with
+    #    chat.completion.chunk SSE frames (the us-70 mock-llm shape).
     import json
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    MOCK_MODELS = ["mock-1417-model"]
+    def chunk(delta, model, finish=None):
+        return json.dumps({
+            "id": "chatcmpl-mock", "object": "chat.completion.chunk",
+            "created": 0, "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        })
     class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.rstrip("/").endswith("/models"):
+                body = json.dumps({"object": "list", "data": [{"id": m, "object": "model"} for m in MOCK_MODELS]}).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
         def do_POST(self):
             n = int(self.headers.get("content-length", 0))
             req = json.loads(self.rfile.read(n) or b"{}")
             msgs = req.get("messages", [])
+            model = req.get("model", "mock-1417-model")
             content = ""
             for m in reversed(msgs):
                 if m.get("role") == "user":
@@ -93,14 +119,24 @@ data:
                     elif isinstance(parts, list):
                         content = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     break
-            resp = json.dumps({
-                "id": "chatcmpl-mock", "object": "chat.completion",
-                "created": 0, "model": req.get("model", "mock-model-1"),
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            }).encode()
+            if req.get("stream"):
+                resp = "".join([
+                    "data: " + chunk({"role": "assistant", "content": ""}, model) + "\n\n",
+                    "data: " + chunk({"content": content}, model) + "\n\n",
+                    "data: " + chunk({}, model, finish="stop") + "\n\n",
+                    "data: [DONE]\n\n",
+                ]).encode()
+                ctype = "text/event-stream"
+            else:
+                resp = json.dumps({
+                    "id": "chatcmpl-mock", "object": "chat.completion",
+                    "created": 0, "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                }).encode()
+                ctype = "application/json"
             self.send_response(200)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
