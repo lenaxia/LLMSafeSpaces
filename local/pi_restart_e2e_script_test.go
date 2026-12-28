@@ -71,6 +71,20 @@ func piRestartSmokeEnv(t *testing.T, extra map[string]string) map[string]string 
 		"SMOKE_PI_CHAT_MODEL":    "mock-pi-model",
 		"MARKER1":                "PIONESMOKE",
 		"MARKER2":                "PITWOSMOKE",
+		// Every ${VAR:-default} knob the script reads is pinned to its
+		// default: runScriptUnderShims inherits os.Environ(), and an
+		// ambient MODEL (exported on some runners) sent P2 hunting for
+		// a model the shims never list (review r2 of #2647).
+		"MODEL":             "mock-pi-model",
+		"SLUG":              "mockpi",
+		"WS_NAME":           "pi-restart-e2e",
+		"MOCK_NAME":         "mock-llm-pi",
+		"PORTFWD_PORT":      "18097",
+		"RUNTIME_REF":       "ghcr.io/lenaxia/llmsafespaces/runtime-base:ci",
+		"RUNTIME_IMAGE_REF": "ghcr.io/lenaxia/llmsafespaces/runtime-base:ci",
+		"ACTIVE_TIMEOUT_S":  "420",
+		"TURN_TIMEOUT_S":    "180",
+		"API_TIMEOUT_S":     "30",
 	}
 	for k, v := range extra {
 		env[k] = v

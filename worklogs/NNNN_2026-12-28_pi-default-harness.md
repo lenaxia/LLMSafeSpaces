@@ -96,3 +96,8 @@ ships without the filter.
 
   New shim arms are gated on `SMOKE_PI_RESTART_STATE`, so they are inert for every other script. The markers are overridable via env for the shims. There is also a row in `TestHarnessExecuteSmoke_RepoWide` (unarmed, it is pinned to the P0 depth). Must-fail: renaming `send_turn` at P6 fails the green case with `command not found`.
 - Removed two TLC trace artifacts that were committed by accident (`spec/tla/HarnessOffer_TTrace_*`).
+
+## Attempt 9 (2026-12-28, tsk-early-piano-triumphs): rebased onto main after #2660 merged
+- Rebased the six #2647 commits onto origin/main (`9208d5710` #2660 and later) with `git rebase --onto origin/main d41789b64`. #2660's own commits (e2fc2015d, bd3c2abcd and the merge) drop out, so the diff no longer carries the ConfigMap, the controller publisher, PodBuildFailed, the 422 or the RBAC. What is left: the `[opencode, pi]` default plus the untouched-seed-row upgrade, the pi e2e lane, the picker's `withheld` note, and the HarnessOffer TLA model. The bot-numbered worklogs are no longer renamed (review r2's style finding).
+- **Review r2 (rule 14):** the ExecuteSmoke inherited an ambient `MODEL`. `piRestartSmokeEnv` now pins every `${VAR:-default}` knob the script reads (MODEL, SLUG, WS_NAME, MOCK_NAME, PORTFWD_PORT, RUNTIME_REF/RUNTIME_IMAGE_REF, the timeouts). It is green with `MODEL=openai-compatible/default SLUG=bogus` exported.
+- **Boot-order wiring pin:** `TestBoot_SettingsSeedThenLoadWiring` (api/internal/app) is a source scan checking that app.go boots through `settings.SeedThenLoad` and never calls `instanceSettings.Start()` or `settings.Seed` directly. Must-fail: against main's app.go (Start, then Seed) it fails.
