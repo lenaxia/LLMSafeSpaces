@@ -183,6 +183,12 @@ func (s *seedableStore) InsertInstanceSettingIfMissing(_ context.Context, key st
 	return true, nil
 }
 
+// UpgradeUntouchedInstanceSetting: this fake has no write history, so
+// it never upgrades (every pre-existing row reads as operator-set).
+func (s *seedableStore) UpgradeUntouchedInstanceSetting(_ context.Context, _ string, _, _ json.RawMessage) (bool, error) {
+	return false, nil
+}
+
 func setupSettingsRouterWithUserID(userID, role string) (*gin.Engine, *mockSettingsStore) {
 	gin.SetMode(gin.TestMode)
 	store := newMockSettingsStore()

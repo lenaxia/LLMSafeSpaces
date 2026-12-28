@@ -160,7 +160,14 @@ func runBootstrapCommand(args []string, _ io.Writer, stderr io.Writer) int {
 	var allowedDirs []string
 	var agentRoles json.RawMessage
 	var fetchErr error
+	// attempts is the number of pulls actually made: bootstrapFetchAttempts
+	// on a failing first boot, exactly 1 when a last-good batch skips the
+	// retry (or on a 401). The failure line reports it, because the kind
+	// K11 check and an operator both read that line to tell a single
+	// restart pull from a retry loop.
+	attempts := 0
 	for attempt := 1; ; attempt++ {
+		attempts = attempt
 		secrets, notModified, wsCfg, adminPrompt, allowedDirs, agentRoles, fetchErr = fetchBootstrapSecrets(context.Background(), *apiURL, *workspaceID, string(token), priorHash)
 		if fetchErr == nil || hasPriorBatch || attempt >= bootstrapFetchAttempts || errors.Is(fetchErr, errBootstrapUnauthorized) {
 			break
@@ -173,10 +180,10 @@ func runBootstrapCommand(args []string, _ io.Writer, stderr io.Writer) int {
 			// Resume-within-pod doctrine (US-70.2): a prior batch on disk is
 			// the last-good state — a failed pull keeps it; only the absence
 			// of any prior batch degrades to an empty one.
-			_, _ = fmt.Fprintf(stderr, "bootstrap: fetch failed after %d attempts: %v; keeping last-good batch at %s\n", bootstrapFetchAttempts, err, *out)
+			_, _ = fmt.Fprintf(stderr, "bootstrap: fetch failed after %d attempt(s): %v; keeping last-good batch at %s\n", attempts, err, *out)
 			return 0
 		}
-		_, _ = fmt.Fprintf(stderr, "bootstrap: fetch failed after %d attempts: %v\n", bootstrapFetchAttempts, err)
+		_, _ = fmt.Fprintf(stderr, "bootstrap: fetch failed after %d attempt(s): %v\n", attempts, err)
 		writeEmptySecrets(*out, stderr)
 		return 0
 	}

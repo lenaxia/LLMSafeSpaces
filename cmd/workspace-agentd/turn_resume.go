@@ -145,6 +145,13 @@ type turnResumeSupervisor struct {
 	// defaults to credentialReadinessGetenv (the real os.Getenv
 	// binding) when nil. Injectable for tests.
 	credGetenv func(string) string
+	// awaitingInput (TurnLifecycle.tla A1/G1, design 0081 §3C) reports
+	// whether the session holds an unresolved durable ask: such a turn
+	// ended INTERRUPTED_AWAITING_INPUT and is resumed by the user's
+	// ANSWER (the recovered-answer resume) — a blind auto-resume here
+	// would resume the same turn twice, the first time without the
+	// answer. Nil = no durable asks wired (the pre-0081 behavior).
+	awaitingInput func(sessionID string) bool
 
 	mu    sync.Mutex
 	state map[string]*turnResumeSession
@@ -566,6 +573,11 @@ func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
 // rides it; the runtime path's event-driven shape keeps resumeWithID).
 func (s *turnResumeSupervisor) resumeWithIDCtx(ctx context.Context, sessionID, resumeID string) {
 	if s == nil || s.prompt == nil {
+		return
+	}
+	if s.awaitingInput != nil && s.awaitingInput(sessionID) {
+		log.Info("turn auto-resume skipped: the turn ended awaiting the user's input — the answer resumes it (TurnLifecycle A1)",
+			zap.String("sessionID", sessionID))
 		return
 	}
 	promptCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
