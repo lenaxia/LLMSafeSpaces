@@ -52,7 +52,7 @@ function node(over: Partial<NodeRun> = {}): NodeRun {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
+  return { qc, ...render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/runs/run-12345678-abcd"]}>
         <Routes>
@@ -60,7 +60,7 @@ function renderPage() {
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
-  );
+  ) };
 }
 
 beforeEach(() => {
@@ -146,5 +146,40 @@ describe("RunDetailPage", () => {
     expect(await screen.findByText("node_failed")).toBeInTheDocument();
     expect(screen.getByText(/node end failed: boom/)).toBeInTheDocument();
     expect(await screen.findByText("No node runs recorded.")).toBeInTheDocument();
+  });
+
+  // A running run polls every 3s, so a failed background refetch is routine.
+  // The error screens replace the page only when there is no data at all.
+  it("keeps showing a loaded run when a background refetch fails", async () => {
+    runApiMock.get.mockResolvedValueOnce(baseRun({ status: "running", finishedAt: undefined }));
+    runApiMock.nodes.mockResolvedValue([node()]);
+    const { qc } = renderPage();
+    expect(await screen.findByText("Run run-1234")).toBeInTheDocument();
+
+    runApiMock.get.mockRejectedValueOnce(new ApiClientError(503, { error: "upstream unavailable" }));
+    await qc.refetchQueries({ queryKey: ["run", "run-12345678-abcd"] });
+    await waitFor(() =>
+      expect(qc.getQueryState(["run", "run-12345678-abcd"])?.status).toBe("error"),
+    );
+
+    expect(screen.getByText("Run run-1234")).toBeInTheDocument();
+    expect(screen.getByText("running")).toBeInTheDocument();
+    expect(screen.queryByText("Could not load this run.")).not.toBeInTheDocument();
+  });
+
+  it("keeps showing loaded node runs when a background refetch fails", async () => {
+    runApiMock.get.mockResolvedValue(baseRun());
+    runApiMock.nodes.mockResolvedValueOnce([node()]);
+    const { qc } = renderPage();
+    expect(await screen.findByText("start")).toBeInTheDocument();
+
+    runApiMock.nodes.mockRejectedValueOnce(new ApiClientError(503, { error: "upstream unavailable" }));
+    await qc.refetchQueries({ queryKey: ["run-nodes", "run-12345678-abcd"] });
+    await waitFor(() =>
+      expect(qc.getQueryState(["run-nodes", "run-12345678-abcd"])?.status).toBe("error"),
+    );
+
+    expect(screen.getByText("start")).toBeInTheDocument();
+    expect(screen.queryByText(/Could not load node runs/)).not.toBeInTheDocument();
   });
 });

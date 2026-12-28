@@ -22,7 +22,8 @@
 
 ## Tests Run
 
-- `vitest run` on the 4 files: 29/29 pass.
+- `vitest run` on the 4 files: 31/31 pass.
+- Two tests pin the keep-stale-data half of the guards. A failed background refetch of a loaded run, or of its node runs, keeps the data on screen (review round 0). Collapsing either guard to a bare `isError` fails both tests (checked locally).
 - Revert demonstration: on main's `RunDetailPage.tsx`, 4 of 6 page tests fail (the load-failure, node-failure and refused-cancel cases time out waiting for the error UI).
 - `eslint` on the changed files: clean.
 
