@@ -45,6 +45,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # gh workflow run ci.yml (below): a GITHUB_TOKEN-opened PR triggers no
+  # pull_request run, so the bump dispatches CI on its branch itself.
+  actions: write
 
 env:
   REPO: earendil-works/pi
@@ -137,6 +140,16 @@ jobs:
           runbook below before merging. pi has no protocol-version
           handshake; the fixtures ARE the negotiation.
 
+          ## CI on this PR
+
+          This PR is opened with GITHUB_TOKEN, which triggers no
+          pull_request run: the workflow dispatches \`ci.yml\` on this
+          branch instead. The **Pin-bump gate** check
+          (\`scripts/pin-bump-gate.sh\`) is red unless the real-binary
+          legs ran green against the new pin — do not merge without it.
+          Re-run with \`gh workflow run ci.yml --ref <branch>\` after any
+          push to the branch.
+
           ## Merge checklist (bump gate will enforce)
 
           1. **Fixture refresh** — re-capture the RPC fixtures per
@@ -193,3 +206,7 @@ jobs:
               --title "chore(runtime): pi ${PINNED} → ${TARGET} (automated bump)" \
               --body "$BODY" --label pi-bump
           fi
+          # Audit S3: run CI on the bump branch (the pull_request trigger
+          # never fires for a GITHUB_TOKEN-opened PR — #2351 merged with
+          # zero CI). The Pin-bump gate job in that run is the verdict.
+          gh workflow run ci.yml --ref "$BRANCH"

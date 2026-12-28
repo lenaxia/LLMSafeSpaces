@@ -75,7 +75,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 	c := provider.Capabilities{
 		MaxBuildDuration: p.cfg.MaxBuildDuration,
 		DispatchRetries:  p.cfg.DispatchRetries,
-		Architectures:    slices.Clone(provider.RequiredPlatforms),
+		Architectures:    provider.Platforms(),
 	}
 	if p.push() {
 		c.Completion = provider.CompletionPush

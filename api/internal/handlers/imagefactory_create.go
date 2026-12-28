@@ -203,11 +203,9 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 	// No existing build → dispatch before commit (design #17). The
 	// orchestration (render → Dispatch → commit → cancel-on-conflict) is
 	// buildsvc.Start; this handler keeps only the status codes.
-	pc, err := h.store.GetPlatformConfig(ctx)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load platform config"})
-		return
-	}
+	// The build targets provider.RequiredPlatforms whatever the stored
+	// platform config says (the multi-arch contract, design §3.11), so the
+	// config is not read here.
 	cfg, err := h.BuildService().Start(ctx, buildsvc.StartRequest{
 		Config: imagefactory.Config{
 			Hash:           hash,
@@ -220,8 +218,7 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 			OwnerID:        ownerID,
 			OrgID:          orgID,
 		},
-		Base:          base,
-		Architectures: pc.Architectures,
+		Base: base,
 	})
 	if err != nil {
 		switch buildsvc.StageOf(err) {
