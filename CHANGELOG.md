@@ -72,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until the sidecar topology is on. Rollback note: an API binary without
   that filter would offer pi unbuildable on such a controller; withdraw
   pi (`harness_enabled_set ["opencode"]`) before rolling back past it.
+- **The first-session harness picker names an enabled harness it cannot
+  offer.** When the controller reports it cannot build an enabled harness
+  (the catalog's `buildable: false`, #2660), the picker lists it under the
+  choices with the controller's reason (for example, pi needs the agentd
+  sidecar topology) instead of omitting it silently.
 - **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
   agentd sidecar topology): it creates a pi workspace, sends a turn and
   gets a reply, restarts the pod, confirms the session survives, and

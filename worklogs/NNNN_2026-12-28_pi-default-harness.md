@@ -64,3 +64,9 @@ single-container controller.
 - #2660 renders the unbuildable reason only in the admin Harnesses
   control. If the first-session picker should show it too, add that from
   the catalog's `unbuildableReason`.
+
+## Attempt 6 (2026-12-28 09:30Z): picker reason
+- Per the orchestrator's #2647/#2660 ruling, this PR owns "the frontend reason if missing". #2660 renders the reason only in the admin HarnessesControl.
+- `HarnessPickerDialog` now reads the catalog (best-effort react-query, only while open) and lists every enabled harness with `buildable === false` that isn't in the offer, with the controller's reason (`harness-picker-unavailable-<id>`).
+- `frontend/src/api/harnesses.ts` gains `buildable?`/`unbuildableReason?` with the same text as #2660's hunk, so the two merge cleanly in either order. An older API that omits the field counts as buildable.
+- Tests: `HarnessPickerDialog.test.tsx` adds 4 cases. Must-fail check: with `unavailableHarnesses` forced to `[]`, 2 of them fail; restored, all 14 pass.
