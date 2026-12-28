@@ -29,6 +29,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,9 +88,30 @@ func TestCrossUIDBootMatrix_SharedModeNeverTouchesCredentialPlane(t *testing.T) 
 				plant(filepath.Join(tr.pvc, "platform", "pi-delivery", "token.jsonl"), 0o600),
 			}
 
+			// A user payload under exchange/ (never on the allowlist):
+			// its NAME must stay out of the init log.
+			plant(filepath.Join(tr.pvc, "exchange", "my-private-plan.md"), 0o600)
+
+			var stderr string
 			for run := 0; run < 2; run++ { // repeated boots
-				exit, stderr := runInitFSSubcommand(t, bin, leg.args(tr)...)
+				var exit int
+				exit, stderr = runInitFSSubcommand(t, bin, leg.args(tr)...)
 				require.Equal(t, 0, exit, "run %d stderr=%q", run, stderr)
+			}
+
+			// The refusal signal the runbook's canary gate reads: the
+			// platform line carries refused=N (the two planted
+			// credential-shaped files) and names them; the exchange line
+			// carries a count only (the two user payloads: plantLegacyAgentdState's
+			// and this one) — user payload names never logged.
+			platRoot := filepath.Join(tr.pvc, "platform")
+			exchRoot := filepath.Join(tr.pvc, "exchange")
+			assert.Regexp(t, `state modes `+regexp.QuoteMeta(platRoot)+` uid=\d+ repaired=\d+ foreign=\d+ skipped=\d+ refused=2 errors=0`, stderr)
+			assert.Regexp(t, `not on the allowlist, left untouched: \[[^\]]*secrets\.json[^\]]*\]`, stderr)
+			assert.Regexp(t, `not on the allowlist, left untouched: \[[^\]]*pi-delivery/token\.jsonl[^\]]*\]`, stderr)
+			assert.Regexp(t, `state modes `+regexp.QuoteMeta(exchRoot)+` uid=\d+ repaired=\d+ foreign=\d+ skipped=\d+ refused=2 errors=0`, stderr)
+			for _, payload := range []string{"my-private-plan.md", "user-payload.md"} {
+				assert.NotContains(t, stderr, payload, "exchange/ user payload names must not be logged")
 			}
 
 			if leg.full {
