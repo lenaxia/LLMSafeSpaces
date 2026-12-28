@@ -397,7 +397,26 @@ func (h *TriggersHandler) fetchTrigger(c *gin.Context, ownerType, ownerID, trigg
 	row, err, _ := retryTransientStoreCall(c, func() (*wf.TriggerRow, error) {
 		return h.store.GetTrigger(c.Request.Context(), ownerType, ownerID, triggerID)
 	})
-	return row, err
+	return row, malformedIDAsNotFound(err)
+}
+
+// malformedIDAsNotFound maps PostgreSQL 22P02 (invalid_text_representation)
+// to wf.ErrNotFound. triggers.id / webhooks.trigger_id are uuid columns,
+// so a malformed path id ("null", "abc") can never name a row — yet the
+// statement fails with 22P02, a deterministic non-ErrNotFound store
+// error every trigger verb answered as a 500 "failed to fetch trigger"
+// (#2597: the nightly's #1452 row read a wrapped webhook-create
+// response as "null", and /me/triggers/null/rotate-secret 500'd — a
+// client error dressed as a server fault, polluting 5xx alerting and
+// hiding the harness bug). A malformed id is answered exactly like an
+// unknown one. Mapped at the error (not by pre-parsing the id) so the
+// store stays the single authority on what an id is.
+func malformedIDAsNotFound(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return wf.ErrNotFound
+	}
+	return err
 }
 
 // fetchWorkflow is the store.GetWorkflow read behind the 0059 input-
@@ -420,7 +439,7 @@ func (h *TriggersHandler) updateTriggerRow(c *gin.Context, ownerType, ownerID, t
 	row, err, _ := retryTransientStoreCall(c, func() (*wf.TriggerRow, error) {
 		return h.store.UpdateTrigger(c.Request.Context(), ownerType, ownerID, triggerID, upd)
 	})
-	return row, err
+	return row, malformedIDAsNotFound(err)
 }
 
 // deleteTriggerRow deletes with the same one-retry treatment and
@@ -437,6 +456,7 @@ func (h *TriggersHandler) deleteTriggerRow(c *gin.Context, ownerType, ownerID, t
 	_, err, retried := retryTransientStoreCall(c, func() (bool, error) {
 		return true, h.store.DeleteTrigger(c.Request.Context(), ownerType, ownerID, triggerID)
 	})
+	err = malformedIDAsNotFound(err)
 	if err != nil && retried && errors.Is(err, wf.ErrNotFound) {
 		// The uncertain first attempt resolved as "already deleted".
 		if h.logger != nil {
