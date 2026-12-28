@@ -21,3 +21,4 @@ NEG_NoRowLock             TriggerFiring        AtMostOncePerSlot
 NEG_RunUnguarded          TriggerFiring        TerminalAbsorbing
 NEG_DisableRace           TriggerFiring        NoFireWhenDisabled
 NEG_FireAfterCommit       TriggerFiring        CronTickAccounted
+NEG_NoSweep               TriggerFiring        RunEventuallyTerminal

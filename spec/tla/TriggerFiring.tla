@@ -29,8 +29,8 @@
 (*                   before it executes (#1834)                             *)
 (*   AccountUnfired  the claim logs a skipped row for a previous tick that  *)
 (*                   recorded no fire (audit L3, #2591)                     *)
-(* The orphaned-run sweep (audit L4, #2590) is always on: without it        *)
-(* RunEventuallyTerminal fails, which is a liveness, not a pinned NEG.      *)
+(*   SweepOn         the stale-run sweep fails a running run orphaned by a  *)
+(*                   dead replica (audit L4, #2590)                         *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -38,11 +38,11 @@ CONSTANTS Replicas,      \* API replicas (each runs a Scheduler + Reconciler)
           NSlots,        \* cron slots in the bound
           Threshold,     \* the trigger's auto_disable_after
           MaxCrashes,    \* replica crashes in the bound
-          RowLock, RunGuard, DisableGate, AccountUnfired
+          RowLock, RunGuard, DisableGate, AccountUnfired, SweepOn
 
 ASSUME NSlots \in Nat \ {0} /\ Threshold \in Nat \ {0} /\ MaxCrashes \in Nat
 ASSUME RowLock \in BOOLEAN /\ RunGuard \in BOOLEAN
-ASSUME DisableGate \in BOOLEAN /\ AccountUnfired \in BOOLEAN
+ASSUME DisableGate \in BOOLEAN /\ AccountUnfired \in BOOLEAN /\ SweepOn \in BOOLEAN
 
 Slots    == 1..NSlots
 MaxRuns  == NSlots * Cardinality(Replicas)
@@ -247,6 +247,7 @@ FailRun(i) ==
 \* whose owner no longer holds it (the heartbeat lease lapsed with the
 \* replica) is failed with api_restart. Its SQL is WHERE status='running'.
 Sweep(i) ==
+  /\ SweepOn
   /\ st[i] = "running" /\ ex[i] = "none"
   /\ st' = [st EXCEPT ![i] = "failed"]
   /\ UNCHANGED <<now, next, lastFired, enabled, failures, lock, sch, runSlot,

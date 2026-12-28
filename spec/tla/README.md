@@ -1274,22 +1274,19 @@ one node; the cancel API is `CancelRead` then `CancelWrite`.
 
 | Check | Kind | The production property it pins |
 |---|---|---|
-| `AtMostOncePerSlot` | invariant | two replicas never both mint a run for one cron tick (`TestIntegration_CronClaim_TwoReplicasAtMostOncePerSlot`, S11) |
+| `AtMostOncePerSlot` | invariant | two replicas never both mint a run for one cron tick (`TestIntegration_CronClaim_TwoReplicasAtMostOncePerSlot`, ships with #2654) |
 | `NoFireWhenDisabled` | invariant | no run starts its nodes while its trigger is disabled. A fire can still mint a queued run after a disable, because the claim committed first; the #1834 gate cancels it before it executes |
 | `BreakerOpenBlocksFire` | invariant | at `auto_disable_after` consecutive failures the trigger is disabled, so the claim's `enabled` filter stops further ticks |
 | `RunCreateAtomic` | invariant | no run row without its fire row (`CreateWorkflowRunWithFire`) |
 | `CronTickAccounted` | invariant | every claimed tick older than the latest claim has a `trigger_fires` row, fired or skipped (L3, #2591, `TestCronTick_ClaimedButNeverFired_IsAccounted`) |
-| `TerminalAbsorbing` | action property | a `succeeded`/`failed`/`canceled` run never changes status (L1, #2587, `TestRunStatus_CancelNotOverwrittenBySuccess` / `_StaleCancelAfterSuccess`) |
-| `RunEventuallyTerminal` | liveness | every run reaches a terminal status, including one orphaned by a crash: the stale-run sweep (L4, #2590, `TestIntegration_OrphanedRunningRunIsRecovered`) |
+| `TerminalAbsorbing` | action property | a `succeeded`/`failed`/`canceled` run never changes status (L1; `TestRunStatus_CancelNotOverwrittenBySuccess` / `_StaleCancelAfterSuccess` ship with #2587, `TestIntegration_RunCanceledDuringLastNode_StaysCanceled` with #2655) |
+| `RunEventuallyTerminal` | liveness | every run reaches a terminal status, including one orphaned by a crash: the stale-run sweep (L4; `TestIntegration_OrphanedRunningRunIsRecovered` ships with #2590) |
 | `DueEventuallyFires` | liveness | a due tick of an enabled trigger is eventually claimed, or the trigger is disabled first |
 
 `MC_TriggerFiring.cfg`: 2 replicas, 2 cron slots, 1 crash, breaker threshold
 2, every defense on. 7,592 distinct states (0 pruned). The `StateConstraint`
 (`nRuns <= MaxRuns`) is a tripwire, not a pruner: the actions already bound
 every counter. `CHECK_DEADLOCK FALSE`, because the bounded run ends quiescent.
-Removing the sweep (`Sweep` never enabled) makes the MC config fail
-`RunEventuallyTerminal` (scratch run, not committed: it is a liveness check,
-not a pinned negative).
 
 Counterexample regressions (`negatives.tsv`; each switches ONE defense off):
 
@@ -1299,6 +1296,7 @@ Counterexample regressions (`negatives.tsv`; each switches ONE defense off):
 | `NEG_RunUnguarded` | `TerminalAbsorbing` | `RunGuard = FALSE`: the pre-#2587 `UPDATE workflow_runs … WHERE id = $1` (L1) | run 1 claimed → its replica crashes → `CancelRead` → the sweep fails the run → `CancelWrite` overwrites `failed` with `canceled` (the cancel API's check-then-write; the late-success-over-cancel shape is the same write) |
 | `NEG_DisableRace` | `NoFireWhenDisabled` | `DisableGate = FALSE`: no #1834 gate in `executeRun` | claim commits → owner disables → the fire mints a queued run → it is claimed and executes |
 | `NEG_FireAfterCommit` | `CronTickAccounted` | `AccountUnfired = FALSE`: pre-#2591 (L3) | B claims slot 1 and has not fired → slot 2 is claimed with slot 1 still unrecorded. A crash in that window loses the tick for good |
+| `NEG_NoSweep` | `RunEventuallyTerminal` (liveness) | `SweepOn = FALSE`: no stale-run sweep, pre-#2590 (L4) | a replica claims run 1 → it crashes mid-execution → the row stays `running` forever and the run never reaches a terminal status |
 
 **Where the code is.** The model is the fixed protocol. `RunGuard` is #2587
 and the sweep is #2590, both open at the time of writing; `AccountUnfired` is
