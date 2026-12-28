@@ -6,6 +6,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	abi "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -90,9 +91,31 @@ func (h *ProxyHandler) actSend(ctx context.Context, workspaceID, sessionID, text
 
 // actAbort interrupts the in-flight turn through Act — the existing
 // interrupt verb IS the V1 abort route (D1: no new verb for abort).
-func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string) error {
-	_, err := h.actSessionAction(ctx, workspaceID, sessionID, map[string]any{"interrupt": map[string]any{}})
+func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string, pre abortPrecondition) error {
+	_, err := h.actSessionAction(ctx, workspaceID, sessionID, map[string]any{"interrupt": pre.interruptAction()})
 	return err
+}
+
+// abortPrecondition is the client's view of the turn its stop targets
+// (design 0081 §3A): agentd executes the interrupt only while that turn
+// is still in flight (and, with ifRevision, only if nothing touched the
+// session since). Both fields optional — an empty body keeps the legacy
+// unconditional stop.
+type abortPrecondition struct {
+	IfTurnSeq  *int64  `json:"ifTurnSeq,omitempty"`
+	IfRevision *uint64 `json:"ifRevision,omitempty"`
+}
+
+func (p abortPrecondition) interruptAction() map[string]any {
+	ia := map[string]any{"reason": "INTERRUPT_REASON_USER"}
+	// protojson renders 64-bit integers as strings.
+	if p.IfTurnSeq != nil {
+		ia["ifTurnSeq"] = strconv.FormatInt(*p.IfTurnSeq, 10)
+	}
+	if p.IfRevision != nil {
+		ia["ifRevision"] = strconv.FormatUint(*p.IfRevision, 10)
+	}
+	return ia
 }
 
 // actDeleteSession deletes the session through Act.

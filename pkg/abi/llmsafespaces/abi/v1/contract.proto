@@ -288,6 +288,12 @@ message Event {
   // session id rides session_id/internal_session_id exactly as every
   // other event (one identity space); the board facts ride here.
   BoardTurnEnd board_turn_end = 14;
+  // Design 0081 §3A: on EMISSION the authority stamps the session's turn
+  // ordinal AFTER this event folded (SessionSnapshot.turn_seq's live
+  // twin), so a consumer's fold always holds the turn it last saw — the
+  // view an InterruptAction.if_turn_seq precondition carries. The
+  // session revision needs no stamp: it IS the frame's seq.
+  int64 session_turn_seq = 15;
 }
 
 // BoardTurnEnd is the #2061/#2064 turn-end publication's payload: the
