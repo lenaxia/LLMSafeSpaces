@@ -47,6 +47,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 const initFSExitOperational = 1
@@ -161,6 +163,42 @@ func ensureExchangeDir(pvcRoot string) error {
 	return nil
 }
 
+// repairAgentdStateModes is the legacy-PVC migration (the 2026-12-27
+// sidecar canary: a PVC created in single-container mode carried
+// uid-1000 0600/0750 agentd state the uid-2000 sidecar could neither
+// read nor write — seq-cursor EACCES → the authority disabled →
+// seam_routing.authority.routed=false, the #2164 chat-blocker class).
+//
+// Every init-fs run converges the agentd state entries ITS uid owns
+// onto the sharedmode rule (platform/ tree: dirs 0770 / files 0660;
+// exchange/.opencode-board-*: 0660; shared gid 1000). Both inits run
+// in both modes — uid-1000 platform-init and uid-2000 platform-dirs —
+// so a flip in either direction (on, or the D6.1 rollback) finds every
+// entry group-writable whichever uid wrote it. No chown (a non-root
+// process cannot), additive bits only, symlinks never followed:
+// idempotent on every boot.
+//
+// Best-effort by design: an entry that cannot be re-moded leaves the
+// authority on its loud degraded path (non-durable seq) — never an
+// Init:Error that would take the whole workspace down.
+func repairAgentdStateModes(pvcRoot string, stderr io.Writer) {
+	uid := os.Getuid()
+	for _, t := range []struct {
+		root  string
+		scope sharedmode.Scope
+	}{
+		{filepath.Join(pvcRoot, "platform"), sharedmode.ScopeTree},
+		{filepath.Join(pvcRoot, "exchange"), sharedmode.ScopeExchangeState},
+	} {
+		rep := sharedmode.Repair(t.root, t.scope, uid)
+		_, _ = fmt.Fprintf(stderr, "init-fs: state modes %s uid=%d repaired=%d foreign=%d skipped=%d errors=%d\n",
+			t.root, uid, rep.Repaired, rep.Foreign, rep.Skipped, len(rep.Errors))
+		for _, e := range rep.Errors {
+			_, _ = fmt.Fprintf(stderr, "init-fs: state modes (non-fatal): %s\n", e)
+		}
+	}
+}
+
 // installCredential copies src to dst atomically with mode perm,
 // creating the temp file with perm from the first byte so the
 // credential is never briefly more permissive (G21 `install -m`
@@ -201,8 +239,12 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 	// agentd is uid 1000, so the default platform-init (uid 1000) creates
 	// it; in sidecar mode platform-init skips it and a uid-2000 init
 	// (init-fs --platform-subpath=only) creates it owned by the sidecar.
-	// Mode 0750, files inside 0640: a directory needs the x bit to
-	// traverse — design 0055's "0640" applies to the payload files.
+	// Modes follow pkg/agentd/sharedmode (dir 0770, files 0660, shared
+	// gid 1000): the PVC outlives a mode flip in either direction, so
+	// the OTHER uid must be able to write what this one created (the
+	// 2026-12-27 legacy-PVC canary). Integrity stays mount topology
+	// (design 0055 M2): no uid-1000 user-plane container mounts it in
+	// sidecar mode.
 	platformSubpath := fs.String("platform-subpath", "create", "platform/ subPath handling: create | skip | only")
 	// Design 0070 §2.4a — the exchange/ PVC subPath (the board payload
 	// exchange dir). Same create/skip discipline as platform/: the
@@ -237,7 +279,7 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 	}
 
 	if *platformSubpath == "only" {
-		if err := os.MkdirAll(filepath.Join(*pvcRoot, "platform"), 0o750); err != nil {
+		if err := sharedmode.MkdirAll(filepath.Join(*pvcRoot, "platform")); err != nil {
 			return fail("platform subPath: %v", err)
 		}
 		if *exchangeSubpath != "skip" {
@@ -245,6 +287,7 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 				return fail("exchange subPath: %v", err)
 			}
 		}
+		repairAgentdStateModes(*pvcRoot, stderr)
 		_, _ = fmt.Fprintln(stderr, "init-fs: platform-only ok")
 		return 0
 	}
@@ -256,7 +299,7 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 		}
 	}
 	if *platformSubpath == "create" {
-		if err := os.MkdirAll(filepath.Join(*pvcRoot, "platform"), 0o750); err != nil {
+		if err := sharedmode.MkdirAll(filepath.Join(*pvcRoot, "platform")); err != nil {
 			return fail("platform subPath: %v", err)
 		}
 	}
@@ -265,6 +308,10 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 			return fail("exchange subPath: %v", err)
 		}
 	}
+	// Runs whatever --platform-subpath says: in sidecar mode this
+	// uid-1000 init skips CREATING platform/, but a legacy PVC's
+	// uid-1000 entries there are exactly what it must re-mode.
+	repairAgentdStateModes(*pvcRoot, stderr)
 
 	// 2. Tmpfs credential dirs (reset() operates here every reload).
 	// 0770 exact (US-4b cross-uid contract): the uid-2000 sidecar's boot
