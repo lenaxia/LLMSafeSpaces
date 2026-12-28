@@ -571,7 +571,7 @@ Wedge(s) == /\ ~suspended
             /\ ~IsNoClaim(claim[s])
             /\ claim[s].role = "implementer"
             /\ claim[s].expiry \leq now
-            /\ (SessionActivityVeto => ~working[s]) \* THE FIX (#2554 veto)
+            /\ ~working[s] \* DEMO: the flag no longer reaches the guard
             /\ ~pressured   \* the backpressure hold: a held victim never reaches the ladder
             /\ ~escalated[s] \* an owner question is not a ladder victim
             /\ ~Sheltered(s) \* the event-wait hold: a held victim never reaches the ladder
