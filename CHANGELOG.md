@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI guard for never-run tests (`tests/ghaworkflows/integration_selection_test.go`).
+  It fails when an `integration`- or `envtest`-tagged test matches no
+  workflow `go test -tags … -run …` selector (directly or through a
+  Makefile target a workflow calls). Tests that cannot run in CI go on an
+  allowlist with the reason. New `ci.yml` job `harness-behavior-tier1`
+  runs `make harness-behavior-tier1`, which no workflow called before; its
+  send/settle failure-taxonomy and meta-action suites now run on every PR.
+  The populated-migration up/down pins, two board-manager handler pins and
+  the agentd-sidecar / US-4b / build-cache envtests also get CI steps.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the
