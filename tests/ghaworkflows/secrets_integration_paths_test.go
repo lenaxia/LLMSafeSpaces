@@ -54,6 +54,8 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"pg-store handler by import", []string{"api/internal/handlers/secrets.go"}, "true"},
 		{"pg-store handler by database/sql", []string{"api/internal/handlers/usage.go"}, "true"},
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
+		// S11: the engine's TestIntegration_* suites (two-replica cron claim).
+		{"workflow engine", []string{"api/internal/workflows/engine.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
 		{"empty diff runs", nil, "true"},
