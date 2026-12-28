@@ -28,7 +28,14 @@ lost." If real, reproduce and land the minimal fix.
   with `Status().Update` first, so the window between the consume and the
   clear's re-fetch is real.
 - Writers: the API's suspend/resume (`api/internal/services/workspace/
-  workspace_service.go:920-934, 1967-2000`) write `&true`/`&false` at any time.
+  workspace_service.go:931-941, 1983-1997`) are phase-guarded, not "at any
+  time": suspend writes `&true` only when the workspace is Active (a no-op at
+  Suspended/Suspending, a 409 otherwise), and resume writes `&false` only when
+  it is Suspended (a no-op at Active, a 409 otherwise). The API-reachable
+  window is the pre-Active suspend: `suspendFromPreActive` commits Suspended,
+  the owner's resume writes `&false` because the workspace now reads
+  Suspended, and the clear erased it. Direct CRD writers (kubectl, operators)
+  can hit every variant.
 
 ### Reproduction (red)
 
@@ -37,6 +44,15 @@ client interceptor performs the owner's write at the clear's re-fetch.
 - Suspended + `&false` → `handleSuspended` → owner writes `&true` in the window
   → pre-fix `Spec.Suspend` ends nil (suspend lost; workspace resumes).
 - Active + `&true` consumed → owner writes `&false` → pre-fix nil (resume lost).
+
+`TestSuspendRequest_NewerRequestDuringClearConflictPreserved` (review r1)
+drives the 409 path: the owner's write lands after the clear's CAS Get saw the
+consumed value and before its Update, which is rejected with
+`apierrors.NewConflict`. The retry must re-fetch, see the newer value, and
+issue no clearing Update. Born red: with the value check moved out of the
+`RetryOnConflict` closure (a one-shot pre-check, the closure clearing blindly)
+both subtests FAIL — the retry issues a clearing Update and the newer request
+ends nil.
 
 ### Fix (green)
 
@@ -73,6 +89,10 @@ None.
 - Red: `go test -run TestSuspendRequest_UserRequestDuringClearNotLost
   ./controller/internal/workspace/` on the pre-fix helper → both subtests FAIL
   (`Expected value not to be nil`).
+- Red (r1): value check moved out of the retry closure →
+  `TestSuspendRequest_NewerRequestDuringClearConflictPreserved` both subtests
+  FAIL (`Should be zero, but was 1` clearing Update; `Expected value not to be
+  nil`).
 - Green: `go test -count=1 ./controller/internal/workspace/` → ok.
 
 ---

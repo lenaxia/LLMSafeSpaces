@@ -266,9 +266,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A suspend or resume requested while the controller is acknowledging the
   previous one is no longer lost (coverage audit L5). After acting on
   `Spec.Suspend`, the controller cleared the field whatever it held. So a
-  user who resumed a workspace and immediately suspended it again could
-  have the suspend wiped, and the workspace kept running. The same was true
-  for a resume right after a suspend. The clear is now a compare-and-swap
+  user who suspended a workspace before it became Active and then resumed
+  it as soon as it read Suspended could have the resume wiped, and the
+  workspace stayed suspended. Direct writers of the Workspace resource
+  (kubectl, operators) could lose either request the same way. The clear is now a compare-and-swap
   on the value the controller acted on. A different, newer request is left
   in place and handled on the next reconcile.
 - `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).

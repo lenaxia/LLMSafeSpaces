@@ -12,10 +12,13 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -76,4 +79,75 @@ func TestSuspendRequest_UserRequestDuringClearNotLost(t *testing.T) {
 		require.NotNil(t, got.Spec.Suspend, "the owner's resume request written during the clear must survive")
 		assert.False(t, *got.Spec.Suspend)
 	})
+}
+
+// userWritesSuspendThenConflictsFirstUpdate injects the owner's write
+// (Spec.Suspend = want) AFTER the clear's CAS Get already saw the consumed
+// value, i.e. between the Get and the Update. The clear's Update is then
+// rejected with a 409 (it carries the pre-write resourceVersion), exactly as
+// the API server would. The RetryOnConflict loop must re-fetch and re-check
+// the value instead of clearing the newer request — the interleave the
+// pre-fix code amplified. Every Workspace Update after the first is counted
+// so the test can assert the retry never issued a clearing write.
+func userWritesSuspendThenConflictsFirstUpdate(want bool, gets, laterUpdates *int) interceptor.Funcs {
+	conflicted := false
+	return interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, isWS := obj.(*v1.Workspace); isWS {
+				*gets++
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			ws, isWS := obj.(*v1.Workspace)
+			if !isWS {
+				return c.Update(ctx, obj, opts...)
+			}
+			if conflicted {
+				*laterUpdates++
+				return c.Update(ctx, obj, opts...)
+			}
+			conflicted = true
+			var cur v1.Workspace
+			if err := c.Get(ctx, client.ObjectKeyFromObject(ws), &cur); err != nil {
+				return err
+			}
+			cur.Spec.Suspend = &want
+			if err := c.Update(ctx, &cur); err != nil {
+				return err
+			}
+			return apierrors.NewConflict(
+				schema.GroupResource{Group: "llmsafespaces.dev", Resource: "workspaces"},
+				ws.Name, errors.New("the object has been modified"))
+		},
+	}
+}
+
+func TestSuspendRequest_NewerRequestDuringClearConflictPreserved(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		consumed bool
+		newer    bool
+	}{
+		{"suspend written between Get and Update of a resume ack", false, true},
+		{"resume written between Get and Update of a suspend ack", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := makeSuspendWorkspace("ws-l5-conflict")
+			consumed := tc.consumed
+			ws.Spec.Suspend = &consumed
+			var gets, laterUpdates int
+			r, _ := reconcilerWithInterceptor(t,
+				userWritesSuspendThenConflictsFirstUpdate(tc.newer, &gets, &laterUpdates), ws)
+
+			require.NoError(t, r.clearSuspendRequest(context.Background(), ws))
+
+			assert.GreaterOrEqual(t, gets, 2, "the 409 must drive a re-fetch (the retry ran)")
+			assert.Zero(t, laterUpdates, "the retry must not issue a clearing Update")
+			got := &v1.Workspace{}
+			require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: ws.Name, Namespace: "default"}, got))
+			require.NotNil(t, got.Spec.Suspend, "the newer request written before the conflicted Update must survive the retry")
+			assert.Equal(t, tc.newer, *got.Spec.Suspend)
+		})
+	}
 }
