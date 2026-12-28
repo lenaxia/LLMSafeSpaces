@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # 21 cells: cap the fan-out so a run never takes the repository's
+      # 24 cells: cap the fan-out so a run never takes the repository's
       # whole runner allowance from PR CI.
       max-parallel: 6
       matrix:
@@ -87,6 +87,7 @@ jobs:
         leg:
           - { id: v2-lifecycle, pkg: ./pkg/agent/opencode/, run: TestV2LifecycleIntegration, binary: pin, needs_2x: true }
           - { id: origin-plugin, pkg: ./pkg/agent/opencode/, run: TestOriginPlugin, binary: pin, needs_2x: false }
+          - { id: mcp-tools-reach-model, pkg: ./pkg/agent/opencode/, run: TestMCPToolsReachModel, binary: pin, needs_2x: false }
           - { id: permission-tier, pkg: ./pkg/agent/opencode/, run: "TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome", binary: pin, needs_2x: false }
           - { id: origin-e2e, pkg: ./cmd/workspace-agentd/, run: TestOriginE2E, binary: pin, needs_2x: false }
           - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
