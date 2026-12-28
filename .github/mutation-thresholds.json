@@ -1,0 +1,8 @@
+{
+  "_comment": "Mutation-score floors for .github/workflows/mutation.yml, read by hack/mutation-gate.py. Score is gremlins test_efficacy (killed / (killed + lived), percent). Each threshold = measured - 5 at the recorded run, rounded down. Ratchet: the mutation.yml pull_request job fails a PR that lowers a threshold or drops a target; the nightly prints a ::warning:: when measured - 5 is more than 2 points above the threshold, naming the value to raise it to.",
+  "targets": {
+    "pkg/secrets": {"threshold": 0, "measured": null, "run": null},
+    "pkg/agentd/secrets": {"threshold": 0, "measured": null, "run": null},
+    "api/internal/services/auth": {"threshold": 0, "measured": null, "run": null}
+  }
+}
