@@ -64,8 +64,10 @@ func TestS4Journeys_FiveNamedRowsAssertUserVisibleState(t *testing.T) {
 		// sender, and recovery the user can see (Active + a fresh reply).
 		"j3": {`OOMKilled`, `/sessions/${sid}/prompt`, `last_assistant_error "${ws}" "${sid}"`, `"${st}" != "busy"`, `wait_phase "${ws}" Active`, `MOCK-TURN-OK`, `J3 PASS`},
 		// J4: provider_error carrying the upstream text; a hung provider
-		// that the user aborts ends as "aborted" with an idle session.
-		"j4": {`"provider_error"`, `*"S4-UPSTREAM-503"*`, `"aborted"`, `"idle"`, `/abort`, `J4 PASS`},
+		// ended by the deadline with NO user action as provider_timeout
+		// within the budget (#2585, J4b); and a hung provider the user
+		// aborts first ends as "aborted" with an idle session (J4c).
+		"j4": {`"provider_error"`, `*"S4-UPSTREAM-503"*`, `"provider_timeout"`, `*"Timed out waiting for response headers"*`, `S4_DEADLINE_BUDGET_S`, `"aborted"`, `"idle"`, `/abort`, `J4 PASS`},
 		// J5: the refusal text on every action, no list leak, A's workspace intact.
 		"j5": {`*"workspace access denied"*`, `"403"`, `DELETE /workspaces/${a_ws}`, `sessions/new`, `J5 PASS`},
 	}
@@ -143,7 +145,7 @@ func TestS4Journeys_MockUpstreamBehaviorTable(t *testing.T) {
 		b.WriteString(strings.TrimPrefix(line, "    ") + "\n")
 	}
 	src := strings.Replace(b.String(), `("0.0.0.0", 8080)`, `("127.0.0.1", 18711)`, 1)
-	src = strings.Replace(src, "time.sleep(90)", "time.sleep(0)", 1)
+	src = strings.ReplaceAll(src, "time.sleep(90)", "time.sleep(0)")
 	path := t.TempDir() + "/serve.py"
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -196,6 +198,22 @@ func TestS4Journeys_MockUpstreamBehaviorTable(t *testing.T) {
 			t.Errorf("%s must answer 200 MOCK-TURN-OK; got %d %s", model, code, body)
 		}
 	}
+	// #2585: the streaming s4-slow (J3's in-flight window) must send its
+	// headers at once, so the nightly's first-token deadline never ends
+	// it; the content still arrives.
+	{
+		body := `{"model":"s4-slow","stream":true,"messages":[{"role":"user","content":"x"}]}`
+		resp, err := client.Post(base+"/chat/completions", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Errorf("streaming s4-slow: %v", err)
+		} else {
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" || !strings.Contains(string(raw), "MOCK-TURN-OK") || !strings.Contains(string(raw), "[DONE]") {
+				t.Errorf("streaming s4-slow must answer an SSE stream with MOCK-TURN-OK; got %d %q %s", resp.StatusCode, resp.Header.Get("Content-Type"), raw)
+			}
+		}
+	}
 	// s4-hang must not answer within the client timeout.
 	if code, _ := post("s4-hang"); code != 0 {
 		t.Errorf("s4-hang must hold the call (no response); got HTTP %d", code)
@@ -224,9 +242,18 @@ func TestS4Journeys_NightlyWiring(t *testing.T) {
 		"if: ${{ !" + ghCancelledFn + " && steps.helm-install.outcome == 'success' }}",
 		"run: bash local/s4-failure-journeys-e2e.sh",
 		"S4_TENANT_MEM_MI: 32768",
+		"S4_FIRST_TOKEN_S: 30",
 	} {
 		if !strings.Contains(step, want) {
 			t.Errorf("s4-journeys step missing %q", want)
+		}
+	}
+	// #2585: J4b's deadline runs against the install's first-token bound,
+	// in lockstep with S4_FIRST_TOKEN_S; the stall bound stays above the
+	// streaming s4-slow's 90s gap (J3).
+	for _, want := range []string{"--set controller.providerDeadlines.firstTokenSeconds=30", "--set controller.providerDeadlines.stallSeconds=120"} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("the nightly install must set %q (J4b's provider deadline)", want)
 		}
 	}
 	if !strings.Contains(wf, "--set webhooks.tenantQuota.maxMemoryMiPerTenant=32768") {

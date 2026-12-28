@@ -240,6 +240,8 @@ jobs:
             --set controller.agentdSidecar.enabled=true \
             --set networkPolicy.allowRelayRouterEgress=true \
             --set webhooks.tenantQuota.maxMemoryMiPerTenant=32768 \
+            --set controller.providerDeadlines.firstTokenSeconds=30 \
+            --set controller.providerDeadlines.stallSeconds=120 \
             --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 5m
 
@@ -415,6 +417,7 @@ jobs:
           PORTFWD_PORT: 18101
           IMAGE_TAG: ${{ env.IMAGE_TAG }}
           S4_TENANT_MEM_MI: 32768
+          S4_FIRST_TOKEN_S: 30
         run: bash local/s4-failure-journeys-e2e.sh
 
       - name: Run attachment e2e rows (Epic 68 E2/E10/E11)

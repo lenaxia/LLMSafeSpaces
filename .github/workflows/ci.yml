@@ -862,6 +862,15 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
+      # #2585: the provider deadline against the pinned binary. A provider
+      # that accepts the request and never answers must end the turn
+      # within the platform-rendered first-token deadline, and the user
+      # must see a typed provider_timeout (not provider_error, not a
+      # spinner). The writer renders the block the binary reads. 2.x-only.
+      - name: "Run the provider-deadline pin (real opencode at the Dockerfile pin, #2585)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2ProviderDeadline_' ./pkg/agent/opencode/
+
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
       # real SSE → the real browser fold → the real render as ONE path

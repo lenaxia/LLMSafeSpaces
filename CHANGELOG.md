@@ -39,6 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had been red since 2026-08-27 with no issue filed.
 ### Fixed
 
+- A model provider that accepts a request and never answers (a
+  load-balancer black hole, a stalled self-hosted endpoint) no longer
+  leaves the chat spinning until the user presses Stop (#2585). The
+  platform now renders provider deadlines into every opencode provider
+  block: first token (`headerTimeout`, default 300s), stall between
+  streamed chunks (`chunkTimeout`, default 300s) and one request's total
+  (`timeout`, default 3600s). opencode retries a timed-out request a few
+  times (four attempts, measured) and then ends the turn. The turn shows
+  the new outcome `provider_timeout`, labeled "The model provider did not
+  respond in time", with opencode's own reason ("Timed out waiting for
+  response headers"). Operators set the bounds with Helm
+  `controller.providerDeadlines.{firstTokenSeconds,stallSeconds,requestSeconds}`
+  (0 disables a bound). The S4 journey J4 now asserts this timeout path,
+  and still asserts the user's abort.
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
