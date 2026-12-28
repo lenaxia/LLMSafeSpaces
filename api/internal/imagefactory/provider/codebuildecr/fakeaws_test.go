@@ -74,6 +74,9 @@ type fakeBatch struct {
 	tasks    map[string]string // identifier → current build id
 	stopped  bool
 	stopCall int
+	// recorded, when set, is returned verbatim by BatchGetBuildBatches
+	// instead of the rendered graph (a recorded CodeBuild response).
+	recorded *cbtypes.BuildBatch
 }
 
 type fakeImage struct {
@@ -319,6 +322,10 @@ func (f *fakeAWS) newBuild(b *fakeBatch, task string, status cbtypes.StatusType)
 
 // render is the BuildBatch CodeBuild returns (caller holds mu).
 func (f *fakeAWS) render(b *fakeBatch) *cbtypes.BuildBatch {
+	if b.recorded != nil {
+		cp := *b.recorded
+		return &cp
+	}
 	out := &cbtypes.BuildBatch{
 		Id: aws.String(b.id), Arn: aws.String(b.arn), ProjectName: aws.String(fakeProject),
 		BuildBatchStatus: b.status, Complete: b.status != cbtypes.StatusTypeInProgress, Phases: b.phases,

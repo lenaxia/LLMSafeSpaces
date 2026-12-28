@@ -39,7 +39,7 @@ through `Deps.Getenv`.
 | `STOPPED` | canceled / `canceled` |
 | anything else | unknown (non-terminal; polled again) |
 
-**The failed task** is the group whose current build `FAILED`. If none did, it is one that `TIMED_OUT`, then `FAULT`. A tie goes by graph order (amd64, arm64, merge). Fast-fail `STOPPED` siblings are never picked. Its first non-succeeded phase decides the class:
+**The failed task** is the group whose current build `FAILED`. If none did, it is one that `TIMED_OUT`, then `FAULT`. A tie goes by graph order (amd64, arm64, merge, then any other group such as CodeBuild's `DOWNLOAD_SOURCE`, by identifier). Fast-fail `STOPPED` siblings are never picked. Its first non-succeeded phase decides the class:
 
 | Failed task / phase | Class |
 |---|---|
@@ -151,8 +151,8 @@ instead of the API role's.
 | Test | Proves |
 |---|---|
 | `TestLive_Probe` | The identity resolves and the project is readable |
-| `TestLive_TwoExtensionsBuildBothPlatforms` | A 2-extension catalog config (`poppler-utils` apt + `python-3.12` mise, rendered by the one renderer) builds to an ECR index with `linux/amd64` + `linux/arm64`, and `VerifyMultiArch` passes. The exported `IMAGE_DIGEST` equals the ECR index digest. The batch groups are exactly `amd64`/`arm64`/`merge`, all `SUCCEEDED` |
-| `TestLive_ArmOnlyPackageFailsWithNoFinalTag` | Adding `libc6-i386` (an apt package Debian ships for amd64 only) fails the arm64 task in `BUILD`. The build ends `failed`/`build`, and the log tail starts `linux/arm64 (task arm64) failed in phase BUILD` and names the package. `merge` never starts. `ResolveImage` on the final tag returns `ErrImageNotFound` (nothing published) |
+| `TestLive_TwoExtensionsBuildBothPlatforms` | A 2-extension catalog config (`poppler-utils` apt + `python-3.12` mise, rendered by the one renderer) builds to an ECR index with `linux/amd64` + `linux/arm64`, and `VerifyMultiArch` passes. The exported `IMAGE_DIGEST` equals the ECR index digest. The batch groups include `amd64`/`arm64`/`merge`, all `SUCCEEDED` (CodeBuild also reports a `DOWNLOAD_SOURCE` group; see below) |
+| `TestLive_ArmOnlyPackageFailsWithNoFinalTag` | Adding `libc6-i386` (an apt package Debian ships for amd64 only) fails the arm64 task in `BUILD`. The build ends `failed`/`build`, and the log tail starts `linux/arm64 (task arm64) failed in phase BUILD` and names the package. `merge` never runs: its group is `NOT_STARTED` or, since CodeBuild pre-creates the merge build at submission, `STOPPED`, and a stopped merge build never reached `PROVISIONING` and has no log stream. `ResolveImage` on the final tag returns `ErrImageNotFound` (nothing published) |
 | `TestLive_IAMDenies` | `StartBuildBatch` is `AccessDenied` for a source outside `contexts/`, an extra env name (`ARCHS`), and buildspec, privileged or image overrides. Any request that gets through is stopped at once and fails the test |
 
 Each successful build leaves one `s-live…` final tag plus its two children in
@@ -167,9 +167,9 @@ the repository. Final tags are never expired (§5.7d), so delete them with
 | `jq` is available (the merge task's contract check) | `TwoExtensions…` succeeding (merge runs on the x86_64 image) |
 | `env.shell: bash` is honored in batch build-graph tasks | `TwoExtensions…` succeeding proves the bash constructs run (`set -o pipefail`, `${PLATFORM#linux/}`). It cannot tell `shell: bash` apart from a `/bin/sh` that happens to be bash; check the task log's shell line if that distinction matters |
 | `environmentVariablesOverride` reaches every build-graph task | `TwoExtensions…`: both arch tasks pushed `staging-$BUILD_ID-<arch>` (or merge could not find them) and merge wrote the final tag `IMAGE_TAG` (or `ResolveImage` of the target would be not-found) |
-| `BuildGroups` identifiers equal the graph identifiers (the failure classification keys on them) | Both build tests log `SPIKE batch groups` and assert `amd64`/`arm64`/`merge` |
+| `BuildGroups` identifiers equal the graph identifiers (the failure classification keys on them) | **Resolved live (2026-12-27):** the groups are `amd64`/`arm64`/`merge` plus a `DOWNLOAD_SOURCE` group CodeBuild adds. The provider keys only on the graph identifiers, so an extra or unknown group never becomes a `build` failure and never displaces a failed arch task (`recorded_batch_test.go`, from a recorded response, for both a success and an arm64-failure batch) |
 | `codebuild:source.location` value format for S3 (`bucket/key` vs ARN) | Positive: dispatches with `<bucket>/contexts/…zip` are not denied. Negative: `TestLive_IAMDenies` "source outside contexts/". S6 allows both spellings in the Deny |
-| `fast-fail: true` stops the sibling task and `merge` is skipped | `ArmOnly…` logs `SPIKE fast-fail` with the group statuses: amd64 `STOPPED` and merge never started. If amd64 finished first (`SUCCEEDED`), the run is inconclusive for the stop; rerun it |
+| `fast-fail: true` stops the sibling task and `merge` is skipped | **Resolved live (2026-12-27):** arm64 `FAILED`, amd64 `STOPPED`, merge `STOPPED`, no final tag. CodeBuild pre-creates the merge build when the batch is submitted, and fast-fail stops it before `PROVISIONING`, with no log stream. `ArmOnly…` logs `SPIKE fast-fail` with the group statuses and accepts merge `NOT_STARTED` or `STOPPED`, provided a stopped merge build has no phase from `PROVISIONING` on and no log stream. If amd64 finished first (`SUCCEEDED`), the run is inconclusive for the stop; rerun it |
 | `docker login` in the merge task works without privileged mode | **Not resolved by this test.** It needs a buildspec change in the CDK. The merge task stays privileged in the meantime (S6) |
 
 ## Known gaps

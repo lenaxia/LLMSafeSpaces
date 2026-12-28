@@ -1,0 +1,92 @@
+{
+  "buildBatches": [
+    {
+      "id": "llmsafespaces-imagefactory:5d0c6a2e-7f41-4b8e-9a63-2c1f0e8b7d10",
+      "arn": "arn:aws:codebuild:us-west-2:123456789012:build-batch/llmsafespaces-imagefactory:5d0c6a2e-7f41-4b8e-9a63-2c1f0e8b7d10",
+      "startTime": "2026-12-28T05:02:11.402000+00:00",
+      "endTime": "2026-12-28T05:14:52.118000+00:00",
+      "currentPhase": "SUCCEEDED",
+      "buildBatchStatus": "SUCCEEDED",
+      "projectName": "llmsafespaces-imagefactory",
+      "phases": [
+        {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED", "startTime": "2026-12-28T05:02:11.402000+00:00", "endTime": "2026-12-28T05:02:11.733000+00:00", "durationInSeconds": 0},
+        {"phaseType": "DOWNLOAD_BATCHSPEC", "phaseStatus": "SUCCEEDED", "startTime": "2026-12-28T05:02:11.733000+00:00", "endTime": "2026-12-28T05:02:29.054000+00:00", "durationInSeconds": 17},
+        {"phaseType": "IN_PROGRESS", "phaseStatus": "SUCCEEDED", "startTime": "2026-12-28T05:02:29.054000+00:00", "endTime": "2026-12-28T05:14:50.871000+00:00", "durationInSeconds": 741},
+        {"phaseType": "SUCCEEDED", "startTime": "2026-12-28T05:14:50.871000+00:00"}
+      ],
+      "complete": true,
+      "buildBatchNumber": 41,
+      "buildGroups": [
+        {
+          "identifier": "DOWNLOAD_SOURCE",
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:0a6e4c1b-3d2f-4e5a-8b7c-9d0e1f2a3b4c",
+            "requestedOn": "2026-12-28T05:02:29.102000+00:00",
+            "buildStatus": "SUCCEEDED"
+          }
+        },
+        {
+          "identifier": "amd64",
+          "dependsOn": [],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:1b7f5d2c-4e3a-4f6b-9c8d-0e1f2a3b4c5d",
+            "requestedOn": "2026-12-28T05:02:41.511000+00:00",
+            "buildStatus": "SUCCEEDED"
+          }
+        },
+        {
+          "identifier": "arm64",
+          "dependsOn": [],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:2c8a6e3d-5f4b-4a7c-8d9e-1f2a3b4c5d6e",
+            "requestedOn": "2026-12-28T05:02:41.627000+00:00",
+            "buildStatus": "SUCCEEDED"
+          }
+        },
+        {
+          "identifier": "merge",
+          "dependsOn": ["amd64", "arm64"],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:3d9b7f4e-6a5c-4b8d-9e0f-2a3b4c5d6e7f",
+            "requestedOn": "2026-12-28T05:02:41.744000+00:00",
+            "buildStatus": "SUCCEEDED"
+          }
+        }
+      ]
+    }
+  ],
+  "builds": [
+    {
+      "id": "llmsafespaces-imagefactory:3d9b7f4e-6a5c-4b8d-9e0f-2a3b4c5d6e7f",
+      "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:3d9b7f4e-6a5c-4b8d-9e0f-2a3b4c5d6e7f",
+      "buildStatus": "SUCCEEDED",
+      "currentPhase": "COMPLETED",
+      "buildBatchArn": "arn:aws:codebuild:us-west-2:123456789012:build-batch/llmsafespaces-imagefactory:5d0c6a2e-7f41-4b8e-9a63-2c1f0e8b7d10",
+      "phases": [
+        {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "QUEUED", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "PROVISIONING", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "DOWNLOAD_SOURCE", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "INSTALL", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "PRE_BUILD", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "BUILD", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "POST_BUILD", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "UPLOAD_ARTIFACTS", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "FINALIZING", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "COMPLETED"}
+      ],
+      "logs": {
+        "groupName": "/llmsafespaces/imagefactory",
+        "streamName": "merge/3d9b7f4e-6a5c-4b8d-9e0f-2a3b4c5d6e7f",
+        "deepLink": "https://console.aws.amazon.com/cloudwatch/home?region=us-west-2#logEvent:group=/llmsafespaces/imagefactory;stream=merge/3d9b7f4e-6a5c-4b8d-9e0f-2a3b4c5d6e7f"
+      },
+      "exportedEnvironmentVariables": [
+        {"name": "IMAGE_DIGEST", "value": "sha256:9f2c4e6a8b0d1f3e5a7c9b1d3f5e7a9c1b3d5f7e9a1c3b5d7f9e1a3c5b7d9f1e"}
+      ]
+    }
+  ]
+}

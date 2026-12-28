@@ -184,6 +184,28 @@ func (l *live) batch(ref provider.BuildRef) cbtypes.BuildBatch {
 	return out.BuildBatches[0]
 }
 
+// taskBuild reads a task group's current build directly.
+func (l *live) taskBuild(g *cbtypes.BuildGroup) cbtypes.Build {
+	l.t.Helper()
+	if g == nil || g.CurrentBuildSummary == nil {
+		l.t.Fatal("task group has no build")
+	}
+	id := buildID(aws.ToString(g.CurrentBuildSummary.Arn))
+	out, err := l.cb.BatchGetBuilds(l.t.Context(), &codebuild.BatchGetBuildsInput{Ids: []string{id}})
+	if err != nil || len(out.Builds) != 1 {
+		l.t.Fatalf("BatchGetBuilds(%s): %v (%d)", id, err, len(out.Builds))
+	}
+	return out.Builds[0]
+}
+
+func phaseList(b cbtypes.Build) []string {
+	var out []string
+	for _, ph := range b.Phases {
+		out = append(out, string(ph.PhaseType)+"/"+string(ph.PhaseStatus))
+	}
+	return out
+}
+
 func groupStatus(b cbtypes.BuildBatch) map[string]string {
 	out := map[string]string{}
 	for _, g := range b.BuildGroups {
@@ -217,8 +239,10 @@ func TestLive_Probe(t *testing.T) {
 //   - environmentVariablesOverride reaches every build-graph task (merge
 //     found both staging-$BUILD_ID-<arch> children and wrote IMAGE_TAG,
 //     which ResolveImage then reads at the provider's target);
-//   - the batch's BuildGroups identifiers are exactly amd64/arm64/merge
-//     (the provider's failure classification keys on them);
+//   - the batch's BuildGroups identifiers include amd64/arm64/merge
+//     (the provider's failure classification keys on them; CodeBuild
+//     also reports a DOWNLOAD_SOURCE group, which the provider ignores —
+//     see recorded_batch_test.go);
 //   - `codebuild:source.location` matches `<bucket>/contexts/*` in the
 //     OnlyFactoryContexts Deny for the S3 location format the provider
 //     sends (the dispatch is not denied; TestLive_IAMDenies is the
@@ -270,9 +294,16 @@ func TestLive_TwoExtensionsBuildBothPlatforms(t *testing.T) {
 // tag must not exist in ECR.
 //
 // Spike item it resolves: `fast-fail: true` stops the sibling task, and
-// merge is never started, in a batch build graph when one arch fails
-// (design §9). amd64 STOPPED proves the stop; amd64 SUCCEEDED means it
-// finished before arm64 failed (record which, and rerun if so).
+// merge never runs, in a batch build graph when one arch fails (design
+// §9). amd64 STOPPED proves the stop; amd64 SUCCEEDED means it finished
+// before arm64 failed (record which, and rerun if so).
+//
+// CodeBuild pre-creates the merge build when the batch is submitted, so on
+// a fast-fail the merge group is STOPPED, not absent (observed live,
+// 2026-12-27: merge STOPPED before PROVISIONING, no log stream). Merge is
+// accepted NOT_STARTED (no build) or STOPPED, and a STOPPED merge build
+// must never have reached PROVISIONING nor have a log stream
+// (mergeNeverRan).
 func TestLive_ArmOnlyPackageFailsWithNoFinalTag(t *testing.T) {
 	l := newLive(t)
 	base, exts := liveBase(t)
@@ -283,7 +314,8 @@ func TestLive_ArmOnlyPackageFailsWithNoFinalTag(t *testing.T) {
 	rv["live-amd64-only"] = imagefactory.ResolvedValue{Type: imagefactory.ExtensionTypeApt, Value: "libc6-i386"}
 	req := l.request(rv, base, "fail")
 	h, obs := l.run(req)
-	groups := groupStatus(l.batch(h.Ref))
+	batch := l.batch(h.Ref)
+	groups := groupStatus(batch)
 	t.Logf("SPIKE fast-fail: batch groups %v", groups)
 	if obs.Phase != provider.PhaseFailed || obs.Class != provider.ClassBuild {
 		t.Fatalf("build ended %s/%s, want failed/build; log tail:\n%s", obs.Phase, obs.Class, obs.LogTail)
@@ -294,14 +326,22 @@ func TestLive_ArmOnlyPackageFailsWithNoFinalTag(t *testing.T) {
 	if groups[TaskArm64] != string(cbtypes.StatusTypeFailed) {
 		t.Errorf("arm64 task %s, want FAILED", groups[TaskArm64])
 	}
-	if s := groups[TaskMerge]; s != "NOT_STARTED" {
-		t.Errorf("merge task %s, want never started", s)
+	switch s := groups[TaskMerge]; s {
+	case "NOT_STARTED":
+	case string(cbtypes.StatusTypeStopped):
+		m := l.taskBuild(group(batch.BuildGroups, TaskMerge))
+		t.Logf("SPIKE merge pre-created and stopped: phases %v, logs %+v", phaseList(m), m.Logs)
+		if err := mergeNeverRan(m); err != nil {
+			t.Errorf("merge task ran: %v", err)
+		}
+	default:
+		t.Errorf("merge task %s, want NOT_STARTED or STOPPED", s)
 	}
 	switch groups[TaskAmd64] {
 	case string(cbtypes.StatusTypeStopped):
-		t.Log("SPIKE resolved: fast-fail stopped the amd64 sibling; merge never started")
+		t.Log("SPIKE resolved: fast-fail stopped the amd64 sibling; merge never ran")
 	case string(cbtypes.StatusTypeSucceeded):
-		t.Log("SPIKE inconclusive: amd64 finished before arm64 failed (merge still never started); rerun to observe the stop")
+		t.Log("SPIKE inconclusive: amd64 finished before arm64 failed (merge still never ran); rerun to observe the stop")
 	default:
 		t.Errorf("amd64 task %s, want STOPPED (or SUCCEEDED if it finished first)", groups[TaskAmd64])
 	}
