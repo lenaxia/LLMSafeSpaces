@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm `controller.workspaceBuildCacheSizeLimit` and the controller flag
   `--workspace-build-cache-size-limit`. They sized the tmpfs cache volume,
   which no longer exists.
+- The repo-root coordination ledger (the `COORDINATE` markdown file), per the owner's
+  2026-12-27 ruling that it is no longer needed. Lane ownership is
+  tracked on the task board, worklogs and this changelog.
+  repolint's merge-conflict-marker check now scans CHANGELOG.md and
+  `worklogs/*.md` only. Live references in README-LLM.md, the design
+  docs and code comments were reworded. Released changelog sections,
+  existing worklogs, `design/archive/` and `reports/` keep their
+  historical mentions unchanged.
 
 ## [0.44.79] - 2026-12-27
 
