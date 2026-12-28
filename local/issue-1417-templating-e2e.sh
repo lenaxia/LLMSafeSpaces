@@ -255,7 +255,10 @@ fi
 # -----------------------------------------------------------------------------
 log "#1446 — fire result observability rows"
 
-api POST /api/v1/me/triggers '{"name":"e2e-1417-fires","sourceType":"cron","sourceConfig":{"expr":"0 3 1 * *","tz":"UTC"},"prompt":"ACK","captureMode":"full","autoDisableAfter":10}'
+# A routine needs its target: a prompt trigger without workspaceId (or
+# workflowId) answers 400 "either workflowId or workspaceId is required"
+# (probe 52340665920, #2597).
+api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS}" '{name:"e2e-1417-fires",sourceType:"cron",sourceConfig:{expr:"0 3 1 * *",tz:"UTC"},workspaceId:$ws,prompt:"ACK",captureMode:"full",autoDisableAfter:10}')"
 FTR_RESP="${api_body}"
 if [[ "${api_status}" == "201" ]]; then
     FTR_ID=$(printf '%s' "${FTR_RESP}" | jq -r '.id')
