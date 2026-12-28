@@ -1010,7 +1010,7 @@ func translateV2MessageError(e *V2MessageError) *session.Error {
 	if strings.TrimSpace(msg) == "" {
 		msg = e.Type
 	}
-	return &session.Error{Code: session.ErrCodeProviderError, Message: msg}
+	return &session.Error{Code: session.ProviderFailureCode(e.Type, msg), Message: msg}
 }
 
 // translateV2History walks one V2 store message list (newest-first,
@@ -1052,7 +1052,7 @@ func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageE
 		return msg
 	}
 	verbatim := ""
-	if e := translateV2MessageError(idleErr); e != nil && e.Code == session.ErrCodeProviderError {
+	if e := translateV2MessageError(idleErr); e != nil && e.Code != session.ErrCodeAborted {
 		verbatim = e.Message
 	}
 	// The idle record's own reason (design 0081 §3B, a field the fold
@@ -1060,7 +1060,7 @@ func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageE
 	// empty_completion gains the provider's verbatim reason — the turn
 	// FAILED with a reason, the provider did not return nothing.
 	if verbatim != "" && msg.Error != nil && msg.Error.Code == session.ErrCodeEmptyCompletion && len(msg.Parts) == 0 {
-		msg.Error = &session.Error{Code: session.ErrCodeProviderError, Message: verbatim}
+		msg.Error = &session.Error{Code: session.ProviderFailureCode("", verbatim), Message: verbatim}
 		return msg
 	}
 	return session.AttachPartialTurnFailure(msg, verbatim)

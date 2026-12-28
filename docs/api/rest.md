@@ -469,7 +469,8 @@ Platform-wide admin operations behind `AuthMiddleware` + `AdminGuard`.
 | `POST` | `/admin/users/:id/suspend` | Suspend a user |
 | `POST` | `/admin/users/:id/unsuspend` | Unsuspend a user |
 | `GET` | `/admin/audit` | Cross-org audit view |
-| `GET` | `/admin/workspaces/:workspaceId/sessions/:sessionId/force-abort` | Force-abort a stuck session |
+| `POST` | `/admin/workspaces/:workspaceId/sessions/:sessionId/force-abort` | Force-abort a stuck session |
+| `POST` | `/admin/workspaces/apply-defaults` | Re-stamp current auto-suspend / TTL / CPU / memory (guaranteed + maximum) defaults onto every non-terminal workspace (CPU/memory apply at next pod start; no restart; per-workspace resized resources kept) |
 | `GET/PUT` | `/admin/prompt` | Platform-wide system prompt |
 | `GET/POST` | `/admin/agent-roles[/:id]` | Platform agent roles |
 | `POST` | `/admin/email/test` | Admin email test-send |

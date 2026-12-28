@@ -473,6 +473,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)
+		// 2026-12-27 e845e1d1: refuse at create/refresh a spec the
+		// namespace LimitRange would refuse at pod create.
+		if cs := k8sClient.Clientset(); cs != nil {
+			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+		}
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
@@ -1358,6 +1363,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		log,
 		cfg.Terminal.AllowedOrigins,
 	)
+	if proxyHandler != nil {
+		terminalHandler.SetActivityRecorder(proxyHandler)
+	}
 
 	// Epic 66: Dev Preview handler (authenticated HTTP/WS tunnel to dev servers).
 	// The ProxyHandler implements WorkspacePasswordProvider, so the dev-preview
@@ -1372,6 +1380,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			log,
 			devPreviewConfigFromSettings(ctx, instanceSettings, log),
 		)
+		devPreviewHandler.SetActivityRecorder(proxyHandler)
 	}
 
 	// Epic 66 Phase 1: per-workspace preview origins. Wraps the SAME
@@ -1547,6 +1556,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	} else {
 		adminSessionHandler = handlers.NewAdminSessionHandler(proxyHandler, nil, log)
 	}
+	adminWorkspaceDefaultsHandler := newAdminWorkspaceDefaultsHandler(svc, log)
 
 	var checkoutProvider billing.CheckoutProvider
 	var webhookHandler *handlers.StripeWebhookHandler
@@ -2360,6 +2370,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// route is unregistered and the controller's 404 contract
 			// decodes as an empty board (pre-fix semantics).
 			internalBoardPendingHandler = handlers.NewInternalBoardPendingHandler(boardSvc)
+			// Settings audit S3 / F6: max-active eviction bypasses the
+			// controller's idle veto (explicit Spec.Suspend), so it ranks
+			// candidates by the same pending-work answer itself.
+			if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+				wsSvc.SetBoardPendingReader(boardSvc)
+			}
 			go func() {
 				for {
 					select {
@@ -2684,6 +2700,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		RelayAdminHandler:               relayAdminHandler,
 		PlatformInfoHandler:             platformInfoHandler,
 		AdminSessionHandler:             adminSessionHandler,
+		AdminWorkspaceDefaultsHandler:   adminWorkspaceDefaultsHandler,
 		AuthorityFlipHandler:            handlers.NewAuthorityFlipHandler(proxyHandler, log),
 		PlatformAdminHandler:            platformAdminHandler,
 		InternalOrgStatusHandler:        internalOrgStatusHandler,
