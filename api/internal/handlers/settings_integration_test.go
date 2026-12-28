@@ -31,8 +31,15 @@ func TestIntegration_FullSettingsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed failed: %v", err)
 	}
-	if result.Inserted != len(settings.InstanceSettings()) {
-		t.Fatalf("expected %d seeded, got %d", len(settings.InstanceSettings()), result.Inserted)
+	// Every key except the statically ReadOnly Helm projections (email.*).
+	wantSeeded := 0
+	for _, def := range settings.InstanceSettings() {
+		if !def.ReadOnly {
+			wantSeeded++
+		}
+	}
+	if result.Inserted != wantSeeded {
+		t.Fatalf("expected %d seeded, got %d", wantSeeded, result.Inserted)
 	}
 
 	// 2. Admin reads all settings — should have seeded defaults

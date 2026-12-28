@@ -261,9 +261,14 @@ func TestWorkflowListSessionOrigins_MissingWorkspaceID(t *testing.T) {
 // mockQuotaChecker implements workflowQuotaChecker.
 type mockQuotaChecker struct {
 	values map[string]int
+	// errKeys makes GetInt fail for the named keys (settings-fault pins).
+	errKeys map[string]bool
 }
 
 func (m *mockQuotaChecker) GetInt(_ context.Context, key string) (int, error) {
+	if m.errKeys[key] {
+		return 0, errors.New("settings unavailable")
+	}
 	return m.values[key], nil
 }
 
