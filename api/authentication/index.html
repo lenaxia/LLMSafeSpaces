@@ -2766,11 +2766,11 @@
 <hr />
 <h2 id="rate-limiting">Rate limiting<a class="headerlink" href="#rate-limiting" title="Permanent link">&para;</a></h2>
 <p>Rate limiting is Redis-backed (with an in-memory token-bucket fallback) and wired into the global middleware stack.</p>
+<p>The global limiter is configured by <strong>instance settings</strong> (<code>/admin/settings</code> → Rate Limiting), read per request — there is no Helm or env knob (the old <code>api.config.rateLimiting</code> / <code>LLMSAFESPACES_RATELIMITING_*</code> plumbing was always shadowed by the settings and was removed).</p>
 <table>
 <thead>
 <tr>
-<th>Config key</th>
-<th>Env var</th>
+<th>Instance setting</th>
 <th>Default</th>
 <th>Purpose</th>
 </tr>
@@ -2778,27 +2778,28 @@
 <tbody>
 <tr>
 <td><code>rateLimiting.enabled</code></td>
-<td><code>LLMSAFESPACES_RATELIMITING_ENABLED</code></td>
-<td><code>false</code></td>
-<td>Enable rate limiting</td>
+<td><code>true</code></td>
+<td>Enable the global limiter</td>
+</tr>
+<tr>
+<td><code>rateLimiting.strategy</code></td>
+<td><code>token_bucket</code></td>
+<td><code>token_bucket</code>, <code>fixed_window</code> or <code>sliding_window</code></td>
 </tr>
 <tr>
 <td><code>rateLimiting.defaultLimit</code></td>
-<td><code>LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT</code></td>
 <td><code>100</code></td>
-<td>Requests per window</td>
-</tr>
-<tr>
-<td><code>rateLimiting.defaultWindow</code></td>
-<td><code>LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW</code></td>
-<td><code>1m</code></td>
-<td>Window duration</td>
+<td><code>token_bucket</code>: requests <strong>per second per API replica</strong> (buckets are per replica). Window strategies: requests per window</td>
 </tr>
 <tr>
 <td><code>rateLimiting.burstSize</code></td>
-<td><code>LLMSAFESPACES_RATELIMITING_BURSTSIZE</code></td>
 <td><code>20</code></td>
-<td>Burst allowance</td>
+<td>Bucket capacity (<code>token_bucket</code> only)</td>
+</tr>
+<tr>
+<td><code>rateLimiting.windowMinutes</code></td>
+<td><code>1</code></td>
+<td>Window length (window strategies only; no effect under <code>token_bucket</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -2811,11 +2812,11 @@
 <p>When no API key is in context, the limiter falls back to <code>c.ClientIP()</code> as the rate-limit identity.</p>
 <h3 id="account-lockout">Account lockout<a class="headerlink" href="#account-lockout" title="Permanent link">&para;</a></h3>
 <p>Optional brute-force protection on login. When enabled, repeated failed logins lock the account for a configured duration.</p>
+<p>Configured by <strong>instance settings</strong> (<code>/admin/settings</code> → Auth), read per login; the <code>LLMSAFESPACES_AUTH_LOCKOUT*</code> env vars were removed (the settings always won).</p>
 <table>
 <thead>
 <tr>
-<th>Config key</th>
-<th>Env var</th>
+<th>Instance setting</th>
 <th>Default</th>
 <th>Purpose</th>
 </tr>
@@ -2823,21 +2824,18 @@
 <tbody>
 <tr>
 <td><code>auth.lockoutEnabled</code></td>
-<td><code>LLMSAFESPACES_AUTH_LOCKOUTENABLED</code></td>
 <td><code>false</code></td>
 <td>Enable account lockout</td>
 </tr>
 <tr>
 <td><code>auth.lockoutAttempts</code></td>
-<td><code>LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS</code></td>
-<td><code>0</code></td>
-<td>Failed attempts before lockout (e.g. <code>5</code>)</td>
+<td><code>5</code></td>
+<td>Failed attempts before lockout</td>
 </tr>
 <tr>
-<td><code>auth.lockoutDuration</code></td>
-<td><code>LLMSAFESPACES_AUTH_LOCKOUTDURATION</code></td>
-<td><code>0</code></td>
-<td>Lockout duration (e.g. <code>15m</code>)</td>
+<td><code>auth.lockoutDurationMinutes</code></td>
+<td><code>15</code></td>
+<td>Lockout duration in minutes</td>
 </tr>
 </tbody>
 </table>
@@ -2994,7 +2992,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="July 11, 2026 06:44:10 UTC"><span class="timeago" datetime="2026-07-11T06:44:10+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="July 11, 2026 06:44:10 UTC">2026-07-11</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 11:35:32 UTC"><span class="timeago" datetime="2026-12-28T11:35:32+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 11:35:32 UTC">2026-12-28</span>
   </span>
 
     
