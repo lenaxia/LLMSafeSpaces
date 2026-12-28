@@ -874,6 +874,22 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
+      # Coverage audit S6 (gap 5): real-binary integration tests that no
+      # lane selected. At the Dockerfile pin: the 2.x severance
+      # auto-resume rows (#1732 leg A on the 2.x wire), and the
+      # opencode `mcp list` e2e for the platform's MCP config shapes
+      # (HTTP, SSE, local stdio). The harness boot-readiness and
+      # wedge-retry pins are fake-fast (no binary) and ride along in the
+      # same package invocation. -v puts each PASS in the log.
+      - name: "Run the 2.x severance auto-resume rows + the harness readiness/wedge-retry pins (the Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: |
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegrationV2_' ./cmd/workspace-agentd/
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/
+
+      - name: "Run the opencode MCP-config e2e (opencode mcp list over HTTP/SSE/stdio servers, the Dockerfile pin)"
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -v ./pkg/mcpserver/
+
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
       # real SSE → the real browser fold → the real render as ONE path
@@ -904,6 +920,19 @@ jobs:
       # #2251 wedge class never applied to this leg).
       - name: Run the #1722 abort busy-settle repro (real opencode, frozen V1 floor)
         run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
+
+      # Coverage audit S6 (gap 5): the V1-wire real-binary legs no lane
+      # selected. They speak the raw V1 routes (POST /session, GET
+      # /event) like the #1722 repro above, so they ride the same frozen
+      # 1.18.35 floor: the loopback seam's L2 leg (session lifecycle,
+      # model+image send, bare-model rejection, busy flip, summarize,
+      # boundary delivery), the provider/config endpoint and SSE envelope
+      # shape pins, and the #1732 roll-classified-loss auto-resume pair.
+      # Retire with the mixed-fleet window, together with the #1722 leg.
+      - name: "Run the V1-wire loopback L2 + endpoint-shape + #1732 auto-resume legs (real opencode, frozen V1 floor)"
+        run: |
+          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestLoopbackL2_|TestOpencode_' ./pkg/agent/opencode/
+          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegration1732_' ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,
