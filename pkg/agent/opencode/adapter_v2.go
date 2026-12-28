@@ -210,23 +210,45 @@ func activeV2Live(active map[string]ActiveSessionV2, sessionID string) bool {
 
 // interruptedTurnV2 reports whether the session's OPEN turn (the
 // transcript tail after the newest idle record, v2OpenTurn) was cut by
-// the death of the process running it (#2596): the registry does not
-// list the session AND the row still carries the turn's busy stamp
-// (time.busy > time.idle — the end stamp never landed). Both reads
-// must succeed; any failure answers false, so a transport error never
-// marks a live turn interrupted. The row conjunct closes the
-// turn-end window in which the registry has dropped the session but
-// the harness has not yet written its idle record.
+// the death of the process running it (#2596). The reads are
+// BRACKETED: the row, the registry, the row again. The verdict is
+// "interrupted" only when both row reads carry the SAME busy stamp
+// (time.busy > time.idle: that turn's end stamp never landed) and the
+// registry does not list the session between them. Every read must
+// succeed; any failure answers false, so a transport error never marks
+// a live turn interrupted.
+//
+// The bracket rests on two orderings of the pinned 2.x harness, read in
+// the 2.5.1 bundle's run coordinator and probed on the real binary
+// (tests/harness/ssereconnect TestNormalCompletion_NeverMarkedAbortedSystem_2596):
+//
+//   - start: the session enters the registry BEFORE the Started
+//     projection writes time.busy;
+//   - end: the Succeeded/Failed/Interrupted projection writes time.idle
+//     BEFORE the session leaves the registry.
+//
+// So a busy stamp B seen in the first row read belongs to a turn that
+// was listed when B was written. If the registry then omits the
+// session, that turn either ended normally (time.idle already written,
+// and the second row read sees it) or its process died. A turn that
+// starts between the reads re-stamps time.busy, so the second read's
+// stamp differs. Only the dead turn passes both checks. The earlier
+// registry-then-row pair was not safe: a turn starting between its two
+// reads looked dead (the probe observed it on 2.5.1).
 func interruptedTurnV2(ctx context.Context, c *Client, sessionID string) bool {
+	before, err := c.SessionGetV2(ctx, sessionID)
+	if err != nil || before == nil || before.Time.Busy <= before.Time.Idle {
+		return false
+	}
 	active, err := c.SessionActiveV2(ctx)
 	if err != nil || activeV2Live(active, sessionID) {
 		return false
 	}
-	info, err := c.SessionGetV2(ctx, sessionID)
-	if err != nil || info == nil {
+	after, err := c.SessionGetV2(ctx, sessionID)
+	if err != nil || after == nil {
 		return false
 	}
-	return info.Time.Busy > info.Time.Idle
+	return after.Time.Busy == before.Time.Busy && after.Time.Busy > after.Time.Idle
 }
 
 // v2OpenTurn reports whether the newest records of a 2.x transcript

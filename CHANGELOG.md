@@ -198,7 +198,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the interrupted turn ends with an `aborted_system` assistant error, and
   the container restart is counted (the supervisor's per-boot id makes it
   visible to agentd). The controller attributes it as `oom` from kubelet's
-  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`.
+  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
+  interrupted verdict brackets the registry read with two row reads (same
+  busy stamp on both sides), so a turn that starts or ends between the
+  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
+  completions are never served `aborted_system`.
 
 ### Changed
 
