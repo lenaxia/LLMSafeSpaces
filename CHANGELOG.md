@@ -56,6 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
+  A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
+  real-binary legs (`origin-plugin-pin`) ran green against the new pin.
+  A pi bump also needs `test` and `lint`, and either bump needs its
+  fixture refresh. A skipped leg counts as not run. The opencode and pi
+  bump workflows now dispatch `ci.yml` on the bump branch: they open PRs
+  with GITHUB_TOKEN, which starts no `pull_request` run, so #2350 and
+  #2351 merged with no CI at all.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /
@@ -63,6 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   steps and a streak count, and the first green run closes it. Both lanes
   had been red since 2026-08-27 with no issue filed.
 ### Fixed
+
+- CI: the secrets-integration path gate now treats any `database/sql/...`
+  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
+  PG-store signal, matching its own drift test. `main` had been red on
+  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
+  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
