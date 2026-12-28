@@ -31,4 +31,4 @@ Merge once it's approved with CI green.
 ## Files Modified
 - `hack/secrets-integration-paths.sh`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-28_secrets-gate-database-sql-prefix.md`
+- `worklogs/1547_2026-12-28_secrets-gate-database-sql-prefix.md`

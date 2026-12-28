@@ -274,7 +274,7 @@ func (s *Service) DeclareWait(ctx context.Context, actor Actor, taskID, shortIDO
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 

@@ -61,6 +61,14 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	}
 	a.liftFoldDeadLocked(evt)
 	a.applyLocked(evt)
+	// Design 0081 §3C: a HARNESS-attested resolution (answered, replied,
+	// canceled) forgets the durable ask; a synthetic absence-resolve
+	// (the lease diff, resolveByAbsence) never does — absence is what a
+	// restart looks like.
+	if evt.GetType() == abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED && evt.GetInput() != nil {
+		a.forgetAskLocked(evt.GetInput().GetId())
+	}
+
 	// The live-first drain's signal (the 2026-12-20 storm): set ONLY at
 	// THIS boundary — the structural harness-provenance edge. The store
 	// folds (the lease's store-truth settle, the reconcile's evidence

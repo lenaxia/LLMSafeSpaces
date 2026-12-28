@@ -346,9 +346,13 @@ Settings are declarative: each key has a schema-defined type, default, and tier 
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` / `locked` flags, the effective `enabled` list, and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
+| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` / `locked` flags, `buildable` / `unbuildableReason` (the controller's verdict, published in the `llmsafespaces-controller-harnesses` ConfigMap), `withheld` (listed in `harness.enabled` but not offered because it is unbuildable), the effective `enabled` list, and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
 
 The enabled set is the instance setting `harness.enabled`, written by a platform admin with `PUT /admin/settings/harness.enabled` and body `{"value": ["opencode", "pi"]}` — the FULL list. Values must be registry harness ids: an unknown id is a `400` whose `error` names every rejected value and every valid one, plus a machine-readable `validValues` array; nothing is stored. `opencode` is always kept (the stored and echoed value is the effective list, in registry order). Workspaces that are already bound keep their harness (bind-once); only new binds — new workspaces and ones not yet bound — see the change. The platform-admin console's Settings page has a Harnesses control for this.
+
+The default is `["opencode", "pi"]`. If nothing was stored, both harnesses are enabled. Stored values are kept as set. The one exception is the old `["opencode"]` default, seeded at first boot and never edited since, which is upgraded to the new default.
+
+A listed harness is offered only when the controller can build it (its overlay image is configured and, for `pi`, the agentd sidecar topology is on). The controller publishes that verdict at startup in the `llmsafespaces-controller-harnesses` ConfigMap in the workspace namespace (the controller→API channel #2660 added; no other channel carried controller config to the API). Creating a workspace with, binding, or enabling an unbuildable harness is refused at request time with `422` and code `workspace_harness_unbuildable`; the message names the missing prerequisite. If the verdicts cannot be read, the API fails open, and the controller's `PodBuildFailed` condition reports the refusal instead.
 
 ---
 

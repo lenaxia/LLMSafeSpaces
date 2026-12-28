@@ -652,6 +652,14 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 			}},
 		Actor:        actor,
 		Capabilities: bootCapabilityReport(client, supportedActions),
+		// Design 0081 §3C: agentd's own evidence for a lost ask (the
+		// asking tool part COMPLETED = answered, its resolution event
+		// missed; running or errored = lost to the restart — the zombie
+		// sweep settles orphaned parts to error, so error is never read
+		// as "answered"), and the resume seam that carries a recovered
+		// ask's answer.
+		AskToolFinished: askToolFinishedFrom(client),
+		AnswerResumer:   client.ResumeTurn,
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
 		// the nudge — events completing the stalled row's turn promote or
 		// turn-end it; a still-missing promotion escalates via the
@@ -2172,4 +2180,23 @@ func fetchListStrict[T any](ctx context.Context, client *OpenCodeClient, path st
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// askToolFinishedFrom is agentd's own evidence for a lost ask (design 0081
+// §3C): the asking tool part COMPLETED = answered (its resolution event was
+// missed); running or errored = lost to the restart (the zombie sweep
+// settles orphaned parts to error, so error is never read as answered). A
+// ref with no ids, or a part not found, is no evidence (false, nil). A read
+// error is returned: recovery keeps the ask (fail toward re-showing).
+func askToolFinishedFrom(client *OpenCodeClient) func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+	return func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+		if tool.GetMessageId() == "" || tool.GetCallId() == "" {
+			return false, nil
+		}
+		part, found, err := (&harnessZombieSweeper{client: client}).readToolPartByCall(ctx, sessionID, tool.GetMessageId(), tool.GetCallId())
+		if err != nil || !found || part.State == nil {
+			return false, err
+		}
+		return part.State.Status == "completed", nil
+	}
 }

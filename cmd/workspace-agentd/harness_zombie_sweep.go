@@ -825,8 +825,19 @@ func (m zombieSweepMessageV2) parts(sessionID string) []zombieSweepPart {
 // fresh-state re-read closes the stale-snapshot race on 2.x too); the
 // V1 arm stays byte-identical.
 func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
+	return s.readPartMatching(ctx, sessionID, messageID, func(p *zombieSweepPart) bool { return p.ID == partID })
+}
+
+// readToolPartByCall reads the tool part of one message by its CALL id
+// (an ask's ToolRef carries the call id): V1 parts carry it as callID
+// beside their own prt_ id; 2.x tool content is keyed by the call id.
+func (s *harnessZombieSweeper) readToolPartByCall(ctx context.Context, sessionID, messageID, callID string) (*zombieSweepPart, bool, error) {
+	return s.readPartMatching(ctx, sessionID, messageID, func(p *zombieSweepPart) bool { return p.CallID == callID || p.ID == callID })
+}
+
+func (s *harnessZombieSweeper) readPartMatching(ctx context.Context, sessionID, messageID string, match func(*zombieSweepPart) bool) (*zombieSweepPart, bool, error) {
 	if s.client.serverGenerationV2() {
-		return s.readPartV2(ctx, sessionID, messageID, partID)
+		return s.readPartV2(ctx, sessionID, messageID, match)
 	}
 	resp, err := s.client.doRequest(ctx, "/session/"+sessionID+"/message/"+messageID)
 	if err != nil {
@@ -843,7 +854,7 @@ func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageI
 		return nil, false, fmt.Errorf("GET /session/%s/message/%s: decode: %w", sessionID, messageID, err)
 	}
 	for i := range msg.Parts {
-		if msg.Parts[i].ID == partID {
+		if match(&msg.Parts[i]) {
 			return &msg.Parts[i], true, nil
 		}
 	}
@@ -854,7 +865,7 @@ func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageI
 // answers {data: {id, content}} — the part is located in content and
 // mapped through the row (messageID from the row, the age witness from
 // the part-level time.created).
-func (s *harnessZombieSweeper) readPartV2(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
+func (s *harnessZombieSweeper) readPartV2(ctx context.Context, sessionID, messageID string, match func(*zombieSweepPart) bool) (*zombieSweepPart, bool, error) {
 	resp, err := s.client.doRequest(ctx, (&opencode.DialectV2{}).SessionMessagePath(sessionID)+"/"+messageID)
 	if err != nil {
 		return nil, false, err
@@ -873,7 +884,7 @@ func (s *harnessZombieSweeper) readPartV2(ctx context.Context, sessionID, messag
 	}
 	parts := doc.Data.parts(sessionID)
 	for i := range parts {
-		if parts[i].ID == partID {
+		if match(&parts[i]) {
 			return &parts[i], true, nil
 		}
 	}
