@@ -308,7 +308,10 @@ paths:
         a bound workspace: idempotent 200 (alreadyBound). Any other
         value on a bound workspace (including the empty unbind
         attempt): 409 harness_immutable. Disabled/unknown harness on
-        an unbound workspace: 422.
+        an unbound workspace: 422. A harness this deployment's
+        controller cannot deliver (pi without the agentd sidecar
+        topology, or no overlay image): 422 harness_not_deliverable,
+        details.reason naming the cause.
       operationId: bindWorkspaceHarness
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -342,7 +345,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: The harness is unknown or not enabled on this instance
+          description: The harness is unknown, not enabled, or not deliverable on this instance (harness_not_deliverable — details.reason names why)
           content:
             application/json:
               schema:
@@ -11109,6 +11112,15 @@ components:
             The instance's enabled harness set (the picker's offer
             list; opencode always present). Read-only context — a
             bound harness is unaffected by later enablement changes.
+        harnessUnavailable:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessUnavailable"
+          description: >
+            Enabled harnesses this deployment's controller cannot
+            deliver (pi without the agentd sidecar topology, or no
+            overlay image), each with the reason. Withheld from
+            harnessOptions; the picker renders the reason.
     CreateWorkspaceRequest:
       type: object
       properties:
@@ -11130,7 +11142,9 @@ components:
           description: >
             Optionally bind the harness at create (owner ruling
             2026-11-16: bind-once; must be in the instance's enabled
-            set). DEFAULT CHANGE (2026-11-16): omitted no longer means
+            set AND deliverable by this deployment's controller — an
+            undeliverable harness is refused at create with 422
+            harness_not_deliverable naming the reason). DEFAULT CHANGE (2026-11-16): omitted no longer means
             opencode implicitly — the workspace is created UNBOUND and
             must be bound (first session or PUT /workspaces/{id}/harness)
             before first use. Pre-existing workspaces were backfilled to
@@ -11204,6 +11218,15 @@ components:
             picker's offer list (#2110); opencode always present (the
             union invariant). Populated on every list item so the
             picker renders from the held list without a refetch.
+        harnessUnavailable:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessUnavailable"
+          description: >
+            Enabled harnesses this deployment's controller cannot
+            deliver (pi without the agentd sidecar topology, or no
+            overlay image), each with the reason. Withheld from
+            harnessOptions; the picker renders the reason.
         bindBlocked:
           type: boolean
           description: >
@@ -12493,6 +12516,15 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    HarnessUnavailable:
+      type: object
+      required: [id, reason]
+      properties:
+        id:
+          type: string
+          example: pi
+        reason:
+          type: string
     HarnessCatalogEntry:
       type: object
       required: [id, description, enabled, locked]
@@ -12505,10 +12537,16 @@ components:
           type: string
         enabled:
           type: boolean
-          description: Offered for new workspace binds
+          description: In the instance's enabled set (harness.enabled). Offered for new binds only when also deliverable.
         locked:
           type: boolean
           description: Always enabled and not removable (opencode)
+        deliverable:
+          type: boolean
+          description: This deployment's controller can deliver the harness (overlay image configured; pi also needs the agentd sidecar topology)
+        unavailableReason:
+          type: string
+          description: Why the harness cannot be delivered (present when deliverable is false)
     HarnessCatalog:
       type: object
       required: [harnesses, enabled]
@@ -12521,7 +12559,7 @@ components:
           type: array
           items:
             type: string
-          description: Effective offer list in registry order
+          description: Effective offer list in registry order (enabled AND deliverable)
         fallback:
           type: boolean
           description: True when the setting read failed and `enabled` is the opencode-only fallback

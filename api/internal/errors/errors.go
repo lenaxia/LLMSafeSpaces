@@ -43,6 +43,26 @@ func NewHarnessImmutableError(workspaceID, current, attempted string) *APIError 
 	}
 }
 
+// NewHarnessNotDeliverableError is the typed 422 for a bind (workspace
+// create with harness, PUT /harness, first-session bind) to a harness
+// this deployment's controller cannot deliver — pi without the agentd
+// sidecar topology, or a harness with no overlay image configured
+// (tsk-crimson-tanker-endures). The reason names the operator action;
+// harnessOptions is the deliverable offer the client may choose from.
+func NewHarnessNotDeliverableError(harness, reason string, options []string) *APIError {
+	return &APIError{
+		Type:    ErrorTypeValidation,
+		Code:    "harness_not_deliverable",
+		Message: fmt.Sprintf("harness %q cannot be delivered on this instance: %s", harness, reason),
+		Details: map[string]interface{}{
+			"field":          "harness",
+			"harness":        harness,
+			"reason":         reason,
+			"harnessOptions": options,
+		},
+	}
+}
+
 // ErrorType defines the type of error
 type ErrorType string
 

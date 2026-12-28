@@ -346,9 +346,17 @@ Settings are declarative: each key has a schema-defined type, default, and tier 
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` / `locked` flags, the effective `enabled` list, and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
+| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` (in `harness.enabled`) / `locked` / `deliverable` flags and `unavailableReason` when not deliverable, the effective `enabled` offer list (enabled AND deliverable), and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
 
 The enabled set is the instance setting `harness.enabled`, written by a platform admin with `PUT /admin/settings/harness.enabled` and body `{"value": ["opencode", "pi"]}` — the FULL list. Values must be registry harness ids: an unknown id is a `400` whose `error` names every rejected value and every valid one, plus a machine-readable `validValues` array; nothing is stored. `opencode` is always kept (the stored and echoed value is the effective list, in registry order). Workspaces that are already bound keep their harness (bind-once); only new binds — new workspaces and ones not yet bound — see the change. The platform-admin console's Settings page has a Harnesses control for this.
+
+The default is `["opencode", "pi"]`. If nothing was stored, both harnesses are enabled. Stored values are kept as set. The one exception is the old `["opencode"]` default, seeded at first boot and never edited since, which is upgraded to the new default.
+
+**Enabled is not offered.** The API offers a harness only if this deployment's controller can deliver it. The overlay image must be configured, and pi also needs the agentd sidecar topology. The API reads this from the `harnessDelivery` block of its ConfigMap. The chart renders that block from the same values the controller's flags come from: `controller.opencodeDelivery.image`, `controller.piDelivery.image` and `controller.agentdSidecar.enabled`. If an enabled harness cannot be delivered:
+
+- it is left out of `harnessOptions` and the catalog's `enabled` list;
+- it is listed in `harnessUnavailable` on workspace reads and marked `deliverable: false` with an `unavailableReason` in the catalog;
+- create, `PUT /workspaces/:id/harness` and first-session binds that ask for it are refused with `422` `harness_not_deliverable`, with `details.reason` naming the cause, before anything is written.
 
 ---
 

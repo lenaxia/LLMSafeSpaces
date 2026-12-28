@@ -34,6 +34,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **pi is supported by default.** The `harness.enabled` instance setting
+  now defaults to `["opencode", "pi"]` (was `["opencode"]`). A value an
+  operator stored is kept as set, including `["opencode"]` written to
+  withdraw pi. The one stored value that changes is the old default seeded
+  at first boot and never edited since: the API's boot-time seed upgrades
+  it to the new default (`updated_at = created_at`). Settings schema
+  version 23.
+- **Only harnesses the controller can build are offered.** The API now
+  knows the controller's harness-delivery topology. The chart renders the
+  same values the controller's flags come from
+  (`controller.{opencode,pi}Delivery.image`,
+  `controller.agentdSidecar.enabled`) into the API ConfigMap's
+  `harnessDelivery` block. An enabled harness the controller cannot
+  deliver is dropped from `harnessOptions` and from the catalog's offer
+  list. This covers pi without the agentd sidecar topology and any harness
+  with no overlay image configured. The catalog (`GET /api/v1/harnesses`,
+  `harness_list`) marks it `deliverable: false` with an
+  `unavailableReason`. The admin Harnesses control shows it as
+  "Unavailable" with the reason. When a harness is withheld this way, the
+  first-session picker opens and shows the reason instead of binding
+  silently. Creating a workspace with an undeliverable harness, or
+  binding one through `PUT /harness` or the first session, now gets a
+  422 `harness_not_deliverable` naming the reason. Before, the API
+  accepted the request and the controller then refused to build the pod.
+  On a default chart (sidecar off), pi is enabled but not offered until
+  the sidecar topology is on. Rollback note: older API binaries have no
+  deliverability filter. On a single-container controller, withdraw pi
+  (`harness_enabled_set ["opencode"]`) before you roll back.
+
 - The Go build cache moved to the workspace PVC. `GOCACHE` is now
   `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
   memory-backed `/sandbox-cache` volume is gone. Its tmpfs pages were

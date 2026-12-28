@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS, harnessMeta } from "./harnessMeta";
 import { cn } from "../../lib/utils";
+import type { HarnessUnavailable } from "../../api/types";
 
 interface Props {
   open: boolean;
@@ -19,6 +20,10 @@ interface Props {
    * workspace listing) — the offer list, exactly as the server
    * renders it. */
   options?: string[];
+  /** Enabled harnesses this deployment cannot deliver, with the reason
+   * (harnessUnavailable on the workspace listing). Rendered as a note —
+   * a withheld harness is never a silent omission. */
+  unavailable?: HarnessUnavailable[];
   submitting: boolean;
   error?: string | null;
   /** Fires with the selected harness: the caller sends it as the
@@ -48,6 +53,7 @@ export function HarnessPickerDialog({
   workspaceName,
   phase,
   options,
+  unavailable,
   submitting,
   error,
   onSubmit,
@@ -161,6 +167,17 @@ export function HarnessPickerDialog({
               );
             })}
           </div>
+
+          {unavailable && unavailable.length > 0 && (
+            <div data-testid="harness-picker-unavailable" className="mt-3 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
+              {unavailable.map((u) => (
+                <p key={u.id} data-harness={u.id}>
+                  <span className="font-medium">{harnessMeta(u.id).name}</span> is enabled on this instance but not
+                  available here: {u.reason}. An administrator must change the deployment to offer it.
+                </p>
+              ))}
+            </div>
+          )}
 
           <p aria-live="polite" className="sr-only" data-testid="harness-picker-announcement">
             Selected harness: {selected}

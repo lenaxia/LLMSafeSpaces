@@ -17,6 +17,10 @@ type mockSeedStore struct {
 	data      map[string]json.RawMessage
 	getErr    error
 	insertErr error
+	// touched marks keys an operator wrote after the seed (the
+	// updated_at > created_at rows on Postgres).
+	touched    map[string]bool
+	upgradeErr error
 }
 
 func newMockSeedStore() *mockSeedStore {
@@ -46,6 +50,26 @@ func (m *mockSeedStore) InsertInstanceSettingIfMissing(_ context.Context, key st
 		return false, nil
 	}
 	m.data[key] = value
+	return true, nil
+}
+
+func (m *mockSeedStore) UpgradeUntouchedInstanceSetting(_ context.Context, key string, from, to json.RawMessage) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.upgradeErr != nil {
+		return false, m.upgradeErr
+	}
+	cur, ok := m.data[key]
+	if !ok || m.touched[key] {
+		return false, nil
+	}
+	var a, b any
+	_ = json.Unmarshal(cur, &a)
+	_ = json.Unmarshal(from, &b)
+	if fmt.Sprint(a) != fmt.Sprint(b) {
+		return false, nil
+	}
+	m.data[key] = to
 	return true, nil
 }
 

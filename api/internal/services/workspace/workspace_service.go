@@ -279,6 +279,14 @@ type Config struct {
 	// so create/resize fail with a clear 422. 0 = uncapped.
 	MaxCPUMillicores int64
 	MaxMemoryMi      int64
+	// UndeliverableHarnesses maps a harness id to the reason THIS
+	// deployment's controller cannot deliver it (config
+	// HarnessDeliveryConfig.Undeliverable — the chart's harnessDelivery
+	// facts). An enabled-but-undeliverable harness is never offered and
+	// a bind to it is refused at the API with harness_not_deliverable,
+	// instead of being accepted and then refused at pod build. nil/empty
+	// = everything deliverable.
+	UndeliverableHarnesses map[string]string
 	// OpencodePort is gone: the opencode port is the seam's fact
 	// (agentd.AgentPort, pkg/agent/opencode) — the service dials no
 	// pod (the raw-create seam story, #2255 lane).
@@ -649,6 +657,8 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 		UpdatedAt:      meta.UpdatedAt,
 		Harness:        harnessPtr(req.Harness),
 		HarnessOptions: s.EnabledHarnesses(ctx),
+		// tsk-crimson-tanker-endures: the withheld harnesses + reasons.
+		HarnessUnavailable: s.UnavailableHarnesses(ctx),
 	}
 
 	return ws, nil
@@ -738,6 +748,7 @@ func (s *Service) GetWorkspace(ctx context.Context, userID, workspaceID string) 
 		}
 	}
 	ws.HarnessOptions = s.EnabledHarnesses(ctx)
+	ws.HarnessUnavailable = s.UnavailableHarnesses(ctx)
 
 	return ws, nil
 }
@@ -778,6 +789,7 @@ func (s *Service) ListWorkspaces(ctx context.Context, userID string, opts types.
 	// same defect class as OrgID #477 / PhraseID #1757 r2). Mirrors
 	// GetWorkspace's HarnessOptions.
 	enabledHarnesses := s.EnabledHarnesses(ctx)
+	unavailableHarnesses := s.UnavailableHarnesses(ctx)
 	for _, m := range metas {
 		st := states[m.ID]
 		item := types.WorkspaceListItem{
@@ -809,6 +821,7 @@ func (s *Service) ListWorkspaces(ctx context.Context, userID string, opts types.
 		}
 		// The picker's offer list — see the comment at enabledHarnesses.
 		item.HarnessOptions = enabledHarnesses
+		item.HarnessUnavailable = unavailableHarnesses
 		// #2092: the degraded-bind verdict rides the list — the
 		// picker/sidebar's "blocked on cluster CRD" hint.
 		item.BindBlocked = st.BindBlocked

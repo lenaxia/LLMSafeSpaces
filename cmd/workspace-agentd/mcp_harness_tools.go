@@ -91,6 +91,10 @@ type harnessCatalogWire struct {
 		Description string `json:"description"`
 		Enabled     bool   `json:"enabled"`
 		Locked      bool   `json:"locked"`
+		// Deliverable/UnavailableReason (tsk-crimson-tanker-endures):
+		// whether this deployment's controller can build the harness.
+		Deliverable       bool   `json:"deliverable"`
+		UnavailableReason string `json:"unavailableReason,omitempty"`
 	} `json:"harnesses"`
 	Enabled        []string `json:"enabled"`
 	Fallback       bool     `json:"fallback,omitempty"`
@@ -103,6 +107,19 @@ func harnessFallbackNoteWire(c *harnessCatalogWire) string {
 		return ""
 	}
 	return "FALLBACK: the instance's harness.enabled setting could not be read, so this is the opencode-only fallback, not the configured set — any other enabled harness is hidden from new-workspace pickers until the read recovers (" + c.FallbackReason + ")"
+}
+
+// harnessUndeliverableNoteWire names every enabled harness the
+// controller cannot deliver — enabled is not offered (the pkg/mcp
+// twin, harnessUndeliverableNote).
+func harnessUndeliverableNoteWire(c *harnessCatalogWire) string {
+	var parts []string
+	for _, e := range c.Harnesses {
+		if e.Enabled && !e.Deliverable && e.UnavailableReason != "" {
+			parts = append(parts, e.ID+" is enabled but NOT offered: "+e.UnavailableReason)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // harnessPodEnv resolves the pod identity inputs every harness call
@@ -185,7 +202,13 @@ func mcpHarnessList(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cat.Note = harnessFallbackNoteWire(cat)
+	var notes []string
+	for _, n := range []string{harnessUndeliverableNoteWire(cat), harnessFallbackNoteWire(cat)} {
+		if n != "" {
+			notes = append(notes, n)
+		}
+	}
+	cat.Note = strings.Join(notes, "; ")
 	out, _ := json.Marshal(cat)
 	return string(out), nil
 }
@@ -227,6 +250,9 @@ func mcpHarnessEnabledSet(ctx context.Context, args map[string]any) (string, err
 		}
 	}
 	notes = append(notes, "workspaces already bound keep their harness; only new binds see this list")
+	if un := harnessUndeliverableNoteWire(cat); un != "" {
+		notes = append(notes, un)
+	}
 	if fb := harnessFallbackNoteWire(cat); fb != "" {
 		notes = append(notes, fb)
 	}

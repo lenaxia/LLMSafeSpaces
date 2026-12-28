@@ -25,9 +25,11 @@ type fakeHarnessInternalAPI struct {
 	ownerRole string
 	enabled   []string
 	fallback  bool
-	gotAuth   string
-	gotPaths  []string
-	gotBodies []map[string]any
+	// piUndeliverable: the controller's reason pi cannot be delivered.
+	piUndeliverable string
+	gotAuth         string
+	gotPaths        []string
+	gotBodies       []map[string]any
 }
 
 func (f *fakeHarnessInternalAPI) catalog() map[string]any {
@@ -41,8 +43,13 @@ func (f *fakeHarnessInternalAPI) catalog() map[string]any {
 	var entries []map[string]any
 	var enabled []string
 	for _, id := range []string{"opencode", "pi"} {
-		entries = append(entries, map[string]any{"id": id, "description": id, "enabled": on[id], "locked": id == "opencode"})
-		if on[id] {
+		reason := ""
+		if id == "pi" {
+			reason = f.piUndeliverable
+		}
+		entries = append(entries, map[string]any{"id": id, "description": id, "enabled": on[id], "locked": id == "opencode",
+			"deliverable": reason == "", "unavailableReason": reason})
+		if on[id] && reason == "" {
 			enabled = append(enabled, id)
 		}
 	}
@@ -247,4 +254,22 @@ func TestMCPHandler_HarnessToolsFullStack(t *testing.T) {
 func TestHarnessTools_DescriptionsMatchPlatformMCP(t *testing.T) {
 	assert.Equal(t, platformmcp.HarnessListDescription, harnessListToolDescription)
 	assert.Equal(t, platformmcp.HarnessEnabledSetDescription, harnessEnabledSetToolDescription)
+}
+
+// tsk-crimson-tanker-endures: the agentd twins name an enabled harness
+// the controller cannot deliver, so "saved" never reads as "offered".
+func TestMCPHarnessTools_UndeliverableIsNoted(t *testing.T) {
+	const reason = "pi requires the agentd sidecar topology"
+	api := &fakeHarnessInternalAPI{ownerRole: "admin", enabled: []string{"opencode", "pi"}, piUndeliverable: reason}
+	api.server(t)
+	out, err := mcpHarnessList(context.Background())
+	require.NoError(t, err)
+	c := decodeAgentdCatalog(t, out)
+	assert.Equal(t, []string{"opencode"}, c.Enabled)
+	assert.False(t, c.Harnesses[1].Deliverable)
+	assert.Contains(t, c.Note, "pi is enabled but NOT offered: "+reason)
+
+	out, err = mcpHarnessEnabledSet(context.Background(), map[string]any{"harnesses": []any{"opencode", "pi"}})
+	require.NoError(t, err)
+	assert.Contains(t, decodeAgentdCatalog(t, out).Note, "pi is enabled but NOT offered: "+reason)
 }

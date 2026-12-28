@@ -38,6 +38,12 @@ type Workspace struct {
 	// is unaffected by later enablement changes (immutability
 	// protects it).
 	HarnessOptions []string `json:"harnessOptions,omitempty"`
+	// HarnessUnavailable lists the ENABLED harnesses this deployment's
+	// controller cannot deliver, each with the reason
+	// (tsk-crimson-tanker-endures): they are withheld from
+	// HarnessOptions, and the picker renders the reason instead of
+	// omitting them silently.
+	HarnessUnavailable []HarnessUnavailable `json:"harnessUnavailable,omitempty"`
 	// PhraseID is the #1757 workspace phrase (2 words + 1 digit,
 	// fleet-unique) — THE address for display; the UUID stays the
 	// internal key. omitempty: absent only pre-backfill.
@@ -119,6 +125,8 @@ type WorkspaceListItem struct {
 	// prod incident; same defect class as OrgID #477 and PhraseID
 	// #1757 r2).
 	HarnessOptions []string `json:"harnessOptions,omitempty"`
+	// HarnessUnavailable mirrors Workspace.HarnessUnavailable.
+	HarnessUnavailable []HarnessUnavailable `json:"harnessUnavailable,omitempty"`
 	// BindBlocked (#2092): true while this unbound workspace's binds
 	// are FAILING to persist — the HarnessBindingPending condition
 	// carries reason BindNotPersisted because the cluster's Workspace
@@ -354,6 +362,13 @@ type BindHarnessResult struct {
 	HarnessOptions []string `json:"harnessOptions,omitempty"`
 }
 
+// HarnessUnavailable names an enabled harness the controller cannot
+// deliver, with the operator-actionable reason.
+type HarnessUnavailable struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
 // HarnessCatalogEntry is one registry harness in the instance's
 // harness catalog (GET /api/v1/harnesses, the harness_list MCP tools,
 // the platform-admin Harnesses control).
@@ -362,12 +377,20 @@ type HarnessCatalogEntry struct {
 	ID string `json:"id"`
 	// Description is the registry's one-line summary.
 	Description string `json:"description"`
-	// Enabled reports whether the harness is offered for NEW binds
-	// (new workspaces and not-yet-bound ones).
+	// Enabled reports whether the harness is in the instance's enabled
+	// set (the harness.enabled setting). It is OFFERED for new binds
+	// only when it is also Deliverable (HarnessCatalog.Enabled is the
+	// effective offer).
 	Enabled bool `json:"enabled"`
 	// Locked reports the harness is always enabled and cannot be
 	// removed (opencode, the platform default harness).
 	Locked bool `json:"locked"`
+	// Deliverable reports whether this deployment's controller can
+	// build the harness (overlay image configured; pi additionally
+	// needs the agentd sidecar topology). UnavailableReason says why
+	// not — the admin-visible note, never a silent omission.
+	Deliverable       bool   `json:"deliverable"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
 }
 
 // HarnessCatalog is the instance's harness catalog: every registry
@@ -376,8 +399,9 @@ type HarnessCatalogEntry struct {
 // (bind-once, owner ruling 2026-11-16).
 type HarnessCatalog struct {
 	Harnesses []HarnessCatalogEntry `json:"harnesses"`
-	// Enabled is the effective offer list in registry order — the
-	// same value workspace reads carry as harnessOptions.
+	// Enabled is the effective offer list in registry order (enabled
+	// AND deliverable) — the same value workspace reads carry as
+	// harnessOptions.
 	Enabled []string `json:"enabled"`
 	// Fallback is true when the harness.enabled setting could not be
 	// read and Enabled is the opencode-only degrade (NOT the

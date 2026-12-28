@@ -11,6 +11,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 
 Run them:
 
@@ -67,6 +68,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_HarnessOffer` | 241 | 320 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1239,6 +1241,59 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## HarnessOffer.tla — offer only what the controller can build
+
+The formal leg of tsk-crimson-tanker-endures (owner directive 2026-12-28:
+"pi harnesses supported by default"). The failure it retires is "offered
+but unbuildable". pi was in `harness.enabled` while the controller ran the
+single-container topology, so the API offered pi and accepted the bind.
+The controller then refused the pod build: `validateWorkspaceHarness`
+requires the agentd sidecar topology for pi. The workspace stayed bound
+for life to a harness the deployment could not build.
+
+The fixed protocol: the API reads the controller's delivery topology from
+the same chart values the controller's flags render from (the API
+ConfigMap's `harnessDelivery` block). The offer is enabled ∩ deliverable. A
+bind to an undeliverable harness (create, `PUT /harness`, first session) is
+refused at the API with the typed 422 `harness_not_deliverable`. The unset
+default is `{opencode, pi}`.
+
+The constant `ApiChecksDeliverability` selects the code. `TRUE` is the fix
+(`MC_HarnessOffer.cfg`). `FALSE` is the pre-fix API: offer = enabled, and a
+bind is admitted on enablement alone. `NEG_HarnessOfferNoDeliverability.cfg`
+runs `FALSE` and must keep failing `NoOfferedButUnbuildable` (lane-enforced,
+`negatives.tsv`).
+
+| Property | The production discipline it pins |
+|---|---|
+| `NoOfferedButUnbuildable` | No workspace is accepted and then refused by the controller. **The invariant the incident broke.** |
+| `OfferDeliverable` | The offer (`EnabledHarnesses`, the catalog's `enabled`) never contains an undeliverable harness. |
+| `WithheldIsUndeliverable` | An enabled harness missing from the offer is exactly an undeliverable one. The catalog lists it with its reason, so the omission is never silent. |
+| `DefaultOffersDeliverablePi` | With the setting untouched, pi is offered wherever the deployment can deliver it. No operator action is needed. |
+| `OpencodeLocked` | opencode stays enabled through every operator write. |
+| `AcceptedRuns` (liveness, WF on Build) | Every accepted workspace is built and runs. |
+
+**State space:** two workspaces. The topology (sidecar on/off, pi overlay
+image present) is chosen at Init and fixed for the run, because the API and
+the controller read one chart render. The operator toggles pi freely.
+Clients may ask for any harness, offered or not, because the API is not
+the picker. **241 distinct / 320 max_distinct / 100 max_prunes.** The
+constraint prunes nothing.
+
+**The counterexample regression** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_HarnessOfferNoDeliverability` | `NoOfferedButUnbuildable` | `ApiChecksDeliverability = FALSE`: the pre-fix API (offer = enabled, bind on enablement only) | Init (single-container, pi enabled by default) → **Request(w, pi)**, accepted → **Build(w)**, refused by the controller |
+
+**Born-red mutations.** Each was a scratch copy and none is committed:
+
+| Mutation | Deleted discipline | Violated property |
+|---|---|---|
+| **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
+| **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
+| **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
 
 ## Scope notes
 

@@ -141,4 +141,26 @@ describe("HarnessesControl", () => {
     expect(screen.getByRole("button", { name: "Save harnesses" })).toBeDisabled();
     expect(screen.getByText(/Managed by Helm/)).toBeInTheDocument();
   });
+
+  // tsk-crimson-tanker-endures: an enabled harness the controller cannot
+  // deliver is shown with its reason — never offered, never silent.
+  it("marks an enabled-but-undeliverable harness Unavailable with the reason", async () => {
+    const reason = "pi requires the agentd sidecar topology, which this controller does not run (helm controller.agentdSidecar.enabled=false)";
+    mockList.mockResolvedValue({
+      harnesses: [
+        { id: "opencode", description: "opencode", enabled: true, locked: true, deliverable: true },
+        { id: "pi", description: "earendil-works/pi", enabled: true, locked: false, deliverable: false, unavailableReason: reason },
+      ],
+      enabled: ["opencode"],
+    } satisfies HarnessCatalog);
+    render(<HarnessesControl def={def} value={["opencode", "pi"]} onSave={vi.fn()} />);
+    const note = await screen.findByTestId("harness-unavailable-pi");
+    expect(note).toHaveTextContent(`Not offered for new workspaces: ${reason}`);
+    expect(within(screen.getByTestId("harness-row-pi")).getByText("Unavailable")).toBeInTheDocument();
+    expect(screen.queryByTestId("harness-unavailable-opencode")).not.toBeInTheDocument();
+    expect(screen.getByText(/Currently offered for new workspaces: opencode$/)).toBeInTheDocument();
+    // Still toggleable: the operator's enablement choice is independent
+    // of the deployment's topology.
+    expect(switchFor("pi")).toHaveAttribute("aria-checked", "true");
+  });
 });

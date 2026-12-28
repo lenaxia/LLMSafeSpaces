@@ -314,6 +314,27 @@ type Config struct {
 		FallbackMode string `mapstructure:"fallbackMode"`
 	} `mapstructure:"relayOnlyKeyDelivery"`
 
+	// HarnessDelivery (tsk-crimson-tanker-endures) is the controller's
+	// harness-delivery topology, as the API needs it to offer only the
+	// harnesses the controller can build. Channel: the SAME Helm values
+	// the controller's flags render from (controller.opencodeDelivery
+	// .image → --opencode-image, controller.piDelivery.image →
+	// --pi-image, controller.agentdSidecar.enabled → --agentd-sidecar)
+	// are rendered into the API ConfigMap's harnessDelivery block — the
+	// workspace.maxCPUMillicores precedent (one chart value, two
+	// consumers). No new channel: the controller's own startup guards
+	// (ValidatePiDelivery, the chart's mandatory-pin fails) stay the
+	// authority; this is the API's read of the same values.
+	//
+	// The defaults mirror the controller's: overlay images present (a
+	// running controller has them — they are mandatory at startup),
+	// sidecar OFF (the --agentd-sidecar flag default). A config with no
+	// harnessDelivery block therefore withholds pi, never offers it.
+	//
+	// Wired via chart values → API ConfigMap harnessDelivery.* (env
+	// LLMSAFESPACES_HARNESSDELIVERY_{OPENCODEIMAGE,PIIMAGE,AGENTDSIDECAR}).
+	HarnessDelivery HarnessDeliveryConfig `mapstructure:"harnessDelivery"`
+
 	// Board (design 0067, ruling R6): the Task Board engine's
 	// platform-deploy tunables — code defaults + override via helm
 	// values.yaml → env (the same class as the relay/rate-limit knobs).
@@ -652,6 +673,12 @@ func Load(path string) (*Config, error) {
 	// M2: the fallback mode env (chart default migration).
 	_ = v.BindEnv("relayOnlyKeyDelivery.fallbackMode", "LLMSAFESPACES_RELAYONLYKEYDELIVERY_FALLBACK_MODE")
 	v.SetDefault("relayOnlyKeyDelivery.fallbackMode", "migration")
+
+	// Harness delivery: mirror the controller (overlay images are
+	// mandatory at its startup; the sidecar flag defaults off).
+	v.SetDefault("harnessDelivery.opencodeImage", true)
+	v.SetDefault("harnessDelivery.piImage", true)
+	v.SetDefault("harnessDelivery.agentdSidecar", false)
 
 	// Explicit workspace limits: mirror the controller's
 	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
@@ -1261,4 +1288,37 @@ func envInt(key string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// HarnessDeliveryConfig is the controller's harness-delivery topology
+// as rendered from the chart (see Config.HarnessDelivery).
+type HarnessDeliveryConfig struct {
+	// OpencodeImage / PiImage: the overlay delivery image is configured
+	// on the controller (controller.<harness>Delivery.image non-empty).
+	OpencodeImage bool `mapstructure:"opencodeImage"`
+	PiImage       bool `mapstructure:"piImage"`
+	// AgentdSidecar: the controller runs the agentd sidecar topology
+	// (controller.agentdSidecar.enabled). pi requires it: supervise-pi
+	// is a PID-1 supervisor with no single-container counterpart
+	// (controller/internal/workspace/harness_delivery.go).
+	AgentdSidecar bool `mapstructure:"agentdSidecar"`
+}
+
+// Undeliverable returns, per harness id, why THIS deployment's
+// controller cannot deliver it; a harness absent from the map is
+// deliverable. It mirrors the controller's pod-build refusal
+// (WorkspaceReconciler.validateWorkspaceHarness) so the API refuses at
+// create time what the controller would refuse at reconcile.
+func (h HarnessDeliveryConfig) Undeliverable() map[string]string {
+	out := map[string]string{}
+	if !h.OpencodeImage {
+		out["opencode"] = "the controller has no opencode overlay image configured (helm controller.opencodeDelivery.image)"
+	}
+	switch {
+	case !h.PiImage:
+		out["pi"] = "the controller has no pi overlay image configured (helm controller.piDelivery.image)"
+	case !h.AgentdSidecar:
+		out["pi"] = "pi requires the agentd sidecar topology, which this controller does not run (helm controller.agentdSidecar.enabled=false)"
+	}
+	return out
 }

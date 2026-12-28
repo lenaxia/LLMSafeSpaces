@@ -1031,3 +1031,51 @@ func TestConfig_ModelProbe_DefaultOff(t *testing.T) {
 		t.Errorf("expected ModelProbe default OFF")
 	}
 }
+
+// tsk-crimson-tanker-endures: with no harnessDelivery block (a
+// non-Helm deployment, an old ConfigMap) the API mirrors the
+// controller's defaults — overlay images present, sidecar OFF — so pi
+// is WITHHELD (never offered unbuildable).
+func TestConfig_HarnessDelivery_DefaultsWithholdPi(t *testing.T) {
+	cfg, err := Load(writeMinimalConfig(t, ""))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	hd := cfg.HarnessDelivery
+	if !hd.OpencodeImage || !hd.PiImage || hd.AgentdSidecar {
+		t.Fatalf("defaults = %+v, want images true, sidecar false", hd)
+	}
+	if _, ok := hd.Undeliverable()["pi"]; !ok {
+		t.Fatalf("default topology must withhold pi: %v", hd.Undeliverable())
+	}
+}
+
+func TestConfig_HarnessDelivery_FromYAML(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	raw = append(raw, []byte("\nharnessDelivery:\n  opencodeImage: true\n  piImage: true\n  agentdSidecar: true\n")...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.HarnessDelivery.AgentdSidecar || len(cfg.HarnessDelivery.Undeliverable()) != 0 {
+		t.Fatalf("sidecar topology must deliver everything: %+v → %v", cfg.HarnessDelivery, cfg.HarnessDelivery.Undeliverable())
+	}
+}
+
+func TestConfig_HarnessDelivery_FromEnv(t *testing.T) {
+	t.Setenv("LLMSAFESPACES_HARNESSDELIVERY_AGENTDSIDECAR", "true")
+	cfg, err := Load(writeMinimalConfig(t, ""))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.HarnessDelivery.AgentdSidecar {
+		t.Fatalf("env LLMSAFESPACES_HARNESSDELIVERY_AGENTDSIDECAR=true not applied: %+v", cfg.HarnessDelivery)
+	}
+}

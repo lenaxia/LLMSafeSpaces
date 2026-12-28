@@ -50,6 +50,13 @@ export interface RegisterRequest {
   password: string;
 }
 
+/** An enabled harness the controller cannot deliver, with the reason
+ * (mirrors pkg/types.HarnessUnavailable). */
+export interface HarnessUnavailable {
+  id: string;
+  reason: string;
+}
+
 export interface WorkspaceListItem {
   id: string;
   name: string;
@@ -75,6 +82,11 @@ export interface WorkspaceListItem {
   /** The instance's enabled harness set (the picker's offer list;
    * opencode always present). Read-only context. */
   harnessOptions?: string[];
+  /** Enabled harnesses this deployment's controller cannot deliver
+   * (pi without the agentd sidecar topology, or no overlay image),
+   * each with the reason — withheld from harnessOptions; the picker
+   * renders the reason instead of omitting them silently. */
+  harnessUnavailable?: HarnessUnavailable[];
   /** #2092: true while this unbound workspace's binds are FAILING to
    * persist (HarnessBindingPending condition reason BindNotPersisted —
    * the cluster's Workspace CRD predates the harness field, so the

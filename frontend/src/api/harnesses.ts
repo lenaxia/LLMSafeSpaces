@@ -12,15 +12,21 @@ import { api } from "./client";
 export interface HarnessCatalogEntry {
   id: string;
   description: string;
-  /** Offered for new workspaces (and workspaces not yet bound). */
+  /** In the instance's enabled set (harness.enabled). Offered for new
+   * workspaces only when also `deliverable`. */
   enabled: boolean;
   /** Always enabled, not removable (opencode). */
   locked: boolean;
+  /** This deployment's controller can deliver the harness (overlay
+   * image configured; pi also needs the agentd sidecar topology). */
+  deliverable?: boolean;
+  /** Why the harness cannot be delivered (when deliverable is false). */
+  unavailableReason?: string;
 }
 
 export interface HarnessCatalog {
   harnesses: HarnessCatalogEntry[];
-  /** The effective offer list, registry order. */
+  /** The effective offer list (enabled AND deliverable), registry order. */
   enabled: string[];
   /** True when the setting read failed and `enabled` is the opencode-only fallback. */
   fallback?: boolean;

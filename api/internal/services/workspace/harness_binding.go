@@ -63,9 +63,53 @@ func knownHarness(h string) bool {
 // OBSERVABLE: it ticks llmsafespaces_harness_enabled_read_fallback_total
 // (the LLMSafeSpacesHarnessEnabledReadFallback alert) and HarnessCatalog
 // flags it for the admin UI and the harness_list MCP tools.
+//
+// tsk-crimson-tanker-endures: the offer is the enabled set MINUS what
+// this deployment's controller cannot deliver (harnessUndeliverable —
+// pi without the sidecar topology, a missing overlay image). An
+// enabled-but-undeliverable harness is never offered; HarnessCatalog
+// lists it with the reason, so the omission is never silent.
 func (s *Service) EnabledHarnesses(ctx context.Context) []string {
 	enabled, _ := s.enabledHarnessSet(ctx)
-	return enabled
+	return s.offeredHarnesses(enabled)
+}
+
+// harnessUndeliverable returns why this deployment's controller cannot
+// deliver h ("" = deliverable). Source: Config.UndeliverableHarnesses
+// (the chart's harnessDelivery facts, the same values the controller's
+// flags render from).
+func (s *Service) harnessUndeliverable(h string) string {
+	if s.config == nil {
+		return ""
+	}
+	return s.config.UndeliverableHarnesses[h]
+}
+
+// UnavailableHarnesses lists the ENABLED harnesses this deployment's
+// controller cannot deliver, each with its reason — the picker's
+// visible note (never a silent omission). nil when every enabled
+// harness is offered.
+func (s *Service) UnavailableHarnesses(ctx context.Context) []types.HarnessUnavailable {
+	enabled, _ := s.enabledHarnessSet(ctx)
+	var out []types.HarnessUnavailable
+	for _, h := range enabled {
+		if reason := s.harnessUndeliverable(h); reason != "" {
+			out = append(out, types.HarnessUnavailable{ID: h, Reason: reason})
+		}
+	}
+	return out
+}
+
+// offeredHarnesses filters an enabled set down to the deliverable ones,
+// keeping order.
+func (s *Service) offeredHarnesses(enabled []string) []string {
+	out := make([]string, 0, len(enabled))
+	for _, h := range enabled {
+		if s.harnessUndeliverable(h) == "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // enabledHarnessSet is the one computation behind EnabledHarnesses and
@@ -99,24 +143,30 @@ func (s *Service) enabledHarnessSet(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// HarnessCatalog returns every registry harness with its enabled and
-// locked flags (GET /api/v1/harnesses; the harness_list MCP tools; the
-// platform-admin Harnesses control). Fallback/FallbackReason flag the
-// read-failure degrade so a hidden pi is never silent.
+// HarnessCatalog returns every registry harness with its enabled,
+// locked and deliverable flags (GET /api/v1/harnesses; the harness_list
+// MCP tools; the platform-admin Harnesses control). Enabled is the
+// harness.enabled membership; Deliverable/UnavailableReason say
+// whether this controller can build it; the top-level Enabled is the
+// effective OFFER (enabled AND deliverable). Fallback/FallbackReason
+// flag the read-failure degrade so a hidden pi is never silent.
 func (s *Service) HarnessCatalog(ctx context.Context) types.HarnessCatalog {
 	enabled, err := s.enabledHarnessSet(ctx)
 	on := make(map[string]bool, len(enabled))
 	for _, h := range enabled {
 		on[h] = true
 	}
-	cat := types.HarnessCatalog{Enabled: enabled}
+	cat := types.HarnessCatalog{Enabled: s.offeredHarnesses(enabled)}
 	for _, spec := range agent.KnownHarnesses() {
 		id := string(spec.Type)
+		reason := s.harnessUndeliverable(id)
 		cat.Harnesses = append(cat.Harnesses, types.HarnessCatalogEntry{
-			ID:          id,
-			Description: spec.Description,
-			Enabled:     on[id],
-			Locked:      spec.Type == agent.AgentTypeOpenCode,
+			ID:                id,
+			Description:       spec.Description,
+			Enabled:           on[id],
+			Locked:            spec.Type == agent.AgentTypeOpenCode,
+			Deliverable:       reason == "",
+			UnavailableReason: reason,
 		})
 	}
 	if err != nil {
@@ -127,9 +177,12 @@ func (s *Service) HarnessCatalog(ctx context.Context) types.HarnessCatalog {
 	return cat
 }
 
-// harnessEnabled reports whether h is bindable on this instance.
+// harnessEnabled reports whether h is in the instance's enabled set
+// (harness.enabled membership — deliverability is checked separately so
+// the refusal can name its own reason).
 func (s *Service) harnessEnabled(ctx context.Context, h string) bool {
-	for _, e := range s.EnabledHarnesses(ctx) {
+	enabled, _ := s.enabledHarnessSet(ctx)
+	for _, e := range enabled {
 		if e == h {
 			return true
 		}
@@ -138,7 +191,10 @@ func (s *Service) harnessEnabled(ctx context.Context, h string) bool {
 }
 
 // validateHarnessForBind checks a requested bind value: non-empty,
-// known, and enabled. Validation errors are 422-shaped.
+// known, deliverable by this controller, and enabled. Validation
+// errors are 422-shaped; an undeliverable harness is the typed 422
+// harness_not_deliverable naming the reason (tsk-crimson-tanker-endures:
+// refused at create/bind, never accepted and then refused at pod build).
 func (s *Service) validateHarnessForBind(ctx context.Context, harness string) error {
 	if harness == "" {
 		return apierrors.NewValidationError(
@@ -151,6 +207,9 @@ func (s *Service) validateHarnessForBind(ctx context.Context, harness string) er
 			fmt.Sprintf("unknown harness %q (known: %s)", harness, strings.Join(agent.HarnessTypeNames(), ", ")),
 			map[string]interface{}{"field": "harness"},
 			fmt.Errorf("unknown harness %q", harness))
+	}
+	if reason := s.harnessUndeliverable(harness); reason != "" {
+		return apierrors.NewHarnessNotDeliverableError(harness, reason, s.EnabledHarnesses(ctx))
 	}
 	if !s.harnessEnabled(ctx, harness) {
 		return apierrors.NewValidationError(

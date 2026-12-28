@@ -451,8 +451,10 @@ export function ChatPage() {
     if (firstSessionMutation.isPending) return;
     setHarnessPickError(null);
     // One enabled harness: no decision to make — bind silently, no
-    // modal (mirrors the sidebar's handleNewSession).
-    if (harnessOptions.length <= 1) {
+    // modal (mirrors the sidebar's handleNewSession) — unless an enabled
+    // harness is withheld as undeliverable: the picker opens so the
+    // reason is visible (tsk-crimson-tanker-endures).
+    if (harnessOptions.length <= 1 && !(activeWorkspaceData?.harnessUnavailable?.length)) {
       if (workspaceId) firstSessionMutation.mutate({ wsId: workspaceId, harness: harnessOptions[0] });
       return;
     }
@@ -1700,6 +1702,7 @@ export function ChatPage() {
         }}
         workspaceName={workspaceName || "this workspace"}
         options={harnessOptions}
+        unavailable={activeWorkspaceData?.harnessUnavailable}
         submitting={firstSessionMutation.isPending}
         error={harnessPickError?.message ?? null}
         onSubmit={(harness) => {

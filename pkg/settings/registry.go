@@ -87,10 +87,18 @@ var (
 // workspaces do NOT switch harnesses). The enabled set is the
 // instance-level offer list: which harnesses this deployment lets
 // workspaces bind. opencode is ALWAYS enabled (union-enforced at the
-// consumer — the platform's default harness cannot be withdrawn); pi
-// is opt-in, added when the second harness is deployed.
+// consumer — the platform's default harness cannot be withdrawn).
+//
+// pi is enabled BY DEFAULT (owner directive 2026-12-28: "pi harnesses
+// supported by default"). Enabled is not the same as offered: the API
+// intersects this set with the controller's deliverable set (the
+// harnessDelivery facts the chart renders into the API ConfigMap), so
+// a pi that this controller cannot build (no sidecar topology, no
+// overlay image) is listed with its reason, never offered. A stored
+// value is the operator's choice and is never rewritten — except the
+// untouched seed of the PREVIOUS default (see SupersededDefaults).
 var (
-	KeyHarnessEnabled = register(Key{"harness.enabled", "harness", []string{"opencode"}})
+	KeyHarnessEnabled = register(Key{"harness.enabled", "harness", []string{"opencode", "pi"}})
 )
 
 // Workflow settings (Epic 64)

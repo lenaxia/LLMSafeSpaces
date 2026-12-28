@@ -113,6 +113,13 @@ export function HarnessesControl({ def, value, onSave }: HarnessesControlProps) 
   };
 
   const describe = (id: string) => catalog?.harnesses.find((h) => h.id === id)?.description ?? "";
+  // tsk-crimson-tanker-endures: a harness this deployment's controller
+  // cannot deliver is never offered, even when enabled — the reason is
+  // shown on its row (never a silent omission).
+  const unavailableReason = (id: string) => {
+    const e = catalog?.harnesses.find((h) => h.id === id);
+    return e && e.deliverable === false ? (e.unavailableReason ?? "not deliverable on this deployment") : "";
+  };
 
   return (
     <section className="mt-8" aria-labelledby="harnesses-heading">
@@ -155,8 +162,18 @@ export function HarnessesControl({ def, value, onSave }: HarnessesControlProps) 
                         Always on
                       </span>
                     )}
+                    {unavailableReason(id) && (
+                      <span className="inline-flex items-center rounded-md bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+                        Unavailable
+                      </span>
+                    )}
                   </div>
                   {describe(id) && <p className="text-xs text-muted-foreground mt-0.5">{describe(id)}</p>}
+                  {unavailableReason(id) && (
+                    <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5" data-testid={`harness-unavailable-${id}`}>
+                      Not offered for new workspaces: {unavailableReason(id)}
+                    </p>
+                  )}
                 </div>
                 <Toggle
                   id={toggleId}

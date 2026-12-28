@@ -519,8 +519,12 @@ function WorkspaceGroup({
 
   const handleNewSession = () => {
     if (harnessUnbound) {
-      // One enabled harness: no decision to make — bind silently, no modal.
-      if (harnessOptions.length <= 1) {
+      // One enabled harness: no decision to make — bind silently, no
+      // modal. UNLESS an enabled harness is withheld because this
+      // deployment cannot deliver it (tsk-crimson-tanker-endures): the
+      // picker then opens so its reason is visible, never a silent
+      // omission.
+      if (harnessOptions.length <= 1 && !(workspace.harnessUnavailable?.length)) {
         onNewSession(harnessOptions[0]);
         return;
       }
@@ -704,6 +708,7 @@ function WorkspaceGroup({
         // renders where the choice happens, before the submit.
         phase={workspace.phase}
         options={harnessOptions}
+        unavailable={workspace.harnessUnavailable}
         submitting={creatingSession}
         error={wsCreateError}
         onSubmit={(harness) => {

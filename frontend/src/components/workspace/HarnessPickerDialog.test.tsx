@@ -128,4 +128,21 @@ describe("HarnessPickerDialog — the first-session picker", () => {
     renderPicker({});
     expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
   });
+
+  // tsk-crimson-tanker-endures: a withheld harness renders its reason in
+  // the picker (never a silent omission) and is not selectable.
+  it("renders the reason for an enabled harness this deployment cannot deliver", () => {
+    renderPicker({
+      options: ["opencode"],
+      unavailable: [{ id: "pi", reason: "pi requires the agentd sidecar topology" }],
+    });
+    const note = screen.getByTestId("harness-picker-unavailable");
+    expect(note).toHaveTextContent(/pi is enabled on this instance but not\s+available here: pi requires the agentd sidecar topology/);
+    expect(screen.queryByRole("radio", { name: /pi/i })).not.toBeInTheDocument();
+  });
+
+  it("renders no unavailable note when every enabled harness is offered", () => {
+    renderPicker({});
+    expect(screen.queryByTestId("harness-picker-unavailable")).not.toBeInTheDocument();
+  });
 });

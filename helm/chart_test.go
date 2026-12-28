@@ -4717,3 +4717,28 @@ func TestAuth_TokenDuration_DefaultRender(t *testing.T) {
 	require.Contains(t, cfg, "tokenDuration: 24h",
 		"default auth.tokenDuration must render as 24h; config.yaml was:\n%s", cfg)
 }
+
+// tsk-crimson-tanker-endures: the API's harnessDelivery block carries
+// the controller's harness-delivery topology from the SAME values the
+// controller's flags render from — the API offers only what the
+// controller can deliver. Default chart: images pinned (mandatory),
+// sidecar off → pi enabled-by-default but withheld with its reason.
+func TestHarnessDelivery_DefaultRender_MirrorsControllerFlags(t *testing.T) {
+	docs := helmTemplate(t, "")
+	cfg := configYAML(t, findAPIConfigMap(t, docs))
+	require.Regexp(t, `(?m)^harnessDelivery:\n  opencodeImage: true\n  piImage: true\n  agentdSidecar: false$`, cfg,
+		"config.yaml was:\n%s", cfg)
+	args := findControllerArgs(t, docs)
+	require.NotContains(t, args, "--agentd-sidecar=true")
+}
+
+func TestHarnessDelivery_SidecarRender_ReachesBothConsumers(t *testing.T) {
+	docs := helmTemplate(t, `controller:
+  agentdSidecar:
+    enabled: true
+`)
+	cfg := configYAML(t, findAPIConfigMap(t, docs))
+	require.Regexp(t, `(?m)^  agentdSidecar: true$`, cfg, "config.yaml was:\n%s", cfg)
+	args := findControllerArgs(t, docs)
+	require.Contains(t, args, "--agentd-sidecar=true")
+}

@@ -108,6 +108,35 @@ describe("Sidebar — first-session harness picker (bind-once)", () => {
     });
   });
 
+  // tsk-crimson-tanker-endures: a single offered harness normally binds
+  // silently — but when an enabled harness is withheld as undeliverable
+  // the picker opens so its reason is visible, never a silent omission.
+  it("single offer + an undeliverable enabled harness: the picker opens and shows the reason", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({
+        phase: "Creating",
+        harnessOptions: ["opencode"],
+        harnessUnavailable: [{ id: "pi", reason: "pi requires the agentd sidecar topology" }],
+      })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("harness-picker-unavailable")).toHaveTextContent(/pi requires the agentd sidecar topology/);
+    expect(screen.queryByRole("radio", { name: /pi/i })).not.toBeInTheDocument();
+    expect(workspacesApi.ensureSession).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("harness-picker-submit"));
+    await waitFor(() => {
+      expect(workspacesApi.ensureSession).toHaveBeenCalledWith("ws-1", { harness: "opencode" });
+    });
+  });
+
   it("picker appears exactly once: a BOUND workspace never opens it — the call carries no harness", async () => {
     const user = userEvent.setup();
     (workspacesApi.list as ListMock).mockResolvedValue({

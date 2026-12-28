@@ -64,7 +64,17 @@ func (m *memInstanceStore) SetUserSetting(context.Context, string, string, json.
 	return nil
 }
 
+// newHarnessIntegrationRouter: an instance whose operator withdrew pi
+// (stored ["opencode"]) — the schema default is [opencode, pi] since
+// tsk-crimson-tanker-endures (see TestHarnessesIntegration_DefaultOffersPi).
 func newHarnessIntegrationRouter(t *testing.T) (*gin.Engine, *workspace.Service) {
+	t.Helper()
+	return newHarnessIntegrationRouterWith(t, map[string]json.RawMessage{
+		settings.KeyHarnessEnabled.Name(): json.RawMessage(`["opencode"]`),
+	}, nil)
+}
+
+func newHarnessIntegrationRouterWith(t *testing.T, stored map[string]json.RawMessage, undeliverable map[string]string) (*gin.Engine, *workspace.Service) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
@@ -76,10 +86,11 @@ func newHarnessIntegrationRouter(t *testing.T) (*gin.Engine, *workspace.Service)
 	mlog.On("Warn", mock.Anything, mock.Anything).Maybe()
 	mlog.On("Error", mock.Anything, mock.Anything, mock.Anything).Maybe()
 	mlog.On("With", mock.Anything).Return(mlog).Maybe()
-	wsSvc, err := workspace.New(mlog, kmocks.NewMockKubernetesClient(), &imocks.MockDatabaseService{}, nil, nil, &workspace.Config{Namespace: "default"})
+	wsSvc, err := workspace.New(mlog, kmocks.NewMockKubernetesClient(), &imocks.MockDatabaseService{}, nil, nil,
+		&workspace.Config{Namespace: "default", UndeliverableHarnesses: undeliverable})
 	require.NoError(t, err)
 
-	store := &memInstanceStore{data: map[string]json.RawMessage{}}
+	store := &memInstanceStore{data: stored}
 	isvc := settings.NewInstanceService(store, mlog)
 	wsSvc.SetInstanceSettings(isvc)
 
@@ -115,7 +126,7 @@ func harnessReq(t *testing.T, r *gin.Engine, method, path, role, body string) *h
 func TestHarnessesIntegration_AdminPutRoundTripThroughThePickerOffer(t *testing.T) {
 	r, wsSvc := newHarnessIntegrationRouter(t)
 
-	// Default: opencode only, pi listed but not enabled.
+	// Withdrawn: opencode only, pi listed but not enabled.
 	w := harnessReq(t, r, http.MethodGet, "/api/v1/harnesses", "user", "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var cat types.HarnessCatalog
@@ -150,4 +161,33 @@ func TestHarnessesIntegration_NonAdminCannotWrite(t *testing.T) {
 	// the platform MCP client translates this to its forbidden error).
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Equal(t, []string{"opencode"}, wsSvc.EnabledHarnesses(context.Background()))
+}
+
+// tsk-crimson-tanker-endures: nothing stored → the [opencode, pi]
+// default reaches the catalog and the picker offer over HTTP.
+func TestHarnessesIntegration_DefaultOffersPi(t *testing.T) {
+	r, wsSvc := newHarnessIntegrationRouterWith(t, map[string]json.RawMessage{}, nil)
+	w := harnessReq(t, r, http.MethodGet, "/api/v1/harnesses", "user", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var cat types.HarnessCatalog
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cat))
+	assert.Equal(t, []string{"opencode", "pi"}, cat.Enabled)
+	assert.Equal(t, []string{"opencode", "pi"}, wsSvc.EnabledHarnesses(context.Background()))
+}
+
+// An enabled pi this controller cannot deliver is withheld from the
+// offer and served with its reason over HTTP.
+func TestHarnessesIntegration_UndeliverableWithheldWithReason(t *testing.T) {
+	const reason = "pi requires the agentd sidecar topology, which this controller does not run (helm controller.agentdSidecar.enabled=false)"
+	r, _ := newHarnessIntegrationRouterWith(t, map[string]json.RawMessage{}, map[string]string{"pi": reason})
+	w := harnessReq(t, r, http.MethodGet, "/api/v1/harnesses", "user", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var cat types.HarnessCatalog
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cat))
+	assert.Equal(t, []string{"opencode"}, cat.Enabled)
+	require.Len(t, cat.Harnesses, 2)
+	assert.True(t, cat.Harnesses[1].Enabled)
+	assert.False(t, cat.Harnesses[1].Deliverable)
+	assert.Equal(t, reason, cat.Harnesses[1].UnavailableReason)
+	assert.Contains(t, w.Body.String(), `"deliverable":false`)
 }
