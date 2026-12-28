@@ -52,19 +52,20 @@ func harness() providertest.Harness {
 }
 
 // TestConformance runs the shared §3.9 matrix against github-runner as it
-// is after the S3 move: Push completion, OutcomeOnly idempotency, no core
-// deadline (the deadline cases document NEG_PushNoDeadline; S3b adds the
-// 45m deadline).
+// is after story S3b: Push completion, OutcomeOnly idempotency, and the
+// 45m core deadline (so the deadline cases — HangThenDeadline, lost
+// completion, registry down until the deadline — run instead of
+// documenting NEG_PushNoDeadline).
 func TestConformance(t *testing.T) {
 	providertest.Run(t, harness())
 }
 
-// The harness really is the S3 shape the criterion names.
+// The harness really is the S3b shape.
 func TestConformance_Shape(t *testing.T) {
 	f := newFakeGitHub(t)
 	p := harness().New(t, f, time.Now)
 	c := p.Capabilities()
-	if c.Completion != provider.CompletionPush || c.Idempotency != provider.IdempotencyOutcomeOnly || c.MaxBuildDuration != 0 {
-		t.Fatalf("capabilities %+v: want Push, OutcomeOnly, no deadline", c)
+	if c.Completion != provider.CompletionPush || c.Idempotency != provider.IdempotencyOutcomeOnly || c.MaxBuildDuration != 45*time.Minute {
+		t.Fatalf("capabilities %+v: want Push, OutcomeOnly, 45m deadline", c)
 	}
 }

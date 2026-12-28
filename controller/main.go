@@ -65,6 +65,20 @@ func validateWorkspaceTerminationGrace(grace int64) error {
 	return nil
 }
 
+// idleSuspendMaxDeferralUsage (settings audit S3 / F5) is the flag help.
+const idleSuspendMaxDeferralUsage = "Ceiling on how long the automatic idle-suspend may stay deferred once the idle " +
+	"timeout has passed (busy agent session, pending board work, or an unavailable board answer). A deferral older " +
+	"than this suspends anyway; the board resumes the workspace when it next dispatches. Must be positive."
+
+// validateIdleSuspendMaxDeferral refuses a non-positive ceiling: it would
+// remove the bound on idle-suspend deferrals.
+func validateIdleSuspendMaxDeferral(d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("--idle-suspend-max-deferral=%s must be positive", d)
+	}
+	return nil
+}
+
 // freeModelsFlags carries the free-tier catalog refresher flags
 // (registered together so the block stays extractable from main).
 type freeModelsFlags struct {
@@ -303,6 +317,8 @@ func main() {
 	var workspaceTerminationGrace int64
 	flag.Int64Var(&workspaceTerminationGrace, "workspace-termination-grace-seconds", 0,
 		workspaceTerminationGraceUsage)
+	var idleSuspendMaxDeferral time.Duration
+	flag.DurationVar(&idleSuspendMaxDeferral, "idle-suspend-max-deferral", 24*time.Hour, idleSuspendMaxDeferralUsage)
 	var maxWorkspacesPerTenant int
 	flag.IntVar(&maxWorkspacesPerTenant, "max-workspaces-per-tenant", 0,
 		"Maximum concurrent workspace pods per tenant (Epic 51 S51.2). "+
@@ -365,6 +381,10 @@ func main() {
 	// Hash flags are optional per-image overrides (both or neither).
 	// #1507: below-budget grace refuses startup.
 	if err := validateWorkspaceTerminationGrace(workspaceTerminationGrace); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := validateIdleSuspendMaxDeferral(idleSuspendMaxDeferral); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -547,7 +567,7 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}); err != nil {
+	}, idleSuspendMaxDeferral); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}

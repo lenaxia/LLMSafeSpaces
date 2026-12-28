@@ -63,6 +63,12 @@ export function applySequenced(fold: SessionFold, seqed: SequencedEvent): boolea
     fold.sessions.set(sid, snap);
   }
 
+  // Design 0081 §3A: the session revision IS the seq of the last event
+  // folded for it, and the emitter stamps the folded turn ordinal — so
+  // this fold always holds the exact view a stop's precondition carries.
+  snap.revision = seqed.seq;
+  if (evt.sessionTurnSeq !== 0n) snap.turnSeq = evt.sessionTurnSeq;
+
   switch (evt.type) {
     case EventType.SESSION_STATUS: {
       snap.status = evt.status;
@@ -121,6 +127,11 @@ export function cloneSessionSnapshot(s: SessionSnapshot): SessionSnapshot {
     // clone (the Go reference clone and applyEvent now preserve it; the TS
     // port must match).
     internalSessionId: s.internalSessionId,
+    // Design 0081 §3A: the stop precondition's view (revision + per-turn
+    // identity) must survive every snapshot reseed — omitting them sent
+    // ifTurnSeq 0 after a reconnect and the server refused a live turn.
+    revision: s.revision,
+    turnSeq: s.turnSeq,
   });
 }
 

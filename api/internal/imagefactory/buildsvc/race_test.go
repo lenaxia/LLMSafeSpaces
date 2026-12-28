@@ -30,13 +30,14 @@ import (
 // usually see a terminal row and short-circuit, which proves nothing.
 type rendezvous struct {
 	buildsvc.ReconcileStore
-	arrive chan struct{}
-	gate   chan struct{}
-	once   sync.Once
-	noWait bool // counter only: no rendezvous
-	mu     sync.Mutex
-	wins   int // guarded transitions that committed (returned nil)
-	losses int // guarded transitions that lost (ErrBuildNotOpen)
+	arrive   chan struct{}
+	gate     chan struct{}
+	once     sync.Once
+	noWait   bool // counter only: no rendezvous
+	mu       sync.Mutex
+	arrivals int
+	wins     int // guarded transitions that committed (returned nil)
+	losses   int // guarded transitions that lost (ErrBuildNotOpen)
 }
 
 func newRendezvous(st buildsvc.ReconcileStore) *rendezvous {
@@ -49,10 +50,21 @@ func newCounter(st buildsvc.ReconcileStore) *rendezvous {
 }
 
 // wait blocks until both observers have arrived (or 5s pass, which fails
-// the "both observed" assertion rather than hanging).
-func (r *rendezvous) wait() {
+// the "both observed" assertion rather than hanging). Only the first two
+// arrivals — the two observers' contended guarded writes — take part and
+// are counted; a later write by a winner (the verify gate's own
+// transition after MarkBuildVerifyPending) passes through. It reports
+// whether this call is one of the contended two.
+func (r *rendezvous) wait() bool {
+	r.mu.Lock()
+	r.arrivals++
+	n := r.arrivals
+	r.mu.Unlock()
+	if n > 2 {
+		return false
+	}
 	if r.noWait {
-		return
+		return true
 	}
 	r.arrive <- struct{}{}
 	r.once.Do(func() {
@@ -70,6 +82,7 @@ func (r *rendezvous) wait() {
 		}()
 	})
 	<-r.gate
+	return true
 }
 
 func (r *rendezvous) record(err error) error {
@@ -84,19 +97,35 @@ func (r *rendezvous) record(err error) error {
 	return err
 }
 
-func (r *rendezvous) TransitionBuildSucceeded(ctx context.Context, a, b, c, d string) error {
-	r.wait()
-	return r.record(r.ReconcileStore.TransitionBuildSucceeded(ctx, a, b, c, d))
+// MarkBuildVerifyPending is where a success observation contends since
+// story S3b (the model's Observe(succeeded) → verifying). Only its winner
+// goes on to TransitionBuildSucceeded, which therefore passes through
+// uncounted: counting both would score one observation twice.
+func (r *rendezvous) MarkBuildVerifyPending(ctx context.Context, id string, at, next time.Time) error {
+	contended := r.wait()
+	err := r.ReconcileStore.MarkBuildVerifyPending(ctx, id, at, next)
+	if contended {
+		return r.record(err)
+	}
+	return err
 }
 
 func (r *rendezvous) TransitionBuildFailed(ctx context.Context, a, b string, kf imagefactory.KnownFailure) error {
-	r.wait()
-	return r.record(r.ReconcileStore.TransitionBuildFailed(ctx, a, b, kf))
+	contended := r.wait()
+	err := r.ReconcileStore.TransitionBuildFailed(ctx, a, b, kf)
+	if contended {
+		return r.record(err)
+	}
+	return err
 }
 
 func (r *rendezvous) TransitionBuildFailedClass(ctx context.Context, a, b, c, d, e string) error {
-	r.wait()
-	return r.record(r.ReconcileStore.TransitionBuildFailedClass(ctx, a, b, c, d, e))
+	contended := r.wait()
+	err := r.ReconcileStore.TransitionBuildFailedClass(ctx, a, b, c, d, e)
+	if contended {
+		return r.record(err)
+	}
+	return err
 }
 
 func (r *rendezvous) counts() (wins, losses int) {
@@ -213,8 +242,13 @@ func TestRace_ContradictoryObservationsOneConsistentOutcome(t *testing.T) {
 				t.Fatalf("%s: succeeded with kf=%d ref=%q", hash, h.store.kfInserts, got.ImageRef)
 			}
 		case imagefactory.BuildFailed:
-			if h.store.kfInserts != 1 || got.ImageRef != "" {
-				t.Fatalf("%s: failed with kf=%d ref=%q", hash, h.store.kfInserts, got.ImageRef)
+			// The poll's class-'build' failure won (one known_failure
+			// row), or the push's success won the verify mark and the
+			// gate found no image in the registry (failed/infra, no
+			// known_failure row: the backend never pushed one).
+			wantKF := map[string]int{"build": 1, "infra": 0}
+			if n, ok := wantKF[got.FailureClass]; !ok || h.store.kfInserts != n || got.ImageRef != "" {
+				t.Fatalf("%s: failed/%s with kf=%d ref=%q", hash, got.FailureClass, h.store.kfInserts, got.ImageRef)
 			}
 		default:
 			t.Fatalf("%s: status %q", hash, got.Status)

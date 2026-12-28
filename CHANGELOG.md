@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The secrets-integration (Postgres) lane now also runs for PRs that touch
+  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
+  that imports a Postgres-backed store. Before, such a PR skipped the
+  MCP store-scope suite. The path rules live in
+  `hack/secrets-integration-paths.sh`.
+- Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
+  A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
+  real-binary legs (`origin-plugin-pin`) ran green against the new pin.
+  A pi bump also needs `test` and `lint`, and either bump needs its
+  fixture refresh. A skipped leg counts as not run. The opencode and pi
+  bump workflows now dispatch `ci.yml` on the bump branch: they open PRs
+  with GITHUB_TOKEN, which starts no `pull_request` run, so #2350 and
+  #2351 merged with no CI at all.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /
@@ -16,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   steps and a streak count, and the first green run closes it. Both lanes
   had been red since 2026-08-27 with no issue filed.
 ### Fixed
+
+- CI: the secrets-integration path gate now treats any `database/sql/...`
+  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
+  PG-store signal, matching its own drift test. `main` had been red on
+  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
+  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
@@ -46,6 +65,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm `controller.workspaceBuildCacheSizeLimit` and the controller flag
   `--workspace-build-cache-size-limit`. They sized the tmpfs cache volume,
   which no longer exists.
+- The repo-root coordination ledger (the `COORDINATE` markdown file), per the owner's
+  2026-12-27 ruling that it is no longer needed. Lane ownership is
+  tracked on the task board, worklogs and this changelog.
+  repolint's merge-conflict-marker check now scans CHANGELOG.md and
+  `worklogs/*.md` only. Live references in README-LLM.md, the design
+  docs and code comments were reworded. Released changelog sections,
+  existing worklogs, `design/archive/` and `reports/` keep their
+  historical mentions unchanged.
+
+### Fixed
+
+- A board worker waiting on a declared event is no longer escalated as a
+  stuck turn. A worker that called `board_wait{waitOn:"event",
+  condition:"ci_green(2579)"}` after pushing, then sat 4h+ on a saturated CI
+  queue, was escalated `stuck_turn` twice ("tool activity but no board
+  advance for … (the 4h0m0s advance-lapse bound)"), freezing the row and
+  paging the owner. An event-wait was a full ladder citizen: the victims
+  scan (`pkg/board/reconciler.go`, `rc1Reclaims`) never consulted
+  `wait_on`, so the progress clock kept aging through the wait, the lapse
+  nudged, and the tool answer took the stuck_turn arm (on the v2 graph, the
+  #2554 session-activity veto escalated at its busy cap). The reconciler now
+  holds an active event-wait's lapsed lease in place before the ladder
+  (source `event_wait`, one `event_wait_hold` audit row per lapse): no
+  lapse, no nudge, no wedge, no stuck_turn. The wait is bounded by
+  `EngineConfig.EventWaitMax` (default 24h, keyed on the `wait_declared`
+  audit row). Past it the next lease-due sweep escalates the owner question
+  with a "wait expired" reason (`pending_origin=stuck_turn`, claim held,
+  audited `wait_expired_escalation`). Paused rows and dead sessions keep
+  their own paths. The backpressure hold still runs first. `SprintBoard.tla`
+  gains `NoEscalationWhileWaitingOnEvent` and `EventWaitExpiryEscalates`,
+  with two lane-enforced counterexample configs (`NEG_EventWaitNoHold`,
+  `NEG_EventWaitUnbounded`). New metric `board_event_wait_holds_total{outcome}`.
 
 ## [0.44.79] - 2026-12-27
 
@@ -147,6 +198,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `row changed concurrently since it was listed; not overwritten — re-run the
   rotation to re-wrap it`; it is still below the target version, so a plain
   re-run rotates it.
+- A cron tick that the scheduler claimed but never fired now leaves an
+  audit row (coverage audit L3). The claim commits the trigger's
+  `last_fired_at`/`next_fire_at` before the scheduler writes the fire. If
+  the replica stopped in between, or a transient workflow lookup failed
+  (that path writes no row by design), the tick was lost with no
+  `trigger_fires` row. That broke the promise that ticks the platform did
+  not run are "skipped but logged". The next claim of the trigger now
+  checks the previous tick in the same transaction. If that tick recorded
+  no fire, a `skipped` row is written at the tick's time with
+  `{"reason":"tick_not_fired"}`. The tick is still not re-run (at most once,
+  as for missed ticks), and the row does not count toward auto-disable.
 - A Valkey command failing mid-delivery can no longer drop an accepted
   prompt from the outbox (coverage audit L6). The outbox moves an entry
   between its queue and its staging list by copying first and removing

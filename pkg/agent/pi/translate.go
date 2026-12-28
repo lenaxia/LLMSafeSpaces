@@ -353,7 +353,7 @@ func translateAssistantMessage(entry *piEntry, msg *piAgentMessage, results map[
 	}
 	switch msg.StopReason {
 	case "error":
-		m.Error = &session.Error{Code: "provider_error", Message: orDefault(msg.ErrorMessage, "assistant turn failed")}
+		m.Error = &session.Error{Code: session.ProviderFailureCode("", msg.ErrorMessage), Message: orDefault(msg.ErrorMessage, "assistant turn failed")}
 	case "aborted":
 		m.Error = &session.Error{Code: "aborted", Message: "assistant turn aborted"}
 	}
