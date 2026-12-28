@@ -18,14 +18,16 @@ ConfigMap `harnessDelivery` block, `harness_not_deliverable`, a
 dropped. It is preserved on branch `pi-default-harness-full`. This PR
 keeps only the following.
 
-**Merge order:** #2660 first, then this PR rebased onto it. Without
-#2660's filter, the new default would offer pi unbuildable on a
-single-container controller.
+**Merge order:** this branch is stacked on #2660 (`fix/unbuildable-harness`
+is merged into it), so it can never land without #2660's filter. If #2660
+merges first the stack collapses to this PR's own commits; if this PR is
+merged first it carries #2660 with it. Either way the new default never
+ships without the filter.
 
 ## What changed
 
 1. **Default.** `harness.enabled` defaults to `["opencode", "pi"]`
-   (registry and schema; schema version 23; canary twins).
+   (registry and schema; schema version 24 (rebased over S6's 23); canary twins).
    - Existing instances: `settings.Seed` materializes defaults as stored
      rows, so on an existing database the old default cannot be told apart
      from an operator's value by content alone.
@@ -51,19 +53,25 @@ single-container controller.
    Setup is the e2e-nightly setup prefix, copied verbatim and drift-pinned
    by `tests/ghaworkflows/pi_e2e_lane_test.go`. The lane runs on PRs that
    touch pi or harness delivery, and nightly. It has a red tracker. P0
-   accepts #2660's `buildable` field when it is present (`buildable !=
-   false`).
+   requires the catalog's `buildable == true` for pi and the
+   controller-published `llmsafespaces-controller-harnesses` verdict
+   `pi.buildable == true` (the API fails open without that ConfigMap, so
+   the catalog alone could hide a dead channel).
    - Must-fail demo (#2648): breaking the pi overlay path
      (`piBinaryRelPath = "/pi-broken"`) turned the lane red at P1 with
      `PiOverlayMissing`.
 
-## Follow-up after #2660 merges
+## Attempt 7 (2026-12-28 12:00Z): stacked on #2660
 
-- Rebase this PR onto #2660.
-- Tighten P0 to `buildable == true`.
-- #2660 renders the unbuildable reason only in the admin Harnesses
-  control. If the first-session picker should show it too, add that from
-  the catalog's `unbuildableReason`.
+- The previous head (4420bf726) re-added a second deliverability channel
+  (API-ConfigMap `harnessDelivery`, `harness_not_deliverable`). #2660's
+  bd3c2abcd restored its full filter scope with the single code
+  `workspace_harness_unbuildable`, so that commit is dropped (kept on
+  branch `backup/pi-default-harness-4420bf7` locally) and this PR is
+  rebuilt as main + #2660 + this story's commits.
+- Schema version 24 (main's S6 took 23); canary twins follow.
+- P0 tightened to `buildable == true` plus the controller verdict
+  ConfigMap.
 
 ## Attempt 6 (2026-12-28 09:30Z): picker reason
 - Per the orchestrator's #2647/#2660 ruling, this PR owns "the frontend reason if missing". #2660 renders the reason only in the admin HarnessesControl.

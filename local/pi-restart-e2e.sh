@@ -7,9 +7,10 @@
 # through the real API against an in-cluster mock OpenAI-compatible
 # upstream (deterministic, no LLM secrets needed, runs on fork PRs):
 #
-#   P0  the offer: GET /harnesses lists pi enabled (and not marked
-#       unbuildable) and in the effective offer list — the default, on
-#       the sidecar topology
+#   P0  the offer: GET /harnesses lists pi enabled, buildable == true, and
+#       in the effective offer list — the default, on the sidecar
+#       topology — and the controller-published verdict ConfigMap
+#       (llmsafespaces-controller-harnesses) reports pi buildable
 #   P1  create: POST /workspaces {harness: pi} (create-time bind) →
 #       Active; the pod runs the sidecar topology (agentd native sidecar)
 #       and the agentd container is wired AGENTD_HARNESS=pi
@@ -147,9 +148,22 @@ log "P0 — pi is offered by default on the sidecar topology"
 CATALOG=$(api GET /harnesses)
 echo "${CATALOG}" | jq -e '
     (.enabled | index("pi")) != null and
-    ([.harnesses[] | select(.id == "pi" and .enabled == true and (.buildable != false))] | length) == 1
+    ([.harnesses[] | select(.id == "pi" and .enabled == true and .buildable == true)] | length) == 1
 ' >/dev/null || die "pi is not offered by default: $(jq -c . <<<"${CATALOG}")"
 ok "catalog offers pi (enabled by default, buildable): $(jq -c '.enabled' <<<"${CATALOG}")"
+# The API fails OPEN when the controller's verdict ConfigMap is absent
+# (#2660), so buildable==true alone could be an absent channel. Require the
+# controller-published verdict itself: pi buildable on this topology.
+VERDICTS=""
+for _ in $(seq 1 30); do
+    VERDICTS=$(kc get configmap llmsafespaces-controller-harnesses -o jsonpath='{.data.harnesses\.json}' 2>/dev/null || true)
+    [[ -n "${VERDICTS}" ]] && break
+    sleep 2
+done
+[[ -n "${VERDICTS}" ]] || die "the controller never published llmsafespaces-controller-harnesses (buildability channel dead)"
+jq -e '.pi.buildable == true and .opencode.buildable == true' >/dev/null <<<"${VERDICTS}" \
+    || die "the controller reports pi unbuildable on the sidecar topology: ${VERDICTS}"
+ok "controller verdicts: ${VERDICTS}"
 
 # -----------------------------------------------------------------------------
 # P1 — create the pi workspace through the API (create-time bind)

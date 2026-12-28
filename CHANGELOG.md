@@ -66,12 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   withdraw pi. The one stored value that changes is the old default seeded
   at first boot and never edited since: the API's boot-time seed upgrades
   it to the new default (`updated_at = created_at`). Settings schema
-  version 23.
-  The offer remains filtered by what the controller can build (#2660),
-  so on a single-container controller pi is enabled but not offered
-  until the sidecar topology is on. Rollback note: an API binary without
-  that filter would offer pi unbuildable on such a controller; withdraw
-  pi (`harness_enabled_set ["opencode"]`) before rolling back past it.
+  version 24.
+  The offer is filtered by what the controller can build (#2660, which
+  ships in the same change), so on a single-container controller pi is
+  enabled but not offered, and create/bind with it is refused with 422
+  `workspace_harness_unbuildable`, until the sidecar topology is on.
+  Rollback note: an API binary without that filter would offer pi
+  unbuildable on such a controller; withdraw pi
+  (`harness_enabled_set ["opencode"]`) before rolling back past it.
 - **The first-session harness picker names an enabled harness it cannot
   offer.** When the controller reports it cannot build an enabled harness
   (the catalog's `buildable: false`, #2660), the picker lists it under the
