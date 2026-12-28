@@ -513,6 +513,13 @@ func TestResyncSecrets_RequestBodyNeverInfluencesAppliedBatch(t *testing.T) {
 // --- env-coordinate helpers ------------------------------------------------------
 
 func TestResyncSecrets_BatchPathHelpers(t *testing.T) {
+	// TestMain (isolatePlatformEnvForTests) points both coordinates at
+	// a nonexistent dir; the defaults are what this test pins, so unset
+	// them here (t.Setenv records the value for restore first).
+	for _, k := range []string{"LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT", "LLMSAFESPACE_BOOTSTRAP_TOKEN_FILE"} {
+		t.Setenv(k, "")
+		require.NoError(t, os.Unsetenv(k))
+	}
 	assert.Equal(t, "/sandbox-cfg/secrets.json", bootstrapSecretsOutFromEnv())
 	t.Setenv("LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT", "/custom/secrets.json")
 	assert.Equal(t, "/custom/secrets.json", bootstrapSecretsOutFromEnv())
