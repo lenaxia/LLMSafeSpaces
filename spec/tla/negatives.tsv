@@ -23,3 +23,16 @@ NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_DecidedReprobed           SessionIndexReconcile  EventuallyConverges
+NEG_ConfigPartialManifestRemoves AE_ConfigDelivery   NoDesiredRemoved
+NEG_ConfigRestartRequiredDropped AE_ConfigDelivery   RemovedNeverLive
+NEG_ConfigAddOnlyApply        AE_ConfigDelivery      RemovedEntryEventuallyGone
+NEG_ConfigNoRotation          AE_ConfigDelivery      RemovedEntryEventuallyGone
+NEG_ConfigNotifyOnly          AE_ConfigDelivery      DesiredEventuallyLoaded
+NEG_LifecycleCacheMissReaps   AE_WorkspaceLifecycle  NoLiveWorkspaceReaped
+NEG_SuspendIgnoresPodDelete   AE_WorkspaceLifecycle  NoOrphanPod
+NEG_LifecycleNoRotation       AE_WorkspaceLifecycle  NoOrphanPod
+NEG_FireAndForgetSoftDelete   AE_WorkspaceLifecycle  DBRowMatchesCR
+NEG_RuntimeListOnlyReap       AE_SessionRuntime      NoLiveClaimReaped
+NEG_RuntimeDeathUnprovable    AE_SessionRuntime      NoClaimOnDeadSession
+NEG_RuntimeSnapshotUnion      AE_SessionRuntime      NoZombieAsk

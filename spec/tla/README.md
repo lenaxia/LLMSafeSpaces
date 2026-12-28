@@ -11,8 +11,9 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
-| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol; since tsk-glassy-snorkel-rockets an instance of `AntiEntropy.tla`, same state space); 5 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
+| `AntiEntropy.tla` (generic) via `AE_ConfigDelivery.tla` / `AE_WorkspaceLifecycle.tla` / `AE_SessionRuntime.tla` | 55,094 (bound 72,000) / 15,730 (bound 21,000) / 10,938 (bound 14,500) distinct | per plane: safety + liveness properties of the generic reconcile protocol; 12 counterexample regressions |
 
 Run them:
 
@@ -24,7 +25,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnL
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
-java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
+java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone, NEG_DecidedReprobed
+java -cp tla2tools.jar tlc2.TLC -config MC_AE_ConfigDelivery.cfg AE_ConfigDelivery             # also MC_AE_WorkspaceLifecycle / MC_AE_SessionRuntime and their NEG_*.cfg
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 ```
@@ -72,6 +74,10 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
+  | `MC_SessionIndexReconcile` | 369,044 | 480,000 | 100 |
+  | `MC_AE_ConfigDelivery` | 55,094 | 72,000 | 100 |
+  | `MC_AE_WorkspaceLifecycle` | 15,730 | 21,000 | 100 |
+  | `MC_AE_SessionRuntime` | 10,938 | 14,500 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1408,6 +1414,72 @@ constraint prunes nothing.
 | **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
 | **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
 | **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
+
+## AntiEntropy.tla — the generic reconcile model every state plane instantiates
+
+The formal leg of `tsk-glassy-snorkel-rockets` (the consolidation design:
+`worklogs/NNNN_2026-12-28_session-antientropy-consolidation.md`). The 20
+platform mirrors collapse into four state planes. Each one runs the same
+reconcile protocol, which is `SessionIndexReconcile.tla`'s protocol with the
+session-index specifics lifted into plane-shape constants (`Adopt`,
+`TwoLevel`, `GoneNeedsTomb`, `ExternalAuthDelete`, `LateWriters`,
+`HistWriters`, `ArbitraryWriters`, `TombCommit`). Its defenses are kept as knobs: the six
+PR #2610 knobs, plus `SkipDecided` (F1), `ScanTombstoned`, `ApplyRemoves`,
+`HintFromAuthority`, `HonorRestart` and `Rotate` (F2).
+
+| Instance | Plane | Shape |
+|---|---|---|
+| `SessionIndexReconcile.tla` | session identity | `INSTANCE AntiEntropy WITH auth <- h, mir <- row, …`. Constants, variables, configs and NEGs are as before, plus `SkipDecided`; S4's durable tombstone (#2706: `DeleteEffectsFault`, the pass's hard-clean, `TombNeverLive`) is the `TombCommit` plane shape, TRUE here only. **Same state space as the standalone model on main: MC_SessionIndexReconcile explores 369,044 distinct states** (368,784 before S4) |
+| `AE_ConfigDelivery.tla` | config delivery | Adopt (apply) and TwoLevel (the rendered file vs what opencode has loaded; `Reload`, `ApplyRestart`, the `conv` report). Keys `m` (MCP binding) and `c` (credential entry). Threshold 1 |
+| `AE_WorkspaceLifecycle.tla` | workspace lifecycle | Adopt. The CR is the authority, `Pods = {p}` and `Rows = {r}` are its mirrors. Threshold 1 |
+| `AE_SessionRuntime.tla` | session runtime | GoneNeedsTomb (death is provable only from the registry tombstone). Deaths arrive only through the registry. Late writers carry no history. `Claims = {c}`, `Asks = {q}`. Threshold 1 |
+
+All four use a probe budget of 1 and `MaxEnv = 4`. `StateConstraint`
+(`env <= MaxEnv`) is redundant with the action guards, so it prunes nothing.
+
+### Plane properties
+
+| Property | Plane | Kind | Statement |
+|---|---|---|---|
+| `NoDesiredRemoved` | config | invariant | the loop never removes a still-desired entry |
+| `RemovedNeverLive` | config | invariant | a converged report never coexists with a removed entry still loaded |
+| `RemovedEntryEventuallyGone` | config | liveness | `<>[]` a removed entry is gone from the file and the process |
+| `DesiredEventuallyLoaded` | config | liveness | `<>[]` every desired, delivered entry is applied and loaded |
+| `NoLiveWorkspaceReaped` | lifecycle | invariant | the sweep never deletes the pod or row of a live CR |
+| `NoOrphanPod` | lifecycle | liveness | `<>[]` no pod outlives its CR's Active intent |
+| `DBRowMatchesCR` | lifecycle | liveness | `<>[]` no ghost row and no CR without a row |
+| `NoLiveClaimReaped` | runtime | invariant | the orphan reaper never removes a live session's claim or ask |
+| `NoClaimOnDeadSession` | runtime | liveness | `<>[]` no claim outlives its session |
+| `NoZombieAsk` | runtime | liveness | `<>[]` no ask record outlives the harness ask |
+
+### Counterexample regressions (`negatives.tsv`)
+
+| Config | Fails with | Defense removed |
+|---|---|---|
+| `NEG_DecidedReprobed` | `EventuallyConverges` | `SkipDecided = FALSE` on the identity instance: modeling finding F1 (a surfaced kept row spends the only probe each pass) |
+| `NEG_ConfigPartialManifestRemoves` | `NoDesiredRemoved` | `Probe = FALSE`: a removal on a batch miss alone (the zero-provider resync, B-G3) |
+| `NEG_ConfigRestartRequiredDropped` | `RemovedNeverLive` | `HonorRestart = FALSE`: restartRequired dropped and a file-level report (B-G1) |
+| `NEG_ConfigAddOnlyApply` | `RemovedEntryEventuallyGone` | `ApplyRemoves = FALSE`: an add-only apply (`PushCredentials`, B-G2) |
+| `NEG_ConfigNoRotation` | `RemovedEntryEventuallyGone` | `Rotate = FALSE`: modeling finding F2 (below) |
+| `NEG_ConfigNotifyOnly` | `DesiredEventuallyLoaded` | `Background = FALSE`: delivery only on an unfair notify |
+| `NEG_LifecycleCacheMissReaps` | `NoLiveWorkspaceReaped` | `Probe = FALSE`: a sweep trusting the watcher cache (B-G14) |
+| `NEG_SuspendIgnoresPodDelete` | `NoOrphanPod` | `ScanTombstoned = FALSE`: the ignored pod-delete error under a Suspended CR (B-G4) |
+| `NEG_LifecycleNoRotation` | `NoOrphanPod` | `Rotate = FALSE`: F2 |
+| `NEG_FireAndForgetSoftDelete` | `DBRowMatchesCR` | `Background = FALSE`: no DB↔CR sweep (B-G8) |
+| `NEG_RuntimeListOnlyReap` | `NoLiveClaimReaped` | `Probe = FALSE`: reaping on an ACTIVE-set or list miss |
+| `NEG_RuntimeDeathUnprovable` | `NoClaimOnDeadSession` | `Tombstone = FALSE`: an absent row reads as UNKNOWN (A-G4) |
+| `NEG_RuntimeSnapshotUnion` | `NoZombieAsk` | `HintFromAuthority = FALSE`: the inbox snapshot union (B-G12) |
+
+### Modeling finding F2: rotation
+
+The first plane runs had every defense on and no rotation. TLC found a lasso
+in both `MC_AE_ConfigDelivery` and `MC_AE_WorkspaceLifecycle`: a LIVE entry
+that is missing from the hint is vetoed live on every pass and spends the
+pass's only probe, so the dead entry behind it is never probed. The fix is
+`Rotate`: a key probed this round yields its next slot, i.e. probing in
+oldest-probed order. The identity instance keeps `Rotate = FALSE` to keep
+the standalone model's exact state space. There, the miss threshold of 2 makes a vetoed
+row skip the following pass, which gives the same alternation.
 
 ## Scope notes
 
