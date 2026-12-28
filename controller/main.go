@@ -577,23 +577,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 2026-12-27 57d76dfa: publish which harnesses this controller can
-	// build, so the API never offers (or binds) one it cannot. The
-	// verdicts come from the same check the pod builder runs.
-	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
-		Client: mgr.GetClient(),
-		Reader: mgr.GetAPIReader(),
-		Namespaces: workspace.HarnessCapabilityNamespaces(
-			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
-		Verdicts: (&workspace.WorkspaceReconciler{
-			OpencodeImage:        opencodeImage,
-			PiImage:              piImage,
-			AgentdSidecarEnabled: agentdSidecarEnabled,
-		}).HarnessBuildability(),
-	}); err != nil {
-		setupLog.Error(err, "unable to add harness capability publisher")
-		os.Exit(1)
-	}
+	// 2026-12-27 57d76dfa: publish which harnesses this controller can build.
+	addHarnessCapabilityPublisher(mgr, watchNamespaces, workspaceNamespace, opencodeImage, piImage, agentdSidecarEnabled)
 
 	// Set up InferenceRelay controller (feature-gated)
 	relayNamespace := os.Getenv("POD_NAMESPACE")
@@ -699,6 +684,27 @@ func (s *workspaceGaugeSeeder) Start(ctx context.Context) error {
 // controllerNamespace is the controller's own namespace (POD_NAMESPACE,
 // the downward-API env the chart sets), defaulting like the relay and
 // free-models wiring.
+// addHarnessCapabilityPublisher publishes which harnesses this controller
+// can build, so the API never offers (or binds) one it cannot
+// (2026-12-27 57d76dfa). The verdicts come from the same check the pod
+// builder runs.
+func addHarnessCapabilityPublisher(mgr ctrl.Manager, watchNamespaces, workspaceNamespace, opencodeImage, piImage string, agentdSidecarEnabled bool) {
+	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Namespaces: workspace.HarnessCapabilityNamespaces(
+			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
+		Verdicts: (&workspace.WorkspaceReconciler{
+			OpencodeImage:        opencodeImage,
+			PiImage:              piImage,
+			AgentdSidecarEnabled: agentdSidecarEnabled,
+		}).HarnessBuildability(),
+	}); err != nil {
+		setupLog.Error(err, "unable to add harness capability publisher")
+		os.Exit(1)
+	}
+}
+
 func controllerNamespace() string {
 	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
 		return ns

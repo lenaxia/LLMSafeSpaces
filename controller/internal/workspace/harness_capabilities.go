@@ -53,8 +53,8 @@ type HarnessCapabilityPublisher struct {
 	retryBase, retryMax time.Duration
 }
 
-// NeedLeaderElection: one writer at a time (every replica would write
-// the same content; the leader suffices).
+// NeedLeaderElection returns true: one writer at a time (every replica
+// would write the same content; the leader suffices).
 func (p *HarnessCapabilityPublisher) NeedLeaderElection() bool { return true }
 
 // Start publishes to every namespace, retrying failed namespaces with a
