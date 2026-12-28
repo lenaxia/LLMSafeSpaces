@@ -7755,6 +7755,12 @@ paths:
                     enum: [declined]
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Account email does not match the invitation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           $ref: "#/components/responses/NotFound"
   # --- Org credentials ---
@@ -9399,6 +9405,70 @@ paths:
                     type: boolean
         "404":
           $ref: "#/components/responses/NotFound"
+  /admin/image-factory/health:
+    get:
+      tags: [imageFactory]
+      summary: Image-factory provider health (admin, read-only)
+      description: >-
+        The selected build provider, the cached outcome of its networked
+        readiness probe (re-run at most once a minute, or on refresh=true),
+        and the number of builds still dispatched. provider is "" when
+        image builds are disabled; probe.error then says why.
+      operationId: getImageFactoryHealth
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Factory health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageFactoryHealth"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
+  /admin/image-factory/builds:
+    get:
+      tags: [imageFactory]
+      summary: Recent image builds with admin-only detail (admin, read-only)
+      description: >-
+        Newest first. Carries the admin-only columns (logsUrl,
+        failureClass, failureReason, provider) that no non-admin response
+        serializes.
+      operationId: listImageFactoryAdminBuilds
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Builds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [builds]
+                properties:
+                  builds:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ImageFactoryAdminBuild"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
   /admin/image-factory/configs:
     post:
       tags: [imageFactory]
@@ -13640,6 +13710,95 @@ components:
           format: date-time
         retriable:
           type: boolean
+    ImageFactoryHealth:
+      type: object
+      required: [provider, explicit, probe, inFlight]
+      properties:
+        provider:
+          type: string
+          description: Selected provider name; "" when builds are disabled.
+        explicit:
+          type: boolean
+          description: True when imageFactory.provider named the provider.
+        probe:
+          $ref: "#/components/schemas/ImageFactoryProbeStatus"
+        inFlight:
+          type: integer
+          description: Builds still dispatched (any provider).
+    ImageFactoryProbeStatus:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+        checkedAt:
+          type: string
+          format: date-time
+    ImageFactoryAdminBuild:
+      type: object
+      required: [id, configId, hash, baseName, baseVersion, status, startedAt, provider]
+      properties:
+        id:
+          type: string
+        configId:
+          type: string
+        hash:
+          type: string
+        baseName:
+          type: string
+        baseVersion:
+          type: string
+        resolvedValues:
+          type: object
+          additionalProperties: true
+        architectures:
+          type: array
+          items:
+            type: string
+        imageRef:
+          type: string
+        digest:
+          type: string
+        status:
+          type: string
+          enum: [dispatched, succeeded, failed]
+        ghRunId:
+          type: integer
+          format: int64
+        explanation:
+          type: string
+        triggeredBy:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        scope:
+          type: string
+        orgId:
+          type: string
+        provider:
+          type: string
+        providerRef:
+          type: string
+        logsUrl:
+          type: string
+          description: Admin-only provider log link (may reveal the cloud account id).
+        failureClass:
+          type: string
+          enum: [build, infra, timeout, canceled]
+        failureReason:
+          type: string
+        deadlineAt:
+          type: string
+          format: date-time
+        verifyPendingSince:
+          type: string
+          format: date-time
     ImageHashResolution:
       type: object
       required: [hash, selection, baseName, versions]
@@ -14557,7 +14716,10 @@ components:
           description: "#1747: the scheduling lever — claim candidacy off, forward writes refused while paused"
         waiting_on:
           type: string
-          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27)
+          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27); or, for a backlog row the claim predicates exclude structurally (2026-12-28), "project_inactive", "project_paused", "epic_draft", "epic_paused", "epic_inactive", "cooldown" (the row's retry backoff), "slot_cooldown" (the project's throttle pause)
+        waiting_detail:
+          type: string
+          description: Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap — 8 live claims of cap 8 (counted across all the owner's workspaces)". Absent when waiting_on is absent.
         waitOn:
           type: string
           enum: [user, event]

@@ -86,3 +86,36 @@ func NextCronFireFromConfig(sourceConfig json.RawMessage, now time.Time) (*types
 	}
 	return cfg, next, nil
 }
+
+// minCronGapSamples bounds MinCronGap's walk. 1000 consecutive fires
+// cover every minute-resolution pattern's shortest gap in practice (the
+// first hour of "* * * * *", ~3 years of a daily schedule); a pattern
+// whose next fire does not exist ends the walk early.
+const minCronGapSamples = 1000
+
+// MinCronGap returns the shortest gap between two consecutive fires of a
+// validated cron config, sampled over the next minCronGapSamples fires
+// after from (settings audit S6: the triggers.cronMinIntervalSec floor).
+// A schedule with fewer than two upcoming fires has no gap and returns
+// 0 with a nil error.
+func MinCronGap(cfg *types.CronSourceConfig, from time.Time) (time.Duration, error) {
+	prev, err := NextCronFire(cfg, from)
+	if err != nil {
+		return 0, err
+	}
+	var minGap time.Duration
+	for i := 0; i < minCronGapSamples && !prev.IsZero(); i++ {
+		next, err := NextCronFire(cfg, prev)
+		if err != nil {
+			return 0, err
+		}
+		if next.IsZero() {
+			break
+		}
+		if gap := next.Sub(prev); minGap == 0 || gap < minGap {
+			minGap = gap
+		}
+		prev = next
+	}
+	return minGap, nil
+}

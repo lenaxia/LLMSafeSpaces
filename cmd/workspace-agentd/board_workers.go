@@ -51,6 +51,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 	"go.uber.org/zap"
 )
 
@@ -167,11 +168,11 @@ func (r *boardWorkerRegistry) record(sessionID string) {
 				zap.String("what", what), zap.String("path", r.path), zap.Error(err))
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(r.path)); err != nil {
 		fail("mkdir", err)
 		return
 	}
-	f, err := os.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := sharedmode.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		fail("open", err)
 		return

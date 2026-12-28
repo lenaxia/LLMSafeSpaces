@@ -427,7 +427,7 @@ func setupWebhookRouterWithRateLimit(t *testing.T, store webhookReceiverStore, d
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	h := NewWebhookReceiverHandler(store, decrypt, 1<<20)
-	h.SetRateChecker(rc, 10, 20)
+	h.SetRateChecker(rc, nil)
 	r.POST("/api/v1/hooks/:webhookId", h.HandleWebhook)
 	return r
 }
