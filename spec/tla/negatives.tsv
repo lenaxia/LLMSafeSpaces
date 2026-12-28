@@ -17,3 +17,7 @@ NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
 NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_LapseOverridesBusy    SprintBoard          NoWedgeWhileWorking
+NEG_NoClaimToken          SprintBoard          ClaimExclusivity
+NEG_NoSlotCheck           SprintBoard          NoClaimWhenFull
+NEG_NoResumeReconcile     SprintBoard          ResumeUnstarves
