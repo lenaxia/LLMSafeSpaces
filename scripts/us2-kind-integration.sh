@@ -25,6 +25,10 @@
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
 #      event system, server password) is present
+#   K15 the 2026-12-27 canary: a PVC created in SINGLE-CONTAINER mode
+#      (uid-1000 agentd state) flipped to sidecar mode boots with the
+#      session authority routed and no EACCES; flipping back (D6.1) leaves
+#      it writable to the uid-1000 agentd
 #   K13 the incident class (2026-08-25), regression form: a DEGRADED
 #      runtime base (baked agentd and entrypoints DELETED) still boots
 #      Ready in sidecar mode — platform code provably independent of
@@ -673,6 +677,128 @@ if [ -n "$POD3" ] && kubectl -n "$NS" wait --for=condition=Ready "pod/$POD3" --t
   fi
 else
   fail K14 "shimcheck workspace never became Ready"
+fi
+
+# --- K15: legacy SINGLE-CONTAINER PVC → sidecar flip (2026-12-27 canary) ----
+# K10 above is a sidecar-mode PVC resumed in sidecar mode — it never
+# exercised the flip itself. Production's first canary (v0.44.79,
+# workspace e845e1d1) failed on exactly this: a PVC created in
+# single-container mode carries uid-1000 agentd state (pre-fix writers:
+# files 0600, dirs 0750) that the uid-2000 sidecar cannot read or write
+# — `open /platform/seq-cursor: permission denied` → authority disabled
+# → seam_routing.authority.routed=false (the #2164 chat-blocker class).
+# This check: flip the chart OFF, create a workspace, plant the legacy
+# state from inside the uid-1000 agentd's own container, flip ON,
+# recreate, and assert routed=true, BootReady=True, no EACCES. Then
+# flip OFF again (the D6.1 rollback) and assert the single-container
+# agentd can still write the PVC the sidecar wrote.
+flip_sidecar() {  # $1 = true|false
+  helm upgrade "$RELEASE" helm -n "$NS" --reuse-values \
+    --set controller.agentdSidecar.enabled="$1" --wait --timeout 300s >/dev/null
+  kubectl -n "$NS" rollout status "deploy/${RELEASE}-llmsafespaces-controller" --timeout=180s >/dev/null
+}
+wait_pod_after() {  # $1 = workspace, $2 = ISO timestamp; echoes the new Ready pod
+  local cand cts i
+  for i in $(seq 1 120); do
+    cand=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace="$1" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    cts=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace="$1" -o jsonpath='{.items[0].metadata.creationTimestamp}' 2>/dev/null || true)
+    if [ -n "$cand" ] && [ -n "$cts" ] && [[ "$cts" > "$2" ]]; then
+      kubectl -n "$NS" wait --for=condition=Ready "pod/$cand" --timeout=300s >/dev/null 2>&1 && { echo "$cand"; return 0; }
+      return 1
+    fi
+    sleep 2
+  done
+  return 1
+}
+statusz_authority_routed() {  # $1 = pod, $2 = workspace → true|false|unknown
+  local tok pf out
+  local -a hdr=()
+  tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  [ -n "$tok" ] && hdr=(-H "Authorization: Bearer $tok")
+  kubectl -n "$NS" port-forward "pod/$1" 14098:4098 >/dev/null 2>&1 &
+  pf=$!
+  sleep 3
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14098/v1/statusz 2>/dev/null \
+    | jq -r 'if .seam_routing.authority.routed == null then "unknown" else (.seam_routing.authority.routed | tostring) end' 2>/dev/null || echo unknown)
+  kill "$pf" >/dev/null 2>&1 || true
+  wait "$pf" 2>/dev/null || true
+  echo "${out:-unknown}"
+}
+WS5_NAME="$WORKSPACE_NAME-legacyflip"
+flip_sidecar false
+kubectl -n "$NS" apply -f - <<EOF
+apiVersion: llmsafespaces.dev/v1
+kind: Workspace
+metadata:
+  name: $WS5_NAME
+spec:
+  owner:
+    userID: us2-int
+  runtime: $REG/llmsafespaces/runtime-base:ci
+  storage:
+    size: 1Gi
+EOF
+POD5=$(wait_pod_after "$WS5_NAME" "1970-01-01T00:00:00Z" || true)
+if [ -z "$POD5" ]; then
+  fail K15 "single-container workspace never became Ready"
+else
+  # Single-container mode: agentd runs in the workspace container (uid
+  # 1000) with /platform + /exchange mounted — plant its state exactly as
+  # the pre-fix writers left it.
+  kubectl -n "$NS" exec "$POD5" -c workspace -- sh -c '
+    umask 077
+    mkdir -p /platform/pi-delivery && chmod 750 /platform /platform/pi-delivery
+    [ -s /platform/seq-cursor ] || printf "5\n" > /platform/seq-cursor
+    printf "{}\n" > /platform/session-subscriptions.json
+    printf "{}\n" > /platform/pi-delivery/legacy.jsonl
+    printf "{}\n" >> /exchange/.opencode-board-advances
+    printf "{}\n" >> /exchange/.opencode-board-workers
+    chmod 600 /platform/seq-cursor /platform/session-subscriptions.json /platform/pi-delivery/legacy.jsonl \
+      /exchange/.opencode-board-advances /exchange/.opencode-board-workers' >/dev/null 2>&1 || true
+  LEGACY_LS=$(kubectl -n "$NS" exec "$POD5" -c workspace -- ls -ln /platform 2>/dev/null | tr '\n' ' ' || true)
+  log "K15 legacy layout: $LEGACY_LS"
+
+  flip_sidecar true
+  TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  kubectl -n "$NS" delete "pod/$POD5" --wait=true >/dev/null 2>&1
+  POD5=$(wait_pod_after "$WS5_NAME" "$TS" || true)
+  if [ -z "$POD5" ]; then
+    fail K15 "flipped pod did not recreate+Ready"
+  else
+    IS_SIDECAR=$(kubectl -n "$NS" get pod "$POD5" -o json | jq -r '[.spec.initContainers[] | select(.name=="agentd" and .restartPolicy=="Always")] | length')
+    sleep 10  # let the authority construct and the first stamps land
+    EACCES=$(kubectl -n "$NS" logs "$POD5" -c agentd 2>/dev/null \
+      | grep -E 'permission denied.*(/platform|/exchange)|authority construction failed|mkdir /tmp' | head -5 || true)
+    ROUTED=$(statusz_authority_routed "$POD5" "$WS5_NAME")
+    BOOT=$(kubectl -n "$NS" get workspace "$WS5_NAME" -o jsonpath='{.status.conditions[?(@.type=="BootReady")].status}' 2>/dev/null || true)
+    MIGRATE_LOG=$(kubectl -n "$NS" logs "$POD5" -c platform-init 2>/dev/null | grep 'state modes' | tr '\n' ' ' || true)
+    if [ "$IS_SIDECAR" = "1" ] && [ -z "$EACCES" ] && [ "$ROUTED" = "true" ] && [ "$BOOT" = "True" ]; then
+      pass K15 "legacy single-container PVC flipped to sidecar: authority.routed=true, BootReady=True, no EACCES ($MIGRATE_LOG)"
+    else
+      fail K15 "sidecar=$IS_SIDECAR routed=$ROUTED BootReady=${BOOT:-unset} eacces=[${EACCES}] migrate=[$MIGRATE_LOG]"
+    fi
+
+    # D6.1 rollback: the sidecar wrote this PVC; the uid-1000 agentd must
+    # write it again after the flag flips back off.
+    flip_sidecar false
+    TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    kubectl -n "$NS" delete "pod/$POD5" --wait=true >/dev/null 2>&1
+    POD5=$(wait_pod_after "$WS5_NAME" "$TS" || true)
+    if [ -z "$POD5" ]; then
+      fail K15-rollback "rolled-back pod did not recreate+Ready"
+    else
+      sleep 10
+      RB_EACCES=$(kubectl -n "$NS" logs "$POD5" -c workspace 2>/dev/null \
+        | grep -E 'permission denied.*(/platform|/exchange)|authority construction failed' | head -5 || true)
+      RB_WRITE=$(kubectl -n "$NS" exec "$POD5" -c workspace -- sh -c 'for f in /platform /platform/seq-cursor /exchange/.opencode-board-advances; do [ -w "$f" ] || { echo "ro:$f"; exit 0; }; done; echo ok' 2>/dev/null || echo exec-failed)
+      if [ -z "$RB_EACCES" ] && [ "$RB_WRITE" = "ok" ]; then
+        pass K15-rollback "single-container agentd can write the sidecar-era PVC after rollback"
+      else
+        fail K15-rollback "write=$RB_WRITE eacces=[${RB_EACCES}]"
+      fi
+    fi
+    flip_sidecar true
+  fi
 fi
 
 log "all checks executed"

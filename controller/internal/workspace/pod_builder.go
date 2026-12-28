@@ -331,9 +331,16 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		exchangeFlag = "skip"
 	}
 	initContainers = append(initContainers, r.buildPlatformInit(relayBaseURL != "", platformFlag, exchangeFlag))
-	if r.AgentdSidecarEnabled {
-		initContainers = append(initContainers, r.buildPlatformDirsInit())
-	}
+	// platform-dirs (uid 2000) runs in BOTH modes, right after
+	// platform-init: in sidecar mode it creates platform/ + exchange/;
+	// in either mode it re-modes the agentd state entries uid 2000 owns
+	// (pkg/agentd/sharedmode). Its single-container presence is the
+	// rollback leg — a PVC the sidecar wrote must stay writable to the
+	// uid-1000 agentd after the flag flips back off (D6.1), exactly as
+	// platform-init's uid-1000 pass makes a legacy PVC writable to the
+	// sidecar. Same args both modes: after platform-init's create, the
+	// mkdir and the exchange mode check are no-ops.
+	initContainers = append(initContainers, r.buildPlatformDirsInit())
 
 	if relayBaseURL != "" {
 		mainContainer.Env = append(mainContainer.Env,
