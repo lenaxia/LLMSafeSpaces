@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
   #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
+- Chat: a message refused by the usage quota (429 `quota exceeded`) now
+  says the quota is used up ("Usage quota reached (LLM token limit) …").
+  Before, it showed "Session limit reached — retrying in 60s" and then
+  hid the banner without retrying. A failed quota check (the fail-closed
+  503) is also named, instead of "The agent is not responding".
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
