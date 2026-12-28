@@ -20,7 +20,8 @@
 //	|-------------------------------------------------------|-----------|------|-------|
 //	| platform/, platform/pi-delivery/                      | writer    | 0770 |   —   |
 //	| platform/{seq-cursor,ledger.wal,                      | uid,      |  —   | 0660  |
-//	|   session-subscriptions.json,last-restart-reason.json}|   gid     |      |       |
+//	|   session-subscriptions.json,last-restart-reason.json,|   gid     |      |       |
+//	|   pending-asks.json}                                  |           |      |       |
 //	|   + their .tmp/.compact temps                         |   1000    |      |       |
 //	| platform/pi-delivery/<session>.jsonl                  |           |  —   | 0660  |
 //	| exchange/.opencode-board-{advances,workers,turnends}  |           |  —   | 0660  |
@@ -203,7 +204,8 @@ func (a Allowlist) allowsFile(rel string) bool {
 // the platform/ or exchange/ state carries credential material today
 // (seq cursor, delivery WAL rows with message text, pi delivery keys,
 // session-subscription registry, restart-reason marker with secret
-// NAMES only, board tails) — the credential plane lives on tmpfs
+// NAMES only, durable asks — questions/permission requests and their
+// answers, board tails) — the credential plane lives on tmpfs
 // (/sandbox-cfg, /sandbox-runtime/rt, /agentd-secrets) and in env.
 var credentialNameFragments = []string{"secret", "password", "token", "credential", "mint", "auth", ".key", ".pem"}
 
@@ -218,9 +220,13 @@ func looksCredential(rel string) bool {
 }
 
 // PlatformState is the exact set of agentd state on the platform/
-// subPath (writers: sessionstate cursor + delivery WAL, the session
-// subscription store, the pi delivery ledger, the restart-reason PVC
-// marker — each with its temp sibling).
+// subPath (writers: sessionstate cursor + delivery WAL + durable asks,
+// the session subscription store, the pi delivery ledger, the
+// restart-reason PVC marker — each with its temp sibling). A NEW
+// platform/ file must be added here in the same PR: the boot repair
+// refuses unlisted names (so it would never cross a uid flip), and
+// sessionstate's TestPlatformFilesOnSharedModeAllowlist pins its own
+// names against this list.
 var PlatformState = Allowlist{
 	RootDir: true,
 	Dirs:    []string{"pi-delivery"},
@@ -229,6 +235,10 @@ var PlatformState = Allowlist{
 		"ledger.wal", "ledger.wal.compact",
 		"session-subscriptions.json", "session-subscriptions.json.tmp",
 		"last-restart-reason.json", "last-restart-reason.json.tmp",
+		// design 0081 / #2563 durable asks: question + permission
+		// requests and their pending answers (InputRequest has no
+		// secret-input kind — same class as the WAL's message text).
+		"pending-asks.json", "pending-asks.json.tmp",
 	},
 	DirFileSuffix: ".jsonl",
 }

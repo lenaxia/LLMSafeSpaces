@@ -41,7 +41,7 @@
 | Path | Owner | Dirs | Files |
 |---|---|---|---|
 | `platform/` and `platform/pi-delivery/` | the writer uid (1000 single-container / 2000 sidecar), gid 1000 | 0770 | — |
-| `platform/` `seq-cursor`, `ledger.wal`, `session-subscriptions.json`, `last-restart-reason.json` (+ `.tmp`/`.compact` temps), `pi-delivery/<session>.jsonl` | the writer uid, gid 1000 | — | 0660 |
+| `platform/` `seq-cursor`, `ledger.wal`, `session-subscriptions.json`, `last-restart-reason.json`, `pending-asks.json` (+ `.tmp`/`.compact` temps), `pi-delivery/<session>.jsonl` | the writer uid, gid 1000 | — | 0660 |
 | `exchange/.opencode-board-{advances,workers,turnends}` (+ `.compact` temps) | the writer uid, gid 1000 | — | 0660 |
 
 The repair works from this **exact allowlist** (`sharedmode.PlatformState` / `ExchangeState`). Any other name is refused and left untouched, an unlisted directory is never entered, and a credential-shaped name is refused even if listed. Credential-plane paths are never in scope and keep design 0051's modes: `/sandbox-cfg/password` 0600, `/sandbox-cfg/admin-token` 0400, `rt/secrets.json` and other `rt/*` credential outputs, `/agentd-secrets`, and relay mint-key material. None of them live on the PVC, and `TestCrossUIDBootMatrix_SharedModeNeverTouchesCredentialPlane` pins that their modes never change.

@@ -51,7 +51,14 @@ defects the canary surfaced. Orchestrator thread 149; worker thread 224.
 
 No credential material: seq cursor, delivery-WAL rows (message text),
 pi delivery keys, the subscription registry, the restart marker (secret
-NAMES only). The credential plane (`/sandbox-cfg/password`,
+NAMES only), and — added after main merged #2563 into the branch —
+the durable asks store `pending-asks.json` (InputRequest questions and
+permission requests plus pending answers; the ABI has no secret-input
+kind). Review round 1 caught that the allowlist predated #2563: the
+file would have been refused on every boot and lost across a flip. It
+is now listed, its writer uses sharedmode, the planted legacy tree
+carries it, and `sessionstate.TestPlatformFilesOnSharedModeAllowlist`
+guards future drift for that package's platform/ files. The credential plane (`/sandbox-cfg/password`,
 `/sandbox-cfg/admin-token`, `rt/secrets.json` + `rt/*` outputs,
 `/agentd-secrets`, relay mint key) is tmpfs/env, never PVC.
 
