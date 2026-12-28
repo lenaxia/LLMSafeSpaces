@@ -15,6 +15,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // RestartReasonMarkerPath is the PVC-backed path where agentd writes a
@@ -206,6 +207,38 @@ func writeRestartReasonMarkerValue(path string, m restartReason) error {
 		}
 	}
 	return nil
+}
+
+// writePlatformRestartReason writes the PVC copy of the marker
+// (platform/last-restart-reason.json) under the pkg/agentd/sharedmode
+// rule: born 0660 (umask-proof), replaced by temp+rename so the writer
+// needs only platform/'s group-write bit — never ownership of the file
+// the OTHER mode's uid left behind on a flipped PVC. The pod-local tmpfs
+// marker keeps writeRestartReasonMarkerValue's per-uid fallback
+// discipline (a sticky dir, where rename cannot replace a foreign file).
+func writePlatformRestartReason(path string, m restartReason) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal restart-reason marker: %w", err)
+	}
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("create marker dir: %w", err)
+	}
+	tmp := path + ".tmp"
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // restartMarkerCandidates returns every marker file that could hold the

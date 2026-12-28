@@ -130,7 +130,7 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", ref); err != nil {
 		return nil, nil, err
 	}
 	// #1947 (the verdict channel): the reviewer persona the engine
@@ -264,7 +264,7 @@ func (s *Service) TaskVerdicts(ctx context.Context, actor Actor, taskID, shortID
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	rows, err := s.q().Query(ctx, `

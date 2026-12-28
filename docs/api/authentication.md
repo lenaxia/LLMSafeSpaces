@@ -116,12 +116,15 @@ API keys do not carry a `jti` and are not added to the JWT revocation cache on l
 
 Rate limiting is Redis-backed (with an in-memory token-bucket fallback) and wired into the global middleware stack.
 
-| Config key | Env var | Default | Purpose |
-|------------|---------|---------|---------|
-| `rateLimiting.enabled` | `LLMSAFESPACES_RATELIMITING_ENABLED` | `false` | Enable rate limiting |
-| `rateLimiting.defaultLimit` | `LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT` | `100` | Requests per window |
-| `rateLimiting.defaultWindow` | `LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW` | `1m` | Window duration |
-| `rateLimiting.burstSize` | `LLMSAFESPACES_RATELIMITING_BURSTSIZE` | `20` | Burst allowance |
+The global limiter is configured by **instance settings** (`/admin/settings` → Rate Limiting), read per request — there is no Helm or env knob (the old `api.config.rateLimiting` / `LLMSAFESPACES_RATELIMITING_*` plumbing was always shadowed by the settings and was removed).
+
+| Instance setting | Default | Purpose |
+|------------------|---------|---------|
+| `rateLimiting.enabled` | `true` | Enable the global limiter |
+| `rateLimiting.strategy` | `token_bucket` | `token_bucket`, `fixed_window` or `sliding_window` |
+| `rateLimiting.defaultLimit` | `100` | `token_bucket`: requests **per second per API replica** (buckets are per replica). Window strategies: requests per window |
+| `rateLimiting.burstSize` | `20` | Bucket capacity (`token_bucket` only) |
+| `rateLimiting.windowMinutes` | `1` | Window length (window strategies only; no effect under `token_bucket`) |
 
 The auth group has its own stricter limiter: **20 requests/minute, burst 5**, and a **1 MiB body limit** (`http.MaxBytesReader`) on every auth endpoint.
 
@@ -136,11 +139,13 @@ When no API key is in context, the limiter falls back to `c.ClientIP()` as the r
 
 Optional brute-force protection on login. When enabled, repeated failed logins lock the account for a configured duration.
 
-| Config key | Env var | Default | Purpose |
-|------------|---------|---------|---------|
-| `auth.lockoutEnabled` | `LLMSAFESPACES_AUTH_LOCKOUTENABLED` | `false` | Enable account lockout |
-| `auth.lockoutAttempts` | `LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS` | `0` | Failed attempts before lockout (e.g. `5`) |
-| `auth.lockoutDuration` | `LLMSAFESPACES_AUTH_LOCKOUTDURATION` | `0` | Lockout duration (e.g. `15m`) |
+Configured by **instance settings** (`/admin/settings` → Auth), read per login; the `LLMSAFESPACES_AUTH_LOCKOUT*` env vars were removed (the settings always won).
+
+| Instance setting | Default | Purpose |
+|------------------|---------|---------|
+| `auth.lockoutEnabled` | `false` | Enable account lockout |
+| `auth.lockoutAttempts` | `5` | Failed attempts before lockout |
+| `auth.lockoutDurationMinutes` | `15` | Lockout duration in minutes |
 
 ---
 

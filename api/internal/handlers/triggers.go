@@ -28,7 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
+	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
@@ -654,39 +654,10 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		// r1: the gate must resolve the RESOLVED UUID, never the raw
 		// input — resolving the phrase again here made every valid,
 		// owned phrase-form target a 404 (the dead path the review
-		// caught).
-		meta, rerr := h.wsOwnership.ResolveWorkspace(c.Request.Context(), targetWorkspaceID)
-		if rerr != nil {
-			var apiErr *apierrors.APIError
-			if errors.As(rerr, &apiErr) && apiErr.Type == apierrors.ErrorTypeNotFound {
-				c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
-				return
-			}
-			h.respondStoreFault(c, rerr, "failed to check target workspace", "resolve_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
-			return
-		}
-		actor := c.GetString("userID")
-		if actor == "" {
-			actor = ownerID // user route/pod seam always carry userID; defense only
-		}
-		if oerr := h.wsOwnership.CheckOwnership(c.Request.Context(), actor, meta); oerr != nil {
-			var apiErr *apierrors.APIError
-			if errors.As(oerr, &apiErr) && apiErr.Type == apierrors.ErrorTypeForbidden {
-				// §4.3 masking (#1757): for a PHRASE-form target the
-				// forbidden case is not-found-equivalent — a foreign
-				// phrase must answer with the byte-identical 404 the
-				// unknown phrase gets, or the distinction enumerates
-				// the fleet's live phrase space.
-				if shortid.IsWorkspacePhraseForm(req.TargetWorkspaceID) {
-					c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
-					return
-				}
-				c.JSON(http.StatusForbidden, gin.H{"error": "no owner or admin rights on target workspace"})
-				return
-			}
-			// A wrapped org-store fault is infrastructure, not a denial —
-			// 500, and never a create.
-			h.respondStoreFault(c, oerr, "failed to authorize target workspace", "authorize_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+		// caught). The gate is the SHARED target predicate (authz
+		// matrix finding, PR #2644): a foreign target answers the same
+		// 404 a missing one does, UUID or phrase alike.
+		if !h.authorizeTargetWorkspace(c, ownerType, ownerID, targetWorkspaceID) {
 			return
 		}
 		// targetWorkspaceID stays the RESOLVED UUID — the stored key is
@@ -762,9 +733,13 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		// occurrence (#1411): initializing next_fire_at to "now" made
 		// every newly created enabled trigger fire immediately, and
 		// unparseable exprs fell into the engine's hourly retry loop.
-		_, nextFire, err := wf.NextCronFireFromConfig(req.SourceConfig, now)
+		cronCfg, nextFire, err := wf.NextCronFireFromConfig(req.SourceConfig, now)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if msg := h.cronFloorViolation(c.Request.Context(), cronCfg, now); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
 		row.NextFireAt = &nextFire
@@ -789,10 +764,17 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 
 	// The parent-id audit: a user-supplied workspaceId must EXIST (the
 	// triggers.workspace_id FK answered nonexistent targets with the same
-	// opaque-500 class). Existence only — cross-owner targets remain the
-	// fire-time loud class by design (#1440); nil existencer (legacy
-	// construction) skips.
-	if req.WorkspaceID != "" && h.wsExistencer != nil {
+	// opaque-500 class) AND be one the owner may target — the shared
+	// predicate the fire-time backstop also runs (authz matrix finding,
+	// PR #2644: pre-fix this was existence-only and nothing refused a
+	// foreign target at fire time either). Missing and foreign answer
+	// the same 404. Legacy construction without the ownership seam falls
+	// back to the existence check (the engine backstop still refuses).
+	if req.WorkspaceID != "" && h.wsOwnership != nil {
+		if !h.authorizeTargetWorkspace(c, ownerType, ownerID, req.WorkspaceID) {
+			return
+		}
+	} else if req.WorkspaceID != "" && h.wsExistencer != nil {
 		exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), req.WorkspaceID)
 		if err != nil {
 			h.respondStoreFault(c, err, "failed to check target workspace", "check_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
@@ -987,6 +969,12 @@ func (h *TriggersHandler) validateUpdateTargets(c *gin.Context, ownerType, owner
 		c.JSON(http.StatusBadRequest, gin.H{"error": "update would leave the trigger without an execution target — set workflowId or workspaceId"})
 		return false
 	}
+	if req.WorkspaceID != nil && *req.WorkspaceID != "" && h.wsOwnership != nil {
+		// The shared target predicate (PR #2644 finding) — a PATCHED
+		// workspaceId the owner may not target is refused with the
+		// create path's 404, never stored.
+		return h.authorizeTargetWorkspace(c, ownerType, ownerID, *req.WorkspaceID)
+	}
 	if req.WorkspaceID != nil && *req.WorkspaceID != "" && h.wsExistencer != nil {
 		exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), *req.WorkspaceID)
 		if err != nil {
@@ -999,6 +987,45 @@ func (h *TriggersHandler) validateUpdateTargets(c *gin.Context, ownerType, owner
 		}
 	}
 	return true
+}
+
+// authorizeTargetWorkspace is the write-time half of the shared
+// workspace-target predicate (apiwf.AuthorizeWorkspaceTarget — the
+// scheduler/reconciler run the same function before executing). The
+// owner must be allowed to target the workspace; on the org route the
+// ACTING user must additionally hold creator/org-admin rights on it
+// (the #1729 r1 actor rule — the router already verified their rights
+// on the owning org). A missing or foreign target answers ONE
+// byte-identical 404 (existence hiding); an infrastructure fault is a
+// 5xx, never a denial and never a write. Renders the refusal itself.
+func (h *TriggersHandler) authorizeTargetWorkspace(c *gin.Context, ownerType, ownerID, workspaceID string) bool {
+	if h.wsOwnership == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "cross-workspace targeting is not configured"})
+		return false
+	}
+	return renderTargetAuthz(c, h.wsOwnership, ownerType, ownerID, c.GetString("userID"), workspaceID,
+		func(err error) {
+			h.respondStoreFault(c, err, "failed to authorize target workspace", "authorize_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+		})
+}
+
+// renderTargetAuthz runs the shared predicate for the owner (and, on
+// org-owned automations, for the acting user) and renders the 404 /
+// fault. Shared by the trigger and workflow handlers.
+func renderTargetAuthz(c *gin.Context, chk apiwf.WorkspaceOwnershipChecker, ownerType, ownerID, actor, workspaceID string, onFault func(error)) bool {
+	err := apiwf.AuthorizeWorkspaceTarget(c.Request.Context(), chk, ownerType, ownerID, workspaceID)
+	if err == nil && ownerType == types.WorkflowOwnerOrg && actor != "" {
+		err = apiwf.AuthorizeWorkspaceTarget(c.Request.Context(), chk, types.WorkflowOwnerUser, actor, workspaceID)
+	}
+	if err == nil {
+		return true
+	}
+	if apiwf.IsTargetWorkspaceDenied(err) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
+		return false
+	}
+	onFault(err)
+	return false
 }
 
 // validateUpdateMapping runs the 0059 V7 wiring/mapping rules for
@@ -1199,12 +1226,18 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 			if req.SourceConfig != nil {
 				cfg = req.SourceConfig
 			}
-			_, next, verr := wf.NextCronFireFromConfig(cfg, now)
+			cronCfg, next, verr := wf.NextCronFireFromConfig(cfg, now)
 			switch {
 			case req.SourceConfig != nil:
-				// An explicitly supplied config must validate.
+				// An explicitly supplied config must validate — and clear
+				// the triggers.cronMinIntervalSec floor. An update that
+				// leaves the config alone is not re-checked.
 				if verr != nil {
 					c.JSON(http.StatusBadRequest, gin.H{"error": verr.Error()})
+					return
+				}
+				if msg := h.cronFloorViolation(c.Request.Context(), cronCfg, now); msg != "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 					return
 				}
 				upd.NextFireAt = &next
@@ -1485,6 +1518,36 @@ func (h *TriggersHandler) validateTriggerInputMapping(c *gin.Context, ownerType,
 func isJSONDocumentObject(raw json.RawMessage) bool {
 	var head map[string]json.RawMessage
 	return json.Unmarshal(raw, &head) == nil
+}
+
+// --- cron floor (settings audit S6, F12) ---
+
+const (
+	settingTriggersCronMinInterval = "triggers.cronMinIntervalSec"
+	// defaultCronMinIntervalSec is the schema default, applied when the
+	// setting cannot be read (a settings fault neither opens the floor
+	// nor fails the write).
+	defaultCronMinIntervalSec = 60
+)
+
+// cronFloorViolation returns a 400 message when the validated schedule
+// fires more often than triggers.cronMinIntervalSec, else "".
+func (h *TriggersHandler) cronFloorViolation(ctx context.Context, cfg *types.CronSourceConfig, now time.Time) string {
+	floorSec := defaultCronMinIntervalSec
+	if h.quota != nil {
+		if v, err := h.quota.GetInt(ctx, settingTriggersCronMinInterval); err == nil && v > 0 {
+			floorSec = v
+		}
+	}
+	gap, err := wf.MinCronGap(cfg, now)
+	if err != nil || gap == 0 {
+		return ""
+	}
+	floor := time.Duration(floorSec) * time.Second
+	if gap < floor {
+		return fmt.Sprintf("cron schedule %q fires every %s at its most frequent; the minimum interval is %s (instance setting triggers.cronMinIntervalSec)", cfg.Expr, gap, floor)
+	}
+	return ""
 }
 
 // --- quota ---
