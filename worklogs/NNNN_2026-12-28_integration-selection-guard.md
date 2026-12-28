@@ -2,21 +2,40 @@
 
 **Date:** 2026-12-28
 **Session:** Board task `tsk-candid-cliff-stencils` (coverage audit S6, gap 5; `test-audit/01-matrix.md` §2.3).
-**Status:** Complete (pending CI evidence)
+**Status:** Complete (PR open)
 
-## Finding
+## Objective
+Files behind `//go:build integration` or `//go:build envtest` are invisible to the `go test ./...` lanes. The audit (`raw/orphans.py`) found 47 integration and 8 envtest tests that no workflow selected. It also found that no workflow called `make harness-behavior-tier1`, although `tests/harness/README.md` says it runs on every PR. Goal: give those tests a lane, and fail CI when a tagged test has none.
 
-Files behind `//go:build integration` or `//go:build envtest` are invisible to the `go test ./...` lanes. The audit (`raw/orphans.py`) found 47 integration and 8 envtest tests that no workflow selected, and `make harness-behavior-tier1` was called by no workflow although `tests/harness/README.md` says it runs on every PR. On this branch's base the guard finds 42 integration/envtest tests with no lane (one more envtest, `TestEnvtestBuildCache_RenderedPodCacheOnPVC`, landed after the audit).
-
-## Change
-
+## Work Completed
 - `tests/ghaworkflows/integration_selection_test.go`: a Go port of `raw/orphans.py`, run by the `test` jobs.
-  - Reads every workflow with yaml.v3; skips jobs and steps with `if: false`; follows `make <target>` through the Makefile, including prerequisites.
-  - Evaluates each test file's build constraint against the invocation's `-tags` (go/build/constraint), so `!integration` files do not count and a `-tags envtest` step does not select an integration file.
+  - Reads every workflow with yaml.v3, skips jobs and steps with `if: false`, and follows `make <target>` through the Makefile, including prerequisites.
+  - Evaluates each test file's build constraint against the invocation's `-tags` (go/build/constraint). A `!integration` file therefore does not count, and a `-tags envtest` step does not select an integration file.
   - Splits `-run` per level like `go test`, so `TestBoardSuite/(A|B)` selects only suite methods A and B of the suite that `TestBoardSuite` runs.
-  - `unselectedAllowlist`: tests that cannot run in CI, each with a reason (AWS driver, two child-process entry points, the pi real-binary pin: #2667). A stale entry fails.
+  - `unselectedAllowlist`: tests that cannot run in CI, each with a reason. They are the AWS driver, two child-process entry points and the pi real-binary pin (#2667). A stale entry fails the test.
   - `pendingSelection`: tests whose selector is in an open PR (#2638 keyrewrap, #2663 envtest, #2666 real-binary legs). A stale entry only logs, so the PRs can merge in any order.
-  - `TestIntegrationSelection_FixtureOrphanIsReported`: a fixture repo under `testdata/integration_selection` with an orphan integration test, a suite method outside `-run`, an envtest only selected by an `if: false` job, and a wrong-tag-set file. The guard must report exactly those four.
-- `ci.yml` job `harness-behavior-tier1`: `make harness-behavior-tier1 GOTEST="go test -v"` with a postgres service, so the questioncallback leg runs instead of skipping.
-- `secrets-integration.yml`: `TestIntegrationBoardManagerMoveStageBulk|TestIntegrationBoardCreateProjectCreatorModelRestArm` added to the manager-semantics step; new verbose step for `./api/migrations/` (populated up/down pins for 000052/55/58).
-- `envtest.yml`: new step for `TestEnvtestAgentdSidecar|TestEnvtestUS4B|TestEnvtestBuildCache`.
+  - `TestIntegrationSelection_FixtureOrphanIsReported`: a fixture repo under `testdata/integration_selection`. Its four orphans are an orphan integration test, a suite method outside `-run`, an envtest selected only by an `if: false` job, and a file with the wrong tag set. The guard must report exactly those four.
+- `ci.yml` job `harness-behavior-tier1`: `make harness-behavior-tier1 GOTEST="go test -v"`, with a postgres service so the questioncallback leg runs instead of skipping.
+- `secrets-integration.yml`: `TestIntegrationBoardManagerMoveStageBulk|TestIntegrationBoardCreateProjectCreatorModelRestArm` is added to the manager-semantics step. A new verbose step runs `./api/migrations/` (the populated up/down pins for 000052, 000055 and 000058).
+- `envtest.yml`: a new step for `TestEnvtestAgentdSidecar|TestEnvtestUS4B|TestEnvtestBuildCache`.
+
+## Key Decisions
+- Tests are matched by name and build constraint, not by running `go test -list`. That keeps the guard fast enough for the `-short` lane.
+- Pending entries log rather than fail when stale. If they failed, the PRs would be forced to merge in order; the allowlist itself stays strict.
+
+## Blockers
+None.
+
+## Tests Run
+- `go test ./tests/ghaworkflows/ -run TestIntegrationSelection -v`, counted on the final tree. On head: 913 tagged, 872 selected, 41 unselected; all 41 are exempted (4 allowlisted, 37 pending), so 0 net. The review measured base `ba392275a`: 55 unselected (913 − 858), 14 net of the exemptions. Those 14 are the tests this PR selects.
+- `go test -tags integration -v ./tests/harness/sendsettle/ ./tests/harness/metaaction/`: PASS.
+- Red demo: throwaway PR #2669 adds an unselected integration test, and the guard fails on it.
+
+## Next Steps
+Drop the `pendingSelection` entries once #2638, #2663 and #2666 merge.
+
+## Files Modified
+- `.github/workflows/ci.yml`, `.github/workflows/envtest.yml`, `.github/workflows/secrets-integration.yml`
+- `CHANGELOG.md`
+- `tests/ghaworkflows/integration_selection_test.go`, `tests/ghaworkflows/testdata/integration_selection/**`
+- `worklogs/NNNN_2026-12-28_integration-selection-guard.md`
