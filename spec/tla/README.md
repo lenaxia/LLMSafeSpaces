@@ -10,6 +10,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
+| `TriggerFiring.tla` | 7,592 distinct | 6 safety invariants + 1 action property + 2 liveness properties (cron claim and fire across replicas, the run status machine, the breaker); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
@@ -23,6 +24,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_TriggerFiring.cfg TriggerFiring
+java -cp tla2tools.jar tlc2.TLC -config NEG_NoRowLock.cfg TriggerFiring                        # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -67,6 +70,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_TriggerFiring` | 7,592 | 10,000 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1239,6 +1243,86 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## TriggerFiring.tla — cron trigger firing and the workflow-run status machine
+
+Coverage audit `test-audit/01-matrix.md` §7.2 M5 (story S11, gap 10). Before
+this model, cron firing across replicas, the run status machine and the
+auto-disable breaker were unmodeled, and their defect shapes (audit findings
+L1, L3, L4) had no counterexample.
+
+**Code.** `pkg/workflows/store.go`: `ClaimDueCronTriggers` (the `FOR UPDATE
+SKIP LOCKED` claim, the `next_fire_at` advance and the L3 unfired-tick account,
+in one tx), `CreateWorkflowRunWithFire` (fire row and run row in one tx, behind
+the single-in-flight partial unique index), `ClaimQueuedRuns`,
+`UpdateWorkflowRunStatus`. `api/internal/workflows/engine.go`:
+`Scheduler.tick` / `fireTrigger` / `fireWorkflowTarget` (the fire, after the
+claim commits), `Reconciler.executeRun` (the #1834 disabled-trigger gate, the
+node loop, the terminal writes) and `failRun` → `accountTriggerFailure` (the
+breaker). `api/internal/handlers/workflows.go` `CancelRun` (read, terminal
+check, write).
+
+**Abstraction.** Every API replica runs a Scheduler and a Reconciler with no
+leader election. Time is a slot counter: slot `s` is due once `now >= s`. A
+claim is two steps, `ClaimBegin` (the locking `SELECT`) and `ClaimCommit` (the
+advance), and the fire (`Fire`) is a third step after the commit. A replica
+`Crash` rolls back an open claim tx, loses a committed but unfired claim (L3)
+and orphans the runs its Reconciler was executing (L4). The pod restarts at
+once. The executor's in-memory view of a run (`ex`) is separate from the
+row's status (`st`), so a cancel can land while the last node runs. A run has
+one node; the cancel API is `CancelRead` then `CancelWrite`.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `AtMostOncePerSlot` | invariant | two replicas never both mint a run for one cron tick (`TestIntegration_CronClaim_TwoReplicasAtMostOncePerSlot`, S11) |
+| `NoFireWhenDisabled` | invariant | no run starts its nodes while its trigger is disabled. A fire can still mint a queued run after a disable, because the claim committed first; the #1834 gate cancels it before it executes |
+| `BreakerOpenBlocksFire` | invariant | at `auto_disable_after` consecutive failures the trigger is disabled, so the claim's `enabled` filter stops further ticks |
+| `RunCreateAtomic` | invariant | no run row without its fire row (`CreateWorkflowRunWithFire`) |
+| `CronTickAccounted` | invariant | every claimed tick older than the latest claim has a `trigger_fires` row, fired or skipped (L3, #2591, `TestCronTick_ClaimedButNeverFired_IsAccounted`) |
+| `TerminalAbsorbing` | action property | a `succeeded`/`failed`/`canceled` run never changes status (L1, #2587, `TestRunStatus_CancelNotOverwrittenBySuccess` / `_StaleCancelAfterSuccess`) |
+| `RunEventuallyTerminal` | liveness | every run reaches a terminal status, including one orphaned by a crash: the stale-run sweep (L4, #2590, `TestIntegration_OrphanedRunningRunIsRecovered`) |
+| `DueEventuallyFires` | liveness | a due tick of an enabled trigger is eventually claimed, or the trigger is disabled first |
+
+`MC_TriggerFiring.cfg`: 2 replicas, 2 cron slots, 1 crash, breaker threshold
+2, every defense on. 7,592 distinct states (0 pruned). The `StateConstraint`
+(`nRuns <= MaxRuns`) is a tripwire, not a pruner: the actions already bound
+every counter. `CHECK_DEADLOCK FALSE`, because the bounded run ends quiescent.
+Removing the sweep (`Sweep` never enabled) makes the MC config fail
+`RunEventuallyTerminal` (scratch run, not committed: it is a liveness check,
+not a pinned negative).
+
+Counterexample regressions (`negatives.tsv`; each switches ONE defense off):
+
+| Config | Must violate | Defense removed | TLC's shortest trace |
+|---|---|---|---|
+| `NEG_NoRowLock` | `AtMostOncePerSlot` | `RowLock = FALSE`: the claim `SELECT` without `FOR UPDATE SKIP LOCKED` | both replicas `ClaimBegin` slot 1 → A commits and fires run 1 → B commits → run 1 is canceled → B fires a second run for slot 1 |
+| `NEG_RunUnguarded` | `TerminalAbsorbing` | `RunGuard = FALSE`: the pre-#2587 `UPDATE workflow_runs … WHERE id = $1` (L1) | run 1 claimed → its replica crashes → `CancelRead` → the sweep fails the run → `CancelWrite` overwrites `failed` with `canceled` (the cancel API's check-then-write; the late-success-over-cancel shape is the same write) |
+| `NEG_DisableRace` | `NoFireWhenDisabled` | `DisableGate = FALSE`: no #1834 gate in `executeRun` | claim commits → owner disables → the fire mints a queued run → it is claimed and executes |
+| `NEG_FireAfterCommit` | `CronTickAccounted` | `AccountUnfired = FALSE`: pre-#2591 (L3) | B claims slot 1 and has not fired → slot 2 is claimed with slot 1 still unrecorded. A crash in that window loses the tick for good |
+
+**Where the code is.** The model is the fixed protocol. `RunGuard` is #2587
+and the sweep is #2590, both open at the time of writing; `AccountUnfired` is
+#2591 (merged). Until #2587 lands, `UpdateWorkflowRunStatus` still has the
+shape `NEG_RunUnguarded` reproduces.
+
+**Not modeled; noted while modeling.**
+- `accountTriggerFailure` is two statements (`IncrementTriggerFailures`, then
+  `DisableTrigger`); the model trips the breaker in one step. A claim that
+  commits between them mints one more run at the threshold. The #1834 gate
+  cancels it only if the disable has committed by the time the run is
+  claimed. At most one extra run per race; for triage, not reproduced against
+  the code.
+- With `AccountUnfired`, a replica that stalls longer than one interval
+  between its claim commit and its fire gets a `skipped tick_not_fired` row
+  from the next claim and then writes its own fire row, so the tick has
+  two rows. `CronTickAccounted` allows this (it asks for at least one row);
+  this is #2591's documented advisory.
+- There is no half-open breaker state in the code (an auto-disabled trigger
+  stays disabled until the owner re-enables it), so §7.2's
+  `BreakerEventuallyHalfOpens` is not a property here. The owner's re-enable
+  is not modeled.
+- Routine (non-workflow) cron targets, webhook fires and the pending-routine
+  drain are not modeled.
 
 ## Scope notes
 
