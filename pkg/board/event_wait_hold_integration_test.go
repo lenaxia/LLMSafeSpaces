@@ -227,3 +227,101 @@ func (s *BoardSuite) TestPin_EWE_NonWaitingRow_LadderUnchanged() {
 	s.Equal(1, nudger.count(), "no declared wait: the lapse nudges exactly as before")
 	s.Equal(0, s.countEventsFor(board.ActionEventWaitHold, task.ID))
 }
+
+// EW-F (the unmeasurable wait is EXPIRED, never held): the scan's
+// absent-row mapping (reconciler.go — `wd.since IS NULL` → waitExpired).
+// A wait_on='event' row whose wait_declared audit row is gone (aged out
+// of board_events) has no clock; the hold must refuse to shelter it
+// indefinitely and escalate on the first lease-due sweep, dressed with
+// the "unmeasured time" reason. A regression flipping the NULL leg to
+// held would make such waits unbounded — this pin goes red then.
+func (s *BoardSuite) TestPin_EWF_EventWaitDeclarationRowAbsent_EscalatesUnmeasured() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "ew-f-absent-declaration", nil, false)
+	c := s.claimOrFail(ws)
+	assignee := s.reloadTask(task.ID).AssigneeSession
+	s.Require().NotEmpty(assignee)
+	s.declareEventWait(task.ID, assignee, c.ClaimToken)
+
+	tag, err := s.pool.Exec(context.Background(),
+		`DELETE FROM board_events WHERE item_id=$1 AND action='wait_declared'`, task.ID)
+	s.Require().NoError(err)
+	s.Require().EqualValues(1, tag.RowsAffected(), "exactly the declaration's audit row is removed")
+
+	nudger := &fakeNudger{}
+	recon := board.NewReconciler(s.pool, s.cfg, board.WithLivenessSource(&fakeLiveness{}),
+		board.WithNudgeSender(nudger.Send), board.WithFailpoint(s.fps.fp))
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+
+	s.assertWaitExpiredEscalated(task.ID, c.ClaimToken)
+	s.Equal(0, s.countEventsFor(board.ActionEventWaitHold, task.ID), "an unmeasurable wait is never held")
+	s.Equal(0, nudger.count())
+	_, reason := s.waitDress(task.ID)
+	s.Contains(reason, "unmeasured time", "the reason says the wait's age is unknown")
+}
+
+// EW-G (composition with the #2573 pressure hold): the backpressure
+// hold runs FIRST in the same sweep transaction, so a pressured victim
+// whose event-wait is already past EventWaitMax is held by the pressure
+// arm alone — exactly one pressure_hold row, no event_wait_hold, no
+// wait_expired_escalation (no double renewal, no escalation of a
+// worker the platform is starving). On the first UNPRESSURED lease-due
+// sweep the wall-clock bound (not credited for pressured time) fires.
+func (s *BoardSuite) TestPin_EWG_EventWaitUnderPressure_PressureHoldsThenExpiryEscalates() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "ew-g-pressure-composition", nil, false)
+	c := s.claimOrFail(ws)
+	assignee := s.reloadTask(task.ID).AssigneeSession
+	s.Require().NotEmpty(assignee)
+
+	hub := board.NewPressureHub()
+	cfg := s.pressureCfg()
+	api := board.NewService(s.pool, cfg, board.WithPressureHub(hub))
+	lives := &fakeLiveness{}
+	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true, Busy: true})
+	nudger := &fakeNudger{}
+	recon := board.NewReconciler(s.pool, cfg,
+		board.WithLivenessSource(lives),
+		board.WithNudgeSender(nudger.Send),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithFailpoint(s.fps.fp),
+		board.WithPressureHub(hub),
+	)
+
+	s.declareEventWait(task.ID, assignee, c.ClaimToken)
+	s.ageEventWait(task.ID, board.EventWaitMaxDefault+time.Hour)
+	s.ageProgress(task.ID, incidentLapse+30*time.Minute)
+
+	// Pressured: the pressure arm holds; the wait arm never sees the row.
+	s.pressurize(api, ws)
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+	row := s.rawTask(task.ID)
+	s.Equal(board.StageInProgress, row.Stage)
+	s.False(row.PendingInput, "no escalation while the workspace is pressured")
+	s.Require().NotNil(row.ClaimToken)
+	s.Equal(c.ClaimToken, *row.ClaimToken)
+	on, _ := s.waitDress(task.ID)
+	s.Equal(board.WaitOnEvent, on, "the wait survives the pressured sweep")
+	s.Equal(1, s.countEventsFor(board.ActionPressureHold, task.ID), "the pressure arm names the hold")
+	s.Equal(0, s.countEventsFor(board.ActionEventWaitHold, task.ID), "no double renewal by the wait arm")
+	s.Equal(0, s.countEventsFor(board.ActionWaitExpiredEscalation, task.ID))
+	s.Equal(0, nudger.count())
+
+	// Relieved: the first unpressured lease-due sweep escalates the
+	// expired wait (wall-clock bound, no pressure credit).
+	s.relieve(api, ws)
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+	s.assertWaitExpiredEscalated(task.ID, c.ClaimToken)
+	s.Equal(1, s.countEventsFor(board.ActionPressureHold, task.ID), "no further pressure hold once relieved")
+	s.Equal(0, s.countEventsFor(board.ActionEventWaitHold, task.ID))
+	s.Equal(0, nudger.count())
+}
