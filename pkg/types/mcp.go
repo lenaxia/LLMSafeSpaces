@@ -160,46 +160,8 @@ var ErrMCPAutoApplyOutOfScope = errors.New("auto-apply target is outside the ser
 //
 // The returned target is the canonical form to persist.
 func ResolveMCPAutoApplyTarget(ownerType, ownerID string, in MCPServerAutoApplyTarget) (MCPServerAutoApplyTarget, error) {
-	tid := ""
-	if in.TargetID != nil {
-		tid = strings.TrimSpace(*in.TargetID)
-	}
-	switch in.TargetType {
-	case MCPAutoApplyTargetAll, MCPAutoApplyTargetOrg, MCPAutoApplyTargetUser:
-	default:
-		return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: targetType must be all, org, or user", ErrMCPAutoApplyInvalidTarget)
-	}
-	if ownerID == "" {
-		return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: server owner is unknown", ErrMCPAutoApplyOutOfScope)
-	}
-
-	switch ownerType {
-	case MCPServerOwnerAdmin:
-		if in.TargetType == MCPAutoApplyTargetAll {
-			if tid != "" {
-				return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: targetId must be omitted for targetType all", ErrMCPAutoApplyInvalidTarget)
-			}
-			return MCPServerAutoApplyTarget{TargetType: MCPAutoApplyTargetAll}, nil
-		}
-		if tid == "" {
-			return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: targetId is required for targetType %s", ErrMCPAutoApplyInvalidTarget, in.TargetType)
-		}
-		return MCPServerAutoApplyTarget{TargetType: in.TargetType, TargetID: &tid}, nil
-	case MCPServerOwnerUser, MCPServerOwnerOrg:
-		want := MCPAutoApplyTargetUser
-		if ownerType == MCPServerOwnerOrg {
-			want = MCPAutoApplyTargetOrg
-		}
-		if in.TargetType != want {
-			return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: %s-owned servers may only use targetType %s", ErrMCPAutoApplyOutOfScope, ownerType, want)
-		}
-		if tid == "" {
-			tid = ownerID
-		}
-		if tid != ownerID {
-			return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: targetId must be the server owner", ErrMCPAutoApplyOutOfScope)
-		}
-		return MCPServerAutoApplyTarget{TargetType: want, TargetID: &tid}, nil
-	}
-	return MCPServerAutoApplyTarget{}, fmt.Errorf("%w: unsupported owner type %q", ErrMCPAutoApplyOutOfScope, ownerType)
+	// S5 AC2 REVERT DEMO (DO NOT MERGE): #2562's owner scoping removed —
+	// the requested target reaches the store unchecked, as before #2562.
+	_, _, _, _ = ownerType, ownerID, strings.TrimSpace, fmt.Sprintf
+	return in, nil
 }
