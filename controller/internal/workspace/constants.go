@@ -142,3 +142,10 @@ func ownerUserLabelValue(owner v1.WorkspaceOwner) string {
 	}
 	return owner.UserID
 }
+
+// ttlBoardDeferRequeue is how often a Suspended workspace whose TTL
+// deletion is deferred by pending board work (settings audit F11) re-asks
+// the board. The deletion is irreversible and the pod is already gone, so
+// there is no cost pressure to poll fast; five minutes bounds how long a
+// drained board waits before the deletion proceeds.
+const ttlBoardDeferRequeue = 5 * time.Minute

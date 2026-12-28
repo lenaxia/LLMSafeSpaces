@@ -17,13 +17,12 @@ import (
 )
 
 // buildStore is the data-access surface for build lifecycle operations
-// (callback transitions). Satisfied by *database.Service. Separate from
-// imageFactoryStore (catalog/config reads) via ISP — the callback handler
-// needs a different method subset. It is buildsvc.TransitionStore.
+// (callback transitions and the multi-arch verify gate). Satisfied by
+// *database.Service. Separate from imageFactoryStore (catalog/config
+// reads) via ISP — the callback handler needs a different method subset.
+// It is buildsvc.TransitionStore.
 type buildStore interface {
-	GetBuild(ctx context.Context, id string) (imagefactory.Build, error)
-	TransitionBuildSucceeded(ctx context.Context, buildID, configID, imageRef, digest string) error
-	TransitionBuildFailed(ctx context.Context, buildID, configID string, kf imagefactory.KnownFailure) error
+	buildsvc.TransitionStore
 }
 
 // extensionReviewer flags an extension for admin review when the LLM
@@ -41,7 +40,11 @@ type extensionReviewer interface {
 // in constant time against the Authorization Bearer header) and decodes
 // it; buildsvc applies the result with a guarded transition.
 //
-// On success: build → succeeded, config → ready, image_ref/digest set.
+// On success: the multi-arch verify gate (design §3.11) reads the tag's
+// index from the registry; only a complete linux/amd64 + linux/arm64
+// index moves build → succeeded, config → ready, image_ref/digest set. An
+// incomplete or absent image fails the build as infra; an unreadable
+// registry leaves it verifying for the reconciler (204 either way).
 // On failure: build → failed, config → rejected, known failure recorded
 // with the LLM explanation (S6).
 //

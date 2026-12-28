@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -211,6 +212,24 @@ func (s *e2eImageFactoryStore) TransitionBuildFailed(ctx context.Context, buildI
 	key := kf.SelectionHash + "|" + kf.BaseName
 	s.e2eKnownFailureByHash[key] = &kf
 	s.SetConfigStatus(ctx, configID, imagefactory.StatusRejected)
+	return nil
+}
+func (s *e2eImageFactoryStore) TransitionBuildFailedClass(ctx context.Context, buildID, configID, class, failureReason, explanation string) error {
+	b, ok := s.e2eBuilds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched {
+		return imagefactory.ErrBuildNotOpen
+	}
+	s.MarkBuildFailed(ctx, buildID, failureReason, explanation)
+	b.FailureClass, b.VerifyPendingSince = class, nil
+	s.SetConfigStatus(ctx, configID, imagefactory.StatusRejected)
+	return nil
+}
+func (s *e2eImageFactoryStore) MarkBuildVerifyPending(ctx context.Context, buildID string, at, next time.Time) error {
+	b, ok := s.e2eBuilds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched || b.VerifyPendingSince != nil {
+		return imagefactory.ErrBuildNotOpen
+	}
+	b.VerifyPendingSince, b.NextPollAt = &at, &next
 	return nil
 }
 func (s *e2eImageFactoryStore) SetExtensionReviewRequested(ctx context.Context, id string, v bool) error {

@@ -372,7 +372,37 @@ func TestSessionsAct_AbortSession_ActPayloadAnd204(t *testing.T) {
 
 	payload := env.captured(t)
 	assert.Equal(t, "ses_1", payload["sessionId"])
-	assert.Equal(t, map[string]any{}, payload["interrupt"], "abort IS the interrupt verb (D1)")
+	assert.Equal(t, map[string]any{"reason": "INTERRUPT_REASON_USER"}, payload["interrupt"],
+		"abort IS the interrupt verb (D1); an empty body is the unconditional user stop (design 0081 §3A)")
+}
+
+// Design 0081 §3A: the client's view of the targeted turn rides to
+// agentd as the interrupt precondition (protojson 64-bit ints as strings).
+func TestSessionsAct_AbortSession_ForwardsThePrecondition(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{
+		terminus: true,
+		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{}},
+	})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7,"ifRevision":42}`)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	payload := env.captured(t)
+	assert.Equal(t, map[string]any{"reason": "INTERRUPT_REASON_USER", "ifTurnSeq": "7", "ifRevision": "42"}, payload["interrupt"])
+}
+
+// A stale view is refused by agentd (failed_precondition) and surfaces as
+// a typed 409 — never the 502 "failed to abort" that reads like an outage.
+func TestSessionsAct_AbortSession_StaleTurnIs409(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "failed_precondition", failMessage: "stale_turn: the turn this stop was aimed at is no longer in flight"})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7}`)
+	require.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), `"code":"stale_turn"`)
+}
+
+func TestSessionsAct_AbortSession_MalformedBodyIs400(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{terminus: true})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":"seven"}`)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	env.noAct(t)
 }
 
 func TestSessionsAct_AbortSession_Transport502(t *testing.T) {

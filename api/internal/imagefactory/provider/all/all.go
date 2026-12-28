@@ -7,5 +7,6 @@
 package all
 
 import (
+	_ "github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider/codebuildecr" // "codebuild-ecr" (design §5)
 	_ "github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider/githubrunner" // "github-runner" (design §4)
 )

@@ -52,33 +52,30 @@ func (s *Service) Apply(ctx context.Context, st TransitionStore, b imagefactory.
 
 // apply converges both completion paths (design §3.5):
 //
-//  1. a non-terminal observation is ignored;
-//  2. success → image_ref = PullRef(target) → guarded succeeded
-//     transition (the multi-arch verify gate lands in story S3b);
+//  1. a non-terminal observation is ignored, and so is any observation of
+//     a row that is not plainly 'dispatched' — a row already `verifying`
+//     (verify_pending_since set) accepts no further observation, exactly
+//     the model's guarded Observe (core[b] = "dispatched");
+//  2. success → the multi-arch verify gate (story S3b, §3.11): the guarded
+//     Observe(succeeded) moves the row to `verifying`, then verify reads
+//     the registry (ResolveImage + provider.VerifyMultiArch). The
+//     provider's self-reported success is necessary, never sufficient;
+//     the registry's index digest is authoritative;
 //  3. failure of class 'build' → explainer → guarded failed transition
 //     that also records the known_failure row → extension review flag;
 //  4. any other terminal class (infra, timeout, canceled) → a fixed
 //     explanation, guarded failed transition, NO known_failure row, no
 //     LLM, no review flag.
 //
-// A guarded transition that loses the race (imagefactory.ErrBuildNotOpen)
-// is a no-op: apply returns nil and skips every side effect.
+// A guarded write that loses the race (imagefactory.ErrBuildNotOpen) is a
+// no-op: apply returns nil and skips every side effect.
 func (s *Service) apply(ctx context.Context, st TransitionStore, b imagefactory.Build, obs provider.Observation) error {
-	if !obs.Terminal() || !b.Open() {
+	if !obs.Terminal() || !b.Open() || b.VerifyPendingSince != nil {
 		return nil
 	}
 	switch obs.Phase {
 	case provider.PhaseSucceeded:
-		h := s.Handle(b)
-		ref := s.p.PullRef(h.Target, provider.ResolvedImage{Digest: obs.Digest})
-		err := st.TransitionBuildSucceeded(ctx, b.ID, b.ConfigID, ref, obs.Digest)
-		if errors.Is(err, imagefactory.ErrBuildNotOpen) {
-			return nil
-		}
-		if err != nil {
-			return stageErr(StageSucceeded, err)
-		}
-		return nil
+		return s.observeSuccess(ctx, st, b, obs)
 	case provider.PhaseFailed:
 		if obs.Class == provider.ClassBuild {
 			return s.applyBuildFailure(ctx, st, b, obs)
@@ -125,12 +122,12 @@ func (s *Service) applyBuildFailure(ctx context.Context, st TransitionStore, b i
 	return nil
 }
 
-func (s *Service) applyClassedFailure(ctx context.Context, st TransitionStore, b imagefactory.Build, class provider.FailureClass, logTail string) error {
-	cs, ok := st.(ClassedFailureStore)
-	if !ok {
-		return stageErr(StageFailed, fmt.Errorf("store cannot record a %q failure", class))
-	}
-	err := cs.TransitionBuildFailedClass(ctx, b.ID, b.ConfigID, string(class), logTail, fixedExplanation(class))
+func (s *Service) applyClassedFailure(ctx context.Context, st ClassedFailureStore, b imagefactory.Build, class provider.FailureClass, logTail string) error {
+	return s.failClassed(ctx, st, b, class, logTail, fixedExplanation(class))
+}
+
+func (s *Service) failClassed(ctx context.Context, st ClassedFailureStore, b imagefactory.Build, class provider.FailureClass, logTail, explanation string) error {
+	err := st.TransitionBuildFailedClass(ctx, b.ID, b.ConfigID, string(class), logTail, explanation)
 	if errors.Is(err, imagefactory.ErrBuildNotOpen) {
 		return nil
 	}
@@ -176,7 +173,7 @@ func (s *Service) warn(msg string) {
 // guarded transition to failed/canceled FIRST, then the best-effort
 // provider call, so a backend success that lands after Cancel returns can
 // never publish the build (the model's Cancel ∥ Deliver/PollStatus
-// traces). st must also implement ClassedFailureStore. Canceling a
+// traces). Canceling a
 // terminal build is a no-op. No route calls it yet.
 func (s *Service) Cancel(ctx context.Context, st TransitionStore, buildID string) error {
 	b, err := st.GetBuild(ctx, buildID)

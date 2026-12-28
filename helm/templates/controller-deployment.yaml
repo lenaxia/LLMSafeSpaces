@@ -98,16 +98,8 @@ spec:
             {{- if and .Values.controller.workspaceTerminationGraceSeconds (ne (int .Values.controller.workspaceTerminationGraceSeconds) 0) }}
             - --workspace-termination-grace-seconds={{ .Values.controller.workspaceTerminationGraceSeconds }}
             {{- end }}
-            {{- /* #2420 — the build-cache tmpfs ceiling dial. Empty (the
-                   default) wires NOTHING: the controller's built-in
-                   derived ceiling (8Gi) stands, zero behavior change for
-                   untouched installs. A set value must reach the
-                   controller argv — the documented lever is dead if the
-                   value never renders (the #2402 r1 silent-no-op-knob
-                   class, pinned by TestPin_BC_BuildCacheChartSurface).
-                */ -}}
-            {{- with .Values.controller.workspaceBuildCacheSizeLimit }}
-            - --workspace-build-cache-size-limit={{ . }}
+            {{- if .Values.controller.idleSuspendMaxDeferral }}
+            - --idle-suspend-max-deferral={{ .Values.controller.idleSuspendMaxDeferral }}
             {{- end }}
             {{- /* G2 — workspace admission allow-lists. The controller's
                    ValidatingWebhook reads these to gate Spec.Runtime
@@ -118,7 +110,19 @@ spec:
             {{- with .Values.webhooks.allowedImageRegistries }}
             - --allowed-image-registries={{ join "," . }}
             {{- end }}
-            {{- with .Values.webhooks.allowedStorageClassNames }}
+            {{- /* Settings audit S5 / F9: a Helm-pinned
+                   workspace.defaultStorageClass is cluster policy. When the
+                   allow-list is unset it defaults to the pin; an explicit
+                   list that omits the pin would deny every pinned create,
+                   so the render fails loud instead. */ -}}
+            {{- $allowedSC := .Values.webhooks.allowedStorageClassNames | default list }}
+            {{- $pinSC := .Values.workspace.defaultStorageClass | default "" }}
+            {{- if and $pinSC (not $allowedSC) }}
+            {{- $allowedSC = list $pinSC }}
+            {{- else if and $pinSC (not (has $pinSC $allowedSC)) }}
+            {{- fail (printf "webhooks.allowedStorageClassNames %v must include the pinned workspace.defaultStorageClass %q (or leave it unset to default to the pin)" $allowedSC $pinSC) }}
+            {{- end }}
+            {{- with $allowedSC }}
             - --allowed-storage-class-names={{ join "," . }}
             {{- end }}
             {{- if hasKey .Values.webhooks "maxWorkspaceStorageGi" }}

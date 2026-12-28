@@ -29,6 +29,12 @@ var requiredPlatforms = [...]string{"linux/amd64", "linux/arm64"}
 // as read-only; the core's checks use an internal copy.
 var RequiredPlatforms = append([]string(nil), requiredPlatforms[:]...)
 
+// Platforms returns a fresh copy of the contract's platform list, built
+// from the core's internal copy: what buildsvc.Start sends in every
+// DispatchRequest.Architectures, unaffected by a caller that mutated the
+// exported RequiredPlatforms slice.
+func Platforms() []string { return append([]string(nil), requiredPlatforms[:]...) }
+
 // IsIndexMediaType reports whether mt is an OCI image index or a Docker
 // manifest list.
 func IsIndexMediaType(mt string) bool {
@@ -106,6 +112,12 @@ func platformState(platforms map[string]string, want string) platformPresence {
 	}
 	return state
 }
+
+// MissingRequiredPlatforms reports which RequiredPlatforms entries archs
+// lacks (nil when archs is a superset). It is the one superset check the
+// core applies to provider capabilities (New) and to the admin platform
+// config (handlers' SetPlatformConfig, design §3.11 "Input").
+func MissingRequiredPlatforms(archs []string) []string { return missingRequired(archs) }
 
 // missingRequired reports which RequiredPlatforms entries archs lacks.
 func missingRequired(archs []string) []string {
