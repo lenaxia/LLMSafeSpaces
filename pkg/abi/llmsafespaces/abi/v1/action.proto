@@ -33,7 +33,35 @@ message ActionRequest {
 // InterruptAction aborts the in-flight turn. Non-destructive (I7): it
 // mutates turn projection state only and NEVER entry states — admitted
 // rows survive an interrupt and drain after it.
-message InterruptAction {}
+//
+// Design 0081 §3A (server-authoritative abort): the authority checks the
+// optional precondition ATOMICALLY with the interrupt and refuses it
+// (FailedPrecondition, detail InterruptRefusal) when the requester's view
+// is stale. An empty InterruptAction keeps the legacy unconditional
+// semantics (reason UNSPECIFIED ≡ a user stop without a precondition).
+message InterruptAction {
+  InterruptReason reason = 1;
+  // if_turn_seq: the session turn the requester saw in flight
+  // (SessionSnapshot.turn_seq). The interrupt executes only while that
+  // SAME turn is in flight — a stop aimed at a turn that already ended
+  // never kills the next one.
+  optional int64 if_turn_seq = 2;
+  // if_revision: the session revision the requester observed
+  // (SessionSnapshot.revision). Required for SYSTEM_STUCK_INPUT, which
+  // executes only when nothing touched the session since.
+  optional uint64 if_revision = 3;
+}
+
+// InterruptReason says who asked and why — recorded on the interrupt
+// ledger so the turn's outcome is stamped aborted vs aborted_system.
+enum InterruptReason {
+  INTERRUPT_REASON_UNSPECIFIED = 0;
+  INTERRUPT_REASON_USER = 1;
+  // agentd's own lost-input reaper only; refused from any client.
+  INTERRUPT_REASON_SYSTEM_STUCK_INPUT = 2;
+  INTERRUPT_REASON_SYSTEM_RESTART = 3;
+  INTERRUPT_REASON_ADMIN = 4;
+}
 
 message SwitchModelAction {
   ModelRef model = 1;

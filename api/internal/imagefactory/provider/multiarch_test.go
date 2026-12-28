@@ -188,3 +188,34 @@ func TestIsIndexMediaType(t *testing.T) {
 		}
 	}
 }
+
+// Platforms (what buildsvc.Start dispatches) and MissingRequiredPlatforms
+// (the admin platform-config check) are built from the internal copy: a
+// caller mutating RequiredPlatforms cannot narrow either, and Platforms
+// hands out a fresh slice each time.
+func TestPlatformsAndMissingRequired_UseTheInternalCopy(t *testing.T) {
+	saved := append([]string(nil), RequiredPlatforms...)
+	t.Cleanup(func() { RequiredPlatforms = saved })
+	RequiredPlatforms = []string{"linux/amd64"}
+
+	p := Platforms()
+	if strings.Join(p, ",") != "linux/amd64,linux/arm64" {
+		t.Fatalf("Platforms() = %v after mutating RequiredPlatforms", p)
+	}
+	p[0] = "x"
+	if Platforms()[0] != "linux/amd64" {
+		t.Fatal("Platforms() must return a fresh copy")
+	}
+	for _, tc := range []struct {
+		in   []string
+		want string
+	}{
+		{[]string{"linux/amd64"}, "linux/arm64"},
+		{nil, "linux/amd64,linux/arm64"},
+		{[]string{"linux/arm64", "linux/riscv64", "linux/amd64"}, ""},
+	} {
+		if got := strings.Join(MissingRequiredPlatforms(tc.in), ","); got != tc.want {
+			t.Errorf("MissingRequiredPlatforms(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
