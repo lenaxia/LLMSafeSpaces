@@ -2191,7 +2191,7 @@
 <li>sidecar Ready, opencode session smoke (chat round-trip);</li>
 <li>env-secrets/SSH key still land (cross-uid 0640 profile — K3's <code>secrets-env</code> mode);</li>
 <li><strong><code>statusz</code> <code>seam_routing.authority.routed=true</code></strong> (pod Ready alone is NOT sufficient — the 2026-12-27 canary reached Ready with the session authority disabled), and the <code>agentd</code> container log carries no <code>permission denied</code> on <code>/platform</code> or <code>/exchange</code>;</li>
-<li><code>platform-init</code> / <code>platform-dirs</code> logs show <code>init-fs: state modes … errors=0</code> (the legacy-PVC migration below).</li>
+<li><code>platform-init</code> / <code>platform-dirs</code> logs show <code>init-fs: state modes … errors=0</code>, with <code>refused=0</code> on the <code>platform</code> line (a non-zero <code>refused</code> there names an unexpected file, which was left untouched; investigate it). See the legacy-PVC migration below.</li>
 <li><strong>Batch:</strong> delete pods of Active workspaces in batches (≤25% per wave), same verification per wave. Watch the stop-condition metrics — <strong>any non-zero value STOPS the rollout</strong> (page; it is a platform regression, not load):</li>
 <li><code>llmsafespaces_workspace_platform_boot_failures_total</code></li>
 <li><code>llmsafespaces_workspace_agentd_verify_failures_total</code></li>
@@ -2213,19 +2213,26 @@
 </thead>
 <tbody>
 <tr>
-<td><code>platform/</code> (recursive: seq-cursor, ledger, <code>pi-delivery/</code>, session-subscriptions, last-restart-reason, temps)</td>
+<td><code>platform/</code> and <code>platform/pi-delivery/</code></td>
 <td>the writer uid (1000 single-container / 2000 sidecar), gid 1000</td>
 <td>0770</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>platform/</code> <code>seq-cursor</code>, <code>ledger.wal</code>, <code>session-subscriptions.json</code>, <code>last-restart-reason.json</code>, <code>pending-asks.json</code> (+ <code>.tmp</code>/<code>.compact</code> temps), <code>pi-delivery/&lt;session&gt;.jsonl</code></td>
+<td>the writer uid, gid 1000</td>
+<td>—</td>
 <td>0660</td>
 </tr>
 <tr>
-<td><code>exchange/.opencode-board-*</code> (agentd's cross-process tails + temps)</td>
+<td><code>exchange/.opencode-board-{advances,workers,turnends}</code> (+ <code>.compact</code> temps)</td>
 <td>the writer uid, gid 1000</td>
 <td>—</td>
 <td>0660</td>
 </tr>
 </tbody>
 </table>
+<p>The repair works from this <strong>exact allowlist</strong> (<code>sharedmode.PlatformState</code> / <code>ExchangeState</code>). Any other name is refused and left untouched, an unlisted directory is never entered, and a credential-shaped name is refused even if listed. Credential-plane paths are never in scope and keep design 0051's modes: <code>/sandbox-cfg/password</code> 0600, <code>/sandbox-cfg/admin-token</code> 0400, <code>rt/secrets.json</code> and other <code>rt/*</code> credential outputs, <code>/agentd-secrets</code>, and relay mint-key material. None of them live on the PVC, and <code>TestCrossUIDBootMatrix_SharedModeNeverTouchesCredentialPlane</code> pins that their modes never change.</p>
 <p>Writers create in-mode. The uid-1000 <code>platform-init</code> and the uid-2000 <code>platform-dirs</code> init (present in BOTH modes, in that order, before the sidecar) re-mode the entries their own uid owns: additive bits only, no chown, symlinks never followed, user payloads under <code>exchange/</code> untouched. It is idempotent, and failures are logged without being fatal (the authority degrades loudly instead of the pod failing Init). The credential boundary is unchanged. <code>platform/</code> is never mounted in a uid-1000 user-plane container in sidecar mode (design 0055 M2), <code>/sandbox-cfg/password</code> stays 0600 uid 1000, and the sidecar keeps its env credential channel (<code>AGENTD_SIDECAR_PASSWORD</code>, which the pi MCP stamp now uses too).</p>
 <p><strong>Rollback:</strong> flip the value back off. Recreated pods converge to the single-container spec (<code>--supervise</code>); Secrets carry extra keys that legacy readers ignore; file relocations re-converge via reset()+re-materialize.</p>
 <p><strong>Step 5 — DONE (design 0053, #1156):</strong> the baked agentd + entrypoints + legacy bash init path were deleted from <code>runtimes/base/Dockerfile</code> and <code>pod_builder.go</code> (the <code>overlayOn</code> branch); <code>MinBaseVersion</code> was deleted outright (no baked contract remains to floor). The rollback artifact is the LAST pre-strip base tag (kept pullable; content-versioned rows start at <code>bookworm@2026.08.0</code>).</p>
@@ -2251,7 +2258,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 19:28:58 UTC"><span class="timeago" datetime="2026-12-28T19:28:58+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 19:28:58 UTC">2026-12-28</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 20:20:18 UTC"><span class="timeago" datetime="2026-12-28T20:20:18+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 20:20:18 UTC">2026-12-28</span>
   </span>
 
     
