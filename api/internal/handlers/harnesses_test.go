@@ -111,7 +111,8 @@ func TestHarnesses_List_Shape(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	cat := decodeCatalog(t, w)
 	require.Len(t, cat.Harnesses, len(agent.KnownHarnesses()))
-	assert.Equal(t, []string{"opencode"}, cat.Enabled)
+	// Nothing stored: the [opencode, pi] default (tsk-crimson-tanker-endures).
+	assert.Equal(t, []string{"opencode", "pi"}, cat.Enabled)
 	assert.True(t, cat.Harnesses[0].Locked)
 }
 

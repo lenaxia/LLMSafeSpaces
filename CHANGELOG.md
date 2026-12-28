@@ -60,6 +60,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **pi is supported by default.** The `harness.enabled` instance setting
+  now defaults to `["opencode", "pi"]` (was `["opencode"]`). A value an
+  operator stored is kept as set, including `["opencode"]` written to
+  withdraw pi. The one stored value that changes is the old default seeded
+  at first boot and never edited since: the API's boot-time seed upgrades
+  it to the new default (`updated_at = created_at`). Settings schema
+  version 23.
+  The offer remains filtered by what the controller can build (#2660),
+  so on a single-container controller pi is enabled but not offered
+  until the sidecar topology is on. Rollback note: an API binary without
+  that filter would offer pi unbuildable on such a controller; withdraw
+  pi (`harness_enabled_set ["opencode"]`) before rolling back past it.
+- **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
+  agentd sidecar topology): it creates a pi workspace, sends a turn and
+  gets a reply, restarts the pod, confirms the session survives, and
+  sends a second turn. It runs on PRs that touch pi or harness delivery,
+  and nightly.
+
 - The Go build cache moved to the workspace PVC. `GOCACHE` is now
   `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
   memory-backed `/sandbox-cache` volume is gone. Its tmpfs pages were
