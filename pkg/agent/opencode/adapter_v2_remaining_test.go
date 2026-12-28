@@ -866,6 +866,7 @@ func TestAdapterV2Arms_GetHistory_Paged(t *testing.T) {
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c2", ""},
+		activeRegistryRecord, // #2596: the tail is an open turn (no idle record), so the liveness read runs
 	}, f.wire(), "the walk pages at the route's hard limit until the body cursor exhausts")
 
 	// The newest-N form stops paging the moment enough rows are in
@@ -884,6 +885,7 @@ func TestAdapterV2Arms_GetHistory_Paged(t *testing.T) {
 		probeRecord,
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
+		activeRegistryRecord,
 	}, f2.wire(), "two pages collect ≥ limit rows — the walk stops there (page 3 is not needed)")
 }
 

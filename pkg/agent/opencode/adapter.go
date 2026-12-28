@@ -942,6 +942,14 @@ func (a *Adapter) historyFromV2Store(ctx context.Context, c *Client, workspaceID
 	if limit > 0 && len(msgs) > limit {
 		msgs = msgs[len(msgs)-limit:]
 	}
+	// #2596: an open turn whose process died (OOM kill, crash, SIGKILL)
+	// has no turn end in the store and never will. It ends here, at read
+	// time, as ABORTED_SYSTEM, so the user sees what happened instead of
+	// a turn that silently vanished. Only an open tail costs the two
+	// liveness reads (interruptedTurnV2).
+	if len(msgs) > 0 && v2OpenTurn(rawMsgs) && interruptedTurnV2(ctx, c, sessionID) {
+		msgs = session.AttachInterruptedTurn(msgs)
+	}
 	// Same #1342 transcript repair as the V1 store path (one shared
 	// rule; see repairOrphanedRunningTools). The #1307 image repair
 	// rides the same shared rule.

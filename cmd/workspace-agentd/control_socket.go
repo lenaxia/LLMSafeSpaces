@@ -20,6 +20,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -218,6 +220,32 @@ type controlSocketServer struct {
 	// (harness_driver.go); absent on supervise-opencode (its statusz
 	// derivation is the inline HTTP+SSE path).
 	harnessStatus harnessStatusSource
+
+	// bootID is this supervisor process's per-boot identity (#2596),
+	// served as the status method's supervisor_boot_id. Empty omits it
+	// (bare test constructions; the wire shape of an older supervisor).
+	bootID string
+}
+
+// supervisorBootID identifies THIS supervisor process for its whole
+// life (#2596). The supervisor dies with the workspace container (an
+// OOM kill under kubelet's memory.oom.group takes the whole container),
+// and the new supervisor's restart epoch starts at 0 again while its
+// deterministic early spawn can reproduce the old child PID: the
+// (child PID, epoch) pair the sidecar used to detect generation
+// boundaries could not see that restart. A fresh random id per process
+// start can. Random, not a clock: two boots inside one clock tick must
+// still differ.
+var supervisorBootID = newSupervisorBootID()
+
+func newSupervisorBootID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on Linux; the clock fallback keeps
+		// the id non-empty (still distinct across container restarts).
+		return fmt.Sprintf("t%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func newControlSocketServer(addr string, proc supervisedProcIface) (*controlSocketServer, error) {
@@ -226,7 +254,7 @@ func newControlSocketServer(addr string, proc supervisedProcIface) (*controlSock
 	if err != nil {
 		return nil, fmt.Errorf("control socket listen %s: %w", addr, err)
 	}
-	return &controlSocketServer{ln: ln, proc: proc}, nil
+	return &controlSocketServer{ln: ln, proc: proc, bootID: supervisorBootID}, nil
 }
 
 // addr returns the concrete listener address (":0" resolves).
@@ -387,6 +415,11 @@ func (s *controlSocketServer) status(id *int64) controlResponse {
 		"spawn_env_reason":   spawn.Reason,
 		"files_rev":          spawn.FilesRev,
 		"spawn_files_reason": spawn.FilesReason,
+	}
+	// #2596: additive (A.1) — an older sidecar ignores it, an older
+	// supervisor omits it and the sidecar falls back to (pid, epoch).
+	if s.bootID != "" {
+		result["supervisor_boot_id"] = s.bootID
 	}
 	// #1776: crash-attribution fields ride the same additive-JSON
 	// forward-compat rule as every status field (A.1): present when the
