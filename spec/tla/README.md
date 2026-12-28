@@ -67,6 +67,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_WorkspaceLifecycle` | 2,021 | 2,700 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1239,6 +1240,87 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## WorkspaceLifecycle.tla — the controller's workspace phase machine
+
+Coverage audit S8 / gap 7 (`test-audit/01-matrix.md` §7.2 M3). One Workspace
+CR, its one deterministically-named pod, its PVC and the spec-side requests
+the API writes (`spec.suspend`, `spec.restartGeneration`, the
+`deletionTimestamp`), reconciled by `controller/internal/workspace`. One
+reconcile is one atomic step: a handler reads, decides, writes status once; a
+failed write is a stutter (the handler returns err, the next reconcile
+re-reads). The model checks the handlers' **decisions**; the
+consume/clear window of `clearSuspendRequest` (finding L5) is PR #2588's.
+
+| Model action | Code |
+|---|---|
+| `RTerminate` | `handleDeletion` → `handleTerminating` (`phase_terminating.go`); the TTL path's `Terminating` |
+| `RSuspendPreActive` | `suspendFromPreActive` (`phase_suspend.go`), called from `handlePending` / `handleCreating` |
+| `RPending` | `handlePending` (`phase_pending.go`) — PVC create+bind is one step |
+| `RCreating` | `handleCreating` (`phase_creating.go`), branches in the code's order: create (with the bump bookkeeping, `recordPodCreateRefused` / `clearPodCreateFailed`), terminating-wait, #935 Gap 3 bump rebuild, Ready promotion, F49 / FN3a / FN3b delete+recover, FN3d crashloop delete+recover, fall-through requeue |
+| `RActive` | `handleActive` (`phase_active.go`): suspend request, restart generation, not-Running / CrashLoopBackOff → `enterRecovery` (no pod delete), terminating → Creating, steady state (`maybeResetConsecutiveFailures`) |
+| `RSuspending` / `RSuspended` / `RResuming` | `handleSuspending` / `handleSuspended` / `handleResuming` |
+| `Recover` / `ClearRecovery` | `enterRecovery` / `clearRecoveryState` (`recovery_policy.go`) |
+| `IdleSuspend` / `TTLExpire` | `handleActive`'s idle/timeout tail; `handleSuspended`'s TTL expiry (unfair: they need time) |
+| `PodSettle` (WF) / `PodCrash` / `PodRecover` / `PodReap` (WF) | the kubelet; WF on `PodSettle` stands for the Pending timeouts that guarantee a verdict |
+| `AdmissionFlip` (unfair) | a LimitRange / ResourceQuota / webhook that may refuse forever |
+| `UserSuspend` / `UserResume` / `UserRestart` / `UserDelete` | the API (suspend only from Pending/Creating/Active, resume only from Suspended, never over an outstanding request) |
+
+**Checked** (`MC_WorkspaceLifecycle.cfg`, 2,021 distinct states, TLC
+complete, MaxGen = 1, ExhaustionAfter = 2): invariants `TypeOK`,
+`ActiveImpliesRunningPod` (after the controller has observed the latest
+event, Active ⇒ a Running pod built from the observed generation — the
+`seen` ghost is the bounded grace), `SuspendPreservesPVC`, `RecoveryBounded`
+(`failures < ExhaustionAfter ∨ RecoveryExhausted`), `RefusalSurfaced`
+(a refused create ⇒ `PodCreateFailed`), `ResumeRestoresState`; action
+properties `AtMostOnePod` (a new pod appears only where no object of the name
+exists), `TerminatingAbsorbing`; liveness `CreateResolves` (Creating ↝ Active
+∨ Suspended ∨ Gone ∨ a surfaced `PodCreateFailed` / `RecoveryExhausted` —
+never a silent eternal Creating), `SuspendResolves`, `DeleteResolves`,
+`ResumeResolves`.
+
+**Abstractions.** Failure classes collapse into one counter saturated at
+`ExhaustionAfter`: the code's counters are class-agnostic and every decision
+tests only `failures >= ExhaustionAfter`, so the quotient is exact. Backoff
+and the 5/10-minute timeouts only delay; time is abstracted. The #761 drain
+before an Active recycle is bounded and elided. Org suspension, relay staging,
+the harness-binding gate and the overlay-verify detectors (surfaced, not
+recovered) are out of scope.
+
+### Counterexample regressions (`negatives.tsv`)
+
+Each `NEG_*.cfg` sets ONE defense constant to FALSE and checks only the
+pinned property (plus `TypeOK`).
+
+| Config | Pinned violation | Defense dropped |
+|---|---|---|
+| `NEG_NoRecoveryCap` | `RecoveryBounded` | `MarkExhaustion`: no `RecoveryExhausted` on the crossing (pre-#760 Infrastructure class) |
+| `NEG_RefusedPodRetriesForever` | `CreateResolves` | `SurfaceRefusal`: a refusal is a plain error, retried (pre-#2568) |
+| `NEG_SuspendDeletesPVC` | `SuspendPreservesPVC` | `SuspendKeepsPVC`: `handleSuspending` deletes the PVC |
+| `NEG_StaleGenerationActive` | `ActiveImpliesRunningPod` | `RebuildOnBump`: a bump in Creating stamps `ObservedRestartGeneration` without deleting the pod (pre-#935 Gap 3) |
+| `NEG_CreatingIgnoresCrashloop` | `CreateResolves` | `RecoverCrashloop`: no FN3d |
+
+### What the model found
+
+- **FN3d — a main-container crash loop was a silent eternal Creating.** With
+  `RestartPolicy: Always` a crash-looping user-plane container keeps the pod
+  `Running` but never Ready. `handleActive`'s CrashLoopBackOff branch calls
+  `enterRecovery`, which moves the CR to Creating **without deleting the
+  pod**; a first-boot crash lands in Creating directly. No `handleCreating`
+  branch matched (FN3c is inits only, the platform detectors platform
+  containers only, the Pending timeouts Pending pods only), so the fall-through
+  2s requeue ran forever with `ConsecutiveFailures` below the exhaustion
+  threshold: no condition, no event. TLC's `CreateResolves` lasso is
+  `NEG_CreatingIgnoresCrashloop`; the fix is `handleCreating`'s FN3d branch
+  (same 10-minute timeout and Process class as FN3c), pinned by
+  `creating_main_crashloop_test.go`.
+- **L7 (not fixed here) — a workspace suspended before its PVC exists cannot
+  come back.** `handlePending` honours `spec.suspend` before creating the PVC;
+  the resume path (`handleResuming` → `handleCreating`) never ensures one, so
+  the pod is built with `claimName: ""`, which apiserver validation refuses on
+  every attempt (code-read; not yet reproduced against an apiserver). It is
+  surfaced (`PodCreateFailed`), so `CreateResolves` holds, but it never heals.
+  TLC's shortest `NEG_RefusedPodRetriesForever` lasso takes this path.
 
 ## Scope notes
 
