@@ -17,6 +17,10 @@ type mockSeedStore struct {
 	data      map[string]json.RawMessage
 	getErr    error
 	insertErr error
+	// touched marks keys an operator wrote after the seed (the
+	// updated_at > created_at rows on Postgres).
+	touched    map[string]bool
+	upgradeErr error
 }
 
 func newMockSeedStore() *mockSeedStore {
@@ -49,6 +53,26 @@ func (m *mockSeedStore) InsertInstanceSettingIfMissing(_ context.Context, key st
 	return true, nil
 }
 
+func (m *mockSeedStore) UpgradeUntouchedInstanceSetting(_ context.Context, key string, from, to json.RawMessage) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.upgradeErr != nil {
+		return false, m.upgradeErr
+	}
+	cur, ok := m.data[key]
+	if !ok || m.touched[key] {
+		return false, nil
+	}
+	var a, b any
+	_ = json.Unmarshal(cur, &a)
+	_ = json.Unmarshal(from, &b)
+	if fmt.Sprint(a) != fmt.Sprint(b) {
+		return false, nil
+	}
+	m.data[key] = to
+	return true, nil
+}
+
 func TestSeed_FreshDB_InsertsAllDefaults(t *testing.T) {
 	store := newMockSeedStore()
 	result, err := Seed(context.Background(), store, &mockLogger{})
@@ -56,7 +80,7 @@ func TestSeed_FreshDB_InsertsAllDefaults(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	expectedCount := len(InstanceSettings())
+	expectedCount := seededSettingCount()
 	if result.Inserted != expectedCount {
 		t.Errorf("expected %d inserted, got %d", expectedCount, result.Inserted)
 	}
@@ -82,8 +106,8 @@ func TestSeed_ExistingValues_NotOverwritten(t *testing.T) {
 	if result.Skipped != 1 {
 		t.Errorf("expected 1 skipped, got %d", result.Skipped)
 	}
-	if result.Inserted != len(InstanceSettings())-1 {
-		t.Errorf("expected %d inserted, got %d", len(InstanceSettings())-1, result.Inserted)
+	if result.Inserted != seededSettingCount()-1 {
+		t.Errorf("expected %d inserted, got %d", seededSettingCount()-1, result.Inserted)
 	}
 
 	// Verify the pre-existing value was NOT overwritten
@@ -147,5 +171,58 @@ func TestSeed_DBInsertError(t *testing.T) {
 	_, err := Seed(context.Background(), store, &mockLogger{})
 	if err == nil {
 		t.Error("expected error when DB insert fails")
+	}
+}
+
+// seededSettingCount is the number of instance settings Seed writes a row
+// for: every key except the statically ReadOnly Helm projections (email.*).
+func seededSettingCount() int {
+	n := 0
+	for _, def := range InstanceSettings() {
+		if !def.ReadOnly {
+			n++
+		}
+	}
+	return n
+}
+
+// seedInstanceStore adapts mockSeedStore to InstanceStore so one store
+// backs both Seed and an InstanceService.
+type seedInstanceStore struct{ *mockSeedStore }
+
+func (s seedInstanceStore) SetInstanceSetting(_ context.Context, key string, value json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = value
+	return nil
+}
+
+// Review of #2647: on the upgrade boot the cache must hold the upgraded
+// harness.enabled, not the pre-upgrade ["opencode"]. A cache loaded
+// before Seed (the old app.go order, or any lazy read) would serve the
+// stale value for the 60s TTL.
+func TestSeedThenLoad_CacheSeesUpgradedDefault(t *testing.T) {
+	store := newMockSeedStore()
+	store.data["harness.enabled"] = json.RawMessage(`["opencode"]`) // the untouched old seed row
+	svc := NewInstanceService(seedInstanceStore{store}, &mockLogger{})
+	// A lazy read before boot caches the pre-upgrade value.
+	pre, err := svc.GetStrings(context.Background(), "harness.enabled")
+	if err != nil || len(pre) != 1 {
+		t.Fatalf("pre-seed read = %v, %v; want [opencode]", pre, err)
+	}
+
+	result, err := SeedThenLoad(context.Background(), store, svc, &mockLogger{})
+	if err != nil {
+		t.Fatalf("SeedThenLoad: %v", err)
+	}
+	if result.Upgraded != 1 {
+		t.Fatalf("Upgraded = %d, want 1", result.Upgraded)
+	}
+	got, err := svc.GetStrings(context.Background(), "harness.enabled")
+	if err != nil {
+		t.Fatalf("GetStrings: %v", err)
+	}
+	if fmt.Sprint(got) != "[opencode pi]" {
+		t.Fatalf("harness.enabled after boot = %v, want [opencode pi] (stale cache)", got)
 	}
 }

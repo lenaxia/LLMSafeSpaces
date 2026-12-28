@@ -57,6 +57,16 @@ const (
 	agentdConfigMountPath  = "/agentd-config"
 	agentdSecretsMountPath = "/agentd-secrets"
 
+	// agentdTmpVolumeName is the sidecar's private writable /tmp. The
+	// sidecar's root filesystem is read-only and nothing else backs
+	// os.TempDir() there, so every TempDir consumer hit EROFS — the
+	// session authority's degraded-mode fallback included ("mkdir /tmp:
+	// read-only file system", the 2026-12-27 canary), turning a
+	// recoverable non-durable-seq boot into a disabled module.
+	// Memory medium, small: scratch only — durable state is on the
+	// platform/ subPath. Never mounted in the uid-1000 container.
+	agentdTmpVolumeName = "agentd-tmp"
+
 	// S5 pi harness: the shared agent-dir volume — BOTH containers mount
 	// it RW (the sidecar's ConfigWriter renders models.json/mcp.json/
 	// SYSTEM.md here; the supervise-pi children read AND write it — pi
@@ -352,6 +362,8 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 			// phase performs bootstrap; the projected SA token mounts here
 			// (sidecar mode has no platform-bootstrap init container).
 			{Name: "bootstrap-token", MountPath: "/var/run/bootstrap", ReadOnly: true},
+			// Private writable scratch (agentdTmpVolumeName).
+			{Name: agentdTmpVolumeName, MountPath: "/tmp"},
 		}, harnessMounts...),
 	}
 }
@@ -448,6 +460,10 @@ func (r *WorkspaceReconciler) applyAgentdSidecar(pod *corev1.Pod, workspace *v1.
 		corev1.Volume{Name: agentdSecretsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium:    corev1.StorageMediumMemory,
 			SizeLimit: ptrQuantity("16Mi"),
+		}}},
+		corev1.Volume{Name: agentdTmpVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: ptrQuantity("32Mi"),
 		}}},
 	)
 

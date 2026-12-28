@@ -263,6 +263,11 @@ func (s *InstanceService) Set(ctx context.Context, key string, value any) error 
 	if !ok {
 		return fmt.Errorf("unknown instance setting key: %q", key)
 	}
+	// A statically ReadOnly key is a Helm projection (email.*): refused
+	// whether or not Helm configured a value.
+	if def.ReadOnly {
+		return ErrReadOnly
+	}
 	normalized := Normalize(def, value)
 	if err := Validate(def, normalized); err != nil {
 		return err

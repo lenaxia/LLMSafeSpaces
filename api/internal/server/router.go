@@ -2722,7 +2722,8 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())
