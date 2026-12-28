@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Workflow run endpoints (`GET /me/runs/{runId}`, `GET .../nodes`,
+  `POST .../cancel`) now check that the caller may see the run's
+  workflow: its user owner, or an admin of the owning org. Any other
+  caller gets 404, the same answer as for a run that does not exist, and
+  the run is left unchanged. `GET /me/workflows/{id}/runs` is now
+  owner-scoped the same way.
+- Declining an organization invitation now requires the signed-in
+  account's email to match the invited email, the same check Accept
+  applies. A mismatch returns 403 and the invitation stays pending.
+
 ### Added
 
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
