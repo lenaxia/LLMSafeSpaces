@@ -379,6 +379,48 @@ func StartIntegrationServer(t *testing.T, port int, configJSON string) *opencode
 	return startOpencodeServerWithConfig(t, port, configJSON)
 }
 
+// WaitMCPConnected blocks, bounded, until every MCP server the booted
+// child has configured reports "connected" on its generation's status
+// route (GET /mcp on 1.x, GET /api/mcp on 2.x), and fails the test
+// loudly when the bound runs out (#2621).
+//
+// Why legs need it: opencode connects its MCP servers asynchronously
+// AFTER the health/info route turns ready. A turn that starts before
+// the connect lands finds no llmsafespaces tool ("No tool named
+// \"llmsafespaces_…\" is currently available"), the model's call
+// resolves to a tool error, and the turn completes WITHOUT ever
+// reaching the MCP server. Under 100ms loopback lag the connect
+// handshake (several round trips, plus the 2.x older-protocol pool
+// fallback) outlives the session create, so every leg that prompted
+// right after boot saw an empty tool-call record. Production closes
+// the same race at the session-create boundary (the Adapter's #1312
+// waitForMCPServers); the loopback seam client these legs drive has
+// no such wait, so the harness supplies it with the SAME poll and
+// predicates (pollMCPReady → mcpReadyV1/mcpReadyV2) — but strict: a
+// leg that asserts on a tool call cannot proceed degraded, and a
+// missing status route on the pinned binary is a harness failure.
+func (s *opencodeServer) WaitMCPConnected(timeout time.Duration) {
+	s.t.Helper()
+	c := s.ResolvedLoopbackClient()
+	v2 := c.isV2Server(context.Background())
+	probe := &Adapter{}
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpPollTimeout)
+		ready, err := probe.pollMCPReady(ctx, c, v2)
+		cancel()
+		if err == nil && ready {
+			return
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			s.t.Fatalf("opencode MCP servers not connected within %s (last poll error: %v) — a turn started now would find no MCP tools", timeout, lastErr)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // IntegrationBaseURL returns the booted server's loopback base URL.
 func (s *opencodeServer) IntegrationBaseURL() string { return s.baseURL }
 

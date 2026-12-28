@@ -357,6 +357,13 @@ func bootOriginHarness(t *testing.T, ocPort, mockPort int, withPlugin bool, arm 
 		})
 	require.NoError(t, err)
 
+	// The signal the stub tool-call wait below depends on (#2621): the
+	// MCP server CONNECTED on whichever child came up. Health and a
+	// successful create do not imply it — opencode connects MCP
+	// asynchronously, and a turn that starts first resolves the model's
+	// send_message call to "no tool named …" without reaching the stub.
+	srv.WaitMCPConnected(30 * time.Second)
+
 	client := srv.ResolvedLoopbackClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()

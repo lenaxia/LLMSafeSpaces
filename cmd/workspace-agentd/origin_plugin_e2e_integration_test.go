@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +44,17 @@ import (
 // (startOpencodeServerWithConfig sets OPENCODE_SERVER_PASSWORD) — the
 // client, the MCP entry's Basic header, and the boot must agree.
 const e2eMCPPassword = "test-password"
+
+// mcpConnectBound bounds the boot's wait for opencode's MCP connect
+// (#2621). Unlagged it lands in well under a second; under the flake
+// lane's 100ms ± 50ms loopback lag it took ~2.3s. A miss fails loudly.
+const mcpConnectBound = 30 * time.Second
+
+// mcpInitializeDelay (nanoseconds) delays realAgentdMCCHandler's
+// initialize answer. Zero for every leg except the #2621 pin, which
+// sets it for its own boot and resets it at cleanup (these legs share
+// process globals and never run in parallel).
+var mcpInitializeDelay atomic.Int64
 
 // e2eMockProvider emits ONE llmsafespaces_send_message tool call on the
 // first completion (the caller session's turn), plain text on every
@@ -238,6 +250,13 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 	prevGen := agentdServerGeneration.Load()
 	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
 	agentdServerGeneration.Store(srv.ResolvedGeneration())
+
+	// The completion signal the legs' tool-call reads depend on (#2621):
+	// the MCP server CONNECTED, not merely the harness healthy. A turn
+	// that starts before opencode's async MCP connect lands resolves
+	// the model's llmsafespaces call to "no tool named …" and completes
+	// without ever reaching the handler that records toolResults.
+	srv.WaitMCPConnected(mcpConnectBound)
 
 	// StartIntegrationServer already waits for /global/health. The
 	// client carries the resolved generation pin (the pod wiring's
@@ -452,6 +471,10 @@ func realAgentdMCCHandler(t *testing.T, toolResults *[]string) http.Handler {
 		}
 		switch req.Method {
 		case "initialize":
+			// The #2621 pin's lever: hold the initialize answer so the
+			// MCP connect deterministically outlives the boot's health
+			// and the session creates (what 100ms loopback lag did).
+			time.Sleep(time.Duration(mcpInitializeDelay.Load()))
 			writeMCPResult(w, req.ID, map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
