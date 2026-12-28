@@ -658,9 +658,14 @@ r10_attempt() { # suffix -> sets r10_verdict
     for _ in $(seq 1 30); do
         sleep 2
         fire_result=$(api GET "/api/v1/me/triggers/${trig_id}/fires" \
-            | jq -rc '.fires[] | select(.status=="failed" or .status=="delivered") | [.status, ((.actionResult // "") | tostring)] | @tsv' | head -1 || true)
+            | jq -rc '.fires[] | select(.status=="failed" or .status=="delivered") | [.status, ((.actionResult // "") | tostring), ((.result // "") | tostring)] | @tsv' | head -1 || true)
         if [[ -n "${fire_result}" ]]; then break; fi
     done
+    # The DRAIN verbs persist through UpdateTriggerFireResult, which
+    # writes the fire's .result — not .actionResult (that is the
+    # cron-route CreateTriggerFire column R4d reads). Pre-#2597 this
+    # row read .actionResult only and saw 'failed<TAB>' (probe
+    # 52320186377); R11c already reads both.
     if [[ "${fire_result}" == *"workspace activation failed"* ]]; then
         warn "R10: lost the tick race (attempt ${suffix}) — fire drained before the retarget patch"
         r10_verdict=1; return 0

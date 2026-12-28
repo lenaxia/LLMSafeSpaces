@@ -266,6 +266,9 @@ else
     r2_body=$(printf '%s' "${run_row}" | jq -r '.output | if type == "string" then . else (.body // tostring) end')
     if [[ "${r2_body}" != *"sekret-1455-e2e"* ]]; then
         note_fail "R2a: {{secrets.*}} did NOT resolve — echoed body lacks the bound value: ${r2_body:0:300}"
+        # base64: the Actions log masker rewrote the echoed auth header to
+        # "***" in probe 52320186377, hiding what the upstream received.
+        warn "R2a diag: echoed body (base64) $(printf '%s' "${r2_body}" | base64 -w0 | head -c 600)"
     else
         ok "R2a: http-node {{secrets.*}} resolved from the materialized secrets-env coordinate"
         if [[ "${r2_body}" == *"{{secrets.WT1455_ABSENT_VAR}}"* ]]; then

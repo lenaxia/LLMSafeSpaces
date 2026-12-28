@@ -162,6 +162,11 @@ if wait_for "R1b: delivered fire with captured session_id" "${FIRE_WAIT_S}" \
     ok "R1b: fire delivered, preserved session ${R1_SID}"
 else
     note_fail "R1b: no delivered fire with a session_id within ${FIRE_WAIT_S}s"
+    # Self-diagnosing (#2597): the fire rows + the routine pod's agentd
+    # tail say WHY (no model / activation / turn hang) without a re-probe.
+    warn "R1b diag: fires=$(api GET "/api/v1/me/triggers/${R1_ID}/fires" | head -c 2000)"
+    warn "R1b diag: sessions=$(sessions_json | head -c 1500)"
+    kc logs "$(pod_of "${WS}")" -c agentd --tail=60 2>/dev/null | cut -c1-400 >&2 || true
     R1_SID=""
 fi
 
@@ -211,6 +216,7 @@ if wait_for "R2b: delivered fire" "${FIRE_WAIT_S}" \
     ok "R2b: PreserveNever fire delivered"
 else
     note_fail "R2b: no delivered fire within ${FIRE_WAIT_S}s"
+    warn "R2b diag: fires=$(api GET "/api/v1/me/triggers/${R2_ID}/fires" | head -c 2000)"
 fi
 
 # Give a stray index write (the bug this row guards against) a beat to
@@ -247,7 +253,7 @@ log "R4 — #1882: scriptPath-only trigger delivers sessionless (no carrier row)
 r4_before=$(sessions_json | jq 'length')
 api POST /api/v1/me/triggers "$(jq -nc --arg w "${WS}" \
     '{name:"e2e-1882-script-only",sourceType:"webhook",sourceConfig:{},workspaceId:$w,
-      scriptPath:"/bin/echo",scriptArgs:["e2e-1882-script-only"],captureMode:"errors"}')" >/dev/null
+      scriptPath:"/bin/echo",scriptArgs:["e2e-1882-script-only"],captureMode:"errors_only"}')" >/dev/null
 r4_resp="${api_body}"
 if [[ "${api_status}" == "201" ]]; then
     R4_ID=$(printf '%s' "${r4_resp}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
