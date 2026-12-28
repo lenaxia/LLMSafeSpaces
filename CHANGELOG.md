@@ -7,56 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- Workflow run endpoints (`GET /me/runs/{runId}`, `GET .../nodes`,
-  `POST .../cancel`) now check that the caller may see the run's
-  workflow: its user owner, or an admin of the owning org. Any other
-  caller gets 404, the same answer as for a run that does not exist, and
-  the run is left unchanged. `GET /me/workflows/{id}/runs` is now
-  owner-scoped the same way.
-- Declining an organization invitation now requires the signed-in
-  account's email to match the invited email, the same check Accept
-  applies. A mismatch returns 403 and the invitation stays pending.
-
-### Added
-
-- The secrets-integration (Postgres) lane now also runs for PRs that touch
-  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
-  that imports a Postgres-backed store. Before, such a PR skipped the
-  MCP store-scope suite. The path rules live in
-  `hack/secrets-integration-paths.sh`.
-- Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
-  A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
-  real-binary legs (`origin-plugin-pin`) ran green against the new pin.
-  A pi bump also needs `test` and `lint`, and either bump needs its
-  fixture refresh. A skipped leg counts as not run. The opencode and pi
-  bump workflows now dispatch `ci.yml` on the bump branch: they open PRs
-  with GITHUB_TOKEN, which starts no `pull_request` run, so #2350 and
-  #2351 merged with no CI at all.
-- Scheduled-lane red tracker: when the e2e-nightly (kind) or
-  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
-  opens the lane's tracking issue (labels `e2e-nightly-red` /
-  `us2-kind-red`). Each later red run comments there with the failed
-  steps and a streak count, and the first green run closes it. Both lanes
-  had been red since 2026-08-27 with no issue filed.
-### Fixed
-
-- CI: the secrets-integration path gate now treats any `database/sql/...`
-  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
-  PG-store signal, matching its own drift test. `main` had been red on
-  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
-  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
-
-- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
-  Workspace CRD default, every workspace created without an explicit
-  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
-  52136024791 failed this way: test.sh Test 4 never reached Active, and
-  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
-  points the installed CRD's default at the node architecture after the
-  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
-  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
-  production default are unchanged.
+## [0.44.80] - 2026-12-28
 
 ### Security
 
@@ -98,6 +49,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The read routes also returned a body that differed from a real miss.
   The board's own manager and worker flows are unchanged.
+
+- Workflow run endpoints (`GET /me/runs/{runId}`, `GET .../nodes`,
+  `POST .../cancel`) now check that the caller may see the run's
+  workflow: its user owner, or an admin of the owning org. Any other
+  caller gets 404, the same answer as for a run that does not exist, and
+  the run is left unchanged. `GET /me/workflows/{id}/runs` is now
+  owner-scoped the same way.
+- Declining an organization invitation now requires the signed-in
+  account's email to match the invited email, the same check Accept
+  applies. A mismatch returns 403 and the invitation stays pending.
+
+- The legacy-PVC repair from #2620 now touches an explicit allowlist of
+  named agentd state files only (`seq-cursor`, `ledger.wal`,
+  `session-subscriptions.json`, `last-restart-reason.json`,
+  `pi-delivery/<session>.jsonl`, the `/exchange/.opencode-board-*` files,
+  and their temps). Every other name is refused and left untouched, an
+  unlisted directory is never entered, and a credential-shaped name
+  (`secret`, `password`, `token`, `credential`, `mint`, `auth`, `.key`,
+  `.pem`) is refused even if listed. init-fs logs the refused count.
+  Pinned by `TestCrossUIDBootMatrix_SharedModeNeverTouchesCredentialPlane`
+  across all four init-fs legs, including the rollback of a sidecar-created
+  PVC (#2672).
+
+### Added
+
+- The secrets-integration (Postgres) lane now also runs for PRs that touch
+  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
+  that imports a Postgres-backed store. Before, such a PR skipped the
+  MCP store-scope suite. The path rules live in
+  `hack/secrets-integration-paths.sh`.
+- Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
+  A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
+  real-binary legs (`origin-plugin-pin`) ran green against the new pin.
+  A pi bump also needs `test` and `lint`, and either bump needs its
+  fixture refresh. A skipped leg counts as not run. The opencode and pi
+  bump workflows now dispatch `ci.yml` on the bump branch: they open PRs
+  with GITHUB_TOKEN, which starts no `pull_request` run, so #2350 and
+  #2351 merged with no CI at all.
+- Scheduled-lane red tracker: when the e2e-nightly (kind) or
+  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
+  opens the lane's tracking issue (labels `e2e-nightly-red` /
+  `us2-kind-red`). Each later red run comments there with the failed
+  steps and a streak count, and the first green run closes it. Both lanes
+  had been red since 2026-08-27 with no issue filed.
+
+- `pkg/board`: board backpressure is now visible everywhere and
+  starvation is never read as a wedge (2026-12-27: three working stories
+  were wedge-failed under 100% CPU / 98% memory while 12 ready stories sat
+  unclaimed with nothing shown). One board-level pressure state per
+  workspace (`pressure_state.go`) is debounced over the existing
+  spawn-admission guard (60s start dwell, 2m clear dwell, 5m minimum
+  episode). It appears on `board_health` (`backpressure`), on every
+  project read and `board_list` (`pressure`), and as
+  `backpressure_started` / `backpressure_cleared` board events delivered to
+  `subscribe_board` project watchers. Three metrics are exported:
+  `board_backpressure_active_workspaces` (gauge),
+  `board_backpressure_transitions_total{transition}`, and
+  `board_backpressure_progress_credits_total`. While the state is active, a
+  lapsed lease is held in place (`source=backpressure`) instead of
+  entering the nudge/wedge ladder, and the heartbeat-lapse arm leaves the
+  pressured time out of the progress clock's age. The UI shows a story
+  badge, a project banner and a sidebar workspace indicator. The SprintBoard
+  TLA+ model adds IC-BP1..3.
+
+- Pending input survives restarts (design 0081 §3C). agentd records every
+  question or permission it projects in `pending-asks.json` on the
+  workspace PVC. After a harness or pod restart it re-surfaces the asks the
+  fresh harness lost, and answering a recovered ask resumes the session.
+  An ask whose tool already completed is treated as answered and is never
+  resurrected (#2563).
+- Server-authoritative interrupt (design 0081 §3A). `POST …/abort` takes
+  an optional `{ifTurnSeq, ifRevision}`; agentd executes the stop only
+  while that turn is still in flight and the revision is unchanged, else
+  the API answers 409 `stale_turn` / `stale_revision`. An empty body is
+  still the unconditional user stop (#2559).
+- Workspace CPU and memory are explicit guaranteed (request) and maximum
+  (limit) values: `workspace.defaultResources.{cpu,memory}` and the new
+  `{cpuLimit,memoryLimit}` (defaults 500m / 2Gi guaranteed, 4.0 / 16Gi
+  maximum). The hidden 4x request-to-limit multiplier is removed, and a
+  one-time leader-elected controller backfill writes each existing
+  workspace's previous effective limit into its CR. Admin saves that put
+  the maximum below the guaranteed value or above the cluster caps get a
+  422 naming the field. Workspaces can be resized individually (#2548).
+- Image factory providers (design §8 S1–S4). A provider interface with a
+  conformance suite (#2575); the provider-agnostic `buildsvc` core with
+  guarded status transitions and a build reconciler, plus migration 000071
+  (#2576); the existing GitHub Actions path moved verbatim behind it as the
+  `github-runner` provider, with generic `imageFactory.provider` /
+  `providers` chart config (#2582); and the new `codebuild-ecr` provider:
+  one AWS CodeBuild batch build per image (native amd64 + arm64, then a
+  manifest-list merge to ECR), polled completion, IRSA as the only
+  credential (#2617).
+- Admin `POST /api/v1/admin/workspaces/apply-defaults` (and an "Apply
+  defaults" action on the admin Settings page) re-stamps the auto-suspend,
+  TTL and CPU/memory defaults on every non-terminal workspace. Only the
+  spec changes; CPU/memory apply at each workspace's next pod start
+  (settings audit S2, #2580).
+- Lint: `txacquire` flags a pool acquire inside a live `pgx.Tx` (the #2535
+  deadlock class); the three remaining sites are fixed (#2577).
 
 ### Changed
 
@@ -141,6 +191,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (never entries used in the last 2 hours). The disk-pressure notice now
   tells the agent that `go clean -cache` is safe.
 
+- Image factory: the multi-arch contract is enforced in the core for every
+  provider. A provider's "succeeded" no longer marks a build Ready by
+  itself: the core verifies that the registry index carries both
+  `linux/amd64` and `linux/arm64`, an incomplete or missing image fails the
+  build as `infra`, and both platforms are always dispatched. The
+  github-runner deadline is 45m (image-factory S3b, #2603).
+- Storage class is enforced policy (settings audit S5). With a Helm pin
+  set, a create naming a different class gets 422; an unset
+  `allowedStorageClassNames` renders to the pinned class; refresh-compute
+  no longer rewrites `spec.storage.storageClassName`; and saving a
+  `workspace.defaultStorageClass` that does not exist returns 422 (#2564).
+- The idle-suspend timer counts agentd-reported busy sessions, starts from
+  `creationTimestamp` when no activity was ever recorded (a never-touched
+  workspace now suspends), and bounds every deferral by
+  `controller.idleSuspendMaxDeferral` (default 24h), after which the
+  workspace suspends with an `IdleSuspendDeferralExpired` Event. The
+  board veto counts only active backlog, in-progress, and live review
+  claims (settings audit S3, #2594).
+
 ### Removed
 
 - Helm `controller.workspaceBuildCacheSizeLimit` and the controller flag
@@ -178,96 +247,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `NoEscalationWhileWaitingOnEvent` and `EventWaitExpiryEscalates`,
   with two lane-enforced counterexample configs (`NEG_EventWaitNoHold`,
   `NEG_EventWaitUnbounded`). New metric `board_event_wait_holds_total{outcome}`.
-
-## [0.44.79] - 2026-12-27
-
-### Security
-
-- MCP auto-apply rules and workspace bindings are now limited to the
-  server owner's scope (#2562). A user-owned server's auto-apply target
-  must be `user` with `targetId` equal to the owner; an org-owned
-  server's target must be `org` with the owning org's id. An omitted
-  `targetId` defaults to the owner, which also makes the personal
-  "Auto-apply to my workspaces" checkbox work (it used to store a NULL
-  target that never matched). Platform-admin servers are unchanged. A
-  malformed target returns 400 and an out-of-scope target returns 403;
-  `ListAutoApply`/`DeleteAutoApply` check server ownership (404
-  otherwise); an explicit org bind requires the workspace to belong to
-  that org. The store ANDs an owner-scope predicate into rule creation,
-  seeding, backfill and the binding reads, so an out-of-scope row can
-  never bind or be delivered. At API startup a one-shot, idempotent
-  audit (`auditMCPAutoApplyScope`) rewrites NULL-target personal rules
-  to their owner and deletes out-of-scope rules and bindings, then logs
-  `mcp: auto-apply scope audit complete` (or, at warn level when it
-  removed anything, `mcp: auto-apply scope audit removed out-of-scope
-  rows`) with `rulesDeleted` / `bindingsDeleted` / `rulesNormalized`.
-
-### Added
-
-- Controller: workspace pods carry the `llmsafespaces.dev/owner-user`
-  label, whose value is `spec.owner.UserID` verbatim (#2551). It is the
-  selector the k8s MCP grant uses to reach all of one user's workspaces
-  and none of their org members'. Running pods are backfilled and
-  drift-repaired in place with a metadata merge-patch (never a
-  recycle). The API also stamps it on the Workspace CRD after user
-  labels are merged, so a request body cannot spoof it. An owner id
-  that is not a valid label value is omitted, not sanitized. The
-  admission webhook now denies any UPDATE that changes `spec.owner`.
-- Image factory: a new `npm` extension type (installed with `npm ci`
-  against a committed `package-lock.json`, so every tarball is
-  integrity-pinned) and an `mcp-remote-0.19.0` catalog entry (#2557).
-  Ships migration `000070_image_factory_npm_extension_type`. The base
-  image is unchanged.
-- Board: a built-in platform-scope `orchestrator` agent role, seeded
-  create-only at API startup (#2541).
-- Harness enablement can now be set from the platform-admin UI and from MCP (#2561, tsk-torrid-sapling-kicks). Before this, the only way to offer a harness other than opencode was a hand-issued `PUT /api/v1/admin/settings/harness.enabled`, which is why llmsafespaces-ops-prod had pi delivered but never offered.
-  - **Admin UI:** platform-admin → Settings has a new **Harnesses** control. It lists every registry harness, keeps opencode locked on, lets the admin toggle the others, saves through the admin settings PUT, then shows the effective list. It also says that workspaces already bound keep their harness.
-  - **Catalog:** `GET /api/v1/harnesses` (any authenticated user) returns every harness with `enabled` and `locked` flags.
-  - **MCP:** `harness_list` (any user) and `harness_enabled_set` (platform admin only; takes the full list, always keeps opencode, rejects unknown ids) exist on the platform MCP server and on the in-workspace agent registry. The agent registry uses the new pod-identity routes `/internal/v1/harnesses*`, and the API applies the workspace owner's role there.
-- `pkg/board`: board backpressure is now visible everywhere and
-  starvation is never read as a wedge (2026-12-27: three working stories
-  were wedge-failed under 100% CPU / 98% memory while 12 ready stories sat
-  unclaimed with nothing shown). One board-level pressure state per
-  workspace (`pressure_state.go`) is debounced over the existing
-  spawn-admission guard (60s start dwell, 2m clear dwell, 5m minimum
-  episode). It appears on `board_health` (`backpressure`), on every
-  project read and `board_list` (`pressure`), and as
-  `backpressure_started` / `backpressure_cleared` board events delivered to
-  `subscribe_board` project watchers. Three metrics are exported:
-  `board_backpressure_active_workspaces` (gauge),
-  `board_backpressure_transitions_total{transition}`, and
-  `board_backpressure_progress_credits_total`. While the state is active, a
-  lapsed lease is held in place (`source=backpressure`) instead of
-  entering the nudge/wedge ladder, and the heartbeat-lapse arm leaves the
-  pressured time out of the progress clock's age. The UI shows a story
-  badge, a project banner and a sidebar workspace indicator. The SprintBoard
-  TLA+ model adds IC-BP1..3.
-
-### Changed
-
-- **Chart defaults / settings (S8, settings audit F22/F23, #2546) — operator action
-  may be needed on upgrade:**
-  - `frontend.enabled` is now `true` and `mcp.enabled` is now `false`.
-  - `api.config.security.allowedOrigins` now defaults to `[]`, and the render
-    fails if the frontend is enabled with no origin. Set your UI origin.
-  - The tunnels sidecar is now 128Mi request / 256Mi limit.
-  - The dead `crds.install`, `kyverno` and `mcp.transport` keys are removed;
-    to manage CRDs out-of-band, install with `--skip-crds`.
-  - The new `api.opencodeV2Delivery` / `api.agentdStateAuthority` values
-    (default `true`) replace the hand-injected `api.extraEnv` blocks; an
-    extraEnv entry still wins.
-  - `controller.workspaceEventbusAddr` / `PasswordSecret` now arm the API
-    half of the event bus too.
-  - `board.presenceV2=false` now also reaches workspace pods, through the new
-    controller flag `--board-presence-v2`.
-  - `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` and `UPLOAD_MAX_BYTES` /
-    `UPLOAD_TIMEOUT_MS` are no longer read. Use the instance settings
-    `workspace.maxWorkspacesPerUser`, `uploads.maxBytes` and
-    `uploads.timeoutMs`; changes apply to the next request, with no restart.
-    The API forwards the upload limits to agentd per request.
-  - The session list now shows the session-quota caps and live counts.
-
-### Fixed
 
 - Settings: inert instance settings are wired or removed (settings audit S6,
   F12–F16). A new test asserts every Tier-2 key has a non-test reader
@@ -344,8 +323,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
   counter. A `restore`/`recover` increment means an entry waits in staging
   until the next API start.
-- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
-- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
+
 - The memory guard's reason now says "recovering — available X, admission
   reopens above Y" when it defers in the hysteresis band. Before, it said
   "below the floor" for an available figure that was above the floor.
@@ -356,6 +334,133 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   samples (`board.WithPressureHub`). Before, agentd's pushes landed only on
   the API instance.
 
+- Legacy single-container PVCs work after the agentd sidecar flip. agentd's
+  PVC state files are created group-accessible and init-fs repairs the
+  modes on existing PVCs (in both directions, so the rollback works too);
+  the sidecar gets a private writable `/tmp`; BootReady is persisted on the
+  Running+Ready transition; and the pi MCP entry takes the sidecar
+  password from the env fallback. The first sidecar canary failed on all
+  four (#2620; narrowed by #2672 above).
+- Board: the per-user claim cap counts live claims only. A
+  `pending_input` park or a row on an archived project no longer holds a
+  cap seat, and a ready story's `waiting_on` now names its real gate
+  (`epic_draft`, `project_paused`, `cooldown`, …) with a
+  `waiting_detail` count. A row inside its retry cooldown no longer reads
+  as ready (#2636).
+- Provider policy refusals (Bedrock `cyber_policy`, OpenAI
+  `content_filter`, Anthropic content filtering, …) end the turn with the
+  non-retryable `provider_policy_refusal` outcome and are never
+  auto-resumed. Only platform-infrastructure losses resume a failed turn
+  (#2609).
+- A workspace pod the apiserver refuses (LimitRange, ResourceQuota, policy
+  webhook) sets `PodCreateFailed=True` with the apiserver's message, and
+  `sessions/new` returns 422 `workspace_pod_refused` at once instead of a
+  60s wait and a 500 `workspace_timeout`. A spec the namespace LimitRange
+  would refuse is rejected before any pod is built (#2568).
+- The API never offers, enables, creates with or binds a harness the
+  controller cannot build (for example pi without the agentd sidecar). A
+  deterministic pod-build configuration error sets `PodBuildFailed`,
+  returns 422 `workspace_harness_unbuildable`, and parks the workspace
+  until its spec or the controller configuration changes, instead of a
+  5-minute retry loop (#2660).
+- `workspace.autoSuspend.enabled = false` now takes effect (it was
+  dropped on the wire and the CRD default put it back). TTL deletion,
+  which deletes the workspace volume, is deferred while board work targets
+  the workspace or the board cannot be read, with a `TTLDeletionDeferred`
+  condition and a Warning Event. Setting descriptions say they are
+  defaults for new workspaces (settings audit S2, #2580).
+
+- CI: the secrets-integration path gate now treats any `database/sql/...`
+  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
+  PG-store signal, matching its own drift test. `main` had been red on
+  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
+  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
+
+- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
+  Workspace CRD default, every workspace created without an explicit
+  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
+  52136024791 failed this way: test.sh Test 4 never reached Active, and
+  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
+  points the installed CRD's default at the node architecture after the
+  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
+  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
+  production default are unchanged.
+
+
+## [0.44.79] - 2026-12-27
+
+### Security
+
+- MCP auto-apply rules and workspace bindings are now limited to the
+  server owner's scope (#2562). A user-owned server's auto-apply target
+  must be `user` with `targetId` equal to the owner; an org-owned
+  server's target must be `org` with the owning org's id. An omitted
+  `targetId` defaults to the owner, which also makes the personal
+  "Auto-apply to my workspaces" checkbox work (it used to store a NULL
+  target that never matched). Platform-admin servers are unchanged. A
+  malformed target returns 400 and an out-of-scope target returns 403;
+  `ListAutoApply`/`DeleteAutoApply` check server ownership (404
+  otherwise); an explicit org bind requires the workspace to belong to
+  that org. The store ANDs an owner-scope predicate into rule creation,
+  seeding, backfill and the binding reads, so an out-of-scope row can
+  never bind or be delivered. At API startup a one-shot, idempotent
+  audit (`auditMCPAutoApplyScope`) rewrites NULL-target personal rules
+  to their owner and deletes out-of-scope rules and bindings, then logs
+  `mcp: auto-apply scope audit complete` (or, at warn level when it
+  removed anything, `mcp: auto-apply scope audit removed out-of-scope
+  rows`) with `rulesDeleted` / `bindingsDeleted` / `rulesNormalized`.
+
+### Added
+
+- Controller: workspace pods carry the `llmsafespaces.dev/owner-user`
+  label, whose value is `spec.owner.UserID` verbatim (#2551). It is the
+  selector the k8s MCP grant uses to reach all of one user's workspaces
+  and none of their org members'. Running pods are backfilled and
+  drift-repaired in place with a metadata merge-patch (never a
+  recycle). The API also stamps it on the Workspace CRD after user
+  labels are merged, so a request body cannot spoof it. An owner id
+  that is not a valid label value is omitted, not sanitized. The
+  admission webhook now denies any UPDATE that changes `spec.owner`.
+- Image factory: a new `npm` extension type (installed with `npm ci`
+  against a committed `package-lock.json`, so every tarball is
+  integrity-pinned) and an `mcp-remote-0.19.0` catalog entry (#2557).
+  Ships migration `000070_image_factory_npm_extension_type`. The base
+  image is unchanged.
+- Board: a built-in platform-scope `orchestrator` agent role, seeded
+  create-only at API startup (#2541).
+- Harness enablement can now be set from the platform-admin UI and from MCP (#2561, tsk-torrid-sapling-kicks). Before this, the only way to offer a harness other than opencode was a hand-issued `PUT /api/v1/admin/settings/harness.enabled`, which is why llmsafespaces-ops-prod had pi delivered but never offered.
+  - **Admin UI:** platform-admin → Settings has a new **Harnesses** control. It lists every registry harness, keeps opencode locked on, lets the admin toggle the others, saves through the admin settings PUT, then shows the effective list. It also says that workspaces already bound keep their harness.
+  - **Catalog:** `GET /api/v1/harnesses` (any authenticated user) returns every harness with `enabled` and `locked` flags.
+  - **MCP:** `harness_list` (any user) and `harness_enabled_set` (platform admin only; takes the full list, always keeps opencode, rejects unknown ids) exist on the platform MCP server and on the in-workspace agent registry. The agent registry uses the new pod-identity routes `/internal/v1/harnesses*`, and the API applies the workspace owner's role there.
+
+### Changed
+
+- **Chart defaults / settings (S8, settings audit F22/F23, #2546) — operator action
+  may be needed on upgrade:**
+  - `frontend.enabled` is now `true` and `mcp.enabled` is now `false`.
+  - `api.config.security.allowedOrigins` now defaults to `[]`, and the render
+    fails if the frontend is enabled with no origin. Set your UI origin.
+  - The tunnels sidecar is now 128Mi request / 256Mi limit.
+  - The dead `crds.install`, `kyverno` and `mcp.transport` keys are removed;
+    to manage CRDs out-of-band, install with `--skip-crds`.
+  - The new `api.opencodeV2Delivery` / `api.agentdStateAuthority` values
+    (default `true`) replace the hand-injected `api.extraEnv` blocks; an
+    extraEnv entry still wins.
+  - `controller.workspaceEventbusAddr` / `PasswordSecret` now arm the API
+    half of the event bus too.
+  - `board.presenceV2=false` now also reaches workspace pods, through the new
+    controller flag `--board-presence-v2`.
+  - `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` and `UPLOAD_MAX_BYTES` /
+    `UPLOAD_TIMEOUT_MS` are no longer read. Use the instance settings
+    `workspace.maxWorkspacesPerUser`, `uploads.maxBytes` and
+    `uploads.timeoutMs`; changes apply to the next request, with no restart.
+    The API forwards the upload limits to agentd per request.
+  - The session list now shows the session-quota caps and live counts.
+
+### Fixed
+
+- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
+- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - `pkg/agent/opencode` permission floor: agents can read their own
   shell output again. opencode 2.x writes every background command's
   output to `/workspace/.local/opencode/shell/<project>/sh_<id>.out`
