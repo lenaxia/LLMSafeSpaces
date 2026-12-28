@@ -55,7 +55,7 @@ const (
 const (
 	piVolumeName    = "pi"
 	piMountPath     = "/pi"
-	piBinaryRelPath = "/pi"
+	piBinaryRelPath = "/pi-broken" // MUST-FAIL DEMO: break the pi overlay path
 	piOverlayEnvKey = "PI_IMAGE_VOLUME"
 )
 
