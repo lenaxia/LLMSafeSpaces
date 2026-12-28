@@ -3572,11 +3572,13 @@
 <tr>
 <td><code>GET</code></td>
 <td><code>/harnesses</code></td>
-<td>Any authenticated user. The harness catalog: every registry harness with <code>enabled</code> / <code>locked</code> flags, the effective <code>enabled</code> list, and <code>fallback</code> / <code>fallbackReason</code> when the setting read failed (opencode-only degrade)</td>
+<td>Any authenticated user. The harness catalog: every registry harness with <code>enabled</code> / <code>locked</code> flags, <code>buildable</code> / <code>unbuildableReason</code> (the controller's verdict, published in the <code>llmsafespaces-controller-harnesses</code> ConfigMap), <code>withheld</code> (listed in <code>harness.enabled</code> but not offered because it is unbuildable), the effective <code>enabled</code> list, and <code>fallback</code> / <code>fallbackReason</code> when the setting read failed (opencode-only degrade)</td>
 </tr>
 </tbody>
 </table>
 <p>The enabled set is the instance setting <code>harness.enabled</code>, written by a platform admin with <code>PUT /admin/settings/harness.enabled</code> and body <code>{"value": ["opencode", "pi"]}</code> — the FULL list. Values must be registry harness ids: an unknown id is a <code>400</code> whose <code>error</code> names every rejected value and every valid one, plus a machine-readable <code>validValues</code> array; nothing is stored. <code>opencode</code> is always kept (the stored and echoed value is the effective list, in registry order). Workspaces that are already bound keep their harness (bind-once); only new binds — new workspaces and ones not yet bound — see the change. The platform-admin console's Settings page has a Harnesses control for this.</p>
+<p>The default is <code>["opencode", "pi"]</code>. If nothing was stored, both harnesses are enabled. Stored values are kept as set. The one exception is the old <code>["opencode"]</code> default, seeded at first boot and never edited since, which is upgraded to the new default.</p>
+<p>A listed harness is offered only when the controller can build it (its overlay image is configured and, for <code>pi</code>, the agentd sidecar topology is on). The controller publishes that verdict at startup in the <code>llmsafespaces-controller-harnesses</code> ConfigMap in the workspace namespace (the controller→API channel #2660 added; no other channel carried controller config to the API). Creating a workspace with, binding, or enabling an unbuildable harness is refused at request time with <code>422</code> and code <code>workspace_harness_unbuildable</code>; the message names the missing prerequisite. If the verdicts cannot be read, the API fails open, and the controller's <code>PodBuildFailed</code> condition reports the refusal instead.</p>
 <hr />
 <h2 id="account">Account<a class="headerlink" href="#account" title="Permanent link">&para;</a></h2>
 <p>Key rotation, password change, and account recovery.</p>
@@ -4115,7 +4117,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 03:41:00 UTC"><span class="timeago" datetime="2026-12-28T03:41:00+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 03:41:00 UTC">2026-12-28</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 20:40:19 UTC"><span class="timeago" datetime="2026-12-28T20:40:19+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 20:40:19 UTC">2026-12-28</span>
   </span>
 
     
