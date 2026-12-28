@@ -14,6 +14,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Workspace storage GC for the agent harness's data dir
+  (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
+  30 minutes while the harness is idle, and again after an agent deletes
+  sessions. The pass:
+  - removes snapshot repos of worktrees that no session uses any more
+    (opencode 2.x never prunes them);
+  - bounds `opencode.db` with an online incremental vacuum. The one-time
+    conversion VACUUM runs only between opencode restarts, and never while
+    the file is open;
+  - ages out `shell/` and `tool-output/` files older than
+    `AGENTD_OPENCODE_OUTPUT_MAX_AGE_DAYS` (default 7).
+
+  New MCP tools `workspace_storage_report` (sizes per category, never
+  contents) and `workspace_storage_gc` (runs a pass and returns the bytes
+  freed). New metrics `workspace_agentd_opencode_storage_bytes`,
+  `…_gc_freed_bytes_total` and `…_gc_passes_total`. Agents may now
+  inspect the `snapshot/` subtree from the shell. `auth.json`,
+  `opencode*.db` and `..` traversal stay denied.
 - Scheduled-lane red tracker: when the e2e-nightly (kind) or
   us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
   opens the lane's tracking issue (labels `e2e-nightly-red` /

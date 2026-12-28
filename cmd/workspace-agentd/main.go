@@ -466,6 +466,8 @@ func main() {
 	// wires the control-socket forwarder instead, see
 	// supervise_opencode.go).
 	deps.fsAudit = newFsAuditEngine()
+	// tsk-rainy-gondola-exhales: in-process opencode storage engine.
+	deps.ocStorage = localOpencodeStorage()
 
 	// US-72.4 (design 0058 §4.5/§4.8): relay-only liveness over the
 	// batch's token-emitted providers. The monitor scans the durable
@@ -653,6 +655,9 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 		return nil
 	}
 	proc := &managedProcess{}
+	// tsk-rainy-gondola-exhales: the OFFLINE storage window between
+	// children (see supervise_opencode.go's preSpawn twin).
+	proc.preSpawn = opencodeStoragePreSpawn
 	// #1760: single-container crash attribution rides the supervisor
 	// loop's crash classification (reason crash/oom, empty verdict —
 	// same decision point the restart-reason marker writes). The
