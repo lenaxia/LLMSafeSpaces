@@ -7755,6 +7755,12 @@ paths:
                     enum: [declined]
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Account email does not match the invitation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           $ref: "#/components/responses/NotFound"
   # --- Org credentials ---
