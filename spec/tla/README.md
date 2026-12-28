@@ -1326,6 +1326,7 @@ already decided (or permanently indeterminate) starves the tail. The fix in the
 model is that a decided row (surfaced and kept) is never re-probed (`Process`,
 the "decided" arm). The production fix must also rotate the probe order so
 deferred rows go first.
+
 ## HarnessOffer.tla — offer only what the controller can build
 
 The formal leg of tsk-crimson-tanker-endures (owner directive 2026-12-28:
