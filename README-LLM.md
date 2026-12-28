@@ -2304,17 +2304,12 @@ The API service is configured via `api/config/config.yaml` with environment vari
 | `auth` | `jwtSecret` | (empty) | `LLMSAFESPACES_AUTH_JWTSECRET` | JWT signing secret (required) |
 | `auth` | `tokenDuration` | `24h` | — | Token expiry |
 | `auth` | `apiKeyPrefix` | `lsp_` | — | API key prefix |
-| `auth` | `lockoutEnabled` | `false` | `LLMSAFESPACES_AUTH_LOCKOUTENABLED` | Enable account lockout after failed logins |
-| `auth` | `lockoutAttempts` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS` | Failed attempts before lockout (e.g. `5`) |
-| `auth` | `lockoutDuration` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTDURATION` | Lockout duration (e.g. `15m`) |
 | `security` | `allowedOrigins` | (empty) | `LLMSAFESPACES_SECURITY_ALLOWEDORIGINS` | Comma-separated CORS origins (e.g. `https://app.example.com,https://admin.example.com`) |
 | `security` | `allowCredentials` | `false` | `LLMSAFESPACES_SECURITY_ALLOWCREDENTIALS` | Allow credentials in CORS |
-| `rateLimiting` | `enabled` | `false` | `LLMSAFESPACES_RATELIMITING_ENABLED` | Enable rate limiting |
-| `rateLimiting` | `defaultLimit` | `100` | `LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT` | Requests per window |
-| `rateLimiting` | `defaultWindow` | `1m` | `LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW` | Window duration |
-| `rateLimiting` | `burstSize` | `20` | `LLMSAFESPACES_RATELIMITING_BURSTSIZE` | Burst allowance |
 | `logging` | `level` | `info` | — | Log level |
 | `logging` | `encoding` | `json` | — | Log format (json/console) |
+
+Account lockout and global rate limiting are **instance settings** (`auth.lockout*`, `rateLimiting.*` — `/admin/settings`), not config keys: the former `auth.lockout*` / `rateLimiting.*` config fields and their `LLMSAFESPACES_AUTH_LOCKOUT*` / `LLMSAFESPACES_RATELIMITING_*` env vars were always shadowed by the settings and were removed (settings audit S6, F15).
 
 ---
 

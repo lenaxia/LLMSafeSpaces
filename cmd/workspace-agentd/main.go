@@ -297,6 +297,11 @@ func main() {
 	// (below) shares the SAME budget ledger and kill-switch — a boot
 	// replay is a resume in the ONE-bounded contract's books.
 	turnResumeSup := newTurnResumeSupervisor(client)
+	if stateAuthority != nil {
+		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
+		// input is resumed by the answer, never by the blind auto-resume.
+		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
 	}

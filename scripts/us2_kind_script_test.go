@@ -37,6 +37,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,13 +120,43 @@ func TestUS2KindScript_Step1MigrationChecks(t *testing.T) {
 	require.Contains(t, src, `fail K10 "pod did not recreate+Ready`,
 		"K10 (resumed legacy PVC) must be present")
 	require.Contains(t, src, `pass K11 "sidecar restarted`,
-		"K11 (restart guard, no bootstrap refetch) must be present")
-	require.Contains(t, src, `MODE_ENV=`,
-		"K3 must check the secrets-env cross-uid mode")
+		"K11 (sidecar-restart idempotency of the boot secrets pull) must be present")
+	// K11 must keep its teeth under US-70.2's conditional pull: no retry
+	// loop on restart, a last-good keep, and the batch file untouched.
+	for _, want := range []string{
+		`CURR_RETRY=$(printf '%s\n' "$CURR_LOG" | grep -c '^bootstrap: fetch attempt'`,
+		`[ "${CURR_KEEP:-0}" -eq 1 ]`,
+		`[ "$BATCH_ID_AFTER" = "$BATCH_ID_BEFORE" ]`,
+	} {
+		require.Contains(t, src, want, "K11 assertion dropped: %s", want)
+	}
+	require.Contains(t, src, `pass K3-secrets-env "materialized env secret`,
+		"K3 must check the secrets-env cross-uid mode (K3-secrets-env)")
 	require.Contains(t, src, `pass K12 "main=[overlay supervise-opencode]`,
 		"K12 (supervisor Command bypass + relocated env) must be present")
 	require.Contains(t, src, `pass K13 "degraded base`,
 		"K13 (degraded-base boots clean — the incident-class regression) must be present")
+}
+
+// K15 (the 2026-12-27 canary): the single-container→sidecar flip over a
+// legacy PVC must be exercised for real — chart flipped OFF before the
+// workspace exists, legacy state planted at the pre-fix modes, flipped
+// ON, and the authority's routed bit asserted (not just pod Ready, which
+// the failed canary also reached).
+func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
+	src := scriptSource(t)
+	for _, want := range []string{
+		`flip_sidecar false`,
+		`chmod 600 /platform/seq-cursor`,
+		`flip_sidecar true`,
+		`.seam_routing.authority.routed`,
+		`pass K15 "legacy single-container PVC flipped to sidecar`,
+		`pass K15-rollback`,
+	} {
+		require.Contains(t, src, want)
+	}
+	require.Less(t, strings.Index(src, `flip_sidecar false`), strings.Index(src, `chmod 600 /platform/seq-cursor`),
+		"the legacy state must be planted while the chart is in single-container mode")
 }
 
 // --- behavioral regression: the binary-extraction block ----------------------
@@ -243,4 +274,63 @@ func TestUS2KindScript_ExtractBlock_EmptyHashRejected(t *testing.T) {
 	out, code := runBlock(t, extractBlock(t), "ok", "", 1)
 	require.Equal(t, 1, code, "output: %s", out)
 	require.Contains(t, out, "[log] sha256sum failed on extracted binary", out)
+}
+
+// TestUS2KindScript_SocketReadNotTruncated: the control socket answers
+// one JSON reply and closes, and the `status` reply outgrew a 400-byte
+// read cap, which cut it mid-object and failed K5 on every run (the
+// reply carried a valid child_pid). The read must stay far above the
+// reply size.
+func TestUS2KindScript_SocketReadNotTruncated(t *testing.T) {
+	src := scriptSource(t)
+	require.NotContains(t, src, "head -c 400 <&3", "socket_json must not truncate the control-socket reply")
+	require.Contains(t, src, "head -c 65536 <&3", "socket_json reads the whole reply (bounded only against a misbehaving peer)")
+}
+
+// TestUS2KindScript_K3SecretsEnvPredicate runs the script's own
+// k3_env_verdict function: only "640 2000 1000" passes. An absent file, a
+// wrong mode, a wrong owner uid and a wrong group must all fail. The old
+// check accepted "absent" and ran stat in the FROM-scratch agentd image,
+// so it never inspected the file.
+func TestUS2KindScript_K3SecretsEnvPredicate(t *testing.T) {
+	src := scriptSource(t)
+	start := strings.Index(src, "k3_env_verdict() {")
+	require.GreaterOrEqual(t, start, 0, "k3_env_verdict must be defined")
+	end := strings.Index(src[start:], "\n}\n")
+	require.Greater(t, end, 0)
+	fn := src[start : start+end+3]
+	cases := map[string]string{
+		"640 2000 1000": "ok",
+		"absent":        "bad",
+		"644 2000 1000": "bad",
+		"600 2000 1000": "bad",
+		"640 1000 1000": "bad",
+		"640 0 1000":    "bad",
+		"640 2000 2000": "bad",
+		"":              "bad",
+	}
+	for in, want := range cases {
+		out, err := exec.Command("bash", "-c", fn+`k3_env_verdict "$1"`, "_", in).Output()
+		require.NoError(t, err, "input %q", in)
+		assert.Equal(t, want, strings.TrimSpace(string(out)), "input %q", in)
+	}
+	// The check must not regress to the scratch image, nor accept absent.
+	require.NotContains(t, src, `-c agentd -- stat`, "agentd image is FROM scratch: stat there always fails")
+	require.Contains(t, src, `--subresource=ephemeralcontainers`, "K3-secrets-env inspects from a debug container on the real mount")
+	require.Contains(t, src, `pass K3-selftest`, "the red/green self-test must stay")
+	// Under set -euo pipefail an unguarded kubectl failure in this block
+	// would abort the lane before K8 and lose every later verdict.
+	for _, guarded := range []string{
+		`WS_IMAGE=$(jq_field '.spec.containers[0].image') || WS_IMAGE=""`,
+		`| .command[0] // empty') || SC_BIN=""`,
+		`| .value] | .[0] // empty') || SC_BATCH=""`,
+		`>/dev/null 2>&1 || rc=$?`,
+		`| .state.running.startedAt // empty") || K3_UP=""`,
+		`chmod 0640 $K3_BATCH" >/dev/null 2>&1 || true`,
+		`k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1 || true`,
+		`k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1 || true`,
+		`if [ -n "$SC_BATCH" ]; then k3_materialize "$SC_BATCH" >/dev/null || true; fi`,
+	} {
+		require.Contains(t, src, guarded, "K3 block statement must stay errexit-guarded")
+	}
 }
