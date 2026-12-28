@@ -15,4 +15,7 @@ NEG_NoVerifyGate          ImageBuildLifecycle  PublishedIsMultiArch
 NEG_Unguarded             ImageBuildLifecycle  TerminalAbsorbing
 NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
 NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
+NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
+NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_NoTurnDeadline        TurnLifecycle        GenerationBounded

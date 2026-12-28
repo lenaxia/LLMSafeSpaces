@@ -223,7 +223,6 @@ The chart exposes ~150 documented values. Highlights:
 |-----|---------|---------|
 | `api.replicaCount` | `2` | Number of API pods |
 | `api.image.repository` | `llmsafespaces/api` | API container image |
-| `api.config.rateLimiting.enabled` | `true` | API per-user rate limiting |
 | `controller.replicaCount` | `1` | Number of controller pods |
 | `controller.watchNamespaces` | `""` | Comma-separated namespaces to watch. Empty DERIVES the workspace namespace under `rbac.scope=namespace` (the default — a cluster-wide cache cannot sync informers against namespaced RBAC); empty = all only under `rbac.scope=cluster`. Any `*` fails the render under namespace scope. |
 | `controller.leaderElection.enabled` | `true` | Use leader election for HA controller |

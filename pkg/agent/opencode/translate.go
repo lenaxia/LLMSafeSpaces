@@ -1017,7 +1017,7 @@ func translateV2MessageError(e *V2MessageError) *session.Error {
 	if isV2ProviderDeadline(e) {
 		return &session.Error{Code: session.ErrCodeProviderTimeout, Message: msg}
 	}
-	return &session.Error{Code: session.ErrCodeProviderError, Message: msg}
+	return &session.Error{Code: session.ProviderFailureCode(e.Type, msg), Message: msg}
 }
 
 // translateV2History walks one V2 store message list (newest-first,
@@ -1060,7 +1060,7 @@ func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageE
 	}
 	verbatim := ""
 	var idleCode string
-	if e := translateV2MessageError(idleErr); e != nil && (e.Code == session.ErrCodeProviderError || e.Code == session.ErrCodeProviderTimeout) {
+	if e := translateV2MessageError(idleErr); e != nil && e.Code != session.ErrCodeAborted {
 		verbatim = e.Message
 		idleCode = e.Code
 	}
@@ -1069,7 +1069,11 @@ func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageE
 	// empty_completion gains the provider's verbatim reason — the turn
 	// FAILED with a reason, the provider did not return nothing.
 	if verbatim != "" && msg.Error != nil && msg.Error.Code == session.ErrCodeEmptyCompletion && len(msg.Parts) == 0 {
-		msg.Error = &session.Error{Code: idleCode, Message: verbatim}
+		code := session.ProviderFailureCode("", verbatim)
+		if idleCode == session.ErrCodeProviderTimeout {
+			code = idleCode // #2585: a deadline expiry, not a refusal
+		}
+		msg.Error = &session.Error{Code: code, Message: verbatim}
 		return msg
 	}
 	out := session.AttachPartialTurnFailure(msg, verbatim)

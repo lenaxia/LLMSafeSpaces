@@ -173,4 +173,17 @@ describe("outcome taxonomy render arm", () => {
     expect(marker.textContent).toContain(label);
     expect(screen.getByTestId("turn-failure-hint").textContent).toMatch(hint);
   });
+
+  it("provider_policy_refusal shows the provider's own text and the switch-model / new-session hint — never 'send again'", () => {
+    const refusal = "validationException: cyber_policy: This request has been flagged for potentially high-risk cyber activity";
+    render(<MessageBubble message={{ id: "m-policy", role: "assistant", parts: [], error: { code: "provider_policy_refusal", message: refusal } }} />);
+    const marker = screen.getByTestId("turn-failure");
+    expect(marker).toHaveAttribute("data-outcome", "provider_policy_refusal");
+    expect(marker.textContent).toContain("The provider refused this request");
+    expect(marker.textContent).toContain(refusal);
+    const hint = screen.getByTestId("turn-failure-hint").textContent ?? "";
+    expect(hint).toMatch(/switch to a different model/i);
+    expect(hint).toMatch(/start a new session/i);
+    expect(hint).not.toMatch(/send your message again to retry/i);
+  });
 });

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -15,6 +14,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/controller/internal/freemodels"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 )
 
 func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Workspace) (*corev1.Pod, error) {
@@ -331,9 +331,16 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		exchangeFlag = "skip"
 	}
 	initContainers = append(initContainers, r.buildPlatformInit(relayBaseURL != "", platformFlag, exchangeFlag))
-	if r.AgentdSidecarEnabled {
-		initContainers = append(initContainers, r.buildPlatformDirsInit())
-	}
+	// platform-dirs (uid 2000) runs in BOTH modes, right after
+	// platform-init: in sidecar mode it creates platform/ + exchange/;
+	// in either mode it re-modes the agentd state entries uid 2000 owns
+	// (pkg/agentd/sharedmode). Its single-container presence is the
+	// rollback leg — a PVC the sidecar wrote must stay writable to the
+	// uid-1000 agentd after the flag flips back off (D6.1), exactly as
+	// platform-init's uid-1000 pass makes a legacy PVC writable to the
+	// sidecar. Same args both modes: after platform-init's create, the
+	// mkdir and the exchange mode check are no-ops.
+	initContainers = append(initContainers, r.buildPlatformDirsInit())
 
 	if relayBaseURL != "" {
 		mainContainer.Env = append(mainContainer.Env,
@@ -652,48 +659,8 @@ func toolParallelismEnv(reqs corev1.ResourceRequirements) []corev1.EnvVar {
 }
 
 func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirements {
-	cpuReq := resource.MustParse(LegacyDefaultCPURequest)
-	memReq := resource.MustParse(LegacyDefaultMemoryRequest)
-	var cpuLimit, memoryLimit string
-	if r := workspace.Spec.Resources; r != nil {
-		if q, err := resource.ParseQuantity(r.CPU); r.CPU != "" && err == nil {
-			cpuReq = q
-		}
-		if q, err := resource.ParseQuantity(r.Memory); r.Memory != "" && err == nil {
-			memReq = q
-		}
-		cpuLimit = r.CPULimit
-		memoryLimit = r.MemoryLimit
-	}
-	cpuReq, cpuLim := explicitLimit(cpuReq, cpuLimit)
-	memReq, memLim := explicitLimit(memReq, memoryLimit)
-
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuReq,
-			corev1.ResourceMemory: memReq,
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuLim,
-			corev1.ResourceMemory: memLim,
-		},
-	}
-}
-
-// explicitLimit resolves one resource's (request, limit) pair: the
-// stated limit when it parses, else limit == request (Guaranteed QoS).
-// A limit below the request clamps the request down to it.
-func explicitLimit(req resource.Quantity, limit string) (resource.Quantity, resource.Quantity) {
-	lim := req.DeepCopy()
-	if limit != "" {
-		if q, err := resource.ParseQuantity(limit); err == nil {
-			lim = q
-		}
-	}
-	if lim.Cmp(req) < 0 {
-		req = lim.DeepCopy()
-	}
-	return req, lim
+	// The ONE computation, shared with the API's LimitRange pre-check.
+	return workspaceresources.Compute(workspace.Spec.Resources)
 }
 
 func buildPodSecurityContext(workspace *v1.Workspace) *corev1.PodSecurityContext {

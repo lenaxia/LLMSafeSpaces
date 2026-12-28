@@ -105,7 +105,37 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // derived limit. New keys + property changes; admin UI schema cache must
 // refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 21
+// Bumped to 22 (2026-12-27, settings audit S2, tsk-gusty-shanty-upholds;
+// rebased over the explicit-limits bump to 21):
+// the workspace.autoSuspend.{enabled,idleTimeoutMinutes} and
+// workspace.ttlDaysAfterSuspended descriptions now state they are
+// create-time defaults reached by existing workspaces only through the
+// admin apply-defaults action (POST /admin/workspaces/apply-defaults),
+// and the TTL key states it deletes the workspace volume (label renamed
+// "Delete After Suspend (days)"). Schema response content changed; admin
+// UI schema caches must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 23 (2026-12-28; rebased over the explicit-limits bump to
+// 21 and the S2 bump to 22; settings audit S6 — F12-F16): removed the
+// inert instance keys credentials.autoProvision (seeding is unconditional),
+// workspace.defaultSecurityLevel (only a metric label; isolation is the
+// Helm runtimeClass) and workflows.maxNodeOutputBytes (node output is
+// uncapped by design, ledger item 7b) — migration 000072 deletes their
+// stored rows; made email.* statically ReadOnly (Helm-only projections,
+// PUT → 409); added SettingDef.RequiresRestart (set on
+// credentials.bedrockEnabled and devPreview.*); rewrote the
+// rateLimiting.defaultLimit/windowMinutes and the now-wired
+// workflows/triggers descriptions. Schema response shape changed (new
+// field, removed keys); admin UI schema caches must refresh. Canary twins
+// updated in lockstep (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 24 (2026-12-28, tsk-crimson-tanker-endures; rebased over S6's 23): harness.enabled's
+// default is now [opencode, pi] (owner directive: pi supported by
+// default) and its description states the buildability rule. Stored
+// values are untouched except the never-edited seed of the old default
+// (Seed's SupersededDefaults upgrade). Schema response content changed;
+// admin UI schema caches must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 24
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -151,7 +181,15 @@ type SettingDef struct {
 	// '/' are RuntimeEnvironment names and pass. Use for any setting whose
 	// value becomes a workspace image.
 	RejectMutableTags bool `json:"rejectMutableTags,omitempty"`
-	ReadOnly          bool `json:"readOnly,omitempty"`
+	// ReadOnly declared in the schema itself (not via SetHelmOverrides)
+	// marks a display-only projection of deploy config: the value is
+	// always pinned from Helm at boot, Set refuses every write with
+	// ErrReadOnly, and the seed job writes no row for it (email.*).
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// RequiresRestart marks a key read once at API boot: a change is
+	// stored immediately but only takes effect after the API restarts.
+	// The admin UI badges these keys (settings audit F14).
+	RequiresRestart bool `json:"requiresRestart,omitempty"`
 }
 
 // intPtr returns a pointer to an int value.
@@ -168,8 +206,8 @@ func InstanceSettings() []SettingDef {
 
 		// Rate Limiting
 		{Key: "rateLimiting.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Rate Limiting", Label: "Rate Limiting", Description: "Global rate limiting"},
-		{Key: "rateLimiting.defaultLimit", Tier: 2, Type: TypeInt, Default: 100, Min: intPtr(1), Max: intPtr(100000), Category: "Rate Limiting", Label: "Default Limit", Description: "Requests per window"},
-		{Key: "rateLimiting.windowMinutes", Tier: 2, Type: TypeInt, Default: 1, Min: intPtr(1), Max: intPtr(1440), Category: "Rate Limiting", Label: "Window (min)", Description: "Window duration in minutes"},
+		{Key: "rateLimiting.defaultLimit", Tier: 2, Type: TypeInt, Default: 100, Min: intPtr(1), Max: intPtr(100000), Category: "Rate Limiting", Label: "Default Limit", Description: "token_bucket (default): requests per second per API replica (each replica keeps its own bucket, so N replicas allow about N× this). fixed_window/sliding_window: requests per window."},
+		{Key: "rateLimiting.windowMinutes", Tier: 2, Type: TypeInt, Default: 1, Min: intPtr(1), Max: intPtr(1440), Category: "Rate Limiting", Label: "Window (min)", Description: "Window length in minutes for the fixed_window and sliding_window strategies. No effect under token_bucket (the default)."},
 		{Key: "rateLimiting.burstSize", Tier: 2, Type: TypeInt, Default: 20, Min: intPtr(1), Max: intPtr(1000), Category: "Rate Limiting", Label: "Burst Size", Description: "Burst size"},
 		{Key: "rateLimiting.strategy", Tier: 2, Type: TypeEnum, Default: "token_bucket", Enum: []string{"token_bucket", "fixed_window", "sliding_window"}, Category: "Rate Limiting", Label: "Strategy", Description: "Rate limiting algorithm"},
 
@@ -207,12 +245,11 @@ func InstanceSettings() []SettingDef {
 		{Key: "workspace.defaultResources.memoryLimit", Tier: 2, Type: TypeString, Default: "16Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Maximum memory", Description: "Maximum memory — what a workspace can use before the OOM killer (Kubernetes limit). Must be >= Guaranteed memory. Also sizes the Go build cache (maximum ÷ 4, at most 8Gi)."},
 
 		// Auto-Suspend
-		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Global auto-suspend"},
-		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Idle timeout before auto-suspend"},
-		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "TTL After Suspend (days)", Description: "Auto-delete after suspend (0 = never)"},
+		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Suspend a workspace's pod after the idle timeout (its files are kept). Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Minutes without user activity before auto-suspend. Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "Delete After Suspend (days)", Description: "Days after a workspace is suspended before the platform deletes the workspace volume (all its files, permanently); held while board work still targets the workspace. 0 = never. Default for new workspaces; use Apply defaults for existing ones."},
 
 		// Credentials
-		{Key: "credentials.autoProvision", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Auto-Provision", Description: "Auto-copy default credential set to new workspaces"},
 		// credentials.bedrockEnabled: admin/org-level, off by default
 		// (bedrock-irsa-design-sketch.md §2 "Enable flag" — IRSA is a
 		// platform-identity concern, so availability is naturally an
@@ -220,29 +257,26 @@ func InstanceSettings() []SettingDef {
 		// ensureBedrockCredential (api/internal/app/secrets_adapters.go)
 		// at API startup, which seeds/removes the admin-owned
 		// Bedrock-via-IRSA credential to match this setting's value.
-		{Key: "credentials.bedrockEnabled", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Bedrock (IRSA) Enabled", Description: "Offer AWS Bedrock as an inference backend, authenticated via the workspace pod's own IRSA identity (no stored API key)"},
+		{Key: "credentials.bedrockEnabled", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Bedrock (IRSA) Enabled", Description: "Offer AWS Bedrock as an inference backend, authenticated via the workspace pod's own IRSA identity (no stored API key). Takes effect after an API restart.", RequiresRestart: true},
 
 		// Network
 		{Key: "workspace.defaultNetworkAccess.ingress", Tier: 2, Type: TypeBool, Default: false, Category: "Network", Label: "Default Ingress", Description: "Allow inbound by default"},
 		{Key: "workspace.defaultNetworkAccess.egressDomains", Tier: 2, Type: TypeStrings, Default: []string{}, Category: "Network", Label: "Default Egress Domains", Description: "Default allowed egress domains"},
 
-		// Security
-		{Key: "workspace.defaultSecurityLevel", Tier: 2, Type: TypeEnum, Default: "standard", Enum: []string{"standard", "high"}, Category: "Security", Label: "Default Security Level", Description: "Pod security posture"},
-
 		// Branding
 		{Key: "instance.name", Tier: 2, Type: TypeString, Default: "LLMSafeSpaces", Pattern: `^.{1,64}$`, Category: "Branding", Label: "Instance Name", Description: "Instance display name"},
 		{Key: "instance.motd", Tier: 2, Type: TypeString, Default: "", Pattern: `^.{0,500}$`, Category: "Branding", Label: "Message of the Day", Description: "Login page message"},
 
-		// Email (US-49.2). When email.enabled=true in helm, these keys are
-		// marked ReadOnly via SetHelmOverrides and their values come from
-		// the helm-rendered config.yaml. When email.enabled=false, they are
-		// admin-mutable and stored in PostgreSQL; the admin must then
-		// restart the API for the new provider to take effect (the provider
-		// is constructed once at boot).
-		{Key: "email.provider", Tier: 2, Type: TypeString, Default: "", Category: "Email", Label: "Provider", Description: "Email provider (empty=noop/dev, ses=AWS SES)"},
-		{Key: "email.sesRegion", Tier: 2, Type: TypeString, Default: "", Category: "Email", Label: "SES Region", Description: "AWS region for SES (e.g. us-east-1)"},
-		{Key: "email.fromAddress", Tier: 2, Type: TypeString, Default: "", Pattern: `^.{0,254}$`, Category: "Email", Label: "From Address", Description: "Verified SES sender address"},
-		{Key: "email.baseUrl", Tier: 2, Type: TypeString, Default: "", Pattern: `^.{0,500}$`, Category: "Email", Label: "Base URL", Description: "Public origin for links in email bodies (e.g. https://app.example.com)"},
+		// Email (US-49.2, settings audit F13). Helm-only: the mailer and
+		// every email link builder read cfg.Email (the Helm email.* values)
+		// and nothing else, so these keys are statically ReadOnly display
+		// projections. app.New pins them from cfg.Email via
+		// SetHelmOverrides on every boot (empty = not configured); PUT is
+		// refused with 409. Change email delivery in the Helm values.
+		{Key: "email.provider", Tier: 2, Type: TypeString, Default: "", ReadOnly: true, Category: "Email", Label: "Provider", Description: "Email provider from the Helm values (empty = not configured: no email is sent; ses = AWS SES)"},
+		{Key: "email.sesRegion", Tier: 2, Type: TypeString, Default: "", ReadOnly: true, Category: "Email", Label: "SES Region", Description: "AWS region for SES, from the Helm values"},
+		{Key: "email.fromAddress", Tier: 2, Type: TypeString, Default: "", ReadOnly: true, Pattern: `^.{0,254}$`, Category: "Email", Label: "From Address", Description: "Verified SES sender address, from the Helm values"},
+		{Key: "email.baseUrl", Tier: 2, Type: TypeString, Default: "", ReadOnly: true, Pattern: `^.{0,500}$`, Category: "Email", Label: "Base URL", Description: "Public origin for links in email bodies, from the Helm values"},
 
 		// MCP (Epic 53)
 		{Key: "mcp.allowOrgAdminServers", Tier: 2, Type: TypeBool, Default: true, Category: "MCP", Label: "Allow Org-Admin MCP Servers", Description: "When false, org admins cannot register MCP servers (platform-wide kill-switch)"},
@@ -250,24 +284,23 @@ func InstanceSettings() []SettingDef {
 		// Workflows (Epic 64)
 		{Key: "workflows.maxPerUser", Tier: 2, Type: TypeInt, Default: 50, Min: intPtr(0), Max: intPtr(10000), Category: "Workflows", Label: "Max Workflows Per User", Description: "Maximum workflow definitions a single user can own (0 = unlimited)"},
 		{Key: "workflows.maxPerOrg", Tier: 2, Type: TypeInt, Default: 200, Min: intPtr(0), Max: intPtr(100000), Category: "Workflows", Label: "Max Workflows Per Org", Description: "Maximum workflow definitions per org (0 = unlimited)"},
-		{Key: "workflows.maxRunDurationSec", Tier: 2, Type: TypeInt, Default: 3600, Min: intPtr(60), Max: intPtr(86400), Category: "Workflows", Label: "Max Run Duration (sec)", Description: "Hard timeout per workflow run"},
-		{Key: "workflows.workspaceActivationTimeoutSec", Tier: 2, Type: TypeInt, Default: 120, Min: intPtr(10), Max: intPtr(600), Category: "Workflows", Label: "Workspace Activation Timeout (sec)", Description: "Deadline for waking a suspended workspace before failing the run fast"},
-		{Key: "workflows.maxNodeOutputBytes", Tier: 2, Type: TypeInt, Default: 1048576, Min: intPtr(1024), Max: intPtr(10485760), Category: "Workflows", Label: "Max Node Output (bytes)", Description: "Per-node output cap; oversize output fails the node (no spill in v1)"},
+		{Key: "workflows.maxRunDurationSec", Tier: 2, Type: TypeInt, Default: 3600, Min: intPtr(60), Max: intPtr(86400), Category: "Workflows", Label: "Max Run Duration (sec)", Description: "Hard deadline per workflow run, from the start of its first node; a run still going at the deadline ends timed_out. Read when each run starts."},
+		{Key: "workflows.workspaceActivationTimeoutSec", Tier: 2, Type: TypeInt, Default: 120, Min: intPtr(10), Max: intPtr(600), Category: "Workflows", Label: "Workspace Activation Timeout (sec)", Description: "Deadline for waking a suspended workspace before failing the workflow run or routine fire fast. Read per run/fire."},
 
 		// Triggers (Epic 64)
 		{Key: "triggers.maxPerUser", Tier: 2, Type: TypeInt, Default: 20, Min: intPtr(0), Max: intPtr(1000), Category: "Triggers", Label: "Max Triggers Per User", Description: "Maximum triggers a single user can own (0 = unlimited)"},
 		{Key: "triggers.maxPerOrg", Tier: 2, Type: TypeInt, Default: 100, Min: intPtr(0), Max: intPtr(100000), Category: "Triggers", Label: "Max Triggers Per Org", Description: "Maximum triggers per org (0 = unlimited)"},
-		{Key: "triggers.cronMinIntervalSec", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(10), Max: intPtr(86400), Category: "Triggers", Label: "Cron Min Interval (sec)", Description: "Floor on cron interval (anti-abuse)"},
-		{Key: "triggers.webhookRateLimitPerSec", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(1000), Category: "Triggers", Label: "Webhook Rate Limit (per sec)", Description: "Default per-webhook token-bucket rate"},
+		{Key: "triggers.cronMinIntervalSec", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(10), Max: intPtr(86400), Category: "Triggers", Label: "Cron Min Interval (sec)", Description: "Minimum gap between two fires of a cron trigger; a schedule that fires more often is rejected (400) at create/update. Existing triggers are not re-checked."},
+		{Key: "triggers.webhookRateLimitPerSec", Tier: 2, Type: TypeInt, Default: 10, Min: intPtr(1), Max: intPtr(1000), Category: "Triggers", Label: "Webhook Rate Limit (per sec)", Description: "Per-webhook token-bucket refill rate (burst = 2× rate) per API replica; deliveries over it get 429. Read per delivery."},
 
 		// Dev Preview (Epic 66). Registered in KnownKeys by US-66.5 but
 		// missing here, which made every consumer unreachable: no admin UI
 		// section (schema-driven), a boot-time GetBool index-miss error that
 		// app.go swallowed (hard-disable), and Set rejecting the key (no
 		// remediation). Defaults mirror registry.go (issue #946).
-		{Key: "devPreview.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Dev Preview", Label: "Enable Dev Preview", Description: "ON: workspaces that also enable Dev Preview in their own settings can serve live previews of in-workspace dev servers. OFF: every preview URL returns 503 platform-wide. Takes effect after an API restart."},
-		{Key: "devPreview.maxResponseBytes", Tier: 2, Type: TypeInt, Default: 52428800, Min: intPtr(1024), Max: intPtr(1073741824), Category: "Dev Preview", Label: "Max Response (bytes)", Description: "Per-response body cap on the dev-preview proxy (default 50 MiB)"},
-		{Key: "devPreview.maxConnsPerWorkspace", Tier: 2, Type: TypeInt, Default: 50, Min: intPtr(1), Max: intPtr(1000), Category: "Dev Preview", Label: "Max Conns Per Workspace", Description: "Concurrent dev-preview connections per workspace (separate from the agent-session budget)"},
+		{Key: "devPreview.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Dev Preview", Label: "Enable Dev Preview", Description: "ON: workspaces that also enable Dev Preview in their own settings can serve live previews of in-workspace dev servers. OFF: every preview URL returns 503 platform-wide. Takes effect after an API restart.", RequiresRestart: true},
+		{Key: "devPreview.maxResponseBytes", Tier: 2, Type: TypeInt, Default: 52428800, Min: intPtr(1024), Max: intPtr(1073741824), Category: "Dev Preview", Label: "Max Response (bytes)", Description: "Per-response body cap on the dev-preview proxy (default 50 MiB). Takes effect after an API restart.", RequiresRestart: true},
+		{Key: "devPreview.maxConnsPerWorkspace", Tier: 2, Type: TypeInt, Default: 50, Min: intPtr(1), Max: intPtr(1000), Category: "Dev Preview", Label: "Max Conns Per Workspace", Description: "Concurrent dev-preview connections per workspace (separate from the agent-session budget). Takes effect after an API restart.", RequiresRestart: true},
 
 		// Uploads (S8, settings audit F22 / 05 §4 X11): formerly the
 		// UPLOAD_MAX_BYTES / UPLOAD_TIMEOUT_MS env pair, duplicated on the
@@ -287,7 +320,7 @@ func InstanceSettings() []SettingDef {
 		// cannot be withdrawn); add "pi" when the second harness is
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
-		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled. Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
+		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode", "pi"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled; pi is enabled by default. An enabled harness is offered only if this deployment's controller can build it (pi needs the agentd sidecar topology and its overlay image). Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
 	}
 }
 

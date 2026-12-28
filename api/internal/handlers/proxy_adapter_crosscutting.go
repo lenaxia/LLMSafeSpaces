@@ -234,3 +234,10 @@ func (h *ProxyHandler) recordActivityIfTracked(workspaceID string) {
 		h.activityTracker.Record(workspaceID)
 	}
 }
+
+// RecordActivity records human activity on a workspace from a non-proxy
+// surface (the web terminal, authenticated dev-preview; settings audit S3).
+// A no-op until Start has created the tracker.
+func (h *ProxyHandler) RecordActivity(workspaceID string) {
+	h.recordActivityIfTracked(workspaceID)
+}

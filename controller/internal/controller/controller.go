@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, providerDeadlines workspace.ProviderDeadlineConfig) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, idleSuspendMaxDeferral time.Duration, providerDeadlines workspace.ProviderDeadlineConfig) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -118,6 +118,7 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		InferenceRelayURL:          inferenceRelayURL,
 		OrgStatusClient:            orgStatusClient,
 		BoardPendingClient:         boardPendingClient,
+		IdleSuspendMaxDeferral:     idleSuspendMaxDeferral,
 		DefaultRuntimeClass:        defaultRuntimeClass,
 		APIServiceURL:              apiServiceURL,
 		APIPublicURL:               apiPublicURL,

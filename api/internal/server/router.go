@@ -197,6 +197,11 @@ type RouterConfig struct {
 	// US-44.11: force-abort a workspace session stuck in activeSess after the
 	// workspace pod was deleted/unreachable.
 	AdminSessionHandler *handlers.AdminSessionHandler
+	// AdminWorkspaceDefaultsHandler serves the admin-only
+	// POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3:
+	// re-stamp current auto-suspend/TTL/CPU/memory defaults onto existing
+	// workspaces). Optional — nil leaves the route unmounted.
+	AdminWorkspaceDefaultsHandler *handlers.AdminWorkspaceDefaultsHandler
 
 	// PlatformAdminHandler handles platform-admin org/user suspension
 	// endpoints (US-43.19, D19/D20). Mounted behind AuthMiddleware + AdminGuard.
@@ -227,7 +232,7 @@ type RouterConfig struct {
 	// cluster-internal GET
 	// /api/v1/internal/workspaces/:workspaceID/board-pending endpoint the
 	// controller polls to drive the idle-suspend BOARD VETO
-	// (tsk-fuzzy-whistle-recants): pending non-terminal rows veto the
+	// (tsk-fuzzy-whistle-recants): pending board rows veto the
 	// AUTOMATIC idle-suspend. Same auth contract as
 	// InternalOrgStatusHandler (mandatory X-Internal-Token, fail-closed 403
 	// when unset). Returns pending-work counts only — never secrets, never
@@ -816,13 +821,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		platformInfo.GET("", cfg.PlatformInfoHandler.GetPlatformInfo)
 	}
 
-	// Admin session recovery routes (US-44.11)
-	if cfg.AdminSessionHandler != nil {
-		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
-		adminSessions.Use(services.GetAuth().AuthMiddleware())
-		adminSessions.Use(middleware.AdminGuard())
-		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
-	}
+	registerAdminWorkspaceRoutes(router, services, cfg)
 
 	// US-69.13: the authority flip gate (park / unpark / in-flight).
 	if cfg.AuthorityFlipHandler != nil {
@@ -2176,6 +2175,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
@@ -2308,6 +2311,27 @@ func registerHarnessCatalogRoute(router *gin.Engine, services interfaces.Service
 	harnesses := router.Group("/api/v1/harnesses")
 	harnesses.Use(services.GetAuth().AuthMiddleware())
 	harnesses.GET("", h.List)
+}
+
+// registerAdminWorkspaceRoutes mounts the admin-only /api/v1/admin/workspaces
+// surface (both behind AuthMiddleware + AdminGuard; nil handlers stay
+// unmounted):
+//   - US-44.11 session recovery: POST /:workspaceId/sessions/:sessionId/force-abort
+//   - settings audit S2 / F3: POST /apply-defaults — re-stamp the current
+//     auto-suspend/TTL/CPU/memory defaults onto existing workspaces.
+func registerAdminWorkspaceRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig) {
+	if cfg.AdminSessionHandler != nil {
+		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
+		adminSessions.Use(services.GetAuth().AuthMiddleware())
+		adminSessions.Use(middleware.AdminGuard())
+		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
+	}
+	if cfg.AdminWorkspaceDefaultsHandler != nil {
+		adminWorkspaces := router.Group("/api/v1/admin/workspaces")
+		adminWorkspaces.Use(services.GetAuth().AuthMiddleware())
+		adminWorkspaces.Use(middleware.AdminGuard())
+		adminWorkspaces.POST("/apply-defaults", cfg.AdminWorkspaceDefaultsHandler.ApplyDefaults)
+	}
 }
 
 // registerSettingsRoutes adds admin and user settings routes.
@@ -2702,7 +2726,8 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())

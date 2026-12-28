@@ -5,12 +5,13 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 98,769 distinct | 13 safety invariants + 6 transition-safety properties + 1 liveness property |
+| `SprintBoard.tla` | 193,089 distinct | 15 safety invariants + 8 transition-safety properties + 1 liveness property; 2 counterexample regressions (`NEG_EventWait*.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
-| `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
+| `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 190,507 distinct | 7 safety invariants + 1 action property + 4 liveness properties (design 0081, amended, with the PR-3 window fixes and the #2585 provider deadline, against a provider that may never answer); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_NoTurnDeadline`) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 
 Run them:
 
@@ -22,6 +23,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnL
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -57,7 +59,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 98,769 | 128,000 | 100,000 |
+  | `MC_SprintBoard` | 193,089 | 251,000 | 200,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -66,6 +68,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_HarnessOffer` | 241 | 320 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -81,7 +84,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 50,005,
+    exists to prevent (~2× the current prune count: SprintBoard 99,086,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -366,6 +369,60 @@ before the ladder runs, so the wedge arm never sees it. For the same
 reason `StuckIsWedgeable` (IC-WL3) now assumes `~pressured`. Outside
 backpressure, detection is unchanged.
 
+### The typed event-wait hold (2026-12-27, IC-EW)
+
+The incident: `tsk-suave-textile-paints` declared
+`board_wait{waitOn:event, condition:ci_green(2579)}` after pushing, CI sat
+pending for 4h+ in a saturated runner queue, and the reconciler escalated
+`stuck_turn` twice ("tool activity but no board advance for … (the 4h0m0s
+advance-lapse bound)"). The event-wait was a full ladder citizen: the lapse
+nudged, the tool answer past the advance-lapse bound took the F4 rule's
+stuck_turn arm (v2: the #2554 veto's busy cap). The fix
+(`pkg/board/event_wait_hold.go`) holds an ACTIVE event-wait's lease before
+the ladder, bounded by `EngineConfig.EventWaitMax` (default 24h) — past it the
+wait escalates "wait expired" (the owner question, claim held).
+
+- **`waitUntil` / `escalated`** — the declared wait's deadline (`now +
+  MaxWait` at `DeclareEventWait`; 0 = none) and the owner-question park
+  (pending_input, origin stuck_turn). Every claim clear resets both
+  (`ToReview` — the worker's advance; `Tick`'s clear; `Wedge`; `Resume`'s
+  reap). `EventFires` (the condition resolves) and `OwnerResolve` (the
+  owner answers) are the environment's exits.
+- **`StuckTurn(s)`** — the stuck_turn arms, collapsed: a lease-due working
+  implementer claim may be parked (the model carries no progress clock, so
+  the advance-lapse bound is nondeterminism). `WaitExpire(s)` — the bound's
+  terminus on a lease-due expired wait.
+- **The hold** — `Sheltered(s)` (armed by `EventWaitHold`, bounded by
+  `EventWaitBounded`) is a conjunct of `Cleared`, `Wedge` and `StuckTurn`,
+  the model of the arm running before the ladder. Parked rows are not
+  victims (`~escalated[s]` in `Cleared`/`Wedge`/`StuckTurn`).
+- **Composition with backpressure** — the pressure hold runs first in
+  production (a pressured victim never reaches the wait arm); in the model
+  both are conjuncts of the same predicates, and `WaitExpire` is gated on
+  `~pressured`. `PressureAgingResumes` and `StuckIsWedgeable` gain
+  `~escalated[s] /\ ~Sheltered(s)` in their antecedents (the two other
+  renew-in-place classes); `EventWaitAgingResumes` pins the wait's own
+  aging.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `EventWaitWellFormed` | invariant | **IC-EW0**: a wait / a park lives only on a live implementer claim of an in_progress row; the deadline never exceeds `now + MaxWait`; never both waiting and parked |
+| `NoEscalationWhileWaitingOnEvent` | transition property | **IC-EW1** (the incident): while the wait is ACTIVE no step parks the row (stuck_turn), fails it (wedge), or lapses its claim (the sweep's clear). The worker's own advance and the resume-time reap of a dead session stay open |
+| `EventWaitExpiryEscalates` | invariant | **IC-EW2**: a lease-due expired wait can always be escalated "wait expired" (outside the suspension/pressure freezes) — the bound still escalates |
+| `EventWaitAgingResumes` | transition property | **IC-EW3**: the hold is wait-scoped — a lapsed non-working claim whose wait is not active is cleared by the next sweep, never renewed by the hold |
+
+Born-red, lane-enforced (`negatives.tsv`): `NEG_EventWaitNoHold`
+(`EventWaitHold = FALSE`) violates `NoEscalationWhileWaitingOnEvent`;
+`NEG_EventWaitUnbounded` (`EventWaitBounded = FALSE`) violates
+`EventWaitExpiryEscalates` (traces in the NEG table below).
+
+Coverage (193,089 distinct, depth 30): `DeclareEventWait` 5,877:21,120 ·
+`StuckTurn` 620:1,926 · `WaitExpire` 1,034:3,996 · `EventFires` 0:84,924 and
+`OwnerResolve` 0:12,204 (each lands on a state reachable otherwise — the
+never-declared / never-parked twin — so they add no fingerprints; they are
+evaluated everywhere and keep the exits honest). `PressureClear` stays
+0:64,398 as before.
+
 ### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
 
 `EngineClaim` 534:2,332 · `Heartbeat` 336:7,992 · `ToReview` 525:7,992 ·
@@ -555,7 +612,10 @@ platform-side cause-class-to-policy map (#2335's delta — the charter's
   the window;
 - **persistent** (exhaustion recurring after a cooldown episode),
   **unresolvable** (a bad model/config id), and **unknown** (everything else —
-  the bare quota-429, the 5xx, the silent empty completion) → the
+  the bare quota-429, the 5xx, the silent empty completion, and a provider
+  POLICY refusal even when a 429/retry-after shape wraps it: the
+  `refusal429` verbatim, pinned by `PolicyRefusalNeverRetried`, red under
+  mutation M7 that maps it retryable — 2026-12-27 aacdc929) → the
   **escalation park** — pending_input with the typed
   `provider/generation unhealthy: <cause>` condition, the claim lifecycle
   SUSPENDED (attempts stop burning).
@@ -1127,6 +1187,8 @@ property it pins).
 | `NEG_NoVerifyGate` | `PublishedIsMultiArch` | `VerifyGate = FALSE` (Poll shape, FaultyProvider) | StartDispatch → DispatchCall → Commit → **FaultyMerge** (nothing pushed, success reported) → PollStatus: published with no complete index | the multi-arch check is the core's, never the provider's (§3.11) |
 | `NEG_Unguarded` | `TerminalAbsorbing` | `Guarded = FALSE` (Push shape, honest provider) — today's `TransitionBuildSucceeded`, `database/imagefactory.go:931-950` | StartDispatch → DispatchCall → Commit → **Cancel** → BackendFail → SendCallback → **Deliver(b1,"failed")**: the cancelled row moves | every transition is one guarded UPDATE (§3.5 step 4) |
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
+| `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
+| `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_NoTurnDeadline` (`TurnLifecycle`) | `GenerationBounded` | `Deadline = FALSE` (the lane protocol otherwise) | Prompt → **the provider never answers** → the turn stays in `gen` forever, BUSY | #2585 / S4 J4b reproduced: the platform renders the provider deadlines into every harness provider block |
 
@@ -1205,6 +1267,60 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## HarnessOffer.tla — offer only what the controller can build
+
+The formal leg of tsk-crimson-tanker-endures (owner directive 2026-12-28:
+"pi harnesses supported by default"). The failure it retires is "offered
+but unbuildable". pi was in `harness.enabled` while the controller ran the
+single-container topology, so the API offered pi and accepted the bind.
+The controller then refused the pod build: `validateWorkspaceHarness`
+requires the agentd sidecar topology for pi. The workspace stayed bound
+for life to a harness the deployment could not build.
+
+The fixed protocol (#2660): the controller publishes its build verdicts
+(the `llmsafespaces-controller-harnesses` ConfigMap, from the same
+`harnessBuildError` its pod build uses) and the API reads them. The offer is enabled ∩ deliverable. A
+bind to an undeliverable harness (create, `PUT /harness`, first session) is
+refused at the API with the typed 422 `workspace_harness_unbuildable`. The unset
+default is `{opencode, pi}`.
+
+The constant `ApiChecksDeliverability` selects the code. `TRUE` is the fix
+(`MC_HarnessOffer.cfg`). `FALSE` is the pre-fix API: offer = enabled, and a
+bind is admitted on enablement alone. `NEG_HarnessOfferNoDeliverability.cfg`
+runs `FALSE` and must keep failing `NoOfferedButUnbuildable` (lane-enforced,
+`negatives.tsv`).
+
+| Property | The production discipline it pins |
+|---|---|
+| `NoOfferedButUnbuildable` | No workspace is accepted and then refused by the controller. **The invariant the incident broke.** |
+| `OfferDeliverable` | The offer (`EnabledHarnesses`, the catalog's `enabled`) never contains an undeliverable harness. |
+| `WithheldIsUndeliverable` | An enabled harness missing from the offer is exactly an undeliverable one. The catalog lists it with its reason, so the omission is never silent. |
+| `DefaultOffersDeliverablePi` | With the setting untouched, pi is offered wherever the deployment can deliver it. No operator action is needed. |
+| `OpencodeLocked` | opencode stays enabled through every operator write. |
+| `AcceptedRuns` (liveness, WF on Build) | Every accepted workspace is built and runs. |
+
+**State space:** two workspaces. The topology (sidecar on/off, pi overlay
+image present) is chosen at Init and fixed for the run, because the API and
+the controller share one verdict set (the API's fail-open on an absent
+ConfigMap is not modelled; the pi e2e lane's P0 requires the ConfigMap). The operator toggles pi freely.
+Clients may ask for any harness, offered or not, because the API is not
+the picker. **241 distinct / 320 max_distinct / 100 max_prunes.** The
+constraint prunes nothing.
+
+**The counterexample regression** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_HarnessOfferNoDeliverability` | `NoOfferedButUnbuildable` | `ApiChecksDeliverability = FALSE`: the pre-fix API (offer = enabled, bind on enablement only) | Init (single-container, pi enabled by default) → **Request(w, pi)**, accepted → **Build(w)**, refused by the controller |
+
+**Born-red mutations.** Each was a scratch copy and none is committed:
+
+| Mutation | Deleted discipline | Violated property |
+|---|---|---|
+| **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
+| **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
+| **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
 
 ## Scope notes
 
