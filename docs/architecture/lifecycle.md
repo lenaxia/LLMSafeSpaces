@@ -204,7 +204,9 @@ When `autoSuspend.enabled: true` (default), the controller watches for idle peri
 
 Activity is recorded by the proxy handler on each proxied request and flushed to the `llmsafespaces.dev/last-activity-at` annotation at most once per 60s (batched, `RetryOnConflict` with 3-attempt backoff, strategic merge patch on only the annotation to minimize conflict surface).
 
-If `ttlSecondsAfterSuspended > 0`, the reconciler also requeues for suspended workspaces and transitions to `Terminating` when the TTL expires — automatic garbage collection of stale workspaces.
+If `ttlSecondsAfterSuspended > 0`, the reconciler also requeues for suspended workspaces and transitions to `Terminating` when the TTL expires. `Terminating` deletes the PVC, so this permanently deletes the workspace's files. The deletion is held while the board still reports pending work targeting the workspace, and also while the board cannot be reached: the controller records a `TTLDeletionDeferred` condition and a Warning Event, then re-checks every 5 minutes (`controller/internal/workspace/ttl_board_gate.go`).
+
+`spec.autoSuspend` and `spec.ttlSecondsAfterSuspended` are copied from the instance settings `workspace.autoSuspend.*` and `workspace.ttlDaysAfterSuspended` when a workspace is created. A later settings change reaches existing workspaces only when an admin runs **Apply defaults** (`POST /api/v1/admin/workspaces/apply-defaults`). That action also re-stamps the four `defaultResources` values (guaranteed `cpu`/`memory` and maximum `cpuLimit`/`memoryLimit`, validated together first), which take effect at the workspace's next pod start; a workspace resized per-workspace (`llmsafespaces.dev/custom-resources`) keeps its resources, as with Refresh compute. `autoSuspend.enabled` is serialized without `omitempty`, so an explicit `false` survives the CRD's `default: true`.
 
 ## Org-level suspension (D20)
 

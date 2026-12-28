@@ -105,7 +105,17 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // derived limit. New keys + property changes; admin UI schema cache must
 // refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 21
+// Bumped to 22 (2026-12-27, settings audit S2, tsk-gusty-shanty-upholds;
+// rebased over the explicit-limits bump to 21):
+// the workspace.autoSuspend.{enabled,idleTimeoutMinutes} and
+// workspace.ttlDaysAfterSuspended descriptions now state they are
+// create-time defaults reached by existing workspaces only through the
+// admin apply-defaults action (POST /admin/workspaces/apply-defaults),
+// and the TTL key states it deletes the workspace volume (label renamed
+// "Delete After Suspend (days)"). Schema response content changed; admin
+// UI schema caches must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 22
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -207,9 +217,9 @@ func InstanceSettings() []SettingDef {
 		{Key: "workspace.defaultResources.memoryLimit", Tier: 2, Type: TypeString, Default: "16Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Maximum memory", Description: "Maximum memory — what a workspace can use before the OOM killer (Kubernetes limit). Must be >= Guaranteed memory. Also sizes the Go build cache (maximum ÷ 4, at most 8Gi)."},
 
 		// Auto-Suspend
-		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Global auto-suspend"},
-		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Idle timeout before auto-suspend"},
-		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "TTL After Suspend (days)", Description: "Auto-delete after suspend (0 = never)"},
+		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Suspend a workspace's pod after the idle timeout (its files are kept). Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Minutes without user activity before auto-suspend. Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "Delete After Suspend (days)", Description: "Days after a workspace is suspended before the platform deletes the workspace volume (all its files, permanently); held while board work still targets the workspace. 0 = never. Default for new workspaces; use Apply defaults for existing ones."},
 
 		// Credentials
 		{Key: "credentials.autoProvision", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Auto-Provision", Description: "Auto-copy default credential set to new workspaces"},

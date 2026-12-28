@@ -1547,6 +1547,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	} else {
 		adminSessionHandler = handlers.NewAdminSessionHandler(proxyHandler, nil, log)
 	}
+	adminWorkspaceDefaultsHandler := newAdminWorkspaceDefaultsHandler(svc, log)
 
 	var checkoutProvider billing.CheckoutProvider
 	var webhookHandler *handlers.StripeWebhookHandler
@@ -2684,6 +2685,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		RelayAdminHandler:               relayAdminHandler,
 		PlatformInfoHandler:             platformInfoHandler,
 		AdminSessionHandler:             adminSessionHandler,
+		AdminWorkspaceDefaultsHandler:   adminWorkspaceDefaultsHandler,
 		AuthorityFlipHandler:            handlers.NewAuthorityFlipHandler(proxyHandler, log),
 		PlatformAdminHandler:            platformAdminHandler,
 		InternalOrgStatusHandler:        internalOrgStatusHandler,
