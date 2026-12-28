@@ -36,7 +36,7 @@ static_re='^api/internal/app/|^pkg/secrets/|^pkg/workflows/|^pkg/board/|^api/int
 # The Postgres-backed store packages this lane runs integration suites
 # for, plus the raw drivers. A handler importing one of them calls a PG
 # store (directly or through that package's store type).
-pg_import_re='"github\.com/lenaxia/llmsafespaces/(pkg/(secrets|board|workflows)|api/internal/services/(database|passkey|sessionindex|usagestream)|api/internal/imagefactory/buildsvc)(/[^"]*)?"|"github\.com/jackc/pgx/v5(/[^"]*)?"|"database/sql"'
+pg_import_re='"github\.com/lenaxia/llmsafespaces/(pkg/(secrets|board|workflows)|api/internal/services/(database|passkey|sessionindex|usagestream)|api/internal/imagefactory/buildsvc)(/[^"]*)?"|"github\.com/jackc/pgx/v5(/[^"]*)?"|"database/sql(/[^"]*)?"'
 
 files=$(cat)
 if [[ -z "${files//[[:space:]]/}" ]]; then
