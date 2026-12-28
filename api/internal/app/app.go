@@ -476,7 +476,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// namespace LimitRange would refuse at pod create.
 		if cs := k8sClient.Clientset(); cs != nil {
 			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+			// 2026-12-27 57d76dfa: never offer, enable, or bind a harness
+			// the controller reports it cannot build.
+			wsSvc.SetHarnessBuildabilityReader(workspace.ClientsetHarnessBuildabilityReader(cs))
 		}
+		instanceSettings.SetValueValidator(settings.KeyHarnessEnabled.Name(), wsSvc.HarnessEnabledValidator())
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
