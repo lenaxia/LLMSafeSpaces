@@ -252,11 +252,11 @@ func (e *Engine) offlineConvert(ctx context.Context, db *sql.DB, path string, re
 		return DBGC{Action: "skipped_previous_failure", Detail: "the conversion VACUUM already failed in this process; not retried before every spawn"}
 	}
 	size := fileSize(path) + fileSize(path+"-wal")
-	if size > DefaultOfflineVacuumMaxBytes {
+	if size > e.cfg.OfflineVacuumMaxBytes {
 		return DBGC{Action: "skipped_size", Detail: fmt.Sprintf("%d bytes exceeds the bounded offline VACUUM", size)}
 	}
 	// VACUUM writes a full copy (temp file + WAL): demand 2x + slack.
-	if free := e.cfg.FreeBytes(filepath.Dir(path)); free < 2*size+(64<<20) {
+	if free := e.cfg.FreeBytes(filepath.Dir(path)); free < offlineVacuumFreeNeeded(size) {
 		return DBGC{Action: "skipped_disk", Detail: fmt.Sprintf("free %d bytes < 2x db size %d", free, size)}
 	}
 	vctx, cancel := context.WithTimeout(ctx, e.cfg.OfflineVacuumTimeout)
@@ -272,6 +272,11 @@ func (e *Engine) offlineConvert(ctx context.Context, db *sql.DB, path string, re
 	_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 	return DBGC{Action: "vacuum", Detail: fmt.Sprintf("converted auto_vacuum %s→incremental, reclaimed %d free pages", rep.AutoVacuum, rep.FreelistPages)}
 }
+
+// offlineVacuumFreeNeeded is the free space the conversion VACUUM
+// demands for a db (+wal) of size bytes: a full copy (temp file + WAL),
+// so 2x plus 64 MiB slack.
+func offlineVacuumFreeNeeded(size int64) int64 { return 2*size + (64 << 20) }
 
 // ProcHoldsOpen reports whether any process (other than this one) has
 // one of paths open, by scanning /proc/*/fd. Fails CLOSED: when /proc

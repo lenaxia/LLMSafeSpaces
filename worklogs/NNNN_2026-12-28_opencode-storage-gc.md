@@ -97,3 +97,15 @@ stores.
   - the pre-spawn VACUUM;
   - the metrics;
   - the parity gate (both harnesses wire the engine).
+
+## Review r0 follow-up
+
+- The offline VACUUM's size bound is now a `Config` field
+  (`OfflineVacuumMaxBytes`, default 2 GiB), alongside its sibling bounds.
+  The free-space demand is one helper, `offlineVacuumFreeNeeded`.
+- `TestGC_OfflineConvertResourceGuards` pins `skipped_disk` (full disk, and
+  one byte short of 2x+64 MiB) and `skipped_size` (one byte over the bound,
+  and checked before disk). Each refusal leaves the file and `auto_vacuum`
+  untouched. Exactly at both bounds the conversion runs.
+- Mutations tried, all red: `>`→`>=` on the size bound; the disk demand
+  weakened to 1x; the size bound reverted to the const.

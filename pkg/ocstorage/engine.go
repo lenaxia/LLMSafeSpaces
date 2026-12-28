@@ -71,6 +71,9 @@ type Config struct {
 	// OfflineVacuumMinFree / OfflineVacuumTimeout bound the offline pass.
 	OfflineVacuumMinFree int64
 	OfflineVacuumTimeout time.Duration
+	// OfflineVacuumMaxBytes skips the offline conversion for a db (+wal)
+	// larger than this (<=0: DefaultOfflineVacuumMaxBytes).
+	OfflineVacuumMaxBytes int64
 }
 
 // Engine runs report and GC passes. Safe for concurrent use; passes
@@ -113,6 +116,9 @@ func New(cfg Config) *Engine {
 	}
 	if cfg.OfflineVacuumTimeout <= 0 {
 		cfg.OfflineVacuumTimeout = DefaultOfflineVacuumTimeout
+	}
+	if cfg.OfflineVacuumMaxBytes <= 0 {
+		cfg.OfflineVacuumMaxBytes = DefaultOfflineVacuumMaxBytes
 	}
 	return &Engine{cfg: cfg, convertFailed: map[string]bool{}}
 }

@@ -320,6 +320,75 @@ func TestGC_DatabaseOnlineDefersOfflineConverts(t *testing.T) {
 	assert.Less(t, fileSize(dbPath), grown/4, "online incremental vacuum returns the freed pages")
 }
 
+// The offline conversion's resource guards (review r0
+// offline-vacuum-guard-untested): a VACUUM writes a full copy of the
+// file, so it is refused on a db (+wal) above the size bound and on a
+// filesystem without 2x + 64 MiB free — and neither refusal touches the
+// file. The exact boundaries pass, pinning the comparisons' direction.
+func TestGC_OfflineConvertResourceGuards(t *testing.T) {
+	f := newFixture(t, "v2")
+	f.exec("INSERT INTO session_v2 VALUES ('keep', 'p', '/d', 't')")
+	bloat(t, f, 2000)
+	require.NoError(t, f.db.Close())
+	dbPath := filepath.Join(f.data, "opencode.db")
+	size := fileSize(dbPath) + fileSize(dbPath+"-wal")
+	require.Greater(t, size, int64(4<<20))
+	need := offlineVacuumFreeNeeded(size)
+	assert.Equal(t, 2*size+(64<<20), need)
+
+	notHeld := func([]string) bool { return false }
+	engine := func(maxBytes, free int64) *Engine {
+		return New(Config{
+			DataDir:               f.data,
+			FilesOpen:             notHeld,
+			OfflineVacuumMaxBytes: maxBytes,
+			FreeBytes: func(p string) int64 {
+				assert.Equal(t, f.data, p, "free space is measured on the db's filesystem")
+				return free
+			},
+		})
+	}
+	autoVacuum := func() int {
+		db, err := sql.Open("sqlite", "file:"+dbPath)
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		var av int
+		require.NoError(t, db.QueryRow("PRAGMA auto_vacuum").Scan(&av))
+		return av
+	}
+
+	for _, tc := range []struct {
+		name     string
+		maxBytes int64
+		free     int64
+		want     string
+	}{
+		{"full disk", 1 << 40, 0, "skipped_disk"},
+		{"one byte short of 2x+slack", 1 << 40, need - 1, "skipped_disk"},
+		{"db one byte over the size bound", size - 1, 1 << 50, "skipped_size"},
+		{"size bound checked before disk", size - 1, 0, "skipped_size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := engine(tc.maxBytes, tc.free).GC(context.Background(), GCOptions{Offline: true, SkipOutputs: true})
+			require.NoError(t, err)
+			require.Len(t, res.Databases, 1)
+			assert.Equal(t, tc.want, res.Databases[0].Action, res.Databases[0].Detail)
+			assert.Equal(t, size, fileSize(dbPath)+fileSize(dbPath+"-wal"), "a refused conversion leaves the file untouched")
+			assert.Equal(t, 0, autoVacuum(), "a refused conversion never switches auto_vacuum")
+		})
+	}
+
+	// The defaults fill an unset bound (the zero Config is not "no limit").
+	assert.EqualValues(t, DefaultOfflineVacuumMaxBytes, New(Config{DataDir: f.data}).cfg.OfflineVacuumMaxBytes)
+
+	// Exactly at both bounds: the conversion runs.
+	res, err := engine(size, need).GC(context.Background(), GCOptions{Offline: true, SkipOutputs: true})
+	require.NoError(t, err)
+	assert.Equal(t, "vacuum", res.Databases[0].Action, res.Databases[0].Detail)
+	assert.Less(t, fileSize(dbPath), size/4)
+	assert.Equal(t, 2, autoVacuum())
+}
+
 func TestReport_ShapeHasSizesNoContents(t *testing.T) {
 	f := newFixture(t, "v2")
 	f.exec("INSERT INTO credential VALUES ('c1', 'sk-live-SECRET-VALUE')")
