@@ -57,6 +57,36 @@ func TestSuspending_PodDeleteFailurePropagatesAndHeals(t *testing.T) {
 	assert.False(t, podExists(t, r, pod.Name))
 }
 
+// LC1 (B-G4): suspendFromPreActive (Spec.Suspend on a Pending/Creating
+// CR) must not commit Suspended when the pod delete fails; the phase
+// stays pre-Active and the next pass heals it.
+func TestPreActiveSuspend_PodDeleteFailurePropagatesAndHeals(t *testing.T) {
+	for _, phase := range []v1.WorkspacePhase{v1.WorkspacePhasePending, v1.WorkspacePhaseCreating} {
+		t.Run(string(phase), func(t *testing.T) {
+			ws := makeWorkspace("ws-lc1-pre-"+string(phase), "default", phase)
+			suspend := true
+			ws.Spec.Suspend = &suspend
+			pod := makeRunningPod(podName(ws.Name, string(ws.UID)), "default", "127.0.0.1")
+			f, calls := failFirstPodDelete(1)
+			r, _ := reconcilerWithInterceptor(t, f, ws, pod)
+
+			_, err := r.Reconcile(context.Background(), reqFor(ws.Name, "default"))
+			require.Error(t, err)
+			assert.Equal(t, 1, *calls)
+			got := &v1.Workspace{}
+			require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: ws.Name, Namespace: "default"}, got))
+			assert.Equal(t, phase, got.Status.Phase, "a failed pod delete must not advance to Suspended")
+			assert.True(t, podExists(t, r, pod.Name))
+
+			_, err = r.Reconcile(context.Background(), reqFor(ws.Name, "default"))
+			require.NoError(t, err)
+			require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: ws.Name, Namespace: "default"}, got))
+			assert.Equal(t, v1.WorkspacePhaseSuspended, got.Status.Phase)
+			assert.False(t, podExists(t, r, pod.Name))
+		})
+	}
+}
+
 // LC1 (B-G4, NoOrphanPod): a pod under a Suspended CR is deleted.
 func TestSuspended_DeletesOrphanPod(t *testing.T) {
 	ws := makeWorkspace("ws-lc1-orphan", "default", v1.WorkspacePhaseSuspended)

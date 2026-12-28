@@ -2,16 +2,15 @@
 
 2026-12-28 · branch `fix/lc1-orphan-pod-irsa` · tsk-profound-milestone-dines
 
-Consolidation design (session-antientropy 02 §1 row 6b/7, §3.2 Lifecycle
-`NoOrphanPod`, §4 wave 1). Closes B-G4 and B-G10.
+Consolidation design LC1 (an out-of-repo anti-entropy design working doc,
+§1 rows 6b/7, §4 wave 1; board story above). Closes B-G4 and B-G10.
 
 ## Problem
 
 - **B-G4.** `handleSuspending` called `deletePodByName`, which dropped the
   delete error, then committed `Suspended`. A failed delete left a running
   pod (an invisible agent holding the RWO PVC) under a Suspended CR, and
-  `handleSuspended` never looked for a pod again. This is
-  `NEG_SuspendIgnoresPodDelete` in the Lifecycle model.
+  `handleSuspended` never looked for a pod again.
 - **B-G10.** `ensureWorkspaceServiceAccount` returned early when the SA
   existed, so a changed `BedrockInvokeRoleArn` (or one set after install)
   never reached existing workspaces' SAs, and the EKS webhook kept
@@ -33,8 +32,11 @@ Consolidation design (session-antientropy 02 §1 row 6b/7, §3.2 Lifecycle
   existing SA converges on its next reconcile. A non-NotFound Get error is
   returned instead of falling through to Create.
 
-The protocol is the one the Lifecycle plane already models (the
-`ScanTombstoned` defense on); no model change.
+Formal models: the workspace-suspend lifecycle is not one of the
+TLA+-owned disciplines in `spec/tla/` (`models.tsv` carries no
+workspace-suspend model), so no in-repo model changes. The invariant
+enforced here — a Suspended CR has no live pod — is checked by the tests
+below.
 
 ## Tests
 
@@ -43,5 +45,11 @@ The protocol is the one the Lifecycle plane already models (the
   Suspended is deleted; an ARN change and an ARN clear converge an existing
   SA on the next reconcile.
 - unit: `suspend_orphan_pod_test.go`, `bootstrap_sa_test.go`
-  (`Converges*`). Reverting the suspend fix makes the three suspend unit
-  tests fail.
+  (`Converges*`), plus `TestPreActiveSuspend_PodDeleteFailurePropagatesAndHeals`
+  (Pending and Creating). Reverting the suspend fix makes the three suspend unit
+  tests fail; reverting the `suspendFromPreActive` half makes both pre-Active
+  subtests fail ("An error is expected but got nil").
+- `TestUpgrade_DeletionPathInventory` now matches `deletePodByNameErr`
+  too (the wrapper `deletePodByName` excluded), and classifies
+  `deleteOrphanPodUnderSuspended` (CR already Suspended, so the suspend's
+  #1507 grace already ran; no drain).
