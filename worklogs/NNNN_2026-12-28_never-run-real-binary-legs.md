@@ -18,8 +18,10 @@ Give the real-opencode `//go:build integration` tests that no workflow `go test 
 - The fake-fast readiness and wedge-retry pins get their own ungated step (review round 0). If they shared the `PIN_IS_2X` gate, a 1.x pin would silently unselect them again.
 - The V1-wire legs ride the frozen V1 floor, not the Dockerfile pin, because they speak the V1 routes. They retire with the mixed-fleet window, together with the #1722 leg.
 
+- The V1-wire step uses `-skip` for `TestLoopbackL2_BusyMessageDeliversAtBoundary` and `TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts`. On 1.18.35 both fail with "turn one never completed", 2 of 2 attempts (run 52328153011, jobs 161882811921 and 161957548131), while the other 7 L2 tests pass. They passed on 1.18.10 and 1.18.15. A real-binary behaviour finding is not something a coverage PR should hide or "fix" in the test, so it is tracked in #2679 and the S6 guard (#2668) allowlists the two tests with that reference.
+
 ## Blockers
-None.
+None for this PR. #2679 tracks the 1.18.35 boundary-delivery failure.
 
 ## Tests Run
 - Locally, without `OPENCODE_BINARY`: `go test -tags=integration -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/` gives 7 PASS.
