@@ -75,10 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unbuildable on such a controller; withdraw pi
   (`harness_enabled_set ["opencode"]`) before rolling back past it.
 - **The first-session harness picker names an enabled harness it cannot
-  offer.** When the controller reports it cannot build an enabled harness
-  (the catalog's `buildable: false`, #2660), the picker lists it under the
-  choices with the controller's reason (for example, pi needs the agentd
-  sidecar topology) instead of omitting it silently.
+  offer.** `GET /api/v1/harnesses` entries carry a new `withheld` flag:
+  `harness.enabled` lists the harness, but the controller reports it
+  cannot build it (`buildable: false`, #2660), so it is not offered. The
+  picker lists each withheld harness under the choices with the
+  controller's reason (for example, pi needs the agentd sidecar topology)
+  instead of omitting it silently. An unbuildable harness the setting
+  does not list gets no note.
 - **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
   agentd sidecar topology): it creates a pi workspace, sends a turn and
   gets a reply, restarts the pod, confirms the session survives, and

@@ -95,6 +95,23 @@ func TestHarnessCatalog_MarksAndHidesUnbuildable(t *testing.T) {
 	assert.False(t, byID["pi"].Buildable)
 	assert.False(t, byID["pi"].Enabled)
 	assert.Equal(t, piSidecarReason, byID["pi"].UnbuildableReason)
+	assert.True(t, byID["pi"].Withheld, "listed in harness.enabled but dropped: the picker names it with the reason")
+	assert.False(t, byID["opencode"].Withheld)
+}
+
+// tsk-crimson-tanker-endures: Withheld is only for a harness the setting
+// LISTS. An operator who stored [opencode] does not get a picker note
+// about an unbuildable pi they never asked for.
+func TestHarnessCatalog_UnlistedUnbuildableNotWithheld(t *testing.T) {
+	f := newHarnessFixture(t, false) // harness.enabled = [opencode]
+	f.svc.SetHarnessBuildabilityReader(piUnbuildable)
+	for _, h := range f.svc.HarnessCatalog(context.Background()).Harnesses {
+		assert.False(t, h.Withheld, h.ID)
+		if h.ID == "pi" {
+			assert.False(t, h.Buildable)
+			assert.False(t, h.Enabled)
+		}
+	}
 }
 
 // FAIL-OPEN: a verdict read failure (RBAC not rolled, apiserver hiccup)

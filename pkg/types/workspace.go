@@ -374,6 +374,13 @@ type HarnessCatalogEntry struct {
 	// UnbuildableReason names the missing prerequisite.
 	Buildable         bool   `json:"buildable"`
 	UnbuildableReason string `json:"unbuildableReason,omitempty"`
+	// Withheld is true when harness.enabled lists this harness (stored
+	// or the unset default) but it is not offered because Buildable is
+	// false. The first-session picker names a withheld harness with
+	// UnbuildableReason (tsk-crimson-tanker-endures), so the omission is
+	// visible; an unbuildable harness the operator did not list is not
+	// withheld and the picker says nothing about it.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // HarnessCatalog is the instance's harness catalog: every registry

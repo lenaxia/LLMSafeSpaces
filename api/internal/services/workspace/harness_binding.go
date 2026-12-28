@@ -72,24 +72,28 @@ func (s *Service) EnabledHarnesses(ctx context.Context) []string {
 // HarnessCatalog. The error is non-nil only on the read-failure
 // fallback (the returned set is then opencode-only).
 func (s *Service) enabledHarnessSet(ctx context.Context) ([]string, error) {
-	return s.enabledHarnessSetWith(ctx, s.harnessBuildVerdicts(ctx))
+	enabled, _, err := s.enabledHarnessSetWith(ctx, s.harnessBuildVerdicts(ctx))
+	return enabled, err
 }
 
 // enabledHarnessSetWith applies the settings list AND the controller's
 // buildability verdicts (2026-12-27 57d76dfa: never offer a harness the
 // controller cannot build). opencode stays unconditional — the platform
 // default harness; a booted controller always builds it (its overlay
-// pin is boot-mandatory).
-func (s *Service) enabledHarnessSetWith(ctx context.Context, verdicts map[string]types.HarnessBuildability) ([]string, error) {
+// pin is boot-mandatory). withheld names the harnesses the setting
+// lists that the verdicts drop (tsk-crimson-tanker-endures: the picker
+// names them with the reason — the omission is visible, never silent).
+func (s *Service) enabledHarnessSetWith(ctx context.Context, verdicts map[string]types.HarnessBuildability) ([]string, map[string]bool, error) {
 	out := []string{string(v1.HarnessOpencode)}
+	withheld := map[string]bool{}
 	if s.instanceSettings == nil {
-		return out, nil
+		return out, withheld, nil
 	}
 	list, err := s.instanceSettings.GetStrings(ctx, settings.KeyHarnessEnabled.Name())
 	if err != nil {
 		countHarnessEnabledReadFallback()
 		s.logger.Warn("harness enabled-set read failed; serving opencode-only", "error", err.Error())
-		return out, err
+		return out, withheld, err
 	}
 	// Canonical registry order, no duplicates: one pass over the
 	// registry, membership-tested against the settings list.
@@ -105,11 +109,12 @@ func (s *Service) enabledHarnessSetWith(ctx context.Context, verdicts map[string
 			continue
 		}
 		if unbuildableReason(verdicts, string(spec.Type)) != "" {
+			withheld[string(spec.Type)] = true
 			continue // the controller cannot build it: never offered
 		}
 		out = append(out, string(spec.Type))
 	}
-	return out, nil
+	return out, withheld, nil
 }
 
 // HarnessCatalog returns every registry harness with its enabled and
@@ -118,7 +123,7 @@ func (s *Service) enabledHarnessSetWith(ctx context.Context, verdicts map[string
 // read-failure degrade so a hidden pi is never silent.
 func (s *Service) HarnessCatalog(ctx context.Context) types.HarnessCatalog {
 	verdicts := s.harnessBuildVerdicts(ctx)
-	enabled, err := s.enabledHarnessSetWith(ctx, verdicts)
+	enabled, withheld, err := s.enabledHarnessSetWith(ctx, verdicts)
 	on := make(map[string]bool, len(enabled))
 	for _, h := range enabled {
 		on[h] = true
@@ -134,6 +139,7 @@ func (s *Service) HarnessCatalog(ctx context.Context) types.HarnessCatalog {
 			Locked:            spec.Type == agent.AgentTypeOpenCode,
 			Buildable:         reason == "",
 			UnbuildableReason: reason,
+			Withheld:          withheld[id],
 		})
 	}
 	if err != nil {
