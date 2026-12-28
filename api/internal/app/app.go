@@ -476,7 +476,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// namespace LimitRange would refuse at pod create.
 		if cs := k8sClient.Clientset(); cs != nil {
 			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+			// 2026-12-27 57d76dfa: never offer, enable, or bind a harness
+			// the controller reports it cannot build.
+			wsSvc.SetHarnessBuildabilityReader(workspace.ClientsetHarnessBuildabilityReader(cs))
 		}
+		instanceSettings.SetValueValidator(settings.KeyHarnessEnabled.Name(), wsSvc.HarnessEnabledValidator())
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
@@ -1138,6 +1142,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Epic 64: deferred audit wiring for workflow + trigger handlers.
 		if userWorkflowsHandler != nil {
 			userWorkflowsHandler.SetAudit(pgOrgStore)
+			// /me/runs/:runId owner check, org leg: an org-owned run is
+			// visible to that org's admins (the org workflow routes'
+			// OrgAdminGuard scope). Unwired → org runs answer 404.
+			userWorkflowsHandler.SetOrgAdminChecker(pgOrgStore)
 		}
 		if orgWorkflowsHandler != nil {
 			orgWorkflowsHandler.SetAudit(pgOrgStore)

@@ -19,8 +19,8 @@
 #      from the pinned agentd image and builds the symlink farm on the PVC
 #   K10 step-1 migration: a RESUMED legacy PVC (pre-planted dirs/files at
 #      managed paths) boots and the planted state is replaced
-#   K11 step-1 migration: sidecar restart does NOT re-run bootstrap (the
-#      idempotency guard) and the pod stays Ready
+#   K11 sidecar restart is idempotent for the boot secrets pull (US-70.2):
+#      one conditional pull, no retry loop, last-good batch kept untouched
 #   K12 step-2 migration: the main container runs the overlay supervisor
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
@@ -368,9 +368,14 @@ kubectl -n "$NS" wait --for=condition=Ready "pod/$POD" --timeout=300s \
 jq_field() { kubectl -n "$NS" get pod "$POD" -o json | jq -r "$1"; }
 socket_json() { # $1: id, $2: method — one Appendix-A round trip from inside the pod
   kubectl -n "$NS" exec "$POD" -c workspace -- bash -c \
-    "exec 3<>/dev/tcp/127.0.0.1/4099; printf '{\"v\":1,\"id\":$1,\"method\":\"$2\",\"params\":{}}' >&3; head -c 400 <&3" 2>/dev/null \
+    "exec 3<>/dev/tcp/127.0.0.1/4099; printf '{\"v\":1,\"id\":$1,\"method\":\"$2\",\"params\":{}}' >&3; head -c 65536 <&3" 2>/dev/null \
     || echo ""
 }
+# The server writes ONE JSON reply and closes (control_socket.go: one
+# request per connection), so the read ends at EOF; 64 KiB only bounds a
+# misbehaving peer. Never cap it near the reply size: a 400-byte cap cut
+# the grown `status` reply mid-object, jq failed, and K5 read child_pid 0
+# on every run (52202087170: the reply carried "child_pid":32).
 
 # --- K1: native-sidecar start ordering ---------------------------------------
 # Step-1 migration: platform-init replaces credential-setup in the chain.
@@ -506,7 +511,7 @@ if [ "${OLD_CHILD:-0}" -gt 0 ] 2>/dev/null; then
     fail K5 "child $OLD_CHILD → ${NEW_CHILD:-?}; marker: $(printf '%s' "$MARKER" | head -c 80)"
   fi
 else
-  fail K5 "could not read child pid over the socket: $(socket_json 8 status)"
+  fail K5 "could not read child pid over the socket: $(socket_json 8 status | head -c 300)"
 fi
 
 # --- K6/K7: container-level restart isolation (crictl via the kind node) -----
@@ -533,6 +538,11 @@ if [ -n "$NODE_CONTAINER" ] && [ -n "$CRICTL_BIN" ]; then
   # K6: stop the SIDECAR → only it restarts; opencode keeps serving.
   SC_BEFORE=$(jq_field '.status.initContainerStatuses[]? | select(.name=="agentd") | .restartCount // 0')
   MAIN_BEFORE=$(jq_field '.status.containerStatuses[0].restartCount')
+  # K11 baseline: the first-boot batch's identity (inode + mtime). The
+  # restarted sidecar must keep it (last-good), never rewrite it. Read
+  # from the workspace container: the agentd image is FROM scratch (no
+  # stat); rt/ is 0770 gid 1000, so uid 1000 can stat inside it.
+  BATCH_ID_BEFORE=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c '%i %Y' /sandbox-runtime/rt/secrets.json 2>/dev/null || echo "")
   SC_CID=$(crictl_cid "$POD" agentd)
   docker exec "$NODE_CONTAINER" crictl stop --timeout 5 "$SC_CID" >/dev/null 2>&1 || true
   sleep 30
@@ -565,20 +575,34 @@ if [ -n "$NODE_CONTAINER" ] && [ -n "$CRICTL_BIN" ]; then
     fail K7 "main ${MAIN_BEFORE}→${MAIN_AFTER}; sidecar ${SC_BEFORE}→${SC_AFTER}"
   fi
 
-  # K11: sidecar restart does NOT re-run bootstrap (idempotency guard).
+  # K11: sidecar restart is idempotent for the boot secrets pull.
   # K6 stopped the sidecar once, so restartCount >= 1 and the CURRENT
-  # container instance re-ran the boot phase. The guard must have skipped
-  # the API fetch: zero bootstrap lines in the current instance's log
-  # while the previous instance (first boot, API off in this topology)
-  # shows the fetch attempt. A regression here means every sidecar
-  # restart hammers a possibly-down API with an expired token.
+  # container instance re-ran the boot phase. US-70.2 replaced the old
+  # skip-the-API guard with a CONDITIONAL pull on every boot: with a prior
+  # batch on disk the restart makes exactly ONE attempt (no retry/backoff
+  # loop; TestRunBootstrapCommand_LastGoodBatchSkipsRetry) and, with the
+  # API off in this topology, keeps the last-good batch untouched. So:
+  #   - current instance: zero retry lines and exactly one outcome line,
+  #     which is "keeping last-good batch" or a 304; never a degrade to
+  #     empty, never a fresh write;
+  #   - the batch file's inode+mtime are unchanged across the restart;
+  #   - the previous instance (first boot) shows the bounded retry.
+  # A regression here means every sidecar restart hammers a possibly-down
+  # API (retry loop) or clobbers the pod's last-good secrets.
   SC_RESTARTS=$(jq_field '.status.initContainerStatuses[]? | select(.name=="agentd") | .restartCount // 0')
-  CURR_BS=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep -c '^bootstrap:' || true)
+  CURR_LOG=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep '^bootstrap:' || true)
+  CURR_RETRY=$(printf '%s\n' "$CURR_LOG" | grep -c '^bootstrap: fetch attempt' || true)
+  CURR_OUTCOME=$(printf '%s\n' "$CURR_LOG" | grep -cE '^bootstrap: (fetch failed|secrets unchanged|success|token file)' || true)
+  CURR_KEEP=$(printf '%s\n' "$CURR_LOG" | grep -cE 'keeping last-good batch|secrets unchanged \(304\)' || true)
   PREV_BS=$(kubectl -n "$NS" logs "$POD" -c agentd --previous 2>/dev/null | grep -c '^bootstrap:' || true)
-  if [ "$SC_RESTARTS" -gt 0 ] 2>/dev/null && [ "${CURR_BS:-0}" -eq 0 ] && [ "${PREV_BS:-0}" -ge 1 ]; then
-    pass K11 "sidecar restarted ${SC_RESTARTS}x; current-instance bootstrap lines=0 (guard), previous=${PREV_BS}"
+  BATCH_ID_AFTER=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c '%i %Y' /sandbox-runtime/rt/secrets.json 2>/dev/null || echo "")
+  if [ "$SC_RESTARTS" -gt 0 ] 2>/dev/null && [ "${CURR_RETRY:-1}" -eq 0 ] \
+    && [ "${CURR_OUTCOME:-0}" -eq 1 ] && [ "${CURR_KEEP:-0}" -eq 1 ] \
+    && [ "${PREV_BS:-0}" -ge 1 ] \
+    && [ -n "$BATCH_ID_BEFORE" ] && [ "$BATCH_ID_AFTER" = "$BATCH_ID_BEFORE" ]; then
+    pass K11 "sidecar restarted ${SC_RESTARTS}x; restart pull: 1 attempt, 0 retries, last-good kept (batch ${BATCH_ID_AFTER} unchanged); first boot=${PREV_BS} lines"
   else
-    fail K11 "restarts=$SC_RESTARTS current-bootstrap-lines=${CURR_BS:-?} previous=${PREV_BS:-?}"
+    fail K11 "restarts=$SC_RESTARTS current: retries=${CURR_RETRY:-?} outcomes=${CURR_OUTCOME:-?} keep=${CURR_KEEP:-?} previous=${PREV_BS:-?} batch ${BATCH_ID_BEFORE:-none}→${BATCH_ID_AFTER:-none}; log: $(printf '%s' "$CURR_LOG" | head -c 200)"
   fi
 else
   log "SKIP K6/K7 (no docker exec into kind node / crictl unavailable)"

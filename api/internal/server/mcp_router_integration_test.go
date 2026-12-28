@@ -197,6 +197,18 @@ func (s *fakeWorkflowStore) UpdateTriggerFireResult(_ context.Context, _ string,
 	return nil
 }
 
+// GetWorkflowPolicy mirrors the store's unscoped owner lookup (the
+// /me/runs/:runId owner check resolves the run's workflow owner).
+func (s *fakeWorkflowStore) GetWorkflowPolicy(_ context.Context, workflowID string) (string, string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.workflows[workflowID]
+	if !ok {
+		return "", "", "", wf.ErrNotFound
+	}
+	return "abort", r.OwnerType, r.OwnerID, nil
+}
+
 func (s *fakeWorkflowStore) ListWorkflowRuns(_ context.Context, workflowID string, _, _ int) ([]*wf.WorkflowRunRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
