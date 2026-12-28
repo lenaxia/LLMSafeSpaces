@@ -1,8 +1,34 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HarnessPickerDialog } from "./HarnessPickerDialog";
+import { HarnessPickerDialog, unavailableHarnesses } from "./HarnessPickerDialog";
 import { render } from "../../test/utils";
+import type { HarnessCatalog } from "../../api/harnesses";
+
+const mockList = vi.fn();
+vi.mock("../../api/harnesses", () => ({
+  harnessesApi: { list: () => mockList() },
+}));
+
+const PI_REASON =
+  'workspace harness "pi" requires the agentd sidecar topology (set helm agentdSidecar.enabled on this controller)';
+
+function catalog(piBuildable: boolean): HarnessCatalog {
+  return {
+    harnesses: [
+      { id: "opencode", description: "", enabled: true, locked: true, buildable: true },
+      piBuildable
+        ? { id: "pi", description: "", enabled: true, locked: false, buildable: true }
+        : { id: "pi", description: "", enabled: true, locked: false, buildable: false, unbuildableReason: PI_REASON },
+    ],
+    enabled: piBuildable ? ["opencode", "pi"] : ["opencode"],
+  };
+}
+
+beforeEach(() => {
+  mockList.mockReset();
+  mockList.mockResolvedValue(catalog(true));
+});
 
 function renderPicker(over: Partial<Parameters<typeof HarnessPickerDialog>[0]> = {}) {
   const onSubmit = vi.fn();
@@ -127,5 +153,45 @@ describe("HarnessPickerDialog — the first-session picker", () => {
 
     renderPicker({});
     expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
+  });
+
+  it("names an enabled harness the controller cannot build, with the reason — never a silent omission", async () => {
+    mockList.mockResolvedValue(catalog(false));
+    renderPicker({ options: ["opencode"] });
+
+    const note = await screen.findByTestId("harness-picker-unavailable-pi");
+    expect(note).toHaveTextContent("agentdSidecar.enabled");
+    // Not offered as a choice.
+    expect(screen.queryByRole("radio", { name: /^pi/i })).not.toBeInTheDocument();
+  });
+
+  it("shows no unavailable note when every enabled harness is buildable", async () => {
+    renderPicker();
+    await screen.findByRole("radio", { name: /pi/i });
+    expect(mockList).toHaveBeenCalled();
+    expect(screen.queryByTestId("harness-picker-unavailable")).not.toBeInTheDocument();
+  });
+
+  it("still offers the server's list when the catalog read fails", async () => {
+    mockList.mockRejectedValue(new Error("boom"));
+    renderPicker();
+    expect(screen.getByRole("radio", { name: /opencode/i })).toBeInTheDocument();
+    expect(screen.queryByTestId("harness-picker-unavailable")).not.toBeInTheDocument();
+  });
+});
+
+describe("unavailableHarnesses", () => {
+  it("lists enabled, unbuildable, not-offered harnesses only", () => {
+    expect(unavailableHarnesses(undefined, ["opencode"])).toEqual([]);
+    expect(unavailableHarnesses(catalog(true), ["opencode", "pi"])).toEqual([]);
+    expect(unavailableHarnesses(catalog(false), ["opencode"])).toEqual([{ id: "pi", reason: PI_REASON }]);
+    // An older API without the buildable field: treated as buildable.
+    const old = catalog(true);
+    old.harnesses = old.harnesses.map(({ buildable: _b, ...h }) => h);
+    expect(unavailableHarnesses(old, ["opencode"])).toEqual([]);
+    // A disabled unbuildable harness is the admin's business, not the picker's.
+    const off = catalog(false);
+    off.harnesses = off.harnesses.map((h) => (h.id === "pi" ? { ...h, enabled: false } : h));
+    expect(unavailableHarnesses(off, ["opencode"])).toEqual([]);
   });
 });
