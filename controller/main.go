@@ -220,6 +220,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var watchNamespaces string
+	var workspaceNamespace string
 	var allowedImageRegistries string
 	var allowedStorageClassNames string
 	var maxStorageGi int64
@@ -233,6 +234,10 @@ func main() {
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
 		"Comma-separated list of namespaces the controller should watch. "+
 			"Empty or '*' means watch all namespaces (default).")
+	flag.StringVar(&workspaceNamespace, "workspace-namespace", "",
+		"The workspace namespace (where the API reads). The controller publishes its "+
+			"harness buildability verdicts (ConfigMap llmsafespaces-controller-harnesses) "+
+			"there and in every watched namespace.")
 	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "",
 		"Comma-separated list of registry prefixes accepted as Workspace.spec.runtime "+
 			"image references (e.g. 'ghcr.io/lenaxia/,registry.k8s.io/'). Empty list "+
@@ -569,6 +574,24 @@ func main() {
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
 	}, idleSuspendMaxDeferral); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
+		os.Exit(1)
+	}
+
+	// 2026-12-27 57d76dfa: publish which harnesses this controller can
+	// build, so the API never offers (or binds) one it cannot. The
+	// verdicts come from the same check the pod builder runs.
+	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Namespaces: workspace.HarnessCapabilityNamespaces(
+			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
+		Verdicts: (&workspace.WorkspaceReconciler{
+			OpencodeImage:        opencodeImage,
+			PiImage:              piImage,
+			AgentdSidecarEnabled: agentdSidecarEnabled,
+		}).HarnessBuildability(),
+	}); err != nil {
+		setupLog.Error(err, "unable to add harness capability publisher")
 		os.Exit(1)
 	}
 

@@ -368,6 +368,12 @@ type HarnessCatalogEntry struct {
 	// Locked reports the harness is always enabled and cannot be
 	// removed (opencode, the platform default harness).
 	Locked bool `json:"locked"`
+	// Buildable is false when the platform's controller reports it
+	// cannot build this harness's pod (2026-12-27 57d76dfa); such a
+	// harness is never offered and cannot be enabled or bound.
+	// UnbuildableReason names the missing prerequisite.
+	Buildable         bool   `json:"buildable"`
+	UnbuildableReason string `json:"unbuildableReason,omitempty"`
 }
 
 // HarnessCatalog is the instance's harness catalog: every registry
