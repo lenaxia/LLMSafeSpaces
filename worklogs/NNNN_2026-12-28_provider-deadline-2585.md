@@ -90,5 +90,4 @@ after about 4 × firstToken.
 
 - pi: already bounded by its 300s idle default, but the platform does not
   render the knob into pi's settings.json and pi's undici timeout error is
-  not yet mapped to `provider_timeout` (unverified wire text). Filed
-  separately.
+  not yet mapped to `provider_timeout` (unverified wire text): #2630.
