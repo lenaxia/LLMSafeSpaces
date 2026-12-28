@@ -306,3 +306,31 @@ func TestAsks_AnswerAfterAStopRetiredTheAskNeverResumes(t *testing.T) {
 		t.Fatalf("a stopped session was resumed by a late answer (resumes=%d)", len(r.resumes))
 	}
 }
+
+// Review r6 (TurnLifecycle UserKill keeps durable = "answered"): a stop
+// after an answer whose resume was never admitted must not discard the
+// committed answer — a fresh authority over the same store re-drives it.
+func TestAsks_StopAfterAnUnadmittedAnswerStillDelivers(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	a.cfg.AnswerResumer = func(context.Context, string, string, string) error {
+		return errors.New("harness unavailable") // the resume is not admitted
+	}
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+	if _, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"All MY workspaces"}},
+	}}); err == nil {
+		t.Fatal("precondition: the resume must fail so the answer stays owed")
+	}
+	a.forgetSessionAsks("ses_a") // the user stops the session
+	_ = a.Close()
+
+	b := r.authority(t) // same PVC dir; the rig's resumer records deliveries
+	_ = b.Reseed(ctx, ReseedReasonBoot)
+	if len(r.resumes) != 1 || r.resumes[0].id != RecoveredAnswerResumeID("frm_q1") {
+		t.Fatalf("the committed answer was lost across the stop (re-drives=%+v)", r.resumes)
+	}
+}

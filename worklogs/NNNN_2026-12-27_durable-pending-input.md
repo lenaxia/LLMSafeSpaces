@@ -115,6 +115,10 @@ The reaper holds the session admission lock (TryLock; a session mid-admission is
 
 The recovered answer re-checks the ask under the admission lock (TurnLifecycle's `AnswerRecovered` is enabled only while the ask is durably recovered). A stop that retires the asks while the answer waits for the lock wins, and the late answer is refused with FailedPrecondition instead of resuming the stopped session: `TestAsks_AnswerAfterAStopRetiredTheAskNeverResumes`, which fails without the re-check.
 
+## Review r6
+
+A user stop drops the session's OPEN asks but keeps an answered row whose resume was not yet admitted, matching TurnLifecycle's `UserKill` (which preserves `durable = "answered"`) and the `RecoveredInputProgress` liveness: the committed answer is re-driven at the next reseed. `TestAsks_StopAfterAnUnadmittedAnswerStillDelivers`, which fails without the fix.
+
 **Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
 
 ---

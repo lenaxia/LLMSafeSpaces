@@ -451,8 +451,12 @@ func (a *Authority) durableAskLocked(sid, id string) (*abiv1.InputRequest, bool)
 	return in, true
 }
 
-// forgetSessionAsks drops every durable ask of a session (a user stop
-// abandons them).
+// forgetSessionAsks drops the session's OPEN durable asks (a user stop
+// abandons them). An ANSWERED row whose resume was not yet admitted is
+// kept (TurnLifecycle.tla UserKill preserves durable = "answered", and
+// RecoveredInputProgress requires the owed resume to be delivered even
+// across a stop): the user's committed answer is re-driven at the next
+// reseed, never silently lost.
 func (a *Authority) forgetSessionAsks(sid string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -460,7 +464,7 @@ func (a *Authority) forgetSessionAsks(sid string) {
 		return
 	}
 	for _, id := range a.asks.ids() {
-		if d, _, ok := a.asks.get(id); ok && d.SessionID == sid {
+		if d, _, ok := a.asks.get(id); ok && d.SessionID == sid && d.AnswerText == "" {
 			a.forgetAskLocked(id)
 		}
 	}
