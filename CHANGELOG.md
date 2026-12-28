@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
   #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
+- Metering: the billing export's partial-failure warning logged its error
+  as a stray key (`INVALID_KEY_0` … `MISSING_VALUE`), so the failure cause
+  and the retry counters were unreadable. It now logs `error=<cause>` with
+  `reported_so_far`, `pending` and `attempt`.
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
