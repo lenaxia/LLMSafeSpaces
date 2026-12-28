@@ -211,8 +211,7 @@ func startReq(hash string) buildsvc.StartRequest {
 			BaseName:       testBase.Name, BaseVersion: testBase.Version,
 			Scope: imagefactory.ScopeMember, OwnerID: &owner,
 		},
-		Base:          testBase,
-		Architectures: []string{"linux/amd64", "linux/arm64"},
+		Base: testBase,
 	}
 }
 

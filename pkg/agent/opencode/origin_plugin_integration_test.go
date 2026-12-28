@@ -54,6 +54,10 @@ type stubAgentdMCP struct {
 	mu    sync.Mutex
 	calls []map[string]any // recorded tools/call params (name + arguments)
 	raws  [][]byte         // recorded RAW tools/call bodies (#1530 wire integrity)
+	// tools, when non-nil, replaces the advertised tools/list (the
+	// MCP-tools-reach-the-model pin advertises several); nil = the
+	// historical single send_message tool.
+	tools []map[string]any
 }
 
 func (s *stubAgentdMCP) handler(t *testing.T) http.HandlerFunc {
@@ -118,14 +122,18 @@ func (s *stubAgentdMCP) handler(t *testing.T) http.HandlerFunc {
 				"serverInfo":      map[string]any{"name": "llmsafespaces-workspace", "version": "test"},
 			})
 		case "tools/list":
-			writeResult(map[string]any{"tools": []map[string]any{{
-				"name":        "send_message",
-				"description": "test stub",
-				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
-				},
-			}}})
+			tools := s.tools
+			if tools == nil {
+				tools = []map[string]any{{
+					"name":        "send_message",
+					"description": "test stub",
+					"inputSchema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{},
+					},
+				}}
+			}
+			writeResult(map[string]any{"tools": tools})
 		case "tools/call":
 			var params map[string]any
 			_ = json.Unmarshal(req.Params, &params)

@@ -16,6 +16,14 @@ export interface HarnessCatalogEntry {
   enabled: boolean;
   /** Always enabled, not removable (opencode). */
   locked: boolean;
+  /**
+   * False when the platform's controller reports it cannot build this
+   * harness's pod; such a harness is never offered and cannot be enabled.
+   * Absent on an older API (treat as buildable).
+   */
+  buildable?: boolean;
+  /** Names the missing controller prerequisite when buildable is false. */
+  unbuildableReason?: string;
 }
 
 export interface HarnessCatalog {

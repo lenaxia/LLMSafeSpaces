@@ -185,8 +185,12 @@ export const workspacesApi = {
     api.delete<void>(`/workspaces/${workspaceId}`),
   deleteSession: (workspaceId: string, sessionId: string) =>
     api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}`),
-  abortSession: (workspaceId: string, sessionId: string) =>
-    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`),
+  // Design 0081 §3A: a stop may carry the view of the turn it targets;
+  // the server refuses a stale one with 409 {code:"stale_turn"} instead
+  // of stopping whatever turn is in flight now. No precondition = the
+  // explicit unconditional "Force Stop".
+  abortSession: (workspaceId: string, sessionId: string, precondition?: AbortPrecondition) =>
+    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
   // #1601: report-before-free first — dryRun=true mutates nothing.
   recoverDisk: (workspaceId: string, dryRun: boolean) =>
     api.post<DiskRecoveryReport>(
@@ -201,3 +205,8 @@ export const workspacesApi = {
   setModel: (workspaceId: string, model: string) =>
     api.put<{ model: string; applied: boolean }>(`/workspaces/${workspaceId}/model`, { model }),
 };
+
+export interface AbortPrecondition {
+  ifTurnSeq?: number;
+  ifRevision?: number;
+}

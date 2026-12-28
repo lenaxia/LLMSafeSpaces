@@ -221,6 +221,30 @@ type Config struct {
 	// provider error VERBATIM ("" when none). Nil = unwired — no
 	// streaks tracked, the incident's blind spot unchanged.
 	GenerationBreaker func(sessionID string, turnParts int, lastError string)
+	// InterruptLockWait bounds how long a conditional stop waits for the
+	// session admission lock (TurnLifecycle W1). Zero = 3s.
+	InterruptLockWait time.Duration
+	// AskToolFinished (design 0081 §3C) is agentd's own evidence for a
+	// durable ask the harness registry no longer holds: whether the
+	// harness store shows the asking tool part FINISHED (answered — its
+	// resolution event was missed) rather than lost to a restart. Nil =
+	// no evidence: every lost ask is re-surfaced (fail toward re-showing).
+	AskToolFinished func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error)
+	// AnswerResumer (design 0081 §3C) delivers a RECOVERED ask's answer as
+	// one idempotent resume prompt (resumeID dedupes a re-drive). Nil =
+	// recovered asks are still re-surfaced but answering them is refused
+	// (NotSupported) rather than silently dropped.
+	AnswerResumer func(ctx context.Context, sessionID, resumeID, text string) error
+	// LostAskConfirmSweeps / LostAskConfirmSpan / LostAskRegistrationGrace
+	// bound the lost-input reaper (TurnLifecycle.tla A3; 221's tail-part-
+	// age check): a durable ask is reaped only after it was absent from
+	// the live registry on N consecutive gathers spanning at least the
+	// span, AND it was first asked at least the grace ago — so an ask
+	// still registering (the cut→observe window) is never reaped,
+	// independent of sweep timing. Zero = defaults (2, 10s, 30s).
+	LostAskConfirmSweeps     int
+	LostAskConfirmSpan       time.Duration
+	LostAskRegistrationGrace time.Duration
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny
@@ -329,6 +353,21 @@ type subscriber struct {
 type Authority struct {
 	cfg    Config
 	logger *zap.Logger
+
+	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
+	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
+	// re-surfaced asks and their resumed answers.
+	asks                      *askStore
+	asksRecovered             int64
+	asksAnsweredAfterRecovery int64
+	// askAbsence tracks durable asks the live registry lacks, per input
+	// id: the first gather that saw it absent and the consecutive count
+	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
+	askAbsence map[string]*askAbsence
+	// reseedEpoch counts completed projection rebuilds (TurnLifecycle W1:
+	// a reaper re-present never follows a reseed inside its window).
+	reseedEpoch uint64
+	asksReaped  int64
 
 	mu  sync.Mutex
 	seq uint64
@@ -529,6 +568,10 @@ func New(cfg Config) (*Authority, error) {
 			return nil, fmt.Errorf("sessionstate: ledger: %w", err)
 		}
 	}
+	asks, askErr := openAskStore(dir)
+	if askErr != nil {
+		logger.Warn("sessionstate: durable pending-ask store degraded", zap.Error(askErr))
+	}
 	if cfg.ABIVersion == "" {
 		cfg.ABIVersion = "1"
 	}
@@ -545,6 +588,7 @@ func New(cfg Config) (*Authority, error) {
 		ledger:              ledger,
 		sessionLocks:        map[string]*sync.Mutex{},
 		reconcileTimeoutVal: defaultReconcileTimeout,
+		asks:                asks,
 	}
 	if cfg.Admitter != nil {
 		// The driver joins the authority's per-session single-flight —
@@ -693,7 +737,16 @@ func (a *Authority) applyLocked(evt *abiv1.Event) {
 	a.seq = next
 	a.lastSeqAt = time.Now()
 	a.projectLocked(evt)
-	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: a.wireEvent(evt)}}}
+	wire := a.wireEvent(evt)
+	// Design 0081 §3A: stamp the folded turn ordinal on the emitted copy
+	// (never on the projected event — the clone detaches it).
+	if rec := a.sessions[evt.GetSessionId()]; rec != nil && rec.turnID != 0 {
+		if wire == evt {
+			wire = proto.Clone(evt).(*abiv1.Event)
+		}
+		wire.SessionTurnSeq = rec.turnID
+	}
+	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: wire}}}
 	a.fanoutLocked(frame)
 }
 
@@ -760,6 +813,9 @@ func (a *Authority) fanoutLocked(frame *abiv1.StreamFrame) {
 func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	a.reseedMu.Lock()
 	defer a.reseedMu.Unlock()
+	// TurnLifecycle.tla A2: after the rebuild, re-drive answered recovered
+	// asks whose resume an earlier process never saw admitted.
+	defer a.redriveAnsweredResumes(ctx)
 
 	if a.cfg.Store == nil {
 		return ErrNoStore
@@ -772,6 +828,9 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	if err != nil {
 		return fmt.Errorf("sessionstate: store read during reseed: %w", err)
 	}
+	// Design 0081 §3C: durable asks the fresh registry no longer holds,
+	// filtered by agentd's own tool-part evidence (I/O outside a.mu).
+	recoverKeep, recoverAnswered := a.recoveryCandidates(ctx, seeds)
 
 	a.mu.Lock()
 	a.buffering = true
@@ -878,6 +937,11 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 		rec.PresenceState = PresenceStateUnknown
 		rec.PresenceStateSince = time.Now()
 		a.sessions[id] = rec
+		// Design 0081 §3C: an ask the store read seeds is projected
+		// without an event fold — persist it here too.
+		for _, in := range seed.PendingInputs {
+			a.rememberAskLocked(id, in)
+		}
 	}
 	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Reseeded{Reseeded: &abiv1.ReseedNotice{Seq: next, Reason: reason.proto()}}}
 	a.fanoutLocked(frame)
@@ -888,6 +952,10 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// published: applyLocked drops the event on a cursor-persist failure,
 	// and the metric must not overcount in exactly the disk-failure case it
 	// exists to surface.
+	a.reseedEpoch++
+	// Design 0081 §3C: re-surface the asks the restart lost — after the
+	// reseeded notice, so subscribers see the rebuilt projection first.
+	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered, RecoveredDetailHarnessRestart)
 	for sid, parts := range orphans {
 		for _, p := range parts {
 			seqBefore := a.seq
@@ -1226,6 +1294,10 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
+	// after a restart, recovered asks answered (resume delivered), and asks
+	// the lost-input reaper re-surfaced.
+	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped int64
 	// PermissionAskDenied (#2127) is the cumulative count of permission
 	// asks on board-worker sessions resolved DENIED past the
 	// PermissionAskBound (resolve-by-absence races included) — every
@@ -1313,6 +1385,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
+	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures

@@ -97,7 +97,7 @@ func TestImageFactoryChart_UnknownProviderFailsBoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("app.New booted with an unregistered imageFactory.provider")
 	}
-	want := `imageFactory.provider "codebuld-ecr" is not a registered provider (registered: github-runner)`
+	want := `imageFactory.provider "codebuld-ecr" is not a registered provider (registered: codebuild-ecr, github-runner)`
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("boot error = %q, want it to contain %q", err, want)
 	}
@@ -145,6 +145,36 @@ imageFactory:
 	}
 	if got := sel.Provider.ImageTarget(provider.BuildKey{Hash: "s-1", BaseVersion: "v"}).String(); got != "ghcr.io/acme/images/ws:s-1-v" {
 		t.Fatalf("ImageTarget = %q: the passthrough imageRepo did not reach the provider", got)
+	}
+}
+
+// The S9 HelmRelease shape (design §5.10) renders through the chart and
+// Viper (lower-cased keys, a YAML integer maxInFlight) and selects
+// codebuild-ecr with no secret and no network I/O at boot.
+func TestImageFactoryChart_CodeBuildECRSelects(t *testing.T) {
+	cfg := loadRendered(t, `
+imageFactory:
+  provider: codebuild-ecr
+  providers:
+    codebuild-ecr:
+      region: us-west-2
+      projectName: llmsafespaces-imagefactory
+      repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/ws
+      contextBucket: llmsafespaces-imagefactory-contexts
+      logGroup: /llmsafespaces/imagefactory
+      maxInFlight: 10
+`)
+	log, _ := logger.NewObserved()
+	sel, err := selectImageFactoryProvider(cfg, log)
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if !sel.Explicit || sel.Provider == nil || sel.Provider.Name() != "codebuild-ecr" {
+		t.Fatalf("selection = %+v, want explicit codebuild-ecr", sel)
+	}
+	want := "123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/ws:s-1-v"
+	if got := sel.Provider.ImageTarget(provider.BuildKey{Hash: "s-1", BaseVersion: "v"}).String(); got != want {
+		t.Fatalf("ImageTarget = %q, want %q", got, want)
 	}
 }
 
