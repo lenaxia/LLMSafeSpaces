@@ -853,11 +853,17 @@ func (h *WorkflowsHandler) GetRunNodes(c *gin.Context) {
 // the caller does not own answers 404 and is left untouched
 // (authorizeRun).
 func (h *WorkflowsHandler) CancelRun(c *gin.Context) {
-	run, ok := h.authorizeRun(c)
-	if !ok {
+	// RED DEMO (throwaway): owner guard reverted — unscoped lookup.
+	runID := c.Param("runId")
+	run, err := h.store.GetWorkflowRun(c.Request.Context(), runID)
+	if err != nil {
+		if errors.Is(err, wf.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get run"})
 		return
 	}
-	runID := run.ID
 	if types.IsTerminalRunStatus(run.Status) {
 		c.JSON(http.StatusConflict, gin.H{"error": "run is already in terminal state: " + run.Status})
 		return

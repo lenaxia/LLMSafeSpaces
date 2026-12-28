@@ -485,9 +485,7 @@ func (h *InvitationsHandler) Decline(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "invitation not found"})
 		return
 	}
-	if !h.requireInvitee(c, userID, inv) {
-		return
-	}
+	_ = userID // RED DEMO (throwaway): invitee guard reverted
 
 	if err := h.store.DeclineInvitation(ctx, inv.ID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to decline invitation"})
