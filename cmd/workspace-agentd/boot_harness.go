@@ -201,9 +201,15 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 	// exactly as the opencode arm's does (applyPreBootRelay's read): a
 	// failed read stamps NO entry and warns — never an
 	// enabled-but-unauthenticated one that would 401 every call
-	// (#847). The read-failure topology on pi sidecars is #2169's
-	// fix; this arm only owns the routing.
-	pw, pwErr := readAgentPasswordFromPath(agentd.PasswordPath)
+	// (#847). The read resolves through #2169's file-first,
+	// env-fallback channel (resolveAgentPasswordFrom): the uid-2000
+	// sidecar cannot read the 0600 uid-1000 /sandbox-cfg/password —
+	// by design 0051 — and its credential channel is the
+	// controller-projected AGENTD_SIDECAR_PASSWORD env. The pre-fix
+	// file-only read left every pi sidecar pod's mcp.json without the
+	// platform entry ("open /sandbox-cfg/password: permission
+	// denied", 2026-12-27, fresh-PVC workspace 57d76dfa).
+	pw, pwErr := resolveAgentPasswordFrom(effectivePasswordFilePath(), getenv)
 	if pwErr != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: password read failed, pi MCP entry not stamped: %v\n", pwErr)
 	}
