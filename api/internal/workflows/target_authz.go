@@ -50,6 +50,25 @@ var (
 // backstop records.
 const TargetWorkspaceForbiddenReason = "target_workspace_forbidden"
 
+// TargetWorkspaceNotFoundReason is the fire/run failure reason when the
+// stored target no longer exists (and no on_missing=create recovery
+// applies): the backstop fails closed rather than leaning on activation.
+const TargetWorkspaceNotFoundReason = "target_workspace_not_found"
+
+// RequireTargetAuthz is the production startup assertion (orchestrator
+// review, PR #2650): a nil TargetAuthz silently disables the fire-time
+// ownership backstop, so the API refuses to start an engine built
+// without it. Test engines that leave it nil never call this.
+func RequireTargetAuthz(rec *Reconciler, sch *Scheduler) error {
+	if rec != nil && rec.TargetAuthz == nil {
+		return errors.New("workflow reconciler constructed without TargetAuthz: the fire-time workspace-target ownership backstop would be disabled")
+	}
+	if sch != nil && sch.TargetAuthz == nil {
+		return errors.New("workflow scheduler constructed without TargetAuthz: the fire-time workspace-target ownership backstop would be disabled")
+	}
+	return nil
+}
+
 // IsTargetWorkspaceDenied reports whether err is either refusal sentinel
 // (the 404 class on the write surfaces).
 func IsTargetWorkspaceDenied(err error) bool {

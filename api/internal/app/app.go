@@ -875,6 +875,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// (cron + webhook drain both converge on executeRoutine).
 			TargetAuthz: svc.Workspace.(*workspace.Service),
 		}
+		// PR #2650: never build the engine with the fire-time
+		// workspace-target ownership backstop unwired — a stored
+		// foreign-target routine/run would execute. Fail boot closed.
+		if err := apiwf.RequireTargetAuthz(wfReconciler, wfScheduler); err != nil {
+			cancel()
+			return nil, fmt.Errorf("workflow engine: %w", err)
+		}
 		// #1901 carrier reap bypass (discriminated): the #1340 reconcile
 		// reaps CARRIER-class origin-marked routine carriers
 		// (kind='carrier' — platform-deleted ephemerals) absent at the

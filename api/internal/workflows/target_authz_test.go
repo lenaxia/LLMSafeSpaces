@@ -321,3 +321,72 @@ func TestReconciler_MissingTargetKeepsOnMissingCreate(t *testing.T) {
 		t.Fatalf("expected succeeded, got %s (%s)", store.statuses["run-create"], store.runErrMsgs["run-create"])
 	}
 }
+
+// Orchestrator review (PR #2650): a MISSING target fails closed with an
+// explicit reason instead of leaning on the activation failure. Routines
+// have no on_missing recovery, so the fire never reaches activation.
+func TestScheduler_Routine_MissingTargetFailsClosed(t *testing.T) {
+	store := newMockSchedulerStore()
+	ws := "ws-ghost"
+	store.triggers = []*wf.TriggerRow{{
+		ID: "trig-ghost", OwnerType: types.WorkflowOwnerUser, OwnerID: "u1",
+		Enabled: true, SourceType: types.TriggerSourceWebhook, WorkspaceID: &ws, Prompt: "hi", AutoDisableAfter: 5,
+	}}
+	fire := &wf.TriggerFireRow{ID: "fire-ghost", TriggerID: "trig-ghost", InputEnvelope: json.RawMessage(`{}`)}
+	act := &recordingActivator{}
+	sched := &Scheduler{Store: store, Activator: act, AgentdClient: newMockAgentd(), Logger: noopLogger{}, TargetAuthz: ownershipFixture()}
+
+	sched.processPendingRoutineFire(context.Background(), noopLogger{}, fire)
+
+	if len(act.ids) != 0 {
+		t.Fatalf("a missing target must not reach activation, got %v", act.ids)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.statuses["fire-ghost"] != "failed" {
+		t.Fatalf("missing target must fail the fire, got %q", store.statuses["fire-ghost"])
+	}
+	if !strings.Contains(string(store.results["fire-ghost"]), TargetWorkspaceNotFoundReason) {
+		t.Errorf("fire result must name %s, got %s", TargetWorkspaceNotFoundReason, store.results["fire-ghost"])
+	}
+	if store.increments["trig-ghost"] != 1 {
+		t.Errorf("refusal must be accounted exactly once, got %d", store.increments["trig-ghost"])
+	}
+}
+
+// Without on_missing=create, a run whose workspace is gone fails closed
+// at pickup (no activation attempt) with the named reason.
+func TestReconciler_MissingTargetWithoutCreatePolicyFailsClosed(t *testing.T) {
+	store := newMockStore()
+	store.addRun("run-ghost", "wf-1", "ws-ghost", linearSpec(), json.RawMessage(`{}`), "")
+	act, agentd := &recordingActivator{}, newMockAgentd()
+	rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: act, Logger: noopLogger{}, TargetAuthz: ownershipFixture()}
+	rec.canceledRuns = make(map[string]struct{})
+
+	runEngine(t, rec, store)
+
+	if store.statuses["run-ghost"] != types.RunStatusFailed {
+		t.Fatalf("expected failed, got %s", store.statuses["run-ghost"])
+	}
+	if !strings.Contains(store.runErrMsgs["run-ghost"], TargetWorkspaceNotFoundReason) {
+		t.Errorf("run error must name %s, got %s", TargetWorkspaceNotFoundReason, store.runErrMsgs["run-ghost"])
+	}
+	if len(act.ids) != 0 {
+		t.Errorf("a missing target must not reach activation, got %v", act.ids)
+	}
+}
+
+// Orchestrator review (PR #2650): production refuses to build an engine
+// whose fire-time backstop is unwired (app.New calls this).
+func TestRequireTargetAuthz(t *testing.T) {
+	chk := ownershipFixture()
+	if err := RequireTargetAuthz(&Reconciler{TargetAuthz: chk}, &Scheduler{TargetAuthz: chk}); err != nil {
+		t.Fatalf("wired engine must pass, got %v", err)
+	}
+	if err := RequireTargetAuthz(&Reconciler{}, &Scheduler{TargetAuthz: chk}); err == nil {
+		t.Fatal("reconciler without TargetAuthz must be refused")
+	}
+	if err := RequireTargetAuthz(&Reconciler{TargetAuthz: chk}, &Scheduler{}); err == nil {
+		t.Fatal("scheduler without TargetAuthz must be refused")
+	}
+}

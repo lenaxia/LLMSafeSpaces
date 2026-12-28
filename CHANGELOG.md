@@ -51,7 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and pending-fire drain, and the reconciler's run pickup all run the
     check. A row stored before this fix is recorded as a failed fire or
     run with reason `target_workspace_forbidden`, its workspace is never
-    activated, and the failure counts toward auto-disable.
+    activated, and the failure counts toward auto-disable. A fire whose
+    workspace no longer exists also fails closed, with reason
+    `target_workspace_not_found` (a workflow run with `on_missing=create`
+    still provisions a fresh workspace for its owner). The API refuses
+    to boot if the engine is built without this check wired.
 
   User-owned automations follow the workspace access rule: creator
   (still an org member) or org admin. Org-owned automations may only

@@ -37,9 +37,9 @@ So a user could store a trigger with `workspaceId` set to another user's workspa
   - Missing and foreign targets get the same response: `404 {"error":"target workspace not found"}`. On org routes the acting user must also pass the check (the #1729 r1 actor rule).
 - Engine: `Scheduler.TargetAuthz` and `Reconciler.TargetAuthz`.
   - A forbidden target records a failed fire or run with reason `target_workspace_forbidden`, never activates the workspace, and counts toward auto-disable.
-  - A missing workspace keeps the existing activation-failure and `on_missing=create` paths.
+  - A missing workspace fails closed with reason `target_workspace_not_found` (review note 1 on #2650). The one exception is a workflow run with `on_missing=create`, which falls through to the existing recovery: that path provisions a fresh workspace for the workflow's own owner and never runs in the stored id.
   - A fault fails closed.
-- `app.go` wires `*workspace.Service` into both handlers and both engine loops.
+- `app.go` wires `*workspace.Service` into both handlers and both engine loops, and `New()` calls `apiwf.RequireTargetAuthz` so boot fails if either engine loses the wiring (review note 2). `workflow_target_authz_wiring_test.go` pins both literals and the assertion.
 
 ### Board: a foreign id gets the miss 404
 
@@ -72,6 +72,7 @@ None. The authz matrix cells are updated after #2644 merges, as the story requir
 
 - `go test ./api/internal/workflows/ -count=1`: ok. New tests: `TestAuthorizeWorkspaceTarget_Matrix`, plus cron, drain, reconciler, fault and control tests in `target_authz_test.go`.
 - Red check: with both engine guard calls disabled, `TestScheduler_CronRoutine_ForeignTargetRefused` and `TestScheduler_DrainRoutine_ForeignTargetRefused` fail with fire status `"delivered"` (the foreign row executed). `TestReconciler_ForeignTargetRunRefused` fails with "expected failed, got succeeded". With the guards restored, they pass.
+- Review follow-up: `TestScheduler_Routine_MissingTargetFailsClosed` and `TestReconciler_MissingTargetWithoutCreatePolicyFailsClosed` fail with the not-found arm reverted (`a missing target must not reach activation, got [ws-ghost]`; `expected failed, got succeeded`) and pass with it restored. `TestRequireTargetAuthz` and `TestWorkflowEngine_TargetAuthzWired` pass. Full `go test ./api/internal/workflows/`: ok.
 - `go test ./api/internal/handlers/ -run 'Trigger|Workflow|PodAutomation|Automation|CrossWS|Phrase|1729|1757|Webhook|Board'`: ok. The 6 new handler tests in `automation_target_authz_test.go` pass. With the handler denial disabled, all 6 fail.
 - The four #1729 tests that pinned 403 for a UUID-form foreign target now pin 404.
 - `go test ./pkg/board/` (unit) and `go test ./pkg/mcp/ -run BoardTools`: ok.

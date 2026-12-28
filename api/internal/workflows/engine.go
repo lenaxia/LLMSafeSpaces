@@ -741,14 +741,16 @@ func (r *Reconciler) agentdPort() int {
 // authorizeRunTarget is the run-pickup backstop: every workflow run —
 // manual, cron- or webhook-minted — passes here before its workspace is
 // activated. A target the workflow's owner may not reach fails the run
-// (no activation, no dispatch). A MISSING workspace falls through to the
-// existing activation-failure / on_missing=create path unchanged; an
-// infrastructure fault fails closed (never executes unjudged).
+// (no activation, no dispatch). A MISSING workspace falls through only
+// when the workflow's on_missing=create policy will provision a fresh
+// owner-scoped workspace; otherwise it fails closed
+// (target_workspace_not_found). An infrastructure fault fails closed
+// (never executes unjudged).
 func (r *Reconciler) authorizeRunTarget(ctx context.Context, logger Logger, run *wf.WorkflowRunRow) bool {
 	if r.TargetAuthz == nil || run.WorkspaceID == "" {
 		return true
 	}
-	_, ownerType, ownerID, perr := r.Store.GetWorkflowPolicy(ctx, run.WorkflowID)
+	policy, ownerType, ownerID, perr := r.Store.GetWorkflowPolicy(ctx, run.WorkflowID)
 	if perr != nil {
 		logger.Error(perr, "workflow run: owner lookup for target authorization failed; run not executed", "runId", run.ID)
 		r.failRun(ctx, logger, run, types.RunErrorCodeWorkspaceUnavailable, fmt.Sprintf("target workspace authorization unavailable: %v", perr))
@@ -756,8 +758,20 @@ func (r *Reconciler) authorizeRunTarget(ctx context.Context, logger Logger, run 
 	}
 	err := AuthorizeWorkspaceTarget(ctx, r.TargetAuthz, ownerType, ownerID, run.WorkspaceID)
 	switch {
-	case err == nil, isTargetNotFound(err):
+	case err == nil:
 		return true
+	case isTargetNotFound(err):
+		// A missing workspace is only executable through the
+		// on_missing=create recovery below, which provisions a FRESH
+		// workspace for the workflow's own owner (never the stored id).
+		// Without that policy, fail closed here with an explicit reason
+		// instead of relying on the activation failure.
+		if policy == types.OnMissingCreate && r.WorkspaceCreator != nil {
+			return true
+		}
+		logger.Error(err, "workflow run refused: target workspace not found", "runId", run.ID, "workflowId", run.WorkflowID)
+		r.failRun(ctx, logger, run, types.RunErrorCodeWorkspaceUnavailable, TargetWorkspaceNotFoundReason+": the run's target workspace does not exist")
+		return false
 	case isTargetForbidden(err):
 		logger.Error(err, "workflow run refused: target workspace not accessible to the workflow owner", "runId", run.ID, "workflowId", run.WorkflowID)
 		r.failRun(ctx, logger, run, types.RunErrorCodeWorkspaceUnavailable, TargetWorkspaceForbiddenReason+": the workflow's owner has no access to the target workspace")
@@ -1126,21 +1140,28 @@ func (s *Scheduler) fireRoutineTarget(ctx context.Context, logger Logger, trigge
 // target the trigger's owner may not reach records a failed fire with
 // the target_workspace_forbidden reason and the standard failure
 // accounting (auto-disable engages); the workspace is never activated.
-// A missing workspace falls through to the activation failure as before;
+// A missing workspace fails the fire closed too
+// (target_workspace_not_found — routines have no on_missing recovery);
 // an infrastructure fault fails the fire closed.
 func (s *Scheduler) authorizeRoutineTarget(ctx context.Context, logger Logger, trigger *wf.TriggerRow, fireID, workspaceID string) bool {
 	if s.TargetAuthz == nil {
 		return true
 	}
 	err := AuthorizeWorkspaceTarget(ctx, s.TargetAuthz, trigger.OwnerType, trigger.OwnerID, workspaceID)
-	if err == nil || isTargetNotFound(err) {
+	if err == nil {
 		return true
 	}
 	var payload []byte
-	if isTargetForbidden(err) {
+	switch {
+	case isTargetNotFound(err):
+		// Routines have no on_missing recovery: a missing workspace can
+		// never execute, so fail closed with an explicit reason.
+		logger.Error(err, "routine refused: target workspace not found", "triggerId", trigger.ID, "fireId", fireID)
+		payload, _ = json.Marshal(map[string]string{"reason": TargetWorkspaceNotFoundReason, "hint": "the trigger's workspace no longer exists; retarget or delete the trigger"})
+	case isTargetForbidden(err):
 		logger.Error(err, "routine refused: target workspace not accessible to the trigger owner", "triggerId", trigger.ID, "fireId", fireID)
 		payload, _ = json.Marshal(map[string]string{"reason": TargetWorkspaceForbiddenReason, "hint": "the trigger's owner has no access to its workspace; retarget or delete the trigger"})
-	} else {
+	default:
 		logger.Error(err, "routine: target authorization failed; fire not executed", "triggerId", trigger.ID, "fireId", fireID)
 		payload, _ = json.Marshal(map[string]string{"error": fmt.Sprintf("target workspace authorization unavailable: %v", err)})
 	}
