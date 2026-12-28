@@ -68,8 +68,23 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           MaxWait,          \* EngineConfig.EventWaitMax (default 24h) in ticks
           EventWaitHold,    \* the hold is armed (FALSE = the pre-fix ladder:
                             \* NEG_EventWaitNoHold)
-          EventWaitBounded  \* the hold honors MaxWait  (FALSE = an unbounded
+          EventWaitBounded, \* the hold honors MaxWait  (FALSE = an unbounded
                             \* hold: NEG_EventWaitUnbounded)
+          \* --- the lane-enforced defenses (coverage audit S1) ------------
+          \* Each is TRUE in MC_SprintBoard.cfg; one NEG_*.cfg sets exactly
+          \* one FALSE and must keep failing on its pinned property
+          \* (negatives.tsv). Code sites: README.md, "Counterexample
+          \* regressions (SprintBoard)".
+          SessionActivityVeto, \* #2554: a working session vetoes the lapse
+                               \* clear AND the wedge verdict (FALSE = the
+                               \* lapse overrides busy: NEG_LapseOverridesBusy)
+          FreshClaimToken,  \* every mint writes a fresh per-claim token
+                            \* (claim_token=gen_random_uuid(); FALSE = the
+                            \* claim is keyed by its holder: NEG_NoClaimToken)
+          SlotGate,         \* the story-claim mint is refused at in_use >=
+                            \* worker_slots (FALSE = NEG_NoSlotCheck)
+          ResumeReap        \* the resume-time reconcile reaps dead leases
+                            \* (FALSE = NEG_NoResumeReconcile)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -176,6 +191,14 @@ WaitExpired(s)  == WaitDeclared(s) /\ ~WaitActive(s)
 Sheltered(s) == /\ EventWaitHold
                 /\ IF EventWaitBounded THEN WaitActive(s) ELSE WaitDeclared(s)
 
+\* The claim token a mint writes: fresh per claim (engine.go's
+\* claim_token=gen_random_uuid()); with FreshClaimToken = FALSE the claim
+\* is identified by its holder alone - two live claims of one worker
+\* carry the same identity, so a token-authorized write cannot tell them
+\* apart (NEG_NoClaimToken). The token counter still advances (it bounds
+\* the state space through StateConstraint).
+MintToken(w) == IF FreshClaimToken THEN nextToken + 1 ELSE w
+
 -----------------------------------------------------------------------------
 
 Init == /\ stage      = [s \in Story |-> "backlog"]
@@ -205,11 +228,11 @@ EngineClaim == /\ ~suspended
                /\ \E w \in Worker :
                     LET ready == {s \in Story : Ready(s)}
                     IN /\ ready # {}
-                       /\ slotInUse < WorkerSlots
+                       /\ (SlotGate => slotInUse < WorkerSlots)  \* THE SLOT GATE
                        /\ LET s == CHOOSE x \in ready : \A y \in ready : x \leq y
                           IN /\ stage'    = [stage EXCEPT ![s] = "in_progress"]
                              /\ claim'    = [claim EXCEPT ![s] = [holder |-> w,
-                                                                  token  |-> nextToken + 1,
+                                                                  token  |-> MintToken(w),
                                                                   role   |-> "implementer",
                                                                   expiry |-> now + LeaseTime]]
                              /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
@@ -264,7 +287,7 @@ ReviewerClaim(s, w) == /\ ~suspended
                        /\ stage[s] = "in_review"
                        /\ IsNoClaim(claim[s])
                        /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
-                                                         token  |-> nextToken + 1,
+                                                         token  |-> MintToken(w),
                                                          role   |-> "reviewer",
                                                          expiry |-> now + LeaseTime]]
                        /\ nextToken' = nextToken + 1
@@ -326,13 +349,13 @@ Approve(s, w) == /\ ~suspended
 \* the slot gate applies and a slot is consumed.
 Reclaim(s, w) == /\ ~suspended
                /\ ~pressured   \* admission deferral (2026-12-27)
-               /\ slotInUse < WorkerSlots
+               /\ (SlotGate => slotInUse < WorkerSlots)  \* THE SLOT GATE
                /\ stage[s] = "in_progress"
                /\ IsNoClaim(claim[s])
                /\ ~Blocked(s)
                /\ cooldown[s] \leq now
                /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
-                                                 token  |-> nextToken + 1,
+                                                 token  |-> MintToken(w),
                                                  role   |-> "implementer",
                                                  expiry |-> now + LeaseTime]]
                /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
@@ -422,7 +445,9 @@ Rearm(s) == /\ ~suspended
 \* pending_input) is not a sweep victim at all; the model renews its
 \* lease (the frozen row holds its claim for the owner's call).
 Lapsed(s) == ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
-Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured /\ ~escalated[s] /\ ~Sheltered(s)
+\* (~working[s] is #2554's session-activity veto; SessionActivityVeto = FALSE
+\* is the pre-#2554 ladder, where the lapse overrode the busy evidence.)
+Cleared(s) == Lapsed(s) /\ (SessionActivityVeto => ~working[s]) /\ ~pressured /\ ~escalated[s] /\ ~Sheltered(s)
 Tick == /\ ~suspended
         /\ now' = now + 1
         /\ claim' = [s \in Story |-> IF Cleared(s) THEN NoClaim
@@ -502,7 +527,7 @@ SuspendExternal == /\ ~suspended
 \* The engine is down while suspended: nothing else moves; the frozen
 \* board rides through the suspension unchanged.
 Resume == /\ suspended
-          /\ LET reaped == {s \in Story : DeadLease(s)}
+          /\ LET reaped == IF ResumeReap THEN {s \in Story : DeadLease(s)} ELSE {}
              IN /\ claim' = [s \in Story |-> IF s \in reaped THEN NoClaim ELSE claim[s]]
                 /\ slotInUse' = slotInUse
                                 - Cardinality({s \in reaped : claim[s].role = "implementer"})
@@ -546,7 +571,7 @@ Wedge(s) == /\ ~suspended
             /\ ~IsNoClaim(claim[s])
             /\ claim[s].role = "implementer"
             /\ claim[s].expiry \leq now
-            /\ ~working[s]
+            /\ (SessionActivityVeto => ~working[s]) \* THE FIX (#2554 veto)
             /\ ~pressured   \* the backpressure hold: a held victim never reaches the ladder
             /\ ~escalated[s] \* an owner question is not a ladder victim
             /\ ~Sheltered(s) \* the event-wait hold: a held victim never reaches the ladder
