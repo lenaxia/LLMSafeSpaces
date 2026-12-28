@@ -603,6 +603,17 @@ jobs:
         # own evidence - the family's tests must appear in the output.
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
 
+      - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
+        # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched
+        # seed row holding a superseded default; "untouched" is
+        # updated_at = created_at, which rests on the live
+        # trg_instance_settings_updated_at trigger. This pin migrates a
+        # scratch database and proves an operator-written row is never
+        # matched. -v: the test must appear in the output.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: go test -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
+
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04 and the
