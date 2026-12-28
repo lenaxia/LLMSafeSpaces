@@ -279,6 +279,12 @@ type Config struct {
 	// so create/resize fail with a clear 422. 0 = uncapped.
 	MaxCPUMillicores int64
 	MaxMemoryMi      int64
+	// HarnessDelivery is the controller's deliverable harness set,
+	// rendered by Helm from the controller's own values (API ConfigMap
+	// workspace.harnessDelivery; tsk-crimson-tanker-endures). Zero value
+	// (Reported=false) = unknown: every known harness counts as
+	// deliverable.
+	HarnessDelivery types.HarnessDeliveryConfig
 	// OpencodePort is gone: the opencode port is the seam's fact
 	// (agentd.AgentPort, pkg/agent/opencode) — the service dials no
 	// pod (the raw-create seam story, #2255 lane).

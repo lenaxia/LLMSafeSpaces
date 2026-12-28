@@ -55,16 +55,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at first boot and never edited since: the API's boot-time seed upgrades
   it to the new default (`updated_at = created_at`). Settings schema
   version 23.
-  The offer remains filtered by what the controller can build (#2660),
-  so on a single-container controller pi is enabled but not offered
-  until the sidecar topology is on. Rollback note: an API binary without
-  that filter would offer pi unbuildable on such a controller; withdraw
-  pi (`harness_enabled_set ["opencode"]`) before rolling back past it.
-- **The first-session harness picker names an enabled harness it cannot
-  offer.** When the controller reports it cannot build an enabled harness
-  (the catalog's `buildable: false`, #2660), the picker lists it under the
-  choices with the controller's reason (for example, pi needs the agentd
-  sidecar topology) instead of omitting it silently.
+- **Only deliverable harnesses are offered.** The API now knows which
+  harnesses the controller can deliver: the chart renders
+  `workspace.harnessDelivery` into the API ConfigMap from the same values
+  as the controller's `--agentd-sidecar` and `--{opencode,pi}-image` args.
+  A harness the controller cannot deliver (pi without the agentd sidecar
+  topology, or no overlay image) is never offered. The catalog
+  (`GET /api/v1/harnesses`, `harness_list`) marks it `buildable: false`
+  with an `unbuildableReason`, plus `withheld: true` when `harness.enabled`
+  lists it. Creating a workspace with it, `PUT /workspaces/{id}/harness`,
+  and the first-session bind are refused at request time with
+  **422 `harness_not_deliverable`**, whose message and `details.reason`
+  name the missing controller prerequisite. So on a single-container
+  controller, pi is enabled by default but is not offered until the
+  sidecar topology is on. An API config without the block assumes the
+  controller's flag defaults (sidecar off), so pi is withheld.
+- **The first-session harness picker and the admin Harnesses control
+  name a harness that cannot be offered.** The picker lists a withheld
+  harness under the choices with the controller's reason (for example,
+  pi needs the agentd sidecar topology) instead of omitting it silently.
+  The admin control shows "Unavailable: <reason>" and does not let an
+  undeliverable harness be turned on (one already on can be turned off).
 - **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
   agentd sidecar topology): it creates a pi workspace, sends a turn and
   gets a reply, restarts the pod, confirms the session survives, and

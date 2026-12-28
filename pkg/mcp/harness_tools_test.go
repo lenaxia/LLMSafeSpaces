@@ -30,6 +30,10 @@ type fakeHarnessAPI struct {
 	enabled  []string
 	fallback bool
 	puts     [][]string
+	// piUndeliverable, when set, is the controller's reason pi cannot
+	// be delivered (tsk-crimson-tanker-endures): pi drops out of the
+	// offer while staying enabled.
+	piUndeliverable string
 }
 
 func (f *fakeHarnessAPI) handler(t *testing.T) http.Handler {
@@ -78,11 +82,17 @@ func (f *fakeHarnessAPI) buildCatalog() HarnessCatalogResp {
 		on = map[string]bool{"opencode": true}
 	}
 	for _, id := range []string{"opencode", "pi"} {
-		if on[id] {
+		reason := ""
+		if id == "pi" {
+			reason = f.piUndeliverable
+		}
+		offered := on[id] && reason == ""
+		if offered {
 			cat.Enabled = append(cat.Enabled, id)
 		}
 		cat.Harnesses = append(cat.Harnesses, types.HarnessCatalogEntry{
-			ID: id, Description: id + " harness", Enabled: on[id], Locked: id == "opencode",
+			ID: id, Description: id + " harness", Enabled: offered, Locked: id == "opencode",
+			Buildable: reason == "", UnbuildableReason: reason, Withheld: on[id] && reason != "",
 		})
 	}
 	return cat
@@ -242,4 +252,28 @@ func TestHarnessEnabledSet_ServerRejectionSurfaces(t *testing.T) {
 	assert.Contains(t, txt, "400")
 	assert.Contains(t, txt, "valid values")
 	m.AssertExpectations(t)
+}
+
+// tsk-crimson-tanker-endures: an enabled harness the controller cannot
+// deliver is named in the note on BOTH tools — harness_enabled_set's
+// "saved" must never read as "offered".
+func TestHarnessTools_UndeliverableIsNoted(t *testing.T) {
+	const reason = "pi requires the agentd sidecar topology"
+	api := &fakeHarnessAPI{enabled: []string{"opencode"}, piUndeliverable: reason}
+	h := newHarnessToolHandlers(t, "admin-key", api)
+
+	res, txt := callHarnessSet(t, h, []any{"opencode", "pi"})
+	require.False(t, res.IsError, txt)
+	out := decodeHarnessResult(t, txt)
+	assert.Equal(t, []string{"opencode"}, out.Enabled, "pi is not offered")
+	assert.Contains(t, out.Note, "pi is enabled but NOT offered: "+reason)
+
+	res2, err := h.harnessList(context.Background(), mcp.CallToolRequest{})
+	require.NoError(t, err)
+	t2, _ := mcp.AsTextContent(res2.Content[0])
+	out2 := decodeHarnessResult(t, t2.Text)
+	assert.Contains(t, out2.Note, "pi is enabled but NOT offered: "+reason)
+	assert.Contains(t, t2.Text, `"buildable":false`)
+	assert.Contains(t, t2.Text, `"unbuildableReason"`)
+	assert.Contains(t, t2.Text, `"withheld":true`)
 }

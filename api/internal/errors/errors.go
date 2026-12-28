@@ -43,6 +43,26 @@ func NewHarnessImmutableError(workspaceID, current, attempted string) *APIError 
 	}
 }
 
+// NewHarnessNotDeliverableError is the create/bind refusal for a harness
+// the platform's controller cannot deliver (tsk-crimson-tanker-endures:
+// pi on a single-container controller, or a harness with no overlay
+// image configured). Returned at request time, before any CRD write, so
+// the caller never gets a workspace the controller will refuse at pod
+// build. Maps to HTTP 422; Message and Details.reason name the missing
+// controller prerequisite in the controller's own words.
+func NewHarnessNotDeliverableError(harness, reason string) *APIError {
+	return &APIError{
+		Type:    ErrorTypeValidation,
+		Code:    "harness_not_deliverable",
+		Message: fmt.Sprintf("harness %q cannot be used on this platform: %s", harness, reason),
+		Details: map[string]interface{}{
+			"field":   "harness",
+			"harness": harness,
+			"reason":  reason,
+		},
+	}
+}
+
 // ErrorType defines the type of error
 type ErrorType string
 

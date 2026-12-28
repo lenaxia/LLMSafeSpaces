@@ -19,7 +19,9 @@ function catalog(piBuildable: boolean): HarnessCatalog {
       { id: "opencode", description: "", enabled: true, locked: true, buildable: true },
       piBuildable
         ? { id: "pi", description: "", enabled: true, locked: false, buildable: true }
-        : { id: "pi", description: "", enabled: true, locked: false, buildable: false, unbuildableReason: PI_REASON },
+        : // The real API shape: an unbuildable harness is
+          // never enabled; withheld says harness.enabled listed it.
+          { id: "pi", description: "", enabled: false, locked: false, buildable: false, unbuildableReason: PI_REASON, withheld: true },
     ],
     enabled: piBuildable ? ["opencode", "pi"] : ["opencode"],
   };
@@ -181,7 +183,7 @@ describe("HarnessPickerDialog — the first-session picker", () => {
 });
 
 describe("unavailableHarnesses", () => {
-  it("lists enabled, unbuildable, not-offered harnesses only", () => {
+  it("lists withheld (listed, unbuildable, not-offered) harnesses only", () => {
     expect(unavailableHarnesses(undefined, ["opencode"])).toEqual([]);
     expect(unavailableHarnesses(catalog(true), ["opencode", "pi"])).toEqual([]);
     expect(unavailableHarnesses(catalog(false), ["opencode"])).toEqual([{ id: "pi", reason: PI_REASON }]);
@@ -189,9 +191,9 @@ describe("unavailableHarnesses", () => {
     const old = catalog(true);
     old.harnesses = old.harnesses.map(({ buildable: _b, ...h }) => h);
     expect(unavailableHarnesses(old, ["opencode"])).toEqual([]);
-    // A disabled unbuildable harness is the admin's business, not the picker's.
+    // An unbuildable harness the setting does not list is the admin's business, not the picker's.
     const off = catalog(false);
-    off.harnesses = off.harnesses.map((h) => (h.id === "pi" ? { ...h, enabled: false } : h));
+    off.harnesses = off.harnesses.map((h) => (h.id === "pi" ? { ...h, withheld: false } : h));
     expect(unavailableHarnesses(off, ["opencode"])).toEqual([]);
   });
 });

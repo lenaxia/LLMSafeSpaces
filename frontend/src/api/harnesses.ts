@@ -17,13 +17,19 @@ export interface HarnessCatalogEntry {
   /** Always enabled, not removable (opencode). */
   locked: boolean;
   /**
-   * False when the platform's controller reports it cannot build this
-   * harness's pod; such a harness is never offered and cannot be enabled.
-   * Absent on an older API (treat as buildable).
+   * False when the platform's controller cannot deliver this harness (pi
+   * without the agentd sidecar topology, or no overlay image); such a
+   * harness is never offered, and create/bind with it is a 422
+   * harness_not_deliverable. Absent on an older API (treat as buildable).
    */
   buildable?: boolean;
   /** Names the missing controller prerequisite when buildable is false. */
   unbuildableReason?: string;
+  /**
+   * harness.enabled lists this harness but it is withheld from the offer
+   * because it is not buildable. The first-session picker names it.
+   */
+  withheld?: boolean;
 }
 
 export interface HarnessCatalog {

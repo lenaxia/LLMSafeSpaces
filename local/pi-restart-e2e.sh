@@ -7,9 +7,10 @@
 # through the real API against an in-cluster mock OpenAI-compatible
 # upstream (deterministic, no LLM secrets needed, runs on fork PRs):
 #
-#   P0  the offer: GET /harnesses lists pi enabled (and not marked
-#       unbuildable) and in the effective offer list — the default, on
-#       the sidecar topology
+#   P0  the offer: GET /harnesses lists pi enabled, buildable, not
+#       withheld, and in the effective offer list — the default, on the
+#       sidecar topology; the Helm-rendered API config reports the
+#       controller's deliverable set (workspace.harnessDelivery)
 #   P1  create: POST /workspaces {harness: pi} (create-time bind) →
 #       Active; the pod runs the sidecar topology (agentd native sidecar)
 #       and the agentd container is wired AGENTD_HARNESS=pi
@@ -147,9 +148,22 @@ log "P0 — pi is offered by default on the sidecar topology"
 CATALOG=$(api GET /harnesses)
 echo "${CATALOG}" | jq -e '
     (.enabled | index("pi")) != null and
-    ([.harnesses[] | select(.id == "pi" and .enabled == true and (.buildable != false))] | length) == 1
+    ([.harnesses[] | select(.id == "pi" and .enabled == true and .buildable == true and (.withheld | not))] | length) == 1
 ' >/dev/null || die "pi is not offered by default: $(jq -c . <<<"${CATALOG}")"
 ok "catalog offers pi (enabled by default, buildable): $(jq -c '.enabled' <<<"${CATALOG}")"
+# The API fails OPEN when the controller's topology is not reported, so a
+# buildable catalog alone does not prove the channel. Pin that the
+# Helm-rendered API config (workspace.harnessDelivery, the same values as
+# the controller's --agentd-sidecar / --pi-image args) reports the
+# sidecar topology with the pi overlay.
+API_CFG=$(kc get configmap "${API_CONFIGMAP:-llmsafespaces-api-config}" -o jsonpath='{.data.config\.yaml}' 2>/dev/null || true)
+DELIVERY=$(python3 -c '
+import json, sys, yaml
+print(json.dumps((yaml.safe_load(sys.stdin.read()) or {}).get("workspace", {}).get("harnessDelivery")))' <<<"${API_CFG}" 2>/dev/null ||
+    yq -o=json '.workspace.harnessDelivery' <<<"${API_CFG}" 2>/dev/null || echo null)
+jq -e '.reported == true and .agentdSidecar == true and (.overlayImages | index("pi")) != null' <<<"${DELIVERY}" >/dev/null ||
+    die "the API config does not report pi deliverable on the sidecar topology: ${DELIVERY}"
+ok "API config reports the controller's deliverable harnesses: ${DELIVERY}"
 
 # -----------------------------------------------------------------------------
 # P1 — create the pi workspace through the API (create-time bind)

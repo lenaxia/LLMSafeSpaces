@@ -1031,3 +1031,40 @@ func TestConfig_ModelProbe_DefaultOff(t *testing.T) {
 		t.Errorf("expected ModelProbe default OFF")
 	}
 }
+
+// TestConfig_Workspace_HarnessDelivery (tsk-crimson-tanker-endures): the
+// Helm-rendered workspace.harnessDelivery block (the controller's
+// deliverable harness set) is parsed; without it the API assumes the
+// controller's flag defaults (sidecar off), so pi is withheld.
+func TestConfig_Workspace_HarnessDelivery(t *testing.T) {
+	cfg, err := Load(writeMinimalConfig(t, ""))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// No block: the controller's flag defaults (images present, sidecar
+	// off) — pi is withheld, never offered unbuildable (fail closed).
+	if r := cfg.Workspace.HarnessDelivery.UndeliverableReason("pi"); !strings.Contains(r, "agentd sidecar topology") {
+		t.Errorf("no block must withhold pi for the sidecar reason, got %q (%+v)", r, cfg.Workspace.HarnessDelivery)
+	}
+
+	path := writeMinimalConfig(t, "")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	raw = append(raw, []byte("\nworkspace:\n  harnessDelivery:\n    reported: true\n    agentdSidecar: false\n    overlayImages:\n      - opencode\n      - pi\n")...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	d := cfg.Workspace.HarnessDelivery
+	if !d.Reported || d.AgentdSidecar || len(d.OverlayImages) != 2 || d.OverlayImages[1] != "pi" {
+		t.Fatalf("harnessDelivery = %+v", d)
+	}
+	if r := d.UndeliverableReason("pi"); r == "" {
+		t.Error("pi must be undeliverable on the reported single-container topology")
+	}
+}

@@ -308,7 +308,10 @@ paths:
         a bound workspace: idempotent 200 (alreadyBound). Any other
         value on a bound workspace (including the empty unbind
         attempt): 409 harness_immutable. Disabled/unknown harness on
-        an unbound workspace: 422.
+        an unbound workspace: 422. A harness this deployment's
+        controller cannot deliver (pi without the agentd sidecar
+        topology, or no overlay image): 422 harness_not_deliverable,
+        details.reason naming the cause.
       operationId: bindWorkspaceHarness
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -342,7 +345,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: The harness is unknown or not enabled on this instance
+          description: The harness is unknown, not enabled, or not deliverable on this instance (harness_not_deliverable — details.reason names why)
           content:
             application/json:
               schema:
@@ -11130,7 +11133,9 @@ components:
           description: >
             Optionally bind the harness at create (owner ruling
             2026-11-16: bind-once; must be in the instance's enabled
-            set). DEFAULT CHANGE (2026-11-16): omitted no longer means
+            set AND deliverable by this deployment's controller — an
+            undeliverable harness is refused at create with 422
+            harness_not_deliverable naming the reason). DEFAULT CHANGE (2026-11-16): omitted no longer means
             opencode implicitly — the workspace is created UNBOUND and
             must be bound (first session or PUT /workspaces/{id}/harness)
             before first use. Pre-existing workspaces were backfilled to
@@ -12509,6 +12514,22 @@ components:
         locked:
           type: boolean
           description: Always enabled and not removable (opencode)
+        buildable:
+          type: boolean
+          description: >
+            False when this deployment's controller cannot deliver the
+            harness (pi without the agentd sidecar topology, or no
+            overlay image). Never offered; create/bind with it is 422
+            harness_not_deliverable.
+        unbuildableReason:
+          type: string
+          description: The missing controller prerequisite (present when buildable is false)
+        withheld:
+          type: boolean
+          description: >
+            harness.enabled lists this harness but it is withheld from
+            the offer because it is not buildable (the picker names it
+            with unbuildableReason)
     HarnessCatalog:
       type: object
       required: [harnesses, enabled]

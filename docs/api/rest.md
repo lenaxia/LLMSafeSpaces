@@ -352,6 +352,8 @@ The enabled set is the instance setting `harness.enabled`, written by a platform
 
 The default is `["opencode", "pi"]`. If nothing was stored, both harnesses are enabled. Stored values are kept as set. The one exception is the old `["opencode"]` default, seeded at first boot and never edited since, which is upgraded to the new default.
 
+An enabled harness is offered only if the platform's controller can deliver it. pi needs the agentd sidecar topology, and every harness needs its overlay image configured. The API reads this from its ConfigMap's `workspace.harnessDelivery` block, which the chart renders from the same values as the controller's args. A harness the controller cannot deliver is left out of the offer. The harness catalog (`GET /api/v1/harnesses`) marks it `buildable: false` with an `unbuildableReason`, and `withheld: true` if `harness.enabled` lists it. Creating a workspace with it, binding it with `PUT /workspaces/{id}/harness`, or binding it on the first session is refused at request time with `422` and code `harness_not_deliverable`. The message and `details.reason` name the missing controller prerequisite.
+
 ---
 
 ## Account

@@ -91,6 +91,12 @@ type harnessCatalogWire struct {
 		Description string `json:"description"`
 		Enabled     bool   `json:"enabled"`
 		Locked      bool   `json:"locked"`
+		// Buildable/UnbuildableReason: the controller's deliverability
+		// (tsk-crimson-tanker-endures). A pointer so an older API that does
+		// not send it is not misreported as unbuildable.
+		Buildable         *bool  `json:"buildable,omitempty"`
+		UnbuildableReason string `json:"unbuildableReason,omitempty"`
+		Withheld          bool   `json:"withheld,omitempty"`
 	} `json:"harnesses"`
 	Enabled        []string `json:"enabled"`
 	Fallback       bool     `json:"fallback,omitempty"`

@@ -129,6 +129,24 @@ data:
            (16000 / 65536), 0 = cap disabled on both sides. */}}
       maxCPUMillicores: {{ if hasKey .Values.webhooks "maxWorkspaceCPUMillicores" }}{{ .Values.webhooks.maxWorkspaceCPUMillicores | int64 }}{{ else }}16000{{ end }}
       maxMemoryMi: {{ if hasKey .Values.webhooks "maxWorkspaceMemoryMi" }}{{ .Values.webhooks.maxWorkspaceMemoryMi | int64 }}{{ else }}65536{{ end }}
+      {{- /* tsk-crimson-tanker-endures: the harnesses the controller can
+           deliver, from the SAME values as its args (controller-deployment.yaml
+           --agentd-sidecar / --opencode-image / --pi-image). The API
+           never offers an undeliverable harness (pi without the sidecar
+           topology, or no overlay image) and refuses create/bind with it as a
+           422 harness_not_deliverable. The rule is shared with the controller's
+           pod-build refusal (pkg/types.HarnessUndeliverableReason, pinned by
+           controller harness_delivery_parity_test.go). */}}
+      harnessDelivery:
+        reported: true
+        agentdSidecar: {{ .Values.controller.agentdSidecar.enabled }}
+        overlayImages:
+          {{- if .Values.controller.opencodeDelivery.image }}
+          - opencode
+          {{- end }}
+          {{- if .Values.controller.piDelivery.image }}
+          - pi
+          {{- end }}
     {{- if .Values.imageFactory }}
     imageFactory:
       {{- with .Values.imageFactory.provider }}

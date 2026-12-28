@@ -368,6 +368,21 @@ type HarnessCatalogEntry struct {
 	// Locked reports the harness is always enabled and cannot be
 	// removed (opencode, the platform default harness).
 	Locked bool `json:"locked"`
+	// Buildable is false when the platform's controller cannot deliver
+	// this harness (tsk-crimson-tanker-endures: pi without the agentd
+	// sidecar topology, or no overlay image configured; see
+	// HarnessDeliveryConfig). Such a harness is never offered, and
+	// creating or binding a workspace with it is a 422
+	// harness_not_deliverable. UnbuildableReason names the missing
+	// controller prerequisite.
+	Buildable         bool   `json:"buildable"`
+	UnbuildableReason string `json:"unbuildableReason,omitempty"`
+	// Withheld is true when harness.enabled lists this harness (stored
+	// or the unset default) but it is not offered because Buildable is
+	// false. The first-session picker names a withheld harness with
+	// UnbuildableReason, so the omission is visible; an undeliverable
+	// harness the operator did not list is not withheld.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // HarnessCatalog is the instance's harness catalog: every registry

@@ -4717,3 +4717,36 @@ func TestAuth_TokenDuration_DefaultRender(t *testing.T) {
 	require.Contains(t, cfg, "tokenDuration: 24h",
 		"default auth.tokenDuration must render as 24h; config.yaml was:\n%s", cfg)
 }
+
+// TestWorkspace_HarnessDelivery_MirrorsControllerValues
+// (tsk-crimson-tanker-endures): the API's view of the controller's
+// deliverable harnesses is rendered from the SAME values as the
+// controller's args, so the API's offer tracks the controller's topology.
+func TestWorkspace_HarnessDelivery_MirrorsControllerValues(t *testing.T) {
+	type delivery struct {
+		Reported      bool     `json:"reported"`
+		AgentdSidecar bool     `json:"agentdSidecar"`
+		OverlayImages []string `json:"overlayImages"`
+	}
+	read := func(docs []map[string]any) delivery {
+		var parsed struct {
+			Workspace struct {
+				HarnessDelivery delivery `json:"harnessDelivery"`
+			} `json:"workspace"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(configYAML(t, findAPIConfigMap(t, docs))), &parsed))
+		return parsed.Workspace.HarnessDelivery
+	}
+
+	docs := helmTemplate(t, "")
+	d := read(docs)
+	require.True(t, d.Reported)
+	require.False(t, d.AgentdSidecar, "single-container default: the API must see pi as undeliverable")
+	require.Equal(t, []string{"opencode", "pi"}, d.OverlayImages)
+	require.NotContains(t, findControllerArgs(t, docs), "--agentd-sidecar=true")
+
+	docs = helmTemplate(t, "controller:\n  agentdSidecar:\n    enabled: true\n")
+	d = read(docs)
+	require.True(t, d.AgentdSidecar)
+	require.Contains(t, findControllerArgs(t, docs), "--agentd-sidecar=true")
+}

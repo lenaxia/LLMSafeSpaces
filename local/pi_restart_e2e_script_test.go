@@ -35,7 +35,8 @@ func TestPiRestartE2EScript_Rows(t *testing.T) {
 	src := string(raw)
 	for _, pin := range []struct{ needle, why string }{
 		{"api GET /harnesses", "P0 reads the catalog: pi must be offered by default"},
-		{`.buildable != false`, "P0 asserts pi is not reported unbuildable on the sidecar topology (#2660 buildability)"},
+		{`.buildable == true`, "P0 asserts pi is reported buildable on the sidecar topology (the deliverability filter)"},
+		{`.reported == true and .agentdSidecar == true`, "P0 asserts the API config reports the controller's deliverable harnesses (the channel is live, not fail-open)"},
 		{`'harness':'pi'`, "P1 creates the workspace with the create-time pi bind"},
 		{`select(.restartPolicy == "Always")`, "P1 asserts the agentd native sidecar topology"},
 		{`AGENTD_HARNESS`, "P1 asserts the pod is wired to the pi harness"},

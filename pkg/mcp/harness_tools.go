@@ -52,12 +52,36 @@ func harnessFallbackNote(cat *HarnessCatalogResp) string {
 	return "FALLBACK: the instance's harness.enabled setting could not be read, so this is the opencode-only fallback, not the configured set — any other enabled harness is hidden from new-workspace pickers until the read recovers (" + cat.FallbackReason + ")"
 }
 
+// harnessUndeliverableNote names every ENABLED harness this
+// deployment's controller cannot deliver (tsk-crimson-tanker-endures):
+// enabling it is accepted, but it is not offered until the controller
+// topology changes — the caller must not read "saved" as "offered".
+func harnessUndeliverableNote(cat *HarnessCatalogResp) string {
+	var parts []string
+	for _, e := range cat.Harnesses {
+		if e.Withheld && !e.Buildable && e.UnbuildableReason != "" {
+			parts = append(parts, e.ID+" is enabled but NOT offered: "+e.UnbuildableReason)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func joinNotes(notes ...string) string {
+	var out []string
+	for _, n := range notes {
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 func (h *handlers) harnessList(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	cat, err := h.client.ListHarnesses(ctx)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to list harnesses: %v", err)), nil
 	}
-	out, _ := json.Marshal(harnessListResult{HarnessCatalogResp: cat, Note: harnessFallbackNote(cat)})
+	out, _ := json.Marshal(harnessListResult{HarnessCatalogResp: cat, Note: joinNotes(harnessUndeliverableNote(cat), harnessFallbackNote(cat))})
 	return mcp.NewToolResultText(string(out)), nil
 }
 
@@ -98,6 +122,9 @@ func (h *handlers) harnessEnabledSet(ctx context.Context, req mcp.CallToolReques
 	notes := []string{"workspaces already bound keep their harness; only new binds see this list"}
 	if len(droppedLocked) > 0 {
 		notes = append([]string{strings.Join(droppedLocked, ", ") + " kept (locked — always enabled)"}, notes...)
+	}
+	if un := harnessUndeliverableNote(after); un != "" {
+		notes = append(notes, un)
 	}
 	if fb := harnessFallbackNote(after); fb != "" {
 		notes = append(notes, fb)

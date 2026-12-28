@@ -82,6 +82,10 @@ func New(cfg *config.Config, log *logger.Logger, k8sClient interfaces.Kubernetes
 		// API so create/resize reject with a clear 422.
 		MaxCPUMillicores: cfg.Workspace.MaxCPUMillicores,
 		MaxMemoryMi:      cfg.Workspace.MaxMemoryMi,
+		// tsk-crimson-tanker-endures: the controller's deliverable
+		// harness set (Helm-rendered), so an undeliverable harness is
+		// never offered and is refused at create/bind with a 422.
+		HarnessDelivery: cfg.Workspace.HarnessDelivery,
 	}
 
 	workspaceService, err := workspace.New(

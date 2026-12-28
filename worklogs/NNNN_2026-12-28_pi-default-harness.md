@@ -1,72 +1,109 @@
-# Worklog: pi supported by default, plus a pi end-to-end CI lane
+# Worklog: pi supported by default, only deliverable harnesses offered, plus a pi end-to-end CI lane
 
 Task `tsk-crimson-tanker-endures`. Owner directive 2026-12-28: "I want pi
 harnesses supported. They should be supported by default."
 
-## Scope (orchestrator ruling 2026-12-28, #2647 vs #2660)
+## Scope
 
-#2660 (cluster thread 220) owns "never offer, enable, create with or bind
-a harness the controller cannot build". It uses the controller-published
-`llmsafespaces-controller-harnesses` ConfigMap and one 422 code,
-`workspace_harness_unbuildable`. The controller is the authority on what
-it can build; a helm-rendered copy in the API ConfigMap would be a second
-mirror that can drift.
-
-This PR's first revision carried its own deliverability channel (an API
-ConfigMap `harnessDelivery` block, `harness_not_deliverable`, a
-`HarnessOffer` TLA+ model, and picker/admin UI). That revision was
-dropped. It is preserved on branch `pi-default-harness-full`. This PR
-keeps only the following.
-
-**Merge order:** #2660 first, then this PR rebased onto it. Without
-#2660's filter, the new default would offer pi unbuildable on a
-single-container controller.
+- #2660 (cluster thread 220) was rescoped. It now owns only the
+  controller's `PodBuildFailed` condition, park-not-loop, and the
+  `sessions/new` 422 `workspace_pod_build_failed`. Its body hands "not
+  offering an unbuildable harness" (catalog, picker, create/bind 422) back
+  to this story.
+- So this PR carries the deliverability filter again. It no longer depends
+  on #2660, and the two can merge in either order. They do not touch the
+  same functions: this PR adds no code to `harness_delivery.go` or
+  `phase_creating.go`.
 
 ## What changed
 
 1. **Default.** `harness.enabled` defaults to `["opencode", "pi"]`
    (registry and schema; schema version 23; canary twins).
-   - Existing instances: `settings.Seed` materializes defaults as stored
-     rows, so on an existing database the old default cannot be told apart
-     from an operator's value by content alone.
-   - `SupersededDefaults` plus `UpgradeUntouchedInstanceSetting` upgrade
-     only a row that still holds the old default **and** has never been
-     written since its insert (`updated_at = created_at`). Every admin PUT
-     is an UPDATE, and `trg_instance_settings_updated_at` stamps it.
    - An explicitly stored value is never rewritten. That includes
      `["opencode"]` written to withdraw pi, which is the prod state today.
-   - Pinned against real Postgres in
-     `api/migrations/instance_settings_seed_upgrade_test.go`. It runs in
-     ci.yml's PG job.
-2. **The pi e2e lane.** `.github/workflows/pi-e2e.yml` with
+   - The one exception is a row that still holds the old default and has
+     never been written since its insert (`updated_at = created_at`). It
+     is upgraded by `SupersededDefaults` plus
+     `UpgradeUntouchedInstanceSetting`, pinned against real Postgres in
+     `api/migrations/instance_settings_seed_upgrade_test.go`.
+2. **Only deliverable harnesses are offered.**
+   - **Channel (no new one).** This uses the existing helm-values →
+     API-ConfigMap path that the explicit workspace limits use
+     (`webhooks.maxWorkspace*` → `workspace.max*`). The chart renders
+     `workspace.harnessDelivery {reported, agentdSidecar, overlayImages}`
+     from the same values as the controller's `--agentd-sidecar` and
+     `--{opencode,pi}-image` args.
+   - **Why not a controller-published ConfigMap.** That was an earlier
+     #2660 revision. It added a runnable, RBAC on both roles and a new
+     runtime channel. The task says not to add a channel when one exists.
+     Both readers take their values from one chart render, so they cannot
+     disagree.
+   - **One rule.** `pkg/types.HarnessUndeliverableReason` is the only
+     deliverability rule. `controller/internal/workspace/harness_delivery_parity_test.go`
+     pins it to the controller's pod-build refusal (`validateWorkspaceHarness`):
+     same verdict and same words for every harness × topology × image.
+     The API and the controller therefore cannot drift on the rule.
+   - **Fail closed on load.** An API config file without the block gets
+     the controller's flag defaults: images present (mandatory at
+     controller startup) and sidecar off. pi is then withheld, never
+     offered unbuildable. Only a zero-value `Config` (unit fixtures) is
+     "not reported".
+   - **API.**
+     - `EnabledHarnesses` and `HarnessCatalog.enabled` drop an
+       undeliverable harness.
+     - Catalog entries carry `buildable`, `unbuildableReason`, and
+       `withheld` (listed in `harness.enabled` but not offered).
+     - `validateHarnessForBind` covers create with a harness,
+       `PUT /harness` and the first-session bind. It returns
+       **422 `harness_not_deliverable`** (`apierrors.NewHarnessNotDeliverableError`)
+       before the enabled check and before any CRD write.
+     - opencode is exempt. Its pin is boot-mandatory.
+   - **UI and MCP.**
+     - The first-session picker reads the catalog and names each withheld
+       harness with its reason.
+     - The admin Harnesses control shows "Unavailable: <reason>" and
+       cannot turn an undeliverable harness on.
+     - The MCP `harness_list` and `harness_enabled_set` tools add a note
+       naming a withheld harness.
+     - The openapi and `docs/api/{rest,mcp}.md` are updated.
+   - **TLA+.** `spec/tla/HarnessOffer.tla` (241 distinct, clean) with
+     `NEG_HarnessOfferNoDeliverability.cfg`, the pre-fix API that must keep
+     failing `NoOfferedButUnbuildable`. Both were re-run locally on this
+     branch.
+3. **The pi e2e lane.** `.github/workflows/pi-e2e.yml` with
    `local/pi-restart-e2e.sh`. Rows P0–P6:
-   - the default offer, with no settings seeding;
-   - create pi on the sidecar topology;
-   - a mock-upstream credential and model;
-   - turn 1;
-   - pod restart (new UID);
-   - the session is still listed, with its history;
-   - turn 2 on the same session.
+   - P0: the default offer, with no settings seeding. It checks
+     `buildable == true`, not withheld, and that the API ConfigMap reports
+     the sidecar topology with the pi overlay, which proves the channel is
+     live and not failing open.
+   - P1: create pi on the sidecar topology.
+   - P2: a mock-upstream credential and model.
+   - P3: turn 1.
+   - P4: pod restart (new UID).
+   - P5: the session is still listed, with its history.
+   - P6: turn 2 on the same session.
 
-   Setup is the e2e-nightly setup prefix, copied verbatim and drift-pinned
-   by `tests/ghaworkflows/pi_e2e_lane_test.go`. The lane runs on PRs that
-   touch pi or harness delivery, and nightly. It has a red tracker. P0
-   accepts #2660's `buildable` field when it is present (`buildable !=
-   false`).
+   The lane runs on PRs that touch pi or harness delivery, and nightly.
    - Must-fail demo (#2648): breaking the pi overlay path
      (`piBinaryRelPath = "/pi-broken"`) turned the lane red at P1 with
-     `PiOverlayMissing`.
+     `PiOverlayMissing` (run 52245496557).
 
-## Follow-up after #2660 merges
+## Tests (local, targeted)
 
-- Rebase this PR onto #2660.
-- Tighten P0 to `buildable == true`.
-- #2660 renders the unbuildable reason only in the admin Harnesses
-  control. If the first-session picker should show it too, add that from
-  the catalog's `unbuildableReason`.
-
-## Attempt 6 (2026-12-28 09:30Z): picker reason
-- Per the orchestrator's #2647/#2660 ruling, this PR owns "the frontend reason if missing". #2660 renders the reason only in the admin HarnessesControl.
-- `HarnessPickerDialog` now reads the catalog (best-effort react-query, only while open) and lists every enabled harness with `buildable === false` that isn't in the offer, with the controller's reason (`harness-picker-unavailable-<id>`).
-- `frontend/src/api/harnesses.ts` gains `buildable?`/`unbuildableReason?` with the same text as #2660's hunk, so the two merge cleanly in either order. An older API that omits the field counts as buildable.
-- Tests: `HarnessPickerDialog.test.tsx` adds 4 cases. Must-fail check: with `unavailableHarnesses` forced to `[]`, 2 of them fail; restored, all 14 pass.
+- `go test ./api/internal/services/workspace -run 'Harness|Deliver'`: pass.
+  - Must-fail, mutation A (create/bind check removed): the three 422 tests
+    fail.
+  - Must-fail, mutation B (offer filter removed): the catalog test fails.
+- `go test ./controller/internal/workspace -run 'TestHarnessDeliverability|TestValidateWorkspaceHarness'`: pass.
+- `go test ./api/internal/config ./api/internal/server -run Harness ./pkg/mcp -run Harness ./local -run PiRestart`: pass.
+- `go test ./helm`: the full package passes, including the new
+  `TestWorkspace_HarnessDelivery_MirrorsControllerValues`.
+- `sdks/validate`: pass.
+- vitest on HarnessPickerDialog and HarnessesControl: 25 of 25 pass.
+  `tsc --noEmit` and eslint are clean.
+- TLC: `MC_HarnessOffer` has no error at 241 distinct states.
+  `NEG_HarnessOfferNoDeliverability` violates `NoOfferedButUnbuildable`
+  as expected.
+- `cmd/workspace-agentd` has 3 to 4 failures (`TestMCPCreateSession_PiHarness_RoundTrip`
+  and others). They fail the same way on the base without this change in
+  this sandbox, so they are environment failures and not caused by it.

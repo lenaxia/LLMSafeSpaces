@@ -34,6 +34,7 @@ on:
       - 'pkg/agent/harnessrouter.go'
       - 'pkg/settings/registry.go'
       - 'pkg/settings/schema.go'
+      - 'pkg/types/harness_delivery.go'
       - 'api/internal/services/workspace/harness_*'
       - 'api/internal/config/config.go'
       - 'controller/internal/workspace/pi_*'

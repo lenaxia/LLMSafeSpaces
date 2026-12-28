@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/viper"
 
 	k8sconfig "github.com/lenaxia/llmsafespaces/pkg/config"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // DefaultJWTIssuer / DefaultJWTAudience are the iss/aud claims minted on
@@ -270,6 +271,14 @@ type Config struct {
 		DefaultStorageClass string `mapstructure:"defaultStorageClass"`
 		MaxCPUMillicores    int64  `mapstructure:"maxCPUMillicores"`
 		MaxMemoryMi         int64  `mapstructure:"maxMemoryMi"`
+		// HarnessDelivery (tsk-crimson-tanker-endures): which harnesses
+		// the controller can deliver, rendered from the SAME Helm values
+		// as the controller's --agentd-sidecar-enabled / --*-image args
+		// (values.yaml controller.* → API ConfigMap
+		// workspace.harnessDelivery). The API never offers, creates
+		// with, or binds an undeliverable harness. Absent from the file =
+		// the controller's flag defaults (sidecar off: pi withheld).
+		HarnessDelivery types.HarnessDeliveryConfig `mapstructure:"harnessDelivery"`
 	} `mapstructure:"workspace"`
 
 	// Canary is the epic-71 / 0c production canary (#1312, metrics-only):
@@ -657,6 +666,15 @@ func Load(path string) (*Config, error) {
 	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
 	v.SetDefault("workspace.maxCPUMillicores", 16000)
 	v.SetDefault("workspace.maxMemoryMi", 65536)
+	// tsk-crimson-tanker-endures: a loaded config with no
+	// workspace.harnessDelivery block (an old ConfigMap, a non-Helm
+	// deploy) mirrors the controller's flag defaults — overlay images
+	// present (mandatory at controller startup), --agentd-sidecar OFF —
+	// so pi is WITHHELD rather than offered unbuildable. Fail closed:
+	// the owner directive's "offered but unbuildable" must not return.
+	v.SetDefault("workspace.harnessDelivery.reported", true)
+	v.SetDefault("workspace.harnessDelivery.agentdSidecar", false)
+	v.SetDefault("workspace.harnessDelivery.overlayImages", []string{"opencode", "pi"})
 
 	// Board (design 0067, ruling R6): platform-deploy knobs, chart → env.
 	v.SetDefault("board.enabled", true)
