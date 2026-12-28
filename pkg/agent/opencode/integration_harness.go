@@ -401,23 +401,44 @@ func StartIntegrationServer(t *testing.T, port int, configJSON string) *opencode
 // missing status route on the pinned binary is a harness failure.
 func (s *opencodeServer) WaitMCPConnected(timeout time.Duration) {
 	s.t.Helper()
-	c := s.ResolvedLoopbackClient()
+	if err := waitMCPConnectedStrict(s.ResolvedLoopbackClient(), timeout, harnessMCPPollSpacing); err != nil {
+		s.t.Fatalf("%v — a turn started now would find no MCP tools", err)
+	}
+}
+
+// harnessMCPPollSpacing is the strict harness wait's poll spacing.
+const harnessMCPPollSpacing = 200 * time.Millisecond
+
+// waitMCPConnectedStrict is WaitMCPConnected's verdict, split out so
+// its unhappy shapes are pinned without a real binary
+// (integration_harness_mcpwait_test.go). It returns nil only once one
+// poll of the generation-correct status route reports every server
+// connected (pollMCPReady → mcpReadyV1/V2, the production predicates).
+// Every other shape keeps polling until the bound and then returns an
+// error carrying the last poll's verdict — INCLUDING a 404: unlike the
+// production wait (waitForMCPServers proceeds on a 404, best-effort),
+// a leg that asserts on a tool call cannot proceed when the pinned
+// binary has no status route, so the strict wait never treats an
+// absent route as ready.
+func waitMCPConnectedStrict(c *Client, timeout, spacing time.Duration) error {
 	v2 := c.isV2Server(context.Background())
 	probe := &Adapter{}
 	deadline := time.Now().Add(timeout)
-	var lastErr error
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), mcpPollTimeout)
 		ready, err := probe.pollMCPReady(ctx, c, v2)
 		cancel()
 		if err == nil && ready {
-			return
+			return nil
 		}
-		lastErr = err
 		if time.Now().After(deadline) {
-			s.t.Fatalf("opencode MCP servers not connected within %s (last poll error: %v) — a turn started now would find no MCP tools", timeout, lastErr)
+			last := "servers not yet connected"
+			if err != nil {
+				last = err.Error()
+			}
+			return fmt.Errorf("opencode MCP servers not connected within %s (last poll: %s)", timeout, last)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(spacing)
 	}
 }
 
