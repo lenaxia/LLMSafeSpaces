@@ -70,7 +70,7 @@ None for this class.
 - `api/internal/services/workspace/workspace_service.go`, `workspace_ensure_session_test.go`, `workspace_refresh_test.go`
 - `api/internal/app/app.go`
 - `helm/templates/rbac.yaml`
-- `worklogs/NNNN_2026-12-27_pod-create-refusal-surfacing.md`
+- `worklogs/1535_2026-12-27_pod-create-refusal-surfacing.md`
 
 ## Rebased onto main after #2548 (explicit guaranteed and maximum CPU/memory)
 
