@@ -93,4 +93,4 @@ None.
 - `pkg/workflows/store.go`
 - `pkg/workflows/cron_tick_accounting_test.go` (new)
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_cron-tick-accounted.md` (new)
+- `worklogs/1536_2026-12-27_cron-tick-accounted.md` (new)
