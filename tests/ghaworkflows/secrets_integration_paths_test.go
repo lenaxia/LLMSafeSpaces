@@ -54,6 +54,9 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"pg-store handler by import", []string{"api/internal/handlers/secrets.go"}, "true"},
 		{"pg-store handler by database/sql", []string{"api/internal/handlers/usage.go"}, "true"},
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
+		// Story CF1: the config-plane manifest builder's PG suite.
+		{"config plane builder", []string{"api/internal/services/configplanesvc/builder.go"}, "true"},
+		{"config plane manifest type", []string{"pkg/configplane/manifest.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
 		{"empty diff runs", nil, "true"},

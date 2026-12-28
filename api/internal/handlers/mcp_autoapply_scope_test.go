@@ -113,7 +113,6 @@ func TestCreateAutoApply_RejectsOutOfScopeTargets(t *testing.T) {
 			rec := doJSON(scopeRouter(h), "POST", c.path, c.body)
 			require.Equal(t, c.want, rec.Code, rec.Body.String())
 			assert.Empty(t, store.autoApplyCalls, "a rejected target must never reach the store")
-			assert.Zero(t, store.backfillCalls, "a rejected target must never backfill")
 		})
 	}
 }
@@ -153,20 +152,17 @@ func TestCreateAutoApply_LegitimateTargets(t *testing.T) {
 				require.NotNil(t, got.targetID)
 				assert.Equal(t, *c.wantID, *got.targetID)
 			}
-			assert.Equal(t, 1, store.backfillCalls)
 		})
 	}
 }
 
 // TestCreateAutoApply_StoreScopeRejection_403: the store-level backstop's
-// ErrMCPAutoApplyOutOfScope maps to 403 (not an opaque 500) and skips the
-// backfill.
+// ErrMCPAutoApplyOutOfScope maps to 403 (not an opaque 500).
 func TestCreateAutoApply_StoreScopeRejection_403(t *testing.T) {
 	h, store := userScopeHandler()
 	store.autoApplyErr = secrets.ErrMCPAutoApplyOutOfScope
 	rec := doJSON(scopeRouter(h), "POST", "/s/srv-u/auto-apply", `{"targetType":"user"}`)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Zero(t, store.backfillCalls)
 }
 
 // TestCreateAutoApply_ForeignServer_404: the server-ownership check still
@@ -254,7 +250,8 @@ func TestCreateServer_AutoApplyOutOfScope_RejectedBeforeWrite(t *testing.T) {
 }
 
 // TestCreateServer_AutoApplyLegit: the legitimate create-time flows persist
-// the canonical rule and backfill.
+// the canonical rule (its bindings are derived at read time, story CF1 —
+// there is no backfill step).
 func TestCreateServer_AutoApplyLegit(t *testing.T) {
 	const stdio = `"name":"tool","transport":"stdio","command":"npx"`
 	t.Run("admin all", func(t *testing.T) {
@@ -264,7 +261,6 @@ func TestCreateServer_AutoApplyLegit(t *testing.T) {
 		require.Len(t, store.autoApplyCalls, 1)
 		assert.Equal(t, "all", store.autoApplyCalls[0].targetType)
 		assert.Nil(t, store.autoApplyCalls[0].targetID)
-		assert.Equal(t, 1, store.backfillCalls)
 	})
 	t.Run("org own org", func(t *testing.T) {
 		h, store := orgScopeHandler()

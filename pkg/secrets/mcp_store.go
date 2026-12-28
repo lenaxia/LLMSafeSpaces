@@ -180,15 +180,52 @@ func (s *PgSecretStore) CountMCPServersByOwner(ctx context.Context, ownerType, o
 	return n, err
 }
 
-// CountWorkspaceMCPServers returns the number of bound MCP servers for a
-// workspace. Used for org quota enforcement (max_mcp_servers_per_workspace).
+// mcpEffectiveBindingsSQL selects one row (server_id, source_type) per
+// MCP server bound to workspace $1: the stored EXPLICIT bindings plus
+// the bindings DERIVED from auto-apply rules at read time (story CF1,
+// design 02 §1.1 row 5). No stored source_type='auto' row is read
+// (migration 000072 deleted them), so:
+//
+//   - deleting an auto-apply rule removes its servers from the next
+//     read, the next manifest and the workspace quota count (B-G7);
+//   - a workspace created while seeding failed, or a rule created after
+//     the workspace, binds on the next read with no seed/backfill step
+//     to lose (B-G9).
+//
+// A server both explicitly bound and rule-derived reports 'explicit'.
+// The rule arm ANDs mcpRuleInScopeSQL, so an out-of-scope rule never
+// binds; callers additionally AND mcpBindingInScopeSQL (aliases s, w).
+const mcpEffectiveBindingsSQL = `
+	SELECT DISTINCT ON (eb.server_id) eb.server_id, eb.source_type
+	FROM (
+		SELECT b.server_id, 'explicit'::text AS source_type
+		FROM mcp_server_bindings b
+		WHERE b.workspace_id = $1 AND b.source_type = 'explicit'
+		UNION ALL
+		SELECT maa.server_id, 'auto'::text AS source_type
+		FROM mcp_server_auto_apply maa
+		JOIN mcp_servers s ON s.id = maa.server_id
+		JOIN workspaces w ON w.id = $1 AND w.deleted_at IS NULL
+		WHERE ` + mcpRuleInScopeSQL + `
+		  AND (
+		    maa.target_type = 'all'
+		    OR (maa.target_type = 'user' AND maa.target_id = w.user_id)
+		    OR (maa.target_type = 'org' AND maa.target_id = w.org_id::text)
+		  )
+	) eb
+	ORDER BY eb.server_id, (eb.source_type = 'explicit') DESC`
+
+// CountWorkspaceMCPServers returns the number of effective (explicit or
+// rule-derived), enabled, in-scope MCP servers for a workspace — exactly
+// the set GetWorkspaceMCPServers delivers. Used for org quota
+// enforcement (max_mcp_servers_per_workspace).
 func (s *PgSecretStore) CountWorkspaceMCPServers(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM mcp_server_bindings b
-		JOIN mcp_servers s ON s.id = b.server_id
-		JOIN workspaces w ON w.id = b.workspace_id
-		WHERE b.workspace_id = $1 AND s.enabled = true
+		SELECT COUNT(*) FROM (`+mcpEffectiveBindingsSQL+`) eb
+		JOIN mcp_servers s ON s.id = eb.server_id
+		JOIN workspaces w ON w.id = $1
+		WHERE s.enabled = true
 		  AND `+mcpBindingInScopeSQL+`
 	`, workspaceID).Scan(&n)
 	return n, err
@@ -217,21 +254,23 @@ func (s *PgSecretStore) GetWorkspaceUserIDForMCP(ctx context.Context, workspaceI
 	return userID, nil
 }
 
-// GetWorkspaceMCPServers returns all bound+enabled MCP servers for a workspace,
-// carrying ciphertext for downstream decryption by the injection pipeline.
-// Disabled servers are skipped (omitted, not emitted as the disable form).
-// Bindings outside the server owner's scope (mcpBindingInScopeSQL) are
-// never returned, so they can never reach a pod's config.
+// GetWorkspaceMCPServers returns the effective (explicit or derived from
+// an auto-apply rule, see mcpEffectiveBindingsSQL), enabled MCP servers
+// for a workspace, carrying ciphertext for downstream decryption by the
+// injection pipeline. Disabled servers are skipped (omitted, not emitted
+// as the disable form). Bindings outside the server owner's scope
+// (mcpBindingInScopeSQL) are never returned, so they can never reach a
+// pod's config.
 func (s *PgSecretStore) GetWorkspaceMCPServers(ctx context.Context, workspaceID string) ([]MCPServerBindingRow, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.id, s.name, s.transport, s.url, s.command, s.args, s.timeout_ms,
-		       s.ciphertext, s.owner_type, s.key_version, s.version, b.source_type
-		FROM mcp_server_bindings b
-		JOIN mcp_servers s ON s.id = b.server_id
-		JOIN workspaces w ON w.id = b.workspace_id
-		WHERE b.workspace_id = $1 AND s.enabled = true
+		       s.ciphertext, s.owner_type, s.key_version, s.version, eb.source_type
+		FROM (`+mcpEffectiveBindingsSQL+`) eb
+		JOIN mcp_servers s ON s.id = eb.server_id
+		JOIN workspaces w ON w.id = $1
+		WHERE s.enabled = true
 		  AND `+mcpBindingInScopeSQL+`
-		ORDER BY s.created_at ASC
+		ORDER BY s.created_at ASC, s.id ASC
 	`, workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("query workspace mcp servers: %w", err)
@@ -256,69 +295,6 @@ func (s *PgSecretStore) GetWorkspaceMCPServers(ctx context.Context, workspaceID 
 	return out, rows.Err()
 }
 
-// SeedWorkspaceMCPServers inserts MCP server bindings for a new workspace.
-// Idempotent (ON CONFLICT DO NOTHING). Mirrors SeedWorkspaceCredentials.
-//
-// Seeding logic:
-//   - Platform (target_type='all') rules always apply.
-//   - User-scope (target_type='user') rules always apply — the workspace's
-//     user_id is available regardless of org membership. Whether the user
-//     is ALLOWED to create personal MCP servers is gated at CRUD time by
-//     the allow_user_mcp_servers org policy, not at seed time.
-//   - Org-scope (target_type='org') rules apply when orgID is non-empty.
-//
-// Every arm ANDs mcpRuleInScopeSQL: a rule outside its server owner's
-// scope (e.g. a user server targeting 'all') never binds.
-func (s *PgSecretStore) SeedWorkspaceMCPServers(ctx context.Context, workspaceID, userID string, orgID *string) error {
-	// Bind platform auto-apply rules (target_type='all').
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type)
-		SELECT maa.server_id, $1, 'auto'
-		FROM mcp_server_auto_apply maa
-		JOIN mcp_servers s ON s.id = maa.server_id AND s.enabled = true
-		WHERE maa.target_type = 'all'
-		  AND `+mcpRuleInScopeSQL+`
-		ON CONFLICT (server_id, workspace_id) DO NOTHING
-	`, workspaceID)
-	if err != nil {
-		return fmt.Errorf("seed mcp (platform rules): %w", err)
-	}
-
-	// Bind user-scope auto-apply rules (always — the user_id is on every
-	// workspace row, personal or org-owned).
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type)
-		SELECT maa.server_id, $1, 'auto'
-		FROM mcp_server_auto_apply maa
-		JOIN mcp_servers s ON s.id = maa.server_id AND s.enabled = true
-		WHERE maa.target_type = 'user' AND maa.target_id = $2
-		  AND `+mcpRuleInScopeSQL+`
-		ON CONFLICT (server_id, workspace_id) DO NOTHING
-	`, workspaceID, userID)
-	if err != nil {
-		return fmt.Errorf("seed mcp (user rules): %w", err)
-	}
-
-	if orgID == nil || *orgID == "" {
-		return nil
-	}
-
-	// Org workspace: bind org auto-apply rules.
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type)
-		SELECT maa.server_id, $1, 'auto'
-		FROM mcp_server_auto_apply maa
-		JOIN mcp_servers s ON s.id = maa.server_id AND s.enabled = true
-		WHERE maa.target_type = 'org' AND maa.target_id = $2
-		  AND `+mcpRuleInScopeSQL+`
-		ON CONFLICT (server_id, workspace_id) DO NOTHING
-	`, workspaceID, *orgID)
-	if err != nil {
-		return fmt.Errorf("seed mcp (org rules): %w", err)
-	}
-	return nil
-}
-
 // BindMCPServerToWorkspace explicitly binds an MCP server to a workspace.
 func (s *PgSecretStore) BindMCPServerToWorkspace(ctx context.Context, serverID, workspaceID string) error {
 	_, err := s.pool.Exec(ctx, `
@@ -330,61 +306,30 @@ func (s *PgSecretStore) BindMCPServerToWorkspace(ctx context.Context, serverID, 
 }
 
 // UnbindMCPServerFromWorkspace removes an explicit MCP server binding.
-// Returns ErrAutoBindingProtected if the binding is auto-managed.
+// Returns ErrAutoBindingProtected when the server is (still) bound to the
+// workspace by an auto-apply rule: the explicit half, if any, is removed,
+// but a rule-derived binding is removed only by deleting or narrowing
+// the rule. Unbinding a server that is not bound is a no-op.
 func (s *PgSecretStore) UnbindMCPServerFromWorkspace(ctx context.Context, serverID, workspaceID string) error {
-	tag, err := s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		DELETE FROM mcp_server_bindings
 		WHERE server_id = $1 AND workspace_id = $2 AND source_type = 'explicit'
-	`, serverID, workspaceID)
-	if err != nil {
+	`, serverID, workspaceID); err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		var sourceType string
-		scanErr := s.pool.QueryRow(ctx, `
-			SELECT source_type FROM mcp_server_bindings
-			WHERE server_id = $1 AND workspace_id = $2
-		`, serverID, workspaceID).Scan(&sourceType)
-		if scanErr == pgx.ErrNoRows {
-			return nil // already gone — idempotent
-		}
-		if scanErr == nil && sourceType == "auto" {
-			return ErrAutoBindingProtected
-		}
+	var derived bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM (`+mcpEffectiveBindingsSQL+`) eb
+			WHERE eb.server_id = $2::uuid AND eb.source_type = 'auto'
+		)
+	`, workspaceID, serverID).Scan(&derived); err != nil {
+		return err
+	}
+	if derived {
+		return ErrAutoBindingProtected
 	}
 	return nil
-}
-
-// BackfillMCPServerAutoApply binds an MCP server to all workspaces matching
-// its auto-apply rules. Idempotent. Returns rows inserted.
-//
-// The workspace match uses workspaces.user_id (for target_type='user') and
-// workspaces.org_id (for target_type='org') directly — both columns exist on
-// the workspaces table. target_type='all' matches every workspace. Rules
-// outside the server owner's scope (mcpRuleInScopeSQL) never match.
-func (s *PgSecretStore) BackfillMCPServerAutoApply(ctx context.Context, serverID string) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type)
-		SELECT $1, w.id, 'auto'
-		FROM workspaces w
-		WHERE w.deleted_at IS NULL
-		  AND EXISTS (
-		    SELECT 1 FROM mcp_server_auto_apply maa
-		    JOIN mcp_servers s ON s.id = maa.server_id AND s.enabled = true
-		    WHERE maa.server_id = $1
-		      AND `+mcpRuleInScopeSQL+`
-		      AND (
-		        maa.target_type = 'all'
-		        OR (maa.target_type = 'user' AND maa.target_id = w.user_id)
-		        OR (maa.target_type = 'org' AND maa.target_id = w.org_id::text)
-		      )
-		  )
-		ON CONFLICT (server_id, workspace_id) DO NOTHING
-	`, serverID)
-	if err != nil {
-		return 0, fmt.Errorf("backfill mcp auto-apply: %w", err)
-	}
-	return tag.RowsAffected(), nil
 }
 
 // --- Auto-apply CRUD ---

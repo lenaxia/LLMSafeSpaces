@@ -22,6 +22,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had been red since 2026-08-27 with no issue filed.
 ### Fixed
 
+- MCP auto-apply bindings are now derived from the auto-apply rules when
+  they are read, not stored at workspace create time or when a rule is
+  created. Deleting an auto-apply rule now removes its servers from every
+  workspace it applied to, and they no longer count toward
+  `max_mcp_servers_per_workspace`. Before, the rule's bindings stayed
+  behind, could not be unbound (409), and used up the quota. A workspace
+  whose create-time seeding failed now gets its auto-applied servers too.
+  Migration 000072 deletes the stored auto bindings; explicit bindings are
+  unchanged.
+- Every config write now triggers exactly one config-plane notify:
+  MCP server create/update/delete/bind/unbind/auto-apply, credentials
+  (platform, org, personal, user secrets, workspace bindings and env
+  vars), the `workspace.allowedExternalDirectories` setting, the platform,
+  org and workspace prompts (and the prompt and model org policies), and
+  agent roles. The notify rebuilds each affected workspace's typed config
+  manifest (new table `workspace_config_manifests`: a revision plus
+  removed records kept for 16 revisions) and asks its running pod to
+  re-pull. Before, only an MCP bind and a secret-bindings change notified,
+  so MCP update/delete/unbind and credential changes waited for the 60 s
+  reconcile tick. Prompts, agent roles and allowed directories still reach
+  a running pod only at its next restart; the converge loop that applies
+  them from the manifest is a follow-up (CF2).
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly

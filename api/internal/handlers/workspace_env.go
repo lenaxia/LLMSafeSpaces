@@ -37,20 +37,14 @@ type WorkspaceEnvService interface {
 	ForceRevokeSecret(ctx context.Context, userID, secretID string) ([]string, error)
 }
 
-// envNotifier asks a running pod to re-pull its secret batch after an
-// env mutation (env vars are bound secrets). Satisfied by
-// agentpush.Service.Notify.
-type envNotifier func(ctx context.Context, userID, workspaceID string) error
-
 // WorkspaceEnvHandler handles PUT/GET/DELETE /api/v1/workspaces/:id/env.
 // Extracted from SecretsHandler (US-29.4) — env-var management is a
 // distinct responsibility from secret CRUD, binding management, and model
 // selection. Each env var is stored as an env-secret-bound-to-workspace;
 // the handler orchestrates create-or-update-by-name + binding management.
 type WorkspaceEnvHandler struct {
-	svc      WorkspaceEnvService
-	notifier envNotifier
-	logger   pkginterfaces.LoggerInterface
+	svc    WorkspaceEnvService
+	logger pkginterfaces.LoggerInterface
 }
 
 // NewWorkspaceEnvHandler creates a WorkspaceEnvHandler backed by the given
@@ -58,13 +52,6 @@ type WorkspaceEnvHandler struct {
 // (US-29.8 principle: fail at construction, not at request time).
 func NewWorkspaceEnvHandler(svc WorkspaceEnvService) *WorkspaceEnvHandler {
 	return &WorkspaceEnvHandler{svc: svc}
-}
-
-// SetNotifier installs the live-delivery notify used after env vars are
-// created, updated, or deleted. Optional; if nil, mutations land on the
-// next pod boot or the next reconcile pass.
-func (h *WorkspaceEnvHandler) SetNotifier(n envNotifier) {
-	h.notifier = n
 }
 
 // SetLogger installs the logger used to surface non-fatal failures from
@@ -77,18 +64,6 @@ func (h *WorkspaceEnvHandler) SetLogger(l pkginterfaces.LoggerInterface) {
 func (h *WorkspaceEnvHandler) warn(msg string, fields ...interface{}) {
 	if h.logger != nil {
 		h.logger.Warn(msg, fields...)
-	}
-}
-
-// notify delivers the live-update notify. Failures never fail the env
-// request (I3: the reconcile loop converges the workspace).
-func (h *WorkspaceEnvHandler) notify(c *gin.Context, userID, workspaceID string) {
-	if h.notifier == nil {
-		return
-	}
-	if err := h.notifier(c.Request.Context(), userID, workspaceID); err != nil {
-		h.warn("env mutation resync notify failed",
-			"workspaceID", workspaceID, "error", err.Error())
 	}
 }
 
@@ -191,7 +166,8 @@ func (h *WorkspaceEnvHandler) SetWorkspaceEnv(c *gin.Context) {
 		return
 	}
 
-	h.notify(c, userID, workspaceID)
+	// Live delivery: the config plane's single notify (story CF1) runs
+	// from the router middleware after the 2xx; the handler does not notify.
 
 	c.Status(http.StatusNoContent)
 }
@@ -255,7 +231,8 @@ func (h *WorkspaceEnvHandler) DeleteWorkspaceEnv(c *gin.Context) {
 		return
 	}
 
-	h.notify(c, userID, workspaceID)
+	// Live delivery: the config plane's single notify (story CF1) runs
+	// from the router middleware after the 2xx; the handler does not notify.
 
 	c.Status(http.StatusNoContent)
 }

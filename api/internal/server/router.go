@@ -29,6 +29,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/utilities"
+	"github.com/lenaxia/llmsafespaces/pkg/configplane"
 	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -158,6 +159,12 @@ type RouterConfig struct {
 	// middleware chain: preview hosts bypass API CORS/rate policy and can
 	// never match /api/* routes (T5).
 	PreviewOriginHandler *handlers.PreviewOriginHandler
+
+	// ConfigPlane is the config plane's single notify path (story CF1):
+	// configPlaneMiddleware calls ConfigPlane.Changed once after every
+	// successful config write (configWriterRoutes). Optional — nil
+	// disables the notify (the reconcile loop still converges).
+	ConfigPlane configplane.Notifier
 
 	// AgentReloadHandler handles POST /api/v1/workspaces/:id/agent/reload (optional)
 	AgentReloadHandler *handlers.AgentReloadHandler
@@ -528,6 +535,13 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 	}
 
 	router.Use(middleware.SecurityMiddleware(logger, cfg.SecurityConfig))
+
+	// Story CF1: the config plane's one notify per successful config
+	// write. Engine-level and before any route is registered, so every
+	// route in configWriterRoutes carries it.
+	if cfg.ConfigPlane != nil {
+		router.Use(configPlaneMiddleware(cfg.ConfigPlane))
+	}
 	router.Use(middleware.LoggingMiddleware(logger, cfg.LoggingConfig))
 	router.Use(middleware.MetricsMiddleware(services.GetMetrics()))
 	router.Use(middleware.RateLimitMiddleware(services.GetRateLimiter(), logger, cfg.RateLimitConfig, cfg.InstanceSettings))

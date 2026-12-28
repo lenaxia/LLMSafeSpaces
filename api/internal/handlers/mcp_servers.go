@@ -26,6 +26,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 	"github.com/lenaxia/llmsafespaces/pkg/billing"
+	"github.com/lenaxia/llmsafespaces/pkg/configplane"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 	"github.com/lenaxia/llmsafespaces/pkg/validation"
@@ -47,7 +48,6 @@ type mcpServerStore interface {
 	CreateMCPServerAutoApply(ctx context.Context, serverID, targetType string, targetID *string) error
 	DeleteMCPServerAutoApply(ctx context.Context, serverID, targetType string, targetID *string) error
 	ListMCPServerAutoApply(ctx context.Context, serverID string) ([]secrets.MCPAutoApplyRule, error)
-	BackfillMCPServerAutoApply(ctx context.Context, serverID string) (int64, error)
 }
 
 // mcpOrgChecker is used by the user-scope handler to resolve org membership
@@ -64,11 +64,6 @@ type mcpAuditLogger interface {
 	LogOrgEvent(ctx context.Context, orgID, actorID, action, targetID string, metadata map[string]any) error
 }
 
-// mcpSecretPusher pushes new secrets.json to a running pod after a bind/mutation.
-// It's a func type so any push implementation (agentpush.Service, test stub)
-// can be adapted without a structural interface match on the return type.
-type mcpSecretPusher func(ctx context.Context, userID, workspaceID string) error
-
 // MCPServersHandler handles MCP server CRUD for all three scopes.
 type MCPServersHandler struct {
 	store        mcpServerStore
@@ -78,7 +73,6 @@ type MCPServersHandler struct {
 	keys         *secrets.KeyService // user-scope DEK; nil for admin/org handlers
 	keyStore     secrets.KeyStore    // user-scope key version read
 	audit        mcpAuditLogger
-	pusher       mcpSecretPusher
 	logger       mcpLogger
 	settings     mcpSettingsReader
 	// ownerType is the scope this handler instance serves ("admin"/"org"/"user").
@@ -115,9 +109,6 @@ func NewUserMCPServersHandler(store mcpServerStore, oc mcpOrgChecker, keys *secr
 
 // SetAudit installs the audit logger for MCP CRUD events.
 func (h *MCPServersHandler) SetAudit(a mcpAuditLogger) { h.audit = a }
-
-// SetSecretPusher installs the secret pusher for live reload after bind/mutation.
-func (h *MCPServersHandler) SetSecretPusher(p mcpSecretPusher) { h.pusher = p }
 
 // SetLogger installs a logger for non-fatal warnings.
 func (h *MCPServersHandler) SetLogger(l mcpLogger) { h.logger = l }
@@ -399,9 +390,9 @@ func (h *MCPServersHandler) create(c *gin.Context, ownerType, ownerID string, en
 			if h.logger != nil {
 				h.logger.Warn("mcp: auto-apply rule on create failed", "serverID", row.ID, "error", err.Error())
 			}
-		} else {
-			_, _ = h.store.BackfillMCPServerAutoApply(c.Request.Context(), row.ID)
 		}
+		// No backfill: rule-derived bindings are computed at read time
+		// (pkg/secrets mcpEffectiveBindingsSQL, story CF1).
 	}
 
 	// Audit the creation. Best-effort: failure does not affect the response.
@@ -694,10 +685,11 @@ func (h *MCPServersHandler) Bind(c *gin.Context) {
 		return
 	}
 
-	// Trigger a live reload so the bound server's tools appear immediately
-	// in the running agent. Best-effort: a failure is logged but does not
-	// affect the 200 response (the binding is already persisted).
-	h.pushReload(c, body.WorkspaceID)
+	// Live delivery is the config plane's single notify (story CF1): the
+	// router's config-writer middleware calls configplane.Changed once
+	// after the 200. The workspace is in the body, not the path, so the
+	// handler narrows the route's default scope to it.
+	c.Set(configplane.GinScopeKey, configplane.Workspace(body.WorkspaceID))
 
 	c.JSON(http.StatusOK, gin.H{"bound": true})
 	metrics.RecordMCPBinding("explicit")
@@ -758,21 +750,6 @@ func (h *MCPServersHandler) resolveWorkspaceQuota(c *gin.Context, workspaceID st
 		}
 	}
 	return types.DefaultMaxMcpServersPerWorkspace
-}
-
-// pushReload triggers a secret push to the workspace's running pod so new
-// MCP server config reaches the agent without requiring a pod restart.
-func (h *MCPServersHandler) pushReload(c *gin.Context, workspaceID string) {
-	if h.pusher == nil {
-		return
-	}
-	userID := c.GetString("userID")
-	if err := h.pusher(c.Request.Context(), userID, workspaceID); err != nil {
-		if h.logger != nil {
-			h.logger.Warn("mcp: secret push after bind failed",
-				"workspaceID", workspaceID, "error", err.Error())
-		}
-	}
 }
 
 func (h *MCPServersHandler) Unbind(c *gin.Context) {
@@ -856,7 +833,7 @@ func (h *MCPServersHandler) CreateAutoApply(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create auto-apply rule"})
 		return
 	}
-	_, _ = h.store.BackfillMCPServerAutoApply(c.Request.Context(), serverID)
+	// No backfill: the rule's bindings are derived at read time (CF1).
 	c.JSON(http.StatusCreated, gin.H{"created": true})
 }
 

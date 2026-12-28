@@ -172,10 +172,17 @@ func (s *MCPStoreIntegrationSuite) TestDeleteMCPServer_CascadesBindings() {
 	s.Empty(servers)
 }
 
-// TestSeedWorkspaceMCPServers applies auto-apply rules at workspace create time.
-func (s *MCPStoreIntegrationSuite) TestSeedWorkspaceMCPServers_AutoApplyAll() {
+// TestDerivedAutoApply_AllRuleBindsWithoutSeed (story CF1, B-G9): an
+// auto-apply rule binds every matching workspace at READ time — a
+// workspace created after the rule and one created before it — with no
+// seed or backfill step and no stored binding row.
+func (s *MCPStoreIntegrationSuite) TestDerivedAutoApply_AllRuleBindsWithoutSeed() {
 	store := &PgSecretStore{pool: s.pool}
 	ctx := context.Background()
+
+	before := newUUID()
+	userID := "33333333-3333-3333-3333-333333333333"
+	s.createTestWorkspace(ctx, before, userID)
 
 	id := newUUID()
 	srv := &MCPServerRow{
@@ -186,19 +193,91 @@ func (s *MCPStoreIntegrationSuite) TestSeedWorkspaceMCPServers_AutoApplyAll() {
 	s.Require().NoError(store.CreateMCPServer(ctx, srv))
 	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, id, "all", nil))
 
+	after := newUUID()
+	s.createTestWorkspace(ctx, after, userID)
+	defer func() {
+		_, _ = s.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = ANY($1); DELETE FROM users WHERE id = $2", []string{before, after}, userID)
+	}()
+
+	for _, ws := range []string{before, after} {
+		servers, err := store.GetWorkspaceMCPServers(ctx, ws)
+		s.Require().NoError(err)
+		s.Require().Len(servers, 1, ws)
+		s.Equal("platform-wiki", servers[0].Name)
+		s.Equal("auto", servers[0].SourceType)
+	}
+	var rows int
+	s.Require().NoError(s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM mcp_server_bindings`).Scan(&rows))
+	s.Zero(rows, "auto-apply bindings are derived, never stored")
+}
+
+// TestDeleteAutoApplyRule_RemovesDerivedBindingAndQuota is story CF1
+// criterion 1 at the store: deleting an auto-apply rule removes its
+// server from the workspace's effective set (what the manifest and the
+// pod batch read) AND from max_mcp_servers_per_workspace's count; while
+// the rule exists the derived binding cannot be unbound (409 class);
+// a legacy stored 'auto' row (pre-000072) is never read.
+func (s *MCPStoreIntegrationSuite) TestDeleteAutoApplyRule_RemovesDerivedBindingAndQuota() {
+	store := &PgSecretStore{pool: s.pool}
+	ctx := context.Background()
+
 	wsID := newUUID()
-	userID := "33333333-3333-3333-3333-333333333333"
+	userID := "66666666-6666-6666-6666-666666666666"
 	s.createTestWorkspace(ctx, wsID, userID)
 	defer func() {
 		_, _ = s.pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1; DELETE FROM users WHERE id = $2", wsID, userID)
 	}()
 
-	s.Require().NoError(store.SeedWorkspaceMCPServers(ctx, wsID, userID, nil))
-
-	servers, err := store.GetWorkspaceMCPServers(ctx, wsID)
+	mk := func(name string) string {
+		id := newUUID()
+		s.Require().NoError(store.CreateMCPServer(ctx, &MCPServerRow{
+			ID: id, OwnerType: "user", OwnerID: userID, Name: name, Transport: "http", URL: "https://" + name + ".example.com",
+			Ciphertext: []byte("x"), Enabled: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}))
+		return id
+	}
+	ruled := mk("ruled")
+	explicit := mk("explicit")
+	legacy := mk("legacy")
+	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, ruled, "user", &userID))
+	s.Require().NoError(store.BindMCPServerToWorkspace(ctx, explicit, wsID))
+	// A pre-000072 stored auto row with no rule behind it: an orphan.
+	_, err := s.pool.Exec(ctx, `INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type) VALUES ($1, $2, 'auto')`, legacy, wsID)
 	s.Require().NoError(err)
-	s.Len(servers, 1)
-	s.Equal("platform-wiki", servers[0].Name)
+
+	names := func() []string {
+		rows, err := store.GetWorkspaceMCPServers(ctx, wsID)
+		s.Require().NoError(err)
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	count := func() int {
+		n, err := store.CountWorkspaceMCPServers(ctx, wsID)
+		s.Require().NoError(err)
+		return n
+	}
+
+	s.ElementsMatch([]string{"ruled", "explicit"}, names(), "the orphan stored auto row is not read")
+	s.Equal(2, count())
+	s.ErrorIs(store.UnbindMCPServerFromWorkspace(ctx, ruled, wsID), ErrAutoBindingProtected,
+		"a rule-derived binding is removed by deleting the rule, not by unbind")
+
+	s.Require().NoError(store.DeleteMCPServerAutoApply(ctx, ruled, "user", &userID))
+
+	s.ElementsMatch([]string{"explicit"}, names(), "the deleted rule's server leaves the effective set")
+	s.Equal(1, count(), "and no longer counts toward max_mcp_servers_per_workspace")
+	s.NoError(store.UnbindMCPServerFromWorkspace(ctx, ruled, wsID), "nothing left to unbind: idempotent")
+
+	// Explicit + rule: unbind removes the explicit half; the rule still binds.
+	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, explicit, "user", &userID))
+	s.ErrorIs(store.UnbindMCPServerFromWorkspace(ctx, explicit, wsID), ErrAutoBindingProtected)
+	s.ElementsMatch([]string{"explicit"}, names())
+	s.Require().NoError(store.DeleteMCPServerAutoApply(ctx, explicit, "user", &userID))
+	s.Empty(names(), "with the rule gone and the explicit row unbound, nothing is left")
+	s.Zero(count())
 }
 
 // TestCountMCPServersByOwner returns the server count for quota enforcement.

@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lenaxia/llmsafespaces/api/internal/services/agentpush"
+	"github.com/lenaxia/llmsafespaces/pkg/configplane"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
@@ -280,10 +280,27 @@ func seedNotifySecret(t *testing.T, store *notifyPathStore, name string) string 
 	return sec.ID
 }
 
-// TestHandler_BindNotifiesInsteadOfBodyPush is the US-70.3 flip pin: a
-// bind produces an EMPTY notify to /v1/resync-secrets, never a batch
-// body — the pod re-pulls through the conditional bootstrap path.
-func TestHandler_BindNotifiesInsteadOfBodyPush(t *testing.T) {
+// scopeRecorder is a test middleware that captures the config-plane
+// scope a handler narrowed to (configplane.GinScopeKey) after it ran.
+func scopeRecorder(got *[]configplane.Scope) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if v, ok := c.Get(configplane.GinScopeKey); ok {
+			if sc, isScope := v.(configplane.Scope); isScope {
+				*got = append(*got, sc)
+			}
+		}
+	}
+}
+
+// TestHandler_BindDoesNotNotifyItself is the story CF1 pin for the
+// bindings writer: the handler persists the bindings and returns 204
+// WITHOUT dispatching a pod notify itself. Live delivery is the config
+// plane's single notify (the router's config-writer middleware;
+// server.TestConfigWriterRoutes_ExactlyOneNotify), so a handler-level
+// notify would make it two. The US-70.3 "empty notify, no batch body"
+// property is the notifier's (configplanesvc.TestFanOut_WorkspaceNotifyIsOneEmptyResync).
+func TestHandler_BindDoesNotNotifyItself(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mock := startAgentdResyncMock(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
@@ -311,13 +328,8 @@ func TestHandler_BindNotifiesInsteadOfBodyPush(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusNoContent, w.Code)
-
-	calls := mock.dispatched()
-	require.Len(t, calls, 1, "the bind must dispatch exactly one notify")
-	assert.Equal(t, "/v1/resync-secrets", calls[0].path)
-	assert.Equal(t, 0, calls[0].bodyLen, "the notify must carry NO batch body")
-	assert.True(t, strings.HasPrefix(calls[0].auth, "Basic "),
-		"the notify must authenticate with the workspace password")
+	assert.Equal(t, []string{secID}, mustListBindings(t, store, "ws-1"))
+	assert.Empty(t, mock.dispatched(), "the handler must not notify; the config plane's middleware does, once")
 }
 
 // TestHandler_ReloadSecretsReturnsNotifyResult pins the
@@ -372,8 +384,8 @@ func TestHandler_ReloadSecretsNoPodIs409(t *testing.T) {
 
 // TestHandler_DeleteSecretIsForceRevoke pins I12: a plain DELETE by the
 // owner revokes everywhere — bindings gone, stored revision bumped for
-// exactly the affected workspaces, one notify per affected live pod —
-// and a notify failure never fails the delete.
+// exactly the affected workspaces, the config plane's notify scoped to
+// exactly those workspaces — and a notify failure never fails the delete.
 func TestHandler_DeleteSecretIsForceRevoke(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var failNotifies bool
@@ -399,8 +411,10 @@ func TestHandler_DeleteSecretIsForceRevoke(t *testing.T) {
 	}
 
 	handler := newNotifyTestHandler(t, store)
+	var scopes []configplane.Scope
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set("userID", "user-1"); c.Next() })
+	router.Use(scopeRecorder(&scopes))
 	router.DELETE("/api/v1/secrets/:id", handler.DeleteSecret)
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/secrets/"+doomedID, nil)
@@ -425,22 +439,21 @@ func TestHandler_DeleteSecretIsForceRevoke(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(1), seq, "unaffected workspace must not mint a new seq")
 
-	// ws-2 is notified once (not once per binding), ws-1 once; ws-3 never.
-	paths := mock.dispatched()
-	notified := map[string]bool{}
-	for _, c := range paths {
-		assert.Equal(t, "/v1/resync-secrets", c.path)
-		notified[c.path] = true
-	}
-	require.Len(t, paths, 2, "exactly the affected workspaces get notified")
+	// Story CF1: the handler does not notify itself; it narrows the
+	// config plane's single notify to exactly the affected workspaces
+	// (ws-1, ws-2 — never ws-3), and the middleware issues it once.
+	assert.Empty(t, mock.dispatched(), "the handler must not notify; the config plane does")
+	require.Len(t, scopes, 1)
+	assert.Equal(t, configplane.ScopeWorkspaces, scopes[0].Kind)
+	assert.ElementsMatch(t, []string{"ws-1", "ws-2"}, scopes[0].IDs)
 
-	// Second delete of the same secret: 404, no further notifies.
+	// Second delete of the same secret: 404, no scope narrowed.
 	failNotifies = true
 	req2 := httptest.NewRequest(http.MethodDelete, "/api/v1/secrets/"+doomedID, nil)
 	w2 := httptest.NewRecorder()
 	router.ServeHTTP(w2, req2)
 	assert.Equal(t, http.StatusNotFound, w2.Code)
-	assert.Len(t, mock.dispatched(), 2)
+	assert.Len(t, scopes, 1)
 }
 
 // TestHandler_DeleteSecretNotifyFailureStillSucceeds pins that a fully
@@ -487,26 +500,21 @@ func mustListBindings(t *testing.T, store *notifyPathStore, ws string) []string 
 	return ids
 }
 
-// TestHandler_WorkspaceEnvMutationsNotify pins the env path of the
-// flip: PUT /workspaces/:id/env and DELETE /workspaces/:id/env/:name
-// both notify the pod (env vars are bound secrets — AC-3 live delivery).
-func TestHandler_WorkspaceEnvMutationsNotify(t *testing.T) {
+// TestHandler_WorkspaceEnvMutationsDoNotNotifyThemselves pins the env
+// path after story CF1: PUT /workspaces/:id/env and DELETE
+// /workspaces/:id/env/:name persist (the delete is a revoke that
+// refreshes the stored revision) WITHOUT a handler-level notify — the
+// config plane's middleware issues the single notify for both routes
+// (server.TestConfigWriterRoutes_ExactlyOneNotify).
+func TestHandler_WorkspaceEnvMutationsDoNotNotifyThemselves(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mock := startAgentdResyncMock(t, func(w http.ResponseWriter) {
 		_, _ = w.Write([]byte(`{"status":"applied","appliedRev":"2:a:b","restarted":false}`))
 	})
 
 	store := newNotifyPathStore()
-	notifier := agentpush.New(
-		agentpush.WithPodIPResolver(&staticPodIPResolver{addr: "127.0.0.1"}),
-		agentpush.WithPasswordProvider(staticPasswordProvider{}),
-	)
 	envHandler := NewWorkspaceEnvHandler(mustEnvService(t, store))
 	envHandler.SetLogger(&recordingLogger{})
-	envHandler.SetNotifier(func(ctx context.Context, userID, workspaceID string) error {
-		_, err := notifier.Notify(ctx, userID, workspaceID)
-		return err
-	})
 
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -523,10 +531,9 @@ func TestHandler_WorkspaceEnvMutationsNotify(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusNoContent, w.Code)
-	require.Len(t, mock.dispatched(), 1, "PUT env must notify")
 
-	// Simulate the pod-side pull that the PUT's notify triggered: the
-	// bootstrap build mints the workspace's first revision row.
+	// Simulate the pod-side pull: the bootstrap build mints the
+	// workspace's first revision row.
 	revSeq, err := store.EnsureRevision(context.Background(), "ws-9", "post-put-hash")
 	require.NoError(t, err)
 	before := revSeq
@@ -535,7 +542,8 @@ func TestHandler_WorkspaceEnvMutationsNotify(t *testing.T) {
 	w2 := httptest.NewRecorder()
 	router.ServeHTTP(w2, req2)
 	require.Equal(t, http.StatusNoContent, w2.Code)
-	require.Len(t, mock.dispatched(), 2, "DELETE env must notify")
+
+	assert.Empty(t, mock.dispatched(), "env handlers must not notify; the config plane does, once per write")
 
 	revSeq, _, ok, err := store.CurrentRevision(context.Background(), "ws-9")
 	require.NoError(t, err)
