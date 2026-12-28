@@ -240,6 +240,11 @@ helm upgrade --install "$RELEASE" helm \
   --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
   --set controller.agentdSidecar.enabled=true \
   --wait --timeout 420s || { setup_diagnostics; exit 1; }
+# #2538 ships an arm64 Workspace default; this kind cluster's nodes are
+# amd64, so pin the installed CRD's default to the node arch (else every
+# arch-less workspace stays Pending with no node). Pinned by
+# local/kind_arch_pin_test.go.
+bash hack/kind-pin-workspace-arch.sh
 
 # Webhook bootstrap race: helm --wait covers the Deployment, NOT the
 # ValidatingWebhookConfiguration's Service endpoints (and cert-manager's

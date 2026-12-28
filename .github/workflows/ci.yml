@@ -152,6 +152,13 @@ jobs:
       - name: goimports
         run: make imports-check
 
+      # #2535 / test-audit S2: no pgxpool acquire reachable while a
+      # pgx.Tx from a pool is live (the board-pool double-acquire
+      # deadlock class). pkg/lint/txacquire; fixture tests pin that it
+      # flags all four sites #2537 fixed on the pre-fix code.
+      - name: txacquire (pool acquire inside a live transaction)
+        run: make txacquire-lint
+
       # go vet runs as part of golangci-lint (`govet` linter), but is
       # cheap enough to keep here as an explicit fast-fail too.
       - name: go vet
@@ -574,11 +581,11 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin)
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin)
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_)' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
@@ -821,6 +828,18 @@ jobs:
       # runtimes/opencode/Dockerfile).
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+
+      # us-70 AC-1e root cause (nightly 52152397089): on 2.x the MCP
+      # tools reach the model through the Code Mode catalog behind
+      # `execute`, not as native llmsafespaces_* definitions. These legs
+      # pin both surfaces (+ a no-server control) against the pinned
+      # binary — catalog row/count, search(...) inside execute, and an
+      # execute-side call landing on the MCP server with the origin
+      # plugin's stamp — so a harness bump that really drops MCP tools,
+      # or moves the catalog format out from under the nightly mock's
+      # echo, fails here.
+      - name: Run the MCP-tools-reach-the-model legs (Code Mode + native + control, the Dockerfile pin)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -run TestMCPToolsReachModel ./pkg/agent/opencode/
 
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/

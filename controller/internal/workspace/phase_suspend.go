@@ -171,6 +171,9 @@ func (r *WorkspaceReconciler) handleSuspended(ctx context.Context, workspace *v1
 	if workspace.Spec.Suspend != nil && !*workspace.Spec.Suspend {
 		workspacePhaseTransitions.WithLabelValues(string(v1.WorkspacePhaseSuspended), string(v1.WorkspacePhaseResuming)).Inc()
 		workspace.Status.Phase = v1.WorkspacePhaseResuming
+		// A resumed workspace is no longer awaiting TTL deletion — strip
+		// any deferral surface in the same write (F11).
+		clearTTLDeletionDeferral(workspace)
 		if err := r.Status().Update(ctx, workspace); err != nil {
 			recordStatusUpdateConflictOnError("handleSuspended_resume", err)
 			return ctrl.Result{}, err
@@ -182,11 +185,33 @@ func (r *WorkspaceReconciler) handleSuspended(ctx context.Context, workspace *v1
 	}
 
 	if workspace.Spec.TTLSecondsAfterSuspended <= 0 || workspace.Status.SuspendedAt == nil {
+		// TTL removed (e.g. an admin zeroed it and applied defaults) while a
+		// deletion was deferred: the "deletion deferred" surface would now
+		// describe a deletion that will never happen — strip it.
+		if clearTTLDeletionDeferral(workspace) {
+			if err := r.Status().Update(ctx, workspace); err != nil {
+				recordStatusUpdateConflictOnError("handleSuspended_ttl_cleared", err)
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{}, nil
 	}
 	elapsed := time.Since(workspace.Status.SuspendedAt.Time)
 	ttl := time.Duration(workspace.Spec.TTLSecondsAfterSuspended) * time.Second
 	if elapsed >= ttl {
+		// Settings audit F11: Terminating deletes the PVC — every byte of
+		// the workspace. Pending board work targeting the workspace (or an
+		// unknown board) holds the deletion back; the deferral is loud
+		// (condition + edge-triggered Event) and re-checked periodically.
+		if deferred, changed := r.deferTTLDeletionForBoardWork(ctx, workspace); deferred {
+			if changed {
+				if err := r.Status().Update(ctx, workspace); err != nil {
+					recordStatusUpdateConflictOnError("handleSuspended_ttl_deferred", err)
+					return ctrl.Result{}, err
+				}
+			}
+			return ctrl.Result{RequeueAfter: ttlBoardDeferRequeue}, nil
+		}
 		workspacePhaseTransitions.WithLabelValues(string(v1.WorkspacePhaseSuspended), string(v1.WorkspacePhaseTerminating)).Inc()
 		workspace.Status.Phase = v1.WorkspacePhaseTerminating
 		if err := r.Status().Update(ctx, workspace); err != nil {

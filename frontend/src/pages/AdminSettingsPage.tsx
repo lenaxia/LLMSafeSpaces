@@ -6,6 +6,7 @@ import { HarnessesControl, HARNESS_SETTING_KEY } from "../components/platform-ad
 import { Button } from "../components/ui/Button";
 import { Spinner } from "../components/ui/Spinner";
 import { useToast } from "../providers/ToastProvider";
+import { useConfirmDialog } from "../hooks/useConfirmDialog";
 
 export function AdminSettingsPage() {
   const [schema, setSchema] = useState<SettingDef[]>([]);
@@ -16,6 +17,13 @@ export function AdminSettingsPage() {
 
   const [testRecipient, setTestRecipient] = useState("");
   const [sendingTest, setSendingTest] = useState(false);
+  const [applyingDefaults, setApplyingDefaults] = useState(false);
+  const { confirm, dialog } = useConfirmDialog();
+
+  // Settings audit S2: auto-suspend / TTL / CPU / memory are copied into a
+  // workspace at create — this is how an admin pushes a changed default to
+  // the workspaces that already exist.
+  const hasWorkspaceDefaults = schema.some((s) => s.category === "Auto-Suspend");
 
   const hasEmailSection = schema.some((s) => s.category === "Email");
   // harness.enabled gets its dedicated control (registry list, opencode
@@ -79,6 +87,39 @@ export function AdminSettingsPage() {
     }
   };
 
+  const handleApplyDefaults = () => {
+    confirm({
+      title: "Apply defaults to existing workspaces?",
+      description:
+        "The current auto-suspend, delete-after-suspend, CPU and memory (guaranteed and maximum) defaults overwrite each existing workspace's values. Workspaces given a custom size keep their CPU and memory.",
+      note:
+        "CPU and memory take effect at each workspace's next start; no running workspace is restarted. " +
+        "Lowering delete-after-suspend deletes, at once, every workspace already suspended for longer than the new value (unless board work still targets it).",
+      confirmLabel: "Apply defaults",
+      onConfirm: () => { void runApplyDefaults(); },
+    });
+  };
+
+  const runApplyDefaults = async () => {
+    setApplyingDefaults(true);
+    try {
+      const res = await settingsApi.applyWorkspaceDefaults();
+      const parts = [`${res.updated} updated`, `${res.unchanged} already current`];
+      if (res.skipped > 0) parts.push(`${res.skipped} skipped (deleting)`);
+      if (res.resourcesKept > 0) parts.push(`${res.resourcesKept} kept their custom CPU/memory`);
+      if (res.failed.length > 0) {
+        toast(`Defaults applied with failures: ${parts.join(", ")}, ${res.failed.length} failed (${res.failed.map((f) => f.workspaceId).join(", ")})`, "error");
+      } else {
+        toast(`Defaults applied: ${parts.join(", ")}`, "success");
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof ApiClientError ? e.body.error : e instanceof Error ? e.message : "Apply defaults failed";
+      toast(msg, "error");
+    } finally {
+      setApplyingDefaults(false);
+    }
+  };
+
   if (loading) return <div className="flex justify-center p-8"><Spinner /></div>;
   if (error === "not-admin") return <p className="text-sm text-muted-foreground p-4">Admin access required. Contact your instance administrator.</p>;
   if (error) return <p className="text-destructive p-4">{error}</p>;
@@ -95,6 +136,27 @@ export function AdminSettingsPage() {
           onSave={handleSave}
         />
       )}
+
+      {hasWorkspaceDefaults && (
+        <section className="mt-8">
+          <h3 className="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+            Existing Workspaces
+          </h3>
+          <div className="rounded-md border border-border p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <p className="text-xs text-muted-foreground flex-1">
+              Auto-suspend, delete-after-suspend, CPU and memory settings are copied into a workspace when it is
+              created. Apply defaults pushes the current values to every existing workspace (a workspace given a
+              custom size keeps its CPU and memory). CPU and memory take effect at each workspace&apos;s next start;
+              no running workspace is restarted.
+            </p>
+            <Button size="sm" onClick={handleApplyDefaults} disabled={applyingDefaults}>
+              {applyingDefaults ? "Applying..." : "Apply defaults"}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {dialog}
 
       {hasEmailSection && (
         <section className="mt-8">

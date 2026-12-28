@@ -583,7 +583,15 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 
 	// 5. StorageClassName allow-list (optional). Empty = use cluster
 	//    default and is always permitted.
-	if v.AllowedStorageClassNames != nil && ws.Spec.Storage.StorageClassName != "" {
+	//
+	//    Settings audit S5: the allow-list gates CHOOSING a class — CREATE,
+	//    or an UPDATE that changes it. An UPDATE that leaves the class
+	//    unchanged is grandfathered: the PVC's class is immutable, and the
+	//    chart now defaults the list to the Helm pin, so a workspace created
+	//    before the pin must stay suspendable/resumable/deletable. A missing
+	//    OldObject fails closed (the list applies).
+	if v.AllowedStorageClassNames != nil && ws.Spec.Storage.StorageClassName != "" &&
+		!storageClassUnchanged(v.Decoder, req, ws.Spec.Storage.StorageClassName) {
 		matched := false
 		for _, sc := range v.AllowedStorageClassNames {
 			if sc == ws.Spec.Storage.StorageClassName {
@@ -746,6 +754,20 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 	}
 
 	return admission.Allowed("workspace is valid")
+}
+
+// storageClassUnchanged reports whether req is an UPDATE whose OldObject
+// carries the same storage class as the new object. Decode failures and a
+// missing OldObject return false (fail closed: the allow-list applies).
+func storageClassUnchanged(dec admission.Decoder, req admission.Request, newClass string) bool {
+	if req.Operation != "UPDATE" || len(req.OldObject.Raw) == 0 || dec == nil {
+		return false
+	}
+	old := &v1.Workspace{}
+	if err := dec.DecodeRaw(req.OldObject, old); err != nil {
+		return false
+	}
+	return old.Spec.Storage.StorageClassName == newClass
 }
 
 // validateOwnerImmutable denies any UPDATE that changes spec.owner.

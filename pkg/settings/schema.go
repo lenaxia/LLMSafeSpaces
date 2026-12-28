@@ -94,7 +94,28 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // read side to silently drop. Schema response shape changed (new
 // field); admin UI schema caches must refresh. Canary twins updated in
 // lockstep (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 20
+// Bumped to 21 (2026-12-27; rebased over the triggers.maxPerOrg bump to
+// 18, the S7 bump to 19 and the harness.enabled bump to 20): explicit
+// workspace limits (owner decision 2026-12-27).
+// workspace.defaultResources.{cpu,memory} relabeled as the GUARANTEED
+// values (they always were the Kubernetes request — the old "limit" copy
+// was false) with memory default 1Gi → 2Gi; added
+// workspace.defaultResources.{cpuLimit,memoryLimit} (defaults 4.0 /
+// 16Gi), the MAXIMUM values that replace the controller's hidden 4x
+// derived limit. New keys + property changes; admin UI schema cache must
+// refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 22 (2026-12-27, settings audit S2, tsk-gusty-shanty-upholds;
+// rebased over the explicit-limits bump to 21):
+// the workspace.autoSuspend.{enabled,idleTimeoutMinutes} and
+// workspace.ttlDaysAfterSuspended descriptions now state they are
+// create-time defaults reached by existing workspaces only through the
+// admin apply-defaults action (POST /admin/workspaces/apply-defaults),
+// and the TTL key states it deletes the workspace volume (label renamed
+// "Delete After Suspend (days)"). Schema response content changed; admin
+// UI schema caches must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 22
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -182,13 +203,23 @@ func InstanceSettings() []SettingDef {
 		// safe. DO NOT add /sandbox-cfg/* here — that emptyDir holds plaintext
 		// credential files the agent must never silently read.
 		{Key: "workspace.allowedExternalDirectories", Tier: 2, Type: TypeStrings, Default: []string{"/tmp/*"}, Category: "Workspace", Label: "Allowed External Dirs", Description: "Glob patterns auto-approved as agent external_directory allow-rules (e.g. /tmp/*). Avoid credential paths like /sandbox-cfg/*."},
-		{Key: "workspace.defaultResources.cpu", Tier: 2, Type: TypeString, Default: "500m", Pattern: CPUQuantityPattern, Category: "Workspace", Label: "Default CPU", Description: "Default CPU limit (e.g. 500m, 1.0)"},
-		{Key: "workspace.defaultResources.memory", Tier: 2, Type: TypeString, Default: "1Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Default Memory", Description: "Default memory limit (e.g. 512Mi, 1Gi). Suffix is case-sensitive; must be > 0."},
+		// Explicit workspace resources (owner decision 2026-12-27, design
+		// NNNN_2026-12-27_explicit-workspace-limits): each resource is a
+		// guaranteed value (the Kubernetes request — what the scheduler and
+		// tenant quota pack by) plus a maximum (the Kubernetes limit). The
+		// API writes all four into every new Workspace CR; there is no
+		// derived limit. The packing ratio (maximum ÷ guaranteed) is the
+		// deliberate overcommit. Set() enforces maximum >= guaranteed and
+		// the cluster caps (webhooks.maxWorkspace*) across the pair.
+		{Key: "workspace.defaultResources.cpu", Tier: 2, Type: TypeString, Default: "500m", Pattern: CPUQuantityPattern, Category: "Workspace", Label: "Guaranteed CPU", Description: "Guaranteed CPU — what the scheduler packs by (Kubernetes request). Millicores or decimal cores: 500m, 1.0. New workspaces only; existing ones adopt it on Refresh compute."},
+		{Key: "workspace.defaultResources.cpuLimit", Tier: 2, Type: TypeString, Default: "4.0", Pattern: CPUQuantityPattern, Category: "Workspace", Label: "Maximum CPU", Description: "Maximum CPU — what a workspace can use before it is throttled (Kubernetes limit). Must be >= Guaranteed CPU. Write whole cores as 4.0 or 4000m."},
+		{Key: "workspace.defaultResources.memory", Tier: 2, Type: TypeString, Default: "2Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Guaranteed memory", Description: "Guaranteed memory — what the scheduler packs by (Kubernetes request). Under node memory pressure, workspaces furthest above this value are evicted first. e.g. 2Gi, 512Mi (case-sensitive suffix)."},
+		{Key: "workspace.defaultResources.memoryLimit", Tier: 2, Type: TypeString, Default: "16Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Maximum memory", Description: "Maximum memory — what a workspace can use before the OOM killer (Kubernetes limit). Must be >= Guaranteed memory. Also sizes the Go build cache (maximum ÷ 4, at most 8Gi)."},
 
 		// Auto-Suspend
-		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Global auto-suspend"},
-		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Idle timeout before auto-suspend"},
-		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "TTL After Suspend (days)", Description: "Auto-delete after suspend (0 = never)"},
+		{Key: "workspace.autoSuspend.enabled", Tier: 2, Type: TypeBool, Default: true, Category: "Auto-Suspend", Label: "Auto-Suspend", Description: "Suspend a workspace's pod after the idle timeout (its files are kept). Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.autoSuspend.idleTimeoutMinutes", Tier: 2, Type: TypeInt, Default: 60, Min: intPtr(5), Max: intPtr(10080), Category: "Auto-Suspend", Label: "Idle Timeout (min)", Description: "Minutes without user activity before auto-suspend. Default for new workspaces; use Apply defaults for existing ones."},
+		{Key: "workspace.ttlDaysAfterSuspended", Tier: 2, Type: TypeInt, Default: 0, Min: intPtr(0), Max: intPtr(365), Category: "Auto-Suspend", Label: "Delete After Suspend (days)", Description: "Days after a workspace is suspended before the platform deletes the workspace volume (all its files, permanently); held while board work still targets the workspace. 0 = never. Default for new workspaces; use Apply defaults for existing ones."},
 
 		// Credentials
 		{Key: "credentials.autoProvision", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Auto-Provision", Description: "Auto-copy default credential set to new workspaces"},

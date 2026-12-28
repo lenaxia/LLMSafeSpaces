@@ -856,7 +856,16 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 // charter, never a failed spawn, WITH a warn line so the degradation
 // is observable).
 func (s *Service) projectFor(ctx context.Context, projectID string) *Project {
-	p, err := s.store.resolveProject(ctx, s.q(), "", projectID)
+	return s.projectForQ(ctx, s.q(), projectID)
+}
+
+// projectForQ is projectFor over an explicit Queryer. A caller holding
+// a board-pool transaction passes txQ{tx}: resolving over s.q() there
+// takes a SECOND connection from the same pool (the #2535 class;
+// mintWrapUpTx was the remaining live instance, found by
+// pkg/lint/txacquire).
+func (s *Service) projectForQ(ctx context.Context, q Queryer, projectID string) *Project {
+	p, err := s.store.resolveProject(ctx, q, "", projectID)
 	if err != nil {
 		slog.WarnContext(ctx, "board: project resolve failed — persona resolution degrades to the default charter",
 			"project_id", projectID, "err", err.Error())

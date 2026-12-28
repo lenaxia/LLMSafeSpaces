@@ -144,8 +144,15 @@ func pctString(ratio float64) string {
 //     files (build artifacts, caches); logs are the last resort because
 //     they cannot be reproduced; user approval required.
 //
-// Wording is byte-for-byte the original proxy_disk_pressure text — this
-// function is its new single source.
+// Both tiers name `go clean -cache`: the Go build cache lives on the
+// workspace PVC ($HOME/.cache/go-build — controller platformBaseEnv),
+// so it counts toward this ratio, and clearing it is always safe (only
+// rebuild time is lost). Its steady-state size is bounded by agentd's
+// GOCACHE trimmer (pkg/gocachetrim); this notice covers the window in
+// which the cache is entirely hot.
+//
+// This function is the single source of the notice text (originally
+// the proxy_disk_pressure wording).
 func Notice(level Level, ratio float64) string {
 	pct := pctString(ratio)
 	switch level {
@@ -153,13 +160,15 @@ func Notice(level Level, ratio float64) string {
 		return "System notice: your workspace disk is at " + pct +
 			" capacity — critically low. Tell the user their disk is nearly full and offer to help clean it up. " +
 			"If the user agrees, delete ONLY files that are easily replaceable: build artifacts and true temporary " +
-			"files such as caches. Logs are the last resort — they cannot be reproduced once deleted — so prefer " +
+			"files such as caches. The Go build cache is always safe to clear and is the best first step: run " +
+			"`go clean -cache` (it only costs rebuild time). Logs are the last resort — they cannot be reproduced once deleted — so prefer " +
 			"build artifacts and caches first, and only consider logs if nothing else frees enough space. " +
 			"Never delete anything without the user's explicit approval."
 	case LevelWarning:
 		return "System notice: your workspace disk is at " + pct +
 			" capacity. Gently let the user know their disk is getting full and suggest they free up some space " +
-			"(for example by removing old or large files, build artifacts, or caches). Do not delete anything yourself."
+			"(for example by removing old or large files, build artifacts, or caches — `go clean -cache` safely clears " +
+			"the Go build cache). Do not delete anything yourself."
 	default:
 		return ""
 	}

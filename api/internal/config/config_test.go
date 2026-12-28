@@ -338,6 +338,41 @@ func TestConfig_Workspace_DefaultStorageClass_Empty(t *testing.T) {
 	}
 }
 
+// TestConfig_Workspace_ResourceCaps_DefaultToControllerFlags: with no
+// `workspace:` block (an old ConfigMap, or a non-Helm deployment) the API's
+// resource caps equal the controller webhook's flag defaults (16000m /
+// 65536Mi) — the API never runs uncapped while the webhook is capped.
+func TestConfig_Workspace_ResourceCaps_DefaultToControllerFlags(t *testing.T) {
+	cfg, err := Load(writeMinimalConfig(t, ""))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Workspace.MaxCPUMillicores != 16000 || cfg.Workspace.MaxMemoryMi != 65536 {
+		t.Errorf("caps = %d/%d, want 16000/65536", cfg.Workspace.MaxCPUMillicores, cfg.Workspace.MaxMemoryMi)
+	}
+}
+
+// TestConfig_Workspace_ResourceCaps_FromYAML: the Helm-rendered values
+// (webhooks.maxWorkspace* → workspace.max*) win, including 0 (disabled).
+func TestConfig_Workspace_ResourceCaps_FromYAML(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	raw = append(raw, []byte("\nworkspace:\n  maxCPUMillicores: 8000\n  maxMemoryMi: 0\n")...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Workspace.MaxCPUMillicores != 8000 || cfg.Workspace.MaxMemoryMi != 0 {
+		t.Errorf("caps = %d/%d, want 8000/0", cfg.Workspace.MaxCPUMillicores, cfg.Workspace.MaxMemoryMi)
+	}
+}
+
 // TestConfig_Workspace_DefaultStorageClass_FromYAML asserts the field is
 // parsed from a `workspace:` block in config.yaml — the Helm-managed path.
 // When set, app.go calls SetHelmOverrides to pin the instance setting.

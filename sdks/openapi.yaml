@@ -483,6 +483,83 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/resources:
+    get:
+      tags: [workspaces]
+      summary: Get a workspace's guaranteed and maximum CPU/memory
+      description: |
+        Explicit workspace limits: every workspace states a GUARANTEED value
+        (the Kubernetes request — what the scheduler packs by) and a MAXIMUM
+        value (the Kubernetes limit — what the workspace can use) for CPU and
+        memory. Returns the values the workspace's Workspace resource states
+        now, the instance defaults, and the cluster caps a resize is bounded
+        by. Owner or org admin.
+      operationId: getWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The workspace's resources
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [workspaces]
+      summary: Resize a workspace (applied on the next restart)
+      description: |
+        Sets this workspace's guaranteed and/or maximum CPU and memory.
+        Omitted fields keep their current value; `resetToDefaults: true`
+        restores the instance defaults (and Refresh compute then tracks the
+        defaults again). Every maximum must be >= its guarantee and no value
+        may exceed the cluster caps (`maxCPUMillicores` / `maxMemoryMi`,
+        from Helm `webhooks.maxWorkspace*`) — violations are a 422 naming
+        the field. The running pod is NOT restarted: the new values apply
+        on the next pod rebuild (restart, Refresh compute, or resume).
+        Refresh compute keeps per-workspace values. Audit-logged as
+        `workspace.resources.update`. Owner or org admin.
+      operationId: updateWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceResourcesRequest"
+      responses:
+        "200":
+          description: Resources updated; applied on the next restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The workspace is terminating
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: A value is malformed, a maximum is below its guarantee, or a value exceeds the cluster cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /workspaces/{id}/restart:
     post:
       tags: [workspaces]
@@ -2434,6 +2511,21 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          description: |
+            A workspace resource default breaks a cross-key rule: a maximum
+            below its guarantee, or a value above the cluster cap. The body
+            carries `error` and the offending `field`
+            (cpu|cpuLimit|memory|memoryLimit).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  field:
+                    type: string
   /users/me/settings:
     get:
       tags: [settings]
@@ -8988,6 +9080,10 @@ paths:
     put:
       tags: [imageFactory]
       summary: Set the platform image-factory config (admin)
+      description: |
+        Informational since the multi-arch contract: every build targets
+        linux/amd64 and linux/arm64 whatever this config says, and a list
+        that drops either is refused with 422.
       operationId: setImageFactoryPlatformConfig
       requestBody:
         required: true
@@ -9013,6 +9109,24 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "422":
+          description: |
+            The list is not a superset of the required platforms
+            (linux/amd64 and linux/arm64). Every factory image is a
+            two-platform index (image-factory design §3.11); builds always
+            target exactly the required platforms, and this config is
+            informational.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  required:
+                    type: array
+                    items:
+                      type: string
   /admin/image-factory/bases:
     get:
       tags: [imageFactory]
@@ -9634,6 +9748,84 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "502":
           description: Workspace unreachable
+  /admin/workspaces/apply-defaults:
+    post:
+      tags: [admin]
+      summary: Apply current workspace defaults to existing workspaces (admin)
+      description: >-
+        Re-stamps the current instance defaults workspace.autoSuspend.enabled,
+        workspace.autoSuspend.idleTimeoutMinutes, workspace.ttlDaysAfterSuspended
+        and workspace.defaultResources.{cpu,cpuLimit,memory,memoryLimit} onto
+        every non-terminal workspace (these settings are otherwise copied at
+        create only). The four resource values are validated together first
+        (maximum >= guaranteed, cluster caps; 422 naming the field, nothing
+        written) and stamped together; a workspace resized per-workspace
+        (PATCH /workspaces/{workspaceId}/resources) keeps its resources, as
+        with Refresh compute, and is counted in resourcesKept.
+        Auto-suspend and TTL take effect on the next controller reconcile;
+        CPU/memory apply at each workspace's next pod start (no pod is
+        restarted). Lowering the TTL makes every workspace already suspended
+        longer than the new value eligible for deletion at once (subject to the
+        pending-board-work hold). Storage class is never rewritten. A partial run is 200 with
+        the per-workspace failures listed; audit insert is best-effort.
+      operationId: adminApplyWorkspaceDefaults
+      responses:
+        "200":
+          description: Defaults applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unchanged, skipped, failed, resourcesKept, applied]
+                properties:
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+                  skipped:
+                    type: integer
+                    description: Terminating, Terminated or deletion-marked workspaces
+                  resourcesKept:
+                    type: integer
+                    description: Workspaces with per-workspace resources (custom-resources annotation) whose CPU/memory were kept; their auto-suspend/TTL were still applied
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      required: [workspaceId, error]
+                      properties:
+                        workspaceId:
+                          type: string
+                        error:
+                          type: string
+                  applied:
+                    type: object
+                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, cpuLimit, memory, memoryLimit]
+                    properties:
+                      autoSuspendEnabled:
+                        type: boolean
+                      idleTimeoutSeconds:
+                        type: integer
+                        format: int64
+                      ttlSecondsAfterSuspended:
+                        type: integer
+                        format: int64
+                      cpu:
+                        type: string
+                      cpuLimit:
+                        type: string
+                      memory:
+                        type: string
+                      memoryLimit:
+                        type: string
+        "404":
+          description: Not an admin (AdminGuard hides admin routes)
+        "422":
+          description: The instance resource defaults are invalid (maximum below guaranteed, or over a cluster cap); nothing was written
+        "500":
+          description: Settings unreadable or workspace list failed; nothing was written
+        "503":
+          description: Instance settings or workspace service unavailable
   /admin/workspaces/{workspaceId}/sessions/{sessionId}/force-abort:
     post:
       tags: [admin]
@@ -11345,6 +11537,65 @@ components:
         suspended:
           type: string
           description: ID of the workspace that was suspended to make room (if any)
+    WorkspaceResourceValues:
+      type: object
+      description: Guaranteed (request) and maximum (limit) CPU and memory, as Kubernetes quantities. CPU is millicores (500m) or decimal cores (4.0); memory is an integer with Ki/Mi/Gi.
+      properties:
+        cpu:
+          type: string
+          description: Guaranteed CPU — what the scheduler packs by (Kubernetes request)
+          example: 500m
+        cpuLimit:
+          type: string
+          description: Maximum CPU — what the workspace can use (Kubernetes limit); >= cpu
+          example: "4.0"
+        memory:
+          type: string
+          description: Guaranteed memory — what the scheduler packs by (Kubernetes request)
+          example: 2Gi
+        memoryLimit:
+          type: string
+          description: Maximum memory — what the workspace can use (Kubernetes limit); >= memory
+          example: 16Gi
+    WorkspaceResourcesResult:
+      type: object
+      properties:
+        resources:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        defaults:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        custom:
+          type: boolean
+          description: True when set per-workspace (Refresh compute keeps them)
+        maxCPUMillicores:
+          type: integer
+          format: int64
+          description: Cluster cap on cpu and cpuLimit in millicores (0 = uncapped)
+        maxMemoryMi:
+          type: integer
+          format: int64
+          description: Cluster cap on memory and memoryLimit in MiB (0 = uncapped)
+        appliesOnRestart:
+          type: boolean
+          description: Always true — values apply on the next pod rebuild
+    UpdateWorkspaceResourcesRequest:
+      type: object
+      description: Omitted fields keep their current value. resetToDefaults cannot be combined with explicit values.
+      properties:
+        cpu:
+          type: string
+          example: 1000m
+        cpuLimit:
+          type: string
+          example: "4.0"
+        memory:
+          type: string
+          example: 4Gi
+        memoryLimit:
+          type: string
+          example: 16Gi
+        resetToDefaults:
+          type: boolean
     RefreshWorkspaceResult:
       type: object
       properties:

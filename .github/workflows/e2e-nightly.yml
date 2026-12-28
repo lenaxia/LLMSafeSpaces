@@ -243,6 +243,15 @@ jobs:
             --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 5m
 
+      - name: Pin the Workspace architecture default to the kind node arch (#2538)
+        # #2538 moved the shipped CRD default to arm64 (Graviton). The
+        # hosted runner's kind nodes are amd64, so every workspace created
+        # without an explicit architecture would stay Pending with no node
+        # (nightly 52136024791). Patches the installed CRD's default only;
+        # the shipped CRD is unchanged. Pinned by
+        # local/kind_arch_pin_test.go.
+        run: bash hack/kind-pin-workspace-arch.sh
+
       - name: Wait for rollout
         run: |
           kubectl -n $NS rollout status deployment/llmsafespaces-api --timeout=180s
@@ -919,3 +928,30 @@ jobs:
       - name: Teardown
         if: always()
         run: kind delete cluster --name $CLUSTER_NAME
+
+  # A scheduled red must never again be silent (the lane was red
+  # 2026-08-27 → 2026-12-26, 40/40 runs, with no issue filed). This job
+  # opens or updates the lane's tracking issue on red and closes it on
+  # the first green — hack/nightly-red-tracker.sh, pinned by
+  # tests/ghaworkflows/nightly_red_tracker_test.go.
+  track-red:
+    name: Nightly red tracker
+    needs: [e2e-kind]
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: hack/nightly-red-tracker.sh
+          sparse-checkout-cone-mode: false
+      - name: File / update / close the lane's tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRACKER_LANE: "E2E Nightly (kind)"
+          TRACKER_LABEL: e2e-nightly-red
+        run: bash hack/nightly-red-tracker.sh "${{ needs.e2e-kind.result }}"

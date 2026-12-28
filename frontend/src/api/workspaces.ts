@@ -8,6 +8,28 @@ import type {
   AgentSession,
 } from "./types";
 
+/** Explicit workspace limits: guaranteed (request) + maximum (limit). */
+export interface WorkspaceResourceValues {
+  cpu: string;
+  cpuLimit: string;
+  memory: string;
+  memoryLimit: string;
+}
+
+/** GET/PATCH /workspaces/:id/resources. */
+export interface WorkspaceResourcesResult {
+  resources: WorkspaceResourceValues;
+  defaults: WorkspaceResourceValues;
+  custom: boolean;
+  maxCPUMillicores: number;
+  maxMemoryMi: number;
+  appliesOnRestart: boolean;
+}
+
+export type UpdateWorkspaceResourcesRequest =
+  | Partial<WorkspaceResourceValues>
+  | { resetToDefaults: true };
+
 export interface EnsureSessionResponse {
   workspaceId: string;
   workspacePhase: string;
@@ -103,6 +125,12 @@ export const workspacesApi = {
   suspend: (id: string) => api.post<void>(`/workspaces/${id}/suspend`),
   refreshCompute: (id: string) =>
     api.post<{ restartGeneration: number }>(`/workspaces/${id}/refresh-compute`),
+  // Explicit workspace limits: per-workspace resize, applied on the next
+  // restart (the pod is not restarted by the PATCH).
+  getResources: (id: string) =>
+    api.get<WorkspaceResourcesResult>(`/workspaces/${id}/resources`),
+  updateResources: (id: string, body: UpdateWorkspaceResourcesRequest) =>
+    api.patch<WorkspaceResourcesResult>(`/workspaces/${id}/resources`, body),
   // #1735: archived sessions are opt-in on the API listing — the
   // sidebar renders an Archived group, so its callers pass
   // { includeArchived: true } explicitly.
@@ -157,8 +185,12 @@ export const workspacesApi = {
     api.delete<void>(`/workspaces/${workspaceId}`),
   deleteSession: (workspaceId: string, sessionId: string) =>
     api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}`),
-  abortSession: (workspaceId: string, sessionId: string) =>
-    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`),
+  // Design 0081 §3A: a stop may carry the view of the turn it targets;
+  // the server refuses a stale one with 409 {code:"stale_turn"} instead
+  // of stopping whatever turn is in flight now. No precondition = the
+  // explicit unconditional "Force Stop".
+  abortSession: (workspaceId: string, sessionId: string, precondition?: AbortPrecondition) =>
+    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
   // #1601: report-before-free first — dryRun=true mutates nothing.
   recoverDisk: (workspaceId: string, dryRun: boolean) =>
     api.post<DiskRecoveryReport>(
@@ -173,3 +205,8 @@ export const workspacesApi = {
   setModel: (workspaceId: string, model: string) =>
     api.put<{ model: string; applied: boolean }>(`/workspaces/${workspaceId}/model`, { model }),
 };
+
+export interface AbortPrecondition {
+  ifTurnSeq?: number;
+  ifRevision?: number;
+}

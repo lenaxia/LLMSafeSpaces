@@ -30,7 +30,7 @@ func (r MergeConflictMarkersReport) String() string {
 		fmt.Fprintf(&b, "  - %s\n", v)
 	}
 	b.WriteString("resolve the conflict keeping BOTH sides' entries (the ledgers are append-shared, never winner-take-all), and never commit the marker lines themselves.\n")
-	b.WriteString("Originating incident: 2026-12-14 — the botched single-commit rewrite of PR #2320 shipped literal markers into CHANGELOG.md and COORDINATE.md (review flagged at 03:54Z, one minute after the 03:48Z merge); this check makes that class a pre-commit/CI failure instead of a post-merge archeology dig.\n")
+	b.WriteString("Originating incident: 2026-12-14 — the botched single-commit rewrite of PR #2320 shipped literal markers into the shared ledgers, CHANGELOG.md among them (review flagged at 03:54Z, one minute after the 03:48Z merge); this check makes that class a pre-commit/CI failure instead of a post-merge archeology dig.\n")
 	return b.String()
 }
 
@@ -65,9 +65,9 @@ func describeMarker(rel string, lineNo int, line string) string {
 // code blocks (fenced regions are skipped below), and a whole-tree scan
 // would trade a real guard for noise. The ledgers are where marker
 // corruption does silent damage (release notes minted from a marked-up
-// CHANGELOG; the coordination ledger read by every worker).
+// CHANGELOG; a worklog left half-merged).
 func mergeConflictMarkerTargets(root string) ([]string, error) {
-	targets := []string{"CHANGELOG.md", "COORDINATE.md"}
+	targets := []string{"CHANGELOG.md"}
 	entries, err := os.ReadDir(filepath.Join(root, "worklogs"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -189,8 +189,8 @@ var changelogVersionHeading = regexp.MustCompile(`^## \[`)
 // repeats in CHANGELOG.md, outside fenced code blocks (a quotation of
 // the incident is quoted text, not live markup). Scope is CHANGELOG.md
 // only — the one ledger the release notes are minted from and the one
-// the release bot appends headings to; COORDINATE.md rows and worklogs
-// legitimately repeat text.
+// the release bot appends headings to; worklogs legitimately repeat
+// text.
 func ChangelogDuplicateHeadingsCheck(root string) (ChangelogDuplicateVersionHeadingsReport, error) {
 	data, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
 	if err != nil {
@@ -225,8 +225,8 @@ func ChangelogDuplicateHeadingsCheck(root string) (ChangelogDuplicateVersionHead
 // heading text repeats in CHANGELOG.md, outside fenced code blocks (a
 // quotation of the incident is quoted text, not live markup). Scope is
 // CHANGELOG.md only — the one ledger the release notes are minted from
-// and the one the release bot appends version headings to; COORDINATE.md
-// rows and worklogs legitimately repeat text.
+// and the one the release bot appends version headings to; worklogs
+// legitimately repeat text.
 //
 // Superseded by ChangelogDuplicateHeadingsCheck (the same scan over ALL
 // `^## ` headings — the `## [`-only matcher could not see the bracket-less

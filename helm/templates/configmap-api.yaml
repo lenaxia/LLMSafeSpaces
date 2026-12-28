@@ -116,12 +116,28 @@ data:
       cookieDomain: {{ . | quote }}
       {{- end }}
     {{- end }}
-    {{- with .Values.workspace.defaultStorageClass }}
     workspace:
+      {{- with .Values.workspace.defaultStorageClass }}
       defaultStorageClass: {{ . | quote }}
-    {{- end }}
+      {{- end }}
+      {{- /* Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+           the SAME caps the controller's validating webhook reads
+           (controller-deployment.yaml --max-workspace-*), so the API rejects
+           create/resize/settings saves above them with a clear 422 instead
+           of an opaque admission denial. Same hasKey semantics as the
+           controller args: unset = the controller flag default
+           (16000 / 65536), 0 = cap disabled on both sides. */}}
+      maxCPUMillicores: {{ if hasKey .Values.webhooks "maxWorkspaceCPUMillicores" }}{{ .Values.webhooks.maxWorkspaceCPUMillicores | int64 }}{{ else }}16000{{ end }}
+      maxMemoryMi: {{ if hasKey .Values.webhooks "maxWorkspaceMemoryMi" }}{{ .Values.webhooks.maxWorkspaceMemoryMi | int64 }}{{ else }}65536{{ end }}
     {{- if .Values.imageFactory }}
     imageFactory:
+      {{- with .Values.imageFactory.provider }}
+      provider: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.imageFactory.providers }}
+      providers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imageFactory.imageRepo }}
       imageRepo: {{ . | quote }}
       {{- end }}

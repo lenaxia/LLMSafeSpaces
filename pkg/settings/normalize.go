@@ -44,13 +44,13 @@ func Normalize(def SettingDef, value any) any {
 		return value
 	}
 	switch def.Key {
-	case "workspace.defaultResources.memory":
+	case "workspace.defaultResources.memory", "workspace.defaultResources.memoryLimit":
 		return normalizeMemory(s)
 	case "workspace.defaultStorageSize":
 		// Storage uses Gi/Mi only (no Ki) per the schema pattern, but
 		// the input shapes we want to fix up are the same.
 		return normalizeMemory(s)
-	case "workspace.defaultResources.cpu":
+	case "workspace.defaultResources.cpu", "workspace.defaultResources.cpuLimit":
 		return normalizeCPU(s)
 	case "workspace.defaultImage":
 		return strings.TrimSpace(s)

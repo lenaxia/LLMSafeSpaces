@@ -143,6 +143,17 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+  # Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits
+  # §3): the one-time legacy-limits backfill records completion in this
+  # marker ConfigMap (read uncached — no list/watch needed). Scoped
+  # get/update + unscoped create (create cannot be resourceNames-scoped).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["llmsafespaces-controller-migrations"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
 {{- if .Values.controller.agentdDelivery.image }}
   # #863 (#890): the agentd-pins cache ConfigMap (registry-outage
   # resilience for annotation-resolved binary pins). Guarded by
@@ -410,6 +421,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # 2026-12-27: the workspace create/refresh LimitRange pre-check reads the
+  # namespace's LimitRanges (read-only) to refuse a spec the pod admission
+  # would refuse invisibly.
+  - apiGroups: [""]
+    resources: ["limitranges"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     # F1.3.6 caveat: standard k8s RBAC does not support resourceNames
@@ -468,6 +485,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ include "llmsafespaces.fullname" . }}-api-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "llmsafespaces.api.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Settings audit S5 / F10: the API checks at save time that
+# workspace.defaultStorageClass names an existing StorageClass (a typo
+# otherwise parks every create in Pending → Recovery). storageclasses are
+# cluster-scoped, so this is a ClusterRole regardless of rbac.scope; a
+# single named Get is all the check does, so the grant is get-only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
+  labels:
+    {{- include "llmsafespaces.api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
+  labels:
+    {{- include "llmsafespaces.api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
 subjects:
   - kind: ServiceAccount
     name: {{ include "llmsafespaces.api.serviceAccountName" . }}

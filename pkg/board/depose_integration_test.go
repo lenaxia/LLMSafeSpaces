@@ -31,7 +31,7 @@ func deposePtr() board.SalvagePointer {
 		Branch: "feat/sprint-board-story-vocabulary",
 		PR:     "1997",
 		Head:   "65e4d9dcd",
-		State:  "full rename sweep pushed; worklog 1237, CHANGELOG, COORDINATE row; CI green on head",
+		State:  "full rename sweep pushed; worklog 1237, CHANGELOG entry; CI green on head",
 		Note:   "verify against the acceptance criteria, then open the PR and iterate with the reviewer — do not redo the sweep",
 	}
 }
