@@ -51,14 +51,14 @@ func orphanTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// blockingAgentd parks every node until its ctx ends — a long agent node
+// orphanBlockingAgentd parks every node until its ctx ends — a long agent node
 // that is still running when the replica goes away.
-type blockingAgentd struct {
+type orphanBlockingAgentd struct {
 	once    sync.Once
 	started chan struct{}
 }
 
-func (b *blockingAgentd) Execute(ctx context.Context, _, _ string, _ *NodeExecRequest) (*NodeExecResponse, error) {
+func (b *orphanBlockingAgentd) Execute(ctx context.Context, _, _ string, _ *NodeExecRequest) (*NodeExecResponse, error) {
 	b.once.Do(func() { close(b.started) })
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -106,7 +106,7 @@ func TestIntegration_OrphanedRunningRunIsRecovered(t *testing.T) {
 		}))
 
 	// Replica A claims the run and is mid-node when it is terminated.
-	agentdA := &blockingAgentd{started: make(chan struct{})}
+	agentdA := &orphanBlockingAgentd{started: make(chan struct{})}
 	ctxA, stopA := context.WithCancel(ctx)
 	recA := &Reconciler{Store: store, AgentdClient: agentdA, Activator: &mockActivator{}, Logger: noopLogger{}, TickInterval: 50 * time.Millisecond}
 	doneA := make(chan struct{})
@@ -129,7 +129,7 @@ func TestIntegration_OrphanedRunningRunIsRecovered(t *testing.T) {
 	// on every UPDATE, so it cannot be backdated).
 	ctxB, stopB := context.WithCancel(ctx)
 	defer stopB()
-	recB := &Reconciler{Store: store, AgentdClient: &blockingAgentd{started: make(chan struct{})}, Activator: &mockActivator{}, Logger: noopLogger{},
+	recB := &Reconciler{Store: store, AgentdClient: &orphanBlockingAgentd{started: make(chan struct{})}, Activator: &mockActivator{}, Logger: noopLogger{},
 		TickInterval: 50 * time.Millisecond, RunStaleAfter: time.Second}
 	go func() { _ = recB.Start(ctxB) }()
 
