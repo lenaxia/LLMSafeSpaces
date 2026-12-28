@@ -22,7 +22,7 @@ const twoNodeSpec: WorkflowSpec = {
 
 function lastSpec(fn: ReturnType<typeof vi.fn>): WorkflowSpec {
   expect(fn).toHaveBeenCalled();
-  return fn.mock.calls[fn.mock.calls.length - 1][0] as WorkflowSpec;
+  return fn.mock.calls[fn.mock.calls.length - 1]![0] as WorkflowSpec;
 }
 
 function renderCanvas(spec: WorkflowSpec) {
@@ -49,8 +49,8 @@ describe("DAGCanvas", () => {
     await userEvent.click(screen.getByRole("button", { name: /Condition/ }));
     const spec = lastSpec(onSpecChange);
     expect(spec.nodes).toHaveLength(1);
-    expect(spec.nodes[0].type).toBe("condition");
-    expect(spec.nodes[0].data.conditions).toEqual([{ id: "match", expression: "input.field == 'value'" }]);
+    expect(spec.nodes[0]!.type).toBe("condition");
+    expect(spec.nodes[0]!.data.conditions).toEqual([{ id: "match", expression: "input.field == 'value'" }]);
     expect(await screen.findByText("1 branches")).toBeInTheDocument();
   });
 

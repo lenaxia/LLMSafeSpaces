@@ -63,18 +63,18 @@ describe("NodeEditPanel", () => {
     await userEvent.type(screen.getByPlaceholderText("Header name"), "Authorization");
     await userEvent.type(screen.getByPlaceholderText("Value or {{secrets.NAME}}"), "Bearer t");
     const [removeAccept, add] = screen.getAllByRole("button").slice(-2);
-    await userEvent.click(add);
+    await userEvent.click(add!);
     expect(onChange).toHaveBeenLastCalledWith("http-1", {
       method: "POST", url: "https://api", headers: { Accept: "json", Authorization: "Bearer t" },
     });
-    await userEvent.click(removeAccept);
+    await userEvent.click(removeAccept!);
     expect(onChange).toHaveBeenLastCalledWith("http-1", { method: "POST", url: "https://api", headers: {} });
   });
 
   it("does not add a header without a name", async () => {
     const { onChange } = renderPanel(flowNode("http", { url: "https://api" }));
     const buttons = screen.getAllByRole("button");
-    await userEvent.click(buttons[buttons.length - 1]);
+    await userEvent.click(buttons[buttons.length - 1]!);
     expect(onChange).not.toHaveBeenCalled();
   });
 
