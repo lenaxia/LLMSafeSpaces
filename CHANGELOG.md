@@ -152,6 +152,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `row changed concurrently since it was listed; not overwritten — re-run the
   rotation to re-wrap it`; it is still below the target version, so a plain
   re-run rotates it.
+- A cron tick that the scheduler claimed but never fired now leaves an
+  audit row (coverage audit L3). The claim commits the trigger's
+  `last_fired_at`/`next_fire_at` before the scheduler writes the fire. If
+  the replica stopped in between, or a transient workflow lookup failed
+  (that path writes no row by design), the tick was lost with no
+  `trigger_fires` row. That broke the promise that ticks the platform did
+  not run are "skipped but logged". The next claim of the trigger now
+  checks the previous tick in the same transaction. If that tick recorded
+  no fire, a `skipped` row is written at the tick's time with
+  `{"reason":"tick_not_fired"}`. The tick is still not re-run (at most once,
+  as for missed ticks), and the row does not count toward auto-disable.
 - A Valkey command failing mid-delivery can no longer drop an accepted
   prompt from the outbox (coverage audit L6). The outbox moves an entry
   between its queue and its staging list by copying first and removing
