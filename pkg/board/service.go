@@ -1908,22 +1908,63 @@ func (s *Service) GetTaskInWorkspace(ctx context.Context, workspaceID, taskID, s
 	return t, nil
 }
 
+// claimCapCensusSQL is THE #1747 concurrency-cap census, shared by the
+// claim choke point (inFlightCountsForProject) and the read edge
+// (concurrencyFor) so the gate and its waiting_on note cannot drift.
+// $1 is the board owner's user id. Both counts use slotOccupancyWhere
+// (slots.go), the same live-claim predicate the project slot gate and
+// board_health's in_use count: an in_progress row occupies capacity
+// only while it carries a claim token, its lease is live, and it is
+// not pending_input-parked.
+//
+// 2026-12-28 (workspace aacdc929 starvation): the census used to count
+// every stage='in_progress' row. A pending_input park keeps its real
+// stage (000050), and the lease-lapse reclaim skips parked rows by
+// design, so frozen parks counted against the owner's cap forever:
+// three stuck_turn parks on one workspace plus a park on a soft-deleted
+// workspace's archived project held 4 of the owner's 8 seats, and every
+// ready story in the owner's other workspaces read concurrency_limit
+// while its project showed 0 of 1 slots in use. A lapsed but not yet
+// reclaimed lease is not counted either; the reconciler reclaims it
+// within one sweep, and the slot gate already treats it as free.
+//
+// Review-bounce and pending-exit re-claims (stage.go) mint without
+// consulting this cap. That is deliberate: the cap gates ADMISSION of
+// new work at the drive and at task_start. A bounce continues a story
+// that was already admitted, and refusing it would strand a reviewed
+// story with its implementer idle. Those re-claims are counted here
+// once minted, so the drive admits nothing new until the census drops
+// back below the cap; the census can briefly exceed the cap, never
+// grow past it through admission.
+const claimCapCensusSQL = `
+	SELECT
+	  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
+	   WHERE pi.user_id = $1 AND ` + slotOccupancyWhere + `),
+	  (SELECT count(*) FROM tasks WHERE ` + slotOccupancyWhere + `)`
+
+// claimCapCensus runs claimCapCensusSQL over q for one owner.
+func claimCapCensus(ctx context.Context, q Queryer, userID string) (ConcurrencyCounts, error) {
+	var c ConcurrencyCounts
+	err := q.QueryRow(ctx, claimCapCensusSQL, userID).Scan(&c.UserInFlight, &c.GlobalInFlight)
+	return c, err
+}
+
 // inFlightCountsForProject feeds the #1747 concurrency caps at the
 // claim choke point: the project's owner (R7 — the per-USER cap is
-// per-board-owner), the owner's and the instance's in_progress counts,
-// and the project's target workspace (the pressure gate's key). It
-// lives in service.go, NOT engine.go/reconciler.go: the engine and
-// reconciler are ownership-agnostic by construction (§4.7 forward-compat
-// note, source-pinned by TestKill_SourceLevelOwnershipPins) — the
-// owner column is this helper's business alone.
+// per-board-owner), the owner's and the instance's live-claim counts
+// (claimCapCensusSQL), and the project's target workspace (the
+// pressure gate's key). It lives in service.go, NOT
+// engine.go/reconciler.go: the engine and reconciler are
+// ownership-agnostic by construction (§4.7 forward-compat note,
+// source-pinned by TestKill_SourceLevelOwnershipPins) — the owner
+// column is this helper's business alone.
 func (s *Service) inFlightCountsForProject(ctx context.Context, tx pgx.Tx, projectID string) (ConcurrencyCounts, string, error) {
-	var targetWS string
-	var c ConcurrencyCounts
-	err := tx.QueryRow(ctx, `
-		SELECT p.target_workspace_id::text,
-		  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
-		   WHERE ti.stage='in_progress' AND pi.user_id = p.user_id),
-		  (SELECT count(*) FROM tasks WHERE stage='in_progress')
-		FROM projects p WHERE p.id = $1`, projectID).Scan(&targetWS, &c.UserInFlight, &c.GlobalInFlight)
+	var targetWS, userID string
+	if err := tx.QueryRow(ctx, `
+		SELECT p.target_workspace_id::text, p.user_id FROM projects p WHERE p.id = $1`,
+		projectID).Scan(&targetWS, &userID); err != nil {
+		return ConcurrencyCounts{}, "", err
+	}
+	c, err := claimCapCensus(ctx, txQ{tx}, userID)
 	return c, targetWS, err
 }

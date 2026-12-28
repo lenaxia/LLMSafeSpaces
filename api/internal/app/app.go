@@ -1157,6 +1157,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Epic 64: deferred audit wiring for workflow + trigger handlers.
 		if userWorkflowsHandler != nil {
 			userWorkflowsHandler.SetAudit(pgOrgStore)
+			// /me/runs/:runId owner check, org leg: an org-owned run is
+			// visible to that org's admins (the org workflow routes'
+			// OrgAdminGuard scope). Unwired → org runs answer 404.
+			userWorkflowsHandler.SetOrgAdminChecker(pgOrgStore)
 		}
 		if orgWorkflowsHandler != nil {
 			orgWorkflowsHandler.SetAudit(pgOrgStore)

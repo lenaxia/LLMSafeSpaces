@@ -80,11 +80,13 @@ func TestSessionSubscriptionStoreCrashSafety(t *testing.T) {
 	s.subscribe("ses_a", "ses_b", []string{subscriptionEventIdle}, time.Now())
 
 	// Atomic-or-absent: a completed write leaves no tmp residue, the
-	// file parses, and the mode is the private one.
+	// file parses, and the mode is the sharedmode rule's 0660 (the
+	// platform/ store must stay writable to the other mode's uid after
+	// a sidecar flip — the 2026-12-27 legacy-PVC canary).
 	assert.NoFileExists(t, path+".tmp")
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	assert.Equal(t, os.FileMode(0o660), info.Mode().Perm())
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var doc subscriptionFile

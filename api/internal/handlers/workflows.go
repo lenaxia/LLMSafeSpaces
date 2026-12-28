@@ -55,6 +55,19 @@ type workflowStore interface {
 	// forever while the run row reads canceled. Satisfied by the same
 	// store verb the engine seams carry (terminal-sticky, exactly-once).
 	UpdateTriggerFireResult(ctx context.Context, fireID string, result json.RawMessage, status string) error
+	// GetWorkflowPolicy is the unscoped owner lookup the /me/runs/:runId
+	// routes authorize through (authorizeRun): a run row carries only its
+	// workflow id, so the owner (user or org) is resolved from the
+	// workflow before any run read or mutation.
+	GetWorkflowPolicy(ctx context.Context, workflowID string) (onMissing, ownerType, ownerID string, err error)
+}
+
+// runOrgAdminChecker backs the org leg of authorizeRun: an org-owned
+// run is visible to exactly the callers the org workflow routes admit
+// (OrgAdminGuard → IsOrgAdmin). Satisfied by *OrgsHandler and
+// *database.PgOrgStore.
+type runOrgAdminChecker interface {
+	IsOrgAdmin(ctx context.Context, orgID, userID string) (bool, error)
 }
 
 // workflowQuotaChecker reads instance settings for quota enforcement.
@@ -82,6 +95,9 @@ type WorkflowsHandler struct {
 	// a 404 at write time. Nil falls back to the existence check
 	// (legacy construction, tests); the engine backstop still refuses.
 	wsOwnership apiwf.WorkspaceOwnershipChecker
+	// orgAdmins backs the org leg of the run-id routes' owner check. nil
+	// fails closed: org-owned runs answer 404 on /me/runs/:runId.
+	orgAdmins runOrgAdminChecker
 }
 
 // SetWorkspaceOwnershipAuthorizer wires the shared target predicate.
@@ -100,6 +116,11 @@ func (h *WorkflowsHandler) authorizeTarget(c *gin.Context, ownerType, ownerID, a
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check target workspace"})
 	})
 }
+
+// SetOrgAdminChecker wires the org-admin check the run-id routes use to
+// admit an org-owned run (deferred injection: the org store is built
+// after the workflow handlers).
+func (h *WorkflowsHandler) SetOrgAdminChecker(o runOrgAdminChecker) { h.orgAdmins = o }
 
 // workspaceExistencer is the unscoped existence primitive the FK
 // semantics define (implemented by (*workflows.Store).WorkspaceExistsByID,
@@ -780,25 +801,84 @@ func (h *WorkflowsHandler) runWorkflow(c *gin.Context, ownerType, ownerID, workf
 	c.JSON(http.StatusAccepted, workflowRunRowToResponse(run))
 }
 
-// GetRun returns a single run by ID (GET /runs/:runId).
-func (h *WorkflowsHandler) GetRun(c *gin.Context) {
-	runID := c.Param("runId")
-	run, err := h.store.GetWorkflowRun(c.Request.Context(), runID)
+// authorizeRun loads the run named by :runId and admits it only when the
+// caller may see its workflow: a user-owned workflow must be the
+// caller's own (the /me/workflows scope), an org-owned one requires the
+// caller to be an admin of that org (the /orgs/:id/workflows scope,
+// OrgAdminGuard). Every other case — missing run, missing workflow,
+// foreign owner, no org checker wired — answers the same 404, so a
+// foreign run id is indistinguishable from a nonexistent one. On false
+// the response has been written.
+//
+// Every /me/runs/:runId route (read or mutation) goes through here; run
+// ids are no longer treated as bearer credentials.
+func (h *WorkflowsHandler) authorizeRun(c *gin.Context) (*wf.WorkflowRunRow, bool) {
+	ctx := c.Request.Context()
+	notFound := func() (*wf.WorkflowRunRow, bool) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+		return nil, false
+	}
+	userID := c.GetString("userID")
+	if userID == "" {
+		return notFound()
+	}
+	run, err := h.store.GetWorkflowRun(ctx, c.Param("runId"))
 	if err != nil {
 		if errors.Is(err, wf.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
-			return
+			return notFound()
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get run"})
+		return nil, false
+	}
+	_, ownerType, ownerID, err := h.store.GetWorkflowPolicy(ctx, run.WorkflowID)
+	if err != nil {
+		if errors.Is(err, wf.ErrNotFound) {
+			return notFound()
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get run"})
+		return nil, false
+	}
+	switch ownerType {
+	case types.WorkflowOwnerUser:
+		if ownerID != userID {
+			return notFound()
+		}
+	case types.WorkflowOwnerOrg:
+		if h.orgAdmins == nil || ownerID == "" {
+			return notFound()
+		}
+		ok, err := h.orgAdmins.IsOrgAdmin(ctx, ownerID, userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get run"})
+			return nil, false
+		}
+		if !ok {
+			return notFound()
+		}
+	default:
+		return notFound()
+	}
+	return run, true
+}
+
+// GetRun returns a single run by ID (GET /runs/:runId), scoped to the
+// caller (authorizeRun).
+func (h *WorkflowsHandler) GetRun(c *gin.Context) {
+	run, ok := h.authorizeRun(c)
+	if !ok {
 		return
 	}
 	c.JSON(http.StatusOK, workflowRunRowToResponse(run))
 }
 
-// GetRunNodes returns per-node status for a run (GET /runs/:runId/nodes).
+// GetRunNodes returns per-node status for a run (GET /runs/:runId/nodes),
+// scoped to the caller (authorizeRun).
 func (h *WorkflowsHandler) GetRunNodes(c *gin.Context) {
-	runID := c.Param("runId")
-	nodes, err := h.store.ListNodeRuns(c.Request.Context(), runID)
+	run, ok := h.authorizeRun(c)
+	if !ok {
+		return
+	}
+	nodes, err := h.store.ListNodeRuns(c.Request.Context(), run.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list nodes"})
 		return
@@ -810,18 +890,15 @@ func (h *WorkflowsHandler) GetRunNodes(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"nodes": out})
 }
 
-// CancelRun cancels a running workflow (POST /runs/:runId/cancel).
+// CancelRun cancels a running workflow (POST /runs/:runId/cancel). A run
+// the caller does not own answers 404 and is left untouched
+// (authorizeRun).
 func (h *WorkflowsHandler) CancelRun(c *gin.Context) {
-	runID := c.Param("runId")
-	run, err := h.store.GetWorkflowRun(c.Request.Context(), runID)
-	if err != nil {
-		if errors.Is(err, wf.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get run"})
+	run, ok := h.authorizeRun(c)
+	if !ok {
 		return
 	}
+	runID := run.ID
 	if types.IsTerminalRunStatus(run.Status) {
 		c.JSON(http.StatusConflict, gin.H{"error": "run is already in terminal state: " + run.Status})
 		return
@@ -889,6 +966,17 @@ func (h *WorkflowsHandler) OrgListRuns(c *gin.Context) {
 }
 
 func (h *WorkflowsHandler) listRuns(c *gin.Context, ownerType, ownerID, workflowID string) {
+	// Owner-scope the workflow first: ListWorkflowRuns is keyed by the
+	// workflow id alone, so without this a caller could list another
+	// owner's runs (and learn their run ids) by naming the workflow.
+	if _, err := h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, workflowID); err != nil {
+		if errors.Is(err, wf.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "workflow not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get workflow"})
+		return
+	}
 	limit := 20
 	offset := 0
 	runs, err := h.store.ListWorkflowRuns(c.Request.Context(), workflowID, limit, offset)

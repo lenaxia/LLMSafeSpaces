@@ -128,6 +128,27 @@ func TestUS2KindScript_Step1MigrationChecks(t *testing.T) {
 		"K13 (degraded-base boots clean — the incident-class regression) must be present")
 }
 
+// K15 (the 2026-12-27 canary): the single-container→sidecar flip over a
+// legacy PVC must be exercised for real — chart flipped OFF before the
+// workspace exists, legacy state planted at the pre-fix modes, flipped
+// ON, and the authority's routed bit asserted (not just pod Ready, which
+// the failed canary also reached).
+func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
+	src := scriptSource(t)
+	for _, want := range []string{
+		`flip_sidecar false`,
+		`chmod 600 /platform/seq-cursor`,
+		`flip_sidecar true`,
+		`.seam_routing.authority.routed`,
+		`pass K15 "legacy single-container PVC flipped to sidecar`,
+		`pass K15-rollback`,
+	} {
+		require.Contains(t, src, want)
+	}
+	require.Less(t, strings.Index(src, `flip_sidecar false`), strings.Index(src, `chmod 600 /platform/seq-cursor`),
+		"the legacy state must be planted while the chart is in single-container mode")
+}
+
 // --- behavioral regression: the binary-extraction block ----------------------
 //
 // extractBlock pulls the sentinel-marked block VERBATIM out of the script;

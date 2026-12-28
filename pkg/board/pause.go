@@ -340,26 +340,107 @@ func (c ConcurrencyCounts) GlobalAtCap(cap int) bool { return c.GlobalInFlight >
 
 // ConcurrencyState is the derived backpressure answer for one project's
 // owner: whether the per-user or per-instance concurrent-claim cap is
-// saturated (informational — never an error at the claim path).
+// saturated (informational — never an error at the claim path). The
+// counts ride along so the read edge can name them.
 type ConcurrencyState struct {
 	UserAtCap   bool
 	GlobalAtCap bool
+	Counts      ConcurrencyCounts
 }
 
+// concurrencyFor is the read-edge twin of the claim choke point's cap
+// check: the SAME census (claimCapCensusSQL, service.go — live claims
+// only) against the same caps.
 func (s *Service) concurrencyFor(ctx context.Context, p *Project) ConcurrencyState {
-	var user, global int
-	if err := s.q().QueryRow(ctx, `
-		SELECT
-		  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
-		   WHERE ti.stage='in_progress' AND pi.user_id = $1),
-		  (SELECT count(*) FROM tasks WHERE stage='in_progress')`, p.UserID).Scan(&user, &global); err != nil {
+	c, err := claimCapCensus(ctx, s.q(), p.UserID)
+	if err != nil {
 		// r2 explicit-error fix: an unreadable census renders NO note (a
 		// lying waiting_on is worse than none) — logged, never silent.
 		slog.WarnContext(ctx, "board: concurrency census failed (waiting_on suppressed)",
 			"error", err.Error())
 		return ConcurrencyState{}
 	}
-	return ConcurrencyState{UserAtCap: user >= s.cfg.UserClaimCap, GlobalAtCap: global >= s.cfg.GlobalClaimCap}
+	return ConcurrencyState{
+		UserAtCap:   c.UserAtCap(s.cfg.UserClaimCap),
+		GlobalAtCap: c.GlobalAtCap(s.cfg.GlobalClaimCap),
+		Counts:      c,
+	}
+}
+
+// concurrencyWaiting renders a saturated cap as the read edge's
+// (waiting_on, waiting_detail) pair; ("", "") when neither cap is
+// saturated. The user cap is named first: it is the per-owner wall a
+// board owner can act on.
+func concurrencyWaiting(cs ConcurrencyState, userCap, globalCap int) (string, string) {
+	switch {
+	case cs.UserAtCap:
+		return "concurrency_limit", fmt.Sprintf(
+			"per-user claim cap: %d live claims of cap %d (counted across all the owner's workspaces)",
+			cs.Counts.UserInFlight, userCap)
+	case cs.GlobalAtCap:
+		return "concurrency_limit", fmt.Sprintf(
+			"per-instance claim cap: %d live claims of cap %d",
+			cs.Counts.GlobalInFlight, globalCap)
+	}
+	return "", ""
+}
+
+// Waiting-gate codes (Task.WaitingOn) for a backlog row the claim
+// predicates exclude structurally (2026-12-28).
+const (
+	WaitingProjectInactive = "project_inactive"
+	WaitingProjectPaused   = "project_paused"
+	WaitingEpicDraft       = "epic_draft"
+	WaitingEpicPaused      = "epic_paused"
+	WaitingEpicInactive    = "epic_inactive"
+	WaitingCooldown        = "cooldown"
+	WaitingSlotCooldown    = "slot_cooldown"
+)
+
+// taskWaitingGate mirrors the claim predicates' STRUCTURAL arms
+// (eligibleProjectsSQL + candidateSQL, engine.go) for one row and
+// answers, in the order a board owner would act on them:
+//
+//   - eligible=false, code="": the row is not a ready story at all
+//     (not backlog, blocked, paused, pending_input, a wrap-up row) —
+//     its own badges explain it; no waiting note.
+//   - eligible=false, code set: the row is ready but a project, epic,
+//     or cooldown gate keeps it out of the claimable set. The caps are
+//     never consulted for it: pre-fix such rows read concurrency_limit,
+//     which hid the real reason (draft and paused epics in aacdc929).
+//   - eligible=true: claimable now; only the caps, the fleet, and
+//     admission can hold it (the caller consults those).
+//
+// epicStatus "" means the epic read failed; the epic arm is skipped
+// (degraded, never a fabricated reason). Pre-fix the ready predicate
+// also had its cooldown comparison inverted (a row still IN cooldown
+// read as ready); the cooldown arm here is the corrected form.
+func taskWaitingGate(t *Task, p *Project, epicStatus string, now time.Time) (eligible bool, code, detail string) {
+	if t.Stage != StageBacklog || t.IsBlocked || t.Paused || t.PendingInput || t.Kind == TaskKindWrapup {
+		return false, "", ""
+	}
+	switch {
+	case p.Status != ProjectActive:
+		return false, WaitingProjectInactive, "the project is " + p.Status + " — only active projects are claimed"
+	case p.Paused:
+		return false, WaitingProjectPaused, "the project is paused — resume it to resume claims"
+	}
+	switch epicStatus {
+	case "", EpicActive:
+	case EpicDraft:
+		return false, WaitingEpicDraft, "the epic is a draft — activate it (or task_start the story) to claim"
+	case EpicPaused:
+		return false, WaitingEpicPaused, "the epic is paused — resume it to resume claims"
+	default:
+		return false, WaitingEpicInactive, "the epic is " + epicStatus + " — only active epics are claimed"
+	}
+	if t.CooldownUntil != nil && t.CooldownUntil.After(now) {
+		return false, WaitingCooldown, "retry backoff until " + t.CooldownUntil.UTC().Format(time.RFC3339)
+	}
+	if p.SlotCooldownUntil != nil && p.SlotCooldownUntil.After(now) {
+		return false, WaitingSlotCooldown, "the project's slots are throttled until " + p.SlotCooldownUntil.UTC().Format(time.RFC3339)
+	}
+	return true, "", ""
 }
 
 // decorateTask attaches the derived informational fields (waiting_on,
@@ -387,27 +468,33 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 			return nil
 		}
 	}
-	if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
-		if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
-			t.WaitingOn = "concurrency_limit"
+	if b == nil {
+		b = s.modelBatchFor(p)
+	}
+	t.WaitingOn, t.WaitingDetail = "", ""
+	epicStatus := ""
+	if t.Stage == StageBacklog {
+		epicStatus = b.epicStatus(ctx, s, t.EpicID)
+	}
+	ready, code, detail := taskWaitingGate(t, p, epicStatus, time.Now())
+	if code != "" {
+		t.WaitingOn, t.WaitingDetail = code, detail
+	}
+	if ready {
+		if capCode, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
+			t.WaitingOn, t.WaitingDetail = capCode, capDetail
 		} else if s.workspaceFleetAtCap(ctx, p.TargetWorkspaceID) {
 			// #2265 M2: the workspace fleet cap — the row is ready, the
 			// workspace is full (the worker_cap note's class).
 			t.WaitingOn = "worker_cap"
 		}
 	}
-	ready := t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now()))
 	s.decorateTaskPressure(t, p.TargetWorkspaceID, ready)
 	// #2307 §7.1: the read-edge model render — the resolved chain
 	// ({model, source}) + the live-catalog stale advisory, re-derived
 	// here where the project row is already at hand (p resolved above;
 	// the batch carries the per-call shared inputs — a list passes its
 	// shared batch, a single read builds one fresh).
-	if b == nil {
-		b = s.modelBatchFor(p)
-	}
 	s.decorateTaskModel(ctx, t, b)
 	return p
 }
