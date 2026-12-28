@@ -200,4 +200,4 @@ golangci-lint 2.13.1:
 - `controller/internal/webhooks/workspace_webhook.go`, `workspace_webhook_test.go`
 - `helm/templates/controller-deployment.yaml`, `helm/templates/rbac.yaml`, `helm/values.yaml`, `helm/storageclass_policy_chart_test.go` (new)
 - `README-LLM.md`, `docs/operator/storage.md`, `docs/reference/helm-values.md`
-- `worklogs/NNNN_2026-12-27_settings-s5-storageclass-policy.md` (new)
+- `worklogs/1531_2026-12-27_settings-s5-storageclass-policy.md` (new)
