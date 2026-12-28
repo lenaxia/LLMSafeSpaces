@@ -280,7 +280,8 @@ func (s *Service) ListByWorkspace(ctx context.Context, workspaceID string) ([]ty
 
 // CountTopLevelSessions is the top-level quota's count source (the
 // owner's 2026-12-21 ruling): every non-deleted TOP-LEVEL index row —
-// active AND archived counted, the children/workers excluded.
+// active AND archived counted, the children, workers and preserved
+// routine/workflow sessions excluded (their own caps, S8).
 func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	return s.db.CountTopLevelSessions(ctx, workspaceID)
 }

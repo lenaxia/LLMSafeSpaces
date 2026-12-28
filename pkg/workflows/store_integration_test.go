@@ -1791,6 +1791,87 @@ func (s *StoreIntegrationSuite) TestListWorkerSessions_IsWorkerSession() {
 	}
 }
 
+// TestListRoutineSessions_IsRoutineSession_CountSessionClasses (S8,
+// inventory-A G2): the preserved-routine retention projection lists
+// ONLY origin='routine' kind='session' rows (live, unarchived,
+// parent-less); the re-verification agrees row-by-row; and the quota
+// surface's class census counts each class with the SAME predicate its
+// retainer enforces.
+func (s *StoreIntegrationSuite) TestListRoutineSessions_IsRoutineSession_CountSessionClasses() {
+	ctx := context.Background()
+	wsID := s.newWorkspaceID()
+	now := time.Now().UTC()
+	old := now.Add(-48 * time.Hour)
+	older := now.Add(-72 * time.Hour)
+
+	seed := func(id, parent string, lastMsg *time.Time) {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO session_index (workspace_id, session_id, parent_session_id, last_message_at, created_at, updated_at)
+			VALUES ($1, $2, NULLIF($3, ''), $4, now(), now())`,
+			wsID, id, parent, lastMsg)
+		s.Require().NoError(err)
+	}
+	mark := func(id, origin, kind string) {
+		s.Require().NoError(s.store.RecordSessionOrigin(ctx, &SessionOriginRow{
+			SessionID: id, WorkspaceID: wsID, Origin: origin, Kind: kind, Title: "r", CreatedAt: now,
+		}))
+	}
+	seed("ses_rt_new", "", &old)
+	mark("ses_rt_new", "routine", "session")
+	seed("ses_rt_old", "", &older)
+	mark("ses_rt_old", "routine", "session")
+	seed("ses_rt_carrier", "", &old) // a delete in flight — not preserved
+	mark("ses_rt_carrier", "routine", "carrier")
+	seed("ses_rt_archived", "", &old)
+	mark("ses_rt_archived", "routine", "session")
+	seed("ses_rt_dead", "", &old)
+	mark("ses_rt_dead", "routine", "session")
+	seed("ses_rt_worker", "", &old)
+	mark("ses_rt_worker", "worker", "session")
+	seed("ses_rt_sub", "ses_rt_new", &old) // a subagent of a routine session
+	seed("ses_rt_user", "", &old)
+	_, err := s.pool.Exec(ctx, `UPDATE session_index SET archived = true WHERE workspace_id = $1 AND session_id = 'ses_rt_archived'`, wsID)
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(ctx, `UPDATE session_index SET deleted_at = now() WHERE workspace_id = $1 AND session_id = 'ses_rt_dead'`, wsID)
+	s.Require().NoError(err)
+
+	rows, err := s.store.ListRoutineSessions(ctx, wsID)
+	s.Require().NoError(err)
+	s.Require().Len(rows, 2, "only the two live, unarchived, preserved routine sessions list")
+	s.Equal("ses_rt_old", rows[0].SessionID, "oldest activity first")
+	s.Equal("ses_rt_new", rows[1].SessionID)
+	for _, r := range rows {
+		s.True(r.OriginRoutine)
+		s.False(r.Parented)
+		s.False(r.Archived)
+		s.False(r.LastActivity.IsZero())
+		s.False(r.UpdatedAt.IsZero())
+	}
+
+	for _, id := range []string{"ses_rt_new", "ses_rt_old"} {
+		ok, err := s.store.IsRoutineSession(ctx, wsID, id)
+		s.Require().NoError(err)
+		s.True(ok, "re-verification must agree for %s", id)
+	}
+	for _, id := range []string{"ses_rt_carrier", "ses_rt_archived", "ses_rt_dead", "ses_rt_worker", "ses_rt_sub", "ses_rt_user", "ses_rt_absent"} {
+		ok, err := s.store.IsRoutineSession(ctx, wsID, id)
+		s.Require().NoError(err)
+		s.False(ok, "re-verification must refuse %s", id)
+	}
+
+	wss, err := s.store.ListRoutineSessionWorkspaces(ctx)
+	s.Require().NoError(err)
+	s.Contains(wss, wsID)
+
+	c, err := s.store.CountSessionClasses(ctx, wsID)
+	s.Require().NoError(err)
+	s.Equal(2, c.PreservedRoutines, "the routine count matches the routine retention projection")
+	workers, err := s.store.ListWorkerSessions(ctx, wsID)
+	s.Require().NoError(err)
+	s.Equal(len(workers), c.RetainedWorkers, "the worker count matches the worker retention projection")
+	s.Equal(2, c.RetainedWorkers, "the origin worker and the parented subagent")
+}
+
 // TestTriggerStatementCacheRotation_Class26IsOneShot pins the physical
 // root cause of the 2026-10-30 22:00-22:40 v0.44.11 live-fire (trigger
 // 5da42f34, "v04411-release-watch", created post-#1995): per-id fetch /

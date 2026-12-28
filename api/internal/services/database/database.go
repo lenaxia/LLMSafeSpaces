@@ -1160,17 +1160,36 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 }
 
 // CountTopLevelSessions is the top-level quota's count source: every
-// non-deleted TOP-LEVEL index row (parent_session_id IS NULL — the
-// children/workers ride their own caps) — active AND archived counted,
-// the user's explicit delete excluded. Same WHERE shape as
-// ListSessionIndex minus the payload.
+// non-deleted TOP-LEVEL index row of the USER'S OWN sessions — active
+// AND archived counted, the user's explicit delete excluded.
+//
+// "Top-level" excludes BOTH machine-owned classes, which ride their own
+// caps (root-cause S8 / inventory-A G1, G2):
+//   - children: parent_session_id set (subagents);
+//   - platform-spawned sessions: a session_origins mark of origin
+//     worker (board workers — spawned parent-less, retention cap 50),
+//     routine (preserved routine fires — the routine retention cap) or
+//     workflow (DAG node sessions). The mark is matched regardless of
+//     kind: a carrier mark is a delete in flight, never a user session.
+//
+// Before S8 the WHERE filtered on parent_session_id alone, so 50
+// retained workers plus every PreserveAlways routine session consumed
+// the user's 75 (an hourly routine filled it in ~3 days → 429).
+// The origin compare casts uuid → text (session_origins.workspace_id is
+// uuid, session_index.workspace_id is text — the ListSessionIndex join's
+// form).
 func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT count(*) FROM session_index
-		 WHERE workspace_id = $1
-		   AND parent_session_id IS NULL
-		   AND deleted_at IS NULL`, workspaceID).Scan(&n)
+		`SELECT count(*) FROM session_index si
+		 WHERE si.workspace_id = $1
+		   AND si.parent_session_id IS NULL
+		   AND si.deleted_at IS NULL
+		   AND NOT EXISTS (
+		       SELECT 1 FROM session_origins so
+		       WHERE so.session_id = si.session_id
+		         AND so.workspace_id::text = si.workspace_id
+		         AND so.origin IN ('worker', 'routine', 'workflow'))`, workspaceID).Scan(&n)
 	return n, err
 }
 

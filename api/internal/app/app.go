@@ -863,6 +863,63 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// on the user route's teardown — no more ghost rows.
 			SessionDelete: proxyHandler,
 		}
+		// S8 (session anti-entropy root cause, inventory-A G2): the
+		// preserved-routine retention cap. Preserved routine sessions
+		// no longer count toward the user's top-level quota, so this
+		// cap is their bound: the on-preserve prune (the scheduler's
+		// hook) plus the 15-minute sweep below.
+		routineRetainer := newRoutineSessionRetainer(
+			wfStore,
+			func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
+				return apiwf.DeleteSessionAuthorized(ctx, engineLogger,
+					wfStore, proxyHandler, proxyHandler, 4097,
+					workspaceID, podIP, sessionID, deletePurposeRoutineRetention)
+			},
+			cfg.Board.RoutineSessionCap, cfg.Board.RoutineSessionGraceSecs,
+		)
+		// S8 criterion 3: the quota surface shows each cap's count —
+		// the class census rides the same predicates the retainers
+		// enforce, against the retainers' own clamped caps.
+		proxyHandler.SetRoutineRetentionCap(routineRetainer.cap)
+		proxyHandler.SetSessionClassCounts(func(ctx context.Context, workspaceID string) (handlers.SessionClassCounts, error) {
+			c, err := wfStore.CountSessionClasses(ctx, workspaceID)
+			return handlers.SessionClassCounts{RetainedWorkers: c.RetainedWorkers, PreservedRoutines: c.PreservedRoutines}, err
+		})
+		wfScheduler.RetainPreserved = func(ctx context.Context, workspaceID, podIP, keepSessionID string) {
+			routineRetainer.prune(ctx, workspaceID, podIP, keepSessionID)
+		}
+		// THE ROUTINE RETENTION SWEEP: the on-preserve prune misses a
+		// cap lowered after the fact and the backlog preserved before
+		// S8. Every 15m, every workspace holding a preserved routine
+		// session is pruned (keepSessionID empty; the grace floor
+		// guards recent sessions; a workspace with no pod is skipped —
+		// the delete leg has no target, the next tick retries).
+		go func() {
+			ticker := time.NewTicker(15 * time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				sweepCtx, sweepCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				wsIDs, err := wfStore.ListRoutineSessionWorkspaces(sweepCtx)
+				if err != nil {
+					sweepCancel()
+					log.Warn("routine retention sweep: workspace listing failed", "error", err.Error())
+					continue
+				}
+				v1Client, v1Err := k8sClient.LlmsafespacesV1()
+				if v1Err != nil {
+					sweepCancel()
+					continue
+				}
+				for _, wsID := range wsIDs {
+					ws, err := v1Client.Workspaces(cfg.Kubernetes.Namespace).Get(sweepCtx, wsID, metav1.GetOptions{})
+					if err != nil || ws.Status.PodIP == "" {
+						continue
+					}
+					routineRetainer.prune(sweepCtx, wsID, ws.Status.PodIP, "")
+				}
+				sweepCancel()
+			}
+		}()
 		// #1901 carrier reap bypass (discriminated): the #1340 reconcile
 		// reaps CARRIER-class origin-marked routine carriers
 		// (kind='carrier' — platform-deleted ephemerals) absent at the
@@ -1983,6 +2040,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}(),
 				cfg.Board.WorkerSessionCap, cfg.Board.WorkerSessionGraceSecs,
 			)
+			// S8 criterion 3: the retained-worker count is displayed
+			// against the retainer's own clamped cap.
+			proxyHandler.SetWorkerRetentionCap(workerRetainer.cap)
 			// THE RECONCILIATION SWEEP (the owner's 2026-12-21 ruling):
 			// the create-triggered prune's blind spot is a cap LOWERED
 			// after the fact or a worker created outside the spawn path
