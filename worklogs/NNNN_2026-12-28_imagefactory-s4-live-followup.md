@@ -26,10 +26,10 @@
 ### Live test
 
 - `mergeNeverRan(build)` (untagged `recorded_batch_test.go`, so CI compiles
-  and unit-tests it): STOPPED, no phase other than SUBMITTED / QUEUED /
-  COMPLETED (COMPLETED is the terminal marker every ended build carries), no
-  log stream name. Phases are a deny-list (PROVISIONING..FINALIZING), so
-  an unknown pre-container phase string (e.g. "INITIALIZED") is tolerated.
+  and unit-tests it): STOPPED, no phase from PROVISIONING through
+  FINALIZING (a deny-list, so SUBMITTED / QUEUED / the COMPLETED marker or an
+  unknown pre-container phase string such as "INITIALIZED" is tolerated), no
+  log stream name.
 - The live test reads the merge build with `BatchGetBuilds` when its group
   is STOPPED, logs its phases (`SPIKE merge pre-created and stopped`), and
   applies `mergeNeverRan`. `ResolveImage` → `ErrImageNotFound` stays.
