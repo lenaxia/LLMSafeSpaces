@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-28
 **Session:** Board task tsk-vibrant-sweater-blooms (session anti-entropy root cause, story S8; N7, inventory-A G1/G2/G14)
-**Status:** Complete (PR open, awaiting review)
+**Status:** Complete (PR #2625, review round 0 addressed)
 
 ---
 
@@ -109,3 +109,50 @@ described the intended semantics.
 - `config_test.go`: the env overrides.
 - `SessionQuotaStrip.test.tsx`: each cap's count, an unreported class left
   out, and a degraded class showing its cap alone.
+
+## Blockers
+- None for S8.
+- Observed while addressing review round 0: `go test ./tests/ghaworkflows/`
+  fails on `origin/main` itself
+  (`TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane`:
+  `api/internal/handlers/admin_workspace_defaults_test.go`, added by #2580,
+  imports a PG-backed store but the path gate skips `_test.go` handlers).
+  Not touched by this PR; reported to the orchestrator.
+
+## Tests Run
+Run on head `9c0ff4fcc` (attempt 1, then independently re-run by the round-0
+reviewer against Postgres 16 via the testharness). Round 1 changes only the
+workflow file and this worklog; CI re-executes every leg below on the new head.
+- `go build ./... && go vet ./api/... ./pkg/workflows/...` — clean.
+- `go test -count=1 -run TestRoutineRetention ./api/internal/app/` — PASS.
+- `go test -count=1 -run 'TestExecuteRoutine_Preserve' ./api/internal/workflows/` — PASS.
+- `go test -count=1 -run TestSessionQuotaHandler ./api/internal/handlers/` — PASS.
+- `go test -count=1 ./api/internal/config/` — PASS.
+- `go test -tags=integration -count=1 -run TestIntegration_CountTopLevelSessions_ExcludesWorkerRoutineWorkflowOrigins ./api/internal/services/database/`
+  — RED on the old query (`expected 4, actual 66`), PASS with the fix.
+- `go test -tags=integration -count=1 -run TestStoreIntegrationSuite -testify.m TestListRoutineSessions_IsRoutineSession_CountSessionClasses ./pkg/workflows/` — PASS.
+- `go test -tags=integration -count=1 -run TestIntegration_HourlyPreserveAlwaysRoutineCannotExhaustTopLevelQuota ./api/internal/app/`
+  — PASS (~0.8 s). Round 1 wires it into `secrets-integration.yml` as its
+  own step, so CI now executes it.
+- `npx vitest run src/components/session/SessionQuotaStrip.test.tsx` (frontend) — 8/8 PASS.
+- Round 1: `go test -count=1 ./tests/ghaworkflows/` — one failure, pre-existing
+  on `origin/main` (see Blockers); no workflow-shape pin failed on the new step.
+
+## Next Steps
+- Orchestrator merges once the PR is approved with CI green.
+- Follow-ups belong to other stories: unlinked children (S7) and
+  kept-for-operator ghosts (S5) still count toward the 75.
+
+## Files Modified
+- `api/internal/services/database/database.go` — origin exclusion in `CountTopLevelSessions`.
+- `api/internal/interfaces/interfaces.go`, `api/internal/services/sessionindex/service.go` — doc comments.
+- `pkg/workflows/store.go` — `ListRoutineSessions`, `IsRoutineSession`, `ListRoutineSessionWorkspaces`, `CountSessionClasses`.
+- `api/internal/app/routine_session_retention.go`, `api/internal/app/app.go` — retainer, on-preserve hook, 15-min sweep.
+- `api/internal/workflows/engine.go` — `RetainPreserved` hook after a preserving fire.
+- `api/internal/config/config.go` — `routineSessionCap` / `routineSessionGraceSeconds`.
+- `api/internal/handlers/proxy.go` — session-quota payload class legs.
+- `frontend/src/api/workspaces.ts`, `frontend/src/components/session/SessionQuotaStrip.tsx` — one entry per cap.
+- `.github/workflows/secrets-integration.yml` — the criterion-2 integration pin step.
+- Tests: `count_session_index_origin_integration_test.go`, `routine_session_quota_integration_test.go`,
+  `routine_session_retention_test.go`, `engine_routine_retention_hook_test.go`,
+  `store_integration_test.go`, `proxy_quota_test.go`, `config_test.go`, `SessionQuotaStrip.test.tsx`.
