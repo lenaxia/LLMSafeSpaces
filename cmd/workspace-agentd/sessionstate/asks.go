@@ -387,6 +387,19 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 		return nil, connect.NewError(connect.CodeUnavailable, errText("the session is being stopped or a turn is being admitted; retry the answer"))
 	}
 	defer lock.Unlock()
+	// Review r5 (TurnLifecycle AnswerRecovered is enabled only while the
+	// ask is durably recovered): the caller's read was taken BEFORE the
+	// lock. A stop (force stops take no session lock), a harness
+	// resolution, or a concurrent answer may have retired the row in the
+	// window. Re-check under the lock: a retired or already-answered ask
+	// never resumes the session.
+	a.mu.Lock()
+	d, _, live := a.asks.get(in.GetId())
+	stillOpen := live && d.SessionID == sid && d.AnswerText == ""
+	a.mu.Unlock()
+	if !stillOpen {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errText("this question is no longer open (the turn was stopped or the question was already answered)"))
+	}
 	// A2: the answer is durable BEFORE the resume is attempted.
 	a.mu.Lock()
 	if err := a.asks.markAnswered(in.GetId(), text); err != nil {

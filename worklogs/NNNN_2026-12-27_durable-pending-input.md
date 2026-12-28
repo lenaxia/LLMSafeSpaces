@@ -52,10 +52,10 @@ The reseed rebuilt the projection from the empty registry, so the card vanished,
 
 - **Evidence over revision.** Per the model's M1, a revision alone can't tell "answered" from "lost", so the recovery reads the asking tool part's status from the harness store.
 - **Fail toward re-showing.** A failed evidence read keeps the ask: a duplicate card is recoverable, a lost question isn't.
-- **Not in this PR** (documented, and not needed for the model's invariants):
-  - **The lost-input reaper (§3C C3).** The model's design finding: with persistence, the "tool running, no pending input, BUSY" state is unreachable, so the reaper is a backstop only.
+- **Shipped later in this PR** (superseding an earlier version of this list): the lost-input reaper (`reapLostAsks`, TurnLifecycle A3, with W1 from #2572), and the `interrupted_awaiting_input` outcome on the re-surfaced ask (`RecoveredOutcomeMetadataKey`, detail `lost_input_recovered` or `harness_restart`).
+- **Not in this PR:**
   - **A deferred restart waiting for live asks (C5).** With recovery, an env/credential restart that proceeds is survivable.
-  - **Stamping the interrupted turn `interrupted_awaiting_input`.** That needs the agentd interrupt/restart ledger.
+  - **Stamping `aborted_system` / `interrupted_awaiting_input` on the assistant MESSAGE itself.** That needs the agentd interrupt/restart ledger (follow-up).
   - **The pi leg.** It wires neither seam: its asks are re-surfaced, and answering one is NotSupported rather than dropped.
 
 ---
@@ -110,6 +110,10 @@ The reaper holds the session admission lock (TryLock; a session mid-admission is
 
 - The recovered-answer resume and its re-drive take the session admission lock (bounded by the answer budget; past it the answer is refused retryable and not recorded). The reaper holds the same lock from its re-check through its abort, so its abort can never land on the turn an answer just resumed: `TestAsks_ReaperAbortDoesNotKillAResumedTurn`.
 - `AskToolFinished` read the asking tool part by its PART id, but an ask's ToolRef carries the CALL id (V1: `prt_…` vs the call id), so the part was never found and every answered ask would have been re-surfaced. The closure is now `askToolFinishedFrom` and matches the call id: `TestAskToolFinished_ReadsTheAskingToolPartByCallID`, driven through the fake harness store (completed → answered; running or error → lost; empty ref or missing message → no evidence).
+
+## Review r5
+
+The recovered answer re-checks the ask under the admission lock (TurnLifecycle's `AnswerRecovered` is enabled only while the ask is durably recovered). A stop that retires the asks while the answer waits for the lock wins, and the late answer is refused with FailedPrecondition instead of resuming the stopped session: `TestAsks_AnswerAfterAStopRetiredTheAskNeverResumes`, which fails without the re-check.
 
 **Stacking:** this branch now builds on PR-3 (#2559), which supplies the revision and `InterruptAction{reason, if_revision}`.
 

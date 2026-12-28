@@ -273,3 +273,36 @@ func TestAsks_ReaperAbortDoesNotKillAResumedTurn(t *testing.T) {
 		t.Fatalf("resumes = %d, want exactly 1 after the abort", resumes)
 	}
 }
+
+// Review r5: the answer reads the ask before the admission lock; a stop
+// that retires the asks while the answer waits for the lock must win —
+// the late answer never resumes the session the user just stopped.
+func TestAsks_AnswerAfterAStopRetiredTheAskNeverResumes(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+
+	lock := a.sessionLock("ses_a")
+	lock.Lock() // a stop's abort is in flight
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+			AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"yes"}},
+		}})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the answer read the ask and waits on the lock
+	a.forgetSessionAsks("ses_a")      // the stop abandons the turn's asks
+	lock.Unlock()
+
+	err := <-done
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("err = %v, want FailedPrecondition (the question is no longer open)", err)
+	}
+	if len(r.resumes) != 0 {
+		t.Fatalf("a stopped session was resumed by a late answer (resumes=%d)", len(r.resumes))
+	}
+}
