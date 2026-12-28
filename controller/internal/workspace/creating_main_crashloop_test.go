@@ -91,3 +91,14 @@ func TestReconcile_Creating_MainCrashLoop_BelowTimeout_NoRecovery(t *testing.T) 
 	require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: pn, Namespace: "default"}, &corev1.Pod{}),
 		"a young crash loop keeps its pod")
 }
+
+func TestMainContainerCrashLooping_IgnoresPlatformContainers(t *testing.T) {
+	pod := makeMainCrashLoopPod("p", "default", time.Hour)
+	assert.True(t, mainContainerCrashLooping(pod))
+	pod.Status.ContainerStatuses[0].Name = "agentd"
+	assert.False(t, mainContainerCrashLooping(pod),
+		"platform containers are surfaced by detectPlatformBootFailure, not recovered")
+	pod.Status.ContainerStatuses[0].Name = "workspace"
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	assert.False(t, mainContainerCrashLooping(pod))
+}
