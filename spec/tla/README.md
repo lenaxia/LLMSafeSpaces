@@ -10,6 +10,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
+| `KeyRotation.tla` | @@DISTINCT@@ distinct | 5 safety invariants + 2 liveness properties (KEK rotation, keyrewrap CAS, retained wraps); 3 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
@@ -23,6 +24,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_KeyRotation.cfg KeyRotation
+java -cp tla2tools.jar tlc2.TLC -config NEG_DestroyBeforeRewrap.cfg KeyRotation                # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -67,6 +70,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_KeyRotation` | @@DISTINCT@@ | @@MAX@@ | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1239,6 +1243,61 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## KeyRotation.tla — KEK rotation, keyrewrap CAS and retained wraps
+
+Coverage audit `test-audit/01-matrix.md` §7.2 M4 (story S9, gap 8). Before
+this model the KEK rotation protocol was unmodeled, and the keyrewrap CAS race
+pins ran in no lane.
+
+**Code.** `cmd/rotate-kek` (`store.go` `UpdateRotationRow`) with
+`pkg/secrets/rotation.go` `RotateTable` (the operator's rotator);
+`api/internal/services/keyrewrap/service.go` `processRow` (the
+login-independent re-wrap reconciler, one per API replica);
+`pkg/secrets/{root_key,key_service}.go` (the multi-key provider); the runbook
+`helm/KEK-ROTATION.md`.
+
+**Abstraction.** A wrapped row is `[val, kek, n]`: the plaintext generation,
+the wrapping KEK and a nonce. AES-GCM's random nonce makes every write's
+ciphertext distinct, so "the row still byte-equals the listed ciphertext" (both
+CASes) is "row = the listed record". KEK `k0` is a legacy KEK no provider
+mounts (the 2026-08-28 June-era row): the provider cannot unwrap it, and
+keyrewrap heals it from the warm-cache DEK. `k1` is rotated away from. `k2` is
+unborn until runbook step 3 (`OpenWindow`; the chart redeploy restarts the API
+pods, so a pre-window keyrewrap pass dies with them). `DestroyOld` is steps
+6/7, guarded by step 5's check (no row still under `k1`). The live API writes
+under the active KEK at any time, since the rotation is zero-downtime.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `EveryDEKDecryptable` | invariant | every stored wrap is under a mounted KEK, or under the legacy KEK keyrewrap recovers; a destroyed KEK unwraps nothing |
+| `CASNoLostUpdate` | invariant | two keyrewrap instances that listed the same wrap: at most one commits (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`); with unique nonces this also covers a stale expected value (`…_StaleExpectedLoses`) |
+| `NoLostUpdate` | invariant | no re-wrap replaces the plaintext the API last wrote (audit L2, `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, #2583) |
+| `NoDestroyWhileReferenced` | invariant | a destroyed KEK wraps no row |
+| `RotationCompletes` | liveness | every row ends up under `k2`: the legacy row is healed first, then rotated; a lost CAS is re-listed by a plain re-run |
+| `RetainedWrapsExpire` | liveness | every W10 retained wrap is cleaned up (`DeleteExpiredRetainedWraps`) |
+
+`MC_KeyRotation.cfg`: 2 rows (one under `k0`, one under `k1`), 2 concurrent
+keyrewrap instances, 1 API write per row, `RetainTTL = 2`, every defense on.
+@@DISTINCT@@ distinct states. The `StateConstraint` (`nextNonce <= 30`) is a
+tripwire, not a pruner: the actions already bound the nonce.
+
+Counterexample regressions (`negatives.tsv`; each switches ONE defense off):
+
+| Config | Defense removed | Must violate |
+|---|---|---|
+| `NEG_DestroyBeforeRewrap` | `DestroyGuard = FALSE`: `k1` destroyed without step 5, while a row is still under it | `EveryDEKDecryptable` |
+| `NEG_BlindWriteRewrap` | `CASRewrap = FALSE`: keyrewrap writes the heal blind; two replicas that listed the same legacy wrap both commit | `CASNoLostUpdate` |
+| `NEG_BlindRotateWrite` | `CASRotate = FALSE`: the pre-#2583 `UPDATE … WHERE id = $3`. `RotList`, then an API credential update, then `RotRewrap` writes the stale plaintext back (finding L2) | `NoLostUpdate` |
+
+**Not modeled; noted while modeling.** rotate-kek re-wraps the main
+ciphertext columns only. `user_keys.wrapped_dek_previous` (the W10 retained
+wrap, migration 000030) is not re-wrapped, and runbook step 5 checks only
+`key_version`. A keyrewrap heal in the 30 days before step 7 leaves a retained
+wrap under the destroyed KEK, so that heal can no longer be reverted. The
+main DEK is unaffected, so `EveryDEKDecryptable` does not cover this. A
+`RetainedWrapRecoverable` invariant would fail on today's protocol. This is
+for triage; it has not been reproduced against the code.
 
 ## Scope notes
 
