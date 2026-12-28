@@ -184,6 +184,8 @@ func runSupervisePiCommand(_ []string) int {
 		log.Warn("supervise-pi: subreaper setup failed (continuing)", zap.Error(err))
 	}
 	go pkgOrphanReaper.run(rootCtx)
+	// The PVC-backed Go build cache's size bound (gocache_trim.go).
+	go runGoCacheTrimmer(rootCtx)
 
 	// The repeat-signal channel rides BESIDE NotifyContext: ctx feeds
 	// the health loop, while sigCh — consumed exactly once per signal —

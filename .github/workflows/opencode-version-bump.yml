@@ -41,6 +41,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # gh workflow run ci.yml (below): a GITHUB_TOKEN-opened PR triggers no
+  # pull_request run, so the bump dispatches CI on its branch itself.
+  actions: write
 
 env:
   REPO: anomalyco/opencode
@@ -129,6 +132,16 @@ jobs:
 
           Release notes: ${NOTES_URL}
 
+          ## CI on this PR
+
+          This PR is opened with GITHUB_TOKEN, which triggers no
+          pull_request run: the workflow dispatches \`ci.yml\` on this
+          branch instead. The **Pin-bump gate** check
+          (\`scripts/pin-bump-gate.sh\`) is red unless the real-binary
+          legs ran green against the new pin — do not merge without it.
+          Re-run with \`gh workflow run ci.yml --ref <branch>\` after any
+          push to the branch.
+
           ## Merge checklist (bump gate will enforce)
 
           1. **Golden-fixture refresh** — capture new
@@ -175,3 +188,7 @@ jobs:
               --title "chore(runtime): opencode ${PINNED} → ${TARGET} (automated bump)" \
               --body "$BODY" --label opencode-bump
           fi
+          # Audit S3: run CI on the bump branch (the pull_request trigger
+          # never fires for a GITHUB_TOKEN-opened PR — #2350 merged with
+          # zero CI). The Pin-bump gate job in that run is the verdict.
+          gh workflow run ci.yml --ref "$BRANCH"

@@ -15,6 +15,8 @@ the handlers and the controller know only this package. The package doc
 | `providertest/` | The shared conformance suite, `Run(t, Harness)`. Its cases are named after the TLA+ traces (`spec/tla/README.md`) |
 | `fake/` | The reference in-memory provider, in poll and push shapes. Test-only, never registered |
 | `all/` | One blank import per provider. Only `app.go` imports it |
+| `githubrunner/` | Provider `github-runner`: GitHub Actions `workflow_dispatch` + ghcr, push completion (design §4). See its `README.md` |
+| `codebuildecr/` | Provider `codebuild-ecr`: AWS CodeBuild batch build (native amd64 + arm64, then merge) + ECR, poll completion, IRSA only, no GitHub dependency (design §5). See its `README.md` |
 
 ## Adding a provider
 

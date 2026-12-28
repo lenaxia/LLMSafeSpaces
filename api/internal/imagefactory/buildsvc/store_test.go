@@ -33,6 +33,8 @@ type memStore struct {
 	transitions map[string]int
 	// calls counts every store method call (the inert-reconciler proof).
 	calls int
+	// verifyMarks counts successful MarkBuildVerifyPending writes.
+	verifyMarks int
 	// conflictOnCommit makes CreateConfigAndBuild return database.ErrConflict.
 	conflictOnCommit bool
 	committed        []imagefactory.Build
@@ -99,7 +101,7 @@ func (m *memStore) TransitionBuildSucceeded(_ context.Context, buildID, configID
 	if err != nil {
 		return err
 	}
-	b.Status, b.ImageRef, b.Digest, b.NextPollAt = imagefactory.BuildSucceeded, imageRef, digest, nil
+	b.Status, b.ImageRef, b.Digest, b.NextPollAt, b.VerifyPendingSince = imagefactory.BuildSucceeded, imageRef, digest, nil, nil
 	m.transitions[buildID]++
 	if c, ok := m.configs[configID]; ok {
 		c.Status = imagefactory.StatusReady
@@ -115,7 +117,10 @@ func (m *memStore) TransitionBuildFailed(_ context.Context, buildID, configID st
 	if err != nil {
 		return err
 	}
-	b.Status, b.FailureReason, b.Explanation, b.FailureClass, b.NextPollAt = imagefactory.BuildFailed, kf.FailureReason, kf.Explanation, "build", nil
+	if b.VerifyPendingSince != nil { // AND verify_pending_since IS NULL
+		return imagefactory.ErrBuildNotOpen
+	}
+	b.Status, b.FailureReason, b.Explanation, b.FailureClass, b.NextPollAt, b.VerifyPendingSince = imagefactory.BuildFailed, kf.FailureReason, kf.Explanation, "build", nil, nil
 	m.transitions[buildID]++
 	m.kfInserts++
 	m.knownFailures[kf.SelectionHash+"|"+kf.BaseName] = kf
@@ -133,11 +138,30 @@ func (m *memStore) TransitionBuildFailedClass(_ context.Context, buildID, config
 	if err != nil {
 		return err
 	}
-	b.Status, b.FailureReason, b.Explanation, b.FailureClass, b.NextPollAt = imagefactory.BuildFailed, failureReason, explanation, class, nil
+	b.Status, b.FailureReason, b.Explanation, b.FailureClass, b.NextPollAt, b.VerifyPendingSince = imagefactory.BuildFailed, failureReason, explanation, class, nil, nil
 	m.transitions[buildID]++
 	if c, ok := m.configs[configID]; ok {
 		c.Status = imagefactory.StatusRejected
 	}
+	return nil
+}
+
+// MarkBuildVerifyPending mirrors the SQL guard: status = 'dispatched' AND
+// verify_pending_since IS NULL.
+func (m *memStore) MarkBuildVerifyPending(_ context.Context, buildID string, at, nextCheckAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	b, err := m.guard(buildID)
+	if err != nil {
+		return err
+	}
+	if b.VerifyPendingSince != nil {
+		return imagefactory.ErrBuildNotOpen
+	}
+	a, n := at, nextCheckAt
+	b.VerifyPendingSince, b.NextPollAt = &a, &n
+	m.verifyMarks++
 	return nil
 }
 

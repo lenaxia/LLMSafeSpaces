@@ -1,0 +1,8 @@
+POST /repos/lenaxia/llmsafespaces-images/actions/workflows/image-build.yml/dispatches
+Accept: application/vnd.github+json
+Accept-Encoding: gzip
+Authorization: Bearer ghs_installation-token-fixture
+Content-Length: 426
+Content-Type: application/json
+User-Agent: Go-http-client/1.1
+X-Github-Api-Version: 2022-11-28
