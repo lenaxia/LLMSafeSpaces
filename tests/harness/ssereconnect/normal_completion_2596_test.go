@@ -21,12 +21,15 @@ package ssereconnect
 // time_busy projector), and removes it only in the exit finalizer that
 // runs AFTER `settled` has published succeeded|failed|interrupted (the
 // projector that writes the idle record and time_idle). Both windows are
-// closed by construction. This arm is the execution evidence on the real
-// binary: it drives NORMAL turns (instant and paced streams) while a
-// probe hammers the exact read pair interruptedTurnV2 performs (registry
-// first, then the row) plus the production GetHistory, and asserts that
-// no sample ever lands in the window and that no completed turn is ever
-// served aborted_system.
+// closed by construction inside the harness. This arm is the execution
+// evidence on the real binary: it drives NORMAL turns (instant and paced
+// streams) while a probe alternates the r1-era read pair (registry, then
+// the row — non-atomic, so it can straddle a turn START) with the
+// bracketed sequence interruptedTurnV2 now performs (row, registry,
+// row), plus the production GetHistory. It asserts that the turn-END
+// window is never observed, that the bracketed sequence never returns an
+// interrupted verdict, and that no completed turn is ever served
+// aborted_system.
 //
 // Gate: the real harness binary only (the stub relay is the provider).
 

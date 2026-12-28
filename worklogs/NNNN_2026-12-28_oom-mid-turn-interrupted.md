@@ -187,6 +187,12 @@ None.
   `TestOOMKillMidTurn_TurnEndsAbortedSystem_2596` PASS (14.0 s).
 - `make tla`: green (the lane cfgs plus `NEG_RestartUnobserved` failing
   `NoStuckBusy` as pinned).
+- Re-run on 2.5.1 (salvage, after the r1 fix): ordering arm PASS, 991 pair
+  samples, 4 turn-start straddles, 0 end windows, 0 bracketed verdicts,
+  696 GetHistory reads, 0 aborted_system served; OOM arm PASS.
+- `go test ./spec/tla/`: ok after the README negatives row was reshaped to
+  the `` `NEG_x` | `Property` `` form `TestNegativesTSV_RealTablePinsDocumentedProperties`
+  requires (CI caught the `(TurnLifecycle)` parenthetical breaking it).
 - From the original lane: the controller health tests over a real Pod
   object, the agentd control-socket integration test for the boot-id
   poller, and the OOM arm born red before the fix.
