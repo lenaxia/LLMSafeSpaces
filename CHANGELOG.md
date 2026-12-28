@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the

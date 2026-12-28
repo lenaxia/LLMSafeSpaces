@@ -54,6 +54,8 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"pg-store handler by import", []string{"api/internal/handlers/secrets.go"}, "true"},
 		{"pg-store handler by database/sql", []string{"api/internal/handlers/usage.go"}, "true"},
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
+		// S9 / gap 8: the keyrewrap CAS suite runs in this lane.
+		{"keyrewrap service", []string{"api/internal/services/keyrewrap/service.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
 		{"empty diff runs", nil, "true"},
@@ -147,6 +149,10 @@ func TestSecretsIntegrationWorkflow_WiresGateAndMCPSuite(t *testing.T) {
 	}
 	if !strings.Contains(s, "-v -run '^TestMCPStoreIntegrationSuite$'") {
 		t.Error("no verbose, named MCPStoreIntegrationSuite step")
+	}
+	// S9 / gap 8: the keyrewrap CAS race pins ran in no lane.
+	if !strings.Contains(s, "./api/internal/services/keyrewrap/...") {
+		t.Error("no step runs the keyrewrap -tags=integration suite (CAS race pins)")
 	}
 	if !strings.Contains(s, "-skip '^TestMCPStoreIntegrationSuite$'") {
 		t.Error("the pkg/secrets package run must skip the MCP suite (it runs in its own step)")
