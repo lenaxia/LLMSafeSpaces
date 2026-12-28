@@ -153,3 +153,17 @@ jobs:
 
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
+
+      # Coverage audit S8 (gap 7): the unhappy-path envtest legs that had
+      # no selector (test-audit/raw/orphans.list). PlatformInit: the
+      # platform-init chain is admitted by a real apiserver and a boot
+      # failure persists as BootReady=False through the status
+      # subresource (the 2026-08-25 eternal-Creating class).
+      # RecoveryExhausted: the #760 condition round-trips the shipped CRD
+      # and the retired status.safeMode is pruned on write. PodRefused:
+      # the real LimitRanger plugin refuses the controller's pod and the
+      # refusal lands as PodCreateFailed within N reconciles, then clears
+      # (the 2026-12-27 e845e1d1 incident; the WorkspaceLifecycle model's
+      # RefusalSurfaced / CreateResolves).
+      - name: Run envtest workspace unhappy-path tests (platform init, recovery exhaustion, refused pod)
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run 'TestEnvtestPlatformInit|TestEnvtestRecoveryExhausted|TestEnvtestPodRefused' -v
