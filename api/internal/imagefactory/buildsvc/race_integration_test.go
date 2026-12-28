@@ -177,8 +177,9 @@ func TestIntegration_Race_ManyObserversUnforced(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if wins, _ := counted.counts(); wins != 1 {
-		t.Fatalf("committed transitions = %d, want 1", wins)
+	if wins, losses := counted.counts(); wins != 1 || counted.otherErrors() != 0 {
+		t.Fatalf("committed transitions = %d (lost %d, other errors %d), want exactly 1 and no other errors",
+			wins, losses, counted.otherErrors())
 	}
 	if n := w.knownFailureRows(t, b); n != 1 {
 		t.Fatalf("known_failure rows = %d, want 1", n)

@@ -33,18 +33,28 @@ type rendezvous struct {
 	arrive   chan struct{}
 	gate     chan struct{}
 	once     sync.Once
-	noWait   bool // counter only: no rendezvous
+	noWait   bool // counter only: no rendezvous, every guarded call counted
 	mu       sync.Mutex
 	arrivals int
 	wins     int // guarded transitions that committed (returned nil)
 	losses   int // guarded transitions that lost (ErrBuildNotOpen)
+	others   int // guarded transitions that failed any other way
 }
 
 func newRendezvous(st buildsvc.ReconcileStore) *rendezvous {
 	return &rendezvous{ReconcileStore: st, arrive: make(chan struct{}, 2), gate: make(chan struct{})}
 }
 
-// newCounter wraps st to count guarded-transition wins and losses only.
+// newCounter wraps st to count guarded-transition wins and losses only,
+// with no rendezvous. It counts EVERY guarded call, not just the first
+// two arrivals: with many unforced observers the order in which calls
+// reach the wrapper is not the order in which their transactions reach
+// the row lock, so the one committed transition is often not among the
+// first two arrivals (capping the count there scored 0 wins ~2% of runs
+// under -race at low GOMAXPROCS). Because every call is counted, a
+// success observation's follow-up write after a won
+// MarkBuildVerifyPending would be counted too; use it only with
+// failure observations, where each observer makes one guarded call.
 func newCounter(st buildsvc.ReconcileStore) *rendezvous {
 	return &rendezvous{ReconcileStore: st, noWait: true}
 }
@@ -56,15 +66,15 @@ func newCounter(st buildsvc.ReconcileStore) *rendezvous {
 // transition after MarkBuildVerifyPending) passes through. It reports
 // whether this call is one of the contended two.
 func (r *rendezvous) wait() bool {
+	if r.noWait {
+		return true
+	}
 	r.mu.Lock()
 	r.arrivals++
 	n := r.arrivals
 	r.mu.Unlock()
 	if n > 2 {
 		return false
-	}
-	if r.noWait {
-		return true
 	}
 	r.arrive <- struct{}{}
 	r.once.Do(func() {
@@ -93,6 +103,8 @@ func (r *rendezvous) record(err error) error {
 		r.wins++
 	case errors.Is(err, imagefactory.ErrBuildNotOpen):
 		r.losses++
+	default:
+		r.others++
 	}
 	return err
 }
@@ -132,6 +144,12 @@ func (r *rendezvous) counts() (wins, losses int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.wins, r.losses
+}
+
+func (r *rendezvous) otherErrors() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.others
 }
 
 // raceObservers runs the push callback and one reconciler tick
