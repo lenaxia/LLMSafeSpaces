@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
+  + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
+  session-index ↔ harness anti-entropy root-cause model for the "Sessions
+  74/75 against a harness holding 8" incident (#1340 / #1850 / #1882 /
+  #1901). TLC-complete at 368,784 distinct states (bound 480,000):
+  `NoLiveReap` plus the `EventuallyConverges`, `QuotaCountsOnlyReal` and
+  `DeleteTombstones` liveness properties for the fixed protocol. Four
+  lane-enforced counterexample regressions (`negatives.tsv`), one per defense
+  the incident removed: `NEG_ListOnlyReap`, `NEG_ProbeIndeterminateForever`,
+  `NEG_SidebarOnlyTrigger` and `NEG_DeleteWithoutTombstone`. Modeling finding F1:
+  decided rows must not consume the per-pass probe budget. The root-cause
+  analysis is in the worklog `session-index-antientropy-root-cause`.
+
 ### Fixed
 
 - The e2e-nightly (kind) lane's 2026-12-21→24 red (runs 50875779497,
