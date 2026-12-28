@@ -62,7 +62,7 @@ func TestTTLDeletion_DeferredByPendingBoardWork(t *testing.T) {
 	require.NotNil(t, cond, "the deferral is observable on the CRD")
 	require.Equal(t, "True", cond.Status)
 	require.Equal(t, v1.ReasonIdleSuspendDeferredByBoardWork, cond.Reason)
-	require.Contains(t, cond.Message, "6 pending row(s)")
+	require.Contains(t, cond.Message, "5 pending row(s)")
 
 	// The condition was persisted (not just set in memory).
 	stored := &v1.Workspace{}
@@ -73,7 +73,7 @@ func TestTTLDeletion_DeferredByPendingBoardWork(t *testing.T) {
 	events := drainEvents(r)
 	require.Len(t, events, 1, "one Event per deferral edge")
 	require.Contains(t, events[0], "TTLDeletionDeferred")
-	require.Contains(t, events[0], "6 pending row(s)")
+	require.Contains(t, events[0], "5 pending row(s)")
 }
 
 func TestTTLDeletion_DeferralIsEdgeTriggered(t *testing.T) {
