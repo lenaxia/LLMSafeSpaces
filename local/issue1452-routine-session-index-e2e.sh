@@ -122,8 +122,13 @@ make_routine_trigger() {
         '{name:$n,sourceType:"webhook",sourceConfig:{},workspaceId:$w,prompt:"Reply with exactly the single word: indexed",captureMode:"full",preserveSession:$p}')" >/dev/null
     resp="${api_body}"
     [[ "${api_status}" == "201" ]] || die "routine trigger create (${name}) failed: ${api_status} ${resp}"
-    created_triggers+=("$(printf '%s' "${resp}" | jq -r '.id')")
-    printf '%s' "${resp}" | jq -r '.id'
+    # Webhook creates answer {trigger:{…},webhookUrl} (handlers/triggers.go
+    # create, since Epic 64): `.id` alone read "null", and rotate-secret
+    # on /me/triggers/null 500'd "failed to fetch trigger" (#2597, probe
+    # 52152397089 R1).
+    local id; id=$(printf '%s' "${resp}" | jq -r '.trigger.id // .id // empty')
+    [[ -n "${id}" ]] || die "routine trigger create (${name}) answered no id: ${resp}"
+    printf '%s' "${id}"
 }
 
 log "R0 — workspace ${WS} up"
@@ -135,6 +140,8 @@ ok "workspace Active"
 log "R1 — PreserveAlways routine fire surfaces in the platform session list"
 
 R1_ID=$(make_routine_trigger "e2e-1452-preserve-always" "always")
+[[ -n "${R1_ID}" ]] || die "R1: routine trigger create failed (see above)" # die inside $(…) exits only the subshell
+created_triggers+=("${R1_ID}") # tracked HERE: the helper runs in a subshell, so its own append was lost
 api POST "/api/v1/me/triggers/${R1_ID}/rotate-secret" >/dev/null
 r1_rot="${api_body}"
 R1_SECRET=$(printf '%s' "${r1_rot}" | jq -r '.webhookSecret // empty')
@@ -183,6 +190,8 @@ log "R2 — PreserveNever routine fire adds no platform session row"
 
 r2_before=$(sessions_json | jq 'length')
 R2_ID=$(make_routine_trigger "e2e-1452-preserve-never" "never")
+[[ -n "${R2_ID}" ]] || die "R2: routine trigger create failed (see above)" # die inside $(…) exits only the subshell
+created_triggers+=("${R2_ID}") # tracked HERE: the helper runs in a subshell, so its own append was lost
 api POST "/api/v1/me/triggers/${R2_ID}/rotate-secret" >/dev/null
 r2_rot="${api_body}"
 R2_SECRET=$(printf '%s' "${r2_rot}" | jq -r '.webhookSecret // empty')
@@ -241,7 +250,7 @@ api POST /api/v1/me/triggers "$(jq -nc --arg w "${WS}" \
       scriptPath:"/bin/echo",scriptArgs:["e2e-1882-script-only"],captureMode:"errors"}')" >/dev/null
 r4_resp="${api_body}"
 if [[ "${api_status}" == "201" ]]; then
-    R4_ID=$(printf '%s' "${r4_resp}" | jq -r '.id')
+    R4_ID=$(printf '%s' "${r4_resp}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
     created_triggers+=("${R4_ID}")
     ok "R4a: scriptPath-only trigger created (${R4_ID})"
 else

@@ -196,7 +196,16 @@ spec:
     metadata:
       labels:
         app: echo-1455
+        # Ride the relay-router egress allow (networkPolicy.
+        # allowRelayRouterEgress, set by the nightly install): sandbox
+        # egress blocks RFC1918 by design and podSelector rules match
+        # the post-DNAT endpoint pod, so an in-cluster upstream must
+        # carry the FULL relay-router selector (name+instance+component
+        # — the us-70 mock-llm shape). name alone matched nothing, and
+        # the workspace's dial timed out (#2597, probe 52152397089).
         app.kubernetes.io/name: llmsafespaces
+        app.kubernetes.io/instance: llmsafespaces
+        app.kubernetes.io/component: relay-router
     spec:
       containers:
         - name: serve

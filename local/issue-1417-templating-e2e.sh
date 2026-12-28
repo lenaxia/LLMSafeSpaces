@@ -26,6 +26,10 @@ source "${SCRIPT_DIR}/lib/us70-common.sh"
 
 harness_start
 
+# Per-script workspace isolation (the 1455 r21 pattern): the lib's
+# default WS_BASE (e2e5d000-…) is shared with the us-70 suites, so this
+# row's workspace must never silently land in that namespace (#2597).
+WS_BASE="e2e14170-0000-4000-8000-000000000000"
 WS="$(ws_id 17)"
 created_triggers=()
 RUN_WAIT_S="${RUN_WAIT_S:-300}"
@@ -116,7 +120,16 @@ spec:
     metadata:
       labels:
         app: mock-llm-1417
+        # Ride the relay-router egress allow (networkPolicy.
+        # allowRelayRouterEgress, set by the nightly install): sandbox
+        # egress blocks RFC1918 by design and podSelector rules match
+        # the post-DNAT endpoint pod, so an in-cluster upstream must
+        # carry the FULL relay-router selector (name+instance+component
+        # — the us-70 mock-llm shape). name alone matched nothing, and
+        # the workspace's dial timed out (#2597, probe 52152397089).
         app.kubernetes.io/name: llmsafespaces
+        app.kubernetes.io/instance: llmsafespaces
+        app.kubernetes.io/component: relay-router
     spec:
       containers:
         - name: serve
@@ -142,7 +155,10 @@ kc rollout status deployment/mock-llm-1417 --timeout=120s >/dev/null
 
 # --- workspace + admitted stub model -------------------------------------
 seed_workspace "${WS}"
-wait_phase "${WS}" Ready 600 || die "workspace ${WS} never Ready"
+# "Active" is the Workspace's serving phase — there is no "Ready"
+# phase (pkg/apis/llmsafespaces/v1 WorkspacePhase*), so the pre-#2597
+# wait could only ever time out (probe 52152397089: last: Active).
+wait_phase "${WS}" Active 600 || die "workspace ${WS} never Active"
 
 SLUG="mock1417"
 MODEL="mock-1417-model"
@@ -243,7 +259,7 @@ api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS}" \
     '{name:"e2e-1417-capfull",sourceType:"webhook",sourceConfig:{method:"POST"},workspaceId:$ws,prompt:"E2E-CAPTURED-MARKER reply ACK",captureMode:"full",autoDisableAfter:10}')"
 CAP_TR_RESP="${api_body}"
 [[ "${api_status}" == "201" ]] || note_fail "T5 setup: capture trigger create ${api_status} ${CAP_TR_RESP:0:120}"
-CAP_ID=$(printf '%s' "${CAP_TR_RESP}" | jq -r '.id // empty')
+CAP_ID=$(printf '%s' "${CAP_TR_RESP}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
 [[ -n "${CAP_ID}" ]] && created_triggers+=("${CAP_ID}")
 api POST "/api/v1/me/triggers/${CAP_ID}/rotate-secret" >/dev/null
 CAP_ROT="${api_body}"
@@ -281,7 +297,7 @@ seed_workspace "${WS2}" >/dev/null 2>&1 || true
 api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS2}" \
     '{name:"e2e-1417-failcause",sourceType:"webhook",sourceConfig:{method:"POST"},workspaceId:$ws,prompt:"ACK",captureMode:"full",autoDisableAfter:50}')"
 FAIL_TR_RESP="${api_body}"
-FAIL_ID=$(printf '%s' "${FAIL_TR_RESP}" | jq -r '.id // empty')
+FAIL_ID=$(printf '%s' "${FAIL_TR_RESP}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
 [[ -n "${FAIL_ID}" ]] && created_triggers+=("${FAIL_ID}")
 kc delete workspace "${WS2}" --ignore-not-found >/dev/null 2>&1 || true
 # give the controller a beat to tear the pod down
