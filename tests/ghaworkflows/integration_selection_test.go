@@ -57,6 +57,8 @@ var unselectedAllowlist = map[string]string{
 	"cmd/workspace-agentd/e2e_browser_bridge_2480_test.go:TestE2EBridge2480RealBrowserServe":                           "backend process for the #2480 D4 Playwright cell: frontend/tests/e2e/contract-real-binary-browser-2480.spec.ts spawns the compiled test binary with -test.run TestE2EBridge2480RealBrowserServe (ci.yml origin-plugin-pin job). It is not a standalone test.",
 	"cmd/workspace-agentd/board_sub_wake_child_test.go:TestBoardSubWakeE2EChild":                                       "child-process entry point: api/internal/app/board_sub_wake_e2e_integration_test.go (TestBoardSubWakeE2E, secrets-integration.yml) execs the compiled agentd test binary with -test.run=^TestBoardSubWakeE2EChild$. It no-ops when run directly.",
 	"cmd/workspace-agentd/livestream_real_binary_pi_2480_test.go:TestPin_2480_PiRealBinaryLivestreamRendersMidTurn":    "needs the pinned pi release tree (PI_BINARY); no CI job builds or fetches it (it exists only inside runtimes/pi/Dockerfile, built by the kind e2e lanes). Tracked in #2667.",
+	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_BusyMessageDeliversAtBoundary":                     "fails on the frozen V1 floor (opencode 1.18.35): turn one never completes while a message is queued (2 of 2 CI attempts, run 52328153011). #2666 runs the L2 step with -skip for it. Tracked in #2679.",
+	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts":              "fails on the frozen V1 floor (opencode 1.18.35), same cause as TestLoopbackL2_BusyMessageDeliversAtBoundary. #2666 runs the L2 step with -skip for it. Tracked in #2679.",
 }
 
 // pendingSelection: tagged tests whose CI selector is added by an open PR.
@@ -79,8 +81,6 @@ var pendingSelection = map[string]string{
 	"pkg/agent/opencode/integration_harness_ready_test.go:TestWaitForHealthy_Accepts200Info":                                  "#2666",
 	"pkg/agent/opencode/integration_harness_ready_test.go:TestWaitForHealthy_AcceptsV1Health":                                 "#2666",
 	"pkg/agent/opencode/integration_harness_ready_test.go:TestWaitForHealthy_IgnoresBootWindow503":                            "#2666",
-	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_BusyMessageDeliversAtBoundary":                            "#2666",
-	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts":                     "#2666",
 	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_MessagesContextAndTokens":                                 "#2666",
 	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_ModelInfoCatalog":                                         "#2666",
 	"pkg/agent/opencode/loopback_integration_test.go:TestLoopbackL2_SendBareModelRejectedPreCall":                             "#2666",
