@@ -63,11 +63,11 @@
 
 # Override to use a different release: --build-arg PI_VERSION=<version>
 # (and the matching PI_SOURCE_SHA256 from that release's SHA256SUMS).
-# Pinned to 1.10.0 (2026-12-21) — the version the scoping report
+# Pinned to 1.12.0 (2026-12-28) — the version the scoping report
 # validated (RPC surface, session format, offline-build path). Bump only
 # with the S6 drift-gate fixture refresh (REFRESH.md regime).
-ARG PI_VERSION=1.10.0
-ARG PI_SOURCE_SHA256=72f70d8e9cfa430a7ab26761655e6e240fb706e7641af8377c481e2166b1a612
+ARG PI_VERSION=1.12.0
+ARG PI_SOURCE_SHA256=fd11c78280adc9c2c06e4c013e7639c598d4cc8e9a260c25160c294e7b64689d
 
 FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS build
 
