@@ -913,6 +913,31 @@ jobs:
       - name: Run the #1530 arg-mutation falsification probe
         run: node scripts/1530-arg-mutation-probe.mjs 2000
 
+  # Coverage audit S3: a harness pin bump (OPENCODE_VERSION / PI_VERSION)
+  # is green only if the real-binary legs ran green against the NEW pin.
+  # The automated bump PRs are opened with GITHUB_TOKEN, which triggers no
+  # pull_request run (#2350, #2351 merged with zero CI), so the bump
+  # workflows dispatch this workflow on the bump branch and this job is
+  # the verdict. always(): a skipped or cancelled leg must read as "not
+  # run" (red), never as an absent check; a change that leaves both pins
+  # alone passes without looking at the legs. Logic and its fail/pass
+  # matrix: scripts/pin-bump-gate.sh, scripts/pin_bump_gate_test.go.
+  pin-bump-gate:
+    name: Pin-bump gate (real-binary legs on a harness pin change)
+    runs-on: ubuntu-latest
+    needs: [changes, lint, test, origin-plugin-pin]
+    if: always()
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Require the real-binary legs on a pin bump
+        env:
+          ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: bash scripts/pin-bump-gate.sh origin/main HEAD
+
   sdk-contract:
     name: SDK Contract Tests
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04, which
