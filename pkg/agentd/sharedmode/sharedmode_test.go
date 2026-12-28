@@ -74,7 +74,7 @@ func TestRepair_AdditiveKeepsSetgidAndExistingBits(t *testing.T) {
 }
 
 // The other uid's entries are left alone (a non-root init cannot chmod
-// them; that uid's own init does) — modelled by repairing as a uid that
+// them; that uid's own init does) — modeled by repairing as a uid that
 // owns nothing here.
 func TestRepair_ForeignUIDEntriesUntouched(t *testing.T) {
 	root := legacyPlatform(t)

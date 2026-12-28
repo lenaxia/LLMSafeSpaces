@@ -266,32 +266,48 @@ log "installing controller-lean chart (api/mcp/migrations off; webhooks on)"
 # rbac.scope=cluster — this controller-lean harness is not a relay
 # surface, so it stays explicitly off. NOTE: no mid-continuation
 # comments — see the e2e-nightly helm command's warning.)
-helm upgrade --install "$RELEASE" helm \
-  -n "$NS" --create-namespace \
-  --set api.enabled=false \
-  --set mcp.enabled=false \
-  --set frontend.enabled=false \
-  --set migrations.enabled=false \
-  --set rbac.scope=cluster \
-  --set relayOnlyKeyDelivery.enabled=false \
-  --set "webhooks.allowedImageRegistries[0]=$REG/llmsafespaces/" \
-  --set externalSecret.create=true \
-  --set "externalSecret.postgresPassword=us2int-pg" \
-  --set "externalSecret.redisPassword=us2int-redis" \
-  --set controller.image.repository="$REG/llmsafespaces/controller" \
-  --set controller.image.tag=ci \
-  --set controller.image.pullPolicy=IfNotPresent \
-  --set "controller.agentdDelivery.image=${AGENTD_REF}" \
-  --set "controller.agentdDelivery.binarySHA256Amd64=${BINARY_SHA}" \
-  --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
-  --set "controller.opencodeDelivery.image=${OPENCODE_REF}" \
-  --set "controller.opencodeDelivery.binarySHA256Amd64=${OPENCODE_BINARY_SHA}" \
-  --set "controller.opencodeDelivery.binarySHA256Arm64=${OPENCODE_BINARY_SHA}" \
-  --set "controller.piDelivery.image=${PI_REF}" \
-  --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
-  --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
-  --set controller.agentdSidecar.enabled=true \
-  --wait --timeout 420s || { setup_diagnostics; exit 1; }
+# Retried: the chart's seeded RuntimeEnvironment is admission-validated,
+# and the ValidatingWebhookConfiguration can register before the
+# controller's webhook Service has endpoints ("connection refused",
+# run 52207390775). The upgrade is idempotent, so a retry converges.
+# The seeded base points at the local registry (allowedImageRegistries
+# refuses the ghcr default once the webhook serves).
+HELM_OK=0
+for attempt in 1 2 3; do
+  if helm upgrade --install "$RELEASE" helm \
+    -n "$NS" --create-namespace \
+    --set api.enabled=false \
+    --set mcp.enabled=false \
+    --set frontend.enabled=false \
+    --set migrations.enabled=false \
+    --set rbac.scope=cluster \
+    --set relayOnlyKeyDelivery.enabled=false \
+    --set "webhooks.allowedImageRegistries[0]=$REG/llmsafespaces/" \
+    --set externalSecret.create=true \
+    --set "externalSecret.postgresPassword=us2int-pg" \
+    --set "externalSecret.redisPassword=us2int-redis" \
+    --set controller.image.repository="$REG/llmsafespaces/controller" \
+    --set controller.image.tag=ci \
+    --set controller.image.pullPolicy=IfNotPresent \
+    --set "controller.agentdDelivery.image=${AGENTD_REF}" \
+    --set "controller.agentdDelivery.binarySHA256Amd64=${BINARY_SHA}" \
+    --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
+    --set "controller.opencodeDelivery.image=${OPENCODE_REF}" \
+    --set "controller.opencodeDelivery.binarySHA256Amd64=${OPENCODE_BINARY_SHA}" \
+    --set "controller.opencodeDelivery.binarySHA256Arm64=${OPENCODE_BINARY_SHA}" \
+    --set "controller.piDelivery.image=${PI_REF}" \
+    --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
+    --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
+    --set controller.agentdSidecar.enabled=true \
+    --set runtimeEnvironments.base.image.repository="$REG/llmsafespaces/runtime-base" \
+    --set runtimeEnvironments.base.image.tag=ci \
+    --wait --timeout 420s; then
+    HELM_OK=1; break
+  fi
+  log "helm install attempt $attempt failed — retrying in 20s"
+  sleep 20
+done
+[ "$HELM_OK" = 1 ] || { setup_diagnostics; exit 1; }
 # #2538 ships an arm64 Workspace default; this kind cluster's nodes are
 # amd64, so pin the installed CRD's default to the node arch (else every
 # arch-less workspace stays Pending with no node). Pinned by
