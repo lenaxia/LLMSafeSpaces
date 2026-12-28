@@ -808,6 +808,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 			userTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			orgTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			// Authz matrix finding (PR #2644): the same shared target
+			// predicate gates workflow targetWorkspaceId create/update
+			// and the manual-run workspaceId override.
+			userWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			orgWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			// #1757: phrase-form targetWorkspaceId acceptance (the
 			// database service resolves phrases to UUIDs).
 			userTriggersHandler.SetWorkspacePhraseResolver(svc.Database)
@@ -852,6 +857,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// #1882: a confirmed node-retry delete propagates the
 			// platform-side teardown (tombstone + index row + SSE).
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the fire-time ownership backstop — a run
+			// whose workspace its workflow's owner may not target fails
+			// before activation (the write-time handlers' predicate).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
 		}
 		wfScheduler = &apiwf.Scheduler{
 			Store: wfStore,
@@ -873,6 +882,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// observes (agentd-reported ephemeral teardowns) converges
 			// on the user route's teardown — no more ghost rows.
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the routine fire-time ownership backstop
+			// (cron + webhook drain both converge on executeRoutine).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
+		}
+		// PR #2650: never build the engine with the fire-time
+		// workspace-target ownership backstop unwired — a stored
+		// foreign-target routine/run would execute. Fail boot closed.
+		if err := apiwf.RequireTargetAuthz(wfReconciler, wfScheduler); err != nil {
+			cancel()
+			return nil, fmt.Errorf("workflow engine: %w", err)
 		}
 		// #1901 carrier reap bypass (discriminated): the #1340 reconcile
 		// reaps CARRIER-class origin-marked routine carriers

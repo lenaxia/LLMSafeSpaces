@@ -466,17 +466,15 @@ MODE_PW=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c %a /sandbox-cfg/p
 MODE_RT=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c %a /sandbox-runtime/rt 2>/dev/null || echo "?")
 SECRETS_VOL=$(kubectl -n "$NS" exec "$POD" -c workspace -- sh -c 'test -d /agentd-secrets && echo present || echo absent' 2>/dev/null || echo absent)
 CFG_RO=$(kubectl -n "$NS" exec "$POD" -c workspace -- sh -c 'test -w /agentd-config && echo rw || echo ro' 2>/dev/null || echo "?")
-# Step-1 migration: secrets-env is materialized by the uid-2000 sidecar's
-# boot phase (cross-uid profile, 0640) on the sidecar-only agentd-secrets
-# volume — checked from the SIDECAR container; the workspace container
-# must not see it at all (SECRETS_VOL above).
-MODE_ENV=$(kubectl -n "$NS" exec "$POD" -c agentd -- stat -c %a /agentd-secrets/secrets-env 2>/dev/null || echo "absent")
+# secrets-env (materialized by the uid-2000 sidecar on the sidecar-only
+# agentd-secrets volume) is checked by K3-secrets-env below, from a debug
+# container with a shell and the real mount; the workspace container must
+# not see the volume at all (SECRETS_VOL above).
 if [ "$MODE_CFG" = "640" ] && [ "$MODE_PROMPT" = "absent" ] && [ "$MODE_PW" = "600" ] \
-   && [ "$MODE_RT" = "770" ] && [ "$SECRETS_VOL" = "absent" ] && [ "$CFG_RO" = "ro" ] \
-   && { [ "$MODE_ENV" = "640" ] || [ "$MODE_ENV" = "absent" ]; }; then
-  pass K3 "agent-config=$MODE_CFG(RO mount) admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL secrets-env=$MODE_ENV"
+   && [ "$MODE_RT" = "770" ] && [ "$SECRETS_VOL" = "absent" ] && [ "$CFG_RO" = "ro" ]; then
+  pass K3 "agent-config=$MODE_CFG(RO mount) admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL (secrets-env: K3-secrets-env)"
 else
-  fail K3 "agent-config=$MODE_CFG admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL cfg-mount=$CFG_RO secrets-env=$MODE_ENV (want 640/absent/600/770/absent/ro/{640,absent})"
+  fail K3 "agent-config=$MODE_CFG admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL cfg-mount=$CFG_RO (want 640/absent/600/770/absent/ro)"
 fi
 
 # --- K4: in-pod control-socket round trip ------------------------------------
@@ -607,6 +605,96 @@ if [ -n "$NODE_CONTAINER" ] && [ -n "$CRICTL_BIN" ]; then
 else
   log "SKIP K6/K7 (no docker exec into kind node / crictl unavailable)"
   RESULTS+=("SKIP K6 — crictl unavailable on node" "SKIP K7 — crictl unavailable on node" "SKIP K11 — crictl unavailable on node")
+fi
+
+# --- K3-secrets-env: a materialized env secret lands 0640 uid 2000 gid 1000 --
+# K3's original secrets-env stat ran in the agentd container. That image is
+# FROM scratch (no stat), so it always read "absent", which K3 accepted: the
+# check passed without ever looking at the file. Here the file is made to
+# exist and is inspected from a container that has a shell AND the real
+# mount, then the check proves it can go red:
+#   1. an ephemeral debug container (the workspace image, uid 2000/gid 1000,
+#      restricted securityContext) mounts the sidecar-only agentd-secrets
+#      volume;
+#   2. the agentd sidecar's own binary materializes a one-entry env-secret
+#      batch (`kubectl exec -c agentd`: the container's env, so the
+#      production cross-uid profile and the /agentd-secrets/secrets-env
+#      coordinate apply);
+#   3. K3-secrets-env: the file must read exactly "640 2000 1000"
+#      (absent, any other mode, owner or group fails);
+#   4. K3-selftest: a planted 0644 and a removed file must both be
+#      rejected by the same predicate, and a re-materialize must be
+#      accepted again.
+# Runs last on this pod (K8 deletes it next): materialize rewrites the
+# pod's materialized state, which no later check on this pod may depend on.
+# Every kubectl/jq statement here is guarded: under set -euo pipefail an
+# unguarded transient failure would kill the lane before K8 and lose the
+# K8–K15 verdicts. Failures surface as K3-* FAIL verdicts instead.
+k3_env_verdict() { # $1: "mode uid gid" from stat, or "absent" → ok|bad
+  if [ "$1" = "640 2000 1000" ]; then echo ok; else echo bad; fi
+}
+K3_DBG=k3-probe
+K3_ENV=/agentd-secrets/secrets-env
+K3_BATCH=/agentd-secrets/k3-probe-batch.json
+WS_IMAGE=$(jq_field '.spec.containers[0].image') || WS_IMAGE=""
+SC_BIN=$(jq_field '.spec.initContainers[]? | select(.name=="agentd") | .command[0] // empty') || SC_BIN=""
+SC_BATCH=$(jq_field '[.spec.initContainers[]? | select(.name=="agentd") | .env[]? | select(.name=="LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT") | .value] | .[0] // empty') || SC_BATCH=""
+K3_PATCH=$(jq -nc --arg img "$WS_IMAGE" --arg n "$K3_DBG" '{spec:{ephemeralContainers:[{
+  name:$n, image:$img, imagePullPolicy:"IfNotPresent",
+  command:["sh","-c","until [ -f /tmp/k3-done ]; do sleep 1; done"],
+  volumeMounts:[{name:"agentd-secrets",mountPath:"/agentd-secrets"}],
+  securityContext:{runAsUser:2000,runAsGroup:1000,runAsNonRoot:true,
+    allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
+    seccompProfile:{type:"RuntimeDefault"}}}]}}') || K3_PATCH=""
+k3_dbg() { kubectl -n "$NS" exec "$POD" -c "$K3_DBG" -- sh -c "$1"; }
+k3_dbg_in() { kubectl -n "$NS" exec -i "$POD" -c "$K3_DBG" -- sh -c "$1"; }  # stdin → $1
+k3_stat() { k3_dbg "stat -c '%a %u %g' $K3_ENV 2>/dev/null || echo absent" 2>/dev/null || echo absent; }
+k3_materialize() { # $1: batch path → exit code of the sidecar's materializer
+  local rc=0
+  kubectl -n "$NS" exec "$POD" -c agentd -- "$SC_BIN" materialize --from "$1" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+K3_UP=""
+if kubectl -n "$NS" patch pod "$POD" --subresource=ephemeralcontainers --type=strategic -p "$K3_PATCH" >/dev/null 2>&1; then
+  for i in $(seq 1 60); do
+    K3_UP=$(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state.running.startedAt // empty") || K3_UP=""
+    [ -n "$K3_UP" ] && break
+    sleep 2
+  done
+fi
+if [ -z "$K3_UP" ] || [ -z "$SC_BIN" ]; then
+  fail K3-secrets-env "debug container not running (started=${K3_UP:-no}) or sidecar binary unknown (${SC_BIN:-none}): $(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state" | tr -d '\n' | head -c 200)"
+  fail K3-selftest "no debug container"
+else
+  printf '%s' '[{"name":"k3-probe","type":"env-secret","plaintext":"k3","metadata":{"var_name":"K3_PROBE"}}]' \
+    | k3_dbg_in "cat > $K3_BATCH && chmod 0640 $K3_BATCH" >/dev/null 2>&1 || true
+  RC1=$(k3_materialize "$K3_BATCH")
+  S1=$(k3_stat)
+  if [ "$RC1" = 0 ] && [ "$(k3_env_verdict "$S1")" = ok ]; then
+    pass K3-secrets-env "materialized env secret: mode/uid/gid=$S1 (want 640 2000 1000), read from a debug container on the real mount"
+  else
+    fail K3-secrets-env "materialize rc=$RC1; secrets-env=$S1 (want 640 2000 1000)"
+  fi
+  # Self-test: the predicate must reject a planted wrong mode and an
+  # absent file, and accept the re-materialized file again.
+  k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1 || true
+  S2=$(k3_stat)
+  k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1 || true
+  S3=$(k3_stat)
+  RC4=$(k3_materialize "$K3_BATCH")
+  S4=$(k3_stat)
+  log "K3-selftest: planted-0644 → '$S2' $(k3_env_verdict "$S2"); removed → '$S3' $(k3_env_verdict "$S3"); re-materialized (rc=$RC4) → '$S4' $(k3_env_verdict "$S4")"
+  if [ "${S2%% *}" = 644 ] && [ "$(k3_env_verdict "$S2")" = bad ] \
+    && [ "$S3" = absent ] && [ "$(k3_env_verdict "$S3")" = bad ] \
+    && [ "$RC4" = 0 ] && [ "$(k3_env_verdict "$S4")" = ok ]; then
+    pass K3-selftest "planted 0644 → '$S2' rejected; removed → rejected; re-materialized → '$S4' accepted"
+  else
+    fail K3-selftest "planted-0644='$S2' removed='$S3' rematerialized(rc=$RC4)='$S4' (want 644… bad / absent bad / 640 2000 1000 ok)"
+  fi
+  # Restore the pod's own batch (best effort; K8 deletes the pod next).
+  k3_dbg "rm -f $K3_BATCH" >/dev/null 2>&1 || true
+  if [ -n "$SC_BATCH" ]; then k3_materialize "$SC_BATCH" >/dev/null || true; fi
+  k3_dbg "touch /tmp/k3-done" >/dev/null 2>&1 || true
 fi
 
 # --- K8: termination drains within the grace budget ---------------------------

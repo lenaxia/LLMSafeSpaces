@@ -135,4 +135,4 @@ A user stop drops the session's OPEN asks but keeps an answered row whose resume
 - `cmd/workspace-agentd/sessionstate/asks.go` (new), `asks_internal_test.go` (new)
 - `cmd/workspace-agentd/sessionstate/{authority,projection,lease,actions}.go`
 - `cmd/workspace-agentd/sessionstate_wiring.go`
-- `worklogs/NNNN_2026-12-27_durable-pending-input.md`
+- `worklogs/1554_2026-12-27_durable-pending-input.md`
