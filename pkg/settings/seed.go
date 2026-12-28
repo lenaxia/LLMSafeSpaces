@@ -39,6 +39,11 @@ func Seed(ctx context.Context, store SeedStore, logger pkginterfaces.LoggerInter
 	schemaKeys := make(map[string]bool)
 	for _, def := range InstanceSettings() {
 		schemaKeys[def.Key] = true
+		// A statically ReadOnly key is a Helm projection with no DB value
+		// (email.*); seeding a row for it would only store an inert copy.
+		if def.ReadOnly {
+			continue
+		}
 
 		raw, err := json.Marshal(def.Default)
 		if err != nil {
