@@ -60,6 +60,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing worklogs, `design/archive/` and `reports/` keep their
   historical mentions unchanged.
 
+### Fixed
+
+- A board worker waiting on a declared event is no longer escalated as a
+  stuck turn. A worker that called `board_wait{waitOn:"event",
+  condition:"ci_green(2579)"}` after pushing, then sat 4h+ on a saturated CI
+  queue, was escalated `stuck_turn` twice ("tool activity but no board
+  advance for … (the 4h0m0s advance-lapse bound)"), freezing the row and
+  paging the owner. An event-wait was a full ladder citizen: the victims
+  scan (`pkg/board/reconciler.go`, `rc1Reclaims`) never consulted
+  `wait_on`, so the progress clock kept aging through the wait, the lapse
+  nudged, and the tool answer took the stuck_turn arm (on the v2 graph, the
+  #2554 session-activity veto escalated at its busy cap). The reconciler now
+  holds an active event-wait's lapsed lease in place before the ladder
+  (source `event_wait`, one `event_wait_hold` audit row per lapse): no
+  lapse, no nudge, no wedge, no stuck_turn. The wait is bounded by
+  `EngineConfig.EventWaitMax` (default 24h, keyed on the `wait_declared`
+  audit row). Past it the next lease-due sweep escalates the owner question
+  with a "wait expired" reason (`pending_origin=stuck_turn`, claim held,
+  audited `wait_expired_escalation`). Paused rows and dead sessions keep
+  their own paths. The backpressure hold still runs first. `SprintBoard.tla`
+  gains `NoEscalationWhileWaitingOnEvent` and `EventWaitExpiryEscalates`,
+  with two lane-enforced counterexample configs (`NEG_EventWaitNoHold`,
+  `NEG_EventWaitUnbounded`). New metric `board_event_wait_holds_total{outcome}`.
+
 ## [0.44.79] - 2026-12-27
 
 ### Security
