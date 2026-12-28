@@ -506,6 +506,7 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		RelayAdminHandler:               &handlers.RelayAdminHandler{},
 		PlatformInfoHandler:             &handlers.PlatformInfoHandler{},
 		AdminSessionHandler:             &handlers.AdminSessionHandler{},
+		AdminWorkspaceDefaultsHandler:   &handlers.AdminWorkspaceDefaultsHandler{},
 		AuthorityFlipHandler:            &handlers.AuthorityFlipHandler{},
 		PlatformAdminHandler:            &handlers.PlatformAdminHandler{},
 		InternalOrgStatusHandler:        &handlers.InternalOrgStatusHandler{},

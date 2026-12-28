@@ -20,8 +20,11 @@ package board
 // on the row, and the declarative condition is validated HERE (the
 // closed grammar below) and recorded ONLY in the wait_declared event
 // payload — the row stores the human prose; nothing executable ever
-// crosses the worker surface. The ladder does NOT freeze an event-wait
-// (§3: event-waits are full ladder citizens). No broker dependency:
+// crosses the worker surface. An ACTIVE event-wait's lapsed lease is
+// HELD before the ladder (event_wait_hold.go — the 2026-12-27
+// amendment of §3's "full ladder citizen" posture: no lapse arm, no
+// sentinel, no wedge, no stuck_turn) until EventWaitMax, past which the
+// wait escalates the owner question. No broker dependency:
 // event-waits declare and sit; resolution is the wait-event-broker
 // story's machinery consuming the wait_declared events minted here.
 
