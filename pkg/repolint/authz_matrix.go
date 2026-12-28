@@ -687,7 +687,7 @@ func authzPathClassMismatch(row AuthzMatrixRow) string {
 }
 
 // checkAuthzPin verifies a "path_test.go:TestName" pin names a test
-// function that exists. The path is repo-relative.
+// function (or test-suite method) that exists. The path is repo-relative.
 func checkAuthzPin(root, pin string) string {
 	m := pinRe.FindStringSubmatch(pin)
 	if m == nil {
@@ -697,7 +697,10 @@ func checkAuthzPin(root, pin string) string {
 	if err != nil {
 		return fmt.Sprintf("PIN file %s not found", m[1])
 	}
-	if !strings.Contains(string(b), "func "+m[2]+"(") {
+	// A top-level test, or a suite method (func (s *Suite) TestX() — run
+	// by the suite's own Test entrypoint, e.g. pkg/board's TestBoardSuite).
+	body := string(b)
+	if !strings.Contains(body, "func "+m[2]+"(") && !regexp.MustCompile(`func \([^)]*\) `+m[2]+`\(`).MatchString(body) {
 		return fmt.Sprintf("PIN test %s not found in %s", m[2], m[1])
 	}
 	return ""

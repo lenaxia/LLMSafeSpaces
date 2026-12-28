@@ -1,4 +1,4 @@
-DELETE	/api/v1/account/passkeys/:id	handler-scoped	gap	TODO-scope
+DELETE	/api/v1/account/passkeys/:id	handler-scoped	gap	DELETE … WHERE id AND user_id (services/passkey/pg_store.go:122); no foreign-id test
 DELETE	/api/v1/admin/agent-roles/:id	platform-admin	-
 DELETE	/api/v1/admin/debug/pprof/*path	platform-admin	-
 DELETE	/api/v1/admin/image-factory/bases/:name/:version	platform-admin	-
@@ -10,18 +10,18 @@ DELETE	/api/v1/admin/mcp-servers/:id/auto-apply/:targetType/:targetId	platform-a
 DELETE	/api/v1/admin/mcp-servers/:id/bindings/:workspaceId	platform-admin	-
 DELETE	/api/v1/admin/provider-credentials/:id	platform-admin	-
 DELETE	/api/v1/admin/provider-credentials/:id/auto-apply/:targetType/:targetId	platform-admin	-
-DELETE	/api/v1/auth/api-keys/:id	handler-scoped	gap	TODO-scope
+DELETE	/api/v1/auth/api-keys/:id	handler-scoped	gap	GetAPIKey(userID, keyID) (services/auth/auth.go:1407); foreign id answers 500, no foreign-id test
 DELETE	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
-DELETE	/api/v1/image-factory/configs/:hash	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/board/subscriptions/:subId	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/epics/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/mcp-servers/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/mcp-servers/:id/bindings/:workspaceId	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/prompts/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/tasks/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/tasks/:id/dependencies/:dependsOnId	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/triggers/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/me/workflows/:id	handler-scoped	gap	TODO-scope
+DELETE	/api/v1/image-factory/configs/:hash	handler-scoped	api/internal/handlers/imagefactory_scope_test.go:TestCanMutateScope_NonOrgMember_CannotDeleteOrgConfig	org configs pinned; member-scope owner filter (database/imagefactory.go:588) unpinned
+DELETE	/api/v1/me/board/subscriptions/:subId	handler-scoped	gap	owner-scoped EXISTS in pkg/board/subscriptions.go:647; no foreign-id test
+DELETE	/api/v1/me/epics/:id	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+DELETE	/api/v1/me/mcp-servers/:id	handler-scoped	gap	owner = caller (mcp_servers.go:271; pkg/secrets/mcp_store.go owner-scoped SQL); no foreign-id test
+DELETE	/api/v1/me/mcp-servers/:id/bindings/:workspaceId	handler-scoped	api/internal/handlers/mcp_servers_test.go:TestUnbind_RejectsForeignServer	foreign server 404
+DELETE	/api/v1/me/prompts/:id	handler-scoped	api/internal/handlers/user_prompts_test.go:TestUserPrompts_OwnerScoping	WHERE user_id AND id (pg_user_prompt_store.go:79)
+DELETE	/api/v1/me/tasks/:id	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+DELETE	/api/v1/me/tasks/:id/dependencies/:dependsOnId	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+DELETE	/api/v1/me/triggers/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+DELETE	/api/v1/me/workflows/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
 DELETE	/api/v1/orgs/:id	org-admin	-
 DELETE	/api/v1/orgs/:id/agent-roles/:roleId	org-admin	-
 DELETE	/api/v1/orgs/:id/credentials/:credID	org-admin	-
@@ -34,9 +34,9 @@ DELETE	/api/v1/orgs/:id/policies/:key	org-admin	-
 DELETE	/api/v1/orgs/:id/sso	org-admin	-
 DELETE	/api/v1/orgs/:id/triggers/:triggerId	org-admin	-
 DELETE	/api/v1/orgs/:id/workflows/:workflowId	org-admin	-
-DELETE	/api/v1/provider-credentials/:id	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	gap	TODO-scope
-DELETE	/api/v1/secrets/:id	handler-scoped	gap	TODO-scope
+DELETE	/api/v1/provider-credentials/:id	handler-scoped	gap	owner-scoped SQL (pkg/secrets/pg_credential_store.go:466); foreign id → 204 no-op; no foreign-id test
+DELETE	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	gap	credential owner-scoped + wsOwnerCheck (user_provider_credentials.go:386,396); no foreign-id test
+DELETE	/api/v1/secrets/:id	handler-scoped	pkg/secrets/force_revoke_test.go:TestForceRevokeSecret_NotFoundAndForeignSecret	foreign → not found, bindings unchanged
 DELETE	/api/v1/workspaces/:id	workspace	-
 DELETE	/api/v1/workspaces/:id/agent-role	workspace	-
 DELETE	/api/v1/workspaces/:id/env/:name	workspace	-
@@ -52,10 +52,10 @@ DELETE	/internal/v1/automation/triggers/:id	credential	-	pod ServiceAccount toke
 DELETE	/internal/v1/automation/workflows/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 PATCH	/api/v1/admin/debug/pprof/*path	platform-admin	-
 PATCH	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
-PATCH	/api/v1/image-factory/configs/:hash	handler-scoped	gap	TODO-scope
-PATCH	/api/v1/me/epics/:id	handler-scoped	gap	TODO-scope
-PATCH	/api/v1/me/projects/:id	handler-scoped	gap	TODO-scope
-PATCH	/api/v1/me/tasks/:id	handler-scoped	gap	TODO-scope
+PATCH	/api/v1/image-factory/configs/:hash	handler-scoped	api/internal/handlers/imagefactory_scope_test.go:TestCanMutateScope_NonOrgMember_CannotDeleteOrgConfig	org configs pinned; member-scope owner filter (database/imagefactory.go:588) unpinned
+PATCH	/api/v1/me/epics/:id	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+PATCH	/api/v1/me/projects/:id	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+PATCH	/api/v1/me/tasks/:id	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
 PATCH	/api/v1/workspaces/:id/resources	workspace	-
 PATCH	/internal/v1/automation/board/epics/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 PATCH	/internal/v1/automation/board/projects/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
@@ -108,44 +108,44 @@ POST	/api/v1/auth/verify-email	public	-	the email-verification token is the cred
 POST	/api/v1/auth/verify-email/resend	public	-	re-sends a verification email
 POST	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
 POST	/api/v1/image-factory/configs	authed	-
-POST	/api/v1/invitations/:token/accept	handler-scoped	gap	TODO-scope
-POST	/api/v1/invitations/:token/decline	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/board/subscriptions	authed	-
-POST	/api/v1/me/epics/:id/ack-wrapup	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/epics/:id/activate	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/epics/:id/archive	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/epics/:id/pause	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/epics/:id/tasks	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/epics/:id/unarchive	handler-scoped	gap	TODO-scope
+POST	/api/v1/invitations/:token/accept	handler-scoped	api/internal/handlers/invitations_test.go:TestInvitations_Accept_EmailMismatch_Returns403	caller email must match the invitation
+POST	/api/v1/invitations/:token/decline	handler-scoped	gap	FINDING: only the token is checked (invitations.go:464) — no caller-email match (unlike Accept) and no state check
+POST	/api/v1/me/board/subscriptions	handler-scoped	api/internal/handlers/board_subscriptions_rest_test.go:TestBoardREST_SubscribeGuards	entity must be the caller's (pkg/board/subscriptions.go:357), foreign → 404
+POST	/api/v1/me/epics/:id/ack-wrapup	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/activate	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/archive	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/pause	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/tasks	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/unarchive	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
 POST	/api/v1/me/mcp-servers	authed	-
 POST	/api/v1/me/mcp-servers/:id/auto-apply	handler-scoped	api/internal/server/authz_matrix_test.go:TestAuthzMatrix_MCPAutoApplyScope	#2562: body target scoped to the server owner (types.ResolveMCPAutoApplyTarget); executed cells in the pin
-POST	/api/v1/me/mcp-servers/:id/bindings	handler-scoped	gap	TODO-scope
+POST	/api/v1/me/mcp-servers/:id/bindings	handler-scoped	api/internal/handlers/mcp_servers_test.go:TestBind_RejectsForeignServer	foreign server 404; a foreign workspaceId in the body is checked (mcp_servers.go:651) but unpinned
 POST	/api/v1/me/projects	authed	-
-POST	/api/v1/me/projects/:id/adopt	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/archive	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/epics	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/import-plan	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/pause	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/resume	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/projects/:id/unarchive	handler-scoped	gap	TODO-scope
+POST	/api/v1/me/projects/:id/adopt	handler-scoped	pkg/board/adopt_integration_test.go:TestAdopt_ForeignProjectPlain404	PG-integration; destination workspace also owner-checked (TestAdopt_ForeignDestinationRefused)
+POST	/api/v1/me/projects/:id/archive	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/epics	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/import-plan	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/pause	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/resume	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/unarchive	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
 POST	/api/v1/me/prompts	authed	-
-POST	/api/v1/me/runs/:runId/cancel	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/dependencies	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/depose	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/move-stage	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/pause	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/rearm	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/resume	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/start	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/verdict	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/:id/wrapup-verdict	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/tasks/bulk-delete	authed	-
-POST	/api/v1/me/tasks/bulk-move-stage	authed	-
-POST	/api/v1/me/tasks/bulk-start	authed	-
-POST	/api/v1/me/triggers	authed	-
-POST	/api/v1/me/triggers/:id/rotate-secret	handler-scoped	gap	TODO-scope
-POST	/api/v1/me/workflows	authed	-
-POST	/api/v1/me/workflows/:id/runs	handler-scoped	gap	TODO-scope
+POST	/api/v1/me/runs/:runId/cancel	handler-scoped	gap	FINDING: NO owner check — GetWorkflowRun is unscoped (pkg/workflows/store.go:719, 'run IDs are unguessable UUIDs'); any authenticated caller holding a run id can cancel it
+POST	/api/v1/me/tasks/:id/dependencies	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/depose	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/move-stage	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/pause	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/rearm	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/resume	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/start	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/verdict	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/wrapup-verdict	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/bulk-delete	handler-scoped	pkg/board/bulk_delete_integration_test.go:TestBulk_DeleteTripleEqualityNeverDisclose	PG-integration; body ids — foreign rows never deleted
+POST	/api/v1/me/tasks/bulk-move-stage	handler-scoped	pkg/board/bulk_integration_test.go:TestBulk_ForeignRowNeverDisclosed	PG-integration; body ids — foreign rows answer not_found, untouched
+POST	/api/v1/me/tasks/bulk-start	handler-scoped	pkg/board/bulk_integration_test.go:TestBulk_ForeignRowNeverDisclosed	PG-integration; body ids — foreign rows answer not_found, untouched
+POST	/api/v1/me/triggers	handler-scoped	api/internal/handlers/triggers_workspace_phrase_1757_test.go:TestTriggerCreate_PhraseTarget_ForeignPhraseMasksAs404	FINDING: body workspaceId is existence-checked only (triggers.go:789) — cross-owner targets are refused at fire time by design (#1440); foreign workflowId unpinned
+POST	/api/v1/me/triggers/:id/rotate-secret	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+POST	/api/v1/me/workflows	handler-scoped	gap	owner = caller; FINDING: targetWorkspaceId existence-only (workflows.go:315) — fire-time refusal by design (#1440)
+POST	/api/v1/me/workflows/:id/runs	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
 POST	/api/v1/orgs	handler-admin	-	org creation is platform-admin only (design 0031 D1), checked in OrgsHandler.Create
 POST	/api/v1/orgs/:id/agent-roles	org-admin	-
 POST	/api/v1/orgs/:id/billing/checkout	org-admin	-
@@ -168,12 +168,12 @@ POST	/api/v1/orgs/:id/workflows	org-admin	-
 POST	/api/v1/orgs/:id/workflows/:workflowId/runs	org-admin	-
 POST	/api/v1/probe-models	authed	-
 POST	/api/v1/provider-credentials	authed	-
-POST	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	gap	TODO-scope
+POST	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	api/internal/handlers/user_provider_credentials_test.go:TestUserProviderCredentials_Bind_OwnershipCheck	credential and workspace both owner-checked (wsOwnerCheck)
 POST	/api/v1/secrets	authed	-
-POST	/api/v1/secrets/:id/reveal	handler-scoped	gap	TODO-scope
+POST	/api/v1/secrets/:id/reveal	handler-scoped	pkg/secrets/secret_service_extended_test.go:TestSecretService_EncryptionIsolation	service-level: another user cannot decrypt
 POST	/api/v1/users/me/agents/reload	authed	-
 POST	/api/v1/webhooks/stripe	credential	-	Stripe-Signature HMAC verified by StripeWebhookHandler
-POST	/api/v1/workspaces	authed	-
+POST	/api/v1/workspaces	handler-scoped	gap	body orgId must be an org the caller belongs to (services/workspace/workspace_service.go:464) — no foreign-orgId test
 POST	/api/v1/workspaces/:id/activate	workspace	-
 POST	/api/v1/workspaces/:id/agent/reload	workspace	-
 POST	/api/v1/workspaces/:id/disk-recover	workspace	-
@@ -251,11 +251,11 @@ PUT	/api/v1/admin/provider-credentials/:id	platform-admin	-
 PUT	/api/v1/admin/settings/:key	platform-admin	-
 PUT	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
 PUT	/api/v1/me/board/config	authed	-
-PUT	/api/v1/me/mcp-servers/:id	handler-scoped	gap	TODO-scope
-PUT	/api/v1/me/projects/:id/config	handler-scoped	gap	TODO-scope
-PUT	/api/v1/me/prompts/:id	handler-scoped	gap	TODO-scope
-PUT	/api/v1/me/triggers/:id	handler-scoped	gap	TODO-scope
-PUT	/api/v1/me/workflows/:id	handler-scoped	gap	TODO-scope
+PUT	/api/v1/me/mcp-servers/:id	handler-scoped	gap	owner = caller (mcp_servers.go:271; pkg/secrets/mcp_store.go owner-scoped SQL); no foreign-id test
+PUT	/api/v1/me/projects/:id/config	handler-scoped	api/internal/handlers/board_config_integration_test.go:TestIntegrationBoardConfig	PG-integration; foreign PUT → 404
+PUT	/api/v1/me/prompts/:id	handler-scoped	api/internal/handlers/user_prompts_test.go:TestUserPrompts_OwnerScoping	WHERE user_id AND id (pg_user_prompt_store.go:79)
+PUT	/api/v1/me/triggers/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+PUT	/api/v1/me/workflows/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
 PUT	/api/v1/orgs/:id	org-admin	-
 PUT	/api/v1/orgs/:id/agent-roles/:roleId	org-admin	-
 PUT	/api/v1/orgs/:id/credentials/:credID	org-admin	-
@@ -266,8 +266,8 @@ PUT	/api/v1/orgs/:id/prompt	org-admin	-
 PUT	/api/v1/orgs/:id/sso	org-admin	-
 PUT	/api/v1/orgs/:id/triggers/:triggerId	org-admin	-
 PUT	/api/v1/orgs/:id/workflows/:workflowId	org-admin	-
-PUT	/api/v1/secrets/:id	handler-scoped	gap	TODO-scope
-PUT	/api/v1/users/me/settings/:key	handler-scoped	gap	TODO-scope
+PUT	/api/v1/secrets/:id	handler-scoped	gap	AND user_id (pkg/secrets/pg_secret_store.go:54); no foreign-id test
+PUT	/api/v1/users/me/settings/:key	authed	-	:key names one of the caller's own settings
 PUT	/api/v1/workspaces/:id	workspace	-
 PUT	/api/v1/workspaces/:id/agent-role	workspace	-
 PUT	/api/v1/workspaces/:id/bindings	workspace	-

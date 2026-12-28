@@ -94,6 +94,23 @@ PIN, PIN test not found, class weaker than its mount prefix — e.g. an
 
 ---
 
+## Findings (ledgered as FINDING in the matrix NOTE; not fixed here)
+
+1. `POST /api/v1/me/runs/:runId/cancel` has no owner check: `GetWorkflowRun`
+   is unscoped (`pkg/workflows/store.go:719`, "run IDs are unguessable
+   UUIDs"). Any authenticated caller holding a run id can cancel it.
+2. Trigger/workflow body workspace targets (`workspaceId`,
+   `targetWorkspaceId`) are existence-checked only at create/update
+   (`triggers.go:789`, `workflows.go:315,479,692`); cross-owner refusal is
+   at fire time by design (#1440).
+3. `POST /api/v1/invitations/:token/decline` checks only the token, with no
+   caller-email match (unlike Accept) and no state check.
+4. Board epic/task mutations answer a foreign id with 403 (pkg/board
+   `requireOwner`), while project routes answer the existence-hiding 404.
+   `EpicActivate` can 409 on a foreign epic before the owner check.
+
+---
+
 ## Blockers
 
 None.
