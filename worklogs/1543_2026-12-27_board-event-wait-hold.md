@@ -101,4 +101,4 @@ None. (PR approval and CI are external events.)
 - `spec/tla/models.tsv`
 - `spec/tla/negatives.tsv`
 - `tests/harness/questioncallback/suite_test.go`
-- `worklogs/NNNN_2026-12-27_board-event-wait-hold.md`
+- `worklogs/1543_2026-12-27_board-event-wait-hold.md`
