@@ -49,6 +49,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
     backoff is now executed by a behavior test, which caught a cap bug
     (the 7th delay was 64s, not the documented 60s cap).
+
+### Security
+
+- Workflow run endpoints (`GET /me/runs/{runId}`, `GET .../nodes`,
+  `POST .../cancel`) now check that the caller may see the run's
+  workflow: its user owner, or an admin of the owning org. Any other
+  caller gets 404, the same answer as for a run that does not exist, and
+  the run is left unchanged. `GET /me/workflows/{id}/runs` is now
+  owner-scoped the same way.
+- Declining an organization invitation now requires the signed-in
+  account's email to match the invited email, the same check Accept
+  applies. A mismatch returns 403 and the invitation stays pending.
+
 ### Added
 
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
@@ -88,7 +101,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
   production default are unchanged.
 
+### Security
+
+- Automations could run in a workspace their owner has no access to.
+  A trigger's `workspaceId`, a workflow's `targetWorkspaceId` and the
+  `workspaceId` override on `POST …/workflows/:id/runs` were only
+  checked for existence. Nothing on the fire path checked ownership, so
+  a row that named another user's workspace UUID ran its prompt or
+  script in that pod. One shared check (`AuthorizeWorkspaceTarget`) now
+  runs in two places:
+  - **On create, update and run.** A target the owner cannot access is
+    refused with `404 target workspace not found`. This is the same
+    response a missing workspace gets, so a caller cannot tell whether
+    the workspace exists. With the ownership check wired (production),
+    a missing target now returns 404 instead of 400. A UUID-form
+    `targetWorkspaceId` the caller cannot access returns 404, not 403.
+  - **When the trigger or workflow fires.** The cron route, the webhook
+    and pending-fire drain, and the reconciler's run pickup all run the
+    check. A row stored before this fix is recorded as a failed fire or
+    run with reason `target_workspace_forbidden`, its workspace is never
+    activated, and the failure counts toward auto-disable. A fire whose
+    workspace no longer exists also fails closed, with reason
+    `target_workspace_not_found` (a workflow run with `on_missing=create`
+    still provisions a fresh workspace for its owner). The API refuses
+    to boot if the engine is built without this check wired.
+
+  User-owned automations follow the workspace access rule: creator
+  (still an org member) or org admin. Org-owned automations may only
+  target workspaces that belong to their org, and the acting user must
+  also have access. Found by the coverage S5 authz matrix (#2644).
+- Board routes no longer reveal whether another user's project, epic or
+  task exists. A foreign id now gets the same 404 and body a missing id
+  gets. Before, epic and task actions answered 403. Some actions also
+  answered before checking ownership:
+  - epic activate returned its inactive-dependency 409;
+  - task start returned its wrap-up 400;
+  - adding a dependency on another user's task returned the
+    cross-workspace 409.
+
+  The read routes also returned a body that differed from a real miss.
+  The board's own manager and worker flows are unchanged.
+
 ### Changed
+
+- **pi is supported by default.** The `harness.enabled` instance setting
+  now defaults to `["opencode", "pi"]` (was `["opencode"]`). A value an
+  operator stored is kept as set, including `["opencode"]` written to
+  withdraw pi. The one stored value that changes is the old default seeded
+  at first boot and never edited since: the API's boot-time seed upgrades
+  it to the new default (`updated_at = created_at`). Settings schema
+  version 24.
+  The offer is filtered by what the controller can build (#2660, which
+  ships in the same change), so on a single-container controller pi is
+  enabled but not offered, and create/bind with it is refused with 422
+  `workspace_harness_unbuildable`, until the sidecar topology is on.
+  Rollback note: an API binary without that filter would offer pi
+  unbuildable on such a controller; withdraw pi
+  (`harness_enabled_set ["opencode"]`) before rolling back past it.
+- **The first-session harness picker names an enabled harness it cannot
+  offer.** `GET /api/v1/harnesses` entries carry a new `withheld` flag:
+  `harness.enabled` lists the harness, but the controller reports it
+  cannot build it (`buildable: false`, #2660), so it is not offered. The
+  picker lists each withheld harness under the choices with the
+  controller's reason (for example, pi needs the agentd sidecar topology)
+  instead of omitting it silently. An unbuildable harness the setting
+  does not list gets no note.
+- **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
+  agentd sidecar topology): it creates a pi workspace, sends a turn and
+  gets a reply, restarts the pod, confirms the session survives, and
+  sends a second turn. It runs on PRs that touch pi or harness delivery,
+  and nightly.
 
 - The Go build cache moved to the workspace PVC. `GOCACHE` is now
   `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
@@ -229,6 +311,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The session list now shows the session-quota caps and live counts.
 
 ### Fixed
+
+- Settings: inert instance settings are wired or removed (settings audit S6,
+  F12–F16). A new test asserts every Tier-2 key has a non-test reader
+  outside `pkg/settings` (statically read-only Helm projections excepted,
+  and those must be projected by a `SetHelmOverrides` call).
+  - **Wired (read live):** `workflows.workspaceActivationTimeoutSec`
+    replaces the hard-coded 120s at all three activation sites (workflow
+    run, on-missing-create retry, routine fire). `workflows.maxRunDurationSec`
+    is now a hard deadline on a run's node dispatch: a run that outlives it
+    ends `timed_out` (error code `timed_out`, which regains an emitting
+    path) and counts as a trigger failure. **Behavior change:** runs
+    longer than the default 3600s, which used to run unbounded, now time
+    out; raise the setting (max 86400) if you rely on them.
+    `triggers.cronMinIntervalSec` rejects (400) a cron create/update whose
+    shortest gap between fires is below the floor (existing triggers are
+    not re-checked; the 60s default admits every valid schedule).
+    `triggers.webhookRateLimitPerSec` replaces the hard-coded 10/s (burst
+    = 2× rate) and is read per delivery.
+  - **Removed:** `credentials.autoProvision` (seeding was always
+    unconditional), `workspace.defaultSecurityLevel` (only a metric label;
+    no longer stamped into new or refreshed workspaces — the CRD default
+    `standard` applies) and `workflows.maxNodeOutputBytes` (node output is
+    uncapped by design). Migration 000072 deletes their stored rows.
+  - **`email.*` are Helm-only:** statically read-only projections of the
+    Helm `email` block, pinned on every boot. `PUT` returns 409 even when
+    Helm sets nothing, the admin UI shows "Not configured" for empty
+    values, the seed job writes no rows for them, and migration 000072
+    deletes stored ones (they were never read). The false "restart the
+    API" schema comment is gone.
+  - **Restart-only keys:** `SettingDef.requiresRestart` is set on
+    `credentials.bedrockEnabled` and `devPreview.*`; the admin settings
+    form shows a "Restart required" badge. The Bedrock status panel now
+    says a restart applies the setting instead of "refresh in a moment".
+  - **Rate limiting:** `rateLimiting.defaultLimit` now says it is requests
+    per second per API replica under `token_bucket`; `windowMinutes`
+    says it only applies to the window strategies. The shadowed
+    `api.config.rateLimiting` Helm block, the `rateLimiting` config
+    struct and the `LLMSAFESPACES_RATELIMITING_*` / `LLMSAFESPACES_AUTH_LOCKOUT*`
+    env reads are deleted; the instance settings are the single source
+    (schema defaults cover a settings outage). `SchemaVersion` 22 → 23,
+    canary twins in lockstep.
 
 - `rotate-kek` no longer overwrites a credential that changes while the
   rotation runs (coverage audit L2). The runbook calls the rotation
