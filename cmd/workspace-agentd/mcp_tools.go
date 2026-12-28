@@ -133,9 +133,9 @@ func mcpRenameWorkspace(ctx context.Context, name string) (string, error) {
 	if workspaceID == "" {
 		return "", fmt.Errorf("rename_workspace unavailable: WORKSPACE_ID is not set in this pod")
 	}
-	apiURL := strings.TrimSpace(os.Getenv("LLMSAFESPACE_API_URL"))
-	if apiURL == "" {
-		return "", fmt.Errorf("rename_workspace unavailable: LLMSAFESPACE_API_URL is not set in this pod")
+	apiURL, err := platformAPIURLFromEnv("rename_workspace")
+	if err != nil {
+		return "", err
 	}
 	token, err := os.ReadFile(bootstrapTokenPathFromEnv())
 	if err != nil {
@@ -2497,15 +2497,15 @@ func automationDeps() (saToken, apiURL, workspaceID string, err error) {
 	if workspaceID == "" {
 		return "", "", "", fmt.Errorf("automation unavailable: WORKSPACE_ID is not set in this pod")
 	}
-	apiURL = strings.TrimSpace(os.Getenv("LLMSAFESPACE_API_URL"))
-	if apiURL == "" {
-		return "", "", "", fmt.Errorf("automation unavailable: LLMSAFESPACE_API_URL is not set in this pod")
+	apiURL, err = platformAPIURLFromEnv("automation")
+	if err != nil {
+		return "", "", "", err
 	}
 	raw, err := os.ReadFile(bootstrapTokenPathFromEnv())
 	if err != nil {
 		return "", "", "", fmt.Errorf("automation unavailable: pod SA token unreadable: %w", err)
 	}
-	return strings.TrimSpace(string(raw)), strings.TrimSuffix(apiURL, "/"), workspaceID, nil
+	return strings.TrimSpace(string(raw)), apiURL, workspaceID, nil
 }
 
 // mcpAutomation executes one automation seam call and wraps the result

@@ -100,6 +100,10 @@ func TestMain(m *testing.M) {
 	// the CI ambient; tests that exercise the projection itself pin it
 	// via t.Setenv (the #1580 family does).
 	os.Unsetenv("WORKSPACE_DEV_PREVIEW_ENABLED")
+	// tsk-fabled-deckhand-remembers: the pod's platform API URL,
+	// workspace id and bootstrap token are live in a workspace pod.
+	// Clear them so "deps unset" means unset here as it does in CI.
+	isolatePlatformEnvForTests()
 	// #2061/#2064 story 1: the board turn-end advance ledger's
 	// shared-volume tail — redirect for the whole test binary BEFORE
 	// the lazy singleton's first use (boardAdvanceLedgerInst): no test

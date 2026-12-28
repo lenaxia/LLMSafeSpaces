@@ -36,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
   #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
+- `cmd/workspace-agentd` tests no longer change the live board when run
+  inside a workspace pod. The pod injects `LLMSAFESPACE_API_URL`,
+  `WORKSPACE_ID` and a readable bootstrap token, so a test that assumed
+  the automation deps were unset created real board projects named
+  `p1`. `TestMain` now clears that env and points the token path at a
+  location that does not exist. A new `pkg/testguard` makes every agentd
+  platform call path refuse non-loopback endpoints from a test binary,
+  unless the test sets `LLMSAFESPACES_TEST_ALLOW_LIVE_ENDPOINTS=1`. See
+  `docs/contributing/testing.md`.
+
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly

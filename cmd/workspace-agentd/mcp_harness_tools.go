@@ -112,15 +112,15 @@ func harnessPodEnv(tool string) (workspaceID, apiURL, token string, err error) {
 	if workspaceID == "" {
 		return "", "", "", fmt.Errorf("%s unavailable: WORKSPACE_ID is not set in this pod", tool)
 	}
-	apiURL = strings.TrimSpace(os.Getenv("LLMSAFESPACE_API_URL"))
-	if apiURL == "" {
-		return "", "", "", fmt.Errorf("%s unavailable: LLMSAFESPACE_API_URL is not set in this pod", tool)
+	apiURL, err = platformAPIURLFromEnv(tool)
+	if err != nil {
+		return "", "", "", err
 	}
 	raw, rerr := os.ReadFile(bootstrapTokenPathFromEnv())
 	if rerr != nil {
 		return "", "", "", fmt.Errorf("%s unavailable: pod SA token unreadable: %w", tool, rerr)
 	}
-	return workspaceID, strings.TrimSuffix(apiURL, "/"), strings.TrimSpace(string(raw)), nil
+	return workspaceID, apiURL, strings.TrimSpace(string(raw)), nil
 }
 
 // harnessAPICall performs one pod-identity call and decodes the catalog.

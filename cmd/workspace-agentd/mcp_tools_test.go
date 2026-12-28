@@ -452,7 +452,7 @@ func TestMCPRenameWorkspace_MissingEnv(t *testing.T) {
 
 func TestMCPRenameWorkspace_MissingTokenFile(t *testing.T) {
 	t.Setenv("WORKSPACE_ID", "ws-1")
-	t.Setenv("LLMSAFESPACE_API_URL", "http://api.example.com")
+	t.Setenv("LLMSAFESPACE_API_URL", "http://127.0.0.1:1")
 	t.Setenv("LLMSAFESPACE_BOOTSTRAP_TOKEN_FILE", filepath.Join(t.TempDir(), "absent"))
 
 	_, err := mcpRenameWorkspace(context.Background(), "x")
