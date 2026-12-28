@@ -109,7 +109,7 @@ POST	/api/v1/auth/verify-email/resend	public	-	re-sends a verification email
 POST	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
 POST	/api/v1/image-factory/configs	authed	-
 POST	/api/v1/invitations/:token/accept	handler-scoped	api/internal/handlers/invitations_test.go:TestInvitations_Accept_EmailMismatch_Returns403	caller email must match the invitation
-POST	/api/v1/invitations/:token/decline	handler-scoped	gap	FINDING: only the token is checked (invitations.go:464) — no caller-email match (unlike Accept) and no state check
+POST	/api/v1/invitations/:token/decline	handler-scoped	api/internal/handlers/invitations_test.go:TestInvitations_Decline_EmailMismatch_Returns403	requireInvitee caller-email match + pending-state guard (#2649); foreign invitee 403
 POST	/api/v1/me/board/subscriptions	handler-scoped	api/internal/handlers/board_subscriptions_rest_test.go:TestBoardREST_SubscribeGuards	entity must be the caller's (pkg/board/subscriptions.go:357), foreign → 404
 POST	/api/v1/me/epics/:id/ack-wrapup	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
 POST	/api/v1/me/epics/:id/activate	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
@@ -129,7 +129,7 @@ POST	/api/v1/me/projects/:id/pause	handler-scoped	gap	resolveProject(actor.UserI
 POST	/api/v1/me/projects/:id/resume	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
 POST	/api/v1/me/projects/:id/unarchive	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
 POST	/api/v1/me/prompts	authed	-
-POST	/api/v1/me/runs/:runId/cancel	handler-scoped	gap	FINDING: NO owner check — GetWorkflowRun is unscoped (pkg/workflows/store.go:719, 'run IDs are unguessable UUIDs'); any authenticated caller holding a run id can cancel it
+POST	/api/v1/me/runs/:runId/cancel	handler-scoped	api/internal/handlers/workflows_run_scope_test.go:TestRunScope_CancelForeignRun_404AndUntouched	authorizeRun owner check run→workflow→owner, platform-admin bypass (#2649); foreign run 404, row untouched
 POST	/api/v1/me/tasks/:id/dependencies	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
 POST	/api/v1/me/tasks/:id/depose	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
 POST	/api/v1/me/tasks/:id/move-stage	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test

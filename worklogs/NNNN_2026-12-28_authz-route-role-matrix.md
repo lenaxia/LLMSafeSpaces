@@ -94,17 +94,24 @@ PIN, PIN test not found, class weaker than its mount prefix — e.g. an
 
 ---
 
-## Findings (ledgered as FINDING in the matrix NOTE; not fixed here)
+## Findings (surfaced by the matrix; not fixed in this PR)
+
+Findings 1 and 3 were fixed by #2649; their rows now PIN its tests
+(`TestRunScope_CancelForeignRun_404AndUntouched`,
+`TestInvitations_Decline_EmailMismatch_Returns403`). Findings 2 and 4 are
+tracked separately (#2650); their rows stay ledgered until it merges.
 
 1. `POST /api/v1/me/runs/:runId/cancel` has no owner check: `GetWorkflowRun`
    is unscoped (`pkg/workflows/store.go:719`, "run IDs are unguessable
    UUIDs"). Any authenticated caller holding a run id can cancel it.
+   **Fixed by #2649** (`authorizeRun`, foreign run → 404).
 2. Trigger/workflow body workspace targets (`workspaceId`,
    `targetWorkspaceId`) are existence-checked only at create/update
    (`triggers.go:789`, `workflows.go:315,479,692`); cross-owner refusal is
    at fire time by design (#1440).
 3. `POST /api/v1/invitations/:token/decline` checks only the token, with no
    caller-email match (unlike Accept) and no state check.
+   **Fixed by #2649** (`requireInvitee` + pending-state guard).
 4. Board epic/task mutations answer a foreign id with 403 (pkg/board
    `requireOwner`), while project routes answer the existence-hiding 404.
    `EpicActivate` can 409 on a foreign epic before the owner check.
@@ -126,6 +133,10 @@ None.
   idGroup's `WorkspaceAccessMiddleware` reddened 234 cells; reverting
   `types.ResolveMCPAutoApplyTarget` to a pass-through reddened 10 MCP cells
   (including `org-member × user-server → {"targetType":"all"}` → 201).
+  Red CI run on the throwaway revert head `46932f95c` (closed draft #2645):
+  https://github.com/lenaxia/LLMSafeSpaces/actions/runs/52270927057
+  (job https://github.com/lenaxia/LLMSafeSpaces/actions/runs/52270927057/job/161667834843,
+  `--- FAIL: TestAuthzMatrix_MCPAutoApplyScope`).
 - `golangci-lint run ./pkg/repolint/... ./api/internal/server/...` — clean for the new files.
 
 ---
