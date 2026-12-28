@@ -25,6 +25,10 @@
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
 #      event system, server password) is present
+#   K15 the 2026-12-27 canary: a PVC created in SINGLE-CONTAINER mode
+#      (uid-1000 agentd state) flipped to sidecar mode boots with the
+#      session authority routed and no EACCES; flipping back (D6.1) leaves
+#      it writable to the uid-1000 agentd
 #   K13 the incident class (2026-08-25), regression form: a DEGRADED
 #      runtime base (baked agentd and entrypoints DELETED) still boots
 #      Ready in sidecar mode — platform code provably independent of
@@ -160,6 +164,17 @@ docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int
 docker push "$REG/llmsafespaces/agentd:ci" >/dev/null
 docker push "$REG/llmsafespaces/controller:ci" >/dev/null
 docker push "$REG/llmsafespaces/runtime-base:ci" >/dev/null
+# The chart-MANDATORY opencode + pi delivery artifacts (design 0053
+# §4.5/§5.4 — no baked fallback; controller-deployment.yaml refuses to
+# render without them). Their absence is why this lane died in SETUP on
+# every run since the mandate landed ("controller.opencodeDelivery.image
+# is mandatory"); same build as scripts/workspace-lifecycle-skew-e2e.sh.
+docker build --network host \
+  -f runtimes/opencode/Dockerfile -t "$REG/llmsafespaces/opencode:ci" .
+docker build --network host \
+  -f runtimes/pi/Dockerfile -t "$REG/llmsafespaces/pi:ci" runtimes/pi
+docker push "$REG/llmsafespaces/opencode:ci" >/dev/null
+docker push "$REG/llmsafespaces/pi:ci" >/dev/null
 
 # The sidecar requires a digest-pinned reference (controller validation);
 # RepoDigests carries the manifest digest the push just registered.
@@ -198,6 +213,37 @@ BINARY_SHA=$(sha256sum "$TMPDIR/workspace-agentd" 2>/dev/null | cut -d' ' -f1) \
 log "agentd binary sha256 (amd64): $BINARY_SHA"
 # <<< extract-binary-sha
 
+# opencode + pi delivery refs and binary pins (the scripts/
+# workspace-lifecycle-skew-e2e.sh block, verbatim shape).
+OPENCODE_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$REG/llmsafespaces/opencode:ci")
+case "$OPENCODE_REF" in
+  *@sha256:*) OPENCODE_REF="$REG/llmsafespaces/opencode:ci@${OPENCODE_REF##*@}" ;;
+  *) log "could not determine opencode manifest digest (RepoDigests empty)"; exit 1 ;;
+esac
+OC_CID=$(docker create "$REG/llmsafespaces/opencode:ci" no-start 2>/dev/null) \
+  || { log "docker create failed for opencode binary extraction"; exit 1; }
+docker cp "$OC_CID:/usr/local/bin/opencode" "$TMPDIR/opencode-bin" >/dev/null 2>&1 \
+  || { docker rm -f "$OC_CID" >/dev/null 2>&1; log "docker cp failed to extract opencode binary"; exit 1; }
+docker rm -f "$OC_CID" >/dev/null 2>&1
+OPENCODE_BINARY_SHA=$(sha256sum "$TMPDIR/opencode-bin" 2>/dev/null | cut -d' ' -f1) \
+  || { log "sha256sum failed on extracted opencode binary"; exit 1; }
+[ -n "$OPENCODE_BINARY_SHA" ] || { log "could not hash extracted opencode binary"; exit 1; }
+log "opencode reference: $OPENCODE_REF (binary sha256 $OPENCODE_BINARY_SHA)"
+PI_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$REG/llmsafespaces/pi:ci")
+case "$PI_REF" in
+  *@sha256:*) PI_REF="$REG/llmsafespaces/pi:ci@${PI_REF##*@}" ;;
+  *) log "could not determine pi manifest digest (RepoDigests empty)"; exit 1 ;;
+esac
+PI_CID=$(docker create "$REG/llmsafespaces/pi:ci" no-start 2>/dev/null) \
+  || { log "docker create failed for pi binary extraction"; exit 1; }
+docker cp "$PI_CID:/pi" "$TMPDIR/pi-bin" >/dev/null 2>&1 \
+  || { docker rm -f "$PI_CID" >/dev/null 2>&1; log "docker cp failed to extract pi binary"; exit 1; }
+docker rm -f "$PI_CID" >/dev/null 2>&1
+PI_BINARY_SHA=$(sha256sum "$TMPDIR/pi-bin" 2>/dev/null | cut -d' ' -f1) \
+  || { log "sha256sum failed on extracted pi binary"; exit 1; }
+[ -n "$PI_BINARY_SHA" ] || { log "could not hash extracted pi binary"; exit 1; }
+log "pi reference: $PI_REF (binary sha256 $PI_BINARY_SHA)"
+
 # --- Chart + workspace -------------------------------------------------------
 
 # cert-manager first: the controller binary ALWAYS registers its admission
@@ -220,26 +266,48 @@ log "installing controller-lean chart (api/mcp/migrations off; webhooks on)"
 # rbac.scope=cluster — this controller-lean harness is not a relay
 # surface, so it stays explicitly off. NOTE: no mid-continuation
 # comments — see the e2e-nightly helm command's warning.)
-helm upgrade --install "$RELEASE" helm \
-  -n "$NS" --create-namespace \
-  --set api.enabled=false \
-  --set mcp.enabled=false \
-  --set frontend.enabled=false \
-  --set migrations.enabled=false \
-  --set rbac.scope=cluster \
-  --set relayOnlyKeyDelivery.enabled=false \
-  --set "webhooks.allowedImageRegistries[0]=$REG/llmsafespaces/" \
-  --set externalSecret.create=true \
-  --set "externalSecret.postgresPassword=us2int-pg" \
-  --set "externalSecret.redisPassword=us2int-redis" \
-  --set controller.image.repository="$REG/llmsafespaces/controller" \
-  --set controller.image.tag=ci \
-  --set controller.image.pullPolicy=IfNotPresent \
-  --set "controller.agentdDelivery.image=${AGENTD_REF}" \
-  --set "controller.agentdDelivery.binarySHA256Amd64=${BINARY_SHA}" \
-  --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
-  --set controller.agentdSidecar.enabled=true \
-  --wait --timeout 420s || { setup_diagnostics; exit 1; }
+# Retried: the chart's seeded RuntimeEnvironment is admission-validated,
+# and the ValidatingWebhookConfiguration can register before the
+# controller's webhook Service has endpoints ("connection refused",
+# run 52207390775). The upgrade is idempotent, so a retry converges.
+# The seeded base points at the local registry (allowedImageRegistries
+# refuses the ghcr default once the webhook serves).
+HELM_OK=0
+for attempt in 1 2 3; do
+  if helm upgrade --install "$RELEASE" helm \
+    -n "$NS" --create-namespace \
+    --set api.enabled=false \
+    --set mcp.enabled=false \
+    --set frontend.enabled=false \
+    --set migrations.enabled=false \
+    --set rbac.scope=cluster \
+    --set relayOnlyKeyDelivery.enabled=false \
+    --set "webhooks.allowedImageRegistries[0]=$REG/llmsafespaces/" \
+    --set externalSecret.create=true \
+    --set "externalSecret.postgresPassword=us2int-pg" \
+    --set "externalSecret.redisPassword=us2int-redis" \
+    --set controller.image.repository="$REG/llmsafespaces/controller" \
+    --set controller.image.tag=ci \
+    --set controller.image.pullPolicy=IfNotPresent \
+    --set "controller.agentdDelivery.image=${AGENTD_REF}" \
+    --set "controller.agentdDelivery.binarySHA256Amd64=${BINARY_SHA}" \
+    --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
+    --set "controller.opencodeDelivery.image=${OPENCODE_REF}" \
+    --set "controller.opencodeDelivery.binarySHA256Amd64=${OPENCODE_BINARY_SHA}" \
+    --set "controller.opencodeDelivery.binarySHA256Arm64=${OPENCODE_BINARY_SHA}" \
+    --set "controller.piDelivery.image=${PI_REF}" \
+    --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
+    --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
+    --set controller.agentdSidecar.enabled=true \
+    --set runtimeEnvironments.base.image.repository="$REG/llmsafespaces/runtime-base" \
+    --set runtimeEnvironments.base.image.tag=ci \
+    --wait --timeout 420s; then
+    HELM_OK=1; break
+  fi
+  log "helm install attempt $attempt failed — retrying in 20s"
+  sleep 20
+done
+[ "$HELM_OK" = 1 ] || { setup_diagnostics; exit 1; }
 # #2538 ships an arm64 Workspace default; this kind cluster's nodes are
 # amd64, so pin the installed CRD's default to the node arch (else every
 # arch-less workspace stays Pending with no node). Pinned by
@@ -673,6 +741,134 @@ if [ -n "$POD3" ] && kubectl -n "$NS" wait --for=condition=Ready "pod/$POD3" --t
   fi
 else
   fail K14 "shimcheck workspace never became Ready"
+fi
+
+# --- K15: legacy SINGLE-CONTAINER PVC → sidecar flip (2026-12-27 canary) ----
+# K10 above is a sidecar-mode PVC resumed in sidecar mode — it never
+# exercised the flip itself. Production's first canary (v0.44.79,
+# workspace e845e1d1) failed on exactly this: a PVC created in
+# single-container mode carries uid-1000 agentd state (pre-fix writers:
+# files 0600, dirs 0750) that the uid-2000 sidecar cannot read or write
+# — `open /platform/seq-cursor: permission denied` → authority disabled
+# → seam_routing.authority.routed=false (the #2164 chat-blocker class).
+# This check: flip the chart OFF, create a workspace, plant the legacy
+# state from inside the uid-1000 agentd's own container, flip ON,
+# recreate, and assert routed=true, BootReady=True, no EACCES. Then
+# flip OFF again (the D6.1 rollback) and assert the single-container
+# agentd can still write the PVC the sidecar wrote.
+flip_sidecar() {  # $1 = true|false
+  # The chart-seeded RuntimeEnvironment "base" defaults to the ghcr base;
+  # the install created it before the admission webhook served, but an
+  # UPGRADE patch is validated against allowedImageRegistries — point it
+  # at the local runtime base the workspaces already use.
+  helm upgrade "$RELEASE" helm -n "$NS" --reuse-values \
+    --set runtimeEnvironments.base.image.repository="$REG/llmsafespaces/runtime-base" \
+    --set runtimeEnvironments.base.image.tag=ci \
+    --set controller.agentdSidecar.enabled="$1" --wait --timeout 300s >/dev/null
+  kubectl -n "$NS" rollout status "deploy/${RELEASE}-llmsafespaces-controller" --timeout=180s >/dev/null
+}
+wait_pod_after() {  # $1 = workspace, $2 = ISO timestamp; echoes the new Ready pod
+  local cand cts i
+  for i in $(seq 1 120); do
+    cand=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace="$1" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    cts=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace="$1" -o jsonpath='{.items[0].metadata.creationTimestamp}' 2>/dev/null || true)
+    if [ -n "$cand" ] && [ -n "$cts" ] && [[ "$cts" > "$2" ]]; then
+      kubectl -n "$NS" wait --for=condition=Ready "pod/$cand" --timeout=300s >/dev/null 2>&1 && { echo "$cand"; return 0; }
+      return 1
+    fi
+    sleep 2
+  done
+  return 1
+}
+statusz_authority_routed() {  # $1 = pod, $2 = workspace → true|false|unknown
+  local tok pf out
+  local -a hdr=()
+  tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  [ -n "$tok" ] && hdr=(-H "Authorization: Bearer $tok")
+  kubectl -n "$NS" port-forward "pod/$1" 14098:4098 >/dev/null 2>&1 &
+  pf=$!
+  sleep 3
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14098/v1/statusz 2>/dev/null \
+    | jq -r 'if .seam_routing.authority.routed == null then "unknown" else (.seam_routing.authority.routed | tostring) end' 2>/dev/null || echo unknown)
+  kill "$pf" >/dev/null 2>&1 || true
+  wait "$pf" 2>/dev/null || true
+  echo "${out:-unknown}"
+}
+WS5_NAME="$WORKSPACE_NAME-legacyflip"
+flip_sidecar false
+kubectl -n "$NS" apply -f - <<EOF
+apiVersion: llmsafespaces.dev/v1
+kind: Workspace
+metadata:
+  name: $WS5_NAME
+spec:
+  owner:
+    userID: us2-int
+  runtime: $REG/llmsafespaces/runtime-base:ci
+  storage:
+    size: 1Gi
+EOF
+POD5=$(wait_pod_after "$WS5_NAME" "1970-01-01T00:00:00Z" || true)
+if [ -z "$POD5" ]; then
+  fail K15 "single-container workspace never became Ready"
+else
+  # Single-container mode: agentd runs in the workspace container (uid
+  # 1000) with /platform + /exchange mounted — plant its state exactly as
+  # the pre-fix writers left it.
+  kubectl -n "$NS" exec "$POD5" -c workspace -- sh -c '
+    umask 077
+    mkdir -p /platform/pi-delivery && chmod 750 /platform /platform/pi-delivery
+    [ -s /platform/seq-cursor ] || printf "5\n" > /platform/seq-cursor
+    printf "{}\n" > /platform/session-subscriptions.json
+    printf "{}\n" > /platform/pi-delivery/legacy.jsonl
+    printf "{}\n" >> /exchange/.opencode-board-advances
+    printf "{}\n" >> /exchange/.opencode-board-workers
+    chmod 600 /platform/seq-cursor /platform/session-subscriptions.json /platform/pi-delivery/legacy.jsonl \
+      /exchange/.opencode-board-advances /exchange/.opencode-board-workers' >/dev/null 2>&1 || true
+  LEGACY_LS=$(kubectl -n "$NS" exec "$POD5" -c workspace -- ls -ln /platform 2>/dev/null | tr '\n' ' ' || true)
+  log "K15 legacy layout: $LEGACY_LS"
+
+  flip_sidecar true
+  TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  kubectl -n "$NS" delete "pod/$POD5" --wait=true >/dev/null 2>&1
+  POD5=$(wait_pod_after "$WS5_NAME" "$TS" || true)
+  if [ -z "$POD5" ]; then
+    fail K15 "flipped pod did not recreate+Ready"
+  else
+    IS_SIDECAR=$(kubectl -n "$NS" get pod "$POD5" -o json | jq -r '[.spec.initContainers[] | select(.name=="agentd" and .restartPolicy=="Always")] | length')
+    sleep 10  # let the authority construct and the first stamps land
+    EACCES=$(kubectl -n "$NS" logs "$POD5" -c agentd 2>/dev/null \
+      | grep -E 'permission denied.*(/platform|/exchange)|authority construction failed|mkdir /tmp' | head -5 || true)
+    ROUTED=$(statusz_authority_routed "$POD5" "$WS5_NAME")
+    BOOT=$(kubectl -n "$NS" get workspace "$WS5_NAME" -o jsonpath='{.status.conditions[?(@.type=="BootReady")].status}' 2>/dev/null || true)
+    MIGRATE_LOG=$(kubectl -n "$NS" logs "$POD5" -c platform-init 2>/dev/null | grep 'state modes' | tr '\n' ' ' || true)
+    if [ "$IS_SIDECAR" = "1" ] && [ -z "$EACCES" ] && [ "$ROUTED" = "true" ] && [ "$BOOT" = "True" ]; then
+      pass K15 "legacy single-container PVC flipped to sidecar: authority.routed=true, BootReady=True, no EACCES ($MIGRATE_LOG)"
+    else
+      fail K15 "sidecar=$IS_SIDECAR routed=$ROUTED BootReady=${BOOT:-unset} eacces=[${EACCES}] migrate=[$MIGRATE_LOG]"
+    fi
+
+    # D6.1 rollback: the sidecar wrote this PVC; the uid-1000 agentd must
+    # write it again after the flag flips back off.
+    flip_sidecar false
+    TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    kubectl -n "$NS" delete "pod/$POD5" --wait=true >/dev/null 2>&1
+    POD5=$(wait_pod_after "$WS5_NAME" "$TS" || true)
+    if [ -z "$POD5" ]; then
+      fail K15-rollback "rolled-back pod did not recreate+Ready"
+    else
+      sleep 10
+      RB_EACCES=$(kubectl -n "$NS" logs "$POD5" -c workspace 2>/dev/null \
+        | grep -E 'permission denied.*(/platform|/exchange)|authority construction failed' | head -5 || true)
+      RB_WRITE=$(kubectl -n "$NS" exec "$POD5" -c workspace -- sh -c 'for f in /platform /platform/seq-cursor /exchange/.opencode-board-advances; do [ -w "$f" ] || { echo "ro:$f"; exit 0; }; done; echo ok' 2>/dev/null || echo exec-failed)
+      if [ -z "$RB_EACCES" ] && [ "$RB_WRITE" = "ok" ]; then
+        pass K15-rollback "single-container agentd can write the sidecar-era PVC after rollback"
+      else
+        fail K15-rollback "write=$RB_WRITE eacces=[${RB_EACCES}]"
+      fi
+    fi
+    flip_sidecar true
+  fi
 fi
 
 log "all checks executed"

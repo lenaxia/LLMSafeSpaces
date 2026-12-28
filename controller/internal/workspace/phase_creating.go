@@ -238,6 +238,9 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			// US-24.7: clear controller restart count on successful recovery.
 			workspace.Status.ControllerRestartCount = 0
 		}
+		// A pod that reached Running+Ready passed its platform boot
+		// phase — this transition's status write is what persists it.
+		r.markBootReady(existingPod, workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseActive
 		workspace.Status.PodName = existingPod.Name
 		workspace.Status.PodNamespace = existingPod.Namespace
