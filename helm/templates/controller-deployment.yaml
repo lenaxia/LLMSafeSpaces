@@ -107,7 +107,19 @@ spec:
             {{- with .Values.webhooks.allowedImageRegistries }}
             - --allowed-image-registries={{ join "," . }}
             {{- end }}
-            {{- with .Values.webhooks.allowedStorageClassNames }}
+            {{- /* Settings audit S5 / F9: a Helm-pinned
+                   workspace.defaultStorageClass is cluster policy. When the
+                   allow-list is unset it defaults to the pin; an explicit
+                   list that omits the pin would deny every pinned create,
+                   so the render fails loud instead. */ -}}
+            {{- $allowedSC := .Values.webhooks.allowedStorageClassNames | default list }}
+            {{- $pinSC := .Values.workspace.defaultStorageClass | default "" }}
+            {{- if and $pinSC (not $allowedSC) }}
+            {{- $allowedSC = list $pinSC }}
+            {{- else if and $pinSC (not (has $pinSC $allowedSC)) }}
+            {{- fail (printf "webhooks.allowedStorageClassNames %v must include the pinned workspace.defaultStorageClass %q (or leave it unset to default to the pin)" $allowedSC $pinSC) }}
+            {{- end }}
+            {{- with $allowedSC }}
             - --allowed-storage-class-names={{ join "," . }}
             {{- end }}
             {{- if hasKey .Values.webhooks "maxWorkspaceStorageGi" }}

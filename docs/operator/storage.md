@@ -145,7 +145,7 @@ discipline.
 
 The StorageClass for a workspace PVC is resolved in this order:
 
-1. **Workspace request** — if the create-workspace API call includes `storageClass`, that wins (subject to the webhook allow-list, see below).
+1. **Workspace request** — if the create-workspace API call includes `storageClass`, that wins (subject to the webhook allow-list, see below). When the class is pinned via Helm, a request naming a different class is rejected with 422.
 2. **`workspace.defaultStorageClass` setting** — the instance setting (Tier 1 if pinned via Helm, Tier 2 if admin-mutable).
 3. **Cluster default StorageClass** — Kubernetes falls back to the StorageClass annotated `is-default-class`.
 
@@ -156,7 +156,7 @@ workspace:
   defaultStorageClass: longhorn-2r
 ```
 
-When non-empty, this promotes `workspace.defaultStorageClass` to Tier 1 (read-only in the admin UI). When empty (the default), the setting stays admin-mutable. See [Configuration](configuration.md#helm-overrides-for-settings).
+When non-empty, this promotes `workspace.defaultStorageClass` to Tier 1 (read-only in the admin UI) and enforces it: `POST /workspaces` with a different `storageClass` returns 422, and an unset `webhooks.allowedStorageClassNames` renders as `[<pinned class>]`. When empty (the default), the setting stays admin-mutable, and saving a class that does not exist in the cluster returns 422 ("StorageClass not found"). Refresh compute never changes an existing workspace's class. See [Configuration](configuration.md#helm-overrides-for-settings).
 
 ### Restricting allowed StorageClasses
 
@@ -167,7 +167,7 @@ webhooks:
   allowedStorageClassNames: []   # empty = any allowed
 ```
 
-When non-empty, `spec.storage.storageClassName` must be one of these names. This is defense-in-depth for clusters where users have direct `kubectl` access.
+When non-empty, `spec.storage.storageClassName` must be one of these names on create, and on an update that changes it. An existing workspace whose class is unchanged is grandfathered, because a PVC's class is immutable. When this list is unset and `workspace.defaultStorageClass` is pinned, the chart renders it to the pinned class. An explicit list must include the pin, or `helm template` fails. This is defense-in-depth for clusters where users have direct `kubectl` access.
 
 ### Longhorn vs cloud-provider CSI
 

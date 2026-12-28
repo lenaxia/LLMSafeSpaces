@@ -448,17 +448,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		})
 	}
 
-	// When workspace.defaultStorageClass is set in the Helm values, pin the
-	// `workspace.defaultStorageClass` instance setting to that value so the
-	// operator's chart-declared choice can't be silently overridden via the
-	// admin UI. Empty (the chart default) leaves the setting admin-mutable
-	// and it falls through to the DB-backed value (schema default "" =
-	// cluster-default StorageClass).
-	if cfg.Workspace.DefaultStorageClass != "" {
-		instanceSettings.SetHelmOverrides(map[string]any{
-			"workspace.defaultStorageClass": cfg.Workspace.DefaultStorageClass,
-		})
-	}
+	// workspace.defaultStorageClass is infrastructure policy (settings
+	// audit S5): a non-empty Helm value pins the setting read-only (PUT
+	// 409) AND is enforced on create — a differing request-body
+	// storageClass is a 422 (workspace_service.go), and the chart renders
+	// webhooks.allowedStorageClassNames to the pin when unset. An unpinned
+	// value stays admin-mutable but is checked at save time against the
+	// cluster (non-existent StorageClass → 422).
+	configureStorageClassPolicy(instanceSettings, cfg.Workspace.DefaultStorageClass, k8sClient.Clientset())
 
 	// S8 (settings audit F22): the upload cap + stream timeout are the
 	// instance settings uploads.maxBytes / uploads.timeoutMs, read per

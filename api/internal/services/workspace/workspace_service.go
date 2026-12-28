@@ -367,6 +367,10 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 		)
 	}
 
+	if err := s.enforceStorageClassPin(req.StorageClass); err != nil {
+		return nil, err
+	}
+
 	// Bind-once harness (owner ruling 2026-11-16): an explicit create
 	// param binds immediately — validated against the instance's
 	// enabled set HERE (the same seam as the other two bind entrances:
@@ -1091,7 +1095,8 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 // defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
 // (skipped when the workspace was resized per-workspace —
 // AnnotationCustomResources — so refresh never clobbers a deliberate
-// resize), SecurityLevel, Storage.StorageClassName, MaxActiveSessions.
+// resize), SecurityLevel, MaxActiveSessions. Storage.StorageClassName is
+// NOT re-applied (the PVC's class is immutable; settings audit S5 / F9).
 // Fields the platform has no opinion on (empty/zero default) are left
 // untouched.
 //
@@ -1234,9 +1239,8 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 // The settings service returns schema defaults for unconfigured keys (CPU
 // 500m/4.0, memory 2Gi/16Gi, securityLevel "standard", maxActiveSessions 5 —
 // from schema.go), so refresh converges resources to the platform default even when
-// an admin hasn't explicitly overridden them. StorageClass has an empty schema
-// default, so it is only overwritten when explicitly configured — refresh
-// never forces a storage class the platform has no opinion on.
+// an admin hasn't explicitly overridden them. Storage (size and class) is
+// never touched: the PVC is provisioned once and both are fixed for its life.
 func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace) error {
 	if s.instanceSettings == nil {
 		return nil
@@ -1259,9 +1263,10 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 		crd.Spec.SecurityLevel = level
 	}
 
-	if sc, err := s.instanceSettings.DefaultStorageClass(ctx); err == nil && sc != "" {
-		crd.Spec.Storage.StorageClassName = sc
-	}
+	// Storage class is deliberately NOT re-applied (settings audit S5 /
+	// F9): the PVC is created once and its class is immutable, so
+	// rewriting spec.storage.storageClassName here only made the CRD
+	// claim a class the volume does not have.
 
 	if v, err := s.instanceSettings.GetInt(ctx, settings.KeyWorkspaceDefaultMaxActiveSessions.Name()); err == nil && v > 0 {
 		crd.Spec.MaxActiveSessions = int32(v) //nolint:gosec // bounded by settings schema (1-100)
@@ -1725,6 +1730,32 @@ func (s *Service) resolveImageFactoryConfig(ctx context.Context, hash, userID st
 		fmt.Sprintf("image config %q is not available for launch (it may not exist, may not be Ready, or you may not have access)", hash),
 		map[string]interface{}{"field": "imageConfigHash", "hash": hash},
 		fmt.Errorf("no launchable config found for hash %q", hash),
+	)
+}
+
+// enforceStorageClassPin rejects a request-body storage class that differs
+// from a Helm-pinned workspace.defaultStorageClass (settings audit S5 / F9).
+// A pin is cluster policy (e.g. a dedicated low-durability class chosen
+// after a fleet-wide incident on the 3-replica class), not merely a default
+// for an empty field — pre-S5 any authenticated user could bypass it via
+// the raw API. An empty request class (the UI path) or one equal to the pin
+// passes; an unpinned (admin Tier-2) default keeps default semantics.
+func (s *Service) enforceStorageClassPin(requested string) error {
+	if requested == "" || s.instanceSettings == nil {
+		return nil
+	}
+	pin, pinned, err := s.instanceSettings.HelmPinnedString(settings.KeyWorkspaceDefaultStorageClass.Name())
+	if err != nil {
+		// A wrong-typed pin must not read as "no pin" (fail closed).
+		return fmt.Errorf("storage class pin unreadable: %w", err)
+	}
+	if !pinned || pin == "" || requested == pin {
+		return nil
+	}
+	return apierrors.NewValidationError(
+		fmt.Sprintf("storage class %q is not allowed: this instance pins workspace storage to %q (Helm workspace.defaultStorageClass); omit storageClass or use %q", requested, pin, pin),
+		map[string]interface{}{"field": "storageClass", "allowed": pin},
+		fmt.Errorf("storageClass differs from the Helm pin"),
 	)
 }
 
