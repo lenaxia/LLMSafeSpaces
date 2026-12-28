@@ -30,7 +30,9 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -437,5 +439,95 @@ func TestReconciler_HeartbeatStopsRunWhenLeaseRevoked(t *testing.T) {
 				t.Fatal("the in-process cancel mark must not outlive the run")
 			}
 		})
+	}
+}
+
+// flakyHeartbeatStore fails the first failBeats heartbeats with a transient
+// store error (reporting alive=false alongside it, so a regression that reads
+// the verdict on the error path is caught too), then delegates to the mock.
+type flakyHeartbeatStore struct {
+	*mockStore
+	failBeats int
+	hbMu      sync.Mutex
+	beats     int
+}
+
+func (s *flakyHeartbeatStore) HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	s.hbMu.Lock()
+	s.beats++
+	n := s.beats
+	s.hbMu.Unlock()
+	if n <= s.failBeats {
+		return false, errors.New("transient: connection reset by peer")
+	}
+	return s.mockStore.HeartbeatWorkflowRun(ctx, runID)
+}
+
+func (s *flakyHeartbeatStore) beatCount() int {
+	s.hbMu.Lock()
+	defer s.hbMu.Unlock()
+	return s.beats
+}
+
+// beatGatedAgentd holds the first node open until the store has served more
+// than failBeats heartbeats — every injected error, plus at least one
+// recovered beat, lands while the run is live — then succeeds.
+type beatGatedAgentd struct {
+	store *flakyHeartbeatStore
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *beatGatedAgentd) Execute(_ context.Context, _, _ string, req *NodeExecRequest) (*NodeExecResponse, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, req.NodeID)
+	first := len(a.calls) == 1
+	a.mu.Unlock()
+	if first {
+		deadline := time.Now().Add(2 * time.Second)
+		for a.store.beatCount() <= a.store.failBeats && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	return &NodeExecResponse{Output: json.RawMessage(`{"ok":true}`)}, nil
+}
+
+// Audit L4 review r1: a heartbeat that ERRORS is not a death verdict. A
+// transient store failure while the run is live must be logged and
+// tolerated — only a definitive !alive stops the run. Conflating the two
+// branches (error → Cancel) would cancel live runs on any DB blip.
+func TestReconciler_HeartbeatErrorDoesNotStopRun(t *testing.T) {
+	inner := newMockStore()
+	run := inner.addRun("run-flaky-hb", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), "")
+	store := &flakyHeartbeatStore{mockStore: inner, failBeats: 3}
+	agentd := &beatGatedAgentd{store: store}
+	rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{},
+		RunHeartbeatInterval: 5 * time.Millisecond}
+	rec.canceledRuns = make(map[string]struct{})
+
+	ctx := context.Background()
+	runs, _ := inner.ClaimQueuedRuns(ctx, 10)
+	if len(runs) != 1 {
+		t.Fatalf("claimed %d runs, want 1", len(runs))
+	}
+	rec.executeRun(ctx, noopLogger{}, runs[0])
+
+	agentd.mu.Lock()
+	defer agentd.mu.Unlock()
+	if want := []string{"start", "end"}; !reflect.DeepEqual(agentd.calls, want) {
+		t.Fatalf("dispatched %v, want %v — a transient heartbeat error must not stop the run", agentd.calls, want)
+	}
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	if got := inner.statuses[run.ID]; got != types.RunStatusSucceeded {
+		t.Fatalf("run status %q, want %q — heartbeat errors are not a death verdict", got, types.RunStatusSucceeded)
+	}
+	if rec.isCanceled(run.ID) {
+		t.Fatal("a heartbeat error must not leave an in-process cancel mark")
+	}
+	// Vacuity guard: every injected error and at least one recovered beat
+	// must have landed while the run was live.
+	if got := store.beatCount(); got <= store.failBeats {
+		t.Fatalf("only %d heartbeats observed; the test needs > %d (all injected errors plus a recovery) during the live run", got, store.failBeats)
 	}
 }

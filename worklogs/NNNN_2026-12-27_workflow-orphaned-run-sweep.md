@@ -70,6 +70,19 @@ pre-fix still `running`, `HasInFlightRun` true.
   `api_restart` payload and the trigger keeps `consecutive_failures = 0`,
   `enabled = true`.
 
+### Review round 1 (request-changes) — addressed
+
+- `heartbeat-error-continue-untested`:
+  `TestReconciler_HeartbeatErrorDoesNotStopRun` — a store wrapper fails the
+  first 3 heartbeats (returning `alive=false` alongside the error, so reading
+  the verdict on the error path is caught too) and then recovers; node 1 is
+  held open until >3 beats have landed. Asserts both nodes dispatch, the run
+  ends `succeeded`, and a vacuity guard that all errors plus a recovered beat
+  happened during the live run. Born red: with the error branch's `continue`
+  mapped to `r.Cancel(runID); return` it FAILS `dispatched [start], want
+  [start end]`; with `continue` removed (falling through to `!alive`) it
+  fails the same way.
+
 ---
 
 ## Key Decisions
