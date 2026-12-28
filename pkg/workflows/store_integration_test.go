@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // StoreIntegrationSuite exercises the workflows store against a real PostgreSQL.
@@ -1875,4 +1877,52 @@ func (s *StoreIntegrationSuite) TestTriggerStatementCacheRotation_Class26IsOneSh
 	got, err := s.store.GetTrigger(ctx, "user", "u1", trigID)
 	require.NoError(s.T(), err)
 	s.Equal(trigID, got.ID)
+}
+
+// --- GetWorkflowPolicy (the run-id routes' owner resolution) ---------------
+
+// TestGetWorkflowPolicy_OwnerRoundTrip pins the real SQL behind
+// WorkflowsHandler.authorizeRun (tsk-tinted-pamphlet-refrains, #2649):
+// the /me/runs/:runId routes resolve a run's owner with this verb and
+// compare owner_type against types.WorkflowOwnerUser / WorkflowOwnerOrg.
+// A column swap, a scan-order drift or an owner_type spelling change
+// here is a silent 404 for every owner (or a wrong-owner admit); the
+// handler tests run against a mock of this verb, so only this suite can
+// see it.
+func (s *StoreIntegrationSuite) TestGetWorkflowPolicy_OwnerRoundTrip() {
+	ctx := context.Background()
+	now := time.Now()
+
+	userWF := uuid.New().String()
+	require.NoError(s.T(), s.store.CreateWorkflow(ctx, &WorkflowRow{
+		ID: userWF, OwnerType: types.WorkflowOwnerUser, OwnerID: "policy-user",
+		Name: "policy-user-wf", Slug: "policy-user-wf", SpecYAML: "x", SpecJSON: json.RawMessage(`{}`),
+		Status: "active", OnMissingWorkspace: "create", CreatedAt: now, UpdatedAt: now,
+	}))
+	orgWF := uuid.New().String()
+	require.NoError(s.T(), s.store.CreateWorkflow(ctx, &WorkflowRow{
+		ID: orgWF, OwnerType: types.WorkflowOwnerOrg, OwnerID: "policy-org",
+		Name: "policy-org-wf", Slug: "policy-org-wf", SpecYAML: "x", SpecJSON: json.RawMessage(`{}`),
+		Status: "active", CreatedAt: now, UpdatedAt: now,
+	}))
+
+	onMissing, ownerType, ownerID, err := s.store.GetWorkflowPolicy(ctx, userWF)
+	require.NoError(s.T(), err)
+	s.Equal(types.WorkflowOwnerUser, ownerType, "user-owned workflow: owner_type must be the constant authorizeRun switches on")
+	s.Equal("policy-user", ownerID, "user-owned workflow: owner_id round-trips")
+	s.Equal("create", onMissing, "on_missing_workspace round-trips (not swapped with an owner column)")
+
+	onMissing, ownerType, ownerID, err = s.store.GetWorkflowPolicy(ctx, orgWF)
+	require.NoError(s.T(), err)
+	s.Equal(types.WorkflowOwnerOrg, ownerType, "org-owned workflow: owner_type must be the constant authorizeRun switches on")
+	s.Equal("policy-org", ownerID, "org-owned workflow: owner_id is the org id IsOrgAdmin is asked about")
+	s.Equal("abort", onMissing, "unset on_missing_workspace defaults to abort")
+}
+
+// TestGetWorkflowPolicy_MissingRow_ErrNotFound pins the sentinel
+// authorizeRun maps to 404: a missing workflow must be ErrNotFound (a
+// raw pgx.ErrNoRows would surface as 500 on the run routes).
+func (s *StoreIntegrationSuite) TestGetWorkflowPolicy_MissingRow_ErrNotFound() {
+	_, _, _, err := s.store.GetWorkflowPolicy(context.Background(), uuid.New().String())
+	s.Require().ErrorIs(err, ErrNotFound)
 }
