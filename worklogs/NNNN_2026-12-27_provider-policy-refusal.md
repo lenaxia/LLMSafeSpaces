@@ -23,6 +23,10 @@ Cause: the 2.x arm fired a resume on every `session.execution.failed`, whatever 
 - `TestProviderFailureClassification`, `TestAttachTurnFailure_PolicyRefusalCarriesItsCode`, `TestTranslateV2History_PolicyRefusalCarriesTheNonRetryableCode`, `TestClassifyGenerationCause_PolicyRefusalIsNeverRetried`.
 - Frontend: `MessageBubble.turnFailure.test.tsx` and the shared-fixture pin in `turnOutcome.test.ts`.
 
+## Model (review r1)
+
+`spec/tla/GenerationBreaker.tla` mirrors `ClassifyGenerationCause`'s order, so the new arm is modeled: a `refusal429` verbatim (a policy refusal wrapped in a 429 + retry-after shape) classifies `unknown`, and the new invariant `PolicyRefusalNeverRetried` pins it. TLC v1.8.0: green, 8,244 distinct states (unchanged, so `models.tsv` stays). Mutation M7, mapping the refusal `retryable`, makes it fail ("The invariant of PolicyRefusalNeverRetried is equal to FALSE").
+
 ## Not covered
 
 V1 (1.x) already blocks resume on a `session.error` within the recency window, so a V1 policy refusal never resumed; unchanged.

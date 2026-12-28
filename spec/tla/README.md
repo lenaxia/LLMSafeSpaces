@@ -7,7 +7,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 |---|---|---|
 | `SprintBoard.tla` | 98,769 distinct | 13 safety invariants + 6 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
-| `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
+| `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
@@ -555,7 +555,10 @@ platform-side cause-class-to-policy map (#2335's delta — the charter's
   the window;
 - **persistent** (exhaustion recurring after a cooldown episode),
   **unresolvable** (a bad model/config id), and **unknown** (everything else —
-  the bare quota-429, the 5xx, the silent empty completion) → the
+  the bare quota-429, the 5xx, the silent empty completion, and a provider
+  POLICY refusal even when a 429/retry-after shape wraps it: the
+  `refusal429` verbatim, pinned by `PolicyRefusalNeverRetried`, red under
+  mutation M7 that maps it retryable — 2026-12-27 aacdc929) → the
   **escalation park** — pending_input with the typed
   `provider/generation unhealthy: <cause>` condition, the claim lifecycle
   SUSPENDED (attempts stop burning).
