@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
@@ -25,6 +27,7 @@ import (
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
+	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 
 	"github.com/google/uuid"
 )
@@ -74,8 +77,11 @@ type WorkspaceConfig = types.WorkspaceConfig
 
 // Service implements apiinterfaces.WorkspaceService.
 type Service struct {
-	logger         pkginterfaces.LoggerInterface
-	k8sClient      pkginterfaces.KubernetesClient
+	logger    pkginterfaces.LoggerInterface
+	k8sClient pkginterfaces.KubernetesClient
+	// limitRanges feeds the create/refresh LimitRange pre-check (nil =
+	// disabled; wired by the app over the API's clientset).
+	limitRanges    LimitRangeLister
 	dbService      apiinterfaces.DatabaseService
 	cacheService   apiinterfaces.CacheService
 	metricsService apiinterfaces.MetricsService
@@ -212,6 +218,24 @@ func (s *Service) SetCredentialProvisioner(cp CredentialProvisioner) {
 // SetSecretAutoProvisioner installs the global-default secret seeder.
 func (s *Service) SetSecretAutoProvisioner(sp SecretAutoProvisioner) {
 	s.secretProvisioner = sp
+}
+
+// LimitRangeLister reads the namespace's LimitRanges (the create/refresh
+// pre-check's input).
+type LimitRangeLister func(ctx context.Context, namespace string) ([]corev1.LimitRange, error)
+
+// SetLimitRangeLister wires the LimitRange pre-check (nil = disabled).
+func (s *Service) SetLimitRangeLister(l LimitRangeLister) { s.limitRanges = l }
+
+// ClientsetLimitRangeLister is the production lister over a clientset.
+func ClientsetLimitRangeLister(cs kubernetes.Interface) LimitRangeLister {
+	return func(ctx context.Context, namespace string) ([]corev1.LimitRange, error) {
+		list, err := cs.CoreV1().LimitRanges(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return list.Items, nil
+	}
 }
 
 func (s *Service) workspaceCRDClient() (pkginterfaces.WorkspaceInterface, error) {
@@ -523,6 +547,13 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 			"the instance resource defaults are invalid (an admin must fix workspace.defaultResources.*)"); err != nil {
 			return nil, err
 		}
+	}
+
+	// 2026-12-27 e845e1d1: refuse up front a spec whose computed limits
+	// the namespace LimitRange would refuse at pod create (where it was
+	// invisible — the UI showed "Creating" and the API timed out).
+	if err := s.checkWorkspaceLimitRanges(ctx, crd); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info("Creating workspace in Kubernetes", "userID", userID, "name", req.Name)
@@ -1177,6 +1208,9 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 		}
 		if err := s.reapplyComputeDefaults(ctx, fresh); err != nil {
 			return err
+		}
+		if lrErr := s.checkWorkspaceLimitRanges(ctx, fresh); lrErr != nil {
+			return lrErr
 		}
 		fresh.Spec.RestartGeneration++
 		// #1505: refresh-compute is the USER-consented force path (the UI
@@ -1974,12 +2008,62 @@ func (s *Service) waitForWorkspaceActive(ctx context.Context, workspaceID string
 		if crd.Status.Phase == v1.WorkspacePhaseFailed || crd.Status.Phase == v1.WorkspacePhaseTerminated {
 			return apierrors.NewInternalError("workspace_failed", fmt.Errorf("workspace %s entered %s phase", workspaceID, crd.Status.Phase))
 		}
+		// 2026-12-27 e845e1d1: the cluster REFUSED the workspace pod (a
+		// LimitRange max, a quota, a policy webhook). Waiting cannot fix
+		// it — return the apiserver's own reason now instead of a
+		// generic workspace_timeout 60s later.
+		if refused := podCreateRefusal(crd); refused != nil {
+			return refused
+		}
 		select {
 		case <-ctx.Done():
 			return apierrors.NewInternalError("workspace_timeout", fmt.Errorf("timed out waiting for workspace %s to reach Active", workspaceID))
 		case <-ticker.C:
 		}
 	}
+}
+
+// checkWorkspaceLimitRanges refuses (400 workspace_resources_exceed_limits)
+// a workspace whose computed container requests/limits — the SAME
+// computation the controller's pod builder uses — violate a Container
+// LimitRange in the workspace namespace. Fail-open on a read failure
+// (RBAC not yet rolled, apiserver hiccup): the controller's
+// PodCreateFailed condition still surfaces a real refusal.
+func (s *Service) checkWorkspaceLimitRanges(ctx context.Context, crd *v1.Workspace) error {
+	if s.limitRanges == nil {
+		return nil
+	}
+	items, err := s.limitRanges(ctx, s.config.Namespace)
+	if err != nil {
+		s.logger.Warn("LimitRange pre-check skipped (read failed); the controller surfaces any pod-create refusal", "error", err.Error())
+		return nil
+	}
+	if v := workspaceresources.CheckLimitRanges(workspaceresources.Compute(crd.Spec.Resources), items); v != nil {
+		return &apierrors.APIError{
+			Type:    apierrors.ErrorTypeValidation,
+			Code:    "workspace_resources_exceed_limits",
+			Message: v.Error() + " — lower the workspace's CPU/memory (or set explicit limits within the cap), or raise the LimitRange",
+			Details: map[string]interface{}{"limitRange": v.LimitRange, "problems": v.Problems},
+		}
+	}
+	return nil
+}
+
+// podCreateRefusal returns the typed refusal when the controller recorded
+// that the apiserver refused the workspace pod (PodCreateFailed=True),
+// carrying the apiserver's message verbatim; nil otherwise.
+func podCreateRefusal(crd *v1.Workspace) *apierrors.APIError {
+	for _, c := range crd.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" {
+			return &apierrors.APIError{
+				Type:    apierrors.ErrorTypeValidation,
+				Code:    "workspace_pod_refused",
+				Message: "the cluster refused to create this workspace's pod: " + c.Message,
+				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
+			}
+		}
+	}
+	return nil
 }
 
 // ActivateWorkspace resumes a workspace, suspending the stalest active one if at cap.

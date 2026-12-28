@@ -473,6 +473,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// Inject instance settings into workspace service for enforcement.
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetInstanceSettings(instanceSettings)
+		// 2026-12-27 e845e1d1: refuse at create/refresh a spec the
+		// namespace LimitRange would refuse at pod create.
+		if cs := k8sClient.Clientset(); cs != nil {
+			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+		}
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
