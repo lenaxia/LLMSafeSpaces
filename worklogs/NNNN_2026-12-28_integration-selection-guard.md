@@ -27,7 +27,7 @@ Files behind `//go:build integration` or `//go:build envtest` are invisible to t
 None.
 
 ## Tests Run
-- `go test ./tests/ghaworkflows/ -run TestIntegrationSelection -v`, counted on the final tree. On head: 913 tagged, 872 selected, 41 unselected; all 41 are exempted (4 allowlisted, 37 pending), so 0 net. The review measured base `ba392275a`: 55 unselected (913 − 858), 14 net of the exemptions. Those 14 are the tests this PR selects.
+- `go test ./tests/ghaworkflows/ -run TestIntegrationSelection -v`, counted on the final tree. On head (rebased on `0cb02921e`): 914 tagged, 873 selected, 41 unselected; all 41 are exempted (4 allowlisted, 37 pending), so 0 net. The review measured base `ba392275a`: 55 unselected (913 − 858), 14 net of the exemptions. Those 14 are the tests this PR selects.
 - `go test -tags integration -v ./tests/harness/sendsettle/ ./tests/harness/metaaction/`: PASS.
 - Red demo: throwaway PR #2669 adds an unselected integration test, and the guard fails on it.
 
