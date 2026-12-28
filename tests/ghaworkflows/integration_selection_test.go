@@ -115,6 +115,7 @@ type goTestInvocation struct {
 	Source string          // "ci.yml job/step" or "Makefile:target (via ci.yml ...)"
 	Tags   map[string]bool // -tags
 	Run    string          // -run value ("" = everything)
+	Skip   string          // -skip value ("" = nothing skipped)
 	Pkgs   []string        // repo-relative; "x/..." keeps the suffix
 }
 
@@ -415,6 +416,8 @@ func parseGoTest(words []string, wd string) (goTestInvocation, bool) {
 				}
 			case "-run":
 				inv.Run = val
+			case "-skip":
+				inv.Skip = val
 			}
 			continue
 		}
@@ -656,36 +659,72 @@ func collectTaggedTests(t *testing.T, root string) []taggedTest {
 
 // --- matching --------------------------------------------------------------
 
-// splitRunPattern splits a -run value into per-level patterns the way the
-// testing package does: on '/' outside of [] and ().
-func splitRunPattern(s string) []string {
-	var parts []string
-	depth, inClass := 0, false
-	start := 0
-	for i := 0; i < len(s); i++ {
+// splitRunPattern splits a -run or -skip value the way the testing package
+// does (testing/match.go splitRegexp): into alternatives on '|', and each
+// alternative into per-level patterns on '/', both outside of [] and ().
+func splitRunPattern(s string) [][]string {
+	var alts [][]string
+	var cur []string
+	cs, cp := 0, 0
+	for i := 0; i < len(s); {
 		switch s[i] {
-		case '\\':
-			i++
 		case '[':
-			inClass = true
+			cs++
 		case ']':
-			inClass = false
+			if cs--; cs < 0 {
+				cs = 0
+			}
 		case '(':
-			if !inClass {
-				depth++
+			if cs == 0 {
+				cp++
 			}
 		case ')':
-			if !inClass {
-				depth--
+			if cs == 0 {
+				cp--
 			}
-		case '/':
-			if !inClass && depth == 0 {
-				parts = append(parts, s[start:i])
-				start = i + 1
+		case '\\':
+			i++
+		case '/', '|':
+			if cs == 0 && cp == 0 {
+				cur = append(cur, s[:i])
+				if s[i] == '|' {
+					alts = append(alts, cur)
+					cur = nil
+				}
+				s = s[i+1:]
+				i = 0
+				continue
 			}
 		}
+		i++
 	}
-	return append(parts, s[start:])
+	return append(alts, append(cur, s))
+}
+
+// patternMatches mirrors testing's filterMatch.matches for the name
+// elements elem: ok when some alternative matches every level elem has,
+// partial when that alternative has more levels than elem.
+func patternMatches(alts [][]string, elem []string) (ok, partial bool, err error) {
+	for _, levels := range alts {
+		hit := true
+		for i, name := range elem {
+			if i >= len(levels) {
+				break
+			}
+			re, err := regexp.Compile(levels[i])
+			if err != nil {
+				return false, false, err
+			}
+			if !re.MatchString(name) {
+				hit = false
+				break
+			}
+		}
+		if hit {
+			return true, len(elem) < len(levels), nil
+		}
+	}
+	return false, false, nil
 }
 
 func pkgCovered(pattern, pkg string) bool {
@@ -713,24 +752,35 @@ func selects(inv goTestInvocation, tt taggedTest) (bool, error) {
 	if !covered {
 		return false, nil
 	}
-	if inv.Run == "" {
-		return tt.Name != "", nil
+	if tt.Name == "" {
+		return false, nil
 	}
-	levels := splitRunPattern(inv.Run)
 	names := []string{tt.Name}
 	if tt.Method != "" {
 		names = append(names, tt.Method)
 	}
-	for i, name := range names {
-		if i >= len(levels) {
-			break // deeper levels unfiltered
+	// A suite method runs only if its runner runs too, so check every
+	// prefix of the name: -run must match it, and -skip must not match it
+	// fully (a partial -skip match skips only deeper subtests).
+	for n := 1; n <= len(names); n++ {
+		elem := names[:n]
+		if inv.Run != "" {
+			ok, _, err := patternMatches(splitRunPattern(inv.Run), elem)
+			if err != nil {
+				return false, fmt.Errorf("%s: bad -run %q: %w", inv.Source, inv.Run, err)
+			}
+			if !ok {
+				return false, nil
+			}
 		}
-		re, err := regexp.Compile(levels[i])
-		if err != nil {
-			return false, fmt.Errorf("%s: bad -run %q: %w", inv.Source, inv.Run, err)
-		}
-		if !re.MatchString(name) {
-			return false, nil
+		if inv.Skip != "" {
+			skip, partial, err := patternMatches(splitRunPattern(inv.Skip), elem)
+			if err != nil {
+				return false, fmt.Errorf("%s: bad -skip %q: %w", inv.Source, inv.Skip, err)
+			}
+			if skip && !partial {
+				return false, nil
+			}
 		}
 	}
 	return true, nil
@@ -828,6 +878,8 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 		"pkg/a/a_integration_test.go:TestOrphanNoSelector",
 		"pkg/b/b_envtest_test.go:TestEnvtestOnlyInDisabledJob",
 		"pkg/c/c2_integration_test.go:TestWrongTagSet",
+		"pkg/d/d_integration_test.go:SuiteD.TestDropped",
+		"pkg/d/d_integration_test.go:TestSkippedByItsOnlyLane",
 	}
 	if strings.Join(unselected, "\n") != strings.Join(want, "\n") {
 		t.Errorf("unselected:\n  got  %q\n  want %q\nselected: %v", unselected, want, selectedBy)
@@ -839,6 +891,8 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 		"pkg/c/c_integration_test.go:TestWholePackage":      "Makefile:fixture-inner",
 		"pkg/c/c2_integration_test.go:TestWrongTagSet":      "",
 		"pkg/a/a_untagged_test.go:TestUntaggedNeverCounted": "",
+		"pkg/d/d_integration_test.go:TestRunsBesideTheSkip": "ci.yml",
+		"pkg/d/d_integration_test.go:SuiteD.TestKept":       "ci.yml",
 	}
 	for k, src := range wantSelected {
 		got, ok := selectedBy[k]
@@ -857,15 +911,17 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 }
 
 func TestIntegrationSelection_SplitRunPattern(t *testing.T) {
-	cases := map[string][]string{
-		"TestA":                   {"TestA"},
-		"TestSuite/(A|B/C)":       {"TestSuite", "(A|B/C)"},
-		"TestSuite/(TestA|TestB)": {"TestSuite", "(TestA|TestB)"},
-		"TestX/[a/b]/y":           {"TestX", "[a/b]", "y"},
-		`TestX\/y`:                {`TestX\/y`},
+	cases := map[string][][]string{
+		"TestA":                   {{"TestA"}},
+		"TestSuite/(A|B/C)":       {{"TestSuite", "(A|B/C)"}},
+		"TestSuite/(TestA|TestB)": {{"TestSuite", "(TestA|TestB)"}},
+		"TestX/[a/b]/y":           {{"TestX", "[a/b]", "y"}},
+		`TestX\/y`:                {{`TestX\/y`}},
+		"TestA|TestS/(M)":         {{"TestA"}, {"TestS", "(M)"}},
+		"TestA|[|]|B":             {{"TestA"}, {"[|]"}, {"B"}},
 	}
 	for in, want := range cases {
-		if got := splitRunPattern(in); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		if got := splitRunPattern(in); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("splitRunPattern(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -883,5 +939,42 @@ func TestIntegrationSelection_ParseGoTest(t *testing.T) {
 	inv, _ = parseGoTest(shellCommands("go test -tags 'integration envtest' -run=^TestZ$ ./...")[0], "sub")
 	if !inv.Tags["envtest"] || !inv.Tags["integration"] || inv.Run != "^TestZ$" || inv.Pkgs[0] != "sub/..." {
 		t.Fatalf("parsed %+v", inv)
+	}
+	inv, _ = parseGoTest(shellCommands("go test -tags integration -skip '^TestS$' -run TestA ./x/")[0], "")
+	if inv.Skip != "^TestS$" || inv.Run != "TestA" || inv.Pkgs[0] != "x" {
+		t.Fatalf("parsed %+v", inv)
+	}
+}
+
+// selects mirrors go test's -run/-skip semantics (testing/match.go).
+func TestIntegrationSelection_SelectsHonoursSkip(t *testing.T) {
+	top := taggedTest{Name: "TestA", Pkg: "."}
+	method := taggedTest{Name: "TestS", Method: "TestM", Pkg: "."}
+	cases := []struct {
+		run, skip string
+		tt        taggedTest
+		want      bool
+	}{
+		{"", "", top, true},
+		{"", "^TestA$", top, false},
+		{"", "TestA/Sub", top, true}, // partial skip: only subtests skipped
+		{"TestA|TestB", "TestB", top, true},
+		{"", "^TestS$", method, false}, // runner skipped => methods never run
+		{"", "TestS/TestM", method, false},
+		{"", "TestS/TestOther", method, true},
+		{"", "TestX|TestS/TestM", method, false},
+		{"TestS/TestM", "", method, true},
+		{"TestS/TestOther", "", method, false},
+		{"TestA|TestS/TestM", "", method, true},
+		{"TestA|TestS/TestM", "", top, true},
+	}
+	for _, c := range cases {
+		got, err := selects(goTestInvocation{Tags: map[string]bool{}, Run: c.run, Skip: c.skip, Pkgs: []string{"."}}, c.tt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("run=%q skip=%q %s/%s: selected=%v, want %v", c.run, c.skip, c.tt.Name, c.tt.Method, got, c.want)
+		}
 	}
 }

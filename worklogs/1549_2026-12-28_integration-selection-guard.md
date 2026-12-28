@@ -11,10 +11,11 @@ Files behind `//go:build integration` or `//go:build envtest` are invisible to t
 - `tests/ghaworkflows/integration_selection_test.go`: a Go port of `raw/orphans.py`, run by the `test` jobs.
   - Reads every workflow with yaml.v3, skips jobs and steps with `if: false`, and follows `make <target>` through the Makefile, including prerequisites.
   - Evaluates each test file's build constraint against the invocation's `-tags` (go/build/constraint). A `!integration` file therefore does not count, and a `-tags envtest` step does not select an integration file.
-  - Splits `-run` per level like `go test`, so `TestBoardSuite/(A|B)` selects only suite methods A and B of the suite that `TestBoardSuite` runs.
+  - Splits `-run` and `-skip` like `go test` (`testing/match.go` `splitRegexp`): alternatives on top-level `|`, levels on `/`. So `TestBoardSuite/(A|B)` selects only suite methods A and B of the suite that `TestBoardSuite` runs.
+  - Honours `-skip` (review r1): a test whose name `-skip` matches in full is not selected by that invocation, and a skipped suite runner unselects all of its methods. A partial `-skip` match (`TestX/Sub` against top-level `TestX`) skips only subtests, so the test still counts, as in `go test`.
   - `unselectedAllowlist`: tests that cannot run in CI, each with a reason. They are the AWS driver, two child-process entry points and the pi real-binary pin (#2667). A stale entry fails the test.
   - `pendingSelection`: tests whose selector is in an open PR (#2638 keyrewrap, #2663 envtest, #2666 real-binary legs). A stale entry only logs, so the PRs can merge in any order.
-  - `TestIntegrationSelection_FixtureOrphanIsReported`: a fixture repo under `testdata/integration_selection`. Its four orphans are an orphan integration test, a suite method outside `-run`, an envtest selected only by an `if: false` job, and a file with the wrong tag set. The guard must report exactly those four.
+  - `TestIntegrationSelection_FixtureOrphanIsReported`: a fixture repo under `testdata/integration_selection`. Its four orphans are an orphan integration test, a suite method outside `-run`, an envtest selected only by an `if: false` job, and a file with the wrong tag set. The fixture also has a skip-only lane (`pkg/d`): a test and a suite method that the lane's `-skip` removes. The guard must report exactly those six.
 - `ci.yml` job `harness-behavior-tier1`: `make harness-behavior-tier1 GOTEST="go test -v"`, with a postgres service so the questioncallback leg runs instead of skipping.
 - `secrets-integration.yml`: `TestIntegrationBoardManagerMoveStageBulk|TestIntegrationBoardCreateProjectCreatorModelRestArm` is added to the manager-semantics step. A new verbose step runs `./api/migrations/` (the populated up/down pins for 000052, 000055 and 000058).
 - `envtest.yml`: a new step for `TestEnvtestAgentdSidecar|TestEnvtestUS4B|TestEnvtestBuildCache`.
@@ -29,6 +30,7 @@ None.
 ## Tests Run
 - `go test ./tests/ghaworkflows/ -run TestIntegrationSelection -v`, counted on the final tree. On head (rebased on `0cb02921e`): 914 tagged, 873 selected, 41 unselected; all 41 are exempted (4 allowlisted, 37 pending), so 0 net. The review measured base `ba392275a`: 55 unselected (913 − 858), 14 net of the exemptions. Those 14 are the tests this PR selects.
 - `go test -tags integration -v ./tests/harness/sendsettle/ ./tests/harness/metaaction/`: PASS.
+- `-skip` fix (r1): with `inv.Skip = val` removed locally, `TestIntegrationSelection_FixtureOrphanIsReported` fails (the `pkg/d` pair is reported as selected) and `TestIntegrationSelection_ParseGoTest` fails. With it restored, all six `TestIntegrationSelection_*` tests pass. On the real tree the counts are unchanged (914 / 873 / 4 / 37): the one live `-skip` (`secrets-integration.yml:153`) has a dedicated `-run` step for the suite it skips.
 - Red demo: throwaway PR #2669 adds an unselected integration test, and the guard fails on it.
 
 ## Next Steps

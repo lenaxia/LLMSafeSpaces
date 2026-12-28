@@ -9,6 +9,8 @@ jobs:
         run: |
           go test -tags integration -count=1 \
             -run 'TestSelectedByRun|TestSuiteA/(TestInRun)' ./pkg/a/
+      - name: skip leg
+        run: go test -tags integration -skip '^TestSkippedByItsOnlyLane$|^TestSuiteD$/^TestDropped$' ./pkg/d/
       - name: make leg
         run: make fixture-envtest
   off:
