@@ -51,8 +51,8 @@
  *            The client shows the interrupted banner only when the server
  *            reports that the abort was applied.
  * MC_SessionTurnLifecycle.cfg checks "fixed" in the CI lane (all green).
- * Buggy_SessionTurnLifecycle.cfg checks "buggy" outside the lane (it is
- * not an MC_*.cfg); TLC finds the counterexamples recorded in README.md.
+ * NEG_BuggyTurn_<Property>.cfg check "buggy" in the lane, one expected
+ * violation per counterexample recorded in README.md (negatives.tsv).
  *
  * THE BORN-RED MATRIX (scratch mutations of the fixed protocol, none
  * committed; the traces are in README.md):

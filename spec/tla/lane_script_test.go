@@ -750,6 +750,48 @@ func TestNegativesTSV_RealTablePinsDocumentedProperties(t *testing.T) {
 	}
 }
 
+// TestNegativesTSV_EveryModelHasANegative — every module the lane proves
+// (models.tsv, the optional module column or the MC_<Model> convention)
+// has at least one counterexample regression in negatives.tsv: a proof with
+// no removed-defense config beside it could pass vacuously (a guard nothing
+// exercises) and the lane would never notice.
+func TestNegativesTSV_EveryModelHasANegative(t *testing.T) {
+	rowsOf := func(name string) [][]string {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		var rows [][]string
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			rows = append(rows, strings.Fields(line))
+		}
+		return rows
+	}
+	negated := map[string]bool{}
+	for _, f := range rowsOf("negatives.tsv") {
+		if len(f) == 3 {
+			negated[f[1]] = true
+		}
+	}
+	models := rowsOf(laneTSV)
+	if len(models) == 0 {
+		t.Fatal("models.tsv must list at least one model")
+	}
+	for _, f := range models {
+		module := strings.TrimPrefix(f[0], "MC_")
+		if len(f) >= 5 {
+			module = f[4]
+		}
+		if !negated[module] {
+			t.Errorf("module %s (models.tsv row %s) has no negatives.tsv row — add a NEG_*.cfg that removes one of its defenses and pins the property it must violate", module, f[0])
+		}
+	}
+}
+
 // TestImageBuildLifecycle_ProofsAssumeAFaultyProvider — design §7.1 / S0's
 // criterion: every lane config of ImageBuildLifecycle (the proofs, not the
 // counterexamples) runs with FaultyProvider = TRUE, the core's defenses on,

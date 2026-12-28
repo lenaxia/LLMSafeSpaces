@@ -87,6 +87,13 @@
 
 EXTENDS Naturals, Sequences
 
+\* DEFENSE switches (both TRUE in MC_SessionPropagation.cfg). Each FALSE
+\* value is a born-red mutation from the README's table, committed so the
+\* lane re-checks that the guard stays load-bearing (spec/tla/negatives.tsv):
+\*   KeyedDedupe = FALSE       MutK, NEG_NoKeyedDedupe.cfg -> ExactlyOnceWithinGeneration
+\*   BumpResetsLedger = FALSE  MutG, NEG_BumpKeepsLedger.cfg -> PostBumpRedriveDelivers
+CONSTANTS KeyedDedupe, BumpResetsLedger
+
 Event == [id: Nat, busy: BOOLEAN]
 
 \* A delivery-ledger row for one prompt key: the QUEUED state renders
@@ -371,7 +378,16 @@ AdmitPrompt == /\ childBusy = TRUE
 \* collapses to nothing). Mutation MutK replaces this body with a
 \* re-admission and reddens ExactlyOnceWithinGeneration +
 \* LedgerWellFormed - the pin that the ledger guard is load-bearing.
-DedupeNoOp == \E k \in LedgerKeysNow : UNCHANGED vars
+DedupeNoOp == \E k \in LedgerKeysNow :
+                IF KeyedDedupe
+                THEN UNCHANGED vars
+                ELSE \* MutK: the duplicate is re-admitted into the window
+                     /\ childBusy = TRUE
+                     /\ qSeq' = qSeq + 1
+                     /\ qPending' = Append(qPending, [key |-> k, seq |-> qSeq + 1])
+                     /\ ledger' = ledger \cup {[key |-> k, state |-> "queued", gen |-> generation]}
+                     /\ admittedPairs' = admittedPairs \cup {[gen |-> generation, key |-> k]}
+                     /\ UNCHANGED << childBusy, aggBusy, unchEvent, unchStream, unchRestart, generation, nextMsg, landLog >>
 
 \* The post-bump RE-DRIVE (the bridgeDedupeState contract's teeth): the
 \* wake layer re-sends a command whose key was admitted in an OLDER
@@ -472,7 +488,7 @@ Execute == /\ armed = TRUE
            /\ childBusy' = FALSE
            /\ aggBusy'   = aggBusy
            /\ generation' = generation + 1
-           /\ ledger'  = {}
+           /\ ledger'  = IF BumpResetsLedger THEN {} ELSE ledger   \* MutG keeps it
            /\ qPending' = <<>>
            /\ qSeq' = 0
            /\ UNCHANGED << aggBusy, nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, unchStream, nextMsg, landLog, admittedPairs, restartsLeft >>

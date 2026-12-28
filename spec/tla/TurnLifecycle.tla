@@ -49,8 +49,8 @@
  *       registry across two sweeps: the harness lost it without a
  *       generation change agentd saw.
  * MC_TurnLifecycle.cfg checks "amended" in the lane.
- * Design_TurnLifecycle.cfg checks "as_designed" outside the lane; it is
- * expected to fail.
+ * NEG_Design0081_<Property>.cfg check "as_designed" in the lane; each
+ * must keep failing with its pinned property (negatives.tsv).
  *
  * THE PR-3 INTERRUPT WINDOW (2026-12-27): Atomic = FALSE splits each
  * interrupt into a precondition check, which arms it, and a harness abort
@@ -58,7 +58,7 @@
  * under a.mu, release, then call the harness. Identity selects the USER
  * interrupt's turn identity, and QueueNoIdle lets a queued prompt start at
  * the step boundary with no idle edge. PR-3 as built
- * (PR3_TurnLifecycle.cfg) fails NoStaleUserAbort, SysActsOnCheckedState and
+ * (NEG_PR3_<Property>.cfg, lane-enforced) fails NoStaleUserAbort, SysActsOnCheckedState and
  * NoDoubleResume. The fixes W1 (AdmissionLock, plus a re-present
  * conditioned on the revision) and W2 (a per-turn identity: the message id)
  * pass in the lane (MC_TurnLifecycle.cfg).

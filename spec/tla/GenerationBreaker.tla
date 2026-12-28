@@ -152,8 +152,10 @@
  *     a pending_input row waits for a human and the lease ladder freezes
  *     around it BY DESIGN; no liveness property claims a park resolves.
  *
- * BORN-RED MUTATIONS (each verified RED by a TLC run, then reverted —
- * the property has teeth):
+ * BORN-RED MUTATIONS (each verified RED by a TLC run — the property has
+ * teeth; M0 and M1 are committed as the BreakerArm / SilentEmptyArm defense
+ * switches and lane-enforced: NEG_NoBreakerArm.cfg, NEG_NoSilentEmptyArm.cfg,
+ * spec/tla/negatives.tsv; the others were scratch copies):
  *   M0  the breaker's platform arm absent (the pre-#2313 system): the
  *       crossing applies NO policy — the streak grows unboundedly and
  *       the wedge ladder burns through to the terminus WITH the episode
@@ -201,7 +203,11 @@ CONSTANTS TripThreshold,   \* the empty-turn trip threshold (production default 
                            \* default AttemptsCap is 3 (pkg/board/board.go:260), and the
                            \* properties verified green at 3 — cap-insensitive
           MaxWindow,       \* the tick-quantized Retry-After cap (production: 1h)
-          MaxDegrades      \* the bounded-gateway premise: exhaustion windows per behavior
+          MaxDegrades,     \* the bounded-gateway premise: exhaustion windows per behavior
+          SilentEmptyArm,  \* DEFENSE switch (TRUE in MC_): the classifier's silent-empty
+                           \* arm. FALSE is born-red M1, lane-pinned as NEG_NoSilentEmptyArm.cfg
+          BreakerArm       \* DEFENSE switch (TRUE in MC_): the crossing applies the policy
+                           \* map. FALSE is born-red M0, lane-pinned as NEG_NoBreakerArm.cfg
 
 Verbatim ==
     { "cap429_300",     \* the incident's own verbatim: 429 + "Try again in 300 seconds"
@@ -245,7 +251,7 @@ Class(v) ==
       [] v = "cap429_45"    -> "retryable"
       [] v = "quota429"     -> "unknown"
       [] v = "err5xx"       -> "unknown"
-      [] v = "silent_empty" -> "unknown"
+      [] v = "silent_empty" /\ SilentEmptyArm -> "unknown"   \* M1 deletes this arm
       [] OTHER              -> Unclassified
 
 \* Window(v) — the tick-quantized Retry-After window the classifier
@@ -364,7 +370,8 @@ EmptyTurn == /\ row = "claimed"
              /\ gw = "down"
              /\ \E v \in Verbatim :
                    LET cl      == Class(v)
-                       crossed == (streak + 1) % TripThreshold = 0
+                       \* BreakerArm = FALSE (M0, the pre-#2313 system): no crossing is acted on
+                       crossed == BreakerArm /\ (streak + 1) % TripThreshold = 0
                    IN /\ streak'    = IF crossed THEN 0 ELSE streak + 1
                       /\ lastClass' = cl
                       /\ IF crossed

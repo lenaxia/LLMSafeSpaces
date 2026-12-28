@@ -6,10 +6,11 @@ Formal models of the platform's three core distributed mechanisms, written and
 | Model | States | Verified |
 |---|---|---|
 | `SprintBoard.tla` | 193,089 distinct | 15 safety invariants + 8 transition-safety properties + 1 liveness property; 2 counterexample regressions (`NEG_EventWait*.cfg`) that must keep failing |
-| `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
-| `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
-| `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
+| `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties; 2 counterexample regressions (`NEG_NoKeyedDedupe`, `NEG_BumpKeepsLedger`) |
+| `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties; 2 counterexample regressions (`NEG_NoSilentEmptyArm`, `NEG_NoBreakerArm`) |
+| `FailureAccounting.tla` | 304 distinct | 4 safety invariants + 1 liveness property; 3 counterexample regressions (`NEG_NoEpisodeGate`, `NEG_AbsentIsDeath`, `NEG_NoBackoffCap`) |
+| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some: 7 counterexample regressions (`NEG_Design0081_*`, `NEG_PR3_*`) |
+| `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's 6 counterexamples are counterexample regressions (`NEG_BuggyTurn_*`) |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
@@ -23,6 +24,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config NEG_BuggyTurn_NoAbortAfterAnswer.cfg SessionTurnLifecycle # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -94,8 +96,15 @@ machine-checked in CI:
   violation, of the pinned property; a NEG config that passes, fails on
   another property, or errors out fails the lane. The set is closed the same
   way (every `NEG_*.cfg` needs a row; every row a live cfg, module,
-  `CONSTRAINT`, and the pinned property listed in the cfg). `Buggy_*.cfg`
-  files stay outside the lane (hand-run, one invariant at a time).
+  `CONSTRAINT`, and the pinned property listed in the cfg).
+- **Every model has at least one counterexample regression** — each module
+  a `models.tsv` row checks has at least one `negatives.tsv` row
+  (`TestNegativesTSV_EveryModelHasANegative`). A proof with no
+  removed-defense config beside it could pass vacuously. The former hand-run
+  configs (`Buggy_SessionTurnLifecycle.cfg`, `Design_TurnLifecycle.cfg`,
+  `PR3_TurnLifecycle.cfg`) are split into one NEG per property they violated
+  (`NEG_BuggyTurn_*`, `NEG_Design0081_*`, `NEG_PR3_*`), so the lane re-checks
+  them on every run.
 
 
 ### The checker jar (vendored, immutable)
@@ -583,6 +592,9 @@ fired action — the re-drive obligation is heavily exercised) ·
 
 #### Born-red: the six-mutation matrix (all RED, complete exploration)
 
+MutK and MutG are committed as defense switches (`KeyedDedupe`, `BumpResetsLedger`; TRUE in
+`MC_SessionPropagation.cfg`) and lane-enforced as `NEG_NoKeyedDedupe` and `NEG_BumpKeepsLedger`.
+
 | Mutation | The reverted fix | Result |
 |---|---|---|
 | MutG | the Execute bump does NOT clear the ledger | `LedgerScoped` **VIOLATED** (old-gen rows observable); layered re-run: `LedgerWellFormed` **VIOLATED**; layered re-run: `PostBumpRedriveDelivers` **VIOLATED** (the retained row permanently hides the stale key from the re-drive's selectable set — the silent-swallow shape verbatim); layered re-run: `QueuedVisibility` **VIOLATED** (the retained queued row outlives its window) |
@@ -690,8 +702,10 @@ teeth), the park and both of its exits reachable.
 
 ### Born-red: the model proves the fix, not the wish
 
-Each mutation was applied to a scratch copy (none committed), re-checked with
-TLC (same config, complete exploration), and reverted:
+Each mutation was applied to a scratch copy, re-checked with TLC (same config,
+complete exploration), and reverted. M0 and M1 are now committed as defense switches
+(`BreakerArm`, `SilentEmptyArm`; TRUE in `MC_GenerationBreaker.cfg`) and lane-enforced as
+`NEG_NoBreakerArm` and `NEG_NoSilentEmptyArm`:
 
 | Mutation | The reverted fix | Result |
 |---|---|---|
@@ -765,7 +779,10 @@ space).
 
 **Born-red: the matrix IS the unhappy-path coverage.** A TLA+ model that proves only
 the happy path is decoration — the unhappy paths are the model's JOB. Each mutation
-is a scratch copy (none committed), each RED trace is the storm's own shape:
+was a scratch copy; M0 and M1 are now committed as defense switches (`EpisodeGate`,
+`HonestVerdict`; TRUE in `MC_FailureAccounting.cfg`) and lane-enforced as `NEG_NoEpisodeGate`
+and `NEG_AbsentIsDeath`. A third switch, `BackoffCap`, removes the one-hour backoff cap
+(`NEG_NoBackoffCap` → `CooldownBounded`). Each RED trace is the storm's own shape:
 
 | Mutation | The deleted discipline | The violated property |
 |---|---|---|
@@ -798,8 +815,8 @@ The constant `Protocol` selects the code under check:
 - `"buggy"` is the shipped protocol: the client-view-based auto-abort, which
   the server applies unconditionally; `V2Message` dropping
   `error{type:"aborted"}`; pending input held only in opencode's memory.
-  `Buggy_SessionTurnLifecycle.cfg` runs it **outside the lane** (it is not an
-  `MC_*.cfg`) and is expected to fail.
+  The lane checks it as six counterexample regressions,
+  `NEG_BuggyTurn_<Property>.cfg`, one per counterexample below; each must keep failing.
 - `"fixed"` is the protocol designed with the implementation thread:
   1. agentd holds abort authority. An auto-abort carries the client's
      observed input revision, and agentd applies it only if that revision is
@@ -830,7 +847,7 @@ guards):
 | `NoStuckBusy` (liveness) | `[]<>Actionable`: the session always returns to a state the user can act on (not BUSY, generating, or showing a pending input). Fairness applies only to the system's own progress (resume, step end, delivery of an in-flight request). Users, clients and restarts are unfair. |
 
 **The buggy protocol's counterexamples** (`Protocol = "buggy"`, same bounds;
-one invariant per run with `TypeOK`):
+one property per run with `TypeOK`; lane-enforced as `NEG_BuggyTurn_<Property>`):
 
 | Property | Shortest trace TLC finds | Production shape |
 |---|---|---|
@@ -913,8 +930,8 @@ ask), so a restart in between loses an ask agentd never saw. Environment faults:
   observes.
 - A Stop request delayed past its turn.
 
-`Variant = "as_designed"` is 0081 as written (`Design_TurnLifecycle.cfg`, outside the
-lane, expected to fail). `Variant = "amended"` adds A1–A3 (`MC_TurnLifecycle.cfg`,
+`Variant = "as_designed"` is 0081 as written (lane-enforced to fail: `NEG_Design0081_<Property>.cfg`,
+one per counterexample below). `Variant = "amended"` adds A1–A3 (`MC_TurnLifecycle.cfg`,
 lane):
 
 | Amendment | Change |
@@ -940,7 +957,8 @@ hold:
 | `AskBecomesAnswerable` | (added) | An open ask eventually becomes answerable (live in the registry, or recovered). |
 | `NoStuckBusy` | (added) | The session never stays BUSY with nothing running. |
 
-**As designed: counterexamples.** I-A1, I-A2, I-B1 and I-C1 hold. These fail:
+**As designed: counterexamples.** I-A1, I-A2, I-B1 and I-C1 hold. These fail (each is a
+`NEG_Design0081_<Property>` row; G3 is pinned twice, by `AskBecomesAnswerable` and `NoStuckBusy`):
 
 | Property | Trace | Gap |
 |---|---|---|
@@ -996,7 +1014,8 @@ The module models both explicitly:
 - `QueueNoIdle` lets a prompt queued while BUSY start at the step boundary with no
   idle edge in between (`QueuedContinue`).
 
-`PR3_TurnLifecycle.cfg` is PR-3 as built (outside the lane, expected to fail):
+PR-3 as built is lane-enforced to fail as `NEG_PR3_<Property>.cfg` (`Atomic = FALSE`,
+`AdmissionLock = FALSE`, `Identity = "turn_seq"`, `QueueNoIdle = TRUE`), one per property:
 
 | Property | Trace | Cause |
 |---|---|---|
@@ -1163,6 +1182,26 @@ property it pins).
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
+| `NEG_BuggyTurn_NoAbortAfterAnswer` | `NoAbortAfterAnswer` | SessionTurnLifecycle: `Protocol = "buggy"` (agentd applies the client's auto-abort unconditionally) | Prompt → Ask → FoldSync → Refetch → **Answer** → FoldSync → AutoAbort → DeliverAbort: the answered turn is killed | B1, the 2026-12-26 incident (SessionTurnLifecycle section) |
+| `NEG_BuggyTurn_NoAutoAbortOfLiveInput` | `NoAutoAbortOfLiveInput` | as above | OpencodeRestart → Prompt → FoldSync (BUSY, no pending) → Ask → Refetch → AutoAbort → DeliverAbort: a live, unanswered question is killed | the fold lags the history; agentd must check its own evidence |
+| `NEG_BuggyTurn_LabelFidelity` | `LabelFidelity` | as above (`V2Message` drops `error{type:"aborted"}`) | Prompt → FoldSync → UserAbort → DeliverAbort: cause `aborted_user`, label `provider_error` | B2: the outcome taxonomy is carried through every layer |
+| `NEG_BuggyTurn_OutcomeMatchesCause` | `OutcomeMatchesCause` | as above | Prompt → Finish(`empty_completion`): label `provider_error` | B2's twin |
+| `NEG_BuggyTurn_PendingInputNotLost` | `PendingInputNotLost` | as above (pending input only in opencode's memory) | Prompt → Ask → **OpencodeRestart**: the question is gone | B3: pending input is persisted in agentd's store |
+| `NEG_BuggyTurn_NoStuckBusy` | `NoStuckBusy` | as above | ApiRestart → Prompt → Ask → Refetch ×2 → FoldSync ×2 → **OpencodeRestart**, then stuttering BUSY forever | B3: no fair action leaves the state |
+| `NEG_Design0081_NoDoubleResume` | `NoDoubleResume` | TurnLifecycle: `Variant = "as_designed"` (0081 as written, atomic interrupt) | Ask → Restart → Reconcile → #1732 InfraResume → … → AnswerResume: one turn resumed twice | G1, fixed by A1 |
+| `NEG_Design0081_RecoveredInputProgress` | `RecoveredInputProgress` | as above | Ask → Restart → Reconcile → AnswerRecovered (row deleted) → **Restart**: nothing left to resume, forever | G2, fixed by A2 |
+| `NEG_Design0081_AskBecomesAnswerable` | `AskBecomesAnswerable` | as above | Ask registered → **RegistryDrop** → the ask stays shown, never answerable | G3, fixed by A3 |
+| `NEG_Design0081_NoStuckBusy` | `NoStuckBusy` | as above | Ask registered → **RegistryDrop** → BUSY forever | G3, fixed by A3 |
+| `NEG_PR3_NoStaleUserAbort` | `NoStaleUserAbort` | TurnLifecycle: PR-3 as built (`Atomic = FALSE`, `AdmissionLock = FALSE`, `Identity = "turn_seq"`) | Stop(turn 1) armed → turn 1 ends → turn 2 starts → the armed abort kills **turn 2** | W1 admission lock + W2 per-turn identity |
+| `NEG_PR3_SysActsOnCheckedState` | `SysActsOnCheckedState` | as above | reaper check armed for turn 1 → **Restart** → Reconcile → the armed abort and re-present land on the reconciled state | W1 (the re-present re-checks the revision) |
+| `NEG_PR3_NoDoubleResume` | `NoDoubleResume` | as above | as above, then answer → answer-resume → the late SysAct kills turn 2 and re-presents the answered ask → second resume | W1 |
+| `NEG_NoKeyedDedupe` | `ExactlyOnceWithinGeneration` | SessionPropagation: `KeyedDedupe = FALSE` (MutK, the duplicate re-admitted) | AgentStart → AdmitPrompt(k1) → **DedupeNoOp** re-admits k1 → AgentSettled: k1 lands twice in one generation | #2319's six-copy delivery; the keyed admission is the guard |
+| `NEG_BumpKeepsLedger` | `PostBumpRedriveDelivers` | SessionPropagation: `BumpResetsLedger = FALSE` (MutG) | AgentStart → TearStream → AdmitPrompt(k1) → ReplayTorn → Arm → **Execute** (gen 1, k1's row kept) → … → loop: the stale key is never selectable for re-drive, never lands | the bridgeDedupeState reset (`pi_bridge_dedupe.go`, `dedupeLedgerFor`) |
+| `NEG_NoSilentEmptyArm` | `NoUnclassifiedTurn` | GenerationBreaker: `SilentEmptyArm = FALSE` (M1) | violated in the initial state: the classifier-totality conjunct (`silent_empty` falls to OTHER) | the 200-with-empty-body turn must classify `unknown`, never be lost |
+| `NEG_NoBreakerArm` | `NoSilentOverflow` | GenerationBreaker: `BreakerArm = FALSE` (M0, the pre-#2313 system) | Degrade → EngineClaim → EmptyTurn ×3: the streak reaches the threshold with no policy applied | the breaker's platform arm (`board_generation_breaker.go`) |
+| `NEG_NoEpisodeGate` | `AccountingSanity` | FailureAccounting: `EpisodeGate = FALSE` (M0, the arms count unconditionally) | Claim → **PhantomReap** → **RC1Reclaim**: `failure_count = 2`, `attempts = 1` | the 2026-12-19/20 storm's 6-vs-3 rows; `failure_episode_gate.go` |
+| `NEG_AbsentIsDeath` | `NoVerdictFromUnknown` | FailureAccounting: `HonestVerdict = FALSE` (M1, an absent registry row answers death) | (registry absent) Claim → Tick → **DeposeEscape**: a death verdict from an unknown | the storm's false deaths; `board_death.go` maps absent to unknown |
+| `NEG_NoBackoffCap` | `CooldownBounded` | FailureAccounting: `BackoffCap = FALSE` (RC1's backoff window uncapped; the cfg lists only `CooldownBounded`, since `TypeOK` bounds the same variable) | Tick → Claim → Tick → **RC1Reclaim** at `clock = MaxClock`: `cooldownUntil = MaxClock + 1` | the park is a pause, never a dead end (`board.go:445`, the one-hour cap) |
 
 ### `buildsvc` transition → model action
 

@@ -120,8 +120,10 @@
  *     M0 owns the accounting's unhappy path); the complete exploration
  *     walks every reachable registry/arm pairing.
  *
- * THE BORN-RED MATRIX (scratch copies, all RED, none committed — the
- * model proves the fix, not the wish):
+ * THE BORN-RED MATRIX (all RED; M0 and M1 are committed as defense
+ * switches and lane-enforced — EpisodeGate = FALSE is NEG_NoEpisodeGate.cfg,
+ * HonestVerdict = FALSE is NEG_AbsentIsDeath.cfg, spec/tla/negatives.tsv;
+ * M2 is their conjunction):
  *   M0  the gate deleted (the arms count unconditionally — the
  *       production shape pre-fix) -> AccountingSanity RED: the phantom
  *       reap then RC1 reclaim on one episode lands failure_count = 2
@@ -139,15 +141,21 @@
  *       together; the churn is reachable end-to-end (rearm -> dispatch
  *       -> false death -> double count -> the cap with one healthy
  *       episode burned twice).
- * \* The matrix's run traces live in the PR description; the committed
- * \* module is the post-fix shape (M0/M1/M2 are scratch mutations).
+ * \* The matrix's run traces live in the PR description; MC_FailureAccounting
+ * \* checks the post-fix shape (both switches TRUE).
 ***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS
     MaxClock,      \* the wall-clock bound (the CONSTRAINT keeps TLC complete)
     MaxAttempts,   \* production's cap: 3 (pkg/board/board.go:278)
-    NullClock      \* the lastFail/cooldown shape for "none" (the SQL NULL)
+    NullClock,     \* the lastFail/cooldown shape for "none" (the SQL NULL)
+    EpisodeGate,   \* DEFENSE switch (TRUE in MC_): the mint-anchor gate. FALSE is
+                   \* born-red M0, lane-pinned as NEG_NoEpisodeGate.cfg
+    HonestVerdict, \* DEFENSE switch (TRUE in MC_): absent is UNKNOWN, never death.
+                   \* FALSE is born-red M1, lane-pinned as NEG_AbsentIsDeath.cfg
+    BackoffCap     \* DEFENSE switch (TRUE in MC_): the backoff window is capped.
+                   \* FALSE is NEG_NoBackoffCap.cfg (CooldownBounded)
 
 VARIABLES
     stage,         \* "backlog" | "in_progress" | "failed" — the accounting FSM's coordinate system
@@ -169,7 +177,8 @@ vars == <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
 (* The mint-anchor gate (failure_episode_gate.go): the episode's FIRST         *)
 (* failure is the one whose lastFail predates the claim's mint. A fresh        *)
 (* episode's mint re-arms it; the same-episode second arm is suppressed.       *)
-Gate == lastFail = NullClock \/ lastFail < mintClock
+(* EpisodeGate = FALSE deletes the gate (the pre-fix shape: every arm counts) *)
+Gate == ~EpisodeGate \/ lastFail = NullClock \/ lastFail < mintClock
 
 (* The gated increment — the arms compose their accounting through it;         *)
 (* the requeue columns always land (the storm fix's own shape).                *)
@@ -272,7 +281,7 @@ RC1Reclaim ==
     /\ leaseLive' = FALSE
     /\ lastFail' = clock
     /\ failures' = GatedCount
-    /\ cooldownUntil' = IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
+    /\ cooldownUntil' = IF clock + 1 <= MaxClock \/ ~BackoffCap THEN clock + 1 ELSE clock
     \* the backoff CAP (production's one-hour cap — board.go:445): the
     \* window never exceeds the bound, and a capped window is already
     \* released (the row is claimable the moment the cap is reached)
@@ -283,17 +292,22 @@ RC1Reclaim ==
 (* — past the mint-anchored bound terminals the row. An ABSENT row answers      *)
 (* UNKNOWN: the escape stays closed (unknown is never death — #2124's own       *)
 (* contract; the pre-fix mapping terminalled live sessions here).               *)
+(* HonestVerdict = FALSE restores the pre-fix mapping (M1): the death consult    *)
+(* answers GONE on an ABSENT row too, and the witness records the false fire.  *)
+DeathWitness == IF HonestVerdict THEN {"deleted"} ELSE {"deleted", "absent"}
+
 DeposeEscape ==
     /\ stage = "in_progress"
     /\ claimed
-    /\ registry = "deleted"
+    /\ registry \in DeathWitness
     /\ mintClock < clock    \* the mint-anchored expiry+grace bound elapsed
     /\ stage' = "failed"
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
     /\ lastFail' = clock
     /\ failures' = GatedCount
-    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict>>
+    /\ badVerdict' = (badVerdict \/ registry = "absent")
+    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock>>
 
 (* The RE-ARM: the manager judgment — the fresh-exit semantic (rearm.go:       *)
 (* attempts reset, the failure overlay cleared, the row back in the pool).     *)
