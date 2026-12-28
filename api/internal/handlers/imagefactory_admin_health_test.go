@@ -214,6 +214,18 @@ func TestAdminHealth_CountError_500(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, adminJSON(t, r, "GET", "/api/v1/admin/image-factory/health", nil).Code)
 }
 
+// The /builds twin of the count-error path: a store failure is a 500 with a
+// generic message — never 200 "no builds", never the raw error text.
+func TestAdminBuilds_StoreError_500(t *testing.T) {
+	t.Parallel()
+	p := &probeStubProvider{name: "x"}
+	r := newHealthRouter(t, NewImageFactoryHealth(p, true, nil), &fakeBuildViewStore{err: errors.New("db down")})
+	w := adminJSON(t, r, "GET", "/api/v1/admin/image-factory/builds", nil)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "db down")
+	assert.NotContains(t, w.Body.String(), `"builds"`)
+}
+
 // sensitiveBuild carries every admin-only column plus the callback token.
 func sensitiveBuild() imagefactory.Build {
 	deadline := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)

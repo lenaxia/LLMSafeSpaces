@@ -64,3 +64,12 @@ func TestListRecentBuilds_NewestFirstWithAdminColumns(t *testing.T) {
 	assert.Equal(t, "", got[1].LogsURL)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestListRecentBuilds_Error(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectQuery(qAny).WillReturnError(errors.New("boom"))
+	_, err := svc.ListRecentBuilds(context.Background(), 25)
+	require.ErrorContains(t, err, "list recent builds")
+	require.ErrorContains(t, err, "boom")
+}
