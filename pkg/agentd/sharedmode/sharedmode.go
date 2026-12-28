@@ -109,11 +109,18 @@ func OpenFresh(name string, flag int) (*os.File, error) {
 	return OpenFile(name, flag|os.O_CREATE|os.O_EXCL)
 }
 
-// MkdirAll creates path (0770) and adds the group bits to the leaf when
-// this process owns it.
+// MkdirAll creates path (0770) and, when THIS call created the leaf,
+// adds the group bits the umask stripped. An existing directory's mode
+// is never changed at runtime — converging existing entries is the boot
+// repair's job (Repair), not a writer's side effect.
 func MkdirAll(path string) error {
+	_, statErr := os.Lstat(path)
+	created := errors.Is(statErr, fs.ErrNotExist)
 	if err := os.MkdirAll(path, DirMode); err != nil {
 		return err
+	}
+	if !created {
+		return nil
 	}
 	if fi, err := os.Lstat(path); err == nil && fi.IsDir() && ownedByMe(fi) && fi.Mode().Perm()&DirMode != DirMode {
 		_ = os.Chmod(path, fi.Mode().Perm()|DirMode|(fi.Mode()&os.ModeSetgid)) //nolint:gosec // G302: directory, package doc rule

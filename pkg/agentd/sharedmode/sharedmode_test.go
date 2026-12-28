@@ -209,3 +209,12 @@ func TestOpenFresh_ReplacesSymlinkNotTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, fi.Mode().IsRegular())
 }
+
+// An existing directory is left exactly as found (a deliberately
+// read-only dir stays read-only; the boot Repair converges legacy dirs).
+func TestMkdirAll_ExistingDirUntouched(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ro")
+	require.NoError(t, os.Mkdir(dir, 0o500))
+	require.NoError(t, MkdirAll(dir))
+	require.Equal(t, os.FileMode(0o500), perm(t, dir))
+}
