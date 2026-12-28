@@ -10,7 +10,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
-| `KeyRotation.tla` | @@DISTINCT@@ distinct | 5 safety invariants + 2 liveness properties (KEK rotation, keyrewrap CAS, retained wraps); 3 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `KeyRotation.tla` | 2,318 distinct | 5 safety invariants + 2 liveness properties (KEK rotation, keyrewrap CAS, retained wraps); 3 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
@@ -70,7 +70,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
-  | `MC_KeyRotation` | @@DISTINCT@@ | @@MAX@@ | 100 |
+  | `MC_KeyRotation` | 2,318 | 3,000 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1279,7 +1279,7 @@ under the active KEK at any time, since the rotation is zero-downtime.
 
 `MC_KeyRotation.cfg`: 2 rows (one under `k0`, one under `k1`), 2 concurrent
 keyrewrap instances, 1 API write per row, `RetainTTL = 2`, every defense on.
-@@DISTINCT@@ distinct states. The `StateConstraint` (`nextNonce <= 30`) is a
+2,318 distinct states (0 pruned). The `StateConstraint` (`nextNonce <= 30`) is a
 tripwire, not a pruner: the actions already bound the nonce.
 
 Counterexample regressions (`negatives.tsv`; each switches ONE defense off):
