@@ -47,8 +47,9 @@ SLUG="${SLUG:-mockpi}"
 MODEL="${MODEL:-mock-pi-model}"
 ACTIVE_TIMEOUT_S="${ACTIVE_TIMEOUT_S:-420}"
 TURN_TIMEOUT_S="${TURN_TIMEOUT_S:-180}"
-MARKER1="PIONE${RANDOM}${RANDOM}"
-MARKER2="PITWO${RANDOM}${RANDOM}"
+# Overridable only so the ExecuteSmoke can answer them under shims.
+MARKER1="${MARKER1:-PIONE${RANDOM}${RANDOM}}"
+MARKER2="${MARKER2:-PITWO${RANDOM}${RANDOM}}"
 
 cleanup_pi_restart() {
     kc delete deployment/"${MOCK_NAME}" configmap/"${MOCK_NAME}-config" service/"${MOCK_NAME}" \

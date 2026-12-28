@@ -58,3 +58,72 @@ func TestPiRestartE2EScript_Rows(t *testing.T) {
 	assert.Less(t, strings.Index(src, `kc delete pod "${POD1}"`), strings.Index(src, `send_turn "${SID}" "${MARKER2}"`),
 		"turn 2 must come after the restart")
 }
+
+// piRestartSmokeEnv arms the shared shims' pi-restart surfaces
+// (SMOKE_PI_RESTART_STATE) plus the pi-chat models/model arms the P2
+// convergence loop reads, with fixed turn markers the shims answer.
+func piRestartSmokeEnv(t *testing.T, extra map[string]string) map[string]string {
+	t.Helper()
+	st := t.TempDir()
+	env := map[string]string{
+		"SMOKE_PI_RESTART_STATE": st,
+		"SMOKE_PI_CHAT_STATE":    st,
+		"SMOKE_PI_CHAT_MODEL":    "mock-pi-model",
+		"MARKER1":                "PIONESMOKE",
+		"MARKER2":                "PITWOSMOKE",
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return env
+}
+
+// TestPiRestartE2EScript_ExecuteSmoke runs the REAL script under the
+// shared shims (README-LLM.md's ExecuteSmoke mandate: needle pins cannot
+// catch a runtime death). Green: every row P0–P6 executes to the final
+// verdict line. Red: a controller that publishes pi unbuildable dies at
+// P0, and a pod that is never rebuilt (same UID) dies at P4, so the
+// rows are real gates and not pass-through.
+func TestPiRestartE2EScript_ExecuteSmoke(t *testing.T) {
+	requireBash(t)
+	const script = "pi-restart-e2e.sh"
+	const green = "pi-restart e2e: P0–P6 green"
+
+	t.Run("green traversal P0-P6", func(t *testing.T) {
+		combined, exitVal := runScriptUnderShims(t, script, "Active", piRestartSmokeEnv(t, nil))
+		assertSmokeTraversal(t, script, combined, exitVal, "✗", green)
+		require.Equal(t, 0, exitVal, smokeTail(combined))
+		for _, row := range []string{
+			"catalog offers pi (enabled by default, buildable)",
+			"controller verdicts:",
+			"AGENTD_HARNESS=pi on [agentd]",
+			"turn 1 replied PIONESMOKE",
+			"pod rebuilt: pod-smoke-0 (uid uid-2 ≠ uid-1)",
+			"history still carries PIONESMOKE",
+			"turn 2 replied PITWOSMOKE",
+		} {
+			assert.Contains(t, combined, row)
+		}
+	})
+
+	t.Run("controller reports pi unbuildable dies at P0", func(t *testing.T) {
+		combined, exitVal := runScriptUnderShims(t, script, "Active", piRestartSmokeEnv(t, map[string]string{
+			"SMOKE_PI_RESTART_VERDICTS": `{"opencode":{"buildable":true},"pi":{"buildable":false,"reason":"sidecar topology off"}}`,
+		}))
+		assertSmokeTraversal(t, script, combined, exitVal, "✗", green)
+		require.NotEqual(t, 0, exitVal)
+		assert.Contains(t, combined, "the controller reports pi unbuildable on the sidecar topology")
+		assert.NotContains(t, combined, "P1 — create a pi workspace")
+	})
+
+	t.Run("pod never rebuilt dies at P4", func(t *testing.T) {
+		combined, exitVal := runScriptUnderShims(t, script, "Active", piRestartSmokeEnv(t, map[string]string{
+			"SMOKE_PI_RESTART_SAME_UID": "1",
+			"ACTIVE_TIMEOUT_S":          "9",
+		}))
+		assertSmokeTraversal(t, script, combined, exitVal, "✗", green)
+		require.NotEqual(t, 0, exitVal)
+		assert.Contains(t, combined, "the workspace pod was not rebuilt to Running/Active")
+		assert.NotContains(t, combined, "P5 — the session survives")
+	})
+}

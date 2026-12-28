@@ -85,3 +85,14 @@ ships without the filter.
 - Fix: the catalog entry gains `withheld` (`harness.enabled` lists it, but it was dropped because it is unbuildable). The picker filters on `withheld && buildable === false`. An unbuildable harness that is not listed gets no note, so a prod-style stored `["opencode"]` shows nothing. Tests: `TestHarnessCatalog_MarksAndHidesUnbuildable` (withheld true), `TestHarnessCatalog_UnlistedUnbuildableNotWithheld`, and the picker fixture now uses the real API shape. Must-fail: putting back the `h.enabled &&` filter fails 2 of the 14 picker tests.
 - P0 is tightened to `buildable == true`. It also checks that the controller published `pi.buildable == true` in `llmsafespaces-controller-harnesses`, because the API fails open when the verdicts are missing.
 - Docs: `docs/api/rest.md` records the channel choice (the ConfigMap that #2660 publishes) and the 422.
+
+## Attempt 8 (2026-12-28 12:20Z): review of cc0819d6a addressed; withheld re-applied
+- The v2 rebuild onto #2660's bd3c2abcd (head 000cc6c7a) had lost attempt 7's `withheld` fix (6be3079f4, on the staging branch only), so the picker note was dead against the real API shape again. Cherry-picked it back. `TestHarnessCatalog_*Withheld*` and the 14 picker tests pass.
+- **Boot ordering (review, rule 2):** `app.go` ran `instanceSettings.Start()` (which loads the 60s cache) *before* `settings.Seed`. On the upgrade boot that served the stale `["opencode"]`, and binds are permanent. Added `settings.SeedThenLoad`, which runs Seed and then Start; Start always reads the store, so it also replaces any lazy pre-seed read. Pin: `TestSeedThenLoad_CacheSeesUpgradedDefault`. Must-fail: swapping the order inside SeedThenLoad fails it with `[opencode]`.
+- **ExecuteSmoke (review, rule 14):** `TestPiRestartE2EScript_ExecuteSmoke` runs the real `pi-restart-e2e.sh` under the shared shims. It has three cases:
+  - green traversal P0–P6 to the final verdict line;
+  - a controller publishing pi unbuildable dies at P0;
+  - a pod that keeps its UID dies at P4.
+
+  New shim arms are gated on `SMOKE_PI_RESTART_STATE`, so they are inert for every other script. The markers are overridable via env for the shims. There is also a row in `TestHarnessExecuteSmoke_RepoWide` (unarmed, it is pinned to the P0 depth). Must-fail: renaming `send_turn` at P6 fails the green case with `command not found`.
+- Removed two TLC trace artifacts that were committed by accident (`spec/tla/HarnessOffer_TTrace_*`).

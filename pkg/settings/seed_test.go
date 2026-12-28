@@ -185,3 +185,44 @@ func seededSettingCount() int {
 	}
 	return n
 }
+
+// seedInstanceStore adapts mockSeedStore to InstanceStore so one store
+// backs both Seed and an InstanceService.
+type seedInstanceStore struct{ *mockSeedStore }
+
+func (s seedInstanceStore) SetInstanceSetting(_ context.Context, key string, value json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = value
+	return nil
+}
+
+// Review of #2647: on the upgrade boot the cache must hold the upgraded
+// harness.enabled, not the pre-upgrade ["opencode"]. A cache loaded
+// before Seed (the old app.go order, or any lazy read) would serve the
+// stale value for the 60s TTL.
+func TestSeedThenLoad_CacheSeesUpgradedDefault(t *testing.T) {
+	store := newMockSeedStore()
+	store.data["harness.enabled"] = json.RawMessage(`["opencode"]`) // the untouched old seed row
+	svc := NewInstanceService(seedInstanceStore{store}, &mockLogger{})
+	// A lazy read before boot caches the pre-upgrade value.
+	pre, err := svc.GetStrings(context.Background(), "harness.enabled")
+	if err != nil || len(pre) != 1 {
+		t.Fatalf("pre-seed read = %v, %v; want [opencode]", pre, err)
+	}
+
+	result, err := SeedThenLoad(context.Background(), store, svc, &mockLogger{})
+	if err != nil {
+		t.Fatalf("SeedThenLoad: %v", err)
+	}
+	if result.Upgraded != 1 {
+		t.Fatalf("Upgraded = %d, want 1", result.Upgraded)
+	}
+	got, err := svc.GetStrings(context.Background(), "harness.enabled")
+	if err != nil {
+		t.Fatalf("GetStrings: %v", err)
+	}
+	if fmt.Sprint(got) != "[opencode pi]" {
+		t.Fatalf("harness.enabled after boot = %v, want [opencode pi] (stale cache)", got)
+	}
+}

@@ -155,3 +155,20 @@ func upgradeSupersededDefault(ctx context.Context, store SeedStore, key string, 
 	}
 	return false, nil
 }
+
+// SeedThenLoad runs Seed and then reloads svc's cache from the store, in
+// that order, on every boot. Seed can rewrite a stored row
+// (SupersededDefaults). Loading first would cache the pre-upgrade value
+// for the 60s TTL, so on the upgrade boot EnabledHarnesses would serve
+// the stale opencode-only offer, and harness binds are permanent (review
+// of #2647). Start always reads the store, so it also replaces anything
+// a lazy read cached before Seed. A load failure is logged and is not
+// fatal (reads fall back to schema defaults, as before). The Seed
+// result and error are returned for the caller to log.
+func SeedThenLoad(ctx context.Context, store SeedStore, svc *InstanceService, logger pkginterfaces.LoggerInterface) (*SeedResult, error) {
+	result, seedErr := Seed(ctx, store, logger)
+	if err := svc.Start(); err != nil && logger != nil { //nolint:contextcheck // Start bounds its own load (5s), as the old boot call did
+		logger.Warn("Instance settings failed to start (will use defaults)", "error", err.Error())
+	}
+	return result, seedErr
+}
