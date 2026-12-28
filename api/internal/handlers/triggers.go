@@ -733,9 +733,13 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		// occurrence (#1411): initializing next_fire_at to "now" made
 		// every newly created enabled trigger fire immediately, and
 		// unparseable exprs fell into the engine's hourly retry loop.
-		_, nextFire, err := wf.NextCronFireFromConfig(req.SourceConfig, now)
+		cronCfg, nextFire, err := wf.NextCronFireFromConfig(req.SourceConfig, now)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if msg := h.cronFloorViolation(c.Request.Context(), cronCfg, now); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
 		row.NextFireAt = &nextFire
@@ -1222,12 +1226,18 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 			if req.SourceConfig != nil {
 				cfg = req.SourceConfig
 			}
-			_, next, verr := wf.NextCronFireFromConfig(cfg, now)
+			cronCfg, next, verr := wf.NextCronFireFromConfig(cfg, now)
 			switch {
 			case req.SourceConfig != nil:
-				// An explicitly supplied config must validate.
+				// An explicitly supplied config must validate — and clear
+				// the triggers.cronMinIntervalSec floor. An update that
+				// leaves the config alone is not re-checked.
 				if verr != nil {
 					c.JSON(http.StatusBadRequest, gin.H{"error": verr.Error()})
+					return
+				}
+				if msg := h.cronFloorViolation(c.Request.Context(), cronCfg, now); msg != "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 					return
 				}
 				upd.NextFireAt = &next
@@ -1508,6 +1518,36 @@ func (h *TriggersHandler) validateTriggerInputMapping(c *gin.Context, ownerType,
 func isJSONDocumentObject(raw json.RawMessage) bool {
 	var head map[string]json.RawMessage
 	return json.Unmarshal(raw, &head) == nil
+}
+
+// --- cron floor (settings audit S6, F12) ---
+
+const (
+	settingTriggersCronMinInterval = "triggers.cronMinIntervalSec"
+	// defaultCronMinIntervalSec is the schema default, applied when the
+	// setting cannot be read (a settings fault neither opens the floor
+	// nor fails the write).
+	defaultCronMinIntervalSec = 60
+)
+
+// cronFloorViolation returns a 400 message when the validated schedule
+// fires more often than triggers.cronMinIntervalSec, else "".
+func (h *TriggersHandler) cronFloorViolation(ctx context.Context, cfg *types.CronSourceConfig, now time.Time) string {
+	floorSec := defaultCronMinIntervalSec
+	if h.quota != nil {
+		if v, err := h.quota.GetInt(ctx, settingTriggersCronMinInterval); err == nil && v > 0 {
+			floorSec = v
+		}
+	}
+	gap, err := wf.MinCronGap(cfg, now)
+	if err != nil || gap == 0 {
+		return ""
+	}
+	floor := time.Duration(floorSec) * time.Second
+	if gap < floor {
+		return fmt.Sprintf("cron schedule %q fires every %s at its most frequent; the minimum interval is %s (instance setting triggers.cronMinIntervalSec)", cfg.Expr, gap, floor)
+	}
+	return ""
 }
 
 // --- quota ---

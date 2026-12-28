@@ -435,18 +435,17 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	instanceSettings := settings.NewInstanceService(dbSvc, log)
 	userSettings := settings.NewUserService(dbSvc, log)
 
-	// US-49.2: When email is helm-managed (email block present in config.yaml),
-	// mark the email.* instance settings as read-only and pin their values
-	// from the helm config. The admin UX will show them disabled with a
-	// "Managed by Helm" badge; PUT attempts return 409.
-	if cfg.Email.Provider != "" || cfg.Email.FromAddress != "" || cfg.Email.BaseURL != "" {
-		instanceSettings.SetHelmOverrides(map[string]any{
-			"email.provider":    cfg.Email.Provider,
-			"email.sesRegion":   cfg.Email.SESRegion,
-			"email.fromAddress": cfg.Email.FromAddress,
-			"email.baseUrl":     cfg.Email.BaseURL,
-		})
-	}
+	// US-49.2 / settings audit S6 (F13): email delivery is Helm-only — the
+	// mailer (newEmailMailer) and every link builder read cfg.Email and
+	// nothing else. The email.* instance settings are statically ReadOnly
+	// projections of it, pinned here on EVERY boot (empty values = not
+	// configured; the admin UI says so). PUT attempts return 409.
+	instanceSettings.SetHelmOverrides(map[string]any{
+		"email.provider":    cfg.Email.Provider,
+		"email.sesRegion":   cfg.Email.SESRegion,
+		"email.fromAddress": cfg.Email.FromAddress,
+		"email.baseUrl":     cfg.Email.BaseURL,
+	})
 
 	// workspace.defaultStorageClass is infrastructure policy (settings
 	// audit S5): a non-empty Helm value pins the setting read-only (PUT
@@ -819,7 +818,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				errors.New("svc.Workspace type assertion failed"))
 		}
 		webhookReceiverHandler = handlers.NewWebhookReceiverHandler(wfStore, providerCredsProv, 1<<20)
-		webhookReceiverHandler.SetRateChecker(svc.GetRateLimiter(), 10, 20)
+		// triggers.webhookRateLimitPerSec, read per delivery (settings
+		// audit S6 — formerly a hard-coded 10/20).
+		webhookReceiverHandler.SetRateChecker(svc.GetRateLimiter(), instanceSettings)
 
 		// Epic 64: Construct the workflow engine (reconciler + scheduler).
 		// Started as background goroutines in Start() — same pattern as
@@ -842,6 +843,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				wfStore: wfStore,
 			},
 			Logger: engineLogger,
+			// Settings audit S6: workflows.workspaceActivationTimeoutSec
+			// and workflows.maxRunDurationSec, read per run.
+			Settings: instanceSettings,
 			// #1476 DAG adoption: the node-retry cleanup shares the
 			// scheduler's authorized-delete wiring (password + default
 			// mux port; the honest 204/502 route).
@@ -863,6 +867,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			AgentdClient:     newWorkflowAgentdExecutor(proxyHandler),
 			Logger:           engineLogger,
 			PasswordProvider: proxyHandler,
+			// Settings audit S6: workflows.workspaceActivationTimeoutSec,
+			// read per routine fire.
+			Settings: instanceSettings,
 			// #1452: preserved routine sessions land in the sidebar's
 			// session_index at fire completion — the routine path never
 			// rides the adapter routes that otherwise populate it.
@@ -1350,20 +1357,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		securityCfg.ContentSecurityPolicy = addTurnstileToCSP(securityCfg.ContentSecurityPolicy)
 	}
 
+	// The rateLimiting.* instance settings are the single source (read per
+	// request by the middleware); this static config — the schema
+	// defaults — applies only while settings are unreadable. The shadowed
+	// api.config.rateLimiting / LLMSAFESPACES_RATELIMITING_* plumbing was
+	// removed (settings audit S6, F15).
 	rateLimitCfg := server.DefaultRouterConfig().RateLimitConfig
-	rateLimitCfg.Enabled = cfg.RateLimiting.Enabled
-	if cfg.RateLimiting.DefaultLimit > 0 {
-		rateLimitCfg.DefaultLimit = cfg.RateLimiting.DefaultLimit
-	}
-	if cfg.RateLimiting.DefaultWindow > 0 {
-		rateLimitCfg.DefaultWindow = cfg.RateLimiting.DefaultWindow
-	}
-	if cfg.RateLimiting.BurstSize > 0 {
-		rateLimitCfg.BurstSize = cfg.RateLimiting.BurstSize
-	}
-	if cfg.RateLimiting.Strategy != "" {
-		rateLimitCfg.Strategy = cfg.RateLimiting.Strategy
-	}
 
 	// Create terminal handler (Epic 14 — WebSocket terminal proxy).
 	//

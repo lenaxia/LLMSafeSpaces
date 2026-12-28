@@ -323,6 +323,58 @@ type WorkspaceActivator interface {
 	EnsureActive(ctx context.Context, workspaceID string, timeout time.Duration) (podIP string, err error)
 }
 
+// --- Live instance settings (settings audit S6, F12) ---
+
+// EngineSettings is the instance-settings read seam the engine consults
+// per run / per fire. *settings.InstanceService satisfies it. Nil →
+// the historical constants (no run deadline, 120s activation).
+type EngineSettings interface {
+	GetInt(ctx context.Context, key string) (int, error)
+}
+
+const (
+	settingWorkflowsActivationTimeout = "workflows.workspaceActivationTimeoutSec"
+	settingWorkflowsMaxRunDuration    = "workflows.maxRunDurationSec"
+
+	// defaultWorkspaceActivationTimeout is the schema default and the
+	// fallback when the setting cannot be read.
+	defaultWorkspaceActivationTimeout = 120 * time.Second
+	// defaultMaxRunDuration is the schema default, used when a wired
+	// settings source fails to answer (fail toward a bounded run).
+	defaultMaxRunDuration = 3600 * time.Second
+)
+
+// workspaceActivationTimeout resolves workflows.workspaceActivationTimeoutSec
+// live. Unwired, unreadable or non-positive → 120s.
+func workspaceActivationTimeout(ctx context.Context, s EngineSettings) time.Duration {
+	if s == nil {
+		return defaultWorkspaceActivationTimeout
+	}
+	v, err := s.GetInt(ctx, settingWorkflowsActivationTimeout)
+	if err != nil || v <= 0 {
+		return defaultWorkspaceActivationTimeout
+	}
+	return time.Duration(v) * time.Second
+}
+
+// maxRunDuration resolves workflows.maxRunDurationSec live. 0 = no
+// deadline, returned only when the seam is unwired (embedded/test
+// reconcilers keep their pre-S6 behavior) or the value is non-positive.
+// A read error falls back to the schema default.
+func maxRunDuration(ctx context.Context, s EngineSettings) time.Duration {
+	if s == nil {
+		return 0
+	}
+	v, err := s.GetInt(ctx, settingWorkflowsMaxRunDuration)
+	if err != nil {
+		return defaultMaxRunDuration
+	}
+	if v <= 0 {
+		return 0
+	}
+	return time.Duration(v) * time.Second
+}
+
 // --- WorkspaceCreator interface (on-missing-create policy) ---
 
 type WorkspaceCreator interface {
@@ -410,6 +462,10 @@ type Reconciler struct {
 	// AgentdPort overrides the agentd user-mux port for the cleanup
 	// delete. Zero → default (4097); mirrors the Scheduler's field.
 	AgentdPort int
+	// Settings supplies workflows.workspaceActivationTimeoutSec and
+	// workflows.maxRunDurationSec, read once per run. Nil → 120s
+	// activation, no run deadline.
+	Settings EngineSettings
 	// SessionDelete propagates the node-retry cleanup's confirmed
 	// deletes platform-side (#1882) — same contract as the Scheduler's
 	// field. Nil ⇒ skipped.
@@ -510,7 +566,8 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 		return
 	}
 
-	podIP, err := r.Activator.EnsureActive(ctx, run.WorkspaceID, 120*time.Second)
+	activationTimeout := workspaceActivationTimeout(ctx, r.Settings)
+	podIP, err := r.Activator.EnsureActive(ctx, run.WorkspaceID, activationTimeout)
 	if err != nil {
 		policy, ownerType, ownerID, policyErr := r.Store.GetWorkflowPolicy(ctx, run.WorkflowID)
 		if policyErr == nil && policy == types.OnMissingCreate && r.WorkspaceCreator != nil {
@@ -521,7 +578,7 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 			}
 			_ = r.Store.UpdateRunWorkspace(ctx, run.ID, newWSID)
 			run.WorkspaceID = newWSID
-			podIP, err = r.Activator.EnsureActive(ctx, run.WorkspaceID, 120*time.Second)
+			podIP, err = r.Activator.EnsureActive(ctx, run.WorkspaceID, activationTimeout)
 		}
 		if err != nil {
 			r.failRun(ctx, logger, run, types.RunErrorCodeWorkspaceUnavailable, fmt.Sprintf("workspace activation failed: %v", err))
@@ -546,6 +603,21 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 		activeNodes[idx] = true
 	}
 
+	// workflows.maxRunDurationSec: the hard deadline bounds node
+	// DISPATCH (the agentd calls) from here on — activation has its own
+	// timeout. Store writes keep the parent ctx so the terminal
+	// bookkeeping still lands after the deadline fires.
+	dispatchCtx := ctx
+	runDeadline := maxRunDuration(ctx, r.Settings)
+	if runDeadline > 0 {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithTimeout(ctx, runDeadline)
+		defer cancel()
+	}
+	deadlineHit := func() bool {
+		return runDeadline > 0 && ctx.Err() == nil && dispatchCtx.Err() == context.DeadlineExceeded
+	}
+
 	currentInput := run.Input
 	for _, idx := range nodeOrder {
 		if !activeNodes[idx] {
@@ -557,8 +629,16 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 			r.cancelRun(ctx, logger, run)
 			return
 		}
+		if deadlineHit() {
+			r.timeoutRun(ctx, logger, run, runDeadline)
+			return
+		}
 
-		output, branch, err := r.executeNode(ctx, logger, run, podIP, node, currentInput)
+		output, branch, err := r.executeNode(ctx, dispatchCtx, logger, run, podIP, node, currentInput)
+		if err != nil && deadlineHit() {
+			r.timeoutRun(ctx, logger, run, runDeadline)
+			return
+		}
 		if err != nil {
 			r.failRun(ctx, logger, run, types.RunErrorCodeNodeFailed, fmt.Sprintf("node %s failed: %v", node.ID, err))
 			return
@@ -592,7 +672,10 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 	logger.Info("workflow run succeeded", "runId", run.ID)
 }
 
-func (r *Reconciler) executeNode(ctx context.Context, logger Logger, run *wf.WorkflowRunRow, podIP string, node *wf.SpecNode, input json.RawMessage) (json.RawMessage, string, error) {
+// executeNode runs one node with its retry policy. dispatchCtx bounds the
+// agentd calls and retry waits (the run deadline); ctx carries the store
+// writes.
+func (r *Reconciler) executeNode(ctx, dispatchCtx context.Context, logger Logger, run *wf.WorkflowRunRow, podIP string, node *wf.SpecNode, input json.RawMessage) (json.RawMessage, string, error) {
 	maxAttempts := node.MaxAttempts
 	if maxAttempts == 0 {
 		maxAttempts = 1
@@ -630,7 +713,7 @@ func (r *Reconciler) executeNode(ctx context.Context, logger Logger, run *wf.Wor
 			Spec: node.Data, Input: input, Timeout: node.Timeout,
 		}
 
-		resp, err := r.AgentdClient.Execute(ctx, run.WorkspaceID, podIP, req)
+		resp, err := r.AgentdClient.Execute(dispatchCtx, run.WorkspaceID, podIP, req)
 		// #1882: an agentd-reported ephemeral teardown propagates
 		// platform-side the moment it is observed — success and failure
 		// legs alike (the failure legs fall through to the retry/classify
@@ -681,8 +764,8 @@ func (r *Reconciler) executeNode(ctx context.Context, logger Logger, run *wf.Wor
 			}
 			select {
 			case <-time.After(time.Duration(attempt) * time.Second):
-			case <-ctx.Done():
-				return nil, "", ctx.Err()
+			case <-dispatchCtx.Done():
+				return nil, "", dispatchCtx.Err()
 			}
 		}
 	}
@@ -783,10 +866,23 @@ func (r *Reconciler) authorizeRunTarget(ctx context.Context, logger Logger, run 
 	}
 }
 
+// timeoutRun ends a run that outlived workflows.maxRunDurationSec: status
+// timed_out, error code timed_out, and the same fire-mirror and trigger
+// failure accounting as any failed run.
+func (r *Reconciler) timeoutRun(ctx context.Context, logger Logger, run *wf.WorkflowRunRow, deadline time.Duration) {
+	logger.Info("workflow run timed out", "runId", run.ID, "maxRunDuration", deadline.String())
+	r.endRunUnsuccessfully(ctx, logger, run, types.RunStatusTimedOut, types.RunErrorCodeTimedOut,
+		fmt.Sprintf("run exceeded workflows.maxRunDurationSec (%s)", deadline))
+}
+
 func (r *Reconciler) failRun(ctx context.Context, logger Logger, run *wf.WorkflowRunRow, errorCode, detail string) {
+	r.endRunUnsuccessfully(ctx, logger, run, types.RunStatusFailed, errorCode, detail)
+}
+
+func (r *Reconciler) endRunUnsuccessfully(ctx context.Context, logger Logger, run *wf.WorkflowRunRow, status, errorCode, detail string) {
 	errMsg, _ := json.Marshal(map[string]string{"error": detail, "code": errorCode})
 	ec := errorCode
-	_ = r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusFailed, &ec, errMsg, nil)
+	_ = r.Store.UpdateWorkflowRunStatus(ctx, run.ID, status, &ec, errMsg, nil)
 	// The fire-status mirror (tsk-suave-corridor-loses, REPORT.md §C
 	// bug 4): a workflow-target fire's audit row must reach a TERMINAL
 	// status when its run does — pre-fix the row stayed "fired" forever
@@ -896,6 +992,9 @@ type Scheduler struct {
 	// failed fire (target_workspace_forbidden) and never activates or
 	// dispatches into that workspace.
 	TargetAuthz WorkspaceOwnershipChecker
+	// Settings supplies workflows.workspaceActivationTimeoutSec, read
+	// per routine fire. Nil → 120s.
+	Settings EngineSettings
 }
 
 // SessionIndexWriter is the session-index surface the routine path
@@ -1185,7 +1284,7 @@ func (s *Scheduler) executeRoutine(ctx context.Context, logger Logger, trigger *
 		return
 	}
 
-	podIP, err := s.Activator.EnsureActive(ctx, workspaceID, 120*time.Second)
+	podIP, err := s.Activator.EnsureActive(ctx, workspaceID, workspaceActivationTimeout(ctx, s.Settings))
 	if err != nil {
 		errMsg, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("workspace activation failed: %v", err)})
 		resultData = errMsg
