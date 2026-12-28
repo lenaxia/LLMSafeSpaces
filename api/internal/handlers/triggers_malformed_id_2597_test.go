@@ -19,15 +19,18 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
 
@@ -107,4 +110,85 @@ func TestWebhookReceiver_MalformedID_404Not500_2597(t *testing.T) {
 
 	require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "webhook not found")
+}
+
+// Review r0 (#2674): the same 22P02 class through BODY ids — a malformed
+// workflowId reaches GetWorkflow (the create/update existence arm and
+// the 0059 mapping fetch) and a malformed workspaceId reaches the
+// existencer; both must answer the contract 400 like an unknown id,
+// with no logged 5xx.
+type malformedWSExistencer struct{}
+
+func (malformedWSExistencer) WorkspaceExistsByID(_ context.Context, _ string) (bool, error) {
+	return false, errMalformedUUID
+}
+
+func TestTriggerCreate_MalformedBodyIDs_400Not500_2597(t *testing.T) {
+	cases := []struct {
+		name, wantErr string
+		body          map[string]any
+	}{
+		{"workflowId", "target workflow not found", map[string]any{
+			"name": "m-wf", "sourceType": "cron",
+			"sourceConfig": map[string]any{"expr": "0 3 * * *", "tz": "UTC"},
+			"workflowId":   "null"}},
+		{"workspaceId", "target workspace not found", map[string]any{
+			"name": "m-ws", "sourceType": "cron",
+			"sourceConfig": map[string]any{"expr": "0 3 * * *", "tz": "UTC"},
+			"workspaceId":  "null", "prompt": "p"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFlakyTriggerStore()
+			store.getWorkflowErrs = []error{errMalformedUUID, errMalformedUUID, errMalformedUUID}
+			logger := &triggerFaultLogger{}
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			h := NewUserTriggersHandler(store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
+			h.SetLogger(logger)
+			h.SetWorkspaceExistencer(malformedWSExistencer{})
+			g := r.Group("/api/v1/me/triggers")
+			g.Use(func(c *gin.Context) { c.Set("userID", "test-user"); c.Next() })
+			g.POST("", h.UserCreate)
+
+			w := doTriggerRequest(t, r, "POST", "/api/v1/me/triggers", tc.body)
+			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.wantErr)
+			assert.Equal(t, 0, logger.errorCount(), "a malformed body id must not log a 5xx fault")
+		})
+	}
+}
+
+// The production create path (ownership seam wired, PR #2644): a
+// malformed workspaceId whose 22P02 surfaces through ResolveWorkspace
+// answers the target 404, never a logged 5xx.
+type malformedOwnership struct{}
+
+func (malformedOwnership) ResolveWorkspace(_ context.Context, _ string) (*types.WorkspaceMetadata, error) {
+	return nil, fmt.Errorf("resolve: %w", errMalformedUUID)
+}
+
+func (malformedOwnership) CheckOwnership(_ context.Context, _ string, _ *types.WorkspaceMetadata) error {
+	return nil
+}
+
+func TestTriggerCreate_MalformedWorkspaceID_OwnershipSeam_404Not500_2597(t *testing.T) {
+	store := newFlakyTriggerStore()
+	logger := &triggerFaultLogger{}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	h := NewUserTriggersHandler(store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
+	h.SetLogger(logger)
+	h.SetWorkspaceOwnershipAuthorizer(malformedOwnership{})
+	g := r.Group("/api/v1/me/triggers")
+	g.Use(func(c *gin.Context) { c.Set("userID", "test-user"); c.Next() })
+	g.POST("", h.UserCreate)
+
+	w := doTriggerRequest(t, r, "POST", "/api/v1/me/triggers", map[string]any{
+		"name": "m-own", "sourceType": "cron",
+		"sourceConfig": map[string]any{"expr": "0 3 * * *", "tz": "UTC"},
+		"workspaceId":  "null", "prompt": "p"})
+	assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "target workspace not found")
+	assert.Equal(t, 0, logger.errorCount())
 }
