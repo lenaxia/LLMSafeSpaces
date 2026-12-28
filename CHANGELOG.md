@@ -218,7 +218,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `api.config.rateLimiting` Helm block, the `rateLimiting` config
     struct and the `LLMSAFESPACES_RATELIMITING_*` / `LLMSAFESPACES_AUTH_LOCKOUT*`
     env reads are deleted; the instance settings are the single source
-    (schema defaults cover a settings outage). `SchemaVersion` 21 → 22,
+    (schema defaults cover a settings outage). `SchemaVersion` 22 → 23,
     canary twins in lockstep.
 
 - `rotate-kek` no longer overwrites a credential that changes while the

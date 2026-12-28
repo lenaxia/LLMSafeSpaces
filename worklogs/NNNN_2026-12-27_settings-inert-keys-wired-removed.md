@@ -40,7 +40,7 @@ Every Tier-2 instance setting must do what it says. Per `settings-audit/00-summa
   - `email.*` are statically `ReadOnly`. `Set` refuses them with `ErrReadOnly` (→ 409) even without `SetHelmOverrides`. `Seed` skips statically read-only keys.
   - Removed `credentials.autoProvision`, `workspace.defaultSecurityLevel` and `workflows.maxNodeOutputBytes` from the schema and the registry.
   - Rewrote the descriptions of `rateLimiting.defaultLimit` and `windowMinutes`, and of the wired workflows/triggers keys.
-  - Deleted the false email restart comment. `SchemaVersion` 20 → 21 (22 after the rebase over #2548, which took 21), with the canary twins (go/python/ts) updated to match.
+  - Deleted the false email restart comment. `SchemaVersion` 20 → 21 (23 after rebasing over #2548, which took 21, and #2580 (S2), which took 22), with the canary twins (go/python/ts) updated to match.
 - **Engine** (`api/internal/workflows/engine.go`)
   - New `EngineSettings` seam on `Reconciler` and `Scheduler`.
   - `workspaceActivationTimeout` replaces the three `120*time.Second` sites. It falls back to 120s when the seam is nil, the read fails, or the value is ≤0.
