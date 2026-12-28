@@ -271,18 +271,13 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
-  # #2420: workspace pods' build-cache tmpfs CEILING override. The
-  # build-cache emptyDir is MEMORY-backed tmpfs (the disk-backed 8Gi
-  # SizeLimit shape was enforced by kubelet eviction and killed pods
-  # mid-turn), and its SizeLimit is DERIVED min(memoryLimit/4, ceiling)
-  # so cache growth alone can never OOM the pod. This dial overrides the
-  # CEILING only (default 8Gi — the #1758 addendum's bound, kept as the
-  # fleet-wide RAM ceiling); the bound can be LOWERED but never lifted
-  # past the memoryLimit/4 fraction, so the invariant (the build fails
-  # ENOSPC, the pod survives) is not dialable away. Empty keeps the
-  # default. Must parse as a Kubernetes quantity and be positive —
-  # anything else is rejected at controller startup.
-  workspaceBuildCacheSizeLimit: ""
+  # Settings audit S3: ceiling on how long the automatic idle-suspend may
+  # stay deferred once a workspace's idle timeout has passed (busy agent
+  # session, pending board work, or the board answer unavailable). A
+  # deferral older than this suspends anyway; the board resumes the
+  # workspace when it next dispatches. Go duration ("24h", "90m"). Empty
+  # keeps the controller default (24h).
+  idleSuspendMaxDeferral: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag
@@ -755,9 +750,14 @@ workspace:
   # `workspace.defaultStorageClass` instance setting to this value at API
   # boot (SetHelmOverrides). The admin UX will show it disabled with a
   # "Managed by Helm" badge; PUT /admin/settings/workspace.defaultStorageClass
-  # returns 409. When empty (default), the setting stays admin-mutable via
-  # the settings UI/API — falling through to the DB-backed value (schema
-  # default "" = use cluster-default StorageClass).
+  # returns 409. The pin is POLICY, not just a default (settings audit S5):
+  # POST /workspaces with a different `storageClass` returns 422, and when
+  # webhooks.allowedStorageClassNames is unset the chart renders the
+  # admission allow-list to this class (an explicit list must include it,
+  # or the render fails). When empty (default), the setting stays
+  # admin-mutable via the settings UI/API — falling through to the
+  # DB-backed value (schema default "" = use cluster-default StorageClass)
+  # — and a save naming a StorageClass that does not exist returns 422.
   #
   # Set this when the cluster provides a dedicated lower-durability
   # StorageClass for ephemeral workspaces (e.g. Longhorn 2-replica) that
@@ -1355,9 +1355,12 @@ webhooks:
     - "ghcr.io/lenaxia/"
   #
   # allowedStorageClassNames: optional. If non-empty, the
-  # Spec.Storage.StorageClassName must be one of these. Empty means
-  # any StorageClassName is allowed (operator-defined cluster default
-  # always passes; this list constrains user-supplied values).
+  # Spec.Storage.StorageClassName must be one of these on CREATE (and on
+  # an UPDATE that changes it; an unchanged class is grandfathered — the
+  # PVC's class is immutable). Empty StorageClassName (cluster default)
+  # always passes. Unset + workspace.defaultStorageClass pinned → renders
+  # as [<pin>]; unset + no pin → any class allowed. An explicit list
+  # must contain the pin, or the render fails.
   allowedStorageClassNames: []
   #
   # maxWorkspaceStorageGi: maximum requested workspace storage in GiB.

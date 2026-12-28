@@ -1252,3 +1252,38 @@ func TestRegistry_NoDefaultWindowPhantom(t *testing.T) {
 		t.Error("rateLimiting.defaultWindow must not be in the schema")
 	}
 }
+
+// TestInstanceSettings_AutoSuspendDescriptionsAreTruthful pins settings
+// audit S2 (F3, F11): the auto-suspend and TTL keys are copied into a
+// workspace at CREATE and reach existing workspaces only via the admin
+// apply-defaults action — the descriptions must say so (the old copy,
+// "Global auto-suspend", said the opposite) — and the TTL key must say it
+// deletes the workspace volume (the old "Auto-delete after suspend" did not
+// say what is deleted).
+func TestInstanceSettings_AutoSuspendDescriptionsAreTruthful(t *testing.T) {
+	idx := InstanceSettingIndex()
+	const scope = "Default for new workspaces; use Apply defaults for existing ones"
+	for _, key := range []string{
+		"workspace.autoSuspend.enabled",
+		"workspace.autoSuspend.idleTimeoutMinutes",
+		"workspace.ttlDaysAfterSuspended",
+	} {
+		def, ok := idx[key]
+		if !ok {
+			t.Fatalf("%s missing from the schema", key)
+		}
+		if !strings.Contains(def.Description, scope) {
+			t.Errorf("%s description %q must state %q", key, def.Description, scope)
+		}
+		if strings.Contains(strings.ToLower(def.Description), "global") {
+			t.Errorf("%s description %q must not claim to be global", key, def.Description)
+		}
+	}
+	ttl := idx["workspace.ttlDaysAfterSuspended"].Description
+	if !strings.Contains(ttl, "deletes the workspace volume") {
+		t.Errorf("ttlDaysAfterSuspended description %q must state it deletes the workspace volume", ttl)
+	}
+	if !strings.Contains(ttl, "board") {
+		t.Errorf("ttlDaysAfterSuspended description %q must state the pending-board-work hold", ttl)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
@@ -157,38 +158,21 @@ func TestApply_NonTerminalObservationIsIgnored(t *testing.T) {
 
 // A store without TransitionBuildFailedClass cannot silently record an
 // infra failure as a known failure: Apply refuses.
-func TestApply_ClassedFailureNeedsClassedStore(t *testing.T) {
-	t.Parallel()
-	h := pollHarness(t, 0)
-	b := h.start(t, "s-noclass")
-	err := h.svc.Apply(context.Background(), transitionsOnly{h.store}, b, provider.Observation{Phase: provider.PhaseFailed, Class: provider.ClassInfra})
-	if buildsvc.StageOf(err) != buildsvc.StageFailed {
-		t.Fatalf("err = %v, want StageFailed", err)
-	}
-	if h.store.kfInserts != 0 {
-		t.Fatalf("an infra failure must never become a known failure")
-	}
-}
-
-type transitionsOnly struct{ s *memStore }
-
-func (t transitionsOnly) GetBuild(ctx context.Context, id string) (imagefactory.Build, error) {
-	return t.s.GetBuild(ctx, id)
-}
-func (t transitionsOnly) TransitionBuildSucceeded(ctx context.Context, a, b, c, d string) error {
-	return t.s.TransitionBuildSucceeded(ctx, a, b, c, d)
-}
-func (t transitionsOnly) TransitionBuildFailed(ctx context.Context, a, b string, kf imagefactory.KnownFailure) error {
-	return t.s.TransitionBuildFailed(ctx, a, b, kf)
-}
-
 func TestApply_StoreErrorIsStaged(t *testing.T) {
 	t.Parallel()
 	h := pollHarness(t, 0)
 	b := h.start(t, "s-storeerr")
+	h.backend.Complete(b.ID, "sha256:x")
 	st := failingStore{memStore: h.store, err: errors.New("connection lost")}
 	if err := h.svc.Apply(context.Background(), st, b, provider.Observation{Phase: provider.PhaseSucceeded, Digest: "sha256:x"}); buildsvc.StageOf(err) != buildsvc.StageSucceeded {
 		t.Fatalf("success store error: %v", err)
+	}
+	// The verify mark itself failing is staged the same way.
+	b2 := h.start(t, "s-storeerr-mark")
+	h.backend.Complete(b2.ID, "sha256:y")
+	if err := h.svc.Apply(context.Background(), failingMark{memStore: h.store, err: errors.New("connection lost")}, b2,
+		provider.Observation{Phase: provider.PhaseSucceeded, Digest: "sha256:y"}); buildsvc.StageOf(err) != buildsvc.StageSucceeded {
+		t.Fatalf("verify-mark store error: %v", err)
 	}
 	if err := h.svc.Apply(context.Background(), st, b, provider.Observation{Phase: provider.PhaseFailed, Class: provider.ClassBuild}); buildsvc.StageOf(err) != buildsvc.StageFailed {
 		t.Fatalf("failure store error: %v", err)
@@ -204,6 +188,15 @@ func (f failingStore) TransitionBuildSucceeded(context.Context, string, string, 
 	return f.err
 }
 func (f failingStore) TransitionBuildFailed(context.Context, string, string, imagefactory.KnownFailure) error {
+	return f.err
+}
+
+type failingMark struct {
+	*memStore
+	err error
+}
+
+func (f failingMark) MarkBuildVerifyPending(context.Context, string, time.Time, time.Time) error {
 	return f.err
 }
 

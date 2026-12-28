@@ -274,6 +274,7 @@ type Event struct {
 	Error             *Error        `json:"error,omitempty"`
 	InternalSessionID string        `json:"internalSessionId,omitempty"`
 	BoardTurnEnd      *BoardTurnEnd `json:"boardTurnEnd,omitempty"`
+	SessionTurnSeq    int64         `json:"sessionTurnSeq,omitempty"`
 }
 
 type BoardTurnEnd struct {

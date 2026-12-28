@@ -9080,6 +9080,10 @@ paths:
     put:
       tags: [imageFactory]
       summary: Set the platform image-factory config (admin)
+      description: |
+        Informational since the multi-arch contract: every build targets
+        linux/amd64 and linux/arm64 whatever this config says, and a list
+        that drops either is refused with 422.
       operationId: setImageFactoryPlatformConfig
       requestBody:
         required: true
@@ -9105,6 +9109,24 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "422":
+          description: |
+            The list is not a superset of the required platforms
+            (linux/amd64 and linux/arm64). Every factory image is a
+            two-platform index (image-factory design §3.11); builds always
+            target exactly the required platforms, and this config is
+            informational.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  required:
+                    type: array
+                    items:
+                      type: string
   /admin/image-factory/bases:
     get:
       tags: [imageFactory]
@@ -9726,6 +9748,84 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "502":
           description: Workspace unreachable
+  /admin/workspaces/apply-defaults:
+    post:
+      tags: [admin]
+      summary: Apply current workspace defaults to existing workspaces (admin)
+      description: >-
+        Re-stamps the current instance defaults workspace.autoSuspend.enabled,
+        workspace.autoSuspend.idleTimeoutMinutes, workspace.ttlDaysAfterSuspended
+        and workspace.defaultResources.{cpu,cpuLimit,memory,memoryLimit} onto
+        every non-terminal workspace (these settings are otherwise copied at
+        create only). The four resource values are validated together first
+        (maximum >= guaranteed, cluster caps; 422 naming the field, nothing
+        written) and stamped together; a workspace resized per-workspace
+        (PATCH /workspaces/{workspaceId}/resources) keeps its resources, as
+        with Refresh compute, and is counted in resourcesKept.
+        Auto-suspend and TTL take effect on the next controller reconcile;
+        CPU/memory apply at each workspace's next pod start (no pod is
+        restarted). Lowering the TTL makes every workspace already suspended
+        longer than the new value eligible for deletion at once (subject to the
+        pending-board-work hold). Storage class is never rewritten. A partial run is 200 with
+        the per-workspace failures listed; audit insert is best-effort.
+      operationId: adminApplyWorkspaceDefaults
+      responses:
+        "200":
+          description: Defaults applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unchanged, skipped, failed, resourcesKept, applied]
+                properties:
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+                  skipped:
+                    type: integer
+                    description: Terminating, Terminated or deletion-marked workspaces
+                  resourcesKept:
+                    type: integer
+                    description: Workspaces with per-workspace resources (custom-resources annotation) whose CPU/memory were kept; their auto-suspend/TTL were still applied
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      required: [workspaceId, error]
+                      properties:
+                        workspaceId:
+                          type: string
+                        error:
+                          type: string
+                  applied:
+                    type: object
+                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, cpuLimit, memory, memoryLimit]
+                    properties:
+                      autoSuspendEnabled:
+                        type: boolean
+                      idleTimeoutSeconds:
+                        type: integer
+                        format: int64
+                      ttlSecondsAfterSuspended:
+                        type: integer
+                        format: int64
+                      cpu:
+                        type: string
+                      cpuLimit:
+                        type: string
+                      memory:
+                        type: string
+                      memoryLimit:
+                        type: string
+        "404":
+          description: Not an admin (AdminGuard hides admin routes)
+        "422":
+          description: The instance resource defaults are invalid (maximum below guaranteed, or over a cluster cap); nothing was written
+        "500":
+          description: Settings unreadable or workspace list failed; nothing was written
+        "503":
+          description: Instance settings or workspace service unavailable
   /admin/workspaces/{workspaceId}/sessions/{sessionId}/force-abort:
     post:
       tags: [admin]

@@ -16,6 +16,7 @@ export const TURN_OUTCOMES: readonly TurnOutcome[] = [
   { code: "aborted", label: "Stopped", hint: "You stopped this turn. Send a message to continue." },
   { code: "aborted_system", label: "Interrupted by a platform restart", hint: "This was not your action. Send \"continue\" to resume." },
   { code: "interrupted_awaiting_input", label: "Interrupted while waiting for your answer", hint: "Answer the question above to resume." },
+  { code: "provider_policy_refusal", label: "The provider refused this request", hint: "The model's provider declined this request under its usage policy, and sending it again will be refused the same way. Switch to a different model or start a new session." },
 ];
 
 // An unknown code (a newer backend) still renders as a failure, never as

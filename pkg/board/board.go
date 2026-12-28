@@ -369,6 +369,19 @@ type EngineConfig struct {
 	// above a healthy acquire, comfortably below leaving an operator
 	// with a silently wedged board engine.
 	NudgeAcquireTimeout time.Duration
+	// EventWaitMax bounds ONE declared event-wait's hold
+	// (event_wait_hold.go — the 2026-12-27 typed-wait incident): while
+	// a claimed in_progress row carries an ACTIVE board_wait
+	// {waitOn:'event'} younger than this bound, a lease-due sweep
+	// renews it in place and it never reaches the ladder (no
+	// heartbeat-lapse arm, no sentinel, no wedge, no stuck_turn). The
+	// condition grammar carries no deadline, so this is THE deadline:
+	// past it the next lease-due sweep escalates the owner question
+	// (pending_origin=stuck_turn, the claim HELD, a "wait expired"
+	// reason naming the declared prose and the bound). The wait's age
+	// keys on the wait_declared audit row's timestamp. Default 24h
+	// (EventWaitMaxDefault); <=0 clamps to the default at use.
+	EventWaitMax time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747

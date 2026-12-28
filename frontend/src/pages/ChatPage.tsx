@@ -648,6 +648,9 @@ export function ChatPage() {
   // #1760: live agent_restarted toast payload (from the SSE platform
   // event); the chat-load banner reads status.supervisor.lastAgentRestart.
   const [agentRestarted, setAgentRestarted] = useState<AgentRestartEvent | null>(null);
+  // Design 0081 §3A: the server refused a stop aimed at a turn that had
+  // already ended (409 stale_turn) — say so instead of stopping the next.
+  const [stopNotice, setStopNotice] = useState<string | null>(null);
 
   // Reset per-session state on session change. Keyed on workspaceId
   // TOO (#1760 r3): agentRestarted (and agentDied) are workspace-scoped
@@ -1449,6 +1452,15 @@ export function ChatPage() {
         <AgentRestartBanner restart={agentRestarted ?? status?.supervisor?.lastAgentRestart} />
       )}
 
+      {isReady && stopNotice && (
+        <div data-testid="stop-stale-notice" className="flex items-center gap-2 border-b border-muted px-4 py-2 text-xs text-muted-foreground">
+          <span>{stopNotice}</span>
+          <button className="ml-auto shrink-0 underline hover:no-underline" onClick={() => setStopNotice(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
 
       {isReady && agentDied && (
         <div role="alert" className="flex items-center gap-2 border-b border-yellow-200 bg-yellow-50 px-4 py-2 text-xs text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">
@@ -1592,7 +1604,19 @@ export function ChatPage() {
             onSend={handleSend}
             onAbort={() => {
               if (workspaceId && sessionId) {
-                workspacesApi.abortSession(workspaceId, sessionId);
+                // Design 0081 §3A: the stop carries the turn this view
+                // shows in flight; the server stops only THAT turn and
+                // refuses (409) when it already ended — a stale view can
+                // never stop the next turn.
+                const precondition = foldSaysViewedBusy && foldViewedSession
+                  ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+                  : undefined;
+                setStopNotice(null);
+                Promise.resolve(workspacesApi.abortSession(workspaceId, sessionId, precondition)).catch((err: unknown) => {
+                  if (err instanceof ApiClientError && err.status === 409) {
+                    setStopNotice("That turn had already finished, so nothing was stopped. Press Stop again to stop the current turn.");
+                  }
+                });
               }
               void queue.clearAll();
             }}

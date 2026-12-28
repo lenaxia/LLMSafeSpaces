@@ -110,7 +110,7 @@ func AttachTurnFailure(m Message, verbatim string) Message {
 	if !IsZeroPartAssistant(m) {
 		return m
 	}
-	code := ErrCodeProviderError
+	code := ProviderFailureCode("", verbatim)
 	if !hasNonWhitespace(verbatim) {
 		code = ErrCodeEmptyCompletion
 	}
@@ -130,6 +130,7 @@ var TurnOutcomeCodes = []string{
 	ErrCodeAborted,
 	ErrCodeAbortedSystem,
 	ErrCodeInterruptedAwaitingInput,
+	ErrCodeProviderPolicyRefusal,
 }
 
 // IsTurnOutcomeCode reports whether code is in the closed vocabulary.
@@ -173,6 +174,6 @@ func AttachPartialTurnFailure(m Message, verbatim string) Message {
 	if hasNonWhitespace(verbatim) {
 		reason = verbatim
 	}
-	m.Error = &Error{Code: ErrCodeProviderError, Message: reason}
+	m.Error = &Error{Code: ProviderFailureCode("", reason), Message: reason}
 	return m
 }

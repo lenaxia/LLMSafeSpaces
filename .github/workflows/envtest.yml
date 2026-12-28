@@ -24,6 +24,8 @@ on:
       - 'controller/internal/webhooks/**'
       - 'controller/internal/workspace/**'
       - 'controller/internal/controller/**'
+      - 'api/internal/services/workspace/**'
+      - 'pkg/kubernetes/**'
       - '.github/workflows/envtest.yml'
   schedule:
     # Nightly at 04:00 UTC — catches upstream envtest binary regressions.
@@ -138,3 +140,16 @@ jobs:
       # comments teach.
       - name: Run envtest workspace lifecycle (CRD-skew) tests
         run: go test -timeout 600s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestLifecycle -v
+
+      # Settings audit S2 / F2 (tsk-gusty-shanty-upholds): an admin's
+      # workspace.autoSuspend.enabled=false must survive the wire and the
+      # CRD's structural `default: true` — a REAL apiserver behavior no
+      # fake client models. API half: CreateWorkspace + apply-defaults
+      # through the production pkg/kubernetes client read back false.
+      # Controller half: the stored enabled:false is never idle-suspended
+      # (with an enabled control arm). Born-red on pre-fix main (omitempty).
+      - name: Run envtest auto-suspend (API path) tests
+        run: go test -timeout 300s -race -tags envtest ./api/internal/services/workspace/ -run 'TestEnvtestAPIAutoSuspend|TestEnvtestAPIApplyDefaults' -v
+
+      - name: Run envtest auto-suspend (controller) tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
