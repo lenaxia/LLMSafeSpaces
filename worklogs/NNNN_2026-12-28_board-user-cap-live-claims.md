@@ -40,7 +40,7 @@ The cap gates admission of new work (the drive's mint and task_start). A bounce 
 
 - `TestClaimCap_ParkedAndLapsedRowsDoNotHoldSeats` (integration): with cap 2, workspace A holds one park and one lapsed lease, and a ready story in workspace B is claimed. Pre-fix: ErrNoCandidate.
 - `TestWaitingOn_NamesDraftAndPausedEpicsNotTheCap` (integration): with the cap saturated, draft and paused epic rows read `epic_draft`/`epic_paused` on both the single read and the list read.
-- `TestTaskWaitingGate_NamesTheStructuralGate`, `TestConcurrencyWaiting_NamesTheCapAndItsNumbers`, `TestClaimCap_UsesTheSlotOccupancyPredicate` (unit).
+- `TestTaskWaitingGate_NamesTheStructuralGate`, `TestConcurrencyWaiting_NamesTheCapAndItsNumbers`, `TestClaimCapCensus_UsesTheSlotOccupancyPredicate` (unit).
 - Backpressure.test.tsx: the gate badge and the concurrency badge's title.
 
 ## Operational follow-up
