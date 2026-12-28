@@ -2321,14 +2321,9 @@ edges:
 </span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>  }
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>}
 </span></code></pre></div></p>
-<p>Body: <code>{workflow: {name: "chapter-pass", targetWorkspaceId: "&lt;this
-workspace&gt;", specYaml: "&lt;the YAML above&gt;", inputSchema: &lt;the schema&gt;}}</code>.</p>
+<p>Body: <code>{workflow: {name: "chapter-pass", targetWorkspaceId: "&lt;this workspace&gt;", specYaml: "&lt;the YAML above&gt;", inputSchema: &lt;the schema&gt;}}</code>.</p>
 <h2 id="the-wiring-manual">The wiring — manual<a class="headerlink" href="#the-wiring-manual" title="Permanent link">&para;</a></h2>
-<p><code>sh kind=shell
-workflow_run {id: "&lt;the workflow id&gt;",
-  input: {outline_path: "/workspace/book/outline.md", chapter: 7,
-          target_words: 2500, band_low: 2200, band_high: 2800,
-          draft_path: "/workspace/book/manuscript/chapter-7.md"}}</code></p>
+<p><code>sh kind=shell workflow_run {id: "&lt;the workflow id&gt;", input: {outline_path: "/workspace/book/outline.md", chapter: 7, target_words: 2500, band_low: 2200, band_high: 2800, draft_path: "/workspace/book/manuscript/chapter-7.md"}}</code></p>
 <p>A run appears immediately; <code>workflow_runs {id}</code> shows
 running/succeeded/failed with per-node detail.</p>
 <h2 id="the-traps-this-example-teaches">The traps this example teaches<a class="headerlink" href="#the-traps-this-example-teaches" title="Permanent link">&para;</a></h2>

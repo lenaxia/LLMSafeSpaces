@@ -2218,28 +2218,7 @@ writes.</p>
 <p>The outcome: a cleaned quarterly dataset feeding a churn report built ON the
 cleaned data. The report story DEPENDS on the cleaning story — an edge, not
 a hope. <code>plan-q3.json</code>:</p>
-<p><code>``json kind=board-payload op=import_plan
-{
-  "epic": {
-    "title": "Q3 churn picture — clean data, then report",
-    "outcome": "A churn report the team can cite, built on a cleaned Q3 dataset whose row arithmetic reconciles."
-  },
-  "tasks": [
-    {
-      "key": "clean",
-      "title": "Clean the Q3 signup + events extracts",
-      "description": "## Input\n\n</code>data/raw/q3/<code>— the two extracts and their field notes.\n\n## Output\n\n</code>data/clean/q3.parquet<code>+</code>data/clean/q3-reconciliation.md<code>(typed fields documented; anomalies flagged, never dropped; rows in = rows out + accounted).\n\nThe downstream report story consumes this output — the reconciliation doc IS its data dictionary.",
-      "tags": ["data"],
-      "acceptanceCriteria": [
-        {"text": "Every output field typed and documented in the reconciliation doc."},
-        {"text": "Row arithmetic shown and re-addable: rows in = rows out + accounted (duplicates listed per cause)."},
-        {"text": "Flag columns present with per-flag counts in the reconciliation table."}
-      ]
-    },
-    {
-      "key": "report",
-      "title": "Q3 churn report on the cleaned dataset",
-      "description": "## Depends on\n\nThe</code>clean<code>story's output (</code>data/clean/q3.parquet<code>+ its reconciliation doc as the data dictionary) — read the reconciliation doc before touching the data.\n\n## Deliverable\n\n</code>reports/q3-churn.md<code>: churn definition stated, each hypothesis tested with its method named, findings ranked by effect size strongest-first, charts as standalone files in</code>reports/q3-churn/`.",
+<p><code>``json kind=board-payload op=import_plan { "epic": { "title": "Q3 churn picture — clean data, then report", "outcome": "A churn report the team can cite, built on a cleaned Q3 dataset whose row arithmetic reconciles." }, "tasks": [ { "key": "clean", "title": "Clean the Q3 signup + events extracts", "description": "## Input\n\n</code>data/raw/q3/<code>— the two extracts and their field notes.\n\n## Output\n\n</code>data/clean/q3.parquet<code>+</code>data/clean/q3-reconciliation.md<code>(typed fields documented; anomalies flagged, never dropped; rows in = rows out + accounted).\n\nThe downstream report story consumes this output — the reconciliation doc IS its data dictionary.", "tags": ["data"], "acceptanceCriteria": [ {"text": "Every output field typed and documented in the reconciliation doc."}, {"text": "Row arithmetic shown and re-addable: rows in = rows out + accounted (duplicates listed per cause)."}, {"text": "Flag columns present with per-flag counts in the reconciliation table."} ] }, { "key": "report", "title": "Q3 churn report on the cleaned dataset", "description": "## Depends on\n\nThe</code>clean<code>story's output (</code>data/clean/q3.parquet<code>+ its reconciliation doc as the data dictionary) — read the reconciliation doc before touching the data.\n\n## Deliverable\n\n</code>reports/q3-churn.md<code>: churn definition stated, each hypothesis tested with its method named, findings ranked by effect size strongest-first, charts as standalone files in</code>reports/q3-churn/`.",
       "tags": ["analytics"],
       "acceptanceCriteria": [
         {"text": "Churn definition stated in the report and consistent with the cleaned dataset's flags."},
@@ -2260,8 +2239,7 @@ a hope. <code>plan-q3.json</code>:</p>
 warnings, and the initial ready set (<code>clean</code> — <code>report</code> is blocked). SHOW
 the render to the user — it is the plan-approval moment; write only after
 approval:</p>
-<p><code>sh kind=shell
-board_import_plan {projectId: "prj-…", planFile: "plan-q3.json"}</code></p>
+<p><code>sh kind=shell board_import_plan {projectId: "prj-…", planFile: "plan-q3.json"}</code></p>
 <p>All-or-nothing: both stories plus the edge land in one write (the planFile
 is consumed). The edge means the engine will not feed <code>report</code> to a worker
 until <code>clean</code> is done — the prerequisite is structural, not a charter

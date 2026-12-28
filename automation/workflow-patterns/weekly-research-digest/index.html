@@ -2228,22 +2228,22 @@ nodes:
         import datetime, os
         MARKER = "/workspace/research-markers/digest-week.txt"
         NOTES = "/workspace/notes"</p>
-<div class="language-text highlight"><pre><span></span><code>    def handler(input):
-        recv = str(input.get("received_at", ""))[:10]
-        y, w, _ = datetime.date.fromisoformat(recv).isocalendar()
-        week = "%d-W%02d" % (y, w)
-        try:
-            with open(MARKER) as f:
-                if f.read() == week:
-                    return {"ready": False, "week": week, "reason": "digest already sent"}
-        except OSError:
-            pass
-        os.makedirs(os.path.dirname(MARKER), exist_ok=True)
-        with open(MARKER, "w") as f:
-            f.write(week)   # at-most-once per week; the tradeoff is stated in idempotency-and-gates.md
-        titles = sorted(fn for fn in os.listdir(NOTES) if fn.endswith(".md")) if os.path.isdir(NOTES) else []
-        return {"ready": True, "week": week, "notes": titles}
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>    def handler(input):
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>        recv = str(input.get("received_at", ""))[:10]
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>        y, w, _ = datetime.date.fromisoformat(recv).isocalendar()
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>        week = "%d-W%02d" % (y, w)
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        try:
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>            with open(MARKER) as f:
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>                if f.read() == week:
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>                    return {"ready": False, "week": week, "reason": "digest already sent"}
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>        except OSError:
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>            pass
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>        os.makedirs(os.path.dirname(MARKER), exist_ok=True)
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>        with open(MARKER, "w") as f:
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>            f.write(week)   # at-most-once per week; the tradeoff is stated in idempotency-and-gates.md
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>        titles = sorted(fn for fn in os.listdir(NOTES) if fn.endswith(".md")) if os.path.isdir(NOTES) else []
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>        return {"ready": True, "week": week, "notes": titles}
+</span></code></pre></div>
 <ul>
 <li>id: route
     type: condition
@@ -2270,17 +2270,11 @@ edges:</li>
 <li>{source: gate, target: route}</li>
 <li>{source: route, target: digest, sourceHandle: ready}</li>
 <li>{source: route, target: skip, sourceHandle: otherwise}
-<code _name: _weekly-research-digest_ _wzxhzdk:12_ _wzxhzdk:13_ specYaml: targetWorkspaceId: workflow:>``
-
-Body:</code>}<code>. No</code>inputSchema<code>here — the cron fire's input is the envelope, and schema enforcement does
-not apply to envelope fires (see</code>inputschema-gotchas.md`).
+<code _name: _weekly-research-digest_ _wzxhzdk:12_ _wzxhzdk:13_ specYaml: targetWorkspaceId: workflow:>``  Body:</code>}<code>. No</code>inputSchema<code>here — the cron fire's input is the envelope, and schema enforcement does not apply to envelope fires (see</code>inputschema-gotchas.md`).
 </li>
 </ul>
 <h2 id="the-wiring-cron">The wiring — cron<a class="headerlink" href="#the-wiring-cron" title="Permanent link">&para;</a></h2>
-<p><code>sh kind=shell
-trigger_create {trigger: {name: "weekly-research-digest",
-  sourceType: "cron", sourceConfig: {expr: "0 9 * * 1", tz: "UTC"},
-  workflowId: "&lt;the workflow id — camelCase field name&gt;"}}</code></p>
+<p><code>sh kind=shell trigger_create {trigger: {name: "weekly-research-digest", sourceType: "cron", sourceConfig: {expr: "0 9 * * 1", tz: "UTC"}, workflowId: "&lt;the workflow id — camelCase field name&gt;"}}</code></p>
 <p>A new trigger does NOT fire immediately — scheduling starts at the next
 occurrence. Each fire's run input is the envelope
 <code>{source, received_at, headers, body}</code> — the gate reads <code>received_at</code> to

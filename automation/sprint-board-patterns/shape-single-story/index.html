@@ -2233,17 +2233,7 @@ verify one artifact cleanly, and muddles verifying three.</p>
 <h2 id="the-flat-create-no-plan-needed">The flat create (no plan needed)<a class="headerlink" href="#the-flat-create-no-plan-needed" title="Permanent link">&para;</a></h2>
 <p>A single story rides <code>board_create_story</code>'s flat bodyFile — no
 <code>board_import_plan</code> ceremony. <code>story-single.json</code>:</p>
-<p><code>json kind=board-payload op=create_task
-{
-  "title": "Add a --dry-run flag to the import script",
-  "description": "## Background\n\n`scripts/import.py` writes rows on first pass; a typo in the column map means re-running the cleanup afterwards. A dry-run mode that parses and validates without writing would have caught yesterday's bad map before any row landed.\n\n## Scope\n\n- `--dry-run` parses the input, validates the column map, prints the row count it WOULD write per table, writes nothing.\n- Exit code 0 with the summary on stdout; a validation problem exits non-zero with the offending column named.\n\n## Deliverable\n\nThe flag in `scripts/import.py`, plus tests covering the writes-nothing path and the bad-map path.",
-  "tags": ["tooling"],
-  "acceptanceCriteria": [
-    {"text": "Running with --dry-run writes zero rows (the test asserts the target tables are unchanged)."},
-    {"text": "A bad column map under --dry-run exits non-zero and names the offending column in stderr."},
-    {"text": "The suite passes with the two new tests included."}
-  ]
-}</code></p>
+<p><code>json kind=board-payload op=create_task { "title": "Add a --dry-run flag to the import script", "description": "## Background\n\n`scripts/import.py` writes rows on first pass; a typo in the column map means re-running the cleanup afterwards. A dry-run mode that parses and validates without writing would have caught yesterday's bad map before any row landed.\n\n## Scope\n\n- `--dry-run` parses the input, validates the column map, prints the row count it WOULD write per table, writes nothing.\n- Exit code 0 with the summary on stdout; a validation problem exits non-zero with the offending column named.\n\n## Deliverable\n\nThe flag in `scripts/import.py`, plus tests covering the writes-nothing path and the bad-map path.", "tags": ["tooling"], "acceptanceCriteria": [ {"text": "Running with --dry-run writes zero rows (the test asserts the target tables are unchanged)."}, {"text": "A bad column map under --dry-run exits non-zero and names the offending column in stderr."}, {"text": "The suite passes with the two new tests included."} ] }</code></p>
 <p><code>board_validate_file</code> (op <code>create_task</code>), then <code>board_create_story</code>
 <code>{epicId, bodyFile}</code> — done. One story, one artifact, one review.</p>
 <h2 id="drive-it">Drive it<a class="headerlink" href="#drive-it" title="Permanent link">&para;</a></h2>

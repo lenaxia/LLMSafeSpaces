@@ -2412,8 +2412,7 @@ while <code>get_state</code> kept reporting <code>isStreaming:true</code>):</p>
   on the longest-quiet BUSY session; 0 when unknown (fails toward
   silence — the D6 gate reads 0 as "no evidence", never "alert").</li>
 </ul>
-<p>Parity targets are agentd's own shapes: <code>[]SessionInfo{ID, Title,
-Status, Tokens, Model, ContextUsed}</code> and
+<p>Parity targets are agentd's own shapes: <code>[]SessionInfo{ID, Title, Status, Tokens, Model, ContextUsed}</code> and
 <code>OldestBusySeconds</code>/<code>BusyAges</code>/<code>LastProgressSeconds</code>
 (<code>pkg/agentd/types.go</code>).</p>
 <h2 id="wedge-kill-restart-1632-agentz-semantics-moved-in-pod">Wedge, kill, restart (#1632 agentz semantics, moved in-pod)<a class="headerlink" href="#wedge-kill-restart-1632-agentz-semantics-moved-in-pod" title="Permanent link">&para;</a></h2>

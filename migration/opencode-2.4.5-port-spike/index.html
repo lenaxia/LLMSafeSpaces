@@ -2342,8 +2342,7 @@ HTTP status (the analysis's predicted "GET /session 404s → loud failure" is
 wrong — the failure is a JSON decode error on a 200). The dual-stack version
 check must probe <code>GET /api/info</code> (<code>{"version":"2.4.5",…}</code>, 200 JSON) — or detect
 content-type <code>text/html</code> on a route that must be JSON. <code>local/opencode-binary-contract.sh</code>'s
-B1 leg needs a 2.x variant for the same reason (its readiness loop polls <code>GET
-/session</code>, which happily 200s forever on 2.x).</p>
+B1 leg needs a 2.x variant for the same reason (its readiness loop polls <code>GET /session</code>, which happily 200s forever on 2.x).</p>
 <h2 id="2-sse-stream-the-real-envelope">2. SSE stream — the real envelope<a class="headerlink" href="#2-sse-stream-the-real-envelope" title="Permanent link">&para;</a></h2>
 <p><code>GET /api/event</code> (and <code>?types=a&amp;types=b</code> — <strong>repeated query params</strong>, the
 comma-joined form filters nothing):</p>
@@ -2434,8 +2433,7 @@ comma-joined form filters nothing):</p>
 <li><code>GET /api/session/{id}</code>: malformed id → 400; well-formed missing → <strong>404 JSON</strong>
   (not the SPA shell — the catch-all only fills non-<code>/api</code> paths).</li>
 <li><code>POST /api/session/{id}/prompt {id?, text, delivery?: "steer"\|"queue", resume?: false}</code>
-  → <code>200 {data: inbox item}</code> — <code>{id: msg_…, sessionID, time, type: "user",
-  payload: {text}, delivery}</code>. <strong>The prompt <code>id</code> MUST be <code>msg_</code>-prefixed</strong>
+  → <code>200 {data: inbox item}</code> — <code>{id: msg_…, sessionID, time, type: "user", payload: {text}, delivery}</code>. <strong>The prompt <code>id</code> MUST be <code>msg_</code>-prefixed</strong>
   (<code>400 Expected a string starting with "msg_"</code>). Same id re-POST → the original
   item, no second turn. <strong>Cross-session reuse → 409 <code>ConflictError</code></strong> with a
   <code>resource</code> field.</li>
@@ -2456,8 +2454,7 @@ comma-joined form filters nothing):</p>
 <li><code>PATCH /api/session/{id} {title}</code> → 204.</li>
 <li><code>POST /api/session/{id}/interrupt</code>: idle → <strong>200 <code>{"interrupted":false}</code></strong>;
   mid-turn → <strong>200 <code>{"interrupted":true}</code></strong> (NOT 204 — disproves the analysis).
-  Mid-turn interrupt leaves <code>outcome: "interrupted"</code>, assistant <code>finish:
-  "error"</code>, an <code>idle</code> item with <code>outcome: "interrupted"</code>, and events
+  Mid-turn interrupt leaves <code>outcome: "interrupted"</code>, assistant <code>finish: "error"</code>, an <code>idle</code> item with <code>outcome: "interrupted"</code>, and events
   <code>session.tool.failed</code> + <code>session.step.failed</code> + <code>session.execution.interrupted</code>.</li>
 <li><code>POST /api/session/{id}/compact {}</code> → <code>200 {data: inbox item type:"compaction"}</code>
   — compaction is an inbox entry; events <code>session.compaction.started</code> →
@@ -2495,27 +2492,22 @@ The store tool part's <code>time</code> anchor is PART-level (sibling of <code>s
 <h2 id="5-ask-surfaces-deny-bound-pendingcoupling-input">5. Ask surfaces (deny bound + pendingCoupling input)<a class="headerlink" href="#5-ask-surfaces-deny-bound-pendingcoupling-input" title="Permanent link">&para;</a></h2>
 <p><strong>Permission</strong> (<code>GET /api/session/{sid}/permission</code>, global
 <code>/api/permission/request</code>): pending request shape
-<code>{id: per_…, sessionID, action: "read", resources: [".env"], save: ["*"],
-metadata: {}, source: {type: "tool", messageID, id: callID}, message?}</code> —
+<code>{id: per_…, sessionID, action: "read", resources: [".env"], save: ["*"], metadata: {}, source: {type: "tool", messageID, id: callID}, message?}</code> —
 resources are <strong>relative paths</strong>, and V1's <code>patterns</code>→<code>resources</code>,
 <code>permission</code>→<code>action</code>, <code>always</code>→<code>save</code>. Reply:
 <code>POST /api/session/{sid}/permission/{requestID}/reply {decision: "once"|"always"|"reject", message?}</code>
 → <strong>204</strong> (V1's <code>reply</code> key renamed <code>decision</code>; values identical). Events:
 <code>permission.asked</code> (durable), <code>permission.replied</code> (ephemeral).</p>
 <p><strong>Forms</strong> (replace <code>/question</code>): <code>GET /api/session/{sid}/form</code> → pending
-<code>{id: frm_…, sessionID, title, metadata: {kind, tool: {messageID, id}},
-fields: [{key: "q0", title, description, type: "string", options:
-[{value, label, description}], custom: true}]}</code> — <strong>fields are keyed by <code>key</code>,
+<code>{id: frm_…, sessionID, title, metadata: {kind, tool: {messageID, id}}, fields: [{key: "q0", title, description, type: "string", options: [{value, label, description}], custom: true}]}</code> — <strong>fields are keyed by <code>key</code>,
 not <code>id</code></strong>. Reply: <code>POST …/form/{formID}/reply {answer: {&lt;fieldKey&gt;: &lt;value&gt;}}</code>
 → <strong>204</strong>; the pending form vanishes from the list. Events: <code>form.created</code>
 (durable), <code>form.replied</code> (ephemeral). The question tool's model-facing input
-is now <code>{questions: [{question, header, options: [{label, description}],
-multiple?}]}</code> (options are objects; V1 replies were <code>answers: string[][]</code>).</p>
+is now <code>{questions: [{question, header, options: [{label, description}], multiple?}]}</code> (options are objects; V1 replies were <code>answers: string[][]</code>).</p>
 <h2 id="6-config-provider-surface">6. Config + provider surface<a class="headerlink" href="#6-config-provider-surface" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The legacy <code>provider</code> (singular) config key <strong>still loads</strong> — 2.x normalizes
-  it to <code>providers</code> with <code>{package: "aisdk:@ai-sdk/openai-compatible",
-  settings, models}</code> and the string <code>model: "mock/mockmodel"</code> to the object
+  it to <code>providers</code> with <code>{package: "aisdk:@ai-sdk/openai-compatible", settings, models}</code> and the string <code>model: "mock/mockmodel"</code> to the object
   <code>{"providerID":"mock","model":"mockmodel"}</code>. <code>GET /api/config</code> returns the
   <strong>normalized documents</strong> (a list of sources: every config file + dir).
   AgentConfigWriter output survives as-is; the config schema diff (analysis
@@ -2566,8 +2558,7 @@ inbox item.</p>
 <li><code>client.go</code>/<code>loopback.go</code> route table: every V1 route in §1 → its <code>/api/*</code>
    replacement; version probe via <code>GET /api/info</code>; HTML-on-a-JSON-route as a
    hard classification error.</li>
-<li>Wire envelope: <code>data:</code>-only parse survives; <code>{id, created, type, location,
-   data, durable}</code> struct; the taxonomy table (35 → 102 map entries: the
+<li>Wire envelope: <code>data:</code>-only parse survives; <code>{id, created, type, location, data, durable}</code> struct; the taxonomy table (35 → 102 map entries: the
    spec's 101-type filter enum plus server.connected) + rename map (§2);
    <code>wire.IsKnownEventType</code> + repolint literal table re-pin.</li>
 <li>Inbox semantics for Send: <code>POST /prompt</code> flat body; per-prompt model

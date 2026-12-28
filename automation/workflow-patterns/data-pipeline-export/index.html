@@ -2229,33 +2229,33 @@ nodes:
       language: python
       handler: |
         import csv, datetime, json, os</p>
-<div class="language-text highlight"><pre><span></span><code>    def handler(input):
-        limits = json.loads(input["body"])          # http output: {status, headers, body(str), duration_ms}
-        max_rate = float(limits["max_anomaly_rate"])
-        day = datetime.date.fromisoformat(str(input["headers"].get("X-Config-Day", ""))[:10] or datetime.date.today().isoformat())
-        raw_dir = "/workspace/data/raw/%s" % day.isoformat()
-        rows = list(csv.DictReader(open(raw_dir + "/readings.csv", newline="")))
-        seen, out, flagged = set(), [], 0
-        for r in rows:
-            key = (r["sensor_id"], r["ts"])
-            if key in seen:
-                continue                              # exact duplicates dropped, counted
-            seen.add(key)
-            try:
-                v = float(r["temp_f"])
-            except ValueError:
-                flagged += 1
-                continue                              # unparseable rows flagged by count in the summary
-            out.append({"sensor_id": r["sensor_id"], "ts": r["ts"], "temp_c": round((v - 32) / 1.8, 3)})
-        clean_path = "/workspace/data/clean/%s.parquet" % day.isoformat()
-        os.makedirs(os.path.dirname(clean_path), exist_ok=True)
-        with open(clean_path.replace(".parquet", ".json"), "w") as f:   # stand-in writer for the worked example
-            json.dump(out, f)
-        rate = flagged / max(len(rows), 1)
-        return {"day": day.isoformat(), "rows_in": len(rows), "rows_out": len(out),
-                "flagged": flagged, "anomaly_rate": rate, "max_rate": max_rate,
-                "clean_path": clean_path}
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>    def handler(input):
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>        limits = json.loads(input["body"])          # http output: {status, headers, body(str), duration_ms}
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>        max_rate = float(limits["max_anomaly_rate"])
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>        day = datetime.date.fromisoformat(str(input["headers"].get("X-Config-Day", ""))[:10] or datetime.date.today().isoformat())
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        raw_dir = "/workspace/data/raw/%s" % day.isoformat()
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>        rows = list(csv.DictReader(open(raw_dir + "/readings.csv", newline="")))
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        seen, out, flagged = set(), [], 0
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        for r in rows:
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>            key = (r["sensor_id"], r["ts"])
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>            if key in seen:
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>                continue                              # exact duplicates dropped, counted
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>            seen.add(key)
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>            try:
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>                v = float(r["temp_f"])
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>            except ValueError:
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>                flagged += 1
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>                continue                              # unparseable rows flagged by count in the summary
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>            out.append({"sensor_id": r["sensor_id"], "ts": r["ts"], "temp_c": round((v - 32) / 1.8, 3)})
+</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>        clean_path = "/workspace/data/clean/%s.parquet" % day.isoformat()
+</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>        os.makedirs(os.path.dirname(clean_path), exist_ok=True)
+</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>        with open(clean_path.replace(".parquet", ".json"), "w") as f:   # stand-in writer for the worked example
+</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>            json.dump(out, f)
+</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a>        rate = flagged / max(len(rows), 1)
+</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a>        return {"day": day.isoformat(), "rows_in": len(rows), "rows_out": len(out),
+</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>                "flagged": flagged, "anomaly_rate": rate, "max_rate": max_rate,
+</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a>                "clean_path": clean_path}
+</span></code></pre></div>
 <ul>
 <li>id: route
     type: condition
@@ -2282,16 +2282,11 @@ edges:</li>
 <li>{source: clean, target: route}</li>
 <li>{source: route, target: escalate, sourceHandle: over}</li>
 <li>{source: route, target: publish, sourceHandle: otherwise}
-<code _name: _nightly-clean_ _wzxhzdk:6_ _wzxhzdk:7_ specYaml: targetWorkspaceId: workflow:>``
-
-Body:</code>`.
+<code _name: _nightly-clean_ _wzxhzdk:6_ _wzxhzdk:7_ specYaml: targetWorkspaceId: workflow:>``  Body:</code>`.
 }</li>
 </ul>
 <h2 id="the-wiring-cron">The wiring — cron<a class="headerlink" href="#the-wiring-cron" title="Permanent link">&para;</a></h2>
-<p><code>sh kind=shell
-trigger_create {trigger: {name: "nightly-clean",
-  sourceType: "cron", sourceConfig: {expr: "30 3 * * *", tz: "UTC"},
-  workflowId: "&lt;the workflow id&gt;"}}</code></p>
+<p><code>sh kind=shell trigger_create {trigger: {name: "nightly-clean", sourceType: "cron", sourceConfig: {expr: "30 3 * * *", tz: "UTC"}, workflowId: "&lt;the workflow id&gt;"}}</code></p>
 <p>The run input is the fire envelope; here nothing reads it (the cleaning
 node derives the day itself), so the http node leads and the envelope is
 simply not consumed.</p>

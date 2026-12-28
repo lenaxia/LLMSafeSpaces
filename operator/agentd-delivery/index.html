@@ -2776,12 +2776,10 @@ version surfaces make it human-readable and alertable.</p>
    new agentd at its next natural pod recreation (compute refresh,
    suspend/resume). The skew alert persists until then; that is the
    posture working as designed.</li>
-<li><strong>Polite fleet roll</strong>: set <code>controller.agentdDelivery.updatePolicy:
-   Rolling</code> (Helm, instance-wide) or patch a single workspace — pods
+<li><strong>Polite fleet roll</strong>: set <code>controller.agentdDelivery.updatePolicy: Rolling</code> (Helm, instance-wide) or patch a single workspace — pods
    recreate on drift through the #761 session drain (deferred behind
    busy sessions).</li>
-<li><strong>Immediate (security-critical)</strong>: <code>kubectl patch workspace &lt;name&gt;
-   --type=merge -p '{"spec":{"agentdDelivery":{"forceRoll":true}}}'</code> —
+<li><strong>Immediate (security-critical)</strong>: <code>kubectl patch workspace &lt;name&gt; --type=merge -p '{"spec":{"agentdDelivery":{"forceRoll":true}}}'</code> —
    roll NOW, drain bypassed; clear the flag after use.</li>
 </ol>
 <p>After any roll, confirm convergence: the <code>AgentdVersionStale</code> condition

@@ -2267,9 +2267,7 @@ the mark site.</p>
 <h2 id="event-identity-dedup-for-webhooks">Event-identity dedup for webhooks<a class="headerlink" href="#event-identity-dedup-for-webhooks" title="Permanent link">&para;</a></h2>
 <p>Key the marker on the EVENT's own identity — an <code>event_id</code>/<code>incident_id</code>
 field in the payload — not on wall-clock time:</p>
-<p><code>python kind=gate-script
-event_id = str(input["body"].get("event_id", ""))
-marker = os.path.join(MARKER_DIR, "evt-" + re.sub(r"[^A-Za-z0-9_-]", "_", event_id) + ".txt")</code></p>
+<p><code>python kind=gate-script event_id = str(input["body"].get("event_id", "")) marker = os.path.join(MARKER_DIR, "evt-" + re.sub(r"[^A-Za-z0-9_-]", "_", event_id) + ".txt")</code></p>
 <p>Sanitize the value before it touches a path (payload fields are external
 input), and raise loudly when the identity field is missing — a dedup key
 that silently defaults to the empty string collapses every event into one.</p>

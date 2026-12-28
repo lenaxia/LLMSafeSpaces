@@ -3576,7 +3576,7 @@
 <td>the 2026-12-13 zero-part turns (<code>429 No deployments</code> verbatim only in sidecar logs) — the turns were DELIVERED and PERSISTED verbatim as error-bearing messages (zero parts + <code>pkg/session.Message.Error</code>, which rides the message and is deliberately NOT a PartType); the frontend <code>transformHistory</code> dropped them (<code>frontend/src/api/messages.ts</code>: no <code>error</code> field on <code>ContractMessage</code>, the <code>.filter(parts.length &gt; 0)</code> valve; <code>model_switch</code> dropped by the user/assistant type valve unconditionally); the live SSE surfaced the errors, history reloads erased them. The delivery-loss hypothesis is WITHDRAWN; IC-3 remains distinct</td>
 <td>B1, B2 (the L4 history-preservation arm is the class's OWNING assertion)</td>
 <td><strong>L4 OWNS</strong> (the <code>transformHistory</code> preservation + the live/history error-bubble parity), L1 (classifier+retry), L2 (admission)</td>
-<td>T1 (+T&#8532; live)</td>
+<td>T1 (+T2/3 live)</td>
 <td>#2313 (failed-turn surfacing) + #2314 (the bridges' 429 defense); the pi retry-loop's upstream filing: earendil-works/pi#13219 (PR #2359, merged); the render-side fix LANDED as PR #2417 (2026-12-18 — <code>ContractMessage</code> gains the <code>error</code> field <code>messages.ts:36</code>; the transform preserves error-bearing zero-part messages <code>messages.ts:124–131</code>; the history error bubble matches the live SSE error surface <code>MessageBubble.tsx:171</code>); the <code>model_switch</code> preservation arm LANDED as PR #2404 (merged 2026-12-19 — the system-divider arm + the keep-list survival contract + both-history-path pins; the render-class view is RC-5, §2.10)</td>
 </tr>
 <tr>
@@ -3585,7 +3585,7 @@
 <td>busy=true, zero progress; D6 flagged notify-only</td>
 <td>B3, B4</td>
 <td>L2 (stall watchdog + the ONE vocabulary), L3 (the gauge), L4 (badge truth)</td>
-<td>T&#8532;</td>
+<td>T2/3</td>
 <td>the stall watchdog (<code>ReseedReasonStallWake</code>) in-tree; #2363 (the gauge class) + #2361 (the gauge fix); the notify-only escalation closed by #2365 (→ class 12)</td>
 </tr>
 <tr>
@@ -3657,7 +3657,7 @@
 <td>the 2026-12-11 502-after-success; the pre-#2248 self-compact refusal (worklog 1346 documents the era); #987 truncation</td>
 <td>B5, B8</td>
 <td>L1 (budgets), L2 (projection), L3 (history), L4 (no silent gap)</td>
-<td>T1 + T&#8532;</td>
+<td>T1 + T2/3</td>
 <td>#2282 (the compact call budget) + #2248 (the self-compact scheduled boundary)</td>
 </tr>
 <tr>
@@ -3693,7 +3693,7 @@
 <td>busy→idle between observation and partition parked the gauge past every budget</td>
 <td>B3, B7 (status truth across pod restart)</td>
 <td>L2↔L3</td>
-<td>T1 + T&#8532;</td>
+<td>T1 + T2/3</td>
 <td>#2361 (the gauge fix) + #2363 (the post-fix greens ledger — 3/3 main greens banked)</td>
 </tr>
 <tr>

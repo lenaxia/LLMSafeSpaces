@@ -2238,68 +2238,68 @@ nodes:
       language: python
       handler: |
         import glob, hashlib, os</p>
-<div class="language-text highlight"><pre><span></span><code>    REPO = "/workspace/LLMSafeSpaces"
-    STATE = "/workspace/patterns-drift/state.txt"
-    DIRS = [("sprint-board-patterns", "board"), ("workflow-patterns", "workflow")]
-    # Precedence: a pinned pre-merge copy wins, then the pod-served
-    # set, then the repo checkout's sources of truth.
-    ROOTS = [
-        ("/workspace/patterns-drift/example-sources", "pinned"),
-        ("/sandbox-runtime/docs", "pod"),
-        (os.path.join(REPO, "docs/automation"), "repo"),
-    ]
-    PROJECT_ID = "f83bcda7-305b-4cb8-ae13-b338e4c37515"
-    EPIC_ID = "24bfec2b-60bf-4959-8b20-3c44adbd361c"
-
-    def sha256_file(path):
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-
-    def handler(input):
-        root, label = "", "none"
-        for candidate, lab in ROOTS:
-            if os.path.isdir(os.path.join(candidate, DIRS[0][0])):
-                root, label = candidate, lab
-                break
-        files = []
-        if root:
-            for dirname, _kind in DIRS:
-                for path in sorted(glob.glob(os.path.join(root, dirname, "*.md"))):
-                    files.append({"dir": dirname, "file": os.path.basename(path),
-                                  "sha256": sha256_file(path)})
-        examples_h = hashlib.sha256("".join(
-            f["dir"] + "/" + f["file"] + "@" + f["sha256"] + "\n" for f in files).encode()).hexdigest()
-        # The tool-catalog sources: the same files the #1415/0059
-        # drift pins read (agentd mcp_server.go + the pkg/mcp
-        # projection) — a renamed or reworded tool moves this hash.
-        catalog_paths = [os.path.join(REPO, "cmd/workspace-agentd/mcp_server.go")]
-        catalog_paths += sorted(glob.glob(os.path.join(REPO, "pkg/mcp", "*.go")))
-        catalog_h = hashlib.sha256("".join(
-            p + "@" + (sha256_file(p) if os.path.isfile(p) else "missing") + "\n"
-            for p in catalog_paths).encode()).hexdigest()
-        digest = examples_h[:16] + "-" + catalog_h[:16]
-        prev = ""
-        if os.path.isfile(STATE):
-            with open(STATE) as fh:
-                prev = fh.read().strip()
-        base = {"digest": digest, "example_root": label, "files": files,
-                "file_count": len(files), "epic_id": EPIC_ID, "project_id": PROJECT_ID}
-        if not files:
-            # Nothing to validate yet (pod dirs absent, repo branch
-            # pre-merge): quiet leg, and do NOT advance the state —
-            # the walk runs the day sources appear.
-            base.update({"changed": False, "reason": "no example sources materialized yet"})
-            return base
-        # Mark-after-effect: gather does NOT write the state here;
-        # the agent writes it as its FINAL step, so a failed walk
-        # leaves the surface stale and the next fire retries
-        # (retry-until-validated, per idempotency-and-gates.md).
-        base.update({"changed": digest != prev, "reason": ""})
-        return base
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>    REPO = "/workspace/LLMSafeSpaces"
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    STATE = "/workspace/patterns-drift/state.txt"
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>    DIRS = [("sprint-board-patterns", "board"), ("workflow-patterns", "workflow")]
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    # Precedence: a pinned pre-merge copy wins, then the pod-served
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    # set, then the repo checkout's sources of truth.
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    ROOTS = [
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        ("/workspace/patterns-drift/example-sources", "pinned"),
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        ("/sandbox-runtime/docs", "pod"),
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>        (os.path.join(REPO, "docs/automation"), "repo"),
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>    ]
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>    PROJECT_ID = "f83bcda7-305b-4cb8-ae13-b338e4c37515"
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>    EPIC_ID = "24bfec2b-60bf-4959-8b20-3c44adbd361c"
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>    def sha256_file(path):
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>        h = hashlib.sha256()
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>        with open(path, "rb") as fh:
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>            for chunk in iter(lambda: fh.read(65536), b""):
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>                h.update(chunk)
+</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>        return h.hexdigest()
+</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>
+</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>    def handler(input):
+</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>        root, label = "", "none"
+</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a>        for candidate, lab in ROOTS:
+</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a>            if os.path.isdir(os.path.join(candidate, DIRS[0][0])):
+</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>                root, label = candidate, lab
+</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a>                break
+</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a>        files = []
+</span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a>        if root:
+</span><span id="__span-1-29"><a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a>            for dirname, _kind in DIRS:
+</span><span id="__span-1-30"><a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a>                for path in sorted(glob.glob(os.path.join(root, dirname, "*.md"))):
+</span><span id="__span-1-31"><a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a>                    files.append({"dir": dirname, "file": os.path.basename(path),
+</span><span id="__span-1-32"><a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a>                                  "sha256": sha256_file(path)})
+</span><span id="__span-1-33"><a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a>        examples_h = hashlib.sha256("".join(
+</span><span id="__span-1-34"><a id="__codelineno-1-34" name="__codelineno-1-34" href="#__codelineno-1-34"></a>            f["dir"] + "/" + f["file"] + "@" + f["sha256"] + "\n" for f in files).encode()).hexdigest()
+</span><span id="__span-1-35"><a id="__codelineno-1-35" name="__codelineno-1-35" href="#__codelineno-1-35"></a>        # The tool-catalog sources: the same files the #1415/0059
+</span><span id="__span-1-36"><a id="__codelineno-1-36" name="__codelineno-1-36" href="#__codelineno-1-36"></a>        # drift pins read (agentd mcp_server.go + the pkg/mcp
+</span><span id="__span-1-37"><a id="__codelineno-1-37" name="__codelineno-1-37" href="#__codelineno-1-37"></a>        # projection) — a renamed or reworded tool moves this hash.
+</span><span id="__span-1-38"><a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a>        catalog_paths = [os.path.join(REPO, "cmd/workspace-agentd/mcp_server.go")]
+</span><span id="__span-1-39"><a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a>        catalog_paths += sorted(glob.glob(os.path.join(REPO, "pkg/mcp", "*.go")))
+</span><span id="__span-1-40"><a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a>        catalog_h = hashlib.sha256("".join(
+</span><span id="__span-1-41"><a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a>            p + "@" + (sha256_file(p) if os.path.isfile(p) else "missing") + "\n"
+</span><span id="__span-1-42"><a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a>            for p in catalog_paths).encode()).hexdigest()
+</span><span id="__span-1-43"><a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a>        digest = examples_h[:16] + "-" + catalog_h[:16]
+</span><span id="__span-1-44"><a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a>        prev = ""
+</span><span id="__span-1-45"><a id="__codelineno-1-45" name="__codelineno-1-45" href="#__codelineno-1-45"></a>        if os.path.isfile(STATE):
+</span><span id="__span-1-46"><a id="__codelineno-1-46" name="__codelineno-1-46" href="#__codelineno-1-46"></a>            with open(STATE) as fh:
+</span><span id="__span-1-47"><a id="__codelineno-1-47" name="__codelineno-1-47" href="#__codelineno-1-47"></a>                prev = fh.read().strip()
+</span><span id="__span-1-48"><a id="__codelineno-1-48" name="__codelineno-1-48" href="#__codelineno-1-48"></a>        base = {"digest": digest, "example_root": label, "files": files,
+</span><span id="__span-1-49"><a id="__codelineno-1-49" name="__codelineno-1-49" href="#__codelineno-1-49"></a>                "file_count": len(files), "epic_id": EPIC_ID, "project_id": PROJECT_ID}
+</span><span id="__span-1-50"><a id="__codelineno-1-50" name="__codelineno-1-50" href="#__codelineno-1-50"></a>        if not files:
+</span><span id="__span-1-51"><a id="__codelineno-1-51" name="__codelineno-1-51" href="#__codelineno-1-51"></a>            # Nothing to validate yet (pod dirs absent, repo branch
+</span><span id="__span-1-52"><a id="__codelineno-1-52" name="__codelineno-1-52" href="#__codelineno-1-52"></a>            # pre-merge): quiet leg, and do NOT advance the state —
+</span><span id="__span-1-53"><a id="__codelineno-1-53" name="__codelineno-1-53" href="#__codelineno-1-53"></a>            # the walk runs the day sources appear.
+</span><span id="__span-1-54"><a id="__codelineno-1-54" name="__codelineno-1-54" href="#__codelineno-1-54"></a>            base.update({"changed": False, "reason": "no example sources materialized yet"})
+</span><span id="__span-1-55"><a id="__codelineno-1-55" name="__codelineno-1-55" href="#__codelineno-1-55"></a>            return base
+</span><span id="__span-1-56"><a id="__codelineno-1-56" name="__codelineno-1-56" href="#__codelineno-1-56"></a>        # Mark-after-effect: gather does NOT write the state here;
+</span><span id="__span-1-57"><a id="__codelineno-1-57" name="__codelineno-1-57" href="#__codelineno-1-57"></a>        # the agent writes it as its FINAL step, so a failed walk
+</span><span id="__span-1-58"><a id="__codelineno-1-58" name="__codelineno-1-58" href="#__codelineno-1-58"></a>        # leaves the surface stale and the next fire retries
+</span><span id="__span-1-59"><a id="__codelineno-1-59" name="__codelineno-1-59" href="#__codelineno-1-59"></a>        # (retry-until-validated, per idempotency-and-gates.md).
+</span><span id="__span-1-60"><a id="__codelineno-1-60" name="__codelineno-1-60" href="#__codelineno-1-60"></a>        base.update({"changed": digest != prev, "reason": ""})
+</span><span id="__span-1-61"><a id="__codelineno-1-61" name="__codelineno-1-61" href="#__codelineno-1-61"></a>        return base
+</span></code></pre></div>
 <ul>
 <li>id: route
     type: condition
@@ -2316,62 +2316,62 @@ nodes:
         example catalogs. The repo's CI pins catch mechanical rot; you
         catch semantic drift against LIVE reality. Drift surface digest
         {{.digest}}, example root {{.example_root}}, {{.file_count}} files:
-        {{.files}}<div class="language-text highlight"><pre><span></span><code>Walk EVERY file listed above, exactly once, and check it against
-the live surface you hold right now — never memory:
-1. TOOL NAMES — every board_/workflow/trigger tool token a file
-   references must exist in your CURRENT tool set (liveness
-   probes: board_read, workflow_list, trigger_list answer their
-   families; the rest you know intrinsically). A name your
-   surface lists only as a DEPRECATED ALIAS is drift: the
-   examples teach the current canonical name.
-2. BOARD PAYLOADS — every fenced block tagged kind=board-payload
-   op=&lt;op&gt;: write its JSON body DIRECTLY under /exchange as
-   patterns-drift-probe.json (the payload exchange dir — FLAT,
-   no subdirectories, relative paths resolve against it) and
-   call board_validate_file {op, file: "patterns-drift-probe.json"};
-   any error-severity finding is drift. Remove the probe file
-   after each check.
-3. WORKFLOW SPECS — every fenced kind=workflow-spec block: node
-   types within script/agent/http/condition, script nodes
-   carrying language and handler, agent nodes carrying prompt,
-   every condition branch and its otherwise edge present — the
-   same validation workflow_create applies. Compare shapes
-   against workflow_list when unsure.
-3b. INPUT SCHEMAS — every fenced kind=input-schema block: JSON
-   well-formed, rooted at type object (or type unset), required
-   and properties shapes the create path accepts — the shape
-   workflow_create's inputSchema field demands.
-4. VOCABULARY AND NEUTRALITY — Sprint Board vocabulary holds
-   (stories, never the pre-rename wording), the wire-term note
-   appears at most once per catalog, and examples name artifacts
-   and verification outcomes, never vendors.
-5. ADVICE CURRENCY — where a file states tool behavior (stage-move
-   semantics, verdict rules, trigger rules), verify against the
-   live tool descriptions; flag anything the current surface
-   contradicts.
-
-OUTPUT CONTRACT — you are read-only over the docs and
-board-native over findings:
-- You NEVER edit any example file, docs tree, repo file,
-  workflow, or trigger. Your only writes: the probe file above
-  (removed after each check), /workspace/patterns-drift/state.txt,
-  and at most ONE Sprint Board story.
-- Drift found: file ONE story via board_create_story (manager
-  route) into epic {{.epic_id}} (project {{.project_id}}):
-  write the bodyFile first — title "Patterns drift: N findings
-  across M files (digest {{.digest}})", a description
-  enumerating per-example findings (file, section, the offending
-  line or fence, the suggested correction), at least one
-  checkable acceptance criterion — then submit {epicId, bodyFile}.
-- No drift: create nothing; append one line to
-  /workspace/patterns-drift/last-clean.txt:
-  "&lt;UTC date&gt; {{.digest}} clean".
-- FINAL STEP either way: write {{.digest}} as the only content of
-  /workspace/patterns-drift/state.txt (mark-after-effect: a
-  failed walk leaves the state stale so the next fire retries).
-Your final message is ONE line: either "patterns drift: N
-findings filed" or "patterns clean: no findings filed".
-</code></pre></div>
+        {{.files}}<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>Walk EVERY file listed above, exactly once, and check it against
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>the live surface you hold right now — never memory:
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>1. TOOL NAMES — every board_/workflow/trigger tool token a file
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>   references must exist in your CURRENT tool set (liveness
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>   probes: board_read, workflow_list, trigger_list answer their
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>   families; the rest you know intrinsically). A name your
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>   surface lists only as a DEPRECATED ALIAS is drift: the
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>   examples teach the current canonical name.
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>2. BOARD PAYLOADS — every fenced block tagged kind=board-payload
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>   op=&lt;op&gt;: write its JSON body DIRECTLY under /exchange as
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>   patterns-drift-probe.json (the payload exchange dir — FLAT,
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>   no subdirectories, relative paths resolve against it) and
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>   call board_validate_file {op, file: "patterns-drift-probe.json"};
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>   any error-severity finding is drift. Remove the probe file
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>   after each check.
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>3. WORKFLOW SPECS — every fenced kind=workflow-spec block: node
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>   types within script/agent/http/condition, script nodes
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>   carrying language and handler, agent nodes carrying prompt,
+</span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>   every condition branch and its otherwise edge present — the
+</span><span id="__span-2-20"><a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>   same validation workflow_create applies. Compare shapes
+</span><span id="__span-2-21"><a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>   against workflow_list when unsure.
+</span><span id="__span-2-22"><a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>3b. INPUT SCHEMAS — every fenced kind=input-schema block: JSON
+</span><span id="__span-2-23"><a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>   well-formed, rooted at type object (or type unset), required
+</span><span id="__span-2-24"><a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>   and properties shapes the create path accepts — the shape
+</span><span id="__span-2-25"><a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>   workflow_create's inputSchema field demands.
+</span><span id="__span-2-26"><a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>4. VOCABULARY AND NEUTRALITY — Sprint Board vocabulary holds
+</span><span id="__span-2-27"><a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>   (stories, never the pre-rename wording), the wire-term note
+</span><span id="__span-2-28"><a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>   appears at most once per catalog, and examples name artifacts
+</span><span id="__span-2-29"><a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>   and verification outcomes, never vendors.
+</span><span id="__span-2-30"><a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>5. ADVICE CURRENCY — where a file states tool behavior (stage-move
+</span><span id="__span-2-31"><a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>   semantics, verdict rules, trigger rules), verify against the
+</span><span id="__span-2-32"><a id="__codelineno-2-32" name="__codelineno-2-32" href="#__codelineno-2-32"></a>   live tool descriptions; flag anything the current surface
+</span><span id="__span-2-33"><a id="__codelineno-2-33" name="__codelineno-2-33" href="#__codelineno-2-33"></a>   contradicts.
+</span><span id="__span-2-34"><a id="__codelineno-2-34" name="__codelineno-2-34" href="#__codelineno-2-34"></a>
+</span><span id="__span-2-35"><a id="__codelineno-2-35" name="__codelineno-2-35" href="#__codelineno-2-35"></a>OUTPUT CONTRACT — you are read-only over the docs and
+</span><span id="__span-2-36"><a id="__codelineno-2-36" name="__codelineno-2-36" href="#__codelineno-2-36"></a>board-native over findings:
+</span><span id="__span-2-37"><a id="__codelineno-2-37" name="__codelineno-2-37" href="#__codelineno-2-37"></a>- You NEVER edit any example file, docs tree, repo file,
+</span><span id="__span-2-38"><a id="__codelineno-2-38" name="__codelineno-2-38" href="#__codelineno-2-38"></a>  workflow, or trigger. Your only writes: the probe file above
+</span><span id="__span-2-39"><a id="__codelineno-2-39" name="__codelineno-2-39" href="#__codelineno-2-39"></a>  (removed after each check), /workspace/patterns-drift/state.txt,
+</span><span id="__span-2-40"><a id="__codelineno-2-40" name="__codelineno-2-40" href="#__codelineno-2-40"></a>  and at most ONE Sprint Board story.
+</span><span id="__span-2-41"><a id="__codelineno-2-41" name="__codelineno-2-41" href="#__codelineno-2-41"></a>- Drift found: file ONE story via board_create_story (manager
+</span><span id="__span-2-42"><a id="__codelineno-2-42" name="__codelineno-2-42" href="#__codelineno-2-42"></a>  route) into epic {{.epic_id}} (project {{.project_id}}):
+</span><span id="__span-2-43"><a id="__codelineno-2-43" name="__codelineno-2-43" href="#__codelineno-2-43"></a>  write the bodyFile first — title "Patterns drift: N findings
+</span><span id="__span-2-44"><a id="__codelineno-2-44" name="__codelineno-2-44" href="#__codelineno-2-44"></a>  across M files (digest {{.digest}})", a description
+</span><span id="__span-2-45"><a id="__codelineno-2-45" name="__codelineno-2-45" href="#__codelineno-2-45"></a>  enumerating per-example findings (file, section, the offending
+</span><span id="__span-2-46"><a id="__codelineno-2-46" name="__codelineno-2-46" href="#__codelineno-2-46"></a>  line or fence, the suggested correction), at least one
+</span><span id="__span-2-47"><a id="__codelineno-2-47" name="__codelineno-2-47" href="#__codelineno-2-47"></a>  checkable acceptance criterion — then submit {epicId, bodyFile}.
+</span><span id="__span-2-48"><a id="__codelineno-2-48" name="__codelineno-2-48" href="#__codelineno-2-48"></a>- No drift: create nothing; append one line to
+</span><span id="__span-2-49"><a id="__codelineno-2-49" name="__codelineno-2-49" href="#__codelineno-2-49"></a>  /workspace/patterns-drift/last-clean.txt:
+</span><span id="__span-2-50"><a id="__codelineno-2-50" name="__codelineno-2-50" href="#__codelineno-2-50"></a>  "&lt;UTC date&gt; {{.digest}} clean".
+</span><span id="__span-2-51"><a id="__codelineno-2-51" name="__codelineno-2-51" href="#__codelineno-2-51"></a>- FINAL STEP either way: write {{.digest}} as the only content of
+</span><span id="__span-2-52"><a id="__codelineno-2-52" name="__codelineno-2-52" href="#__codelineno-2-52"></a>  /workspace/patterns-drift/state.txt (mark-after-effect: a
+</span><span id="__span-2-53"><a id="__codelineno-2-53" name="__codelineno-2-53" href="#__codelineno-2-53"></a>  failed walk leaves the state stale so the next fire retries).
+</span><span id="__span-2-54"><a id="__codelineno-2-54" name="__codelineno-2-54" href="#__codelineno-2-54"></a>Your final message is ONE line: either "patterns drift: N
+</span><span id="__span-2-55"><a id="__codelineno-2-55" name="__codelineno-2-55" href="#__codelineno-2-55"></a>findings filed" or "patterns clean: no findings filed".
+</span></code></pre></div>
 <ul>
 <li>id: quiet
 type: script
@@ -2387,19 +2387,13 @@ edges:</li>
 <li>{source: gather, target: route}</li>
 <li>{source: route, target: validate, sourceHandle: changed}</li>
 <li>{source: route, target: quiet, sourceHandle: otherwise}
-<code>``
-
-Body:</code>{workflow: {name: "patterns-drift-validator", targetWorkspaceId:
-"<this workspace>", specYaml: "<the YAML above, one string>"}}<code>. The
-project/epic ids and the repo checkout path inside</code>gather` are this
+<code>``  Body:</code>{workflow: {name: "patterns-drift-validator", targetWorkspaceId:
+"<this workspace>", specYaml: "<the YAML above, one string>"}}<code>. The project/epic ids and the repo checkout path inside</code>gather` are this
 workspace's constants — substitute yours when copying.
 </li>
 </ul>
 <h2 id="the-wiring-weekly-cron">The wiring — weekly cron<a class="headerlink" href="#the-wiring-weekly-cron" title="Permanent link">&para;</a></h2>
-<p><code>sh kind=shell
-trigger_create {trigger: {name: "patterns-drift-validator-weekly",
-  sourceType: "cron", sourceConfig: {expr: "23 4 * * 1", tz: "UTC"},
-  workflowId: "&lt;the workflow id — camelCase field name&gt;"}}</code></p>
+<p><code>sh kind=shell trigger_create {trigger: {name: "patterns-drift-validator-weekly", sourceType: "cron", sourceConfig: {expr: "23 4 * * 1", tz: "UTC"}, workflowId: "&lt;the workflow id — camelCase field name&gt;"}}</code></p>
 </li>
 </ul>
 <p>No <code>inputSchema</code> (envelope fires are not schema-enforced) and NO inline
@@ -2423,8 +2417,7 @@ surface is unchanged the run costs two script nodes and stops
   fire is cheap, so the default is to stay armed).</li>
 </ul>
 <p>A clean run's whole footprint:</p>
-<p><code>text kind=output
-patterns clean: no findings filed</code></p>
+<p><code>text kind=output patterns clean: no findings filed</code></p>
 <h2 id="the-traps-this-example-teaches">The traps this example teaches<a class="headerlink" href="#the-traps-this-example-teaches" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>The gate lives in the DAG, not the trigger.</strong> An inline gate script

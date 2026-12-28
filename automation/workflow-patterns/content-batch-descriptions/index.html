@@ -2225,15 +2225,15 @@ nodes:
       language: python
       handler: |
         import csv</p>
-<div class="language-text highlight"><pre><span></span><code>    def handler(input):
-        path = str(input["roster_path"])
-        with open(path, newline="") as f:
-            rows = list(csv.DictReader(f))
-        skus = [r["sku"] for r in rows if r.get("sku")]
-        return {"count": len(skus), "skus": skus,
-                "roster_path": path, "output_path": str(input["output_path"]),
-                "max_words": int(input["max_words"]), "tone": str(input["tone"])}
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>    def handler(input):
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>        path = str(input["roster_path"])
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>        with open(path, newline="") as f:
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>            rows = list(csv.DictReader(f))
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        skus = [r["sku"] for r in rows if r.get("sku")]
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>        return {"count": len(skus), "skus": skus,
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>                "roster_path": path, "output_path": str(input["output_path"]),
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>                "max_words": int(input["max_words"]), "tone": str(input["tone"])}
+</span></code></pre></div>
 <ul>
 <li>id: guard
     type: condition
@@ -2263,9 +2263,7 @@ edges:</li>
 <li>{source: load, target: guard}</li>
 <li>{source: guard, target: write, sourceHandle: has_rows}</li>
 <li>{source: guard, target: empty, sourceHandle: otherwise}
-<code>The `inputSchema` is the contract the mapped document must satisfy
-(`additionalProperties: false` is the shape mapped mode exists for — a
-merged envelope would violate it; see `inputschema-gotchas.md`):</code>json kind=input-schema
+<code>The `inputSchema` is the contract the mapped document must satisfy (`additionalProperties: false` is the shape mapped mode exists for — a merged envelope would violate it; see `inputschema-gotchas.md`):</code>json kind=input-schema
 {
   "type": "object",
   "additionalProperties": false,
@@ -2279,17 +2277,9 @@ merged envelope would violate it; see `inputschema-gotchas.md`):</code>json kind
 }
 ```</li>
 </ul>
-<p>Body: <code>{workflow: {name: "content-batch", targetWorkspaceId: "&lt;this
-workspace&gt;", specYaml: "&lt;the YAML above&gt;", inputSchema: &lt;the schema&gt;}}</code>.</p>
+<p>Body: <code>{workflow: {name: "content-batch", targetWorkspaceId: "&lt;this workspace&gt;", specYaml: "&lt;the YAML above&gt;", inputSchema: &lt;the schema&gt;}}</code>.</p>
 <h2 id="the-wiring-webhook-mapped-input">The wiring — webhook, mapped input<a class="headerlink" href="#the-wiring-webhook-mapped-input" title="Permanent link">&para;</a></h2>
-<p><code>sh kind=shell
-trigger_create {trigger: {name: "content-batch-go",
-  sourceType: "webhook", sourceConfig: {},
-  inputFrom: "mapped",
-  input: {roster_path: "/workspace/content/spring-skus.csv",
-          output_path: "/workspace/content/spring-descriptions.csv",
-          max_words: 60, tone: "warm, plain, no hype"},
-  workflowId: "&lt;the workflow id&gt;"}}</code></p>
+<p><code>sh kind=shell trigger_create {trigger: {name: "content-batch-go", sourceType: "webhook", sourceConfig: {}, inputFrom: "mapped", input: {roster_path: "/workspace/content/spring-skus.csv", output_path: "/workspace/content/spring-descriptions.csv", max_words: 60, tone: "warm, plain, no hype"}, workflowId: "&lt;the workflow id&gt;"}}</code></p>
 <p>Each fire's run input is EXACTLY the <code>input</code> document — the posted webhook
 payload does not reach the DAG. Re-point the batch at a new roster with
 <code>trigger_update</code> on the <code>input</code> field, not a new workflow.</p>

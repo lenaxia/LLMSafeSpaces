@@ -2220,17 +2220,7 @@ reviewer can check each one against an artifact.</p>
 <p>The create is file-only (design 0070): write the payload, validate it,
 submit it.</p>
 <p><code>story-code.json</code>:</p>
-<p><code>json kind=board-payload op=create_task
-{
-  "title": "Harden session renewal against expired refresh tokens",
-  "description": "## Background\n\nSessions survive past their refresh token's expiry: the renewal path re-issues an access token without checking the refresh token's `exp`, so a token leaked yesterday still mints access today.\n\n## Scope\n\n- The renewal handler rejects an expired refresh token with HTTP 401 and the error code `refresh_expired` (today it silently succeeds).\n- The rejection is covered by tests: one happy renewal, one expired-token rejection, one malformed-token rejection.\n- No other endpoint changes behavior.\n\n## Where\n\n`api/internal/handlers/session_renewal.go` and its test file. Reproduce first (a failing test), then fix, then keep the test green.\n\n## Process\n\nBranch, commit conventionally, push, open a pull request. `make fmt-check` must pass before every push. Report the pull request URL as evidence.",
-  "tags": ["backend", "auth"],
-  "acceptanceCriteria": [
-    {"text": "An expired refresh token on the renewal endpoint returns 401 with error code refresh_expired, shown in the new test's output."},
-    {"text": "The renewal test file covers the happy path, the expired token, and the malformed token — all three named tests pass in the suite run."},
-    {"text": "The pull request changes no files outside the renewal handler and its test file (the diff's file list shows exactly two files)."}
-  ]
-}</code></p>
+<p><code>json kind=board-payload op=create_task { "title": "Harden session renewal against expired refresh tokens", "description": "## Background\n\nSessions survive past their refresh token's expiry: the renewal path re-issues an access token without checking the refresh token's `exp`, so a token leaked yesterday still mints access today.\n\n## Scope\n\n- The renewal handler rejects an expired refresh token with HTTP 401 and the error code `refresh_expired` (today it silently succeeds).\n- The rejection is covered by tests: one happy renewal, one expired-token rejection, one malformed-token rejection.\n- No other endpoint changes behavior.\n\n## Where\n\n`api/internal/handlers/session_renewal.go` and its test file. Reproduce first (a failing test), then fix, then keep the test green.\n\n## Process\n\nBranch, commit conventionally, push, open a pull request. `make fmt-check` must pass before every push. Report the pull request URL as evidence.", "tags": ["backend", "auth"], "acceptanceCriteria": [ {"text": "An expired refresh token on the renewal endpoint returns 401 with error code refresh_expired, shown in the new test's output."}, {"text": "The renewal test file covers the happy path, the expired token, and the malformed token — all three named tests pass in the suite run."}, {"text": "The pull request changes no files outside the renewal handler and its test file (the diff's file list shows exactly two files)."} ] }</code></p>
 <p>Then:</p>
 <ol>
 <li><code>board_validate_file</code> (op <code>create_task</code>) on the file — fix any findings
