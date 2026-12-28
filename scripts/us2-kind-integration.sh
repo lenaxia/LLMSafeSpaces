@@ -741,7 +741,13 @@ fi
 # flip OFF again (the D6.1 rollback) and assert the single-container
 # agentd can still write the PVC the sidecar wrote.
 flip_sidecar() {  # $1 = true|false
+  # The chart-seeded RuntimeEnvironment "base" defaults to the ghcr base;
+  # the install created it before the admission webhook served, but an
+  # UPGRADE patch is validated against allowedImageRegistries — point it
+  # at the local runtime base the workspaces already use.
   helm upgrade "$RELEASE" helm -n "$NS" --reuse-values \
+    --set runtimeEnvironments.base.image.repository="$REG/llmsafespaces/runtime-base" \
+    --set runtimeEnvironments.base.image.tag=ci \
     --set controller.agentdSidecar.enabled="$1" --wait --timeout 300s >/dev/null
   kubectl -n "$NS" rollout status "deploy/${RELEASE}-llmsafespaces-controller" --timeout=180s >/dev/null
 }
