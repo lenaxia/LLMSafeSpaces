@@ -49,6 +49,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
     backoff is now executed by a behavior test, which caught a cap bug
     (the 7th delay was 64s, not the documented 60s cap).
+- OOM kill mid-turn (#2596, J3): after the workspace container was
+  OOM-killed, the session stayed `busy` forever, the user's turn silently
+  vanished, and `/status` reported zero restarts. Now the session reads
+  idle (the 2.x row's busy stamp is checked against the live registry),
+  the interrupted turn ends with an `aborted_system` assistant error, and
+  the container restart is counted (the supervisor's per-boot id makes it
+  visible to agentd). The controller attributes it as `oom` from kubelet's
+  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
+  interrupted verdict brackets the registry read with two row reads (same
+  busy stamp on both sides), so a turn that starts or ends between the
+  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
+  completions are never served `aborted_system`.
 
 ## [0.44.80] - 2026-12-28
 
@@ -191,18 +203,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (settings audit S2, #2580).
 - Lint: `txacquire` flags a pool acquire inside a live `pgx.Tx` (the #2535
   deadlock class); the three remaining sites are fixed (#2577).
-- OOM kill mid-turn (#2596, J3): after the workspace container was
-  OOM-killed, the session stayed `busy` forever, the user's turn silently
-  vanished, and `/status` reported zero restarts. Now the session reads
-  idle (the 2.x row's busy stamp is checked against the live registry),
-  the interrupted turn ends with an `aborted_system` assistant error, and
-  the container restart is counted (the supervisor's per-boot id makes it
-  visible to agentd). The controller attributes it as `oom` from kubelet's
-  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
-  interrupted verdict brackets the registry read with two row reads (same
-  busy stamp on both sides), so a turn that starts or ends between the
-  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
-  completions are never served `aborted_system`.
 
 ### Changed
 
