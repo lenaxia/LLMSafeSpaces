@@ -178,6 +178,10 @@ func main() {
 	defer stop()
 	bgCtx, bgCancel := context.WithCancel(rootCtx)
 	var bgWg sync.WaitGroup
+	// The PVC-backed Go build cache's size bound (gocache_trim.go).
+	// Single-container mode carries GOCACHE; the sidecar does not, so
+	// there this returns at once (the supervisor runs it instead).
+	go runGoCacheTrimmer(bgCtx)
 
 	// #1747 round 3: the resource-pressure reporter — samples this
 	// pod's CPU/memory/disk (static thresholds + hysteresis) and pushes

@@ -63,6 +63,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // TurnResumeText is the single re-prompt sent on roll-classified loss.
@@ -164,6 +165,10 @@ type turnResumeSession struct {
 	// message identity on the turn-end event and no inbox id to pass
 	// anyway).
 	lastInterruptedMsgID string
+	// lastStepErrType / lastStepErrMsg are the turn's last step.failed
+	// error record (cleared by a clean step end): the eligibility rule's
+	// fallback when the execution verdict carries no error of its own.
+	lastStepErrType, lastStepErrMsg string
 	// lastResumeAt stamps fired resumes; resumes[] is the rolling-hour
 	// budget ledger.
 	lastResumeAt time.Time
@@ -299,9 +304,17 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 			if isAbortSignatureError(te.ErrorType, te.ErrorMsg) {
 				s.markError(te.SessionID)
 			}
+			s.mu.Lock()
+			st := s.stateFor(te.SessionID)
+			st.lastStepErrType, st.lastStepErrMsg = te.ErrorType, te.ErrorMsg
+			s.mu.Unlock()
 			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
 		}
+		s.mu.Lock()
+		clean := s.stateFor(te.SessionID)
+		clean.lastStepErrType, clean.lastStepErrMsg = "", ""
+		s.mu.Unlock()
 		if te.Finish != wire.TurnFinishUnknown {
 			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
@@ -345,8 +358,17 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 			st := s.stateFor(ex.SessionID)
 			st.lastInterruptedAt = s.now()
 			now := s.now()
-			eligible := s.eligibleLocked(st, now)
+			errType, errMsg := ex.ErrorType, ex.ErrorMsg
+			if errType == "" && errMsg == "" {
+				errType, errMsg = st.lastStepErrType, st.lastStepErrMsg
+			}
+			eligible := failureResumeEligible(errType, errMsg) && s.eligibleLocked(st, now)
 			s.mu.Unlock()
+			if !failureResumeEligible(errType, errMsg) {
+				log.Info("turn auto-resume skipped: the turn failed with a provider error, not a platform infrastructure loss — replaying it would fail the same way",
+					zap.String("session", ex.SessionID), zap.String("errorType", errType),
+					zap.Bool("policyRefusal", session.IsProviderPolicyRefusal(errType, errMsg)))
+			}
 			if eligible {
 				s.resume(ex.SessionID)
 			}
@@ -419,6 +441,20 @@ func (s *turnResumeSupervisor) noteAssistantMessage(sessionID, messageID string)
 // "provider.*", timeouts) never matches — those are the loss class.
 func isAbortSignatureError(errorType, errorMsg string) bool {
 	return strings.Contains(strings.ToLower(errorType+errorMsg), "abort")
+}
+
+// failureResumeEligible is the explicit auto-resume eligibility rule for a
+// turn that ended FAILED (design 0081 §3B): a failure with no error record
+// keeps the #1732 infra-loss reading; a failure WITH one resumes only when
+// that error is a platform-infrastructure loss (the severed-stream class,
+// an ABORTED_SYSTEM cause). Every other provider error — a policy refusal
+// above all (2026-12-27 aacdc929: Bedrock cyber_policy, replayed into the
+// same refusal) — is PROVIDER_ERROR and is never replayed.
+func failureResumeEligible(errType, errMsg string) bool {
+	if errType == "" && errMsg == "" {
+		return true
+	}
+	return session.IsAutoResumeEligibleFailure(errType, errMsg)
 }
 
 // eligibleLocked applies the full gate stack. Caller holds s.mu.

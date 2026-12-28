@@ -7,11 +7,15 @@
 // API's callback route.
 //
 // It is today's build path moved behind provider.ImageFactoryProvider
-// unchanged (image-factory design §4, story S3): the same
-// workflow_dispatch request (pinned by a golden test), the same GitHub
-// App token flow, the same callback authentication and body, the same
-// image naming. It is NOT part of the ECR path, which has no GitHub
-// dependency (design owner ruling 1).
+// (image-factory design §4, story S3): the same workflow_dispatch request
+// (pinned by a golden test), the same GitHub App token flow, the same
+// callback authentication and body, the same image naming. Story S3b then
+// applied the owner-mandated multi-arch contract on purpose: a callback
+// "succeeded" no longer marks the build Ready on its own — the core's
+// verify gate reads the tag's ghcr index (ResolveImage) and requires both
+// linux/amd64 and linux/arm64 — every dispatch asks for both platforms,
+// and the core enforces a 45m deadline. It is NOT part of the ECR path,
+// which has no GitHub dependency (design owner ruling 1).
 package githubrunner
 
 import (
@@ -20,9 +24,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 )
@@ -72,14 +76,24 @@ func New(deps provider.Deps, raw map[string]any) (provider.ImageFactoryProvider,
 // Name implements provider.ImageFactoryProvider.
 func (p *Provider) Name() string { return Name }
 
-// Capabilities reports push completion only, no core deadline, no idempotency
-// key (workflow_dispatch has none) and therefore no Dispatch retry —
-// exactly today's behavior (design §4; S3b sets the 45m deadline).
+// MaxBuildDuration is github-runner's core deadline (story S3b, design §4
+// follow-up (b)). A push-only provider needs one for liveness: a lost
+// callback otherwise strands the build in 'dispatched' forever (the TLA+
+// counterexample NEG_PushNoDeadline, EveryBuildTerminates), and a
+// verification the registry never lets finish needs the same bound. At
+// the deadline the reconciler cancels the run and fails the build
+// timed_out.
+const MaxBuildDuration = 45 * time.Minute
+
+// Capabilities reports push completion only, no idempotency key
+// (workflow_dispatch has none) and therefore no Dispatch retry, and the
+// 45m core deadline (design §4, story S3b).
 func (p *Provider) Capabilities() provider.Capabilities {
 	return provider.Capabilities{
-		Completion:    provider.CompletionPush,
-		Idempotency:   provider.IdempotencyOutcomeOnly,
-		Architectures: slices.Clone(provider.RequiredPlatforms),
+		Completion:       provider.CompletionPush,
+		MaxBuildDuration: MaxBuildDuration,
+		Idempotency:      provider.IdempotencyOutcomeOnly,
+		Architectures:    provider.Platforms(),
 	}
 }
 
@@ -228,8 +242,9 @@ func (p *Provider) ImageTarget(k provider.BuildKey) provider.ImageTarget {
 }
 
 // ResolveImage reads the tag's index from ghcr with an anonymous pull
-// token. In story S3 only the conformance suite calls it; S3b puts it on
-// the success path.
+// token: a GET of the tag's manifest, its platforms parsed, each child
+// HEADed. It is on the success path (story S3b): the core's verify gate
+// calls it after every "succeeded" callback.
 func (p *Provider) ResolveImage(ctx context.Context, t provider.ImageTarget) (provider.ResolvedImage, error) {
 	img, err := p.registry.resolve(ctx, t.Repository, t.Tag)
 	if err == nil {

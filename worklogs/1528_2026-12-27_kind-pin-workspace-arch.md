@@ -92,7 +92,7 @@ test.sh Test 4 reaches Active.
 - `.github/workflows/us-70-delivery-pool.yml`
 - `local/bootstrap.sh`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_kind-pin-workspace-arch.md` (new)
+- `worklogs/1528_2026-12-27_kind-pin-workspace-arch.md` (new)
 
 ---
 

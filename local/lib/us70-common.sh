@@ -645,15 +645,25 @@ data:
             n = int(self.headers.get("content-length", 0))
             body = self.rfile.read(n)
             print(f"MOCK-HIT {datetime.datetime.utcnow().isoformat()} {self.path} bytes={n}", flush=True)
-            # AC-1e's contract is "MCP tools visible in the model's
-            # function definitions" — the definitions travel in the
-            # REQUEST's tools array. Echo their names in the reply (one
-            # per line) so the row discriminates V1 (tools present ⇒
-            # llmsafespaces_* lines) from the #1313 V2-steer regression
-            # (no tools ⇒ marker only). The MOCK-TURN-OK marker stays
-            # first — AC-1d greps for it as a substring.
+            # AC-1e's contract is "MCP tools visible to the model". They
+            # reach it on one of TWO surfaces, both echoed here (one per
+            # line) so the row discriminates every shape:
+            #   - native function definitions in the REQUEST's tools
+            #     array (1.x, or a 2.x server with codemode:false) ⇒
+            #     llmsafespaces_* lines;
+            #   - the opencode 2.x CODE MODE catalog (the 2.x default:
+            #     MCP tools are called inside the native `execute` tool,
+            #     listed in the system prompt as
+            #     "- llmsafespaces (N tools, none shown)") ⇒
+            #     "codemode:llmsafespaces(N)" lines. The row format is
+            #     pinned against the real binary by
+            #     TestMCPToolsReachModel_* (pkg/agent/opencode).
+            # No tools on either surface (the #1313 V2-steer regression)
+            # ⇒ marker only. The MOCK-TURN-OK marker stays first — AC-1d
+            # greps for it as a substring.
             marker = "MOCK-TURN-OK"
             try:
+                import re
                 parsed = json.loads(body)
                 names = []
                 for t in parsed.get("tools") or []:
@@ -661,6 +671,16 @@ data:
                     nm = fn.get("name") or t.get("name") or ""
                     if nm:
                         names.append(nm)
+                for m in parsed.get("messages") or []:
+                    if m.get("role") != "system":
+                        continue
+                    c = m.get("content")
+                    if isinstance(c, list):
+                        c = "\n".join(p.get("text") or "" for p in c if isinstance(p, dict))
+                    if not isinstance(c, str):
+                        continue
+                    for ns, n in re.findall(r"(?m)^- ([A-Za-z0-9_-]+) \((\d+) tools?\b", c):
+                        names.append("codemode:%s(%s)" % (ns, n))
                 if names:
                     marker = marker + "\n" + "\n".join(sorted(set(names)))
             except Exception:

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,12 +36,13 @@ func TestRegistered(t *testing.T) {
 	assert.Equal(t, []string{AppIDEnv, PrivateKeyEnv}, Meta.SecretEnv)
 }
 
-// Capabilities are today's (design §4): S3 is behavior-identical.
-func TestCapabilities_AreTodays(t *testing.T) {
+// Capabilities (design §4): S3's move kept today's; S3b adds exactly the
+// 45m core deadline (NEG_PushNoDeadline: push-only needs one).
+func TestCapabilities(t *testing.T) {
 	t.Parallel()
 	c := newTestProvider(t, validRaw()).Capabilities()
-	assert.Equal(t, provider.CompletionPush, c.Completion, "push only — the reconciler is inert for it")
-	assert.Zero(t, c.MaxBuildDuration, "no core deadline before S3b")
+	assert.Equal(t, provider.CompletionPush, c.Completion, "push only")
+	assert.Equal(t, 45*time.Minute, c.MaxBuildDuration, "S3b: the 45m core deadline")
 	assert.Equal(t, provider.IdempotencyOutcomeOnly, c.Idempotency)
 	assert.Zero(t, c.DispatchRetries, "workflow_dispatch has no idempotency key: never retried")
 	assert.False(t, c.AdoptExisting)

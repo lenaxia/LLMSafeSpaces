@@ -102,4 +102,4 @@ None.
 - `api/internal/services/outbox/outbox.go`
 - `api/internal/services/outbox/outbox_step_failure_test.go` (new)
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_outbox-checked-step-ordering.md` (new)
+- `worklogs/1529_2026-12-27_outbox-checked-step-ordering.md` (new)

@@ -16,24 +16,35 @@ import (
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 )
 
-// TransitionStore is the build-completion surface (push callback and
-// apply). Satisfied by *database.Service. Both transitions are guarded:
-// they return imagefactory.ErrBuildNotOpen when the build already left
-// 'dispatched', with no side effect.
+// TransitionStore is the build-completion surface (push callback,
+// apply, the verify gate). Satisfied by *database.Service. Every write is
+// guarded: it returns imagefactory.ErrBuildNotOpen when the build already
+// left the state the action requires, with no side effect.
 type TransitionStore interface {
 	GetBuild(ctx context.Context, id string) (imagefactory.Build, error)
 	TransitionBuildSucceeded(ctx context.Context, buildID, configID, imageRef, digest string) error
 	// TransitionBuildFailed is the class-'build' failure: it also records
 	// the known_failure row.
 	TransitionBuildFailed(ctx context.Context, buildID, configID string, kf imagefactory.KnownFailure) error
+	// ClassedFailureStore records the non-build failures; the verify gate
+	// needs it on every success path (a one-arch "success" fails as infra).
+	ClassedFailureStore
+	// VerifyStore records the model's `verifying` state.
+	VerifyStore
 }
 
 // ClassedFailureStore records a NON-build failure (infra, timeout,
 // canceled): build failed + config rejected, and no known_failure row.
-// A TransitionStore that also implements it can apply such observations;
-// the reconciler's store always does.
 type ClassedFailureStore interface {
 	TransitionBuildFailedClass(ctx context.Context, buildID, configID, class, failureReason, explanation string) error
+}
+
+// VerifyStore records the model's Observe(succeeded) under the verify
+// gate: status stays 'dispatched', verify_pending_since = at, and
+// next_poll_at = nextCheckAt so the reconciler retries the verification.
+// Guarded on status = 'dispatched' AND verify_pending_since IS NULL.
+type VerifyStore interface {
+	MarkBuildVerifyPending(ctx context.Context, buildID string, at, nextCheckAt time.Time) error
 }
 
 // CommitStore is the save path's commit (dispatch-before-commit, 0046 #17).

@@ -171,7 +171,7 @@ Platform requirements for workspace pods.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `workspace.cgroupV2Required` | bool | `true` | cgroup v2 is a **hard requirement** for memory-pressure warnings, `workspace_memory_bytes`, and OOM attribution. On cgroup v1 these features silently produce nothing (agentd logs a single Warn per boot). |
-| `workspace.defaultStorageClass` | string | `""` | When non-empty, pins the `workspace.defaultStorageClass` instance setting at API boot (read-only in admin UI; PUTs return 409). When empty, the setting stays admin-mutable. |
+| `workspace.defaultStorageClass` | string | `""` | When non-empty, pins the `workspace.defaultStorageClass` instance setting at API boot (read-only in admin UI; PUTs return 409) and enforces it: a create with a different `storageClass` is a 422, and `webhooks.allowedStorageClassNames` defaults to the pin. When empty, the setting stays admin-mutable and saves are checked against the cluster's StorageClasses (422 if not found). |
 
 ## `terminal`
 
@@ -348,7 +348,7 @@ Validating webhooks for Workspace and RuntimeEnvironment. **Requires cert-manage
 | `webhooks.failurePolicy` | string | `"Fail"` | `Fail` (recommended) or `Ignore`. |
 | `webhooks.timeoutSeconds` | int | `10` | Max 30s. |
 | `webhooks.allowedImageRegistries` | list | `["ghcr.io/lenaxia/"]` | Registry prefixes a Workspace runtime image reference must match. Empty = only RuntimeEnvironment-name references allowed. |
-| `webhooks.allowedStorageClassNames` | list | `[]` | If non-empty, `spec.storage.storageClassName` must be one of these. Empty = any. |
+| `webhooks.allowedStorageClassNames` | list | `[]` | If non-empty, `spec.storage.storageClassName` must be one of these on create (or a class-changing update). Unset = `[workspace.defaultStorageClass]` when pinned, otherwise any. An explicit list must include the pin. |
 | `webhooks.maxWorkspaceStorageGi` | int | `1024` | Max workspace storage in GiB. 0 disables. |
 | `webhooks.maxWorkspaceCPUMillicores` | int | `16000` | Max CPU per workspace. 0 disables. |
 | `webhooks.maxWorkspaceMemoryMi` | int | `65536` | Max memory per workspace. 0 disables. |

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
@@ -22,10 +23,10 @@ type StartRequest struct {
 	Config imagefactory.Config
 	// Base is the resolved catalog base the Dockerfile renders FROM.
 	Base imagefactory.Base
-	// Architectures is the platform list recorded on the build row and
-	// sent to the provider. Story S2 passes the stored platform config
-	// unchanged; story S3b replaces it with provider.RequiredPlatforms.
-	Architectures []string
+	// There is deliberately no architectures field: every build targets
+	// exactly provider.RequiredPlatforms (the multi-arch contract, design
+	// §3.11). The stored platform config is informational and is never
+	// consulted here.
 }
 
 // Start is the save request's build half (moved from
@@ -64,13 +65,14 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (imagefactory.Con
 	}
 
 	key := provider.BuildKey{Hash: cfg.Hash, BaseVersion: cfg.BaseVersion}
+	archs := provider.Platforms()
 	now := s.now()
 	dreq := provider.DispatchRequest{
 		BuildID:       buildID,
 		Key:           key,
 		BaseName:      cfg.BaseName,
 		BaseRef:       req.Base.Ref(),
-		Architectures: req.Architectures,
+		Architectures: archs,
 		Dockerfile:    dockerfile,
 		Target:        s.p.ImageTarget(key),
 	}
@@ -92,7 +94,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (imagefactory.Con
 		BaseName:       cfg.BaseName,
 		BaseVersion:    cfg.BaseVersion,
 		ResolvedValues: cfg.ResolvedValues,
-		Architectures:  req.Architectures,
+		Architectures:  slices.Clone(archs),
 		Status:         imagefactory.BuildDispatched,
 		GHRunID:        legacyRunID(res.Ref),
 		CallbackToken:  callbackToken,

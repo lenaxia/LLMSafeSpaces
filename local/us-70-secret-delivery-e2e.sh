@@ -458,14 +458,36 @@ MCP_RAW=$(curl -sm 180 -w '\n%{http_code}' -X POST \
 MCP_CODE=$(printf '%s' "${MCP_RAW}" | tail -1)
 MCP_BODY=$(mktemp); printf '%s' "${MCP_RAW}" | sed '$d' > "${MCP_BODY}"
 
-if [[ "${MCP_CODE}" == "2"* ]] && grep -aq "llmsafespaces_" "${MCP_BODY}"; then
-    ok "AC-1e PASS: MCP tools visible in model function definitions through the platform delivery path"
+# The reply is the mock's echo of what the model was given (serve.py):
+# native function names, plus "codemode:<ns>(<count>)" rows for the 2.x
+# Code Mode catalog. opencode 2.x exposes MCP servers through Code Mode by
+# default (the tools are called inside the native `execute` tool), so on
+# the pinned 2.x harness the llmsafespaces tools arrive as a catalog row,
+# not as llmsafespaces_* function definitions — the 1.x-only native grep
+# was red by construction on every 2.x pin (nightly 52152397089). Either
+# surface satisfies the contract; Code Mode additionally requires the
+# `execute` tool (the model's only door to the catalog) and a non-zero
+# tool count (a connected server that listed nothing is the regression).
+# The platform send returns the assistant message as JSON ({"text": …});
+# decode it so the one-per-line echo is matched line-wise (fall back to
+# the raw body if the shape ever changes).
+MCP_TEXT=$(jq -r '.text // empty' "${MCP_BODY}" 2>/dev/null || true)
+[[ -n "${MCP_TEXT}" ]] || MCP_TEXT=$(cat "${MCP_BODY}")
+mcp_surface=""
+if grep -aq "^llmsafespaces_" <<<"${MCP_TEXT}"; then
+    mcp_surface="native"
+elif grep -aqx 'execute' <<<"${MCP_TEXT}" \
+     && grep -aqE '^codemode:llmsafespaces\([1-9][0-9]*\)$' <<<"${MCP_TEXT}"; then
+    mcp_surface="codemode $(grep -aoE '^codemode:llmsafespaces\([0-9]+\)' <<<"${MCP_TEXT}" | head -1)"
+fi
+if [[ "${MCP_CODE}" == "2"* && -n "${mcp_surface}" ]]; then
+    ok "AC-1e PASS: MCP tools visible to the model through the platform delivery path (surface: ${mcp_surface})"
     rm -f "${MCP_BODY}"
 else
     echo "--- AC-1e diagnostics: platform send response (first 600 chars) ---"
     head -c 600 "${MCP_BODY}" 2>/dev/null
     echo
-    die "AC-1e FAIL: MCP tools NOT in model function definitions through the delivery path — the #1313 regression"
+    die "AC-1e FAIL: MCP tools NOT visible to the model (neither native llmsafespaces_* definitions nor a non-empty Code Mode catalog row behind execute) through the delivery path — the #1313 regression"
 fi
 
 # -----------------------------------------------------------------------------

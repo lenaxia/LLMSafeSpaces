@@ -254,7 +254,9 @@ type Config struct {
 	//
 	// Wired via: values.yaml `workspace.defaultStorageClass` → API
 	// ConfigMap `workspace.defaultStorageClass` → this field → app.go
-	// SetHelmOverrides → workspace service Create path.
+	// configureStorageClassPolicy (SetHelmOverrides) → workspace service
+	// Create path, where a differing request-body storageClass is a 422
+	// (settings audit S5).
 	//
 	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
 	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
