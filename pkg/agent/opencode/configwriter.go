@@ -182,6 +182,7 @@ type ConfigWriter struct {
 	allowedDirsPath string                        // path to allowed-dirs JSON; "" = skip
 	agentRolesPath  string                        // path to agent-roles JSON; "" = skip
 	preMarshalHook  func(map[string]json.RawMessage)
+	deadlines       *ProviderDeadlines // #2585: rendered into every provider block; nil = options untouched (providerdeadlines.go)
 }
 
 // NewConfigWriter creates the writer and initializes its sources from
@@ -686,6 +687,15 @@ func (w *ConfigWriter) rebuildLocked() error {
 
 		disabled, _ := json.Marshal([]string{"opencode"})
 		cfg["disabled_providers"] = disabled
+	}
+
+	// #2585: the provider deadlines ride every block this render emits
+	// (credential, relay, and blocks carried over from the boot
+	// materialize), so no provider request is unbounded.
+	if w.deadlines != nil && len(providers) > 0 {
+		if err := applyProviderDeadlines(providers, *w.deadlines); err != nil {
+			return fmt.Errorf("agent-config writer: provider deadlines: %w", err)
+		}
 	}
 
 	if len(providers) > 0 {

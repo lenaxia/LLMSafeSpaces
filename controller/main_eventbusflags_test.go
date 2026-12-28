@@ -99,3 +99,26 @@ func TestRegisterEventbusFlags_BoardPresenceV2(t *testing.T) {
 	require.NoError(t, fs.Parse([]string{"--board-presence-v2=false"}))
 	assert.False(t, regs.boardPresenceV2, "the parsed kill-switch MUST land in the struct the caller reads")
 }
+
+// #2585: the provider-deadline flags parse into the config the caller
+// passes to SetupControllers; -1 (the default) is unset.
+func TestRegisterProviderDeadlineFlags(t *testing.T) {
+	fs := flag.NewFlagSet("probe-deadlines", flag.ContinueOnError)
+	f := registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse(nil))
+	c := f.config()
+	assert.Nil(t, c.FirstTokenSeconds)
+	assert.Nil(t, c.StallSeconds)
+	assert.Nil(t, c.RequestSeconds)
+
+	fs = flag.NewFlagSet("probe-deadlines-set", flag.ContinueOnError)
+	f = registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse([]string{"--provider-first-token-timeout-seconds=30", "--provider-stall-timeout-seconds=0", "--provider-request-timeout-seconds=900"}))
+	c = f.config()
+	require.NotNil(t, c.FirstTokenSeconds)
+	assert.Equal(t, 30, *c.FirstTokenSeconds)
+	require.NotNil(t, c.StallSeconds)
+	assert.Equal(t, 0, *c.StallSeconds)
+	require.NotNil(t, c.RequestSeconds)
+	assert.Equal(t, 900, *c.RequestSeconds)
+}

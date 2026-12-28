@@ -393,6 +393,9 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 	// S8: the board.presenceV2 kill-switch for the main container's
 	// agentd process (single-container mode). See boardPresenceEnv.
 	mainContainer.Env = append(mainContainer.Env, r.boardPresenceEnv()...)
+	// #2585: the provider deadlines for the main container's agentd
+	// process (single-container mode). See providerDeadlineEnv.
+	mainContainer.Env = append(mainContainer.Env, r.providerDeadlineEnv()...)
 
 	// Workspace setup init (packages + initScript).
 	if len(workspace.Spec.Packages) > 0 || workspace.Spec.InitScript != "" {

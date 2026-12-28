@@ -248,6 +248,20 @@ spec:
             {{- if not (dig "presenceV2" true .Values.board) }}
             - --board-presence-v2=false
             {{- end }}
+            {{- /* #2585: provider deadlines (controller.providerDeadlines).
+                    Rendered only when set: the controller default (-1)
+                    injects nothing and agentd's defaults apply. */}}
+            {{- with .Values.controller.providerDeadlines }}
+            {{- if not (kindIs "invalid" .firstTokenSeconds) }}
+            - --provider-first-token-timeout-seconds={{ int .firstTokenSeconds }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .stallSeconds) }}
+            - --provider-stall-timeout-seconds={{ int .stallSeconds }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .requestSeconds) }}
+            - --provider-request-timeout-seconds={{ int .requestSeconds }}
+            {{- end }}
+            {{- end }}
             {{- /* #1332: the PUBLIC API origin for user-facing dev-preview
                     URLs (LLMSAFESPACE_API_PUBLIC_URL on workspace pods).
                     Optional — when previewOrigin is enabled the controller

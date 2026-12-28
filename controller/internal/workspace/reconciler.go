@@ -170,6 +170,12 @@ type WorkspaceReconciler struct {
 	// !--board-presence-v2.
 	BoardPresenceV2Disabled bool
 
+	// ProviderDeadlines (#2585): the provider first-token / stall /
+	// request-total bounds injected into every workspace pod's agentd
+	// (provider_deadlines.go). The zero value injects nothing (agentd's
+	// shipped defaults apply), so default pod specs are unchanged.
+	ProviderDeadlines ProviderDeadlineConfig
+
 	// EventbusPasswordSecretName/Key carry the bus Redis credentials to
 	// the sidecar as a secretKeyRef (AGENTD_EVENTBUS_PASSWORD) — the
 	// platform credentials secret the API itself uses is the natural

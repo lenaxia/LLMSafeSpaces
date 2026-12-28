@@ -97,14 +97,19 @@ CONSTANTS
                    \* revision is still the one it checked
     Identity,      \* the USER interrupt's turn identity: "message" (the in-flight assistant
                    \* message id) | "turn_seq" (PR-3 as built: count of folded busy->idle edges)
-    QueueNoIdle    \* TRUE: a prompt queued while BUSY can start at the step boundary with no
+    QueueNoIdle,   \* TRUE: a prompt queued while BUSY can start at the step boundary with no
                    \* busy->idle edge in between (opencode 2.x queue-at-boundary delivery)
+    Deadline       \* TRUE: every provider request carries the platform-rendered deadlines
+                   \* (#2585: first-token = headerTimeout, stall = chunkTimeout, request
+                   \* total = timeout), so the harness ends a generation the provider never
+                   \* answers with PROVIDER_TIMEOUT. FALSE: the pre-#2585 render, no deadline
 
 Amended == Variant = "amended"
 None == "none"
 Turns == 1..MaxTurns
 Outcomes == {"completed", "aborted_user", "aborted_system",
-             "interrupted_awaiting_input", "provider_error", "empty_completion"}
+             "interrupted_awaiting_input", "provider_error", "empty_completion",
+             "provider_timeout"}
 
 VARIABLES
     hs,          \* harness: "idle" | "gen" | "ask" (executing a question tool)
@@ -257,6 +262,29 @@ Finish ==
     /\ \E o \in IF parts THEN {"completed", "provider_error"}
                          ELSE {"empty_completion", "provider_error"} :
           SetOutcome(inflight, o)
+    /\ hs' = "idle" /\ busy' = FALSE /\ inflight' = 0
+    /\ rev' = rev + 1
+    /\ UNCHANGED <<registering, reg, tailOpen, parts, pending, durable, recTurn,
+                   genChanged, answerDue, infraDue, infraFor, engagedAfter,
+                   seen, ticked, view, stopReq, resumes, askOpen, ansWait,
+                   killLive, staleStop, nextTurn, prompts, asks, restarts, drops>>
+
+(* #2585: the provider deadline. The provider may accept the request and    *)
+(* never answer, so Finish (the provider's move) is UNFAIR: it may never     *)
+(* come. The deadline is the harness's own bound on the request it holds:   *)
+(* no response headers within the first-token bound, no chunk within the    *)
+(* stall bound, or the request past its total bound, and the harness aborts *)
+(* the request. Its retry ladder is finite (opencode 2.5.1, measured: four  *)
+(* attempts), so the step ends PROVIDER_TIMEOUT, partial content kept. The  *)
+(* model abstracts the clock and the retries: while a generation persists   *)
+(* the timeout is enabled, and weak fairness fires it. It is an ordinary    *)
+(* step end, recorded by the harness itself, so it opens no interrupt       *)
+(* window: no check/act split, no admission lock, no turn identity. It      *)
+(* runs only in "gen": a question waiting on the user holds no provider     *)
+(* request, so the deadline never ends a turn that is waiting on input.     *)
+ProviderTimeout ==
+    /\ Deadline /\ hs = "gen" /\ inflight /= 0
+    /\ SetOutcome(inflight, "provider_timeout")
     /\ hs' = "idle" /\ busy' = FALSE /\ inflight' = 0
     /\ rev' = rev + 1
     /\ UNCHANGED <<registering, reg, tailOpen, parts, pending, durable, recTurn,
@@ -560,7 +588,7 @@ ArmVars == <<armStop, armSys, armSysTurn, armSysRev, sysWrong>>
 SeqStep == seq' = IF busy /\ ~busy' THEN seq + 1 ELSE seq
 
 Next ==
-    /\ \/ /\ \/ Prompt \/ Content \/ ToolStart \/ Register \/ Finish
+    /\ \/ /\ \/ Prompt \/ Content \/ ToolStart \/ Register \/ Finish \/ ProviderTimeout
              \/ ClientSync \/ UserStop \/ AnswerLive \/ AnswerRecovered
              \/ Restart \/ RegistryDrop \/ Reconcile \/ InfraResume \/ AnswerResume
              \/ Tick \/ QueuedContinue
@@ -586,16 +614,19 @@ Init ==
     /\ nextTurn = 0 /\ prompts = 0 /\ asks = 0 /\ restarts = 0 /\ drops = 0
 
 (* Fairness covers the system's own progress only: the harness registers   *)
-(* and ends steps, and agentd reconciles, sweeps, waits out the sweep       *)
-(* interval, and admits resumes. The user, the client, restarts and drops   *)
-(* stay unfair. A Stop already sent is eventually delivered.                *)
+(* asks and enforces its provider deadline, and agentd reconciles, sweeps,  *)
+(* waits out the sweep interval, and admits resumes. The user, the client,  *)
+(* restarts, drops and the PROVIDER stay unfair (#2585: Finish has no       *)
+(* fairness, so a provider may hang forever and every liveness property     *)
+(* below holds without trusting it). A Stop already sent is eventually      *)
+(* delivered.                                                               *)
 (* Each fair action as a full Next step (it leaves the arm variables alone  *)
 (* and folds turn_seq like every step).                                       *)
 F(A) == A /\ UNCHANGED ArmVars /\ SeqStep
 G(A) == A /\ SeqStep
 
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(F(Register)) /\ WF_vars(F(Finish)) /\ WF_vars(F(Reconcile))
+        /\ WF_vars(F(Register)) /\ WF_vars(F(ProviderTimeout)) /\ WF_vars(F(Reconcile))
         /\ WF_vars(G(Sweep)) /\ WF_vars(F(Tick)) /\ WF_vars(F(InfraResume))
         /\ WF_vars(F(AnswerResume)) /\ WF_vars(G(DeliverStop))
         /\ WF_vars(G(StopAct)) /\ WF_vars(G(SysAct))
@@ -648,5 +679,21 @@ AskBecomesAnswerable ==
 
 (* Mine: the session never stays BUSY with nothing running.                 *)
 NoStuckBusy == []<>(~busy \/ hs = "gen" \/ (hs = "ask" /\ (reg \/ registering)))
+
+(* #2585: no generation is unbounded. A turn that is generating eventually  *)
+(* stops generating (the provider answered, the user stopped it, a restart  *)
+(* cut it, it asked a question, or the deadline ended it), even when the    *)
+(* provider never answers. Deadline = FALSE fails it (NEG_NoTurnDeadline):  *)
+(* the hung turn only the user's Stop can end, S4 journey J4b.              *)
+GenerationBounded ==
+    \A t \in Turns : (inflight = t /\ hs = "gen") ~> (inflight /= t \/ hs /= "gen")
+
+(* #2585: the deadline never ends a turn that is waiting on the user: a    *)
+(* PROVIDER_TIMEOUT outcome is assigned only from "gen" (a step-level      *)
+(* witness would duplicate ProviderTimeout's guard, so the action          *)
+(* property pins it instead).                                               *)
+TimeoutOnlyWhileGenerating ==
+    [][\A t \in Turns : (outcome'[t] = "provider_timeout" /\ outcome[t] /= "provider_timeout")
+                          => (hs = "gen" /\ inflight = t)]_vars
 
 =============================================================================

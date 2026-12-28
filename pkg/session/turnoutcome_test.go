@@ -64,6 +64,7 @@ func TestAttachTurnFailure_OutcomeTable(t *testing.T) {
 		{"observed provider error → provider_error verbatim", Message{Type: MessageAssistant}, "429 capacity", ErrCodeProviderError, "429 capacity"},
 		{"user abort kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeAborted, Message: "Step interrupted"}}, "", ErrCodeAborted, "Step interrupted"},
 		{"system abort kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeAbortedSystem, Message: "harness_restart"}}, "", ErrCodeAbortedSystem, "harness_restart"},
+		{"provider timeout kept (#2585)", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeProviderTimeout, Message: "Timed out waiting for response headers"}}, "", ErrCodeProviderTimeout, "Timed out waiting for response headers"},
 		{"awaiting input kept", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeInterruptedAwaitingInput, Message: "q"}}, "", ErrCodeInterruptedAwaitingInput, "q"},
 		{"reaper-recovered turn kept as awaiting input", Message{Type: MessageAssistant, Error: &Error{Code: ErrCodeInterruptedAwaitingInput, Message: DetailLostInputRecovered}}, "", ErrCodeInterruptedAwaitingInput, DetailLostInputRecovered},
 		{"content → untouched", Message{Type: MessageAssistant, Parts: []Part{{Type: PartText, Text: "hi"}}}, "", "", ""},

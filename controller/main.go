@@ -333,6 +333,7 @@ func main() {
 			"supervise-opencode PID 1 in the workspace container. Requires --agentd-image. "+
 			"Default false (single-container mode, unchanged).")
 	agentdUpdatePolicy := registerAgentdUpdatePolicyFlag()
+	providerDeadlines := registerProviderDeadlineFlagsInto(flag.CommandLine)
 	uploadStagingFlag := registerUploadStagingFlag()
 	agentdHashAMD64, agentdHashARM64 := registerAgentdBinaryHashFlags()
 	// Design 0053 §4.2: the opencode overlay pin (register-helper pattern).
@@ -547,7 +548,7 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}); err != nil {
+	}, providerDeadlines.config()); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}

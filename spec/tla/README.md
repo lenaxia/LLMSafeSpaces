@@ -8,7 +8,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 98,769 distinct | 13 safety invariants + 6 transition-safety properties + 1 liveness property |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
+| `TurnLifecycle.tla` | 190,507 distinct | 7 safety invariants + 1 action property + 4 liveness properties (design 0081, amended, with the PR-3 window fixes and the #2585 provider deadline, against a provider that may never answer); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_NoTurnDeadline`) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
@@ -61,7 +61,7 @@ machine-checked in CI:
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
-  | `MC_TurnLifecycle` | 141,689 | 185,000 | 1,000 |
+  | `MC_TurnLifecycle` | 190,507 | 248,000 | 1,000 |
   | `MC_ImageBuildLifecycle_Poll` | 136,440 | 180,000 | 100 |
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
@@ -865,8 +865,8 @@ lane):
 | **A2** | Answering a recovered ask marks its durable row `answered`. The row is deleted only when the resume prompt is admitted, and agentd re-drives it after a restart (the `msg_answer_<id>` dedupe makes the re-drive idempotent). |
 | **A3** | The reaper also recovers a **durable** ask that is missing from the live registry across two sweeps (the precondition then requires the live read to show no ask, rather than no pending input). |
 
-**Amended, in the lane:** TLC-complete, 503,936 generated / **141,689 distinct**, 0
-pruned. This includes the PR-3 interrupt-window fixes below, checked against a
+**Amended, in the lane:** TLC-complete, 680,865 generated / **190,507 distinct**, 0
+pruned (141,689 before #2585: the new `provider_timeout` outcome value is the growth). This includes the PR-3 interrupt-window fixes below, checked against a
 non-atomic check/abort and queue-at-boundary prompts. All invariants and properties
 hold:
 
@@ -881,6 +881,30 @@ hold:
 | `RecoveredInputProgress` | L-C2 | Answering a recovered ask leads to its resume. With `NoDoubleResume`, that is exactly once. |
 | `AskBecomesAnswerable` | (added) | An open ask eventually becomes answerable (live in the registry, or recovered). |
 | `NoStuckBusy` | (added) | The session never stays BUSY with nothing running. |
+| `GenerationBounded` | (#2585) | A generating turn eventually stops generating, **even when the provider never answers**. |
+| `TimeoutOnlyWhileGenerating` | (#2585, action property) | `provider_timeout` is assigned only to the turn that is generating, never to a turn waiting on the user. |
+
+**The provider deadline (#2585).** Until #2585 `Finish` (the provider ending the
+step) carried weak fairness: every liveness property above silently assumed the
+provider always answers. The S4 journey J4b showed it doesn't have to: an upstream
+that accepts the request and never responds held the turn BUSY for 9+ minutes, and
+only the user's Stop ended it. `Finish` is now **unfair** (the provider may hang
+forever) and the model gains `ProviderTimeout`, the harness's own bound on the
+provider request it holds. The platform renders `headerTimeout` (first-token
+deadline), `chunkTimeout` (stall deadline) and `timeout` (per-request total) into
+every opencode provider block (`pkg/agent/opencode/providerdeadlines.go`), and
+opencode 2.5.1 ends the step itself after a short, finite retry ladder (measured:
+four attempts) with `error{type:"provider.transport", message:"Timed out waiting
+for response headers|data"}`, which the translation maps to `provider_timeout`.
+Because the harness records the outcome, it is an ordinary step end: no
+check/act window, no admission lock, no turn identity. It fires only in `gen`: a
+question waiting on the user holds no provider request. With `ProviderTimeout`
+fair and `Finish` unfair, all invariants and all four liveness properties hold.
+
+| Mutation | Removed | Result |
+|---|---|---|
+| D0 (`NEG_NoTurnDeadline`, in the lane) | the deadline (`Deadline = FALSE`) | `GenerationBounded` RED: Prompt → the provider never answers → `gen` forever. J4b's hung turn. |
+| D1 (scratch) | the deadline's `gen` guard (it may also fire in `ask`) | `TimeoutOnlyWhileGenerating` RED: a turn waiting on the user's answer is ended as a provider timeout. |
 
 **As designed: counterexamples.** I-A1, I-A2, I-B1 and I-C1 hold. These fail:
 
@@ -914,6 +938,7 @@ older than the sweep interval, and treat a younger part as not stuck.
 | `AnswerLive`, `AnswerRecovered` | `api/internal/handlers/proxy_input.go` `QuestionReply`; the recovered branch is the answer-resume* (C4) |
 | `UserStop`, `DeliverStop` | client Stop (`ChatPage.tsx`, `Sidebar`) with `if_turn_id`* → `AbortSession` → `actAbort` → the agentd `InterruptAction` precondition* |
 | `Restart`, `Reconcile` | a generation change (`restart_reason.go`, `refresh_workspace.go` restartGeneration, pod restart) → the agentd boot/generation reconcile* (C2), the zombie sweep |
+| `Finish` (unfair), `ProviderTimeout` (#2585) | the provider ends the step; or the harness's provider deadline (`headerTimeout`/`chunkTimeout`/`timeout`, rendered by `pkg/agent/opencode/providerdeadlines.go`) ends it, recorded `provider.transport` "Timed out waiting for response …" → `provider_timeout` (`pkg/agent/opencode/translate.go` `translateV2MessageError`) |
 | `Sweep`, `Tick` | the lost-input reaper* (C3) |
 | `InfraResume` | `cmd/workspace-agentd/turn_resume.go` (#1732); A1 is an eligibility exclusion there |
 | `AnswerResume` | `turn_resume.go` `ResumeTurn` with inbox id `msg_answer_<id>`* |
@@ -1103,6 +1128,7 @@ property it pins).
 | `NEG_Unguarded` | `TerminalAbsorbing` | `Guarded = FALSE` (Push shape, honest provider) — today's `TransitionBuildSucceeded`, `database/imagefactory.go:931-950` | StartDispatch → DispatchCall → Commit → **Cancel** → BackendFail → SendCallback → **Deliver(b1,"failed")**: the cancelled row moves | every transition is one guarded UPDATE (§3.5 step 4) |
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
+| `NEG_NoTurnDeadline` (`TurnLifecycle`) | `GenerationBounded` | `Deadline = FALSE` (the lane protocol otherwise) | Prompt → **the provider never answers** → the turn stays in `gen` forever, BUSY | #2585 / S4 J4b reproduced: the platform renders the provider deadlines into every harness provider block |
 
 ### `buildsvc` transition → model action
 

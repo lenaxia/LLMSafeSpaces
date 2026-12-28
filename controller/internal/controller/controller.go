@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, providerDeadlines workspace.ProviderDeadlineConfig) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -129,7 +129,9 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		EventbusPasswordSecretKey:  eventbusPasswordSecretKey,
 		// S8 (settings audit F23, 05 §4 X9): the agentd half of the
 		// board.presenceV2 kill-switch (--board-presence-v2=false).
-		BoardPresenceV2Disabled:   boardPresenceV2Disabled,
+		BoardPresenceV2Disabled: boardPresenceV2Disabled,
+		// #2585: the provider deadlines (--provider-*-timeout-seconds).
+		ProviderDeadlines:         providerDeadlines,
 		AgentdImage:               agentdDelivery.Image,
 		AgentdBinarySHA256AMD64:   agentdDelivery.BinarySHA256AMD64,
 		AgentdBinarySHA256ARM64:   agentdDelivery.BinarySHA256ARM64,

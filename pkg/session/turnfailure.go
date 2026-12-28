@@ -60,6 +60,17 @@ const (
 	// (design 0081 §3B) so "empty assistant turn" is never the label
 	// of an abort or of a failure whose reason was dropped.
 	ErrCodeEmptyCompletion = "empty_completion"
+	// ErrCodeProviderTimeout is the turn the provider never finished
+	// within the platform's provider deadlines (#2585): no response
+	// headers within the first-token bound, no streamed chunk within the
+	// stall bound, or the request past its total bound. The harness
+	// enforces the deadline on the request it holds (the platform renders
+	// the bounds into every provider block) and records the timeout on the
+	// message; the translation maps that record here. Split from
+	// provider_error because the recovery differs: the provider did not
+	// refuse, it went silent, and a hung upstream (a load-balancer black
+	// hole, a stalled self-hosted endpoint) is the operator's to fix.
+	ErrCodeProviderTimeout = "provider_timeout"
 
 	// ZeroPartTurnReason is the canonical turn-failure reason when no
 	// provider error text was observed: the generation ended with no
@@ -126,6 +137,7 @@ func AttachTurnFailure(m Message, verbatim string) Message {
 // render pins read too).
 var TurnOutcomeCodes = []string{
 	ErrCodeProviderError,
+	ErrCodeProviderTimeout,
 	ErrCodeEmptyCompletion,
 	ErrCodeAborted,
 	ErrCodeAbortedSystem,

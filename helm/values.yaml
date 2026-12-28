@@ -271,6 +271,20 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
+  # #2585: provider deadlines, rendered by agentd into every opencode
+  # provider block so a provider that accepts a request and never answers
+  # ends the turn as provider_timeout instead of a spinner that never
+  # stops. Seconds; empty/null = agentd's default; 0 disables that bound.
+  #   firstTokenSeconds → headerTimeout (default 300): time to start responding
+  #   stallSeconds      → chunkTimeout  (default 300): max gap between streamed chunks
+  #   requestSeconds    → timeout       (default 3600): one provider request, total
+  # opencode retries a timed-out request a few times (measured on 2.5.1:
+  # four attempts), so a hung provider ends a turn after about
+  # 4 × firstTokenSeconds.
+  providerDeadlines:
+    firstTokenSeconds: null
+    stallSeconds: null
+    requestSeconds: null
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag

@@ -26,6 +26,20 @@ func TestClassifyGenerationCause(t *testing.T) {
 		after    time.Duration
 	}{
 		{
+			// #2585: the provider deadline's verbatims (opencode 2.5.1,
+			// pkg/agent/opencode/testdata/v2_provider_deadline_errors_2_5_1.json):
+			// a silent provider the harness already retried is the unknown
+			// class (GenerationBreaker.tla Verbatim "timeout"), escalated.
+			name:     "provider_deadline_headers",
+			verbatim: `Timed out waiting for response headers`,
+			class:    GenerationCauseUnknown, policy: GenerationPolicyEscalate,
+		},
+		{
+			name:     "provider_deadline_data",
+			verbatim: `Timed out waiting for response data`,
+			class:    GenerationCauseUnknown, policy: GenerationPolicyEscalate,
+		},
+		{
 			name:     "capacity429_with_retry_window",
 			verbatim: `429 "No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash"`,
 			class:    GenerationCauseRetryable, policy: GenerationPolicyCooldown, after: 300 * time.Second,

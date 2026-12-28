@@ -276,6 +276,8 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 	env = append(env, r.eventbusEnv()...)
 	// S8: the board.presenceV2 kill-switch (see boardPresenceEnv).
 	env = append(env, r.boardPresenceEnv()...)
+	// #2585: the provider deadlines (see providerDeadlineEnv).
+	env = append(env, r.providerDeadlineEnv()...)
 	// #1332: the dev_preview_url MCP tool runs in THIS container in
 	// sidecar mode. LLMSAFESPACE_API_URL above is the in-cluster svc
 	// coordinate the boot phase requires — user-facing URLs must come

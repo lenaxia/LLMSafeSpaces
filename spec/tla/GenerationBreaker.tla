@@ -212,7 +212,11 @@ Verbatim ==
       "silent_empty",   \* the 200-with-empty-body — NO error text at all (the
                         \*   incident's silent shape: some gateways answer an
                         \*   exhausted backend with a 200 and an empty body)
-      "unresolvable" }  \* the bad model/config id (a cooldown cannot fix it)
+      "unresolvable",   \* the bad model/config id (a cooldown cannot fix it)
+      "timeout" }       \* #2585: the provider deadline expired ("Timed out waiting for
+                        \*   response headers"): a silent provider, zero parts, no retry
+                        \*   hint; the harness already retried it, so a cooldown is no
+                        \*   better than a park
 
 CauseClass == { "retryable", "unresolvable", "unknown" }
 
@@ -240,6 +244,7 @@ Class(v) ==
       [] v = "quota429"     -> "unknown"
       [] v = "err5xx"       -> "unknown"
       [] v = "silent_empty" -> "unknown"
+      [] v = "timeout"      -> "unknown"
       [] OTHER              -> Unclassified
 
 \* Window(v) — the tick-quantized Retry-After window the classifier

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
@@ -332,6 +333,29 @@ type V2MessageError struct {
 // V2ErrorTypeAborted is the V2 store's error type for an interrupted
 // (aborted) step — a user or client abort, never a provider failure.
 const V2ErrorTypeAborted = "aborted"
+
+// V2ErrorTypeProviderTransport is the V2 store's error type for a
+// transport-level provider failure (connection, headers, stream). The
+// provider deadlines the platform renders (#2585, providerdeadlines.go)
+// surface under it with a "Timed out waiting for …" message.
+const V2ErrorTypeProviderTransport = "provider.transport"
+
+// v2DeadlineMessagePrefix is the shared prefix of opencode 2.5.1's three
+// provider-deadline messages, captured live against a mock upstream
+// (testdata/v2_provider_deadline_errors.json):
+//
+//	headerTimeout → "Timed out waiting for response headers"
+//	chunkTimeout  → "Timed out waiting for response data"
+//	timeout       → "Timed out waiting for the response to complete"
+const v2DeadlineMessagePrefix = "Timed out waiting for "
+
+// isV2ProviderDeadline reports whether a V2 failure record is one of the
+// harness's provider-deadline expiries (the request it held went silent
+// past a rendered bound), not a provider refusal.
+func isV2ProviderDeadline(e *V2MessageError) bool {
+	return e != nil && e.Type == V2ErrorTypeProviderTransport &&
+		strings.HasPrefix(strings.TrimSpace(e.Message), v2DeadlineMessagePrefix)
+}
 
 // V2ModelInMessage is the model attribution on a V2 assistant message.
 type V2ModelInMessage struct {

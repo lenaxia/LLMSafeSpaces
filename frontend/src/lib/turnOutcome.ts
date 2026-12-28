@@ -12,6 +12,7 @@ export interface TurnOutcome {
 
 export const TURN_OUTCOMES: readonly TurnOutcome[] = [
   { code: "provider_error", label: "Turn failed", hint: "The provider returned an error. Send your message again to retry." },
+  { code: "provider_timeout", label: "The model provider did not respond in time", hint: "The provider went silent and the turn hit its deadline. Send your message again to retry; if it keeps happening, the provider endpoint is unreachable or stalled." },
   { code: "empty_completion", label: "The model returned no content", hint: "Send your message again to retry." },
   { code: "aborted", label: "Stopped", hint: "You stopped this turn. Send a message to continue." },
   { code: "aborted_system", label: "Interrupted by a platform restart", hint: "This was not your action. Send \"continue\" to resume." },

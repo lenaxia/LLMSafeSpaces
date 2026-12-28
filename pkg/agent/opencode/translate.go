@@ -1010,6 +1010,13 @@ func translateV2MessageError(e *V2MessageError) *session.Error {
 	if strings.TrimSpace(msg) == "" {
 		msg = e.Type
 	}
+	// #2585: a provider deadline the platform rendered expired — the
+	// provider went silent, it did not refuse. The harness's own words
+	// ride verbatim (they name WHICH bound: headers, data, or the whole
+	// response).
+	if isV2ProviderDeadline(e) {
+		return &session.Error{Code: session.ErrCodeProviderTimeout, Message: msg}
+	}
 	return &session.Error{Code: session.ErrCodeProviderError, Message: msg}
 }
 
@@ -1052,18 +1059,26 @@ func applyV2IdleOutcome(msg session.Message, outcome string, idleErr *V2MessageE
 		return msg
 	}
 	verbatim := ""
-	if e := translateV2MessageError(idleErr); e != nil && e.Code == session.ErrCodeProviderError {
+	var idleCode string
+	if e := translateV2MessageError(idleErr); e != nil && (e.Code == session.ErrCodeProviderError || e.Code == session.ErrCodeProviderTimeout) {
 		verbatim = e.Message
+		idleCode = e.Code
 	}
 	// The idle record's own reason (design 0081 §3B, a field the fold
 	// used to drop): a zero-part turn the repair could only label
 	// empty_completion gains the provider's verbatim reason — the turn
 	// FAILED with a reason, the provider did not return nothing.
 	if verbatim != "" && msg.Error != nil && msg.Error.Code == session.ErrCodeEmptyCompletion && len(msg.Parts) == 0 {
-		msg.Error = &session.Error{Code: session.ErrCodeProviderError, Message: verbatim}
+		msg.Error = &session.Error{Code: idleCode, Message: verbatim}
 		return msg
 	}
-	return session.AttachPartialTurnFailure(msg, verbatim)
+	out := session.AttachPartialTurnFailure(msg, verbatim)
+	if idleCode == session.ErrCodeProviderTimeout && msg.Error == nil && out.Error != nil {
+		// The turn-end record names a deadline expiry: the partial
+		// content stays, the marker says timeout (#2585).
+		out.Error.Code = session.ErrCodeProviderTimeout
+	}
+	return out
 }
 
 // translateV2Tool maps a V2 content tool part onto the contract
