@@ -2,22 +2,32 @@
 
 **Date:** 2026-12-28
 **Session:** Board task `tsk-candid-cliff-stencils` (coverage audit S6, gap 5; `test-audit/01-matrix.md` §2.3).
-**Status:** Complete (pending CI evidence)
+**Status:** Complete (PR open)
 
-## Finding
+## Objective
+Give the real-opencode `//go:build integration` tests that no workflow `go test -run` selector matched a CI lane, so they run on every PR.
 
-`//go:build integration` tests in `pkg/agent/opencode`, `pkg/mcpserver` and `cmd/workspace-agentd` that boot the real opencode binary matched no `go test -run` selector in any workflow, so they never ran in CI:
+## Work Completed
+`ci.yml` job `origin-plugin-pin` gains four steps. All of them use `-v`, so each test's PASS appears in the log by name:
+- V1 wire (raw `POST /session`, `GET /event`) against the frozen 1.18.35 floor, the same one the #1722 repro uses: `TestLoopbackL2_*` (9), the `TestOpencode_*` endpoint and SSE-envelope shape pins (3), and `TestIntegration1732_*` (2).
+- 2.x wire against the Dockerfile pin, gated on `PIN_IS_2X` like the other 2.x legs: the `TestIntegrationV2_*` severance auto-resume rows (2).
+- No binary, ungated: `TestWaitForHealthy_*` (3), `TestWedgeRetryCreate_*` (3) and `TestWaitForPortFree`.
+- The `pkg/mcpserver` `TestE2E_*` tests (4), which run `opencode mcp list` against HTTP, SSE and stdio servers, at the Dockerfile pin.
 
-- V1 wire (raw `POST /session`, `GET /event`): `TestLoopbackL2_*` (9), `TestOpencode_*` endpoint/SSE-envelope shape pins (3), `TestIntegration1732_*` roll-classified-loss auto-resume (2).
-- 2.x wire: `TestIntegrationV2_*` severance auto-resume rows (2); `pkg/mcpserver` `TestE2E_*` (`opencode mcp list` over HTTP/SSE/stdio servers, 4).
-- No binary needed: `TestWaitForHealthy_*` (3), `TestWedgeRetryCreate_*` and `TestWaitForPortFree` (4).
+## Key Decisions
+- The fake-fast readiness and wedge-retry pins get their own ungated step (review round 0). If they shared the `PIN_IS_2X` gate, a 1.x pin would silently unselect them again.
+- The V1-wire legs ride the frozen V1 floor, not the Dockerfile pin, because they speak the V1 routes. They retire with the mixed-fleet window, together with the #1722 leg.
 
-## Change
+## Blockers
+None.
 
-`ci.yml` `origin-plugin-pin` gains three steps (all `-v`, so each test's PASS is in the log):
+## Tests Run
+- Locally, without `OPENCODE_BINARY`: `go test -tags=integration -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/` gives 7 PASS.
+- The real-binary legs need the pinned binaries. The CI `origin-plugin-pin` job is the evidence; see the PR body.
 
-- the V1-wire legs against the frozen 1.18.35 floor the #1722 repro already uses;
-- the 2.x severance rows and the fake-fast harness pins against the Dockerfile pin (gated on `PIN_IS_2X` like the other 2.x legs);
-- the `pkg/mcpserver` e2e against the Dockerfile pin.
+## Next Steps
+The S6 guard PR (#2668, `tests/ghaworkflows/integration_selection_test.go`) lists these tests as pending this PR. Drop those `pendingSelection` entries once both PRs have merged.
 
-The guard that keeps this from recurring (`tests/ghaworkflows/integration_selection_test.go`) lands separately in the S6 guard PR; it lists these tests as pending this PR.
+## Files Modified
+- `.github/workflows/ci.yml`
+- `worklogs/NNNN_2026-12-28_never-run-real-binary-legs.md`

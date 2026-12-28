@@ -878,14 +878,16 @@ jobs:
       # lane selected. At the Dockerfile pin: the 2.x severance
       # auto-resume rows (#1732 leg A on the 2.x wire), and the
       # opencode `mcp list` e2e for the platform's MCP config shapes
-      # (HTTP, SSE, local stdio). The harness boot-readiness and
-      # wedge-retry pins are fake-fast (no binary) and ride along in the
-      # same package invocation. -v puts each PASS in the log.
-      - name: "Run the 2.x severance auto-resume rows + the harness readiness/wedge-retry pins (the Dockerfile pin)"
+      # (HTTP, SSE, local stdio). -v puts each PASS in the log.
+      - name: "Run the 2.x severance auto-resume rows (the Dockerfile pin)"
         if: env.PIN_IS_2X == 'true'
-        run: |
-          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegrationV2_' ./cmd/workspace-agentd/
-          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegrationV2_' ./cmd/workspace-agentd/
+
+      # The harness boot-readiness (httptest) and wedge-retry (fake-fast)
+      # pins need no opencode binary, so this step is NOT gated on
+      # PIN_IS_2X: a 1.x pin must not silently unselect them again.
+      - name: "Run the harness readiness/wedge-retry pins (fake-fast, no binary)"
+        run: go test -tags=integration -timeout 600s -count=1 -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/
 
       - name: "Run the opencode MCP-config e2e (opencode mcp list over HTTP/SSE/stdio servers, the Dockerfile pin)"
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -v ./pkg/mcpserver/
