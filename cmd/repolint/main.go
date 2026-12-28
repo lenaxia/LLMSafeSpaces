@@ -523,7 +523,7 @@ func runGinSetMode(root string) int {
 }
 
 // runMergeConflictMarkers fails when a shared ledger (CHANGELOG.md,
-// COORDINATE.md, worklogs/*.md) still carries an unresolved git
+// worklogs/*.md) still carries an unresolved git
 // merge-conflict marker outside a fenced code block. The failure mode
 // is proven: the botched single-commit rewrite of PR #2320 shipped
 // literal markers to main on 2026-12-14 — docs-only corruption every

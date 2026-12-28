@@ -53,14 +53,14 @@ func boardPendingRequest(r *gin.Engine, workspaceID, token string) *httptest.Res
 // counts reach the controller verbatim — the veto's raw material.
 func TestInternalBoardPending_CountsPassthrough(t *testing.T) {
 	r := setupInternalBoardPendingRouter(t, &fakeInternalBoardPendingStore{
-		counts: &board.WorkspacePendingWork{Total: 6, Backlog: 4, InProgress: 1, Failed: 1, Projects: 2},
+		counts: &board.WorkspacePendingWork{Total: 6, Backlog: 4, InProgress: 1, ReviewClaims: 1, Projects: 2},
 	}, true)
 
 	w := boardPendingRequest(r, "b7e9c337-0000-0000-0000-000000000000", "sekret")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	for _, want := range []string{`"total":6`, `"backlog":4`, `"inProgress":1`, `"failed":1`, `"projects":2`} {
+	for _, want := range []string{`"total":6`, `"backlog":4`, `"inProgress":1`, `"reviewClaims":1`, `"projects":2`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("expected %s in body, got %s", want, w.Body.String())
 		}

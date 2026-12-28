@@ -20,7 +20,12 @@
 //	                                                          Dispatch writes no row
 //	Deliver (push)          Service.OnCallback → apply        row status = 'dispatched'
 //	PollStatus (poll)       Reconciler.Tick → apply           row status = 'dispatched'
-//	Observe                 apply                             only terminal observations
+//	Observe(succeeded)      apply → MarkBuildVerifyPending    status 'dispatched' AND
+//	                                                          verify_pending_since IS NULL
+//	Observe(failed/build)   apply → TransitionBuildFailed     same guard (a verifying row
+//	                                                          accepts no observation)
+//	Verify                  verify (apply, Reconciler.Tick)   registry read + VerifyMultiArch;
+//	                                                          guarded → succeeded | failed/infra
 //	Timeout                 Reconciler.Tick (deadline_at)     Cancel, then guarded → timed_out
 //	(provider switch)       Reconciler.Tick (stale sweep)     guarded → failed/infra
 //
@@ -31,17 +36,32 @@
 // observation racing on one build produce exactly one transition and at
 // most one known_failure row.
 //
-// # Scope of this version (story S2: no behavior change)
+// # The multi-arch contract (story S3b, design §3.11)
 //
-//   - Success is applied as reported: the image ref is the provider's
-//     PullRef for the build's target. The multi-arch verify gate
-//     (ResolveImage + provider.VerifyMultiArch, verify_pending_since) is
-//     story S3b.
-//   - DispatchRequest.Architectures is the caller's list (today the
-//     stored platform config). S3b makes it provider.RequiredPlatforms.
-//   - AdoptExisting is not acted on yet (no registered provider sets it;
-//     adopting needs the S3b verify gate).
-//   - The reconciler is inert for a push-only provider with
-//     MaxBuildDuration = 0 (today's GitHub Actions path): it makes no
-//     Status call and no store query.
+//   - Every success path verifies: a provider's "succeeded" is necessary,
+//     never sufficient. ResolveImage reads the tag's index with the
+//     provider's registry credentials; provider.VerifyMultiArch (the one
+//     implementation) requires an index holding every
+//     provider.RequiredPlatforms entry with its child manifest. The
+//     registry's index digest is the one recorded.
+//   - ErrIncompleteImage / ErrImageNotFound → failed / infra with a fixed
+//     explanation: image_ref is never written, no known_failure row, no
+//     LLM call, no review flag, never retried.
+//   - Anything else (ErrRegistryUnavailable above all) defers: the row
+//     stays verifying, next_poll_at schedules the retry, the reconciler
+//     re-verifies (no Status call) until it succeeds or deadline_at times
+//     it out. This is why a push provider needs a deadline (github-runner:
+//     45m; NEG_PushNoDeadline).
+//   - Start always dispatches exactly provider.Platforms(); StartRequest
+//     has no architectures field, and the stored platform config is
+//     informational.
+//   - One refinement of the model, recorded: a classed (infra, canceled,
+//     timed_out) failure written from a stale snapshot can still end a
+//     verifying row. Like the model's Cancel and Timeout from `verifying`
+//     it never publishes, so every safety property holds; the class-'build'
+//     failure, which writes the known_failure row, is guarded in SQL.
+//   - AdoptExisting is still not acted on (no registered provider sets
+//     it); when it is, it goes through the same verify.
+//   - The reconciler is inert only for a push-only provider with
+//     MaxBuildDuration = 0, a shape no registered provider has any more.
 package buildsvc

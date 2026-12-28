@@ -1,0 +1,6 @@
+{
+  "_doc": "Sanitized from workspace aacdc929, session ses_d4a88616affel6z8uVEMO1o6Yj (2026-12-27 2:02:38 PM PT, amazon-bedrock/global.openai.gpt-6.2-sol on the 2.x harness). Ids replaced; the provider's error record kept verbatim. The same refusal recurred on the auto-resumed turn at 2:04:50 PM PT.",
+  "stepFailed": {"type": "session.step.failed", "data": {"sessionID": "ses_a", "assistantMessageID": "msg_p1", "error": {"type": "provider.invalid-request", "message": "validationException: cyber_policy: This request has been flagged for potentially high-risk cyber activity", "status": 400}}},
+  "executionFailed": {"type": "session.execution.failed", "data": {"sessionID": "ses_a", "error": {"type": "provider.invalid-request", "message": "validationException: cyber_policy: This request has been flagged for potentially high-risk cyber activity", "status": 400}}},
+  "executionFailedNoError": {"type": "session.execution.failed", "data": {"sessionID": "ses_a"}}
+}
