@@ -84,18 +84,23 @@ func installRecorded(t *testing.T, fx recordedFixture, edit func(b *cbtypes.Buil
 // mergeNeverRan reports why a fast-failed batch's merge build did run, or
 // nil. CodeBuild pre-creates the merge build when the batch is submitted,
 // so its existence proves nothing; what matters is that it never got a
-// build container: no phase from PROVISIONING to FINALIZING (COMPLETED is
-// the terminal marker every ended build carries), and no log stream.
+// build container: no phase from PROVISIONING to FINALIZING (anything
+// else — SUBMITTED, QUEUED, the COMPLETED marker every ended build
+// carries, or an unknown pre-container phase — is fine), and no log stream.
 func mergeNeverRan(b cbtypes.Build) error {
 	switch b.BuildStatus {
 	case cbtypes.StatusTypeStopped:
 	default:
 		return fmt.Errorf("merge build is %s, want STOPPED", b.BuildStatus)
 	}
+	// A deny-list, not an allow-list: any pre-PROVISIONING phase string
+	// CodeBuild may report (the operator saw the stop described as
+	// "INITIALIZED", which is no SDK BuildPhaseType) is tolerated.
 	for _, ph := range b.Phases {
 		switch ph.PhaseType {
-		case cbtypes.BuildPhaseTypeSubmitted, cbtypes.BuildPhaseTypeQueued, cbtypes.BuildPhaseTypeCompleted:
-		default:
+		case cbtypes.BuildPhaseTypeProvisioning, cbtypes.BuildPhaseTypeDownloadSource,
+			cbtypes.BuildPhaseTypeInstall, cbtypes.BuildPhaseTypePreBuild, cbtypes.BuildPhaseTypeBuild,
+			cbtypes.BuildPhaseTypePostBuild, cbtypes.BuildPhaseTypeUploadArtifacts, cbtypes.BuildPhaseTypeFinalizing:
 			return fmt.Errorf("merge build reached phase %s (%s)", ph.PhaseType, ph.PhaseStatus)
 		}
 	}
@@ -137,6 +142,21 @@ func TestMergeNeverRan(t *testing.T) {
 		mut(&b)
 		if err := mergeNeverRan(b); err == nil {
 			t.Errorf("%s: mergeNeverRan = nil, want an error", name)
+		}
+	}
+	for _, ph := range []cbtypes.BuildPhaseType{"INITIALIZED", "SOME_FUTURE_PHASE"} {
+		b := *merge
+		b.Phases = append(append([]cbtypes.BuildPhase(nil), merge.Phases...), cbtypes.BuildPhase{PhaseType: ph, PhaseStatus: cbtypes.StatusTypeStopped})
+		if err := mergeNeverRan(b); err != nil {
+			t.Errorf("unknown pre-container phase %s: %v, want tolerated", ph, err)
+		}
+	}
+	for _, ph := range cbtypes.BuildPhaseType("").Values() {
+		b := *merge
+		b.Phases = []cbtypes.BuildPhase{{PhaseType: ph, PhaseStatus: cbtypes.StatusTypeStopped}}
+		ran := ph != cbtypes.BuildPhaseTypeSubmitted && ph != cbtypes.BuildPhaseTypeQueued && ph != cbtypes.BuildPhaseTypeCompleted
+		if got := mergeNeverRan(b) != nil; got != ran {
+			t.Errorf("phase %s: ran=%v, want %v", ph, got, ran)
 		}
 	}
 	if err := mergeNeverRan(cbtypes.Build{BuildStatus: cbtypes.StatusTypeStopped}); err != nil {
