@@ -20,9 +20,11 @@
 #       origin-plugin-pin == success — the real-binary legs at the
 #       Dockerfile pin (lifecycle, binary contract, permission tiers incl.
 #       the positive-capability legs, the IRSA credential-delivery leg,
-#       livestream, the real-browser cell); each leg step greps its own
-#       PASS line, so a skip is red there. Plus the golden-fixture refresh
-#       (#942).
+#       livestream, the real-browser cell). The per-leg `--- PASS:` greps
+#       that make a skipped positive-capability or IRSA leg red inside
+#       origin-plugin-pin land with the S3 sibling PRs #2608 and #2612;
+#       until they merge, this gate sees only the job result. Plus the
+#       golden-fixture refresh (#942).
 #   - pi (ARG PI_VERSION, runtimes/pi/Dockerfile): test == success and
 #       lint == success (the pi drift gates and RPC fixtures), plus
 #       origin-plugin-pin == success (the agentd real-binary legs ship in
@@ -38,16 +40,46 @@ pin_of() { # $1 ref, $2 file, $3 ARG name
   git show "$1:$2" 2>/dev/null | grep -oE "^ARG $3=[0-9.]+" | head -1 | cut -d= -f2
 }
 
-oc_old="$(pin_of "$BASE" runtimes/opencode/Dockerfile OPENCODE_VERSION)"
-oc_new="$(pin_of "$HEAD" runtimes/opencode/Dockerfile OPENCODE_VERSION)"
-pi_old="$(pin_of "$BASE" runtimes/pi/Dockerfile PI_VERSION)"
-pi_new="$(pin_of "$HEAD" runtimes/pi/Dockerfile PI_VERSION)"
-echo "opencode pin: base=${oc_old:-none} head=${oc_new:-none}"
-echo "pi pin:       base=${pi_old:-none} head=${pi_new:-none}"
-
-changed() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
-
+# Fail closed on an unreadable pin. An empty read on both sides would make
+# changed() see "no change" and pass a real bump green — the silent-green
+# class this gate exists to prevent (the opencode pin has moved once
+# already: runtimes/base → runtimes/opencode). So:
+#   - HEAD: the pin file must exist at the scripted path and carry a
+#     parseable `ARG <NAME>=<x.y.z>`; otherwise the gate FAILS loudly and
+#     this script must be updated to the new location/format.
+#   - BASE: an unreadable base pin (file absent or ARG unparseable — e.g.
+#     the PR that relocates the pin) is treated as a bump, so the legs are
+#     required rather than skipped.
 fail=0
+head_pin() { # $1 file, $2 ARG name
+  local v
+  if ! git cat-file -e "$HEAD:$1" 2>/dev/null; then
+    echo "::error title=pin-bump gate::$1 is absent at $HEAD — the $2 pin moved; update scripts/pin-bump-gate.sh to its new path" >&2
+    fail=1
+    return
+  fi
+  v="$(pin_of "$HEAD" "$1" "$2")"
+  if [ -z "$v" ]; then
+    echo "::error title=pin-bump gate::$1 at $HEAD has no line matching '^ARG $2=[0-9.]+' — the pin format changed; update scripts/pin-bump-gate.sh" >&2
+    fail=1
+    return
+  fi
+  echo "$v"
+}
+
+oc_old="$(pin_of "$BASE" runtimes/opencode/Dockerfile OPENCODE_VERSION)"
+oc_new="$(head_pin runtimes/opencode/Dockerfile OPENCODE_VERSION)" || true
+pi_old="$(pin_of "$BASE" runtimes/pi/Dockerfile PI_VERSION)"
+pi_new="$(head_pin runtimes/pi/Dockerfile PI_VERSION)" || true
+# head_pin runs in a subshell, so its fail=1 is lost: re-derive it.
+[ -n "$oc_new" ] && [ -n "$pi_new" ] || fail=1
+echo "opencode pin: base=${oc_old:-unreadable} head=${oc_new:-unreadable}"
+echo "pi pin:       base=${pi_old:-unreadable} head=${pi_new:-unreadable}"
+
+# A readable head pin that differs from the base — including an unreadable
+# base — is a bump.
+changed() { [ -n "$2" ] && [ "$1" != "$2" ]; }
+
 require() { # $1 job name, $2 result
   if [ "$2" != "success" ]; then
     echo "::error title=pin-bump gate::$1 is '${2:-missing}' — a harness pin bump needs it green (skipped or cancelled counts as not run)" >&2
@@ -81,7 +113,7 @@ if changed "$pi_old" "$pi_new"; then
   fixtures pkg/agent/pi/testdata/ PI_VERSION
 fi
 
-if [ "$any" = 0 ]; then
+if [ "$any" = 0 ] && [ "$fail" = 0 ]; then
   echo "pin-bump gate: no harness pin change — nothing to require"
   exit 0
 fi

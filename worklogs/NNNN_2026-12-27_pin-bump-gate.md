@@ -21,7 +21,9 @@
   - It also runs the fixture checks on `workflow_dispatch`, where the lint job's PR-only fixture steps do not run.
 - `ci.yml` job `pin-bump-gate`: `if: always()`, `needs: [changes, lint, test, origin-plugin-pin]`.
 - Both bump workflows: `actions: write`, then `gh workflow run ci.yml --ref "$BRANCH"` after the PR is opened or updated. The PR body names the gate.
-- The legs inside `origin-plugin-pin` each grep their own `--- PASS:` line, so a skip is red there: the permission-tier positive-capability legs (S3 PR 1/3) and the IRSA leg (S3 PR 2/3).
+- The per-leg `--- PASS:` greps that make a *skipped* positive-capability or IRSA leg red inside `origin-plugin-pin` are **not in this PR**. They land with the sibling S3 PRs #2608 (permission-tier positive-capability legs) and #2612 (the IRSA leg). Until both merge, this gate sees only the `origin-plugin-pin` job result.
+- Fail-closed pin read (review round 1). If the head pin cannot be read at the scripted path (file absent, or no `^ARG <NAME>=[0-9.]+` line), the gate fails loudly and names the script to update. Before this, an empty read on both sides looked like "no change" and passed a real bump. If the *base* pin is unreadable, the change is treated as a bump, so the legs are required. Pinned by `TestPinBumpGate_UnreadableHeadPinFails` and `TestPinBumpGate_UnreadableBasePinIsABump`.
+- `resultCancelled` is built by concatenation. `make pre-commit-fix` runs `misspell -w`, which rewrote the GitHub result literal to the US spelling (CI Lint: "pre-commit-fix mutated the tree").
 
 ## Owner action (not doable from a PR)
 
