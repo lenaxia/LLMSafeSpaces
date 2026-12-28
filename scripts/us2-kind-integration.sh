@@ -164,6 +164,17 @@ docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int
 docker push "$REG/llmsafespaces/agentd:ci" >/dev/null
 docker push "$REG/llmsafespaces/controller:ci" >/dev/null
 docker push "$REG/llmsafespaces/runtime-base:ci" >/dev/null
+# The chart-MANDATORY opencode + pi delivery artifacts (design 0053
+# §4.5/§5.4 — no baked fallback; controller-deployment.yaml refuses to
+# render without them). Their absence is why this lane died in SETUP on
+# every run since the mandate landed ("controller.opencodeDelivery.image
+# is mandatory"); same build as scripts/workspace-lifecycle-skew-e2e.sh.
+docker build --network host \
+  -f runtimes/opencode/Dockerfile -t "$REG/llmsafespaces/opencode:ci" .
+docker build --network host \
+  -f runtimes/pi/Dockerfile -t "$REG/llmsafespaces/pi:ci" runtimes/pi
+docker push "$REG/llmsafespaces/opencode:ci" >/dev/null
+docker push "$REG/llmsafespaces/pi:ci" >/dev/null
 
 # The sidecar requires a digest-pinned reference (controller validation);
 # RepoDigests carries the manifest digest the push just registered.
@@ -201,6 +212,37 @@ BINARY_SHA=$(sha256sum "$TMPDIR/workspace-agentd" 2>/dev/null | cut -d' ' -f1) \
 [ -n "$BINARY_SHA" ] || { log "could not hash extracted binary"; exit 1; }
 log "agentd binary sha256 (amd64): $BINARY_SHA"
 # <<< extract-binary-sha
+
+# opencode + pi delivery refs and binary pins (the scripts/
+# workspace-lifecycle-skew-e2e.sh block, verbatim shape).
+OPENCODE_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$REG/llmsafespaces/opencode:ci")
+case "$OPENCODE_REF" in
+  *@sha256:*) OPENCODE_REF="$REG/llmsafespaces/opencode:ci@${OPENCODE_REF##*@}" ;;
+  *) log "could not determine opencode manifest digest (RepoDigests empty)"; exit 1 ;;
+esac
+OC_CID=$(docker create "$REG/llmsafespaces/opencode:ci" no-start 2>/dev/null) \
+  || { log "docker create failed for opencode binary extraction"; exit 1; }
+docker cp "$OC_CID:/usr/local/bin/opencode" "$TMPDIR/opencode-bin" >/dev/null 2>&1 \
+  || { docker rm -f "$OC_CID" >/dev/null 2>&1; log "docker cp failed to extract opencode binary"; exit 1; }
+docker rm -f "$OC_CID" >/dev/null 2>&1
+OPENCODE_BINARY_SHA=$(sha256sum "$TMPDIR/opencode-bin" 2>/dev/null | cut -d' ' -f1) \
+  || { log "sha256sum failed on extracted opencode binary"; exit 1; }
+[ -n "$OPENCODE_BINARY_SHA" ] || { log "could not hash extracted opencode binary"; exit 1; }
+log "opencode reference: $OPENCODE_REF (binary sha256 $OPENCODE_BINARY_SHA)"
+PI_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$REG/llmsafespaces/pi:ci")
+case "$PI_REF" in
+  *@sha256:*) PI_REF="$REG/llmsafespaces/pi:ci@${PI_REF##*@}" ;;
+  *) log "could not determine pi manifest digest (RepoDigests empty)"; exit 1 ;;
+esac
+PI_CID=$(docker create "$REG/llmsafespaces/pi:ci" no-start 2>/dev/null) \
+  || { log "docker create failed for pi binary extraction"; exit 1; }
+docker cp "$PI_CID:/pi" "$TMPDIR/pi-bin" >/dev/null 2>&1 \
+  || { docker rm -f "$PI_CID" >/dev/null 2>&1; log "docker cp failed to extract pi binary"; exit 1; }
+docker rm -f "$PI_CID" >/dev/null 2>&1
+PI_BINARY_SHA=$(sha256sum "$TMPDIR/pi-bin" 2>/dev/null | cut -d' ' -f1) \
+  || { log "sha256sum failed on extracted pi binary"; exit 1; }
+[ -n "$PI_BINARY_SHA" ] || { log "could not hash extracted pi binary"; exit 1; }
+log "pi reference: $PI_REF (binary sha256 $PI_BINARY_SHA)"
 
 # --- Chart + workspace -------------------------------------------------------
 
@@ -242,6 +284,12 @@ helm upgrade --install "$RELEASE" helm \
   --set "controller.agentdDelivery.image=${AGENTD_REF}" \
   --set "controller.agentdDelivery.binarySHA256Amd64=${BINARY_SHA}" \
   --set "controller.agentdDelivery.binarySHA256Arm64=${BINARY_SHA}" \
+  --set "controller.opencodeDelivery.image=${OPENCODE_REF}" \
+  --set "controller.opencodeDelivery.binarySHA256Amd64=${OPENCODE_BINARY_SHA}" \
+  --set "controller.opencodeDelivery.binarySHA256Arm64=${OPENCODE_BINARY_SHA}" \
+  --set "controller.piDelivery.image=${PI_REF}" \
+  --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
+  --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
   --set controller.agentdSidecar.enabled=true \
   --wait --timeout 420s || { setup_diagnostics; exit 1; }
 # #2538 ships an arm64 Workspace default; this kind cluster's nodes are
