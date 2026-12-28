@@ -11,7 +11,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
-| `SessionIndexReconcile.tla` | 368,784 distinct | 2 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `SessionIndexReconcile.tla` | 368,784 distinct (bound 480,000) | 2 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
 
@@ -1197,7 +1197,7 @@ writes, visibility flips, and the partial delete failure. The bound is what
 makes the liveness properties checkable. Environment activity stops, and the
 reconciler must then converge. `StateConstraint` (`env <= MaxEnv`) is
 redundant with the action guards, so it prunes nothing. Result:
-**368,784 distinct states**, complete; with the vendored TLC 1.8.0 on one
+**368,784 distinct states** (lane bound 480,000), complete; with the vendored TLC 1.8.0 on one
 worker the run takes about 2.5 minutes.
 
 ### Actions ↔ code
@@ -1241,12 +1241,12 @@ worker the run takes about 2.5 minutes.
 
 ### Counterexample regressions (`negatives.tsv`)
 
-| Config | Defense removed | Fails with | The trace |
+| Config | Fails with | Defense removed | The trace |
 |---|---|---|---|
-| `NEG_ListOnlyReap` | `Probe = FALSE` (pre-#1850) | `NoLiveReap` | `CreateNew(a)` → grace lapses → `ToggleVis(a)` → pass 1 misses → pass 2 reaps the LIVE row |
-| `NEG_ProbeIndeterminateForever` | `ProbeDefinitive = FALSE` (H1, as observed live) | `EventuallyConverges` | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
-| `NEG_SidebarOnlyTrigger` | `Background = FALSE` (H4) | `EventuallyConverges` | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
-| `NEG_DeleteWithoutTombstone` | `Tombstone = FALSE` | `DeleteTombstones` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
+| `NEG_ListOnlyReap` | `NoLiveReap` | `Probe = FALSE` (pre-#1850) | `CreateNew(a)` → grace lapses → `ToggleVis(a)` → pass 1 misses → pass 2 reaps the LIVE row |
+| `NEG_ProbeIndeterminateForever` | `EventuallyConverges` | `ProbeDefinitive = FALSE` (H1, as observed live) | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
+| `NEG_SidebarOnlyTrigger` | `EventuallyConverges` | `Background = FALSE` (H4) | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
+| `NEG_DeleteWithoutTombstone` | `DeleteTombstones` | `Tombstone = FALSE` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
 
 ### Modeling finding F1: decided rows must not consume the probe budget
 
