@@ -6,6 +6,7 @@
 1. Release carrying steps 1–2 (`init-fs`, platform-init containers, sidecar boot phase, supervisor Command bypass + self-verify) + step 4 (factory `MinBaseVersion` floor) is deployed: controller, API, and the digest-pinned agentd delivery image move as ONE coordinate (`controller.agentdDelivery.image` — the Renovate-managed single coordinate).
 2. The L3 kind suite (K1–K13) has passed once against the released artifacts, including:
    - **K10** resumed-legacy-PVC boot (the force-upgrade path),
+   - **K3-secrets-env** and **K3-selftest**: a materialized env secret lands 0640 uid 2000 gid 1000 on the sidecar-only volume, and the check is shown to go red on a planted wrong mode (before this check, K3 accepted an unreadable/absent file),
    - **K11** sidecar-restart idempotency guard,
    - **K13** degraded-base boot (the 2026-08-25 incident-class regression),
    - **K15** legacy single-container PVC → sidecar flip and back (the 2026-12-27 canary class: PVC state written by uid 1000 must stay usable to the uid-2000 sidecar, and vice versa on rollback).
