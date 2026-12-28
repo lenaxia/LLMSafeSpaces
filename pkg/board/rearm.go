@@ -32,7 +32,7 @@ func (s *Service) RearmTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {

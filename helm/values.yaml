@@ -186,18 +186,11 @@ api:
       # that should not accept each other's tokens.
       jwtIssuer: ""
       jwtAudience: ""
-    rateLimiting:
-      enabled: true
-      limits:
-        default:
-          requests: 1000
-          window: 1h
-        create_workspace:
-          requests: 100
-          window: 1h
-        execute_code:
-          requests: 500
-          window: 1h
+    # NOTE: there is no rateLimiting block. Global rate limiting is the
+    # rateLimiting.* instance settings (/admin/settings), read per request;
+    # the old api.config.rateLimiting values were always shadowed by them
+    # (`enabled: false` could not disable the limiter) and `limits` was
+    # never read (settings audit S6, F15).
 
     security:
       # allowedOrigins: list of origins permitted to make cross-origin
