@@ -38,4 +38,4 @@ Drop the `pendingSelection` entries once #2638, #2663 and #2666 merge.
 - `.github/workflows/ci.yml`, `.github/workflows/envtest.yml`, `.github/workflows/secrets-integration.yml`
 - `CHANGELOG.md`
 - `tests/ghaworkflows/integration_selection_test.go`, `tests/ghaworkflows/testdata/integration_selection/**`
-- `worklogs/NNNN_2026-12-28_integration-selection-guard.md`
+- `worklogs/1549_2026-12-28_integration-selection-guard.md`
