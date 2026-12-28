@@ -808,8 +808,11 @@ WorkingNeedsLiveSession == \A s \in Story :
 \* its holder session is working. The 2026-12-27 shape - board progress
 \* stale 100 minutes, the session mid-lint 5 minutes ago - is a working
 \* session; dropping ~working from Wedge reddens this (born-red).
-NoWedgeWhileWorking == \A s \in Story :
-    []( [ (stage[s] = "in_progress" /\ stage'[s] = "failed") => ~working[s] ]_vars )
+\* (The quantifier sits INSIDE the box so TLC names the property in a
+\* counterexample - the negatives lane matches the violation by name:
+\* NEG_LapseOverridesBusy.)
+NoWedgeWhileWorking ==
+    [][ \A s \in Story : (stage[s] = "in_progress" /\ stage'[s] = "failed") => ~working[s] ]_vars
 
 \* IC-WL2 (the active claim is never taken): while the holder session is
 \* working, the PLATFORM never clears its claim - the only clear of a
