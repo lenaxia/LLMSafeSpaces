@@ -92,6 +92,7 @@ type Service struct {
 	credProvisioner   CredentialProvisioner
 	secretProvisioner SecretAutoProvisioner
 	instanceSettings  *settings.InstanceService
+	boardPending      BoardPendingReader
 	orgStore          OrgMembershipChecker
 	policyChecker     PolicyChecker
 	imageFactoryStore LaunchableConfigResolver

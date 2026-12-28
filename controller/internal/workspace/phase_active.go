@@ -334,51 +334,32 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		}
 	}
 
-	// Check idle auto-suspend.
-	// US-23.3: read LastActivityAt from the annotation (authoritative)
-	// with fallback to the deprecated Status field for workspaces
-	// created before the migration.
+	// Check idle auto-suspend (idle_suspend_veto.go). The clock starts at
+	// the last-activity-at annotation, else the creationTimestamp. Past the
+	// timeout, a busy agent session or pending board work defers the
+	// suspend up to the deferral max-age. A deferred reconcile falls
+	// through to the steady-state tail below: the health probe and its
+	// restart repair keep running, active-seconds keep accruing, and the
+	// deferral condition rides the tail's Status().Update.
 	if workspace.Spec.AutoSuspend != nil && workspace.Spec.AutoSuspend.Enabled {
 		timeout := workspace.Spec.AutoSuspend.IdleTimeoutSeconds
 		if timeout <= 0 {
 			timeout = 86400
 		}
-		lastActivity := v1.GetLastActivityAt(workspace)
-		if lastActivity != nil {
-			idle := time.Since(lastActivity.Time)
-			if idle > time.Duration(timeout)*time.Second {
-				// tsk-fuzzy-whistle-recants (2026-12-15 b7e9c337): the idle
-				// heuristic counts sessions/leases and is BLIND to pending
-				// board work — it suspended a workspace holding six pending
-				// stories that were merely between claim cycles. Before the
-				// automatic suspend fires, consult the board: pending
-				// non-terminal rows VETO the idle-suspend (the idle timer
-				// defers while work is pending), loudly. The explicit owner
-				// suspend above is NOT gated by this consult — the veto
-				// guards the automatic path only.
-				deferred := r.deferIdleSuspendForBoardWork(ctx, workspace, idle, time.Duration(timeout)*time.Second)
-				if !deferred {
-					logger.Info("Workspace idle timeout exceeded; suspending",
-						"lastActivity", lastActivity, "idle", idle, "timeout", time.Duration(timeout)*time.Second)
-					workspace.Status.Phase = v1.WorkspacePhaseSuspending
-					if err := r.Status().Update(ctx, workspace); err != nil {
-						recordStatusUpdateConflictOnError("handleActive_idle", err)
-						return ctrl.Result{}, err
-					}
-					return ctrl.Result{}, nil
+		idleTimeout := time.Duration(timeout) * time.Second
+		if clockStart := idleClockStart(workspace); clockStart != nil {
+			idle := time.Since(clockStart.Time)
+			if idle <= idleTimeout {
+				clearIdleSuspendDeferral(workspace)
+			} else if !r.deferIdleSuspend(ctx, workspace, idle, idleTimeout) {
+				logger.Info("Workspace idle timeout exceeded; suspending",
+					"idleSince", clockStart, "idle", idle, "timeout", idleTimeout)
+				workspace.Status.Phase = v1.WorkspacePhaseSuspending
+				if err := r.Status().Update(ctx, workspace); err != nil {
+					recordStatusUpdateConflictOnError("handleActive_idle", err)
+					return ctrl.Result{}, err
 				}
-				// DEFERRED (pending board work, or the board answer was
-				// unavailable): fall through to the steady-state tail below.
-				// The veto introduces a NEW long-lived Active state
-				// (idle-past-threshold + pending board rows) and that state
-				// must stay monitored and metriced — the health probe (and
-				// its unreachable-pod restart repair downstream) keeps
-				// running and active-seconds keep accruing while the
-				// deferral holds. The deferral condition the consult
-				// recorded rides the tail's existing Status().Update — no
-				// early return, no separate write. The tail's return is
-				// the same RequeueAfter the vetoed path used to return
-				// directly, so the next consult cadence is unchanged.
+				return ctrl.Result{}, nil
 			}
 		}
 	}
