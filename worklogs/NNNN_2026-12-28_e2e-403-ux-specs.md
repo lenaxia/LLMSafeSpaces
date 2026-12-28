@@ -41,9 +41,9 @@ redirect), using the real API's 403 body shapes.
 
 ### Finding + minimal fix: Sidebar workspace lifecycle swallowed errors
 
-`Sidebar.tsx`'s `activateMutation` / `suspendMutation` / `deleteWsMutation`
-had no `onError` — a 403 (or any failure) on Suspend / Resume / Delete
-closed the kebab with no signal at all. Added `alertWorkspaceActionFailed`
+`Sidebar.tsx`'s `activateMutation` / `suspendMutation` /
+`refreshComputeMutation` / `deleteWsMutation` had no `onError` — a 403 (or
+any failure) on Suspend / Resume / Refresh compute / Delete closed the kebab with no signal at all. Added `alertWorkspaceActionFailed`
 (window.alert with the API's `body.error`, generic fallback), matching the
 session-kebab siblings' alert contract. Unit-tested in
 `Sidebar.lifecycleErrors.test.tsx`.

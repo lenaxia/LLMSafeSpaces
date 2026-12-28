@@ -1,6 +1,6 @@
 /**
  * Sidebar workspace lifecycle failures (coverage audit S5): a refused
- * Suspend / Resume / Delete (e.g. a 403 workspace-access denial) alerts
+ * Suspend / Resume / Refresh compute / Delete (e.g. a 403 workspace-access denial) alerts
  * with the API's reason instead of closing the kebab silently.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -36,6 +36,7 @@ vi.mock("../../api/workspaces", () => ({
     deleteWorkspace: vi.fn(),
     renameSession: vi.fn(),
     suspend: vi.fn(),
+    refreshCompute: vi.fn(),
     abortSession: vi.fn(),
   },
 }));
@@ -115,6 +116,22 @@ describe("Sidebar — workspace lifecycle failures alert", () => {
 
     await waitFor(() => {
       expect(alertSpy).toHaveBeenCalledWith("Failed to resume workspace: forbidden: workspace access denied");
+    });
+    alertSpy.mockRestore();
+  });
+
+  it("Refresh compute rejected with 403 alerts with the API's reason", async () => {
+    listWorkspace("Active");
+    (workspacesApi.refreshCompute as ReturnType<typeof vi.fn>).mockRejectedValue(FORBIDDEN);
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
+
+    renderSidebar();
+    await openWorkspaceKebab();
+    fireEvent.click(screen.getByText("Refresh compute"));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh compute" }));
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith("Failed to refresh compute for workspace: forbidden: workspace access denied");
     });
     alertSpy.mockRestore();
   });
