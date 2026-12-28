@@ -189,6 +189,32 @@ restore_controller() {
 # leave the API port-forward alive on manual runs).
 trap 'restore_controller; cleanup' EXIT
 
+# (Defined BEFORE the 0062 block: its pod-recreate arm calls both, and
+# bash resolves functions at call time — the pre-#2597 placement below
+# the 0062 block would have died "command not found" under set -e.)
+# wait_new_pod <old_pod_uid> <timeout_s> — after a pod delete, wait_phase
+# is a NO-OP (the workspace stays Active through the recreate), and the
+# controller recreates pods with a DETERMINISTIC name (spec-hash suffix):
+# same name, NEW object. Wait on the pod UID changing and the new pod
+# Running — a name-based wait never terminates, and port-forwarding the
+# dying object yields a dead forward (observed as empty MCP output on
+# the #1332-B leg while the endpoint answered by hand).
+wait_new_pod() { # old_pod_uid timeout_s
+    local old="$1" t="$2" i uid
+    for i in $(seq 1 "$((t / 5))"); do
+        uid="$(kc get pod "${POD}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+        if [[ -n "${uid}" && "${uid}" != "${old}" ]]; then
+            if kc get pod "${POD}" -o jsonpath='{.status.containerStatuses[0].state.running.startedAt}' 2>/dev/null | grep -q .; then
+                return 0
+            fi
+        fi
+        sleep 5
+    done
+    die "no recreated pod for ${WS} (waited ${t}s)"
+}
+
+pod_uid() { kc get pod "${POD}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
+
 # ---------------------------------------------------------------------------
 # 0062 — dev_preview_headers e2e (design 0062 §6): a fixture service
 # that REJECTS requests without X-Service-Key; the agent sets the
@@ -246,7 +272,13 @@ start_fixture() {
     b64="$(printf '%s' "${FIXPY}" | base64 -w0)"
     kc exec "${POD}" -c "${RCTNR}" -- mkdir -p /tmp/dpv0062
     kc exec "${POD}" -c "${RCTNR}" -- sh -c "echo ${b64} | base64 -d > /tmp/dpv0062/fix.py"
-    kc exec "${POD}" -c "${RCTNR}" -- sh -c 'pkill -f "python3 fix.py" 2>/dev/null || true; cd /tmp/dpv0062 && nohup python3 fix.py > server.log 2>&1 & sleep 1'
+    # The kill and the start are SEPARATE execs, and the kill pattern is
+    # bracketed: `pkill -f` matches full command lines, and the old
+    # one-liner's own `sh -c '…python3 fix.py…'` line matched its
+    # pattern — pkill SIGTERMed its parent shell, the exec exited 143
+    # and set -e ended the script (#2597, probe 52152397089).
+    kc exec "${POD}" -c "${RCTNR}" -- sh -c 'pkill -f "[p]ython3 fix[.]py" 2>/dev/null || true'
+    kc exec "${POD}" -c "${RCTNR}" -- sh -c 'cd /tmp/dpv0062 && nohup python3 fix.py > server.log 2>&1 & sleep 1'
     code=$(kc exec "${POD}" -c "${RCTNR}" -- sh -c 'curl -sm 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:'"${FIXPORT}"'/')
     [[ "${code}" == "401" ]] || die "fixture must reject pre-header requests (got ${code})"
 }
@@ -313,29 +345,6 @@ out="$(mcp_call "${WS_DEVPORT}")" || true
   || die "expected the fail-loud error naming LLMSAFESPACE_API_PUBLIC_URL, got: ${out:0:300}"
 [[ "${out}" != *".svc"* ]] || die "refusal leaked an svc URL: ${out:0:300}"
 ok "tool refuses to emit a cluster-internal origin"
-
-# wait_new_pod <old_pod_uid> <timeout_s> — after a pod delete, wait_phase
-# is a NO-OP (the workspace stays Active through the recreate), and the
-# controller recreates pods with a DETERMINISTIC name (spec-hash suffix):
-# same name, NEW object. Wait on the pod UID changing and the new pod
-# Running — a name-based wait never terminates, and port-forwarding the
-# dying object yields a dead forward (observed as empty MCP output on
-# the #1332-B leg while the endpoint answered by hand).
-wait_new_pod() { # old_pod_uid timeout_s
-    local old="$1" t="$2" i uid
-    for i in $(seq 1 "$((t / 5))"); do
-        uid="$(kc get pod "${POD}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
-        if [[ -n "${uid}" && "${uid}" != "${old}" ]]; then
-            if kc get pod "${POD}" -o jsonpath='{.status.containerStatuses[0].state.running.startedAt}' 2>/dev/null | grep -q .; then
-                return 0
-            fi
-        fi
-        sleep 5
-    done
-    die "no recreated pod for ${WS} (waited ${t}s)"
-}
-
-pod_uid() { kc get pod "${POD}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
 
 log "#1332-B: full wiring chain — patch controller --api-public-url, recreate pod"
 kc patch deployment llmsafespaces-controller --type json \
