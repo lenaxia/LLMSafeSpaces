@@ -1081,6 +1081,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		} else if imageFactorySel.Disabled != nil {
 			log.Info("image factory builds disabled", "reason", imageFactorySel.Disabled.Error())
 		}
+		// Image-factory S5: the read-only admin health view (provider,
+		// probe, in-flight count) and the admin build view (logs link,
+		// failure class). Both are AdminGuard'd routes.
+		imageFactorySel.Health = handlers.NewImageFactoryHealth(imageFactorySel.Provider, imageFactorySel.Explicit, imageFactorySel.Disabled)
+		imageFactoryAdminHandler.SetHealth(imageFactorySel.Health, dbSvc)
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
 			imageFactoryHandler.SetFailureExplainer(
@@ -2977,7 +2982,7 @@ func (a *App) Run() error {
 	// Design §3.6 step 5: one non-fatal readiness probe for an explicitly
 	// selected provider (the legacy path keeps today's no-call boot).
 	if sel := a.imageFactorySel; sel.Explicit && sel.Provider != nil {
-		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger)
+		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger, sel.Health.RecordProbe)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API
