@@ -37,7 +37,12 @@ paths = [
   # Image factory dispatcher test: contains a generated RSA test key for
   # exercising the GitHub App JWT → installation token flow. Not a real
   # credential (generated with openssl on 2026-08-03, never used outside tests).
-  '''api/internal/handlers/imagefactory_dispatcher_test\.go''',
+  '''api/internal/imagefactory/provider/githubrunner/dispatch_test\.go''',
+  # github-runner golden test (image-factory S3): a synthetic fixed callback
+  # token ("cbtok-0123456789abcdef") pinned byte for byte in the captured
+  # pre-move workflow_dispatch body. Not a credential.
+  '''api/internal/imagefactory/provider/githubrunner/golden_test\.go''',
+  '''api/internal/imagefactory/provider/githubrunner/testdata/dispatch_body\.golden\.json''',
   '''api/internal/middleware/tests/logging_test\.go''',
   # Synthetic test fixtures for the auth-method classifier. Tokens are
   # short, low-entropy, and explicitly invalid — they exist only to

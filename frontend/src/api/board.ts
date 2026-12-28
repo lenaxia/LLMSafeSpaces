@@ -108,6 +108,10 @@ export interface BoardTask {
   pending_origin?: string | null;
   paused: boolean;
   waiting_on?: string;
+  /** The numbers or state behind waiting_on (2026-12-28), e.g. the
+   * live-claim count behind concurrency_limit, or the epic's status
+   * behind epic_draft. */
+  waiting_detail?: string;
   /** Typed wait (claim-wait lifecycle, migration 000060): the wait
    * TYPE — 'user' (dress on the pending_input flag) or 'event' (the
    * declarative park: flag stays false, the platform owns resolution).

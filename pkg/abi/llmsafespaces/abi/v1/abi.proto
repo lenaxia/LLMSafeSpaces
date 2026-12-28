@@ -151,6 +151,13 @@ message SessionSnapshot {
   // residual parts stay REPORTED as data. Consumers must read busy,
   // never recompute it from this formula.
   BusyComponents busy = 6;
+  // Design 0081 §3A: revision is the authority seq of the LAST event
+  // folded for this session (monotonic, persisted with the cursor) — a
+  // requester's InterruptAction.if_revision is checked against it.
+  uint64 revision = 8;
+  // turn_seq is the session's turn ordinal (busy→idle edges folded); the
+  // in-flight turn while busy. InterruptAction.if_turn_seq targets it.
+  int64 turn_seq = 9;
 }
 
 // BusyComponents is the #1574 single busy definition, computed once in

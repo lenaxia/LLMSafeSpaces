@@ -747,14 +747,17 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin)
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin)
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-01.out" -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure)' ./pkg/board/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-01.out" -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_)' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-02.out" -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
+
+      - name: Board REST foreign-id perimeter (PR #2644 authz finding — every /me board route answers a foreign project/epic/task id with the miss 404)
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-06.out" -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationBoardForeignIDs404' ./api/internal/handlers/
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-03.out" -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
@@ -777,6 +780,30 @@ jobs:
           path: ${{ runner.temp }}/cov
           retention-days: 7
           if-no-files-found: warn
+
+      - name: The 000072 populated-migration pin (settings audit S6 — the inert instance-setting rows are deleted, admin values kept)
+        # The #2411 executor-restoration pattern: the pin is
+        # `//go:build integration` and skips without TEST_DATABASE_URL,
+        # so it rides this job's postgres (scratchDB creates and drops
+        # its own throwaway database). A skip would still print ok, so
+        # the step demands the PASS line.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: |
+          set -o pipefail
+          go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-07.out" -tags integration -timeout 300s -count=1 -v -run 'TestMigration000072' ./api/migrations/ | tee /tmp/mig72.log
+          grep -q -- '--- PASS: TestMigration000072_DeletesInertSettingRowsOnly' /tmp/mig72.log
+
+      - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
+        # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched
+        # seed row holding a superseded default; "untouched" is
+        # updated_at = created_at, which rests on the live
+        # trg_instance_settings_updated_at trigger. This pin migrates a
+        # scratch database and proves an operator-written row is never
+        # matched. -v: the test must appear in the output.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-08.out" -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -1011,6 +1038,18 @@ jobs:
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-02.out" -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
+      # us-70 AC-1e root cause (nightly 52152397089): on 2.x the MCP
+      # tools reach the model through the Code Mode catalog behind
+      # `execute`, not as native llmsafespaces_* definitions. These legs
+      # pin both surfaces (+ a no-server control) against the pinned
+      # binary — catalog row/count, search(...) inside execute, and an
+      # execute-side call landing on the MCP server with the origin
+      # plugin's stamp — so a harness bump that really drops MCP tools,
+      # or moves the catalog format out from under the nightly mock's
+      # echo, fails here.
+      - name: Run the MCP-tools-reach-the-model legs (Code Mode + native + control, the Dockerfile pin)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-08.out" -tags=integration -timeout 900s -count=1 -run TestMCPToolsReachModel ./pkg/agent/opencode/
+
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-03.out" -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
 
@@ -1091,6 +1130,31 @@ jobs:
           path: ${{ runner.temp }}/cov
           retention-days: 7
           if-no-files-found: warn
+
+  # Coverage audit S3: a harness pin bump (OPENCODE_VERSION / PI_VERSION)
+  # is green only if the real-binary legs ran green against the NEW pin.
+  # The automated bump PRs are opened with GITHUB_TOKEN, which triggers no
+  # pull_request run (#2350, #2351 merged with zero CI), so the bump
+  # workflows dispatch this workflow on the bump branch and this job is
+  # the verdict. always(): a skipped or cancelled leg must read as "not
+  # run" (red), never as an absent check; a change that leaves both pins
+  # alone passes without looking at the legs. Logic and its fail/pass
+  # matrix: scripts/pin-bump-gate.sh, scripts/pin_bump_gate_test.go.
+  pin-bump-gate:
+    name: Pin-bump gate (real-binary legs on a harness pin change)
+    runs-on: ubuntu-latest
+    needs: [changes, lint, test, origin-plugin-pin]
+    if: always()
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Require the real-binary legs on a pin bump
+        env:
+          ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: bash scripts/pin-bump-gate.sh origin/main HEAD
 
   sdk-contract:
     name: SDK Contract Tests

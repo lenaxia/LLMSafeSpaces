@@ -435,7 +435,7 @@ describe("ChatPage message queue (backend-backed)", () => {
     await waitFor(() => expect(screen.getByText("2 messages queued")).toBeInTheDocument());
 
     await user.click(screen.getByLabelText("Stop generating"));
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1", undefined); // no busy fold → the unconditional stop (design 0081 §3A)
   });
 
   it("abort deletes queued messages from Redis via clearAll", async () => {

@@ -6,6 +6,7 @@ package sessionstate
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -116,6 +117,33 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 	if m.GetAnswerQuestion() != nil {
 		return a.actAnswer(ctx, m)
 	}
+	if ia := m.GetInterrupt(); ia != nil {
+		// Design 0081 §3A: the system stuck-input reason is agentd's own
+		// (the lost-input reaper calls InterruptIfStuck in-process) —
+		// never accepted over the Act surface, whoever the caller is.
+		if ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errText("interrupt reason SYSTEM_STUCK_INPUT is reserved for agentd's own lost-input reaper"))
+		}
+		// TurnLifecycle.tla W1 (#2572): a CONDITIONAL stop holds the
+		// session admission lock from the precondition check until the
+		// harness abort returns, so no turn can be admitted in between
+		// and the abort lands on exactly the turn the check passed for.
+		// The wait is bounded: a 2.x admission holds the lock for
+		// milliseconds; a lock still held past the bound is a synchronous
+		// (V1) turn admission in progress, and the stop is refused as
+		// retryable rather than aimed at a turn it cannot identify. The
+		// unconditional Force Stop (no precondition) never waits.
+		if ia.IfTurnSeq != nil || ia.IfRevision != nil {
+			lock := a.sessionLock(m.GetSessionId())
+			if !lockWithin(lock, a.interruptLockWait()) {
+				return nil, connect.NewError(connect.CodeUnavailable, errText("a turn is being admitted for this session; retry the stop"))
+			}
+			defer lock.Unlock()
+		}
+		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
+			return nil, err
+		}
+	}
 	if m.GetInterrupt() == nil && m.GetSend() == nil {
 		lock := a.sessionLock(m.GetSessionId())
 		lock.Lock()
@@ -129,6 +157,11 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	// Design 0081 §3C: a user stop abandons the turn's open asks — they
+	// must never be re-surfaced as "recovered" after a later restart.
+	if m.GetInterrupt() != nil {
+		a.forgetSessionAsks(m.GetSessionId())
 	}
 	if res == nil {
 		res = &abiv1.ActionResult{}
@@ -155,6 +188,20 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 	}
 	fctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+
+	// Design 0081 §3C: a RECOVERED ask no longer exists in the harness —
+	// its answer resumes the session instead of forwarding to nothing.
+	sid, inputID := m.GetSessionId(), m.GetAnswerQuestion().GetInputId()
+	a.mu.Lock()
+	isRecovered := a.sessions[sid] != nil && a.sessions[sid].recovered[inputID]
+	durableIn, durable := a.durableAskLocked(sid, inputID)
+	a.mu.Unlock()
+	// Only a RE-SURFACED ask resumes: a same-generation harness absence
+	// (a stale second click, the #2127 deny bound, an expired ask) keeps
+	// the S6 resolve-by-absence semantics.
+	if isRecovered && durable {
+		return a.answerRecovered(ctx, sid, durableIn, m.GetAnswerQuestion())
+	}
 
 	res, err := a.cfg.Actor.Act(fctx, m.GetSessionId(), m)
 	if err != nil {
@@ -187,12 +234,31 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 			// clear on the resolved event) and succeed. Answer-only:
 			// every other verb's NotFound stays a typed error.
 			if cerr.Code() == connect.CodeNotFound {
-				return a.resolveByAbsence(m.GetSessionId(), m.GetAnswerQuestion().GetInputId())
+				ans := m.GetAnswerQuestion()
+				// TurnLifecycle.tla G3/A3: the harness dropped an ask agentd
+				// still holds durably (no generation change seen). A real
+				// answer resumes the session with it — never dropped; a
+				// dismissal (reject — the user's or the #2127 deny bound's)
+				// abandons the ask. Without a resume seam, S6 as before.
+				if durable && a.cfg.AnswerResumer != nil && ans.GetReply() != "reject" {
+					return a.answerRecovered(ctx, sid, durableIn, ans)
+				}
+				if ans.GetReply() == "reject" {
+					a.mu.Lock()
+					a.forgetAskLocked(inputID)
+					a.mu.Unlock()
+				}
+				return a.resolveByAbsence(m.GetSessionId(), ans.GetInputId())
 			}
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	// Design 0081 §3C: the harness accepted the answer — the durable ask
+	// is resolved by agentd's own completed answer path.
+	a.mu.Lock()
+	a.forgetAskLocked(inputID)
+	a.mu.Unlock()
 	if res == nil {
 		res = &abiv1.ActionResult{}
 	}
@@ -301,4 +367,65 @@ func actionDeclared(report *abiv1.CapabilityReport, verb abiv1.ActionType) bool 
 		}
 	}
 	return false
+}
+
+// Interrupt-precondition refusal reasons (the FailedPrecondition detail
+// text a caller maps to its own "that turn already finished" UX).
+const (
+	InterruptRefusedStaleTurn     = "stale_turn"
+	InterruptRefusedStaleRevision = "stale_revision"
+	InterruptRefusedLiveInput     = "live_input"
+	InterruptRefusedNotStuck      = "not_stuck"
+)
+
+// checkInterruptPrecondition enforces design 0081 §3A's stale-view rule
+// for an Act interrupt: with if_turn_seq set, the interrupt executes only
+// while THAT turn is still in flight; with if_revision set, only while
+// nothing touched the session since. No precondition = the legacy
+// unconditional stop. Checked under a.mu against the projection — the
+// SAME authority the requester's view was rendered from.
+func (a *Authority) checkInterruptPrecondition(sessionID string, ia *abiv1.InterruptAction) error {
+	if ia.IfTurnSeq == nil && ia.IfRevision == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.sessions[sessionID]
+	if rec == nil {
+		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the session has no turn in flight"))
+	}
+	if ia.IfTurnSeq != nil {
+		inFlight := rec.busy || len(rec.pending) > 0
+		if !inFlight || rec.turnID != ia.GetIfTurnSeq() {
+			return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the turn this stop was aimed at is no longer in flight"))
+		}
+	}
+	if ia.IfRevision != nil && rec.revision != ia.GetIfRevision() {
+		return connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleRevision+": the session changed after the requester's view"))
+	}
+	return nil
+}
+
+// defaultInterruptLockWait bounds W1's admission-lock wait.
+const defaultInterruptLockWait = 3 * time.Second
+
+func (a *Authority) interruptLockWait() time.Duration {
+	if a.cfg.InterruptLockWait > 0 {
+		return a.cfg.InterruptLockWait
+	}
+	return defaultInterruptLockWait
+}
+
+// lockWithin acquires m, polling, for at most d.
+func lockWithin(m *sync.Mutex, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if m.TryLock() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

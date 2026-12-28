@@ -50,14 +50,6 @@ data:
       level: {{ .Values.api.config.logging.level | quote }}
       development: {{ .Values.api.config.logging.development }}
       encoding: {{ .Values.api.config.logging.encoding | quote }}
-    rateLimiting:
-      enabled: {{ .Values.api.config.rateLimiting.enabled }}
-      limits:
-        {{- range $name, $limit := .Values.api.config.rateLimiting.limits }}
-        {{ $name }}:
-          requests: {{ $limit.requests }}
-          window: {{ $limit.window }}
-        {{- end }}
     {{- /* S8 (settings audit 05 §5.1/§6 #9): no maintainer hostname
             baked into the chart default — the operator must name the UI's
             origin whenever the frontend is deployed (an empty list would
@@ -131,6 +123,13 @@ data:
       maxMemoryMi: {{ if hasKey .Values.webhooks "maxWorkspaceMemoryMi" }}{{ .Values.webhooks.maxWorkspaceMemoryMi | int64 }}{{ else }}65536{{ end }}
     {{- if .Values.imageFactory }}
     imageFactory:
+      {{- with .Values.imageFactory.provider }}
+      provider: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.imageFactory.providers }}
+      providers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imageFactory.imageRepo }}
       imageRepo: {{ . | quote }}
       {{- end }}

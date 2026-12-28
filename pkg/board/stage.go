@@ -55,7 +55,7 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", ref); err != nil {
 		return nil, err
 	}
 	// Stage-persona claim-then-spawn (owner directive 2026-10-24):
