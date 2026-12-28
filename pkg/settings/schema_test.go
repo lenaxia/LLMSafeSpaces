@@ -175,7 +175,6 @@ func TestInstanceSettings_WorkflowTriggerKeys(t *testing.T) {
 		{"workflows.maxPerOrg", KeyWorkflowsMaxPerOrg, TypeInt, 200},
 		{"workflows.maxRunDurationSec", KeyWorkflowsMaxRunDurationSec, TypeInt, 3600},
 		{"workflows.workspaceActivationTimeoutSec", KeyWorkflowsWorkspaceActivationSec, TypeInt, 120},
-		{"workflows.maxNodeOutputBytes", KeyWorkflowsMaxNodeOutputBytes, TypeInt, 1048576},
 		{"triggers.maxPerUser", KeyTriggersMaxPerUser, TypeInt, 20},
 		{"triggers.cronMinIntervalSec", KeyTriggersCronMinIntervalSec, TypeInt, 60},
 		{"triggers.webhookRateLimitPerSec", KeyTriggersWebhookRateLimitPerSec, TypeInt, 10},

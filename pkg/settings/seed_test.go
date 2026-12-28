@@ -56,7 +56,7 @@ func TestSeed_FreshDB_InsertsAllDefaults(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	expectedCount := len(InstanceSettings())
+	expectedCount := seededSettingCount()
 	if result.Inserted != expectedCount {
 		t.Errorf("expected %d inserted, got %d", expectedCount, result.Inserted)
 	}
@@ -82,8 +82,8 @@ func TestSeed_ExistingValues_NotOverwritten(t *testing.T) {
 	if result.Skipped != 1 {
 		t.Errorf("expected 1 skipped, got %d", result.Skipped)
 	}
-	if result.Inserted != len(InstanceSettings())-1 {
-		t.Errorf("expected %d inserted, got %d", len(InstanceSettings())-1, result.Inserted)
+	if result.Inserted != seededSettingCount()-1 {
+		t.Errorf("expected %d inserted, got %d", seededSettingCount()-1, result.Inserted)
 	}
 
 	// Verify the pre-existing value was NOT overwritten
@@ -148,4 +148,16 @@ func TestSeed_DBInsertError(t *testing.T) {
 	if err == nil {
 		t.Error("expected error when DB insert fails")
 	}
+}
+
+// seededSettingCount is the number of instance settings Seed writes a row
+// for: every key except the statically ReadOnly Helm projections (email.*).
+func seededSettingCount() int {
+	n := 0
+	for _, def := range InstanceSettings() {
+		if !def.ReadOnly {
+			n++
+		}
+	}
+	return n
 }

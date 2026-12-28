@@ -167,7 +167,7 @@ func TestNormalize_PreservesNonStringTypes(t *testing.T) {
 	}{
 		{"auth.registrationEnabled", true},
 		{"workspace.maxActiveWorkspacesPerUser", 10},
-		{"workspace.defaultSecurityLevel", "high"},
+		{"rateLimiting.strategy", "fixed_window"},
 	}
 	for _, tc := range tests {
 		def := idx[tc.key]

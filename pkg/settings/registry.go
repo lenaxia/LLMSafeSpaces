@@ -39,7 +39,6 @@ var (
 	KeyWorkspaceDefaultStorageSize     = register(Key{"workspace.defaultStorageSize", "workspace", "15Gi"})
 	KeyWorkspaceDefaultStorageClass    = register(Key{"workspace.defaultStorageClass", "workspace", ""})
 	KeyWorkspaceDefaultImage           = register(Key{"workspace.defaultImage", "workspace", ""})
-	KeyWorkspaceDefaultSecurityLevel   = register(Key{"workspace.defaultSecurityLevel", "workspace", "standard"})
 	KeyWorkspaceDefaultResourcesCPU    = register(Key{"workspace.defaultResources.cpu", "workspace", "500m"})
 	KeyWorkspaceDefaultResourcesMemory = register(Key{"workspace.defaultResources.memory", "workspace", "2Gi"})
 	// Explicit maxima (owner decision 2026-12-27): the Kubernetes limits.
@@ -99,7 +98,6 @@ var (
 	KeyWorkflowsMaxPerOrg              = register(Key{"workflows.maxPerOrg", "workflows", 200})
 	KeyWorkflowsMaxRunDurationSec      = register(Key{"workflows.maxRunDurationSec", "workflows", 3600})
 	KeyWorkflowsWorkspaceActivationSec = register(Key{"workflows.workspaceActivationTimeoutSec", "workflows", 120})
-	KeyWorkflowsMaxNodeOutputBytes     = register(Key{"workflows.maxNodeOutputBytes", "workflows", 1048576})
 	KeyTriggersMaxPerUser              = register(Key{"triggers.maxPerUser", "triggers", 20})
 	KeyTriggersMaxPerOrg               = register(Key{"triggers.maxPerOrg", "triggers", 100})
 	KeyTriggersCronMinIntervalSec      = register(Key{"triggers.cronMinIntervalSec", "triggers", 60})
@@ -108,7 +106,6 @@ var (
 
 // Credentials settings
 var (
-	KeyCredentialsAutoProvision  = register(Key{"credentials.autoProvision", "credentials", false})
 	KeyCredentialsBedrockEnabled = register(Key{"credentials.bedrockEnabled", "credentials", false})
 )
 
