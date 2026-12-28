@@ -9,9 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 )
@@ -46,6 +47,60 @@ type dispatchRequest struct {
 type legacyGHProvider struct {
 	dispatcher buildDispatcher // nil: Dispatch is unavailable (builds not configured)
 	imageRepo  string
+	// registry is the ghcr stand-in the core's verify gate reads (story
+	// S3b). Unscripted, it models an honest runner: a "succeeded"
+	// callback means the full linux/amd64 + linux/arm64 index was pushed
+	// with the digest the runner reports. Tests script it to model a
+	// one-arch push or an outage.
+	registry *testRegistry
+}
+
+// testRegistry is the double's registry: tag reference → resolved image.
+type testRegistry struct {
+	mu       sync.Mutex
+	scripted bool // true: callbacks push nothing; only put() lands images
+	down     bool // true: every read is ErrRegistryUnavailable
+	images   map[string]provider.ResolvedImage
+	reads    int
+}
+
+func newTestRegistry() *testRegistry {
+	return &testRegistry{images: map[string]provider.ResolvedImage{}}
+}
+
+// put scripts what the registry holds for ref; it also stops callbacks
+// from pushing on their own.
+func (r *testRegistry) put(ref string, img provider.ResolvedImage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.scripted = true
+	r.images[ref] = img
+}
+
+func (r *testRegistry) setDown(down bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.down = down
+}
+
+func (r *testRegistry) readCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads
+}
+
+// fullIndex is a complete two-platform OCI index with digest d.
+func fullIndex(d string) provider.ResolvedImage {
+	return provider.ResolvedImage{Digest: d, MediaType: provider.MediaTypeOCIIndex, Platforms: map[string]string{
+		"linux/amd64": d + "-amd64", "linux/arm64": d + "-arm64",
+	}}
+}
+
+// amd64OnlyIndex is an index the runner pushed with only linux/amd64.
+func amd64OnlyIndex(d string) provider.ResolvedImage {
+	return provider.ResolvedImage{Digest: d, MediaType: provider.MediaTypeOCIIndex, Platforms: map[string]string{
+		"linux/amd64": d + "-amd64",
+	}}
 }
 
 var _ provider.ImageFactoryProvider = (*legacyGHProvider)(nil)
@@ -56,14 +111,15 @@ const legacyProviderName = "github-runner"
 
 func (p *legacyGHProvider) Name() string { return legacyProviderName }
 
-// Capabilities: push completion only, no core deadline, no idempotency
-// key (workflow_dispatch has none) and therefore no Dispatch retry —
-// exactly today's behavior.
+// Capabilities: github-runner's — push completion only, no idempotency
+// key (workflow_dispatch has none) and therefore no Dispatch retry, and
+// the 45m core deadline story S3b added.
 func (p *legacyGHProvider) Capabilities() provider.Capabilities {
 	return provider.Capabilities{
-		Completion:    provider.CompletionPush,
-		Idempotency:   provider.IdempotencyOutcomeOnly,
-		Architectures: slices.Clone(provider.RequiredPlatforms),
+		Completion:       provider.CompletionPush,
+		MaxBuildDuration: 45 * time.Minute,
+		Idempotency:      provider.IdempotencyOutcomeOnly,
+		Architectures:    provider.Platforms(),
 	}
 }
 
@@ -132,6 +188,7 @@ func (p *legacyGHProvider) VerifyCallback(_ context.Context, b provider.BuildHan
 	}
 	switch req.Status {
 	case "succeeded":
+		p.honestPush(b.Target, req.Digest)
 		return provider.Observation{Phase: provider.PhaseSucceeded, Digest: req.Digest}, nil
 	case "failed":
 		return provider.Observation{Phase: provider.PhaseFailed, Class: provider.ClassBuild, LogTail: req.FailureReason}, nil
@@ -158,10 +215,43 @@ func (p *legacyGHProvider) ImageTarget(k provider.BuildKey) provider.ImageTarget
 	return provider.ImageTarget{Repository: p.imageRepo, Tag: provider.DefaultTag(k)}
 }
 
-// ResolveImage: the ghcr resolver moves in with the provider (S3); the
-// verify gate that calls it is S3b. Nothing calls this in S2.
-func (p *legacyGHProvider) ResolveImage(context.Context, provider.ImageTarget) (provider.ResolvedImage, error) {
-	return provider.ResolvedImage{}, p.fail(provider.ErrUnsupported, "ResolveImage", errors.New("not wired before story S3"))
+// honestPush models the unscripted registry: the runner that reports
+// success pushed the full index with the digest it reports.
+func (p *legacyGHProvider) honestPush(t provider.ImageTarget, digest string) {
+	r := p.reg()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.scripted {
+		return
+	}
+	if digest == "" {
+		digest = "sha256:pushed"
+	}
+	r.images[t.String()] = fullIndex(digest)
+}
+
+func (p *legacyGHProvider) reg() *testRegistry {
+	if p.registry == nil {
+		p.registry = newTestRegistry()
+	}
+	return p.registry
+}
+
+// ResolveImage reads the double's registry with github-runner's error
+// classification: an outage is ErrRegistryUnavailable, never "absent".
+func (p *legacyGHProvider) ResolveImage(_ context.Context, t provider.ImageTarget) (provider.ResolvedImage, error) {
+	r := p.reg()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reads++
+	if r.down {
+		return provider.ResolvedImage{}, p.fail(provider.ErrRegistryUnavailable, "ResolveImage", errors.New("manifest get: status 503"))
+	}
+	img, ok := r.images[t.String()]
+	if !ok {
+		return provider.ResolvedImage{}, p.fail(provider.ErrImageNotFound, "ResolveImage", errors.New("manifest get: not found (status 404)"))
+	}
+	return img, nil
 }
 
 // PullRef is today's tag reference "<repo>:<tag>" (not digest-pinned).
@@ -175,7 +265,7 @@ func (p *legacyGHProvider) Close() error                { return nil }
 // newTestGHProvider is the double the handler tests install with
 // SetProvider (disp may be nil: callback-only tests).
 func newTestGHProvider(disp buildDispatcher, imageRepo string) *legacyGHProvider {
-	return &legacyGHProvider{dispatcher: disp, imageRepo: imageRepo}
+	return &legacyGHProvider{dispatcher: disp, imageRepo: imageRepo, registry: newTestRegistry()}
 }
 
 // setTestDispatcher is the pre-S3 SetDispatcher for tests: it installs

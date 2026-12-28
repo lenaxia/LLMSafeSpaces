@@ -7,6 +7,8 @@ package buildsvc_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -140,8 +142,12 @@ func TestIntegration_Race_ContradictoryObservations(t *testing.T) {
 				t.Fatalf("%s: succeeded with kf=%d ref=%q class=%q", hash, kfRows, got.ImageRef, got.FailureClass)
 			}
 		case imagefactory.BuildFailed:
-			if kfRows != 1 || got.ImageRef != "" {
-				t.Fatalf("%s: failed with kf=%d ref=%q", hash, kfRows, got.ImageRef)
+			// The poll's class-'build' failure won (one known_failure
+			// row), or the push's success won the verify mark and the gate
+			// found no image (failed/infra, no known_failure row).
+			wantKF := map[string]int{"build": 1, "infra": 0}
+			if n, ok := wantKF[got.FailureClass]; !ok || kfRows != n || got.ImageRef != "" {
+				t.Fatalf("%s: failed/%s with kf=%d ref=%q", hash, got.FailureClass, kfRows, got.ImageRef)
 			}
 		default:
 			t.Fatalf("%s: status %q", hash, got.Status)
@@ -213,4 +219,135 @@ func containsBuild(bs []imagefactory.Build, id string) bool {
 		}
 	}
 	return false
+}
+
+// Story S3b against REAL PostgreSQL: the verify gate's guarded mark, the
+// claim query picking a pending verification up through next_poll_at,
+// recovery on a later tick, and the 45m deadline when the registry never
+// returns. Push-only fake with github-runner's shape (45m deadline).
+func newPGPushWorld(t *testing.T) *pgWorld {
+	t.Helper()
+	th := testharness.New(t)
+	db := &database.Service{DB: th.SQLDB()}
+	c := &clock{now: time.Now().UTC().Truncate(time.Microsecond)}
+	b := fake.NewBackend(backendToken)
+	h := &harness{clock: c, backend: b, p: &counting{ImageFactoryProvider: openFake(t, b, c, fake.CompletionPush, 45*time.Minute)},
+		explain: &explainer{}, reviewer: &reviewer{}}
+	h.svc = buildsvc.New(buildsvc.Options{Provider: h.p, Builds: db, Commits: db, Explainer: h.explain, Reviewer: h.reviewer, Now: c.Now})
+	h.rec = h.svc.NewReconciler(db)
+	return &pgWorld{th: th, db: db, h: h, owner: buildsvc.NewUUID()}
+}
+
+func (w *pgWorld) get(t *testing.T, id string) imagefactory.Build {
+	t.Helper()
+	b, err := w.db.GetBuild(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestIntegration_Verify_RegistryOutagePendingThenLaterTickSucceeds(t *testing.T) {
+	w := newPGPushWorld(t)
+	ctx := context.Background()
+	b := w.start(t, uniqueHash("s-pgverify"))
+	if b.DeadlineAt == nil {
+		t.Fatal("deadline_at not persisted")
+	}
+	w.h.backend.Complete(b.ID, "sha256:pg-ok")
+	w.h.backend.SetRegistry(fake.RegistryUnavailable5xx)
+	if err := w.h.svc.OnCallback(ctx, b.ID, w.h.backend.Callback(b.ID, b.CallbackToken)); err != nil {
+		t.Fatalf("OnCallback: %v", err)
+	}
+	got := w.get(t, b.ID)
+	if got.Status != imagefactory.BuildDispatched || got.VerifyPendingSince == nil || got.NextPollAt == nil || got.ImageRef != "" {
+		t.Fatalf("after outage: status=%q pending=%v next=%v ref=%q", got.Status, got.VerifyPendingSince, got.NextPollAt, got.ImageRef)
+	}
+	since := *got.VerifyPendingSince
+	// The guard: a second mark (a replayed callback on a stale snapshot)
+	// and a class-'build' failure observation both lose on a verifying row.
+	if err := w.db.MarkBuildVerifyPending(ctx, b.ID, since.Add(time.Second), since.Add(time.Minute)); !errors.Is(err, imagefactory.ErrBuildNotOpen) {
+		t.Fatalf("second verify mark = %v, want ErrBuildNotOpen", err)
+	}
+	if err := w.db.TransitionBuildFailed(ctx, b.ID, b.ConfigID, imagefactory.KnownFailure{SelectionHash: b.Hash, BaseName: b.BaseName, Selection: imagefactory.Selection{"x"}}); !errors.Is(err, imagefactory.ErrBuildNotOpen) {
+		t.Fatalf("class-build failure on a verifying row = %v, want ErrBuildNotOpen", err)
+	}
+	if n := w.knownFailureRows(t, b); n != 0 {
+		t.Fatalf("known_failure rows = %d", n)
+	}
+	// Ticks while ghcr is down: claimed through next_poll_at, still pending.
+	for i := 0; i < 2; i++ {
+		w.h.clock.Advance(buildsvc.DeadlineTick + time.Second)
+		if err := w.h.rec.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if g := w.get(t, b.ID); g.Status != imagefactory.BuildDispatched || g.VerifyPendingSince == nil || !g.VerifyPendingSince.Equal(since) {
+			t.Fatalf("tick %d: status=%q pending=%v", i, g.Status, g.VerifyPendingSince)
+		}
+	}
+	w.h.backend.SetRegistry(fake.RegistryOK)
+	w.h.clock.Advance(buildsvc.DeadlineTick + time.Second)
+	if err := w.h.rec.Tick(ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	got = w.get(t, b.ID)
+	if got.Status != imagefactory.BuildSucceeded || got.Digest != "sha256:pg-ok" || got.ImageRef == "" || got.VerifyPendingSince != nil || got.NextPollAt != nil {
+		t.Fatalf("after recovery: %+v", got)
+	}
+	cfg, err := w.db.GetConfig(ctx, got.ConfigID)
+	if err != nil || cfg.Status != imagefactory.StatusReady {
+		t.Fatalf("config = %+v (%v), want ready", cfg, err)
+	}
+}
+
+func TestIntegration_Verify_RegistryNeverReturnsTimesOutAtDeadline(t *testing.T) {
+	w := newPGPushWorld(t)
+	ctx := context.Background()
+	b := w.start(t, uniqueHash("s-pgverify-to"))
+	w.h.backend.Complete(b.ID, "sha256:never")
+	w.h.backend.SetRegistry(fake.RegistryUnavailable5xx)
+	if err := w.h.svc.OnCallback(ctx, b.ID, w.h.backend.Callback(b.ID, b.CallbackToken)); err != nil {
+		t.Fatalf("OnCallback: %v", err)
+	}
+	w.h.clock.Advance(44 * time.Minute)
+	if err := w.h.rec.Tick(ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if g := w.get(t, b.ID); g.Status != imagefactory.BuildDispatched || g.VerifyPendingSince == nil {
+		t.Fatalf("at 44m: %q pending=%v", g.Status, g.VerifyPendingSince)
+	}
+	w.h.clock.Advance(time.Minute + time.Second)
+	if err := w.h.rec.Tick(ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	got := w.get(t, b.ID)
+	if got.Status != imagefactory.BuildFailed || got.FailureClass != "timeout" || got.ImageRef != "" || got.VerifyPendingSince != nil {
+		t.Fatalf("past 45m: %q/%q ref=%q pending=%v", got.Status, got.FailureClass, got.ImageRef, got.VerifyPendingSince)
+	}
+	if n := w.knownFailureRows(t, b); n != 0 {
+		t.Fatalf("known_failure rows = %d", n)
+	}
+}
+
+// The incomplete-index rejection writes image_ref NULL and no
+// known_failure row in the real schema too.
+func TestIntegration_Verify_IncompleteIndexFailsInfra(t *testing.T) {
+	w := newPGPushWorld(t)
+	ctx := context.Background()
+	b := w.start(t, uniqueHash("s-pgverify-1arch"))
+	w.h.backend.PushOnly(b.ID, "sha256:amd64", "linux/amd64")
+	if err := w.h.svc.OnCallback(ctx, b.ID, w.h.backend.Callback(b.ID, b.CallbackToken)); err != nil {
+		t.Fatalf("OnCallback: %v", err)
+	}
+	var imageRef sql.NullString
+	if err := w.db.DB.QueryRowContext(ctx, `SELECT image_ref FROM image_factory_builds WHERE id = $1`, b.ID).Scan(&imageRef); err != nil {
+		t.Fatal(err)
+	}
+	got := w.get(t, b.ID)
+	if got.Status != imagefactory.BuildFailed || got.FailureClass != "infra" || imageRef.Valid {
+		t.Fatalf("build = %q/%q image_ref valid=%v", got.Status, got.FailureClass, imageRef.Valid)
+	}
+	if n := w.knownFailureRows(t, b); n != 0 {
+		t.Fatalf("known_failure rows = %d", n)
+	}
 }

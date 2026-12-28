@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -138,7 +137,7 @@ func (c *core) request(key provider.BuildKey) provider.DispatchRequest {
 		Key:           key,
 		BaseName:      "base",
 		BaseRef:       "ghcr.io/lenaxia/llmsafespaces/base:1.4.0",
-		Architectures: slices.Clone(provider.RequiredPlatforms),
+		Architectures: provider.Platforms(),
 		Dockerfile:    "FROM ghcr.io/lenaxia/llmsafespaces/base:1.4.0\nRUN true\n",
 		Target:        c.p.ImageTarget(key),
 	}
