@@ -627,33 +627,37 @@ fi
 #      accepted again.
 # Runs last on this pod (K8 deletes it next): materialize rewrites the
 # pod's materialized state, which no later check on this pod may depend on.
+# Every kubectl/jq statement here is guarded: under set -euo pipefail an
+# unguarded transient failure would kill the lane before K8 and lose the
+# K8–K15 verdicts. Failures surface as K3-* FAIL verdicts instead.
 k3_env_verdict() { # $1: "mode uid gid" from stat, or "absent" → ok|bad
   if [ "$1" = "640 2000 1000" ]; then echo ok; else echo bad; fi
 }
 K3_DBG=k3-probe
 K3_ENV=/agentd-secrets/secrets-env
 K3_BATCH=/agentd-secrets/k3-probe-batch.json
-WS_IMAGE=$(jq_field '.spec.containers[0].image')
-SC_BIN=$(jq_field '.spec.initContainers[]? | select(.name=="agentd") | .command[0] // empty')
-SC_BATCH=$(jq_field '[.spec.initContainers[]? | select(.name=="agentd") | .env[]? | select(.name=="LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT") | .value] | .[0] // empty')
+WS_IMAGE=$(jq_field '.spec.containers[0].image') || WS_IMAGE=""
+SC_BIN=$(jq_field '.spec.initContainers[]? | select(.name=="agentd") | .command[0] // empty') || SC_BIN=""
+SC_BATCH=$(jq_field '[.spec.initContainers[]? | select(.name=="agentd") | .env[]? | select(.name=="LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT") | .value] | .[0] // empty') || SC_BATCH=""
 K3_PATCH=$(jq -nc --arg img "$WS_IMAGE" --arg n "$K3_DBG" '{spec:{ephemeralContainers:[{
   name:$n, image:$img, imagePullPolicy:"IfNotPresent",
   command:["sh","-c","until [ -f /tmp/k3-done ]; do sleep 1; done"],
   volumeMounts:[{name:"agentd-secrets",mountPath:"/agentd-secrets"}],
   securityContext:{runAsUser:2000,runAsGroup:1000,runAsNonRoot:true,
     allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
-    seccompProfile:{type:"RuntimeDefault"}}}]}}')
+    seccompProfile:{type:"RuntimeDefault"}}}]}}') || K3_PATCH=""
 k3_dbg() { kubectl -n "$NS" exec "$POD" -c "$K3_DBG" -- sh -c "$1"; }
 k3_dbg_in() { kubectl -n "$NS" exec -i "$POD" -c "$K3_DBG" -- sh -c "$1"; }  # stdin → $1
 k3_stat() { k3_dbg "stat -c '%a %u %g' $K3_ENV 2>/dev/null || echo absent" 2>/dev/null || echo absent; }
 k3_materialize() { # $1: batch path → exit code of the sidecar's materializer
-  kubectl -n "$NS" exec "$POD" -c agentd -- "$SC_BIN" materialize --from "$1" >/dev/null 2>&1
-  echo $?
+  local rc=0
+  kubectl -n "$NS" exec "$POD" -c agentd -- "$SC_BIN" materialize --from "$1" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
 }
 K3_UP=""
 if kubectl -n "$NS" patch pod "$POD" --subresource=ephemeralcontainers --type=strategic -p "$K3_PATCH" >/dev/null 2>&1; then
   for i in $(seq 1 60); do
-    K3_UP=$(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state.running.startedAt // empty")
+    K3_UP=$(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state.running.startedAt // empty") || K3_UP=""
     [ -n "$K3_UP" ] && break
     sleep 2
   done
@@ -663,7 +667,7 @@ if [ -z "$K3_UP" ] || [ -z "$SC_BIN" ]; then
   fail K3-selftest "no debug container"
 else
   printf '%s' '[{"name":"k3-probe","type":"env-secret","plaintext":"k3","metadata":{"var_name":"K3_PROBE"}}]' \
-    | k3_dbg_in "cat > $K3_BATCH && chmod 0640 $K3_BATCH" >/dev/null 2>&1
+    | k3_dbg_in "cat > $K3_BATCH && chmod 0640 $K3_BATCH" >/dev/null 2>&1 || true
   RC1=$(k3_materialize "$K3_BATCH")
   S1=$(k3_stat)
   if [ "$RC1" = 0 ] && [ "$(k3_env_verdict "$S1")" = ok ]; then
@@ -673,9 +677,9 @@ else
   fi
   # Self-test: the predicate must reject a planted wrong mode and an
   # absent file, and accept the re-materialized file again.
-  k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1
+  k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1 || true
   S2=$(k3_stat)
-  k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1
+  k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1 || true
   S3=$(k3_stat)
   RC4=$(k3_materialize "$K3_BATCH")
   S4=$(k3_stat)
@@ -689,7 +693,7 @@ else
   fi
   # Restore the pod's own batch (best effort; K8 deletes the pod next).
   k3_dbg "rm -f $K3_BATCH" >/dev/null 2>&1 || true
-  [ -n "$SC_BATCH" ] && k3_materialize "$SC_BATCH" >/dev/null
+  if [ -n "$SC_BATCH" ]; then k3_materialize "$SC_BATCH" >/dev/null || true; fi
   k3_dbg "touch /tmp/k3-done" >/dev/null 2>&1 || true
 fi
 

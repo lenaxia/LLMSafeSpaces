@@ -318,4 +318,19 @@ func TestUS2KindScript_K3SecretsEnvPredicate(t *testing.T) {
 	require.NotContains(t, src, `-c agentd -- stat`, "agentd image is FROM scratch: stat there always fails")
 	require.Contains(t, src, `--subresource=ephemeralcontainers`, "K3-secrets-env inspects from a debug container on the real mount")
 	require.Contains(t, src, `pass K3-selftest`, "the red/green self-test must stay")
+	// Under set -euo pipefail an unguarded kubectl failure in this block
+	// would abort the lane before K8 and lose every later verdict.
+	for _, guarded := range []string{
+		`WS_IMAGE=$(jq_field '.spec.containers[0].image') || WS_IMAGE=""`,
+		`| .command[0] // empty') || SC_BIN=""`,
+		`| .value] | .[0] // empty') || SC_BATCH=""`,
+		`>/dev/null 2>&1 || rc=$?`,
+		`| .state.running.startedAt // empty") || K3_UP=""`,
+		`chmod 0640 $K3_BATCH" >/dev/null 2>&1 || true`,
+		`k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1 || true`,
+		`k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1 || true`,
+		`if [ -n "$SC_BATCH" ]; then k3_materialize "$SC_BATCH" >/dev/null || true; fi`,
+	} {
+		require.Contains(t, src, guarded, "K3 block statement must stay errexit-guarded")
+	}
 }
