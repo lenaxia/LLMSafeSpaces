@@ -119,7 +119,6 @@ func TestSandboxPod_VolumeFootprint(t *testing.T) {
 		"sandbox-runtime": false,
 		"pw-secret":       false,
 		"bootstrap-token": false,
-		"build-cache":     false, // #1758: the Go cache emptyDir — since #2420 tmpfs with the derived SizeLimit (pod_builder)
 	}
 	for _, v := range pod.Spec.Volumes {
 		if _, ok := expectedVolumes[v.Name]; ok {
@@ -128,6 +127,12 @@ func TestSandboxPod_VolumeFootprint(t *testing.T) {
 	}
 	for name, found := range expectedVolumes {
 		require.True(t, found, "expected sandbox volume %q to be present", name)
+	}
+
+	// The Go build cache lives on the PVC (home/tmp subPaths) — the
+	// #1758/#2420 build-cache emptyDir must not come back.
+	for _, v := range pod.Spec.Volumes {
+		require.NotEqual(t, "build-cache", v.Name, "build-cache emptyDir must not exist; GOCACHE/GOTMPDIR are PVC-backed")
 	}
 
 	// The "tmp" emptyDir must no longer exist — /tmp is now a PVC subPath.

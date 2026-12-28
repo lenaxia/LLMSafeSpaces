@@ -263,6 +263,91 @@ func TestG2Workspace_AllowsEmptyStorageClass_WhenAllowlistConfigured(t *testing.
 	assert.True(t, resp.Allowed, "empty storage class must default-pass: %v", resp.Result)
 }
 
+// --- Settings audit S5 / F9: the allow-list grandfathers an UNCHANGED class ---
+//
+// The chart now defaults the allow-list to the Helm-pinned class. A
+// workspace created before the pin (or via the pre-S5 request-body
+// bypass) carries a different class on a PVC whose class is immutable.
+// Denying every UPDATE of such a CR would wedge suspend/resume/refresh
+// and finalizer removal (stuck deletes). The allow-list is a gate on
+// CHOOSING a class: CREATE and an UPDATE that changes the class.
+
+func TestS5Workspace_Update_UnchangedOffListClass_Allowed(t *testing.T) {
+	v := &WorkspaceValidator{
+		Decoder:                  admission.NewDecoder(newScheme(t)),
+		MaxStorageGi:             1024,
+		AllowedStorageClassNames: []string{"longhorn-2r"},
+	}
+	oldWs := minimalValidWorkspace()
+	oldWs.Spec.Storage.StorageClassName = "longhorn"
+	newWs := oldWs.DeepCopy()
+	suspend := true
+	newWs.Spec.Suspend = &suspend
+	resp := v.Handle(context.Background(), newWorkspaceUpdateRequest(t, oldWs, newWs))
+	assert.True(t, resp.Allowed, "an unchanged (grandfathered) class must not wedge updates: %v", resp.Result)
+}
+
+func TestS5Workspace_Update_ChangedToOffListClass_Denied(t *testing.T) {
+	v := &WorkspaceValidator{
+		Decoder:                  admission.NewDecoder(newScheme(t)),
+		MaxStorageGi:             1024,
+		AllowedStorageClassNames: []string{"longhorn-2r"},
+	}
+	oldWs := minimalValidWorkspace()
+	oldWs.Spec.Storage.StorageClassName = "longhorn-2r"
+	newWs := oldWs.DeepCopy()
+	newWs.Spec.Storage.StorageClassName = "longhorn"
+	resp := v.Handle(context.Background(), newWorkspaceUpdateRequest(t, oldWs, newWs))
+	assert.False(t, resp.Allowed)
+	assert.Contains(t, strings.ToLower(resp.Result.Message), "storageclass")
+}
+
+func TestS5Workspace_Update_MissingOldObject_OffListClass_Denied(t *testing.T) {
+	// Fail closed (worklog 0096 pattern): with no OldObject there is
+	// nothing to grandfather against, so the allow-list applies.
+	v := &WorkspaceValidator{
+		Decoder:                  admission.NewDecoder(newScheme(t)),
+		MaxStorageGi:             1024,
+		AllowedStorageClassNames: []string{"longhorn-2r"},
+	}
+	ws := minimalValidWorkspace()
+	ws.Spec.Storage.StorageClassName = "longhorn"
+	req := newWorkspaceUpdateRequest(t, ws, ws)
+	req.OldObject.Raw = nil
+	resp := v.Handle(context.Background(), req)
+	assert.False(t, resp.Allowed)
+}
+
+func TestS5Workspace_Update_CorruptOldObject_OffListClass_Denied(t *testing.T) {
+	// Fail closed on the DecodeRaw-error branch too: an undecodable
+	// OldObject must not grandfather an off-list class.
+	v := &WorkspaceValidator{
+		Decoder:                  admission.NewDecoder(newScheme(t)),
+		MaxStorageGi:             1024,
+		AllowedStorageClassNames: []string{"longhorn-2r"},
+	}
+	ws := minimalValidWorkspace()
+	ws.Spec.Storage.StorageClassName = "longhorn"
+	req := newWorkspaceUpdateRequest(t, ws, ws)
+	req.OldObject.Raw = []byte("{corrupt")
+	resp := v.Handle(context.Background(), req)
+	assert.False(t, resp.Allowed, "a corrupt OldObject must not grandfather an off-list class: %v", resp.Result)
+}
+
+func TestS5StorageClassUnchanged_CorruptOldObject_FailsClosed(t *testing.T) {
+	// Pins the helper's DecodeRaw-error branch directly: the end-to-end
+	// test above is also denied by Handle's later OldObject decode
+	// (defense in depth), so it alone cannot catch a fail-open flip here.
+	dec := admission.NewDecoder(newScheme(t))
+	ws := minimalValidWorkspace()
+	ws.Spec.Storage.StorageClassName = "longhorn"
+	req := newWorkspaceUpdateRequest(t, ws, ws)
+	require.True(t, storageClassUnchanged(dec, req, "longhorn"), "sanity: a decodable identical OldObject is unchanged")
+
+	req.OldObject.Raw = []byte("{corrupt")
+	assert.False(t, storageClassUnchanged(dec, req, "longhorn"), "an undecodable OldObject must not grandfather")
+}
+
 // --- F1.2.2: status forge on CREATE ---
 
 func TestG2Workspace_DeniesNonEmptyStatusOnCreate(t *testing.T) {

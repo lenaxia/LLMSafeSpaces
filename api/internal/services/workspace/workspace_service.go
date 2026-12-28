@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
@@ -25,6 +27,7 @@ import (
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
+	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 
 	"github.com/google/uuid"
 )
@@ -74,18 +77,25 @@ type WorkspaceConfig = types.WorkspaceConfig
 
 // Service implements apiinterfaces.WorkspaceService.
 type Service struct {
-	logger         pkginterfaces.LoggerInterface
-	k8sClient      pkginterfaces.KubernetesClient
-	dbService      apiinterfaces.DatabaseService
-	cacheService   apiinterfaces.CacheService
-	metricsService apiinterfaces.MetricsService
-	sessionIndex   apiinterfaces.SessionIndexService
+	logger    pkginterfaces.LoggerInterface
+	k8sClient pkginterfaces.KubernetesClient
+	// limitRanges feeds the create/refresh LimitRange pre-check (nil =
+	// disabled; wired by the app over the API's clientset).
+	limitRanges LimitRangeLister
+	// harnessBuildability reads the controller's published harness
+	// verdicts (nil = disabled: every known harness counts as buildable).
+	harnessBuildability HarnessBuildabilityReader
+	dbService           apiinterfaces.DatabaseService
+	cacheService        apiinterfaces.CacheService
+	metricsService      apiinterfaces.MetricsService
+	sessionIndex        apiinterfaces.SessionIndexService
 	// sessionRefs backs EnsureSession's short-id registration (design
 	// 0066 §4.2): the registration seam is the API's one mint owner.
 	sessionRefs       sessionindex.RefResolver
 	credProvisioner   CredentialProvisioner
 	secretProvisioner SecretAutoProvisioner
 	instanceSettings  *settings.InstanceService
+	boardPending      BoardPendingReader
 	orgStore          OrgMembershipChecker
 	policyChecker     PolicyChecker
 	imageFactoryStore LaunchableConfigResolver
@@ -212,6 +222,24 @@ func (s *Service) SetCredentialProvisioner(cp CredentialProvisioner) {
 // SetSecretAutoProvisioner installs the global-default secret seeder.
 func (s *Service) SetSecretAutoProvisioner(sp SecretAutoProvisioner) {
 	s.secretProvisioner = sp
+}
+
+// LimitRangeLister reads the namespace's LimitRanges (the create/refresh
+// pre-check's input).
+type LimitRangeLister func(ctx context.Context, namespace string) ([]corev1.LimitRange, error)
+
+// SetLimitRangeLister wires the LimitRange pre-check (nil = disabled).
+func (s *Service) SetLimitRangeLister(l LimitRangeLister) { s.limitRanges = l }
+
+// ClientsetLimitRangeLister is the production lister over a clientset.
+func ClientsetLimitRangeLister(cs kubernetes.Interface) LimitRangeLister {
+	return func(ctx context.Context, namespace string) ([]corev1.LimitRange, error) {
+		list, err := cs.CoreV1().LimitRanges(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return list.Items, nil
+	}
 }
 
 func (s *Service) workspaceCRDClient() (pkginterfaces.WorkspaceInterface, error) {
@@ -367,6 +395,10 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 		)
 	}
 
+	if err := s.enforceStorageClassPin(req.StorageClass); err != nil {
+		return nil, err
+	}
+
 	// Bind-once harness (owner ruling 2026-11-16): an explicit create
 	// param binds immediately — validated against the instance's
 	// enabled set HERE (the same seam as the other two bind entrances:
@@ -519,6 +551,13 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 			"the instance resource defaults are invalid (an admin must fix workspace.defaultResources.*)"); err != nil {
 			return nil, err
 		}
+	}
+
+	// 2026-12-27 e845e1d1: refuse up front a spec whose computed limits
+	// the namespace LimitRange would refuse at pod create (where it was
+	// invisible — the UI showed "Creating" and the API timed out).
+	if err := s.checkWorkspaceLimitRanges(ctx, crd); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info("Creating workspace in Kubernetes", "userID", userID, "name", req.Name)
@@ -1091,7 +1130,9 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 // defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
 // (skipped when the workspace was resized per-workspace —
 // AnnotationCustomResources — so refresh never clobbers a deliberate
-// resize), SecurityLevel, Storage.StorageClassName, MaxActiveSessions.
+// resize), MaxActiveSessions. SecurityLevel is not re-stamped (no
+// setting backs it; settings audit S6 / F16). Storage.StorageClassName is
+// NOT re-applied (the PVC's class is immutable; settings audit S5 / F9).
 // Fields the platform has no opinion on (empty/zero default) are left
 // untouched.
 //
@@ -1173,6 +1214,9 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 		if err := s.reapplyComputeDefaults(ctx, fresh); err != nil {
 			return err
 		}
+		if lrErr := s.checkWorkspaceLimitRanges(ctx, fresh); lrErr != nil {
+			return lrErr
+		}
 		fresh.Spec.RestartGeneration++
 		// #1505: refresh-compute is the USER-consented force path (the UI
 		// warning is the consent). Stamp the generation-keyed force marker so
@@ -1232,11 +1276,10 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 // platform defaults — the intent of "refresh compute".
 //
 // The settings service returns schema defaults for unconfigured keys (CPU
-// 500m/4.0, memory 2Gi/16Gi, securityLevel "standard", maxActiveSessions 5 —
+// 500m/4.0, memory 2Gi/16Gi, maxActiveSessions 5 —
 // from schema.go), so refresh converges resources to the platform default even when
-// an admin hasn't explicitly overridden them. StorageClass has an empty schema
-// default, so it is only overwritten when explicitly configured — refresh
-// never forces a storage class the platform has no opinion on.
+// an admin hasn't explicitly overridden them. Storage (size and class) is
+// never touched: the PVC is provisioned once and both are fixed for its life.
 func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace) error {
 	if s.instanceSettings == nil {
 		return nil
@@ -1255,13 +1298,10 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 		}
 	}
 
-	if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-		crd.Spec.SecurityLevel = level
-	}
-
-	if sc, err := s.instanceSettings.DefaultStorageClass(ctx); err == nil && sc != "" {
-		crd.Spec.Storage.StorageClassName = sc
-	}
+	// Storage class is deliberately NOT re-applied (settings audit S5 /
+	// F9): the PVC is created once and its class is immutable, so
+	// rewriting spec.storage.storageClassName here only made the CRD
+	// claim a class the volume does not have.
 
 	if v, err := s.instanceSettings.GetInt(ctx, settings.KeyWorkspaceDefaultMaxActiveSessions.Name()); err == nil && v > 0 {
 		crd.Spec.MaxActiveSessions = int32(v) //nolint:gosec // bounded by settings schema (1-100)
@@ -1728,19 +1768,38 @@ func (s *Service) resolveImageFactoryConfig(ctx context.Context, hash, userID st
 	)
 }
 
+// enforceStorageClassPin rejects a request-body storage class that differs
+// from a Helm-pinned workspace.defaultStorageClass (settings audit S5 / F9).
+// A pin is cluster policy (e.g. a dedicated low-durability class chosen
+// after a fleet-wide incident on the 3-replica class), not merely a default
+// for an empty field — pre-S5 any authenticated user could bypass it via
+// the raw API. An empty request class (the UI path) or one equal to the pin
+// passes; an unpinned (admin Tier-2) default keeps default semantics.
+func (s *Service) enforceStorageClassPin(requested string) error {
+	if requested == "" || s.instanceSettings == nil {
+		return nil
+	}
+	pin, pinned, err := s.instanceSettings.HelmPinnedString(settings.KeyWorkspaceDefaultStorageClass.Name())
+	if err != nil {
+		// A wrong-typed pin must not read as "no pin" (fail closed).
+		return fmt.Errorf("storage class pin unreadable: %w", err)
+	}
+	if !pinned || pin == "" || requested == pin {
+		return nil
+	}
+	return apierrors.NewValidationError(
+		fmt.Sprintf("storage class %q is not allowed: this instance pins workspace storage to %q (Helm workspace.defaultStorageClass); omit storageClass or use %q", requested, pin, pin),
+		map[string]interface{}{"field": "storageClass", "allowed": pin},
+		fmt.Errorf("storageClass differs from the Helm pin"),
+	)
+}
+
 // applyWorkspaceDefaults reads instance settings and applies defaults to the
 // CRD spec for fields not already set by the request. Gracefully degrades if
 // settings are unavailable.
 func (s *Service) applyWorkspaceDefaults(ctx context.Context, crd *v1.Workspace) {
 	if s.instanceSettings == nil {
 		return
-	}
-
-	// Security level
-	if crd.Spec.SecurityLevel == "" {
-		if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-			crd.Spec.SecurityLevel = level
-		}
 	}
 
 	// Storage class
@@ -1943,12 +2002,75 @@ func (s *Service) waitForWorkspaceActive(ctx context.Context, workspaceID string
 		if crd.Status.Phase == v1.WorkspacePhaseFailed || crd.Status.Phase == v1.WorkspacePhaseTerminated {
 			return apierrors.NewInternalError("workspace_failed", fmt.Errorf("workspace %s entered %s phase", workspaceID, crd.Status.Phase))
 		}
+		// 2026-12-27 e845e1d1: the cluster REFUSED the workspace pod (a
+		// LimitRange max, a quota, a policy webhook). Waiting cannot fix
+		// it — return the apiserver's own reason now instead of a
+		// generic workspace_timeout 60s later.
+		if refused := podCreateRefusal(crd); refused != nil {
+			return refused
+		}
 		select {
 		case <-ctx.Done():
 			return apierrors.NewInternalError("workspace_timeout", fmt.Errorf("timed out waiting for workspace %s to reach Active", workspaceID))
 		case <-ticker.C:
 		}
 	}
+}
+
+// checkWorkspaceLimitRanges refuses (400 workspace_resources_exceed_limits)
+// a workspace whose computed container requests/limits — the SAME
+// computation the controller's pod builder uses — violate a Container
+// LimitRange in the workspace namespace. Fail-open on a read failure
+// (RBAC not yet rolled, apiserver hiccup): the controller's
+// PodCreateFailed condition still surfaces a real refusal.
+func (s *Service) checkWorkspaceLimitRanges(ctx context.Context, crd *v1.Workspace) error {
+	if s.limitRanges == nil {
+		return nil
+	}
+	items, err := s.limitRanges(ctx, s.config.Namespace)
+	if err != nil {
+		s.logger.Warn("LimitRange pre-check skipped (read failed); the controller surfaces any pod-create refusal", "error", err.Error())
+		return nil
+	}
+	if v := workspaceresources.CheckLimitRanges(workspaceresources.Compute(crd.Spec.Resources), items); v != nil {
+		return &apierrors.APIError{
+			Type:    apierrors.ErrorTypeValidation,
+			Code:    "workspace_resources_exceed_limits",
+			Message: v.Error() + " — lower the workspace's CPU/memory (or set explicit limits within the cap), or raise the LimitRange",
+			Details: map[string]interface{}{"limitRange": v.LimitRange, "problems": v.Problems},
+		}
+	}
+	return nil
+}
+
+// podCreateRefusal returns the typed refusal when the controller recorded
+// that the apiserver refused the workspace pod (PodCreateFailed=True),
+// carrying the apiserver's message verbatim, or that the controller
+// cannot build the pod with its configuration (PodBuildFailed=True —
+// 2026-12-27 57d76dfa: a pi workspace on a sidecar-off controller); nil
+// otherwise. Either way waiting cannot help, so the wait returns at once.
+func podCreateRefusal(crd *v1.Workspace) *apierrors.APIError {
+	for _, c := range crd.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" {
+			return &apierrors.APIError{
+				Type:    apierrors.ErrorTypeValidation,
+				Code:    "workspace_harness_unbuildable",
+				Message: "this workspace's pod cannot be built by the platform's controller: " + c.Message,
+				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
+			}
+		}
+	}
+	for _, c := range crd.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" {
+			return &apierrors.APIError{
+				Type:    apierrors.ErrorTypeValidation,
+				Code:    "workspace_pod_refused",
+				Message: "the cluster refused to create this workspace's pod: " + c.Message,
+				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
+			}
+		}
+	}
+	return nil
 }
 
 // ActivateWorkspace resumes a workspace, suspending the stalest active one if at cap.

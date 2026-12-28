@@ -672,6 +672,8 @@ export interface BoardTask {
   pendingInputExit?: string;
   paused: boolean;
   waiting_on?: string;
+  /** The numbers or state behind waiting_on (2026-12-28). */
+  waiting_detail?: string;
   backpressure?: string;
   pending_origin?: string | null;
   /** 000052: the live lease-nudge sentinel's id — set while a nudge

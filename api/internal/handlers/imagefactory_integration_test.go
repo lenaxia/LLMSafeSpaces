@@ -40,8 +40,8 @@ func TestIF_RoundTrip_CreateThenCallback(t *testing.T) {
 		c.Next()
 	})
 	h := NewImageFactoryHandler(store, &fakeOrgResolver{})
-	h.SetDispatcher(disp)
-	h.SetBuildStore(bs, "ghcr.io/acme/ws", "/internal/image-factory/builds")
+	setTestDispatcher(h, disp)
+	setTestBuildStore(h, bs, "ghcr.io/acme/ws", "/internal/image-factory/builds")
 	r.POST("/api/v1/image-factory/configs", h.CreateConfig)
 	r.POST("/internal/image-factory/builds/:id/callback", h.Callback)
 
@@ -121,9 +121,8 @@ func TestIF_RoundTrip_CreateThenCallbackFailed(t *testing.T) {
 	h := &ImageFactoryHandler{
 		store:      store,
 		orgs:       &fakeOrgResolver{},
-		dispatcher: disp,
+		provider:   newTestGHProvider(disp, "ghcr.io/acme/ws"),
 		buildStore: bs,
-		imageRepo:  "ghcr.io/acme/ws",
 	}
 	r.POST("/internal/image-factory/builds/:id/callback", h.Callback)
 
@@ -162,7 +161,7 @@ func TestIF_RoundTrip_CoalesceThenReady(t *testing.T) {
 		c.Next()
 	})
 	h := NewImageFactoryHandler(store, &fakeOrgResolver{})
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 	r.POST("/api/v1/image-factory/configs", h.CreateConfig)
 
 	cfgBody, _ := json.Marshal(createConfigRequest{
@@ -197,7 +196,7 @@ func TestIF_CreateConfig_StoreErrorOnCommit(t *testing.T) {
 		c.Next()
 	})
 	h := NewImageFactoryHandler(store, &fakeOrgResolver{})
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 	r.POST("/api/v1/image-factory/configs", h.CreateConfig)
 
 	cfgBody, _ := json.Marshal(createConfigRequest{

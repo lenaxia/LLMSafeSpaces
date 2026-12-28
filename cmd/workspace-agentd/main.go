@@ -178,6 +178,10 @@ func main() {
 	defer stop()
 	bgCtx, bgCancel := context.WithCancel(rootCtx)
 	var bgWg sync.WaitGroup
+	// The PVC-backed Go build cache's size bound (gocache_trim.go).
+	// Single-container mode carries GOCACHE; the sidecar does not, so
+	// there this returns at once (the supervisor runs it instead).
+	go runGoCacheTrimmer(bgCtx)
 
 	// #1747 round 3: the resource-pressure reporter — samples this
 	// pod's CPU/memory/disk (static thresholds + hysteresis) and pushes
@@ -293,6 +297,11 @@ func main() {
 	// (below) shares the SAME budget ledger and kill-switch — a boot
 	// replay is a resume in the ONE-bounded contract's books.
 	turnResumeSup := newTurnResumeSupervisor(client)
+	if stateAuthority != nil {
+		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
+		// input is resumed by the answer, never by the blind auto-resume.
+		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
 	}

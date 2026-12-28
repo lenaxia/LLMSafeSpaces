@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,9 @@ type fakeBuildStore struct {
 	succeedErr    error
 	failErr       error
 	lastKnownFail imagefactory.KnownFailure
+	// knownFailures counts TransitionBuildFailed writes (the known_failure
+	// INSERT); a classed (infra/timeout/canceled) failure writes none.
+	knownFailures int
 }
 
 func (f *fakeBuildStore) GetBuild(_ context.Context, id string) (imagefactory.Build, error) {
@@ -56,13 +60,35 @@ func (f *fakeBuildStore) TransitionBuildFailed(_ context.Context, buildID, confi
 		f.builds[buildID] = b
 	}
 	f.lastKnownFail = kf
+	f.knownFailures++
+	return nil
+}
+func (f *fakeBuildStore) TransitionBuildFailedClass(_ context.Context, buildID, _, class, failureReason, explanation string) error {
+	if f.failErr != nil {
+		return f.failErr
+	}
+	b, ok := f.builds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched {
+		return imagefactory.ErrBuildNotOpen
+	}
+	b.Status, b.FailureClass, b.FailureReason, b.Explanation, b.VerifyPendingSince = imagefactory.BuildFailed, class, failureReason, explanation, nil
+	f.builds[buildID] = b
+	return nil
+}
+func (f *fakeBuildStore) MarkBuildVerifyPending(_ context.Context, buildID string, at, next time.Time) error {
+	b, ok := f.builds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched || b.VerifyPendingSince != nil {
+		return imagefactory.ErrBuildNotOpen
+	}
+	b.VerifyPendingSince, b.NextPollAt = &at, &next
+	f.builds[buildID] = b
 	return nil
 }
 
 func newCallbackRouter(t *testing.T, bs buildStore) *gin.Engine {
 	t.Helper()
 	r := gin.New()
-	h := &ImageFactoryHandler{buildStore: bs, imageRepo: "ghcr.io/acme/ws"}
+	h := &ImageFactoryHandler{buildStore: bs, provider: newTestGHProvider(nil, "ghcr.io/acme/ws")}
 	r.POST("/internal/image-factory/builds/:id/callback", h.Callback)
 	return r
 }
@@ -251,7 +277,7 @@ func TestIF_Callback_Failed_WithLLMExplainer(t *testing.T) {
 	r := gin.New()
 	h := &ImageFactoryHandler{
 		buildStore: bs,
-		imageRepo:  "ghcr.io/ws",
+		provider:   newTestGHProvider(nil, "ghcr.io/ws"),
 		explainer:  NewLLMExplainer(LLMExplainerConfig{BaseURL: llmSrv.URL, Model: "m"}),
 		adminStore: fr,
 	}
@@ -294,7 +320,7 @@ func TestIF_Callback_Failed_LLMDown_UsesFallback(t *testing.T) {
 	r := gin.New()
 	h := &ImageFactoryHandler{
 		buildStore: bs,
-		imageRepo:  "ghcr.io/ws",
+		provider:   newTestGHProvider(nil, "ghcr.io/ws"),
 		explainer:  NewLLMExplainer(LLMExplainerConfig{BaseURL: "http://127.0.0.1:1", Model: "m"}),
 		adminStore: fr,
 	}

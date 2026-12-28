@@ -15,12 +15,13 @@ import (
 // ReconcileStore is the reconciler's store. Satisfied by *database.Service.
 type ReconcileStore interface {
 	TransitionStore
-	ClassedFailureStore
 	// ClaimDueBuilds claims (FOR UPDATE SKIP LOCKED, lease by bumping
 	// next_poll_at) up to limit dispatched builds of providerName whose
-	// poll or deadline is due at now.
+	// poll (or pending verification: MarkBuildVerifyPending schedules
+	// next_poll_at) or deadline is due at now.
 	ClaimDueBuilds(ctx context.Context, providerName string, now time.Time, lease time.Duration, limit int) ([]imagefactory.Build, error)
-	// SetBuildPollState records a non-terminal Status outcome.
+	// SetBuildPollState records a non-terminal Status outcome, or a
+	// verification deferred again.
 	SetBuildPollState(ctx context.Context, buildID string, nextPollAt time.Time, misses int) error
 	// ListStaleForeignBuilds lists dispatched builds of any provider other
 	// than activeProvider that started before startedBefore.
@@ -69,9 +70,14 @@ func (s *Service) NewReconciler(st ReconcileStore) *Reconciler {
 
 // Active reports whether the reconciler has any work for the provider:
 // it polls (CompletionPoll) or enforces a core deadline
-// (MaxBuildDuration > 0). A push-only provider with no deadline (today's
-// GitHub Actions path) makes it inert: Run returns at once and Tick makes
-// no Status call and no store query.
+// (MaxBuildDuration > 0). Either way it also retries pending
+// verifications (verify_pending_since, design §3.5 step 2). A push-only
+// provider with no deadline makes it inert: Run returns at once and Tick
+// makes no Status call and no store query. No registered provider has
+// that shape any more — github-runner got its 45m deadline in story S3b,
+// because the model shows push-only without a deadline violates
+// EveryBuildTerminates (NEG_PushNoDeadline), and a pending verification
+// needs that bound too.
 func (r *Reconciler) Active() bool {
 	caps := r.svc.p.Capabilities()
 	return caps.Completion.Has(provider.CompletionPoll) || caps.MaxBuildDuration > 0
@@ -144,8 +150,10 @@ func (r *Reconciler) Tick(ctx context.Context) error {
 }
 
 // reconcile handles one claimed row: the deadline first (the model's
-// Timeout: Cancel, then the guarded timed_out transition), then one
-// Status call for a poll provider.
+// Timeout: Cancel, then the guarded timed_out transition — it also bounds
+// a verification the registry never lets finish), then a pending
+// verification (the model's Verify; no Status call: the backend already
+// reported success), then one Status call for a poll provider.
 func (r *Reconciler) reconcile(ctx context.Context, b imagefactory.Build, now time.Time) error {
 	if !b.Open() {
 		return nil
@@ -156,6 +164,13 @@ func (r *Reconciler) reconcile(ctx context.Context, b imagefactory.Build, now ti
 			r.svc.logger.Warn("image-factory: cancel on deadline failed (best-effort)", "build", b.ID, "error", err.Error())
 		}
 		return r.svc.applyClassedFailure(ctx, r.store, b, provider.ClassTimeout, "")
+	}
+	if b.VerifyPendingSince != nil {
+		deferred, err := r.svc.verify(ctx, r.store, b, "")
+		if err != nil || !deferred {
+			return err
+		}
+		return r.store.SetBuildPollState(ctx, b.ID, now.Add(r.svc.verifyRetryInterval()), b.PollMisses)
 	}
 	if !caps.Completion.Has(provider.CompletionPoll) {
 		return nil

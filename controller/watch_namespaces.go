@@ -4,6 +4,7 @@
 package main
 
 import (
+	"sort"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -38,6 +39,18 @@ func parseWatchNamespaces(s string) map[string]cache.Config {
 	if len(out) == 0 {
 		return nil
 	}
+	return out
+}
+
+// watchNamespaceList returns the explicitly watched namespaces, sorted
+// (nil when the controller watches cluster-wide).
+func watchNamespaceList(s string) []string {
+	m := parseWatchNamespaces(s)
+	out := make([]string, 0, len(m))
+	for ns := range m {
+		out = append(out, ns)
+	}
+	sort.Strings(out)
 	return out
 }
 

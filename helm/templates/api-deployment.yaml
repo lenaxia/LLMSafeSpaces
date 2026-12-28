@@ -386,6 +386,13 @@ spec:
                   name: {{ .Values.imageFactory.ghDispatcher.appCredentials.secretName | quote }}
                   key: {{ .Values.imageFactory.ghDispatcher.appCredentials.privateKeyKey | quote }}
             {{- end }}
+            {{- range .Values.imageFactory.providerSecretEnv }}
+            - name: {{ required "imageFactory.providerSecretEnv[].name is required" .name | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "imageFactory.providerSecretEnv[].secretName is required" .secretName | quote }}
+                  key: {{ required "imageFactory.providerSecretEnv[].key is required" .key | quote }}
+            {{- end }}
             {{- if .Values.imageFactory.llmExplainer.secretKeyRef.name }}
             - name: LLMSAFESPACES_IMAGE_FACTORY_LLM_KEY
               valueFrom:
