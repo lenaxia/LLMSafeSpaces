@@ -9,6 +9,14 @@ name: US-2 kind integration (L3)
 
 on:
   workflow_dispatch:
+    inputs:
+      agentd_ref:
+        description: >-
+          Build ONLY the agentd delivery image from this git ref (tag/branch/sha);
+          everything else builds from the checked-out commit. The K15-presence
+          red-run lever: agentd_ref=v0.44.80 must fail K15-presence-opencode.
+        required: false
+        default: ""
   schedule:
     # Mondays 05:00 UTC — after the e2e-nightly slot, before work hours EU.
     - cron: "0 5 * * 1"
@@ -38,6 +46,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - name: Run US-2 L3 integration checks
+        env:
+          AGENTD_SRC_REF: ${{ inputs.agentd_ref }}
         run: scripts/us2-kind-integration.sh
 
       - name: Dump diagnostics on failure
