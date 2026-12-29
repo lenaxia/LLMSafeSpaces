@@ -23,34 +23,46 @@ import (
 )
 
 // generationSignal detects generation boundaries from the supervisor's
-// child PID + restart epoch: the first observation (boot) and every
-// change of EITHER component. The composite key covers SAME-SUPERVISOR
-// boundaries: PID reuse within one supervisor (the epoch is monotone
-// in-process) and respawns that bump the epoch. KNOWN MISS (stated,
-// not claimed away): Restarts resets to 0 when the workspace CONTAINER
-// restarts (the supervisor dies with it) — if the new supervisor's
-// deterministic early spawn reproduces the pre-restart PID AND the
-// pre-restart epoch was 0 (the common healthy-workspace case), the
-// observation pair is identical and the boundary is silently missed.
-// Closing that class needs a cross-container epoch marker the new
-// supervisor inherits (persisted state) — tracked with the layer-3/PR4
-// liveness work, where a dead-harness signal catches it independently.
+// boot id + child PID + restart epoch: the first observation (boot) and
+// every change of ANY component. The (PID, epoch) pair covers
+// SAME-SUPERVISOR boundaries: PID reuse within one supervisor (the
+// epoch is monotone in-process) and respawns that bump the epoch.
+//
+// The boot id (#2596) covers the boundary the pair cannot see: the
+// workspace CONTAINER restarts (an OOM kill under kubelet's
+// memory.oom.group takes the supervisor with opencode), the new
+// supervisor's epoch starts at 0 again, and its deterministic early
+// spawn can reproduce the old child PID. With the pre-restart epoch at
+// 0 (the common healthy case) the pair was identical and the boundary
+// was silently missed: no reseed, no orphan sweep, no restart record
+// (J3 in local/s4-failure-journeys-e2e.sh; TurnLifecycle.tla's
+// NEG_RestartUnobserved). An older supervisor serves no boot id; ""
+// then compares equal and the pair alone decides, as before.
 type generationSignal struct {
-	mu      sync.Mutex
-	lastPID int
-	lastGen int
+	mu       sync.Mutex
+	lastBoot string
+	lastPID  int
+	lastGen  int
 }
 
 func newGenerationSignal() *generationSignal { return &generationSignal{} }
 
-// observe records a (ChildPID, Restarts) observation; true when it
-// opens a new generation (including the boot observation).
+// observe records a (ChildPID, Restarts) observation from a supervisor
+// with no boot id; true when it opens a new generation (including the
+// boot observation).
 func (g *generationSignal) observe(pid, restarts int) bool {
+	return g.observeBoot("", pid, restarts)
+}
+
+// observeBoot records a (boot id, ChildPID, Restarts) observation; true
+// when it opens a new generation (including the boot observation).
+func (g *generationSignal) observeBoot(bootID string, pid, restarts int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.lastPID == pid && g.lastGen == restarts {
+	if g.lastBoot == bootID && g.lastPID == pid && g.lastGen == restarts {
 		return false
 	}
+	g.lastBoot = bootID
 	g.lastPID = pid
 	g.lastGen = restarts
 	return true

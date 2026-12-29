@@ -18,3 +18,4 @@ NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy

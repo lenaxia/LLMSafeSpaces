@@ -108,6 +108,16 @@ type crashRestartTracker struct {
 	baseline int
 }
 
+// rebase resets the baseline to zero after a container restart
+// (#2596): the next observation's count is the new supervisor's
+// lifetime count, all of it new.
+func (t *crashRestartTracker) rebase() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen = true
+	t.baseline = 0
+}
+
 // observe records one observation and returns how many crash restarts
 // it newly carries (0 = none).
 func (t *crashRestartTracker) observe(crashes int) int {
@@ -125,6 +135,32 @@ func (t *crashRestartTracker) observe(crashes int) int {
 	delta := crashes - t.baseline
 	t.baseline = crashes
 	return delta
+}
+
+// supervisorBootTracker detects workspace-container restarts (#2596)
+// from the supervisor's per-boot id. The supervisor dies with the
+// container, so a CHANGED boot id after a first sighting is one
+// container restart the sidecar outlived: kubelet restarted the
+// workspace container (an OOM kill, a crash of the supervisor itself).
+// The first sighting is the sidecar's own boot and records nothing (no
+// evidence the container restarted). An empty id (a supervisor that
+// predates the field) is no evidence either way.
+type supervisorBootTracker struct {
+	mu   sync.Mutex
+	last string
+}
+
+// observe returns true when bootID shows the container restarted since
+// the previous non-empty sighting.
+func (t *supervisorBootTracker) observe(bootID string) bool {
+	if bootID == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	prev := t.last
+	t.last = bootID
+	return prev != "" && prev != bootID
 }
 
 // startSupervisorStatusPoller polls the supervisor's control-socket
@@ -152,6 +188,7 @@ func startSupervisorStatusPollerWithInterval(ctx context.Context, wg *sync.WaitG
 		defer wg.Done()
 		gen := newGenerationSignal()
 		crashes := &crashRestartTracker{}
+		boots := &supervisorBootTracker{}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		poll := func() {
@@ -161,8 +198,21 @@ func startSupervisorStatusPollerWithInterval(ctx context.Context, wg *sync.WaitG
 				return
 			}
 			store.set(st)
-			if onGeneration != nil && st.ChildPID != 0 && gen.observe(st.ChildPID, st.Restarts) {
+			containerRestarted := boots.observe(st.SupervisorBootID)
+			if onGeneration != nil && st.ChildPID != 0 && gen.observeBoot(st.SupervisorBootID, st.ChildPID, st.Restarts) {
 				onGeneration(st.ChildPID)
+			}
+			if containerRestarted {
+				// #2596: the new supervisor's crash counter starts from
+				// zero; every crash it reports is new.
+				crashes.rebase()
+				if restarts != nil {
+					// The death is kubelet's to classify (the controller
+					// refines this reason to "oom" from the container's
+					// lastState.terminated.reason); the sidecar knows only
+					// that the container it shares a pod with restarted.
+					restarts.record(RestartReasonContainerRestart, "", "", time.Now())
+				}
 			}
 			if restarts != nil {
 				// The count is exact across a window collision (two

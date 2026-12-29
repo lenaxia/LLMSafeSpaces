@@ -99,6 +99,16 @@ const (
 	// the same family (the PVC twin under the platform dir survives
 	// the recreation; see writeAgentRefreshRestartMarkers).
 	RestartReasonAgentRefresh = "agent_refresh"
+
+	// RestartReasonContainerRestart (#2596) is recorded by the SIDECAR
+	// when the supervisor's boot id changes: kubelet restarted the
+	// workspace container (an OOM kill under memory.oom.group, or the
+	// supervisor itself died) and the supervisor's in-process restart
+	// counters died with it. It is a restart-log reason only — never a
+	// member of the control socket's restart enum (nothing requests it).
+	// The controller refines it to "oom" when the container's
+	// lastState.terminated.reason is OOMKilled.
+	RestartReasonContainerRestart = "container_restart"
 )
 
 // restartReason is the on-disk JSON shape of the restart-reason marker.
