@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
+  `-short` lane): builds the loop set of each agentd topology
+  (single-container `main()`, sidecar-opencode, sidecar-pi) from source
+  and fails when a loop is started in one but not another without an
+  entry in `topologyLoopExceptions` that carries a reason. Stale or
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
+  caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
+  started the board presence publisher.
+
 - **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
   + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
   session-index ↔ harness anti-entropy root-cause model for the "Sessions
@@ -38,6 +48,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_SidebarOnlyTrigger` and `NEG_DeleteWithoutTombstone`. Modeling finding F1:
   decided rows must not consume the per-pass probe budget. The root-cause
   analysis is in the worklog `session-index-antientropy-root-cause`.
+
+### Fixed
+
+- **Session index, deleted sessions came back as ghost rows** (session
+  anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
+  the row together with its `deleted_at` mark, and the only other death mark
+  was the 30-minute wsstate tombstone, so any later row-creating writer (a late
+  `RecordMessage`, `Register` from `/seen` or `/title`, the board gap sweep,
+  usagestream, the count rebuild) re-minted the row; with history it was kept
+  for the operator and counted in the top-level quota forever. A new
+  `session_tombstones` table (migration `000073`) holds a durable tombstone:
+  the delete tail writes it and removes the tree's rows in one statement;
+  `EnsureSessionRegistered` and every `execWithMintedPhrase` upsert insert only
+  where no tombstone exists; the register LRU is evicted on delete; the quota
+  count, the sidebar listing and the board gap sweep exclude tombstoned ids;
+  the reconcile pass hard-cleans tombstoned and legacy death-marked rows.
+  `/seen` and `/title` on a deleted session answer 404. A DB fault in the
+  delete tail is now returned (`DELETE` answers 502) instead of being logged
+  while the delete reported done. The TLA+ model gains the pass's tombstone
+  hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
+  invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
 ## [0.44.82] - 2026-12-29
 
 ### Fixed
