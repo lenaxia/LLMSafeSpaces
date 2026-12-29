@@ -660,9 +660,6 @@ func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
 	s.ageMintRefreshLeaseLong(c.TaskID)
 	_, err := s.pool.Exec(ctx, `UPDATE tasks SET wait_on='event', wait_reason='pr_merged(2650)' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	var assignee string
-	s.Require().NoError(s.pool.QueryRow(ctx, `SELECT assignee_session FROM tasks WHERE id=$1`, c.TaskID).Scan(&assignee))
-	_ = assignee // claimRegistered already registered the session index row
 	time.Sleep(600 * time.Millisecond)
 
 	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
@@ -676,5 +673,10 @@ func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
 	s.deathMarkSession(ws, "sess-"+waiter.ShortID)
 	res, err = enabled.Sweep(ctx)
 	s.Require().NoError(err)
-	require.Equal(s.T(), 1, res.ResumeReaps, "an event-waiter whose session is gone is reaped (the documented recovery)")
+	// Arm-agnostic (review r2): the phantom reap runs BEFORE the chain
+	// check in the same sweep and owns a death-marked holder (it has no
+	// wait_on consult), so it is the arm that reaps here; the posture
+	// pinned is "the claim is released", whichever arm lands it.
+	require.Nil(s.T(), s.rawTask(waiter.ID).ClaimToken, "an event-waiter whose session is gone is reaped (the documented recovery)")
+	require.Equal(s.T(), 1, res.PhantomReaps+res.ResumeReaps, "exactly one arm reaped it")
 }
