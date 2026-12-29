@@ -188,9 +188,12 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 ### 1.5 A paused in_progress row keeps its seat and its lease (VERIFIED)
 
 - **VERIFIED, MEASURED** (live, cluster-side reviewer, 2026-12-29 13:11 PT).
-  `tsk-mild-signal-types` and `tsk-valued-scroll-notices` were paused, still held **live leases
-  that kept renewing**, kept heartbeating, and kept their seats. A paused row does **not**
-  reliably lapse within 45 min.
+  `tsk-mild-signal-types` and `tsk-valued-scroll-notices` were paused, still held live leases
+  (to 13:55 PT), kept heartbeating, and kept their seats.
+- **PINNED: the leases came from a pause race, not from a paused row being renewed.** Each row
+  was renewed by RC1's **event-wait hold** a few seconds *before* it was paused, and the fresh
+  45 min lease then held the seat while the row sat paused, because occupancy has no pause term
+  (next bullet). See "The renewer, pinned" below the table.
 - **CODE, occupancy.** `slotOccupancyWhere` (`slots.go:162-165`) has no `paused` term, and neither
   do `fleetOccupancyWhere` (`slots.go:170-173`) nor the owner census.
 - **CODE, the stated contract.** Pause says "LAPSE, not freeze": "a paused row takes NO nudge
@@ -210,7 +213,7 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 | 2 | Channel-down freeze, reconciler (`reconciler.go:964-972`) | `AND NOT paused` (task flag only) | no for a task pause; **yes** for an epic or project pause | `presence_freeze` (`reconciler.go:987`) |
 | 3 | **Lane-1 watchdog `freezeWorkspaceClaims`** (`api/internal/app/board_presence_watchdog.go:262-265`) | `AND NOT paused` (task flag only) | no for a task pause; **yes** for an epic or project pause | `presence_freeze` (`board_presence_watchdog.go:275`) |
 | 4 | Pressure hold `applyPressureHold` (`reconciler.go:1014`, write `pressure_hold.go:113-120`) | **none** | **yes**, while the workspace's board backpressure state is held: on every lapse, indefinitely | `pressure_hold` (`pressure_hold.go:127-129`) |
-| 5 | Event-wait hold (`reconciler.go:1030`; `event_wait_hold.go:175-177` skips on `ladderLapseReason`) | via the lapse reason | no | — |
+| 5 | **Event-wait hold `applyEventWaitHold`: the pinned live writer** (call `reconciler.go:1030`; write `freezeLeaseSQL` at `event_wait_hold.go:187`, a full `LeaseDuration` of 45 min; bounded per wait by `EventWaitMax`, `board.go:372-384`, `EventWaitMaxDefault` via `event_wait_hold.go:119-124`) | decision-time only: `event_wait_hold.go:176` skips a victim when `ladderLapseReason(v) != ""`, and `ladderLapseReason` returns `PausedLapse` for the scan-time effective pause (`reconciler.go:831`, `:3274-3277`). **The write (`freezeLeaseSQL`) has no pause term** | **not by code while paused** (below); **yes in the pause race**: an unpaused row renewed at the sweep instant and paused seconds later keeps a fresh 45 min lease and its seat | `event_wait_hold`, id `reconciler:eventwaithold:<task>:<episode>` (`event_wait_hold.go:105-106`, `:194-196`) |
 | 6 | Ladder arms: renew `applyRenewTx` (`reconciler.go:1205`, write `:3321-3328`); R4 deferral and the busy belt `applyLadderDeferTx` (only caller `reconciler.go:1288`, write `ladder_v3.go:833-836`); nudge stamp (`reconciler.go:3422`, write `:3543-3546`) | none in the SQL | no: decided after the `reconciler.go:1078` skip | — |
 | 7 | Heartbeat response arm (`stage.go:1353-1365`) | none | **at most once**: needs `nudge_id IS NOT NULL`, which on a paused row is only a pre-pause sentinel, and a renewing response clears it | — |
 | 8 | **Pending-coupling resume** (stage query `reconciler.go:2461-2463`, stage write `:2535-2538`; resume query `:2572-2574`, resume write `:2649-2652`) | **none** | **yes, repeatedly.** A paused worker that asks a question is staged `pending_input` (the seat frees, `slots.go:36-42`); when the ask resolves, the resume **re-arms the lease and re-occupies the seat**. Pause leaves `pending_input` alone, so this repeats every ask cycle, bounded only by `AskEpisodeCap` (`board.go:70-78`) | `resume`, id `reconciler:resume:<id>` (`reconciler.go:2659`) |
@@ -221,23 +224,68 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
   (`slots.go:36-42`; the `NOT pending_input` terms at `slots.go:165`, `:173`). Both exits
   re-occupy it with **no** project, owner or fleet check. They bypass every cap today, paused or
   not. §3 lists them as mint sites M7 and M8, and §4.2/§4.7 route them through `Admit`.
-- **UNCONFIRMED, the live renewer: rows 8 and 9 are the leading candidates.** Rows 1 and 4 are
-  the repeatable renewers when the workspace is suspended or pressure-held. Rows 2 and 3 apply
-  only to an epic or project pause.
-- **The pin, as S2b's first step.** The orchestrator's board tools do not expose `board_events`,
-  so the cluster side reads both rows' events around 2026-12-29T21:10Z (13:10 PT) and maps them:
+- **The renewer, pinned** (cluster side, read-only: Loki logs of the old API pod plus saved
+  13:12 PT reads). **Confidence: pinned by log timing; the event rows were not read.**
+  - **Both rows had `wait_on='event'`:** `tsk-valued-scroll-notices` since 11:12:30 PT
+    (`ci_green(2668)`), `tsk-mild-signal-types` since 13:07:44 PT (`ci_green(2713)`).
+  - **Timeline** (PT, 2026-12-29):
 
-| Event found | Renewer |
+| Time | Event |
 |---|---|
-| `pressure_hold` | row 4, the pressure hold |
-| `presence_freeze` | row 2 (the reconciler channel-down freeze) or row 3 (the watchdog); the event id prefix `reconciler:channelfreeze:` is shared, the payload distinguishes them |
-| `resume` with id `reconciler:resume:<id>` | row 8, the coupling |
-| `pending_input_flag` with `retracted=true` | row 9, the retraction |
-| none of these | row 1, the silent suspension freeze |
+| 13:10:11.26 | `valued` renewed to 13:55:11.26 at the RC1 sweep instant (sweep reported reclaims=1, resumes=0). It was **not yet paused** |
+| 13:10:32.7 | the orchestrator paused `valued` |
+| 13:10:35.8 | `mild` was resumed. The resume turn ended, and the due-mark (`due_mark.go:162-170`, guarded by `NOT t.paused` at `:168`) set its lease to `now()` |
+| 13:10:41.26 | `mild` renewed to 13:55:41.26 at the RC1 sweep, **while unpaused** |
+| 13:10:44.0 | `mild` re-paused |
 
-  No result yet. The born-red pin follows the finding.
-- **The design's answer** (§4.7) does not depend on which writer it was:
-  - every in_progress ∧ claim_token writer (renewals **and** the two park exits) gains the
+  - **Ruled out:**
+    - row 1, suspension freeze (pod Running);
+    - rows 2-3, `presence_freeze` (agentd up; the watchdog is a separate goroutine, and the renewals
+      match the sweep to the sub-second);
+    - row 4, pressure hold (no pressure posts; `pressure:null`);
+    - row 6, the ladder (event-wait victims leave the set before the ladder);
+    - row 8, the coupling (resumes=0).
+  - **To confirm from the rows**, a user-auth `GET /api/v1/me/tasks/:id/events`
+    (`api/internal/server/router.go:2692`, `:2695`) for both tasks should show `event_wait_hold`
+    at 21:10:11Z and 21:10:41Z.
+  - **MF-A reconciled.** The first revision named rows 8 and 9 (the coupling resume and the worker
+    retraction) as the leading candidates. **They were not the live renewer here.** They are
+    still real ungated seat acquisitions (§1.5 table, §3 M7/M8), and the MF-A fixes stay.
+  - **Observability gap (REVIEWER).** VictoriaMetrics does not scrape the API, so
+    `board_lease_renewals_total` (`ladder_metrics.go:22`) was not observable and the pin had to
+    come from logs.
+    - The chart does ship an API ServiceMonitor (`helm/templates/servicemonitor.yaml:1-6`,
+      gated on `monitoring.enabled` and `monitoring.serviceMonitors.enabled`,
+      `helm/values.yaml:1881-1885`).
+    - Why it is not scraped live (values off in ops-prod, or the VictoriaMetrics operator not
+      converting ServiceMonitors) is not determined here.
+    - S1 closes it (§11).
+- **The event-wait hold and paused rows: what the code does, and the latent risk.**
+  - **Per code, a row that is paused at scan time is not renewed by the hold.**
+    - RC1 locks its victims `FOR UPDATE OF t SKIP LOCKED` (`reconciler.go:869-871`), so a pause
+      cannot land between the scan and the write. `PauseTask`'s `UPDATE` waits on the row lock.
+    - The scan-time effective pause routes the victim to the reclaim through
+      `ladderLapseReason` (`event_wait_hold.go:176`).
+    - So the cluster side's further claim, that "a paused in_progress row with an active
+      event-wait is renewed every 45 min for up to 24 h", is **not reachable per code**, and the
+      doc records that as a disagreement.
+  - **The rule still does not hold at write time.** `freezeLeaseSQL` (`suspend.go:118-121`) has no
+    pause term. It is shared by:
+    - the suspension freeze (`reconciler.go:922`, row 1: **no** decision-time pause check, so a
+      paused row in a suspended workspace **is** renewed indefinitely);
+    - the pressure hold (`pressure_hold.go:120`, row 4: same);
+    - the event-wait hold (`event_wait_hold.go:187`, row 5: decision-time check only);
+    - the in_review persona freeze (`reconciler.go:2015`, whose lapse scan "ran UNLOCKED",
+      `reconciler.go:2011-2013`).
+  - **S2b fixes this so the design rule holds:** `freezeLeaseSQL` gains the effective-pause and
+    `queued` terms, and every caller gains them in its decision, as for every other
+    in_progress ∧ claim_token writer (§4.7). That also closes #2100-R3 for rows 1 and 4.
+  - **The pause race itself is closed by §4.7**, not by any renewal guard. Under pause = suspend,
+    a pause releases the seat at once whatever lease the row holds, so a renewal that lands just
+    before a pause no longer keeps a paused row's seat.
+- **The design's answer** (§4.7) covers both the pinned race and the latent paths:
+  - every in_progress ∧ claim_token writer (renewals including `freezeLeaseSQL` and all four of
+    its callers, **and** the two park exits) gains the
     **effective-pause** term the reconciler already computes (`t.paused OR p.paused OR
     e.status='paused'`, `reconciler.go:831`; the same predicate as `effectivePausedTx`,
     `stage.go:1530-1542`) and the `queued` term;
@@ -318,6 +366,15 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 | R1 | `personaClaimMintTx` (reviewer at review entry, wrap-up) | `persona.go:359-389` | spawn admission only (`persona.go:368`) | unchanged: fleet member, not a story seat |
 | R2 | `rc1PersonaClaims` re-arm | `reconciler.go:1959` | spawn admission | unchanged |
 
+- **Lapse renewals re-occupy a seat too.** RC1's victims are rows whose lease already lapsed
+  (`reconciler.go:869-870`), and a lapsed lease does not occupy (`slots.go:43-47`). So every
+  renewal of a victim re-occupies a seat the lapse had freed, for at most one sweep interval:
+  the suspension freeze, the pressure hold, the **event-wait hold** (the pinned live writer,
+  §1.5) and the ladder arms.
+  - These are **extensions of an admitted claim**, not new admissions. They keep the row's class,
+    count in the census, and are not routed through `Admit`.
+  - They do get the effective-pause and `queued` terms (§4.7), so none can extend a paused or
+    queued row's seat.
 - The `slots.go:113-140` enforcement list (sites 1-5) matches M1-M5. **M7 and M8 are not on
   it:** they were never recognised as mint sites, because they re-occupy a seat without minting
   a token. They are seat acquisitions all the same (§1.5).
@@ -870,9 +927,14 @@ unboundedly:
   fixed per transaction. The controller mints leases exactly as today.
 - **Rule:** every write or scan whose predicate is `stage='in_progress' … claim_token …` gains the
   effective-pause term and the `queued` term, unless it is the admission itself. That covers:
-  - every renewal writer in §1.5's table: rows 1-4 and 6-7, including the watchdog
-    (`board_presence_watchdog.go:262-265`), whose task-flag-only `NOT paused` becomes the
-    effective form;
+  - every renewal writer in §1.5's table: rows 1-7. That includes:
+    - **`freezeLeaseSQL` itself** (`suspend.go:118-121`), shared by the suspension freeze, the
+      pressure hold, the event-wait hold and the in_review persona freeze. It gains the terms at
+      write time, and each caller gains them in its decision. The event-wait hold already skips
+      scan-time-paused victims (`event_wait_hold.go:176`); the suspension freeze and the pressure
+      hold do not;
+    - the watchdog (`board_presence_watchdog.go:262-265`), whose task-flag-only `NOT paused`
+      becomes the effective form;
   - the coupling's **stage** scan and write (`reconciler.go:2461-2463`, `:2535-2538`), so a
     queued or paused row is never staged;
   - the coupling's resume (row 8) and the retraction (row 9), which are also routed through
@@ -1310,6 +1372,8 @@ down-migration drops them.
   - `Bounce`, `DriftReentry`;
   - `Pause`/`Resume` with `Queue`;
   - `Evict`;
+  - `EventWaitHold` (renews a lapsed victim with an active event-wait; skips a scan-time-paused
+    victim), plus the `SuspendFreeze`/`PressureHold` renewals: the §1.5 rows 1, 4 and 5;
   - `CapEdit`;
   - `Ready`/`Unready`, the `deficit < quantum` flicker at `engine.go:58`.
 
@@ -1348,7 +1412,9 @@ down-migration drops them.
 - `NoPreemption`: a seat leaves only by `Release`, `Pause`, `Park` or `Evict`, and `Evict` only
   when the fleet census is at cap and only on a seat-holding victim;
 - `QueuedHoldsNoSeat`;
-- `PausedHoldsNoSeat`;
+- `PausedHoldsNoSeat`, which is the property the pinned pause race breaks under today's occupancy
+  predicate (a renewal at the sweep instant, then `Pause`);
+- `PausedNeverRenewed`: no renewal action is enabled on an effectively paused row;
 - `OneContinuationPerAdmission`.
 
 **Action property.** `ReserveAdmitsAtCap`: `[][ HumanTaskStart(s) ∧ OwnerFull ∧ ReserveFree ∧
@@ -1375,6 +1441,7 @@ ProjectHasSlot(s) ⇒ Admitted'(s) ]_vars`.
 | `NEG_FloorsNoRoundRobin` | §4.4.3's round-robin (pick by id) | `EventuallyAdmitted` | capacity < active children; the lowest-id zero-holding child wins every handoff |
 | `NEG_NoReserve` | the reserve | `ReserveAdmitsAtCap` (an action property: safety-class) | one step: owner full, a human `TaskStart` with its project slot free, no admission |
 | `NEG_ParkExitUngated` | M8 bypasses `Admit` (today's retraction) | `AdmittedWithinCaps` | owner at cap; a row parks, another is admitted into the freed seat, the parked row retracts: `admitted_in_use = cap + 1` |
+| `NEG_PauseKeepsSeat` | the pause term in the occupancy predicate (today's `slotOccupancyWhere`) | `PausedHoldsNoSeat` | the pinned live shape (§1.5): `EventWaitHold` renews an unpaused victim, then `Pause`; the paused row still counts in `in_use` |
 
 PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever convention is on main.
 
@@ -1437,6 +1504,11 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 20. **Pi pause** (MF-F): the pause-mode abort runs before HALT, holds the drained queue, does not
     re-queue it as a turn, and is skipped for a non-live session (no child spawned). An adapter
     test plus a harness test.
+21. **The pinned pause race and `freezeLeaseSQL`.**
+    - The race: an event-wait row renewed by the hold at the sweep, then paused. The seat frees at
+      the pause (red on main: it is held to the renewed expiry).
+    - The latent paths: a paused row in a suspended or pressure-held workspace is not renewed by
+      `freezeLeaseSQL` (red on main for both).
 
 ---
 
@@ -1477,8 +1549,18 @@ useful, can be cut; **[DEFER]** = no real need identified.
 
 **S1: Name the holder; list every reason; starvation alert. [INCIDENT]**
 
-- *Scope:* `waiting_reasons` + `project_slots`; holder naming; metrics; `ready_starved_stories`
-  and the alert. No admission change.
+- *Scope:*
+  - `waiting_reasons` + `project_slots`;
+  - holder naming;
+  - metrics, `ready_starved_stories` and the alert;
+  - **make the API's metrics actually scraped in production.** VictoriaMetrics does not scrape the
+    API today (REVIEWER; §1.5), so `board_lease_renewals_total` and every metric this design
+    adds would be invisible. Either:
+    - enable the chart's API ServiceMonitor (`helm/templates/servicemonitor.yaml`) in ops-prod and
+      confirm the VictoriaMetrics operator converts it; or
+    - add an equivalent VMServiceScrape in the ops repo.
+
+  No admission change.
 - *AC:* §8.2.13; the alert fires in a PG replay of the incident within N + 5 min; `waiting_on`
   stays byte-compatible.
 
@@ -1512,8 +1594,12 @@ useful, can be cut; **[DEFER]** = no real need identified.
 need]**
 
 - *Scope:*
-  - first, the cluster side reads the two rows' `board_events` around 21:10Z and maps them to
-    the renewer (§1.5's mapping table); the born-red pin follows;
+  - the renewer is pinned (§1.5: the event-wait hold, in a pause race). Confirm it with a
+    user-auth `GET /api/v1/me/tasks/:id/events` for both rows (`event_wait_hold` at 21:10:11Z and
+    21:10:41Z), then write the born-red pin: renew at the sweep, then pause, and the seat must
+    free;
+  - `freezeLeaseSQL`'s effective-pause and `queued` terms, plus the decision-time pause check in
+    the suspension freeze and the pressure hold;
   - the effective-pause and `queued` terms on every in_progress ∧ claim_token writer (§4.7),
     including the watchdog freeze, the coupling's stage and resume, the retraction, and RC1's
     victim scan;
@@ -1522,7 +1608,7 @@ need]**
   - M6 with `queued` rows and admission ahead of backlog; stage writes refused while queued; the
     fresh-spawn fallback when the session is gone;
   - ResumeProject per row.
-- *AC:* §8.2.10, 16, 19, 20.
+- *AC:* §8.2.10, 16, 19, 20, 21.
 - Needed: the live seat hold is VERIFIED (§1.5). It did not cause this incident.
 
 **S3: Weighted fair-share floors and handoff (`hierarchical`). [INCIDENT]**
@@ -1554,7 +1640,7 @@ need]**
 **S6: The TLA+ `BoardAdmission` model and negatives. [FOLLOW-UP, recommended alongside S3]**
 
 - *Scope:* §8.1.
-- *AC:* `MC_BoardAdmission` passes; all six NEGs fail on their named property with the pinned
+- *AC:* `MC_BoardAdmission` passes; all seven NEGs fail on their named property with the pinned
   trace shape; `models.tsv`, `negatives.tsv` and the README are updated.
 
 **S7a: The CI pool `C_ci` for coding stories, plus the fuse 12 → 32. [FOLLOW-UP, real need]**
@@ -1707,3 +1793,27 @@ review's line numbers differed slightly from main, the doc cites main's.
 classified as an accounted continuation, not a gated re-admission.** The reason is that the
 harness turn proceeds whatever the board decides, so a refusal would only undercount. The
 alternative (coupling parks keep their seat) is owner decision 9.
+
+### 13.3 The renewer pin (cluster side, after `c6d312a0b`)
+
+Anchors re-verified against origin/main `5d1fa57aa` (re-fetched; unchanged).
+
+| Point | Where addressed |
+|---|---|
+| The pin: the event-wait hold, in a pause race | §1.5: the opening bullets are corrected ("kept renewing" → renewed seconds before the pause); "The renewer, pinned" gives the timeline, what was ruled out, and the confidence ("pinned by log timing; event rows not read"); the user-auth `GET /api/v1/me/tasks/:id/events` confirmation (`router.go:2692-2695`) is in S2b |
+| The event-wait hold in the §1.5 table | row 5 rewritten as the pinned writer (`event_wait_hold.go:187` write, event `event_wait_hold` / `reconciler:eventwaithold:<task>:<episode>`, `:105-106`, `:194-196`) |
+| The latent bug: `freezeLeaseSQL` has no pause guard | §1.5 "The event-wait hold and paused rows"; §4.7 rule (`freezeLeaseSQL` + all four callers); S2b scope; §8.2.21 |
+| The event-wait hold in §3 | §3 "Lapse renewals re-occupy a seat too": an extension of an admitted claim, not an admission; it gets the pause and `queued` terms |
+| The event-wait hold in §8.1 | the `EventWaitHold` action; `PausedNeverRenewed`; new `NEG_PauseKeepsSeat` (the pinned live shape) |
+| MF-A reconciled | §1.5: rows 8-9 were not the live renewer; the MF-A fixes stay |
+| API not scraped; `board_lease_renewals_total` unobservable | §1.5 observability gap; S1 scope (enable the chart's API ServiceMonitor in ops-prod, or a VMServiceScrape) |
+
+**Disagreement, recorded rather than asserted.** "`applyEventWaitHold` doesn't check `v.paused`"
+is not what main does: `event_wait_hold.go:176` skips any victim with a non-empty
+`ladderLapseReason`, which is `PausedLapse` for the scan-time effective pause
+(`reconciler.go:3274-3277`), and RC1's victim rows are locked `FOR UPDATE` (`reconciler.go:871`).
+So "a paused event-wait row is renewed every 45 min for up to 24 h" is not reachable per code.
+
+The fix is kept anyway. The write-time guard is missing on `freezeLeaseSQL`, and two of its
+callers (the suspension freeze and the pressure hold) have no decision-time pause check at all,
+which **does** reach the 45-min-per-lapse, indefinite renewal the reviewer describes.
