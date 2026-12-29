@@ -76,3 +76,21 @@ name-scoped uncached GET. Nothing needs a cluster-wide Secret informer.
   default cache — verified by the envtest sync subtest.
 - The CI consumers that still pin relay-off under cluster scope neither
   build nor load the router image; their pins stay (pins test reworded).
+
+## Session 2 (2026-12-29): kind evidence, the auth.json gap, review fixes
+
+### Kind evidence (run 52423284408, cluster scope, relay ON)
+- The can-i matrix passed every row, and the flip drill passed R1–R4.
+- The rogue-agent sweep failed R1: the canary was in `/sandbox-runtime/rt/auth.json`, through the `.local/opencode/auth.json` link, after `agent-config.json` had converged to token+router. `us72-m2-fallback-e2e` R1 saw a boot-time fallback, and its R2 rows failed.
+- Namespace-scope control (run 52501465915; branch `throwaway/relay-cs-ns-control`, the same tree plus `--set rbac.scope=namespace`): the sweep fails the same way, so the gap does **not** come from the RBAC change. M2 R2 fails under both scopes: its direct `/v1/resync-secrets` call on 4097 fails and it falls back to suspend/activate, which re-stages before the pull. This is a lane issue that predates this branch. It is not addressed here and is not an acceptance criterion of this story.
+
+### Root cause and fix
+- On opencode 2.x the runtime `StageCredentials` PUT goes to opencode's own store and never rewrites `auth.json`. Only the boot materialize writes that file. A migration-mode boot that races staging (design 0061 §4) leaves the raw key there for the pod's lifetime.
+- `cmd/workspace-agentd/auth_store_resync.go`: the opencode arm of `newCredentialStager` re-merges each runtime batch into the file on 2.x. It runs even when the PUT fails. 1.x is unchanged, because its PUT writes the file. The pi arm never calls it.
+- Review round 1 (correctness): the merge skipped keyless staged entries, while the live path deletes them (`cleanupIRSACredential`). `writeStagedProvidersToAuthStoreW` now also drops the existing entry of a staged slug that is IRSA-backed or keyless, except the reserved `opencode` slug, which belongs to the relay injector. The pin for this is `TestSyncAuthStoreFileAfterStage_IRSATransitionDropsSupersededRealKey`.
+- Lint: the cache-scope setup was split out of `main` into `mustCacheOptions` (funlen). The advisory review note is fixed: an operator-bound `--watch-namespaces` is now a NOTE in the can-i script and in runbook verify step 2.
+- The sweep prints the pod's stage/reload log lines when R1 hits (diagnostic only).
+
+### State and next steps
+- Acceptance criterion 2 waits on a cluster-scope nightly at a head that includes the agentd fix (run 52505921571 is at `6565df6d5`). It is met when the sweep R1/R2 pass.
+- The ops-prod pin removal is llmsafespaces-ops-prod#43 (draft). It can leave draft once a chart tag includes this PR.

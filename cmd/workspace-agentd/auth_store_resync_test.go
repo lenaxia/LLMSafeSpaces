@@ -63,6 +63,19 @@ func TestSyncAuthStoreFileAfterStage_V2OverwritesSupersededRawKey(t *testing.T) 
 	assert.NotZero(t, fi.Mode()&os.ModeSymlink, "the PVC-side link stays a link (no plaintext on the PVC)")
 }
 
+func TestSyncAuthStoreFileAfterStage_IRSATransitionDropsSupersededRealKey(t *testing.T) {
+	home, store := resyncFixture(t)
+
+	irsa := []sec.LLMProviderData{{Slug: "us72sweep", IsIRSABacked: true}}
+	require.NoError(t, syncAuthStoreFileAfterStage(home, irsa, true))
+
+	got, err := os.ReadFile(store)
+	require.NoError(t, err)
+	assert.NotContains(t, string(got), resyncCanary, "a real key superseded by an IRSA-backed binding must leave the file")
+	assert.NotContains(t, string(got), `"us72sweep"`)
+	assert.Contains(t, string(got), `"oauth"`, "unrelated entries survive")
+}
+
 func TestSyncAuthStoreFileAfterStage_NoOpOutsideOpencodeV2(t *testing.T) {
 	cases := map[string]struct {
 		v2     bool

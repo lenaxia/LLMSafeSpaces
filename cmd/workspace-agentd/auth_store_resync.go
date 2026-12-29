@@ -22,8 +22,10 @@ import (
 // agent-config.json but left the raw key in rt/auth.json, readable by
 // the sandbox uid (tsk-inky-finch-masks; nightly run 52423284408's
 // rogue-agent sweep R1). The merge overwrites each staged slug's entry
-// with the batch's value (the token once staging converges), so the file
-// never outlives a superseded key.
+// with the batch's value (the token once staging converges) and drops the
+// entry of a staged slug with no key to write (IRSA-backed or keyless —
+// the file-side mirror of PushCredentials' live-store delete), so the
+// file never outlives a superseded key for a slug the batch carries.
 //
 // 1.x needs nothing here: its PUT /auth writes this same file. Called
 // only from the opencode arm of newCredentialStager (pi has no opencode
