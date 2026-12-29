@@ -761,7 +761,7 @@ jobs:
         # test-audit S2: the born-red #2535 suite was path-gated to
         # secrets-integration only; this leg runs it on every PR. -v is
         # the r1 rule's own evidence.
-        run: go test -tags integration -timeout 300s -count=1 -v -run '^TestNudgePoolDeadlockSuite$' ./pkg/board/
+        run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-09.out" -tags integration -timeout 300s -count=1 -v -run '^TestNudgePoolDeadlockSuite$' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/board-02.out" -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
