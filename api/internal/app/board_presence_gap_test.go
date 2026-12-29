@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
@@ -219,4 +220,48 @@ func TestObserveGap_UsesWatchdogStaleBound(t *testing.T) {
 	st, ok := w.gap.snapshot(ws)
 	require.True(t, ok)
 	require.Equal(t, board.PresenceStateOK, st.state)
+}
+
+// TestChannelDownArm_ChannelReadFailureCounted — the channel_read stage
+// of the blindness counter (#2688 review r1): a dead DB fails the arm's
+// channel read, which ticks {stage="channel_read"}, logs a warn and
+// leaves the presence-gap gauges and tracker at their last values.
+func TestChannelDownArm_ChannelReadFailureCounted(t *testing.T) {
+	const ws = "ws-gap-channel-read-failure"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, "postgres://nobody:nopass@127.0.0.1:1/none?sslmode=disable")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	log := &gapRecordingLogger{}
+	w := newBoardPresenceWatchdog(pool, time.Minute)
+	w.setLogger(log)
+	now := time.Now()
+	t.Cleanup(func() { w.gap.observe(now, 0, nil) })
+
+	// Establish a down state through the seam (no DB needed).
+	w.countLiveClaims = func(context.Context) (map[string]int, error) { return map[string]int{ws: 1}, nil }
+	w.observeGap(ctx, []presenceChannelRow{{workspaceID: ws, lastBeat: now.Add(-5 * time.Minute)}}, now)
+	down, age, claims := gapSeries(ws)
+	require.Equal(t, 1.0, down)
+	warnsBefore := len(log.warns)
+
+	failures := boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageChannelRead)
+	countFailures := boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageClaimCount)
+	before, countBefore := testutil.ToFloat64(failures), testutil.ToFloat64(countFailures)
+
+	w.channelDownArm(ctx)
+
+	require.Equal(t, before+1, testutil.ToFloat64(failures), "the channel-read failure is counted under its own stage")
+	require.Equal(t, countBefore, testutil.ToFloat64(countFailures), "never mislabeled as claim_count")
+	require.Len(t, log.warns, warnsBefore+1)
+	require.Contains(t, log.warns[warnsBefore], "channel read failed")
+	d2, a2, c2 := gapSeries(ws)
+	require.Equal(t, down, d2, "gauges hold")
+	require.Equal(t, age, a2)
+	require.Equal(t, claims, c2)
+	st, ok := w.gap.snapshot(ws)
+	require.True(t, ok)
+	require.Equal(t, board.PresenceStateDown, st.state)
 }

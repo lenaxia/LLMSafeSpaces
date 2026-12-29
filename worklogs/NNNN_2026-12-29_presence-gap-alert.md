@@ -49,3 +49,11 @@ signal was the 2h `stale_presence` escalation.
 - The tracker no longer keeps its own stale bound. `observe` takes the
   watchdog's `cfg.channelStaleAfter` (`TestObserveGap_UsesWatchdogStaleBound`).
 - Renamed the shadowing `now` string.
+
+## Review r1
+
+- `TestChannelDownArm_ChannelReadFailureCounted`: with a dead-DSN pool,
+  the arm's channel read fails, ticks `{stage="channel_read"}` (not
+  `claim_count`), logs a warn, and leaves the gauges and tracker as they
+  were.
+- CHANGELOG: removed the last unqualified "claims are frozen" wording.
