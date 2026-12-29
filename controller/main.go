@@ -17,7 +17,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -364,6 +363,7 @@ func main() {
 	// controller staging pass. Default OFF until the US-72.5 flip; off
 	// means zero behavior change (raw-key path, byte-identical batches).
 	relayFlags := registerRelayFlags()
+	secretNamespaces := registerSecretNamespacesFlag(flag.CommandLine)
 	flag.Parse()
 
 	// US-43.19 / D20: the shared secret authenticating controller→API internal
@@ -464,11 +464,21 @@ func main() {
 
 	// Restrict the cache (and thus the controllers) to a specific set of
 	// namespaces if --watch-namespaces is set. Empty or "*" means cluster-wide.
-	if nsMap := parseWatchNamespaces(watchNamespaces); nsMap != nil {
-		options.Cache = cache.Options{DefaultNamespaces: nsMap}
+	// --secret-namespaces confines the Secret informer on its own (design
+	// 0058 §4.3 under rbac.scope=cluster).
+	cacheOpts, err := buildCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
+	if err != nil {
+		setupLog.Error(err, "invalid cache scope")
+		os.Exit(1)
+	}
+	options.Cache = cacheOpts
+	if cacheOpts.DefaultNamespaces != nil {
 		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
 	} else {
 		setupLog.Info("watching all namespaces")
+	}
+	if *secretNamespaces != "" {
+		setupLog.Info("secret cache confined", "namespaces", *secretNamespaces)
 	}
 
 	if enableLeaderElection {

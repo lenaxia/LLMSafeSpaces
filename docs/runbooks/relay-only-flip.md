@@ -137,7 +137,7 @@ The epic's exit criterion — zero provider-key bytes in any
 uid-1000-readable path in a live post-flip pod (K1) — is proven by
 `local/us-72-rogue-agent-sweep.sh`, wired into the nightly AFTER the
 flip drill (it rides the drill's flipped-ON end state: relay on,
-namespaced scope, router up). The step SKIPs loudly until the sweep
+cluster scope, router up). The step SKIPs loudly until the sweep
 script merges (its vehicle is #1537); a SKIP row means the exit
 criterion is UNVERIFIED for that run, not passed.
 
@@ -160,6 +160,103 @@ criterion is UNVERIFIED for that run, not passed.
   first green run satisfies the criterion, a red run is the
   regression signal.
 
+## Cluster-scope installs (`rbac.scope=cluster`)
+
+Design 0058 §4.3 (the cluster-scope addendum): the controller never reads
+the `llm-relay` private-key Secret and never lists `llm-relay` Secrets —
+and that binds its informer cache too. Under `rbac.scope=cluster` +
+relay-only the chart renders the controller's Secret access NAMESPACED
+while every other informer stays cluster-wide (#469):
+
+| Controller Secret access | Where | Verbs |
+|---|---|---|
+| workspace-lifecycle Role | workspace namespace (`api.config.kubernetes.namespace`, default the release namespace) | get/list/watch/create/update/patch/delete |
+| release-namespace Role (InferenceRelay fleet only) | release namespace | its existing token/VM-key grants |
+| `llmsafespaces-controller-llm-relay` Role | `llm-relay` | create/update/delete (write-blind); get + update on `llm-relay-mint-key`; get on `llm-relay-hpke-pub` — never list/watch, never `llm-relay-hpke-key` |
+| `<release>-controller-cluster` ClusterRole | cluster | **no Secrets** (pods, PVCs, events, serviceaccounts, configmaps, networkpolicies, the CRs only) |
+
+The controller runs with `--secret-namespaces=<the namespaced set above>`
+(no `--watch-namespaces`), so its Secret informer lists exactly the
+namespaces its Roles grant. Fail-closed checks:
+
+- **render:** the `llm-relay-rbac.yaml` guard inspects the exact cluster
+  rules (`llmsafespaces.controller.clusterRules`) and fails on any rule
+  whose apiGroups include `""`/`"*"` and resources include
+  `secrets`/`"*"`; it also fails if the Secret-informer namespaces would
+  include the relay namespace (e.g. `controller.watchNamespaces`
+  containing `llm-relay`, or a workspace namespace of `llm-relay`);
+- **startup:** the controller refuses relay-only with a cluster-wide
+  Secret cache (no `--secret-namespaces`/`--watch-namespaces`), a `"*"`
+  in `--secret-namespaces`, or the relay namespace in the Secret cache.
+
+Operator-bound workspace namespaces (`controller.watchNamespaces`
+entries) are added to `--secret-namespaces`; they need their own Secret
+RoleBinding for the controller exactly as under namespace scope.
+
+### Flip procedure for an existing cluster-scope install
+
+Pre-checks:
+
+1. The chart version carries this change: `helm template` with
+   `rbac.scope=cluster` + `relayOnlyKeyDelivery.enabled=true` renders
+   (older charts fail with "requires rbac.scope=namespace").
+2. The workspace egress policy admits the router: workspace pods must
+   reach `llm-relay-router.llm-relay.svc.cluster.local:80` (the chart's
+   `llm-relay-router-allow-workspaces` ingress policy ships with the
+   flag; an operator-managed egress allowlist — e.g. a Cilium FQDN CNP
+   — must allow the `llm-relay` namespace / router Service too, or every
+   relayed request fails as `relay_unreachable`).
+3. The router image is pullable (`controller.inferenceRelay.router.image`,
+   default the release's ghcr image).
+
+Rollout:
+
+1. Remove the `relayOnlyKeyDelivery.enabled: false` pin (leave
+   `fallbackMode` at the chart default `migration` — not-ready staging
+   delivers the pre-flip raw key and counts
+   `relay_fallback_deliveries_total` instead of failing closed; strict
+   mode is a later, separate flip, "The strict-mode flip" below).
+2. Apply (`helm upgrade` / the GitOps reconcile). Expect: the
+   `llm-relay` namespace + router Deployment (2 replicas), a controller
+   rollout with the new args, an api rollout with the batch-builder env.
+
+Verify (in order; stop and roll back on any failure):
+
+1. `kubectl -n llm-relay rollout status deploy/llm-relay-router` and
+   `kubectl -n <release-ns> rollout status deploy/<release>-controller`
+   both complete; the controller log has `secret cache confined` and
+   **no** `secrets is forbidden` lines.
+2. The controller's live args carry `--relay-only-key-delivery=true` and
+   `--secret-namespaces=…` and no `--watch-namespaces`.
+3. The `auth can-i` matrix:
+   `CTX=<ctx> NS=<release-ns> RELEASE=<release> bash local/relay-only-cluster-scope-cani.sh`
+   — every row PASS (no Secret get/list/watch outside the allowed set,
+   cluster-wide non-Secret reads kept, impersonated reads of a foreign
+   Secret / `llm-relay-hpke-key` Forbidden). It creates and deletes one
+   throwaway namespace.
+4. Canary one workspace (the "Live-fleet canary" steps above):
+   suspend → activate, `CredentialsStaged=True`, `agent-config.json`
+   apiKey is a token and baseURL the router, zero raw-key bytes in the
+   pod (`local/us-72-rogue-agent-sweep.sh` is the reference sweep), one
+   chat turn through the router.
+5. Watch `relay_fallback_deliveries_total` and the
+   `llmsafespaces.llm-relay` alert group through the waves; a non-zero
+   fallback counter means a workspace still received its raw key
+   (migration mode) — investigate before strict.
+
+Rollback: re-add the pin (`relayOnlyKeyDelivery.enabled: false`) — the
+cluster grant regains its legacy Secret read and `--secret-namespaces`
+disappears in the same render; then the "Rollback" section above
+(namespace-termination budget included).
+
+Kind evidence: the nightly (`e2e-nightly.yml`) installs with
+`rbac.scope=cluster`, flips relay-only ON in the drill-shape step
+keeping cluster scope, runs the can-i matrix step, then the flip drill,
+the rogue-agent sweep and the migration rows in that posture. The
+envtest leg (`controller/secret_cache_scope_envtest_test.go`) applies
+the rendered RBAC to an RBAC-authorizing apiserver and proves the
+confined cache syncs while a cluster-wide Secret informer cannot.
+
 ## The strict-mode flip (M2, design 0061 §4)
 
 Migration mode (the chart default since M2) delivers pre-flip raw keys when staging is not ready, counted per provider by `relay_fallback_deliveries_total` — the alert fires on ANY increase (10m window); every firing means the migration is still live. **Flip to `relayOnlyKeyDelivery.fallbackMode: "strict"` only when BOTH hold:**
@@ -171,14 +268,12 @@ After the flip, strict-mode detection rides `relay_degraded_batches_total` (the 
 
 ## Known interactions
 
-- **`rbac.scope=cluster` installs**: the flipped default renders the
-  `llm-relay` RBAC, which hard-fails the render under cluster scope
-  (the fail-loud guard in `helm/templates/llm-relay-rbac.yaml` — cluster
-  scope would grant cluster-wide Secret reads and defeat design 0058
-  §4.3's no-read guarantee). An existing cluster-scope install MUST
-  either pin `relayOnlyKeyDelivery.enabled=false` or migrate to
-  namespaced scope before its next `helm upgrade`. Fail-loud is the
-  right posture; this note is the operational half.
+- **`rbac.scope=cluster` installs**: supported since tsk-inky-finch-masks
+  (see "Cluster-scope installs" above). Before that change the chart
+  refused relay-only + cluster scope at render and cluster-scope installs
+  had to pin `relayOnlyKeyDelivery.enabled=false`; a pin that is still in
+  place keeps working (it is the pre-flip posture) and is removed by the
+  procedure in that section.
 - **Namespaced scope implies cache scoping (the migration's first
   exercise, nightly run 35872827066)**: migrating
   `rbac.scope=cluster → namespace` deletes the ClusterRole/Binding —
