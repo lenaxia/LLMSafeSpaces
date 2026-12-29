@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/config"
+	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	_ "github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider/all" // registers every provider
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
@@ -33,6 +34,9 @@ type imageFactorySelection struct {
 	Explicit bool
 	// Disabled explains why builds are off (legacy path only).
 	Disabled error
+	// Health is the admin health view's probe cache (image-factory S5);
+	// nil until the image-factory handlers are wired.
+	Health *handlers.ImageFactoryHealth
 }
 
 // selectImageFactoryProvider applies design §3.6:
@@ -95,11 +99,16 @@ func imageFactoryCallbackURL(cfg *config.Config) string {
 }
 
 // probeImageFactoryProvider runs the provider's non-fatal readiness check
-// once (design §3.6 step 5) and logs the outcome.
-func probeImageFactoryProvider(ctx context.Context, p provider.ImageFactoryProvider, log pkginterfaces.LoggerInterface) {
+// once (design §3.6 step 5), logs the outcome, and hands it to record
+// (the admin health view's cache, image-factory S5) when non-nil.
+func probeImageFactoryProvider(ctx context.Context, p provider.ImageFactoryProvider, log pkginterfaces.LoggerInterface, record func(error)) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := p.Probe(ctx); err != nil {
+	err := p.Probe(ctx)
+	if record != nil {
+		record(err)
+	}
+	if err != nil {
 		log.Error("image factory provider probe failed", err, "provider", p.Name(), "probe", "failed")
 		return
 	}
