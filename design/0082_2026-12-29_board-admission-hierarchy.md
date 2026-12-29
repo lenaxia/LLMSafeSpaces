@@ -722,8 +722,9 @@ When `capacity(n) < |A|`, the rule is **round-robin over the floor**:
 **Bound, and its condition.** With K active children under a parent of capacity C < K, a child
 that stays eligible is admitted within K − 1 **pick-driven** handoffs at that parent.
 
-- Bypass mints (M2, M3, M6, continuations) do not go through `pick` and can take seats in
-  between.
+- Bypass mints do not go through `pick` and can take seats in between: M2 human, M3, M6, agent
+  `task_start` into under-share targets (MF-1), M8, and continuations (M4/M5, and M7). This is
+  the same set as §8.1's budget B.
 - So the bound holds in pick-driven handoffs, and the wall-clock bound needs a bounded bypass rate.
   §8.1 models the bypass budget explicitly.
 
@@ -775,7 +776,8 @@ unfair(target, K):                              # MF-1 (third review)
   target is **at or over** its share **and** an eligible sibling is **below** its share. It is not
   refused merely for differing from `pick`'s single choice.
   - So agent `task_start` (manager dispatch, R7, which the orchestrator relies on) works into
-    any project that is under its share, or whenever no eligible sibling is starved, including
+    any project that is under its share at every level on its path, or whenever no eligible
+    sibling is starved, including
     well under the owner cap.
   - The belt applies to the drive (where it is redundant: `pick` never chooses an unfair target)
     and to agent `task_start`.
@@ -1042,6 +1044,11 @@ unboundedly:
       - `freezeLeaseInReviewSQL`, today's statement **unchanged**, for the persona freeze. That
         keeps "in_review reviewer claims: unchanged" true. Pausing a story under review is
         outside this design: a reviewer seat is a fleet member, not a story seat.
+
+      **Wiring:** the three in_progress callers (`reconciler.go:922`, `pressure_hold.go:120`,
+      `event_wait_hold.go:187`) **drop the `$3` stage argument**, because the new statement
+      hardcodes `stage='in_progress'`. The persona freeze keeps passing `StageInReview` to the
+      unchanged statement.
 
       Each in_progress caller also gains the terms in its decision. The event-wait hold already
       skips scan-time-paused victims (`event_wait_hold.go:176`); the suspension freeze and the
@@ -1524,9 +1531,12 @@ down-migration drops them.
   The model bounds these by `B` between two pick-driven admissions.
 - **Re-check of the MG liveness argument after MF-1. It still holds, conditionally, and the
   condition is now wider:**
-  - **Unconditional (safety, new `NoOverShareWhileSiblingBelow`):** no admission takes a child to
-    or past its share while an eligible sibling is below its share. Only continuations, M7 and
-    the human sites can overshoot, and they are in B.
+  - **Unconditional (safety, new `NoOverShareWhileSiblingBelow`):** no admission takes a child
+    **past** its share (`in_use` after the admission `> s[c]`) while an eligible sibling is below
+    its share.
+    - An admission at `s[c] − 1` legitimately takes c **to** its share; `unfair()` denies only at
+      `in_use ≥ s[c]`, and §8.2.22 expects this.
+    - Only continuations, M7, M8 and the human sites can push past a share, and they are all in B.
   - **Conditional (liveness):** `EventuallyAdmitted` holds if the number of bypass admissions
     between consecutive pick-driven handoffs is finite.
   - **Why the condition is needed.** Before MF-1, agent `task_start` had a code bound: it could
@@ -1538,8 +1548,8 @@ down-migration drops them.
     now rests on manager behaviour.
   - **Optional tightening, not in the incident cut:** cap agent non-pick admissions at one per
     pick-driven handoff per owner. That restores a code bound for agents at the cost of
-    occasionally deferring a legitimate manager dispatch by one handoff. It is flagged for the
-    owner, not adopted.
+    occasionally deferring a legitimate manager dispatch by one handoff. It is not adopted; see
+    owner decision 10 (§12).
 
 **Fairness.**
 
@@ -1553,8 +1563,9 @@ down-migration drops them.
 - `AdmittedWithinCaps`: per level, `admitted_in_use ≤ cap`;
 - `InUseWithinBound`: the per-level bounds of §4.2 rule 4, for M4/M5;
 - `ReserveBounded`;
-- `NoOverShareWhileSiblingBelow` (MF-1): no non-continuation, non-human admission takes a child to
-  or past its share while an eligible sibling is below its share;
+- `NoOverShareWhileSiblingBelow` (MF-1): for every admission that is not a continuation (M4, M5,
+  M7), not M8, and not a human site (M2 human, M3, M6), `in_use'(c) > s[c]` never holds while
+  an eligible sibling d has `in_use(d) < s[d]` (taking c **to** its share is allowed);
 - `NoPreemption`: a seat leaves only by `Release`, `Pause`, `Park` or `Evict`, and `Evict` only
   when the fleet census is at cap and only on a seat-holding victim;
 - `QueuedHoldsNoSeat`;
@@ -1695,7 +1706,7 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 | The census is cheap at owner scale | **INFERRED**; EXPLAIN in S2 |
 | The abort seam interrupts the turn without archiving the session | **CONFIRMED for opencode** (`opencode/adapter.go:612-624`; archiving is the separate seam at `app.go:2176-2177`). **OPEN for pi** until MF-F (`pi/adapter.go:479-504`); pinned by §8.2.20 |
 | `lock_timeout` bounds advisory-lock waits | **CONFIRMED** (PostgreSQL docs: any lock acquisition wait, SQLSTATE 55P03); kept as a pin in §8.2.14 |
-| Human bypass mints are finite between pick-driven handoffs | Human action; the design does not rate-limit it, so liveness is conditional on it (§8.1) |
+| Bypass admissions are finite between pick-driven handoffs | Covers human bypass mints **and agent dispatch into under-share targets** (MF-1), plus M7/M8. Human ones are human-paced; agent ones rest on manager behaviour. The design rate-limits neither, so liveness is conditional on it (§8.1; owner decision 10) |
 | The CI queue is caused by board workers | **INFERRED**; S7a measures it per branch class |
 
 ---
@@ -1889,6 +1900,12 @@ confirmation.
    - **Revisit trigger:** if `continuation_overshoot_total{level="owner"}` is ever non-zero,
      consider a short seat-hold window (about 10 min) for coupling parks. Within it the seat stays
      held for a fast answer; after it the seat releases as today.
+10. **A one-per-handoff cap on agent non-pick admissions. PROPOSED: no**, not in the incident
+    cut. Under MF-1 a manager's dispatch into under-share projects is a bypass with no code bound,
+    so liveness is conditional on it (§8.1, §10). Revisit if a manager's dispatch is observed
+    delaying an under-share project. The `fair_share` waiting reason and `admission_wait_seconds`
+    would show it.
+
 ---
 
 ## 13. Review response
@@ -2011,3 +2028,15 @@ disjoint (`stage.go:221-223`). Anchors were re-verified against origin/main `5d1
 | Q9 | §12 item 9: keep ruling (a) (seat-holding parks would recreate the #2636 stall), with SF1's bound and gauge, SF3's statement, and a revisit (a ~10-min seat-hold window) if `continuation_overshoot_total{level="owner"}` is non-zero |
 
 **Disagreements:** none.
+
+### 13.5 Final check (at `6949547ef`)
+
+| Point | Where addressed |
+|---|---|
+| Blocking 1: `NoOverShareWhileSiblingBelow` said "to or past" | §8.1 prose and property: "past its share" (`in_use'` `> s[c]`); taking c *to* its share is allowed, consistent with `unfair()` and §8.2.22 |
+| Blocking 2: M8 missing from the exclusions | §8.1 prose ("continuations, M7, M8 and the human sites") and the property's exclusion list |
+| Wiring note: `$3` dropped | §4.7 `freezeLeaseSQL` split: the three in_progress callers drop `$3`; the persona freeze keeps `StageInReview` |
+| §10 assumption | widened to all bypass admissions, including agent dispatch into under-share targets |
+| §4.4.2 bypass list | now matches §8.1's B (agent `task_start`, M7, M8 added) |
+| §4.4.4 "under its share" | "under its share at every level on its path" |
+| §8.1 optional cap without a §12 item | §12 item 10 (Q10): PROPOSED no; revisit if a manager's dispatch is observed delaying an under-share project |
