@@ -6,17 +6,21 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
@@ -180,4 +184,57 @@ func TestPiAgentDirWarning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, total)
 	assert.LessOrEqual(t, used, total)
+}
+
+// The fail-loud surface itself: the REAL pi statusz handler probes the
+// agent dir the controller declared (LLMSAFESPACES_PI_AGENT_DIR), appends
+// the near-full line to Warnings and sets the gauge; below the threshold
+// it stays silent.
+func TestPiStatusz_AgentDirWarningSurfaces(t *testing.T) {
+	agentDir := t.TempDir()
+	t.Setenv(piAgentDirEnv, agentDir)
+	const mib = 1 << 20
+
+	serve := func(t *testing.T, used uint64) agentd.StatuszResponse {
+		t.Helper()
+		var probed string
+		deps := serverDeps{
+			harnessStatus: &harnessStatusStore{},
+			healthCache:   newHealthzCache(),
+			startedAt:     time.Now(),
+			piAgentDirUsage: func(dir string) (uint64, uint64, error) {
+				probed = dir
+				return used, 32 * mib, nil
+			},
+		}
+		rec := httptest.NewRecorder()
+		buildPiStatuszHandler(deps, nil, nil)(rec, httptest.NewRequest(http.MethodGet, "/v1/statusz", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, agentDir, probed, "the handler probes the declared agent dir")
+		var resp agentd.StatuszResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	t.Run("full: warning line + gauge", func(t *testing.T) {
+		resp := serve(t, 32*mib)
+		var line string
+		for _, w := range resp.Warnings {
+			if strings.Contains(w, "pi agent dir") {
+				line = w
+			}
+		}
+		require.NotEmpty(t, line, "a full agent dir must be named on statusz: %v", resp.Warnings)
+		assert.Contains(t, line, agentDir)
+		assert.Contains(t, line, "100% full")
+		assert.InDelta(t, 1.0, testutil.ToFloat64(piAgentDirUsedRatio), 1e-9)
+	})
+
+	t.Run("roomy: no warning, gauge tracks", func(t *testing.T) {
+		resp := serve(t, 8*mib)
+		for _, w := range resp.Warnings {
+			assert.NotContains(t, w, "pi agent dir")
+		}
+		assert.InDelta(t, 0.25, testutil.ToFloat64(piAgentDirUsedRatio), 1e-9)
+	})
 }
