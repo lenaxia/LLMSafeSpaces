@@ -53,6 +53,27 @@ import (
 //     the max-age: a suspension with pending work burns claims; a kept-alive
 //     idle pod costs one reconcile cycle.
 //   - A nil BoardPendingClient is the inert seam: no board consult.
+//
+// Agent-side activity (tsk-visioned-toybox-restricts; 2026-12-29 incident,
+// workspace 091fa3f6 suspended mid-release while the orchestrator merged
+// and tagged on a parked board — the annotation clock sees only the
+// user-proxy path). The board consult also answers:
+//
+//   - the newest agent activity: agentd-published session frames (assistant
+//     output and MCP/tool calls, every session including the orchestrator)
+//     and live-claim heartbeats/progress. Activity younger than the idle
+//     timeout HOLDS the workspace as not idle — a clock reset, not a
+//     deferral, so no max-age applies and an active orchestrator can run
+//     for days. The timeout is the bound: an abandoned workspace stops
+//     producing frames and suspends one timeout later.
+//   - claims and declared waits held on the workspace in any pause state
+//     (the pending counts exclude paused rows): a deferral
+//     (BoardClaimsHeld), bounded by the max-age.
+//
+// The API also refreshes the last-activity-at annotation on the pod's
+// board/workflow tool calls (/internal/v1/automation, minus agentd's
+// periodic telemetry), so tool activity counts even without the presence
+// publisher.
 
 // defaultIdleSuspendMaxDeferral is the deferral ceiling when
 // IdleSuspendMaxDeferral is unset (--idle-suspend-max-deferral default).
@@ -102,9 +123,12 @@ func (r *WorkspaceReconciler) idleSuspendMaxDeferral() time.Duration {
 }
 
 // idleSuspendDeferral is why the automatic idle-suspend should wait.
+// activity marks the agent-activity hold: not a deferral (no condition,
+// no max-age) but evidence the workspace is not idle at all.
 type idleSuspendDeferral struct {
-	reason  string
-	message string
+	reason   string
+	message  string
+	activity bool
 }
 
 // deferIdleSuspend is the idle branch's consult once the timeout has
@@ -117,6 +141,14 @@ func (r *WorkspaceReconciler) deferIdleSuspend(ctx context.Context, workspace *v
 	if cause == nil {
 		clearIdleSuspendDeferral(workspace)
 		return false
+	}
+	if cause.activity {
+		// Recent agent activity resets the idle clock: the workspace is
+		// active, so no deferral is open and none ages toward the max-age.
+		clearIdleSuspendDeferral(workspace)
+		logger.V(1).Info("Idle-suspend held: agent activity inside the idle timeout",
+			"workspace", workspace.Name, "idle", idle.String(), "timeout", timeout.String(), "detail", cause.message)
+		return true
 	}
 
 	if since := idleSuspendDeferredSince(workspace); since != nil {
@@ -143,11 +175,49 @@ func (r *WorkspaceReconciler) deferIdleSuspend(ctx context.Context, workspace *v
 // deferral outlives the max-age and the suspend proceeds.
 const eventReasonIdleSuspendDeferralExpired = "IdleSuspendDeferralExpired"
 
+// recentAgentActivity returns the board answer's newest agent activity
+// when it is younger than the idle timeout, else nil. The timeout IS the
+// bound: an abandoned workspace stops producing frames and heartbeats and
+// ages out on the same clock as one with no proxied traffic.
+func recentAgentActivity(counts *BoardPendingWork, timeout time.Duration) *time.Time {
+	if counts == nil || counts.Activity == nil || counts.Activity.LastActivityAt == nil {
+		return nil
+	}
+	at := counts.Activity.LastActivityAt
+	if time.Since(*at) > timeout {
+		return nil
+	}
+	return at
+}
+
+func formatOptionalTime(t *time.Time) string {
+	if t == nil {
+		return "none"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 // idleSuspendDeferralCause returns the first reason the suspend should
-// wait, or nil when nothing defers it. A busy session answers before the
-// board is consulted.
+// wait, or nil when nothing defers it. Order: recent agent activity (a
+// hold, not a deferral), a busy session, then the board's answer —
+// source unavailable, pending work, then claims/waits held in any pause
+// state.
 func (r *WorkspaceReconciler) idleSuspendDeferralCause(ctx context.Context, workspace *v1.Workspace, idle, timeout time.Duration) *idleSuspendDeferral {
 	logger := log.FromContext(ctx)
+
+	var counts *BoardPendingWork
+	ok := false
+	if r.BoardPendingClient != nil {
+		counts, ok = r.BoardPendingClient.GetBoardPendingWork(ctx, workspace.Name)
+	}
+	if ok {
+		if at := recentAgentActivity(counts, timeout); at != nil {
+			a := counts.Activity
+			return &idleSuspendDeferral{activity: true, message: fmt.Sprintf(
+				"agent activity at %s (session frame %s, claim heartbeat/progress %s) is inside the idle timeout %s",
+				formatOptionalTime(at), formatOptionalTime(a.LastSessionFrameAt), formatOptionalTime(a.LastClaimActivityAt), timeout)}
+		}
+	}
 
 	if busy := busyAgentSessions(workspace); busy > 0 {
 		msg := fmt.Sprintf("idle-suspend deferred: %d agent session(s) busy", busy)
@@ -160,7 +230,6 @@ func (r *WorkspaceReconciler) idleSuspendDeferralCause(ctx context.Context, work
 		return nil
 	}
 
-	counts, ok := r.BoardPendingClient.GetBoardPendingWork(ctx, workspace.Name)
 	if !ok {
 		msg := "board state unknown: pending-work source unavailable"
 		logger.Info("Idle-suspend deferred: board state unknown (fail toward defer)",
@@ -168,7 +237,7 @@ func (r *WorkspaceReconciler) idleSuspendDeferralCause(ctx context.Context, work
 		return &idleSuspendDeferral{reason: v1.ReasonIdleSuspendSourceUnavailable, message: msg}
 	}
 	if counts.IsZero() {
-		return nil
+		return boardClaimDeferral(ctx, workspace, counts, idle, timeout)
 	}
 
 	msg := fmt.Sprintf("idle-suspend deferred by pending board work: %d pending row(s) (%d backlog, %d in_progress, %d review claim(s); %d pending_input) across %d project(s)",
@@ -184,6 +253,26 @@ func (r *WorkspaceReconciler) idleSuspendDeferralCause(ctx context.Context, work
 		"pendingInput", counts.PendingInput,
 		"pendingProjects", counts.Projects)
 	return &idleSuspendDeferral{reason: v1.ReasonIdleSuspendDeferredByBoardWork, message: msg}
+}
+
+// boardClaimDeferral defers for claims and declared waits the board holds
+// on the workspace outside the pending-work counts (a paused or parked
+// board: the counts exclude paused rows). Bounded by the deferral max-age
+// like every other deferral.
+func boardClaimDeferral(ctx context.Context, workspace *v1.Workspace, counts *BoardPendingWork, idle, timeout time.Duration) *idleSuspendDeferral {
+	if counts == nil || counts.Activity == nil {
+		return nil
+	}
+	a := counts.Activity
+	if a.LiveClaims == 0 && a.DeclaredWaits == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("idle-suspend deferred by board claims: %d live claim(s), %d declared wait(s) held on the workspace (paused rows included)",
+		a.LiveClaims, a.DeclaredWaits)
+	log.FromContext(ctx).Info("Idle-suspend DEFERRED: board claims held on the workspace",
+		"workspace", workspace.Name, "idle", idle.String(), "timeout", timeout.String(),
+		"liveClaims", a.LiveClaims, "declaredWaits", a.DeclaredWaits)
+	return &idleSuspendDeferral{reason: v1.ReasonIdleSuspendDeferredByBoardClaims, message: msg}
 }
 
 // idleSuspendDeferredSince is the start of the current deferral, or nil

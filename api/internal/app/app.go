@@ -1785,6 +1785,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			k8sClient.Clientset(), dbSvc, userTriggersHandler, userWorkflowsHandler, cfg.Kubernetes.Namespace,
 		)
 		podAutomationHandler.SetLogger(log)
+		if proxyHandler != nil {
+			podAutomationHandler.SetActivityRecorder(proxyHandler)
+		}
 		// The workspace self-refresh delegation (the agentd refresh_
 		// workspace tool's fire target): the concrete Service when the
 		// wiring holds, FAIL-CLOSED otherwise (the rename path's posture —

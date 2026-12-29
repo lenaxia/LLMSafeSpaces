@@ -76,6 +76,35 @@ type PodAutomationHandler struct {
 	// Refresher; nil = the route registers but answers 503 unwired,
 	// the boardSubs posture).
 	refresher podWorkspaceRefresher
+	// activity refreshes the workspace's idle clock on the pod's tool
+	// calls (SetActivityRecorder; nil = no recording).
+	activity ActivityRecorder
+}
+
+// SetActivityRecorder makes the pod's authenticated automation calls (the
+// agentd board_/trigger_/workflow_ MCP tools) count as workspace activity
+// for the idle auto-suspend (tsk-visioned-toybox-restricts: an
+// orchestrator working only through tools never touched the user-proxy
+// clock). agentd's periodic telemetry routes are excluded
+// (podActivityExcludedRoutes) — they beat whether or not anyone works.
+func (h *PodAutomationHandler) SetActivityRecorder(r ActivityRecorder) { h.activity = r }
+
+// podActivityExcludedRoutes are the automation routes agentd posts on a
+// timer or on its own detection, not on an agent's tool call: counting
+// them would keep every running pod awake forever.
+var podActivityExcludedRoutes = map[string]bool{
+	"/internal/v1/automation/board/presence":          true,
+	"/internal/v1/automation/board/resource-pressure": true,
+	"/internal/v1/automation/board/generation-health": true,
+}
+
+// recordPodActivity records an authenticated tool call against the pod's
+// own workspace (resolve's identity check has passed).
+func (h *PodAutomationHandler) recordPodActivity(c *gin.Context, workspaceID string) {
+	if h.activity == nil || podActivityExcludedRoutes[c.FullPath()] {
+		return
+	}
+	h.activity.RecordActivity(workspaceID)
 }
 
 // NewPodAutomationHandlerFromClientset is the production constructor
@@ -178,6 +207,7 @@ func (h *PodAutomationHandler) resolve(c *gin.Context) (raw []byte, workspaceID,
 		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "workspace not found"})
 		return nil, "", "", false
 	}
+	h.recordPodActivity(c, resolved)
 	return raw, resolved, ws.UserID, true
 }
 
