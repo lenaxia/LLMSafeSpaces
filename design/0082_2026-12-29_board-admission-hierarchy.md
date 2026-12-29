@@ -20,9 +20,8 @@ named), **REVIEWER** (a live read by the cluster-side reviewer, not re-checked h
 > **Numbering note.** "design 0081" is already cited in code and in `spec/tla/` for the
 > server-authoritative turn lifecycle (`spec/tla/TurnLifecycle.tla:3`,
 > `pkg/agent/opencode/translate.go:1058`, worklogs 1502/1504/1516), but no
-> `design/0081_*` file exists on main. This doc takes 0081 because the charter names it. If the
-> owner prefers to keep 0081 for the turn-lifecycle note, renaming this file to 0082 is a
-> one-line change.
+> `design/0081_*` file exists on main. To avoid the collision, this doc is numbered **0082**
+> (owner decision, 2026-12-29). Its PR was first opened as 0081.
 
 ---
 
@@ -1128,11 +1127,10 @@ cross-owner contention has been observed.
 
 ## 12. Open owner decisions
 
-1. **Number:** keep 0081 for this doc, or 0082? See the numbering note in the header.
-2. **Pause semantics:** a pause releases the seat (§4.7). Confirm.
-3. **Reserve:** the default size (1). Should agent surfaces be able to spend it, or only the human
+1. **Pause semantics:** a pause releases the seat (§4.7). Confirm.
+2. **Reserve:** the default size (1). Should agent surfaces be able to spend it, or only the human
    REST/UI?
-4. **S4b:** amend the #1747 "no priority field" ruling, or not.
-5. **Spend:** the monthly model-spend allowance per owner, and whether to raise the AWS
+3. **S4b:** amend the #1747 "no priority field" ruling, or not.
+4. **Spend:** the monthly model-spend allowance per owner, and whether to raise the AWS
    `monthlyBudgetUsd` (300) to the real run rate (about $953/month, REVIEWER).
-6. **Fuse:** 32 per owner, applied only together with a bottleneck term.
+5. **Fuse:** 32 per owner, applied only together with a bottleneck term.
