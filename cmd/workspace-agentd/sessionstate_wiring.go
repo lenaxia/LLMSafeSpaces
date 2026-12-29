@@ -698,7 +698,10 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// branches) publishes its start/completion/failure typed onto the
 	// session surface through the same late-bound posture (the authority
 	// exists only from here on; compactSession's callers run long after).
-	compactNoticePublisher = a.PublishNotice
+	// The ATOMIC seat (the #2515 review-r1 follow-up): the store is
+	// race-clean against the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a
 }
 

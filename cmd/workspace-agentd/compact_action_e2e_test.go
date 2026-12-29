@@ -332,6 +332,22 @@ func (f *fakeAgent245) handler(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		// The /api/event arm MUST NOT take the fake's mutex: the SSE
+		// stream holds for the watch's lifetime, and a mutex held across
+		// it deadlocks every other request (the await's polls, the
+		// compact POST) — the CI full-suite 24m hang on
+		// TestCompactSession_V2Generation_DefaultModelCompacts (the PR
+		// #2515 review-r1 follow-up's recorded class). The stream serves
+		// headers + silence: the watch connects, never fires, the
+		// await's verdict stands.
+		if r.Method == http.MethodGet && r.URL.Path == "/api/event" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		path := r.URL.Path
@@ -404,24 +420,6 @@ func (f *fakeAgent245) handler(t *testing.T) http.HandlerFunc {
 				`{"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":150}},` +
 				`{"id":"msg_compact_` + id + `","type":"compaction","time":{"created":100}}` +
 				`],"cursor":{"previous":null,"next":null}}`))
-		case r.Method == http.MethodGet && path == "/api/event":
-			// PR #2515 review r1: the compact consumer's event-stream
-			// failure watch (compact_watch_v2.go) — the recorded
-			// posture AMENDED. The no-probe pin's single-wire-call
-			// rationale yields to the failure-visibility charter: the
-			// r0 correctness finding (the 2.x false success) is fixed
-			// by the reviewer's prescribed vehicle — the await
-			// observes session.compaction.failed on the event stream —
-			// so the compact path opens a session-scoped SSE
-			// subscription beside the messages poll. The stub serves
-			// the open stream with NO frames: the watch never fires,
-			// the await's verdict stands — every pre-fix assertion
-			// here holds unchanged.
-			w.Header().Set("Content-Type", "text/event-stream")
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush()
-			}
-			<-r.Context().Done()
 		default:
 			t.Errorf("fakeAgent245: unexpected %s %s (the compact consumer must not probe the wire)", r.Method, path)
 			w.WriteHeader(http.StatusNotFound)

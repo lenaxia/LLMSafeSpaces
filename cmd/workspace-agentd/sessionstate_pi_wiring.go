@@ -1044,8 +1044,11 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 	// #2469: the compaction surface's publisher — the pi boundary
 	// watcher's fire (and compactSessionPi's idle branch) publishes its
 	// start/completion/failure typed onto the session surface through
-	// the same late-bound posture as the opencode leg's wiring.
-	compactNoticePublisher = a.PublishNotice
+	// the same late-bound posture as the opencode leg's wiring. The
+	// ATOMIC seat (the #2515 review-r1 follow-up): race-clean against
+	// the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a, seam.health
 }
 

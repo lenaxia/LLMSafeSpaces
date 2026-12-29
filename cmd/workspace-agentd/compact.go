@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"go.uber.org/zap"
 
@@ -43,7 +44,25 @@ const (
 // (the anti-#2040 emission-site rule PublishNotice's own contract
 // states) — the notice part carries the typed fact WITHOUT disturbing
 // the busy truth, exactly like the 429 retry wait it mirrors.
-var compactNoticePublisher func(sessionID string, part *abiv1.Part)
+//
+// ATOMIC SEAT (the #2515 review-r1 follow-up): the assignment is a
+// boot-time singleton by discipline, but the DETACHED compact fires
+// read it asynchronously and may straddle a construction/re-wiring —
+// the plain var raced under -race (the real-wiring pin's
+// construction vs a leaked prior fire's read, the exact
+// clockwork-reality the real-wiring pin exists to observe). The
+// pointer seat makes the boot-time discipline explicit and
+// race-clean; the nil posture is unchanged.
+type compactNoticeFunc = func(sessionID string, part *abiv1.Part)
+
+var compactNoticePublisherPtr atomic.Pointer[compactNoticeFunc]
+
+func compactNoticePublisher() compactNoticeFunc {
+	if f := compactNoticePublisherPtr.Load(); f != nil {
+		return *f
+	}
+	return nil
+}
 
 // compactTypedNotice publishes ONE compaction-surface notice part
 // (id-keyed, text) onto the session's live projection + fanout. The
@@ -51,10 +70,11 @@ var compactNoticePublisher func(sessionID string, part *abiv1.Part)
 // harness's words are the diagnosis). Never blocks the caller's
 // verdict path: a nil publisher is inert.
 func compactTypedNotice(sessionID, id, text string) {
-	if compactNoticePublisher == nil || sessionID == "" || id == "" {
+	pub := compactNoticePublisher()
+	if pub == nil || sessionID == "" || id == "" {
 		return
 	}
-	compactNoticePublisher(sessionID, &abiv1.Part{
+	pub(sessionID, &abiv1.Part{
 		Id:      id,
 		Type:    abiv1.PartType_PART_TYPE_TEXT,
 		Payload: &abiv1.Part_Text{Text: text},

@@ -46,15 +46,16 @@ import (
 // lock).
 func captureCompactNotices(t *testing.T) func() []string {
 	t.Helper()
-	orig := compactNoticePublisher
+	orig := compactNoticePublisherPtr.Load()
 	var mu sync.Mutex
 	var got []string
-	compactNoticePublisher = func(sessionID string, part *abiv1.Part) {
+	sink := func(sessionID string, part *abiv1.Part) {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, sessionID+"|"+part.GetId()+"|"+part.GetText())
 	}
-	t.Cleanup(func() { compactNoticePublisher = orig })
+	compactNoticePublisherPtr.Store(&sink)
+	t.Cleanup(func() { compactNoticePublisherPtr.Store(orig) })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
