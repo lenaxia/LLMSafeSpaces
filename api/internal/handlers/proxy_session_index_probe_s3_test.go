@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -336,4 +338,61 @@ func TestOrderProbeCandidates_OldestServedFirst(t *testing.T) {
 	}
 	got := orderProbeCandidates([]string{"b_new", "probed_t3", "queued_t2", "probed_t1", "a_new", "queued_t1"}, progress)
 	assert.Equal(t, []string{"queued_t1", "probed_t1", "queued_t2", "probed_t3", "a_new", "b_new"}, got)
+}
+
+// backlogSeriesPresent reports whether either S3 backlog gauge carries a
+// series for the workspace.
+func backlogSeriesPresent(t *testing.T, workspaceID string) bool {
+	t.Helper()
+	for _, c := range sessionindex.ReconcileBacklogCollectorsForTest() {
+		ch := make(chan prometheus.Metric, 256)
+		go func() { c.Collect(ch); close(ch) }()
+		for m := range ch {
+			var d dto.Metric
+			require.NoError(t, m.Write(&d))
+			for _, l := range d.GetLabel() {
+				if l.GetName() == "workspace_id" && l.GetValue() == workspaceID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// seedS3Backlog leaves ws with two undecided candidates and live gauges.
+func seedS3Backlog(t *testing.T) (*ProxyHandler, *reapingSessionIndex) {
+	t.Helper()
+	probe := newProbeRecorder(0, func(string) (*session.Session, error) { return nil, errors.New("503") })
+	h, idx := s3Handler(t, probe)
+	idx.seedRow(t.Name(), "ses_u1")
+	idx.seedRow(t.Name(), "ses_u2")
+	runReconcile(t, h, t.Name())
+	runReconcile(t, h, t.Name())
+	require.True(t, backlogSeriesPresent(t, t.Name()), "precondition: the backlog gauges are set")
+	require.NotNil(t, h.state().GetReconcileProbeProgress(context.Background(), t.Name()))
+	return h, idx
+}
+
+// Review r1: an index emptied between passes (the delete-effects tail
+// removed the deferred rows) drains the gauges and the rotation state;
+// the len(rows)==0 early return must not strand them.
+func TestReconcileS3_BacklogDrainsWhenIndexEmpties(t *testing.T) {
+	h, idx := seedS3Backlog(t)
+	ws := t.Name()
+	require.NoError(t, idx.DeleteSession(context.Background(), ws, "ses_u1"))
+	require.NoError(t, idx.DeleteSession(context.Background(), ws, "ses_u2"))
+	runReconcile(t, h, ws)
+	assert.False(t, backlogSeriesPresent(t, ws), "both backlog gauges withdrawn")
+	assert.Nil(t, h.state().GetReconcileProbeProgress(context.Background(), ws))
+}
+
+// Review r1: a suspended or deleted workspace runs no more passes; the
+// phase-change invalidation withdraws its gauges on every replica.
+func TestReconcileS3_BacklogDrainsOnPhaseInvalidation(t *testing.T) {
+	h, _ := seedS3Backlog(t)
+	ws := t.Name()
+	h.invalidateCaches(context.Background(), ws)
+	assert.False(t, backlogSeriesPresent(t, ws), "both backlog gauges withdrawn")
+	assert.Nil(t, h.state().GetReconcileProbeProgress(context.Background(), ws))
 }

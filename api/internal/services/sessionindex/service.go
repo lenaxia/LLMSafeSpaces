@@ -95,8 +95,9 @@ func ReconcileOutcomeForTest(outcome string) prometheus.Counter {
 // budget), and the longest consecutive-pass streak among them. They are
 // the last observation of the replica that ran the workspace's most
 // recent pass; read them with max by (workspace_id). A label is deleted
-// when its backlog drains, so the series count is bounded by the
-// workspaces that currently have one. Alerts key on the outcome
+// when its backlog drains, when the workspace's index empties, and on
+// every replica at the suspend/terminate cache invalidation, so the
+// series count is bounded by the workspaces that currently have one. Alerts key on the outcome
 // counters instead (additive across replicas).
 var (
 	reconcileDeferredRows = promauto.NewGaugeVec(prometheus.GaugeOpts{
@@ -119,6 +120,13 @@ func ReconcileBacklog(workspaceID string, deferred, oldestPasses int) {
 	}
 	reconcileDeferredRows.WithLabelValues(workspaceID).Set(float64(deferred))
 	reconcileOldestDeferredPasses.WithLabelValues(workspaceID).Set(float64(oldestPasses))
+}
+
+// ReconcileBacklogCollectorsForTest exposes the backlog gauge vectors so
+// tests can assert a workspace's series was withdrawn (reading a label
+// through WithLabelValues would re-create it).
+func ReconcileBacklogCollectorsForTest() []prometheus.Collector {
+	return []prometheus.Collector{reconcileDeferredRows, reconcileOldestDeferredPasses}
 }
 
 // ReconcileBacklogForTest reads a workspace's backlog gauges.

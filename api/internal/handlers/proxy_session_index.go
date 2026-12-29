@@ -313,6 +313,10 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 		return
 	}
 	if len(rows) == 0 {
+		// An empty index has no reap candidates: drain the S3 rotation
+		// state and backlog gauges a previous pass left behind.
+		h.state().SetReconcileProbeProgress(ctx, workspaceID, nil)
+		sessionindex.ReconcileBacklog(workspaceID, 0, 0)
 		return
 	}
 
