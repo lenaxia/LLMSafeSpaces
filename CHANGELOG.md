@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- agentd sidecar mode now runs US-72.4 relay liveness, started from the
+  shared authority-loop table (`relay_liveness` row) in every topology.
+  Before, sidecar healthz/readyz/statusz carried no `relay` slice, so the
+  controller's `SecretsDelivery` never saw a relay degrade code or the
+  applied relay revision. Semantics: no relay-marked batch entries
+  (relay-only off, or a migration-mode raw batch) report `present=false`
+  with no warning and no degrade; relay-only on reports reachability and
+  the degrade code as a `degraded:<code>` warning and the SecretsDelivery
+  reason. Healthy and Ready never flip on relay state. **Rollout:** every
+  sidecar pod's healthz gains the `relay` slice at its next recycle; with
+  relay-only off that is `present=false` and no condition changes state
+  (a pod with no spawn-env mirror yet gains an empty `SecretsDelivery`);
+  with relay-only on, `CredentialStale` / `CredentialRejected` and the
+  §4.2 lineage conjunct (rotate escalation) start acting on sidecar pods.
+  The parity walker (`topology_loop_parity_test.go`) now expands the
+  shared table row by row, and the `startRelayLiveness` GAP rows are gone.
+
 - agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)
   mode now arm the session-state reseed, watchdog, board presence
   publisher and harness zombie sweep from one table

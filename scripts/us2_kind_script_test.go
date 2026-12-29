@@ -152,6 +152,11 @@ func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
 		`.seam_routing.authority.routed`,
 		`pass K15 "legacy single-container PVC flipped to sidecar`,
 		`pass K15-rollback`,
+		// tsk-savvy-javelin-recants: the sidecar carries the relay
+		// slice, and relay-only off reads as intentionally absent.
+		`statusz_relay_slice "$POD5" "$WS5_NAME"`,
+		`"$RELAY" = "present=false degraded="`,
+		`pass K15-relay`,
 	} {
 		require.Contains(t, src, want)
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,41 +27,90 @@ func recordingStarters(order *[]string) authorityLoopStarters {
 		publisher:     func(context.Context, *sessionstate.Authority) { *order = append(*order, "publisher") },
 		zombieSweeper: func(context.Context, *OpenCodeClient) { *order = append(*order, "zombie") },
 		zombieArmed:   func() bool { return true },
+		relayLiveness: func(context.Context, *sync.WaitGroup, *relayLivenessMonitor, relayLivenessConfig) {
+			*order = append(*order, "relay")
+		},
+	}
+}
+
+// fullInputs is a boot with an authority and a relay monitor.
+func fullInputs(t *testing.T) authorityLoopInputs {
+	return authorityLoopInputs{
+		authority:     &sessionstate.Authority{},
+		relayLiveness: newRelayLivenessMonitor(t.TempDir()+"/none.json", nil),
+		wg:            &sync.WaitGroup{},
 	}
 }
 
 // TestStartAuthorityLoops_PerTopology pins every topology's loop set and
 // order. The opencode sidecar row is the 2026-12-29 P0 (#2688): it must
-// start the board presence publisher, or the API freezes claims.
+// start the board presence publisher, or the API freezes claims. Both
+// sidecar rows start relay liveness (tsk-savvy-javelin-recants: the
+// inventory's GAP — sidecar healthz carried no relay slice).
 func TestStartAuthorityLoops_PerTopology(t *testing.T) {
 	cases := map[agentdTopology][]string{
-		topologySingleContainer: {"reseed", "watchdog", "publisher", "zombie"},
-		topologySidecarOpencode: {"reseed", "watchdog", "publisher", "zombie"},
+		topologySingleContainer: {"reseed", "watchdog", "publisher", "zombie", "relay"},
+		topologySidecarOpencode: {"reseed", "watchdog", "publisher", "zombie", "relay"},
 		// pi: its own publisher (piSidecarLoops), no opencode-store sweep.
-		topologySidecarPi: {"reseed", "watchdog"},
+		topologySidecarPi: {"reseed", "watchdog", "relay"},
 	}
 	for topo, want := range cases {
 		t.Run(string(topo), func(t *testing.T) {
 			var order []string
-			startAuthorityLoops(context.Background(), &sessionstate.Authority{}, nil, topo, recordingStarters(&order))
+			startAuthorityLoops(context.Background(), fullInputs(t), topo, recordingStarters(&order))
 			require.Equal(t, want, order)
 		})
 	}
 }
 
-// TestStartAuthorityLoops_NilAuthorityStartsOnlyTheSweeper: a degraded
-// boot (no authority) starts no authority loop; the store-side zombie
-// sweep does not depend on the authority (pre-refactor behavior in
-// both entry points).
-func TestStartAuthorityLoops_NilAuthorityStartsOnlyTheSweeper(t *testing.T) {
+// TestStartAuthorityLoops_RelayLivenessGetsTheDepsMonitor: the row hands
+// the starter the SAME monitor (and wg) the caller wired into
+// serverDeps — a second monitor would probe while healthz reads a
+// never-evaluated one (Present=false forever: a silent relay outage).
+func TestStartAuthorityLoops_RelayLivenessGetsTheDepsMonitor(t *testing.T) {
+	for _, topo := range []agentdTopology{topologySingleContainer, topologySidecarOpencode, topologySidecarPi} {
+		in := fullInputs(t)
+		var gotMon *relayLivenessMonitor
+		var gotWg *sync.WaitGroup
+		var order []string
+		s := recordingStarters(&order)
+		s.relayLiveness = func(_ context.Context, wg *sync.WaitGroup, m *relayLivenessMonitor, _ relayLivenessConfig) {
+			gotWg, gotMon = wg, m
+		}
+		startAuthorityLoops(context.Background(), in, topo, s)
+		require.Same(t, in.relayLiveness, gotMon, topo)
+		require.Same(t, in.wg, gotWg, topo)
+	}
+}
+
+// TestStartAuthorityLoops_NilRelayMonitorSkipsTheRow: no monitor, no
+// loop (nothing would read it).
+func TestStartAuthorityLoops_NilRelayMonitorSkipsTheRow(t *testing.T) {
+	var order []string
+	in := fullInputs(t)
+	in.relayLiveness = nil
+	startAuthorityLoops(context.Background(), in, topologySidecarOpencode, recordingStarters(&order))
+	require.NotContains(t, order, "relay")
+}
+
+// TestStartAuthorityLoops_NilAuthorityStartsOnlyAuthorityFreeRows: a
+// degraded boot (no authority) starts no authority loop; the store-side
+// zombie sweep and the batch-file relay liveness do not depend on the
+// authority (relay health must stay visible on exactly the boots that
+// are already degraded).
+func TestStartAuthorityLoops_NilAuthorityStartsOnlyAuthorityFreeRows(t *testing.T) {
 	for _, topo := range []agentdTopology{topologySingleContainer, topologySidecarOpencode} {
 		var order []string
-		startAuthorityLoops(context.Background(), nil, nil, topo, recordingStarters(&order))
-		require.Equal(t, []string{"zombie"}, order, topo)
+		in := fullInputs(t)
+		in.authority = nil
+		startAuthorityLoops(context.Background(), in, topo, recordingStarters(&order))
+		require.Equal(t, []string{"zombie", "relay"}, order, topo)
 	}
 	var order []string
-	startAuthorityLoops(context.Background(), nil, nil, topologySidecarPi, recordingStarters(&order))
-	require.Empty(t, order)
+	in := fullInputs(t)
+	in.authority = nil
+	startAuthorityLoops(context.Background(), in, topologySidecarPi, recordingStarters(&order))
+	require.Equal(t, []string{"relay"}, order)
 }
 
 // TestStartAuthorityLoops_ZombieHarnessGate: the positive harness gate
@@ -69,8 +119,8 @@ func TestStartAuthorityLoops_ZombieHarnessGate(t *testing.T) {
 	var order []string
 	s := recordingStarters(&order)
 	s.zombieArmed = func() bool { return false }
-	startAuthorityLoops(context.Background(), &sessionstate.Authority{}, nil, topologySingleContainer, s)
-	require.Equal(t, []string{"reseed", "watchdog", "publisher"}, order)
+	startAuthorityLoops(context.Background(), fullInputs(t), topologySingleContainer, s)
+	require.Equal(t, []string{"reseed", "watchdog", "publisher", "relay"}, order)
 }
 
 // TestAuthorityLoopTable_SkipsAreExplained: every exception names its
@@ -95,6 +145,7 @@ func TestProductionAuthorityLoopStarters_AllWired(t *testing.T) {
 	require.NotNil(t, s.publisher)
 	require.NotNil(t, s.zombieSweeper)
 	require.NotNil(t, s.zombieArmed)
+	require.NotNil(t, s.relayLiveness)
 }
 
 // TestAuthorityLoopsCallSitesPinned pins the CALL SITES (review r1 of
@@ -111,16 +162,17 @@ func TestAuthorityLoopsCallSitesPinned(t *testing.T) {
 		"go runSessionStateWatchdog(ctx, ws, a, d)",
 		"publisher: startBoardPresencePublisher,",
 		"startHarnessZombieSweeper(ctx, c)",
-		"zombieArmed: func() bool { return harnessZombieSweepArmed(os.Getenv) },",
+		"zombieArmed:   func() bool { return harnessZombieSweepArmed(os.Getenv) },",
+		"relayLiveness: startRelayLiveness,",
 	} {
 		require.Contains(t, productionStartersSource(t, string(src)), line,
 			"productionAuthorityLoopStarters must wire the REAL starter, not a no-op")
 	}
 
 	require.Contains(t, entryFuncBody(t, "main.go", "main"),
-		"startAuthorityLoops(bgCtx, stateAuthority, client, topologySingleContainer, productionAuthorityLoopStarters)")
+		"startAuthorityLoops(bgCtx, authorityLoopInputs{authority: stateAuthority, client: client, relayLiveness: relayLiveness, wg: &bgWg}, topologySingleContainer, productionAuthorityLoopStarters)")
 	require.Contains(t, entryFuncBody(t, "sidecar_mode.go", "runSidecarCommand"),
-		"startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)",
+		"startAuthorityLoops(bgCtx, authorityLoopInputs{authority: sidecarAuthority, client: client, relayLiveness: deps.relayLiveness, wg: &bgWg}, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)",
 		"runSidecarCommand must arm the authority loops (incl. the board presence publisher) — the 2026-12-29 P0 was exactly this call missing")
 }
 

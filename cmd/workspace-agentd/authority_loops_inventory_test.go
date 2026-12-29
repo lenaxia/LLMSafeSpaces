@@ -27,7 +27,7 @@ type startupInventoryRow struct {
 
 var startupInventory = map[string]startupInventoryRow{
 	// Shared by both entry points.
-	"startAuthorityLoops":        {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep (authority_loops.go)"},
+	"startAuthorityLoops":        {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep, relay liveness (authority_loops.go; relay liveness was a sidecar GAP until tsk-savvy-javelin-recants)"},
 	"resolveServerGeneration":    {true, true, "#2238 boot generation pin"},
 	"startBootCredentialSweep":   {true, true, "#2534 stale empty-key sweep (pi starts nothing)"},
 	"waitForCredentialsVerified": {true, true, "boot gate, not a loop"},
@@ -45,7 +45,6 @@ var startupInventory = map[string]startupInventoryRow{
 	// Single-container only, NOT covered in sidecar mode (gaps the
 	// inventory found; see the PR body).
 	"boardPressureLoop":   {true, false, "GAP: sidecar pushes no #1747 resource pressure / #2265 spawn_defer"},
-	"startRelayLiveness":  {true, false, "GAP: sidecar healthz carries no US-72.4 relay liveness"},
 	"startBootTurnReplay": {true, false, "GAP: sidecar runs no #2420 item-6 boot resume-replay"},
 
 	// Sidecar only.

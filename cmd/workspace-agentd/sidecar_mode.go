@@ -330,10 +330,17 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
+	// US-72.4 relay liveness, sidecar edition: same batch coordinate the
+	// boot phase above wrote (and the resync endpoint rewrites). No
+	// first-Present scrub hook: the US-72.6 scrub runs in the uid-1000
+	// supervisor (this process's /workspace is read-only) and reaches
+	// healthz through applySidecarStatusMirrors.
+	deps.relayLiveness = newRelayLivenessMonitor(bootstrapSecretsOutFromEnv(), nil)
+
 	// The authority loops (reseed → watchdog → presence publisher →
-	// zombie sweep) — the ONE table both topologies arm
+	// zombie sweep → relay liveness) — the ONE table both topologies arm
 	// (authority_loops.go; per-topology exceptions are on the rows).
-	startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)
+	startAuthorityLoops(bgCtx, authorityLoopInputs{authority: sidecarAuthority, client: client, relayLiveness: deps.relayLiveness, wg: &bgWg}, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)
 
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription

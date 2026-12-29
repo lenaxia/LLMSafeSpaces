@@ -20,6 +20,7 @@ package main
 import (
 	"context"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
@@ -53,6 +54,20 @@ type authorityLoopStarters struct {
 	publisher     func(context.Context, *sessionstate.Authority)
 	zombieSweeper func(context.Context, *OpenCodeClient)
 	zombieArmed   func() bool
+	relayLiveness func(context.Context, *sync.WaitGroup, *relayLivenessMonitor, relayLivenessConfig)
+}
+
+// authorityLoopInputs are the per-boot values the rows consume.
+type authorityLoopInputs struct {
+	// authority is nil on a degraded boot (needsAuthority rows skip).
+	authority *sessionstate.Authority
+	client    *OpenCodeClient
+	// relayLiveness is the monitor healthz/readyz/statusz read; the
+	// caller assigns the same pointer to serverDeps.relayLiveness. Nil
+	// skips the row (no surface to feed).
+	relayLiveness *relayLivenessMonitor
+	// wg joins loops that runShutdown must drain (bgWg).
+	wg *sync.WaitGroup
 }
 
 var productionAuthorityLoopStarters = authorityLoopStarters{
@@ -64,7 +79,8 @@ var productionAuthorityLoopStarters = authorityLoopStarters{
 	zombieSweeper: func(ctx context.Context, c *OpenCodeClient) {
 		startHarnessZombieSweeper(ctx, c)
 	},
-	zombieArmed: func() bool { return harnessZombieSweepArmed(os.Getenv) },
+	zombieArmed:   func() bool { return harnessZombieSweepArmed(os.Getenv) },
+	relayLiveness: startRelayLiveness,
 }
 
 type authorityLoop struct {
@@ -73,18 +89,19 @@ type authorityLoop struct {
 	needsAuthority bool
 	// skip maps a topology that does NOT start the row here to why.
 	skip  map[agentdTopology]string
-	start func(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, s authorityLoopStarters)
+	start func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters)
 }
 
 // authorityLoopTable is in start order: reseed → watchdog → presence
-// publisher → zombie sweep (the merge adjudication's pinned order;
-// async starts, semantically inert, kept for the wiring convention).
+// publisher → zombie sweep → relay liveness (the merge adjudication's
+// pinned order; async starts, semantically inert, kept for the wiring
+// convention).
 var authorityLoopTable = []authorityLoop{
 	{
 		name:           "state_authority_reseed",
 		needsAuthority: true,
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
-			s.reseed(ctx, a, sessionstate.ReseedReasonBoot)
+		start: func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters) {
+			s.reseed(ctx, in.authority, sessionstate.ReseedReasonBoot)
 		},
 	},
 	{
@@ -92,8 +109,8 @@ var authorityLoopTable = []authorityLoop{
 		// stall detection, metric refresh. Half the 30s lease bound.
 		name:           "session_state_watchdog",
 		needsAuthority: true,
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
-			s.watchdog(ctx, os.Getenv("WORKSPACE_ID"), a, sessionstate.ReconcileCadence)
+		start: func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters) {
+			s.watchdog(ctx, os.Getenv("WORKSPACE_ID"), in.authority, sessionstate.ReconcileCadence)
 		},
 	},
 	{
@@ -109,8 +126,8 @@ var authorityLoopTable = []authorityLoop{
 			// second start here would run two loops.
 			topologySidecarPi: "piSidecarLoops → piPresencePublisherStart",
 		},
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
-			s.publisher(ctx, a)
+		start: func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters) {
+			s.publisher(ctx, in.authority)
 		},
 	},
 	{
@@ -124,11 +141,39 @@ var authorityLoopTable = []authorityLoop{
 			// pi store has no opencode part rows (review r3).
 			topologySidecarPi: "opencode-store only",
 		},
-		start: func(ctx context.Context, _ *sessionstate.Authority, client *OpenCodeClient, s authorityLoopStarters) {
+		start: func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters) {
 			// Belt under the skip: the positive harness gate (#2222
 			// gap 1) also disarms a single-container pi boot.
 			if s.zombieArmed() {
-				s.zombieSweeper(ctx, client)
+				s.zombieSweeper(ctx, in.client)
+			}
+		},
+	},
+	{
+		// US-72.4 (design 0058 §4.5/§4.8): relay liveness over the
+		// batch's relay-fronted providers, feeding the healthz/readyz/
+		// statusz relay slice the controller mirrors into
+		// SecretsDelivery (DegradedReason, RelayRevision). Batch-file
+		// side: no authority dependency. Every topology, harness-
+		// agnostic (the probe is the router's /models, not the harness).
+		//
+		// Degraded semantics (the same in every topology):
+		//   - relay-only OFF (or a migration-mode raw batch): no
+		//     relay-marked entries → Present=false, no warning, no
+		//     degrade. An intentionally absent relay is never a fault.
+		//   - relay-only ON, healthy: Present=true, Reachable=true.
+		//   - relay-only ON, degraded: Present=true + DegradedReason →
+		//     a degraded:<code> healthz warning and the SecretsDelivery
+		//     reason (CredentialStale / CredentialRejected). Healthy and
+		//     Ready NEVER flip on a relay state: liveness must not kill
+		//     a pod over the relay; the §4.8 remedy is bounded re-arm.
+		// The pod cannot tell "flag off" from "flag on, raw batch"; the
+		// controller's lineage conjunct (staged revision vs
+		// RelayRevision) owns that distinction.
+		name: "relay_liveness",
+		start: func(ctx context.Context, in authorityLoopInputs, s authorityLoopStarters) {
+			if in.relayLiveness != nil {
+				s.relayLiveness(ctx, in.wg, in.relayLiveness, relayLivenessConfig{})
 			}
 		},
 	},
@@ -136,14 +181,14 @@ var authorityLoopTable = []authorityLoop{
 
 // startAuthorityLoops arms every authorityLoopTable row for topo, in
 // order.
-func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, topo agentdTopology, s authorityLoopStarters) {
+func startAuthorityLoops(ctx context.Context, in authorityLoopInputs, topo agentdTopology, s authorityLoopStarters) {
 	for _, l := range authorityLoopTable {
 		if _, skipped := l.skip[topo]; skipped {
 			continue
 		}
-		if l.needsAuthority && a == nil {
+		if l.needsAuthority && in.authority == nil {
 			continue
 		}
-		l.start(ctx, a, client, s)
+		l.start(ctx, in, s)
 	}
 }
