@@ -219,11 +219,12 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- process evidence cannot tell them apart; the board's event wake
 		  -- resumes the claim by prompting the SESSION. The discriminator is
 		  -- therefore the session itself: an event-waiting claim is held
-		  -- while its session still exists in the workspace's session index,
+		  -- while its session still exists (not tombstoned) in the session index,
 		  -- and reaped (as before) once the session is gone.
 		  AND (t.wait_on IS DISTINCT FROM 'event'
 		       OR NOT EXISTS (SELECT 1 FROM session_index si
 		                      WHERE si.workspace_id = p.target_workspace_id::text
+		                        AND si.deleted_at IS NULL
 		                        AND (si.session_id = t.assignee_session
 		                             OR lower(si.short_id) = lower(t.assignee_session))))
 		  AND p.target_workspace_id IS NOT NULL`,
@@ -335,6 +336,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			       OR NOT EXISTS (SELECT 1 FROM session_index si
 			                      JOIN projects p ON p.id = tasks.project_id
 			                      WHERE si.workspace_id = p.target_workspace_id::text
+			                        AND si.deleted_at IS NULL
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
 			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())

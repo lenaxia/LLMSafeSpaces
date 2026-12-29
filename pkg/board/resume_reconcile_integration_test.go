@@ -662,8 +662,7 @@ func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
 	s.Require().NoError(err)
 	var assignee string
 	s.Require().NoError(s.pool.QueryRow(ctx, `SELECT assignee_session FROM tasks WHERE id=$1`, c.TaskID).Scan(&assignee))
-	_, err = s.pool.Exec(ctx, `INSERT INTO session_index (workspace_id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, ws, assignee)
-	s.Require().NoError(err)
+	_ = assignee // claimRegistered already registered the session index row
 	time.Sleep(600 * time.Millisecond)
 
 	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
@@ -672,9 +671,9 @@ func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
 	require.Equal(s.T(), 0, res.ResumeReaps, "the session still exists: the event wake can resume it, so the claim is held")
 	require.NotNil(s.T(), s.rawTask(waiter.ID).ClaimToken)
 
-	// The session is deleted: nothing can resume the claim, so it is reaped.
-	_, err = s.pool.Exec(ctx, `DELETE FROM session_index WHERE workspace_id=$1 AND (session_id=$2 OR lower(short_id)=lower($2))`, ws, assignee)
-	s.Require().NoError(err)
+	// The session is deleted (the platform's durable tombstone, #1882):
+	// nothing can resume the claim, so it is reaped.
+	s.deathMarkSession(ws, "sess-"+waiter.ShortID)
 	res, err = enabled.Sweep(ctx)
 	s.Require().NoError(err)
 	require.Equal(s.T(), 1, res.ResumeReaps, "an event-waiter whose session is gone is reaped (the documented recovery)")
