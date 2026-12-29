@@ -38,6 +38,10 @@ type config struct {
 	MaxInFlight int
 	// RoleArn, when set, is assumed on top of the pod identity (§3.7).
 	RoleArn string
+	// BaseMirror maps upstream base repositories to their ECR mirrors
+	// (optional, story S7; mirror.go). Empty = every build pulls its base
+	// from upstream, as before.
+	BaseMirror []mirrorRule
 
 	// derived from Repository
 	registryID     string // the 12-digit account id
@@ -71,6 +75,14 @@ func decodeConfig(raw map[string]any) (config, error) {
 	c := config{MaxInFlight: DefaultMaxInFlight}
 	for k, v := range raw {
 		lk := strings.ToLower(k)
+		if lk == "basemirror" {
+			rules, err := decodeBaseMirror(v)
+			if err != nil {
+				return config{}, fmt.Errorf("baseMirror: %w", err)
+			}
+			c.BaseMirror = rules
+			continue
+		}
 		if lk == "maxinflight" {
 			n, err := toInt(v)
 			if err != nil {
@@ -156,5 +168,5 @@ func (c *config) validate() error {
 		return fmt.Errorf("repository %q is in region %s, but region is %s", c.Repository, m[2], c.Region)
 	}
 	c.registryID, c.repositoryName = m[1], m[3]
-	return nil
+	return c.validateBaseMirror()
 }
