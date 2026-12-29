@@ -46,6 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0 disables a bound; above 2147483 seconds the controller refuses to
   start and agentd falls back to the default). The S4 journey J4 now asserts this timeout path,
   and still asserts the user's abort.
+
+## [0.44.81] - 2026-12-29
+
+### Fixed
+
+- **P0, sidecar mode:** opencode workspaces running the agentd sidecar
+  now publish board presence. `runSidecarCommand` armed the session-state
+  reseed and watchdog but never the presence publisher (the pi leg did),
+  so after the 0.44.80 sidecar re-flip the API's presence watchdog saw
+  the channel down and froze every claim, escalating them to
+  `stale_presence` owner questions after 2h. The sidecar now arms reseed →
+  watchdog → publisher, the same order as single-container mode.
+
 - The e2e-nightly (kind) lane's 2026-12-21→24 red (runs 50875779497,
   51114720536, 51384336140, 51625545452) — two distinct classes, both
   diagnosed from the run logs (tsk-heavy-tourist-ambles):
