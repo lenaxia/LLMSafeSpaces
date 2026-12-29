@@ -233,6 +233,12 @@ The encrypted at rest secret store. Secrets are encrypted with a per-user DEK (A
 | `POST` | `/secrets/:id/reveal` | Decrypt and reveal the secret value |
 | `GET` | `/secrets/:id/bindings` | Get the secret's workspace bindings |
 
+#### Audit log
+
+`GET /secrets/audit` returns the caller's newest 100 entries, newest first, wrapped as `{"entries": [...]}`. It accepts optional `secretId`, `action` and `workspaceId` query filters.
+
+The audit log is **eventually consistent**. Audit writes are queued and persisted by a background writer, so they do not block the request that triggered them. An entry for an operation that just returned (for example a `create`) may not appear in the log for a short time. Clients that need to see a specific entry should poll with a bounded deadline.
+
 ### Workspace bindings
 
 Binding a secret to a workspace makes it available to that workspace's pod. Bindings are managed per-workspace.
