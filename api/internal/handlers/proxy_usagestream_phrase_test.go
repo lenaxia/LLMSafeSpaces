@@ -546,7 +546,7 @@ func TestLifecycleClearCallSitesArePhraseKeyed(t *testing.T) {
 		got := make(chan apitypes.WorkspaceSSEEvent, 1)
 		go func() { got <- <-sub.Ch }()
 
-		h.removeActiveSessionEvents(context.Background(), "ws-1", harnessID)
+		h.removeActiveSessionEvents(context.Background(), "ws-1", harnessID, "")
 
 		select {
 		case evt := <-got:

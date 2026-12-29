@@ -101,12 +101,13 @@ func (m *mockSessionIndex) seedRowCounted(workspaceID, sessionID string, count i
 	m.rows[workspaceID] = append(m.rows[workspaceID], types.SessionListItem{ID: sessionID, Title: sessionID, MessageCount: count})
 }
 func (m *mockSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
-func (m *mockSessionIndex) MarkSessionDeleted(_ context.Context, workspaceID, sessionID string) error {
+func (m *mockSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.markedDeleted[workspaceID+"/"+sessionID] = true
-	return nil
+	m.mu.Unlock()
+	return m.DeleteSession(ctx, workspaceID, sessionID)
 }
+func (m *mockSessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) { return 0, nil }
 func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

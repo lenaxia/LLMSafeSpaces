@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -419,7 +420,7 @@ func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID
 	defer cancel()
 	// Design 0066 registration seam (context-usage row-creating path).
 	b.h.sessionIndex.Register(ctx, workspaceID, rowID, "")
-	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil {
+	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
 		b.h.logger.Warn("usagestream: context-usage upsert failed", "error", err, "workspaceID", workspaceID, "sessionID", sessionID)
 	}
 }
@@ -578,11 +579,21 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 // ghost row for a session that was just deleted, and the `deleted` clear
 // would carry a freshly-minted phrase the frontend does not recognize.
 // ResolveShortID is LRU-only (no mint): it returns the phrase the session
-// was ALREADY known under (the LRU survives DeleteSession), and the clear
-// matches the busy flip's phrase key. When unknown (cold/evicted LRU) it
+// was ALREADY known under, and the clear matches the busy flip's phrase
+// key. (S4: the delete tail now evicts the LRU, so it captures the phrase
+// first and passes it through translateSessionIDToKnownPhrase.) When unknown (cold/evicted LRU) it
 // returns "" and the clear passes the harness id through — never worse:
 // the frontend removes the session by identity either way.
 func (h *ProxyHandler) translateSessionIDToPhraseNoMint(workspaceID string, evt *apitypes.WorkspaceSSEEvent) {
+	h.translateSessionIDToKnownPhrase(workspaceID, evt, "")
+}
+
+// translateSessionIDToKnownPhrase is translateSessionIDToPhraseNoMint with
+// the phrase supplied by the caller when it already knows it. The S4
+// delete tail captures the phrase BEFORE the tombstone evicts the LRU, so
+// the `deleted` clear stays phrase-keyed; an empty known phrase falls
+// back to the read-only LRU lookup.
+func (h *ProxyHandler) translateSessionIDToKnownPhrase(workspaceID string, evt *apitypes.WorkspaceSSEEvent, known string) {
 	harnessID := evt.SessionID
 	if h.sessionIndex == nil || harnessID == "" {
 		return
@@ -593,7 +604,10 @@ func (h *ProxyHandler) translateSessionIDToPhraseNoMint(workspaceID string, evt 
 		setInternalSessionID(evt, internalID)
 		return
 	}
-	phrase := h.sessionIndex.ResolveShortID(workspaceID, harnessID)
+	phrase := known
+	if phrase == "" {
+		phrase = h.sessionIndex.ResolveShortID(workspaceID, harnessID)
+	}
 	if phrase == "" || phrase == harnessID {
 		markDeprecatedSessionID(evt)
 		return
