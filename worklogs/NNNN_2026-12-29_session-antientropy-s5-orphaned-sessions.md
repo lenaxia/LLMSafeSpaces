@@ -152,6 +152,13 @@ applies. Carrier-marked rows are reaped, not kept.
      comes back alive is left out by the read re-check and skipped (`live`)
      by the purge, never deleted.
    - `TestS5_IndeterminateProbe_NeverConfirms`.
+   - Purge contract (review r0): `TestS5_Purge_ByPhrase` (a minted orphan
+     purged by phrase, with the probe and the delete on the harness id),
+     `TestS5_Purge_DeleteFailed_ReportedSkippedRowStaysOrphaned` and
+     `TestS5_Purge_ProbeIndeterminate_SkippedNeverDeleted` (a sessionless 2xx
+     and a transport error). Each one is born red under its mutation: the
+     phrase key dropped, a delete error treated as success, a purge on an
+     indeterminate probe.
    - TLC: `NoLiveOrphaned` holds in MC; `NEG_OrphanWithoutProbe` is red.
    - Mutation check (local, reverted): when the alive and indeterminate arms
      are made to confirm, the three criterion-3 tests go red.

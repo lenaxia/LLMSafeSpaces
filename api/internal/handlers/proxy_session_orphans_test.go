@@ -515,3 +515,112 @@ func TestS5_PurgeHandler_BadBody400(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Equal(t, []string{"ses_a"}, orphanedIDs(t, h, "ws-1"))
 }
+
+// seedPhrased seeds a row the way ListSessionIndex serves a minted one:
+// ID is the phrase, InternalID the harness id.
+func (o *orphanIndex) seedPhrased(ws, internalID, phrase string, count int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.rows[ws] = append(o.rows[ws], types.SessionListItem{
+		ID: phrase, InternalID: internalID, ShortID: phrase, Title: phrase, MessageCount: count,
+	})
+}
+
+// The purge's identity forms: a minted orphan is purged by its PHRASE
+// (and by its harness id); the probe and the delete use the harness id.
+func TestS5_Purge_ByPhrase(t *testing.T) {
+	h, idx, wire := orphanTestHandler(t, map[string]bool{}, map[string]bool{})
+	idx.seedPhrased("ws-1", "ses_minted1", "amber-falcon-glides", 7)
+	idx.seedPhrased("ws-1", "ses_minted2", "brisk-otter-sings", 7)
+	for i := 0; i < 3; i++ {
+		runReconcile(t, h, "ws-1")
+	}
+	require.Equal(t, []string{"ses_minted1", "ses_minted2"}, orphanedIDs(t, h, "ws-1"))
+
+	resp, err := h.PurgeOrphanedSessions(context.Background(), "ws-1", []string{"amber-falcon-glides"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"amber-falcon-glides"}, resp.Purged, "the phrase resolves to the orphaned row")
+	assert.Empty(t, resp.Skipped)
+	assert.Equal(t, 1, resp.Remaining)
+	assert.True(t, idx.deletedTree["ws-1/ses_minted1"], "the delete targets the harness id")
+	assert.True(t, idx.markedDeleted["ws-1/ses_minted1"])
+	assert.Positive(t, wire.probeCount("ses_minted1"), "the re-probe targets the harness id")
+	assert.Zero(t, wire.probeCount("amber-falcon-glides"), "the phrase never reaches the harness")
+
+	// The harness-id form still resolves the other one.
+	resp, err = h.PurgeOrphanedSessions(context.Background(), "ws-1", []string{"ses_minted2"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"brisk-otter-sings"}, resp.Purged)
+	assert.Equal(t, 0, resp.Remaining)
+}
+
+// A failed delete is reported skipped (delete_failed), never purged: the
+// row stays orphaned and counts toward remaining.
+func TestS5_Purge_DeleteFailed_ReportedSkippedRowStaysOrphaned(t *testing.T) {
+	h, idx, _ := orphanTestHandler(t, map[string]bool{}, map[string]bool{})
+	idx.seedRowCounted("ws-1", "ses_stuck", 7)
+	idx.seedRowCounted("ws-1", "ses_ok", 7)
+	for i := 0; i < 3; i++ {
+		runReconcile(t, h, "ws-1")
+	}
+	require.Equal(t, []string{"ses_ok", "ses_stuck"}, orphanedIDs(t, h, "ws-1"))
+	ma := h.adapter.(*mockAdapter)
+	realDelete := ma.deleteSessionFn
+	ma.deleteSessionFn = func(ctx context.Context, a, b, id string) error {
+		if id == "ses_stuck" {
+			return fmt.Errorf("DELETE /api/session/%s returned 500", id)
+		}
+		return realDelete(ctx, a, b, id)
+	}
+
+	resp, err := h.PurgeOrphanedSessions(context.Background(), "ws-1", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ses_ok"}, resp.Purged)
+	assert.Equal(t, []PurgeSkip{{ID: "ses_stuck", Reason: "delete_failed"}}, resp.Skipped)
+	assert.Equal(t, 1, resp.Remaining, "the survivor is still orphaned")
+	assert.Equal(t, []string{"ses_stuck"}, orphanedIDs(t, h, "ws-1"))
+	assert.False(t, idx.deletedTree["ws-1/ses_stuck"], "no effects ran for the failed delete")
+	assert.False(t, idx.markedDeleted["ws-1/ses_stuck"])
+	assert.False(t, h.state().IsSessionDeleted(context.Background(), "ws-1", "ses_stuck"))
+}
+
+// The purge's own indeterminate arm: an orphaned row whose re-probe is
+// indeterminate (a sessionless 2xx, or a transport error) is skipped,
+// never deleted.
+func TestS5_Purge_ProbeIndeterminate_SkippedNeverDeleted(t *testing.T) {
+	for name, probe := range map[string]func(context.Context, string, string, string) (*session.Session, error){
+		"sessionless_2xx": func(context.Context, string, string, string) (*session.Session, error) {
+			return &session.Session{}, nil
+		},
+		"transport_error": func(context.Context, string, string, string) (*session.Session, error) {
+			return nil, fmt.Errorf("dial tcp: connection refused")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, idx, _ := orphanTestHandler(t, map[string]bool{}, map[string]bool{})
+			idx.seedRowCounted("ws-1", "ses_unsure", 7)
+			for i := 0; i < 3; i++ {
+				runReconcile(t, h, "ws-1")
+			}
+			require.Equal(t, []string{"ses_unsure"}, orphanedIDs(t, h, "ws-1"))
+			ma := h.adapter.(*mockAdapter)
+			ma.getSessionFn = probe
+			deleted := false
+			ma.deleteSessionFn = func(context.Context, string, string, string) error {
+				deleted = true
+				return nil
+			}
+
+			resp, err := h.PurgeOrphanedSessions(context.Background(), "ws-1", nil)
+			require.NoError(t, err)
+			assert.Empty(t, resp.Purged)
+			assert.Equal(t, []PurgeSkip{{ID: "ses_unsure", Reason: "probe_indeterminate"}}, resp.Skipped)
+			assert.Equal(t, 1, resp.Remaining)
+			assert.False(t, deleted, "no harness delete on an indeterminate probe")
+			assert.False(t, idx.deletedTree["ws-1/ses_unsure"])
+			assert.False(t, idx.markedDeleted["ws-1/ses_unsure"])
+			// Still listed: an indeterminate read probe keeps the row.
+			assert.Equal(t, []string{"ses_unsure"}, orphanedIDs(t, h, "ws-1"))
+		})
+	}
+}
