@@ -43,6 +43,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   miss. The reconcile pass reaps such rows instead of deferring them forever,
   and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
   502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
+- **Session index, deleted sessions came back as ghost rows** (session
+  anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
+  the row together with its `deleted_at` mark, and the only other death mark
+  was the 30-minute wsstate tombstone, so any later row-creating writer (a late
+  `RecordMessage`, `Register` from `/seen` or `/title`, the board gap sweep,
+  usagestream, the count rebuild) re-minted the row; with history it was kept
+  for the operator and counted in the top-level quota forever. A new
+  `session_tombstones` table (migration `000073`) holds a durable tombstone:
+  the delete tail writes it and removes the tree's rows in one statement;
+  `EnsureSessionRegistered` and every `execWithMintedPhrase` upsert insert only
+  where no tombstone exists; the register LRU is evicted on delete; the quota
+  count, the sidebar listing and the board gap sweep exclude tombstoned ids;
+  the reconcile pass hard-cleans tombstoned and legacy death-marked rows.
+  `/seen` and `/title` on a deleted session answer 404. A DB fault in the
+  delete tail is now returned (`DELETE` answers 502) instead of being logged
+  while the delete reported done. The TLA+ model gains the pass's tombstone
+  hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
+  invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+
 ## [0.44.82] - 2026-12-29
 
 ### Fixed

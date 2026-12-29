@@ -187,8 +187,12 @@ type NodeExecResponse struct {
 // the proxy handler layer; wired into the Scheduler and Reconciler.
 // Nil ⇒ propagation skipped (unwired/embedded engines keep the
 // pre-#1882 behavior).
+//
+// S4: the error is the durable-tombstone commit point. On error the
+// platform-side delete is NOT done: the carrier origin mark is kept so
+// the #1901 reap bypass can still converge the lingering row.
 type SessionDeletePropagator interface {
-	PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string)
+	PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) error
 }
 
 // SessionOriginStore is the #1915 narrow origin-mark seam the
@@ -804,7 +808,10 @@ func (r *Reconciler) propagateDeletedSession(ctx context.Context, logger Logger,
 		}
 	}
 	logger.Info("workflow: propagating ephemeral carrier delete", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
-	r.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, resp.DeletedSessionID)
+	if err := r.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, resp.DeletedSessionID); err != nil {
+		logger.Error(err, "workflow: ephemeral carrier delete effects failed; carrier mark kept for the reconcile reap", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
+		return
+	}
 	if r.Store != nil {
 		if err := r.Store.DeleteSessionOrigin(ctx, resp.DeletedSessionID); err != nil {
 			logger.Error(err, "workflow: failed to clean ephemeral carrier origin mark", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
@@ -1572,7 +1579,10 @@ func (s *Scheduler) propagateCarrierDelete(ctx context.Context, logger Logger, w
 		// below still run; only the reconcile self-heal degrades.
 		logger.Error(err, "routine: failed to mark ephemeral carrier origin", "sessionId", deletedSessionID, "triggerId", trigger.ID)
 	}
-	s.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, deletedSessionID)
+	if err := s.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, deletedSessionID); err != nil {
+		logger.Error(err, "routine: ephemeral carrier delete effects failed; carrier mark kept for the reconcile reap", "sessionId", deletedSessionID, "triggerId", trigger.ID)
+		return
+	}
 	if err := s.Store.DeleteSessionOrigin(ctx, deletedSessionID); err != nil {
 		logger.Error(err, "routine: failed to clean ephemeral carrier origin mark", "sessionId", deletedSessionID, "triggerId", trigger.ID)
 	}
@@ -1869,7 +1879,10 @@ func DeleteSessionAuthorized(ctx context.Context, logger Logger, origins Session
 	}
 	if prop != nil {
 		//nolint:contextcheck // teardown must survive a dying fire context
-		prop.PropagateSessionDeleted(context.Background(), workspaceID, sessionID)
+		if err := prop.PropagateSessionDeleted(context.Background(), workspaceID, sessionID); err != nil {
+			logger.Error(err, "session delete: delete effects failed; carrier mark kept for the reconcile reap", "sessionId", sessionID, "purpose", purpose)
+			return true
+		}
 	}
 	if origins != nil {
 		if err := origins.DeleteSessionOrigin(ctx, sessionID); err != nil {

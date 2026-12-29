@@ -35,7 +35,8 @@ type mockSessionIndex struct {
 	parents       map[string]string // key: "workspaceID/sessionID" → parent (UpsertParent recording)
 	contextUsed   map[string]*int64 // key: "workspaceID/sessionID"
 	deletedTree   map[string]bool   // key: "workspaceID/sessionID" (DeleteSession recording)
-	markedDeleted map[string]bool   // key: "workspaceID/sessionID" (#1882 durable death mark)
+	markedDeleted map[string]bool   // key: "workspaceID/sessionID" (S4 durable tombstone)
+	cleanCalls    int               // S4: CleanTombstoned invocations (the pass's hard-clean)
 	failDelete    bool              // DeleteSession returns an error when set
 	failList      bool              // ListByWorkspace returns an error when set
 	rebuiltCounts map[string]int    // key: "workspaceID/sessionID" (#1481 count rebuilds)
@@ -102,11 +103,30 @@ func (m *mockSessionIndex) seedRowCounted(workspaceID, sessionID string, count i
 	m.rows[workspaceID] = append(m.rows[workspaceID], types.SessionListItem{ID: sessionID, Title: sessionID, MessageCount: count})
 }
 func (m *mockSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
-func (m *mockSessionIndex) MarkSessionDeleted(_ context.Context, workspaceID, sessionID string) error {
+func (m *mockSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	m.mu.Lock()
+	m.markedDeleted[workspaceID+"/"+sessionID] = true
+	m.mu.Unlock()
+	return m.DeleteSession(ctx, workspaceID, sessionID)
+}
+
+// CleanTombstoned models the S4 hard-clean: every row of the workspace
+// that carries a tombstone (markedDeleted) is removed, history or not.
+func (m *mockSessionIndex) CleanTombstoned(_ context.Context, workspaceID string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.markedDeleted[workspaceID+"/"+sessionID] = true
-	return nil
+	m.cleanCalls++
+	kept := m.rows[workspaceID][:0]
+	var n int64
+	for _, r := range m.rows[workspaceID] {
+		if m.markedDeleted[workspaceID+"/"+r.ID] {
+			n++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.rows[workspaceID] = kept
+	return n, nil
 }
 func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, sessionID string) error {
 	m.mu.Lock()
