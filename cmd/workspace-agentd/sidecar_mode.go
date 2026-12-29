@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -396,6 +397,7 @@ func runSidecarCommand(_ []string) int {
 				deps.healthCache.noteAgentGeneration()
 			}
 		}, deps.restartLog, supervisorStatusPollInterval)
+	startSidecarBoardPressureReporter(bgCtx, &bgWg, newControlClient(ControlSocketAddr()))
 	maybeStartRelayInjector(rootCtx, bgCtx, &bgWg, deps)
 
 	adminSrv, userSrv, srvErr := wireHTTPServers(bgCtx, &bgWg, deps)
@@ -410,6 +412,22 @@ func runSidecarCommand(_ []string) int {
 	runShutdown(adminSrv, userSrv, bgCancel, &bgWg, nil)
 	log.Info("sidecar agentd shutdown complete")
 	return 0
+}
+
+// startSidecarBoardPressureReporter is the sidecar twin of main.go's
+// #1747 resource-pressure reporter (2026-12-28 sidecar cgroup fix:
+// pre-fix the sidecar started none — runSidecarCommand returns before
+// main.go's goroutine — so the board received no samples and read the
+// workspace as unpressured). Its memory source is the WORKSPACE
+// container's cgroup via the control socket (memory_source.go); the
+// sidecar's own cgroup is the wrong container.
+func startSidecarBoardPressureReporter(ctx context.Context, wg *sync.WaitGroup, cc *controlClient) {
+	src := controlSocketMemoryReading(ctx, cc.Metrics, meminfoUsage)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		boardPressureLoopFrom(ctx, slog.New(slog.NewJSONHandler(os.Stderr, nil)), 30*time.Second, src)
+	}()
 }
 
 // buildSidecarDeps assembles the sidecar's serverDeps. The control
@@ -550,6 +568,7 @@ func (o *socketOps) vitals(agentAddr string) *socketVitalsGatherer {
 // sidecar's own cgroup is the wrong container (0050 finding).
 func (o *socketOps) pressureMonitor() *memoryPressureMonitor {
 	m := newMemoryPressureMonitor()
+	m.sourceLabel = memorySourceControlSocket
 	m.readCurrent = o.memCurrent
 	m.readMax = o.memMax
 	return m

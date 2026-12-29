@@ -136,6 +136,19 @@ func TestUS2KindScript_Step1MigrationChecks(t *testing.T) {
 		"K12 (supervisor Command bypass + relocated env) must be present")
 	require.Contains(t, src, `pass K13 "degraded base`,
 		"K13 (degraded-base boots clean — the incident-class regression) must be present")
+	// K16 (2026-12-28 sidecar cgroup canary): the sidecar's board
+	// resource-pressure reporter must read the WORKSPACE container's
+	// memory via the control socket, compared against the workspace
+	// container's own memory.max — never a non-zero-only check.
+	require.Contains(t, src, `pass K16 "sidecar resource-pressure reads the workspace cgroup`,
+		"K16 (sidecar resource-pressure reads real workspace memory) must be present")
+	for _, want := range []string{
+		`grep '"source":"control_socket"'`,
+		`WS_MAX_OK=$([ "$K16_LIMIT" = "$WS_MAX" ] && echo yes || echo no)`,
+		`[ "${K16_UNREADABLE:-0}" -eq 0 ]`,
+	} {
+		require.Contains(t, src, want, "K16 assertion dropped: %s", want)
+	}
 }
 
 // K15 (the 2026-12-27 canary): the single-container→sidecar flip over a

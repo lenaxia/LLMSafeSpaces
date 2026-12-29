@@ -25,6 +25,9 @@
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
 #      event system, server password) is present
+#   K16 the 2026-12-28 canary: the sidecar's board resource-pressure
+#      reporter reads the WORKSPACE container's memory via the control
+#      socket (never its own cgroup / node meminfo)
 #   K15 the 2026-12-27 canary: a PVC created in SINGLE-CONTAINER mode
 #      (uid-1000 agentd state) flipped to sidecar mode boots with the
 #      session authority routed and no EACCES; flipping back (D6.1) leaves
@@ -483,6 +486,47 @@ if printf '%s' "$HELLO" | grep -q '"supervisor":"supervise-opencode"'; then
   pass K4 "hello over 127.0.0.1:4099 answered: $(printf '%s' "$HELLO" | head -c 80)"
 else
   fail K4 "socket hello got: $HELLO"
+fi
+
+# --- K16: sidecar resource-pressure reads the WORKSPACE's memory -----------
+# The 2026-12-28 canary (0.44.80 sidecar re-flip): the sidecar's board
+# pressure reporter was never started, and its local memory seams read
+# the SIDECAR's own cgroup (no limit → node meminfo). Proof on a real
+# kubelet: the reporter's first-sample log line (memory_source.go /
+# board_pressure.go logBoardPressureSourceTransition) names
+# source=control_socket and carries the WORKSPACE container's memory.max
+# as mem_limit_bytes with a non-zero mem_avail_bytes (a boot-window
+# blind line — the supervisor not yet listening — may precede it and is
+# skipped; the recovery line carries the numbers); the socket's metrics carry the reclaim credit field; and the misleading
+# "memory.current unreadable" boot warning is gone. The reporter samples
+# every 30s (first tick at +30s) — bounded wait 120s.
+WS_MAX=$(kubectl -n "$NS" exec "$POD" -c workspace -- cat /sys/fs/cgroup/memory.max 2>/dev/null | tr -d '[:space:]' || echo "?")
+K16_LINE=""
+for i in $(seq 1 24); do
+  K16_LINE=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null \
+    | grep '"msg":"board: resource-pressure memory source' | grep '"source":"control_socket"' \
+    | grep -v '"mem_source_unavailable":true' | tail -1 || true)
+  [ -n "$K16_LINE" ] && break
+  sleep 5
+done
+K16_LIMIT=$(printf '%s' "$K16_LINE" | jq -r '.mem_limit_bytes // 0' 2>/dev/null || echo 0)
+K16_AVAIL=$(printf '%s' "$K16_LINE" | jq -r '.mem_avail_bytes // 0' 2>/dev/null || echo 0)
+K16_BLIND=$(printf '%s' "$K16_LINE" | jq -r '.mem_source_unavailable // false' 2>/dev/null || echo "?")
+K16_METRICS=$(socket_json 16 metrics)
+K16_HAS_RECL=$(printf '%s' "$K16_METRICS" | jq -r '.result.cgroup | has("memory_reclaimable_file_bytes")' 2>/dev/null || echo false)
+K16_UNREADABLE=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep -c 'memory.current unreadable' || true)
+if [ "$WS_MAX" = "max" ]; then
+  # An unlimited workspace container: the single-container fallback
+  # (node meminfo) is the documented semantics — real, non-zero memory.
+  WS_MAX_OK=$([ "${K16_LIMIT:-0}" -gt 0 ] 2>/dev/null && echo yes || echo no)
+else
+  WS_MAX_OK=$([ "$K16_LIMIT" = "$WS_MAX" ] && echo yes || echo no)
+fi
+if [ -n "$K16_LINE" ] && [ "$WS_MAX_OK" = "yes" ] && [ "${K16_AVAIL:-0}" -gt 0 ] 2>/dev/null \
+   && [ "$K16_BLIND" = "false" ] && [ "$K16_HAS_RECL" = "true" ] && [ "${K16_UNREADABLE:-0}" -eq 0 ]; then
+  pass K16 "sidecar resource-pressure reads the workspace cgroup via the control socket: limit=$K16_LIMIT (workspace memory.max=$WS_MAX) avail=$K16_AVAIL, reclaim field present, no 'memory.current unreadable'"
+else
+  fail K16 "line=[$(printf '%s' "$K16_LINE" | head -c 300)] limit=$K16_LIMIT ws_max=$WS_MAX avail=$K16_AVAIL blind=$K16_BLIND reclaim_field=$K16_HAS_RECL unreadable_lines=$K16_UNREADABLE"
 fi
 
 # --- K5: child crash → respawn + marker --------------------------------------

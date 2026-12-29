@@ -68,8 +68,13 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           MaxWait,          \* EngineConfig.EventWaitMax (default 24h) in ticks
           EventWaitHold,    \* the hold is armed (FALSE = the pre-fix ladder:
                             \* NEG_EventWaitNoHold)
-          EventWaitBounded  \* the hold honors MaxWait  (FALSE = an unbounded
+          EventWaitBounded, \* the hold honors MaxWait  (FALSE = an unbounded
                             \* hold: NEG_EventWaitUnbounded)
+          \* --- the 2026-12-28 blind memory source (IC-MB) ---------------
+          BlindSourceDefers \* a blind reporter's sample DEFERS admission
+                            \* (FALSE = the pre-fix silence: a sample with no
+                            \* memory figures read as an open guard -
+                            \* NEG_BlindSourceAdmits)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -96,6 +101,15 @@ VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                        \* past the engine's start dwell). Admission is
                        \* deferred AND the lease clock is frozen while it
                        \* holds (pkg/board/pressure_hold.go).
+          \* --- the 2026-12-28 blind memory source state (IC-MB) ---------
+          memBlind,    \* the workspace's pressure reporter CANNOT READ the
+                       \* workspace's memory (agentd memory_source.go: the
+                       \* sidecar's control-socket source down, or no
+                       \* cgroup/meminfo) - its samples carry
+                       \* mem_source_unavailable. The 0.44.80 canary:
+                       \* the sidecar read its OWN cgroup (or pushed
+                       \* nothing) and the board admitted unbounded
+                       \* spawns into a pod it could not see.
           \* --- the 2026-12-27 typed event-wait state (IC-EW) ------------
           waitUntil,   \* the declared event-wait's deadline (now + MaxWait at
                        \* board_wait{waitOn:event}); 0 = no event-wait. The
@@ -107,7 +121,7 @@ VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
 
 vars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           slotInUse, suspended, suspByHeuristic, sessGone, working, pressured,
-          waitUntil, escalated >>
+          memBlind, waitUntil, escalated >>
 
 Story == 1..NStories
 Worker == 1..NWorkers
@@ -176,6 +190,15 @@ WaitExpired(s)  == WaitDeclared(s) /\ ~WaitActive(s)
 Sheltered(s) == /\ EventWaitHold
                 /\ IF EventWaitBounded THEN WaitActive(s) ELSE WaitDeclared(s)
 
+\* --- spawn admission (pkg/board/admission.go admissionDeferred) ----------
+\* Every claim mint is gated on the admission verdict: the debounced
+\* backpressure state (2026-12-27) OR - 2026-12-28 - a BLIND memory source
+\* (sampleAdmissionVerdict: PressureSample.MemoryDeferred() folds
+\* mem_source_unavailable in; the raw verdict, no debounce). With
+\* BlindSourceDefers = FALSE the blind sample reads open - the pre-fix
+\* shape NEG_BlindSourceAdmits pins.
+AdmissionGated == pressured \/ (BlindSourceDefers /\ memBlind)
+
 -----------------------------------------------------------------------------
 
 Init == /\ stage      = [s \in Story |-> "backlog"]
@@ -192,6 +215,7 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
         /\ sessGone   = [s \in Story |-> FALSE]
         /\ working    = [s \in Story |-> FALSE]
         /\ pressured  = FALSE
+        /\ memBlind   = FALSE
         /\ waitUntil  = [s \in Story |-> 0]
         /\ escalated  = [s \in Story |-> FALSE]
 
@@ -201,7 +225,7 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
 \* mint consumes one slot. The engine is down while suspended (the pod
 \* is deleted): every engine action is gated on ~suspended.
 EngineClaim == /\ ~suspended
-               /\ ~pressured   \* admission deferral (2026-12-27): no mint under backpressure
+               /\ ~AdmissionGated   \* admission deferral: no mint under backpressure (2026-12-27) or blind (2026-12-28)
                /\ \E w \in Worker :
                     LET ready == {s \in Story : Ready(s)}
                     IN /\ ready # {}
@@ -217,7 +241,7 @@ EngineClaim == /\ ~suspended
                              /\ slotInUse' = slotInUse + 1
                              /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                              /\ working' = [working EXCEPT ![s] = FALSE]
-                             /\ UNCHANGED << pressured, crit, evidence, cooldown, now,
+                             /\ UNCHANGED << pressured, memBlind, crit, evidence, cooldown, now,
                                              suspended, suspByHeuristic, waitUntil, escalated >>
 
 \* A dead holder session cannot act: the lease persists but the SESSION
@@ -229,7 +253,7 @@ Heartbeat(s, w) == /\ ~suspended
                    /\ claim[s].holder = w
                    /\ claim[s].role = "implementer"
                    /\ claim' = [claim EXCEPT ![s] = [@ EXCEPT !.expiry = now + LeaseTime]]
-                   /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now, nextToken,
+                   /\ UNCHANGED << pressured, memBlind, stage, attempts, cooldown, crit, evidence, now, nextToken,
                                    slotInUse, sessGone, suspended, suspByHeuristic, working,
                                    waitUntil, escalated >>
 
@@ -249,7 +273,7 @@ ToReview(s, w) == /\ ~suspended
                   \* any worker-anchored advance clears the wait (stage.go)
                   /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                   /\ escalated' = [escalated EXCEPT ![s] = FALSE]
-                  /\ UNCHANGED << pressured, attempts, cooldown, crit, evidence, now, nextToken,
+                  /\ UNCHANGED << pressured, memBlind, attempts, cooldown, crit, evidence, now, nextToken,
                                   suspended, suspByHeuristic >>
 
 \* The reviewer claim mints a session too - but it is NOT a slot member
@@ -260,7 +284,7 @@ ToReview(s, w) == /\ ~suspended
 \* arithmetic (composable - the fleet counter is a different cell).
 \* The mint is therefore UNGATED by slotInUse and consumes no slot.
 ReviewerClaim(s, w) == /\ ~suspended
-                       /\ ~pressured   \* admission deferral (2026-12-27)
+                       /\ ~AdmissionGated   \* admission deferral (2026-12-27/28)
                        /\ stage[s] = "in_review"
                        /\ IsNoClaim(claim[s])
                        /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
@@ -269,7 +293,7 @@ ReviewerClaim(s, w) == /\ ~suspended
                                                          expiry |-> now + LeaseTime]]
                        /\ nextToken' = nextToken + 1
                        /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                       /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now,
+                       /\ UNCHANGED << pressured, memBlind, stage, attempts, cooldown, crit, evidence, now,
                                        slotInUse, suspended, suspByHeuristic, working,
                                        waitUntil, escalated >>
 
@@ -282,7 +306,7 @@ CheckCriterion(s, c, w) == /\ ~suspended
                            /\ claim[s].holder = w
                            /\ claim[s].role = "reviewer"
                            /\ crit' = [crit EXCEPT ![s] = [@ EXCEPT ![c] = TRUE]]
-                           /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, evidence, now, nextToken,
+                           /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, evidence, now, nextToken,
                                            slotInUse, sessGone, suspended, suspByHeuristic, working,
                                            waitUntil, escalated >>
 
@@ -293,7 +317,7 @@ AttachEvidence(s, w) == /\ ~suspended
                         /\ claim[s].holder = w
                         /\ claim[s].role = "reviewer"
                         /\ evidence' = [evidence EXCEPT ![s] = TRUE]
-                        /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, now, nextToken,
+                        /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, now, nextToken,
                                         slotInUse, sessGone, suspended, suspByHeuristic, working,
                                         waitUntil, escalated >>
 
@@ -311,7 +335,7 @@ Approve(s, w) == /\ ~suspended
                  /\ stage' = [stage EXCEPT ![s] = "done"]
                  /\ claim' = [claim EXCEPT ![s] = NoClaim]
                  /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-                 /\ UNCHANGED << pressured, attempts, cooldown, crit, evidence, now, nextToken,
+                 /\ UNCHANGED << pressured, memBlind, attempts, cooldown, crit, evidence, now, nextToken,
                                  slotInUse, suspended, suspByHeuristic, working,
                                  waitUntil, escalated >>
 
@@ -325,7 +349,7 @@ Approve(s, w) == /\ ~suspended
 \* (the round-6 review finding, measured). The re-claim is ALSO a mint:
 \* the slot gate applies and a slot is consumed.
 Reclaim(s, w) == /\ ~suspended
-               /\ ~pressured   \* admission deferral (2026-12-27)
+               /\ ~AdmissionGated   \* admission deferral (2026-12-27/28)
                /\ slotInUse < WorkerSlots
                /\ stage[s] = "in_progress"
                /\ IsNoClaim(claim[s])
@@ -340,7 +364,7 @@ Reclaim(s, w) == /\ ~suspended
                /\ slotInUse' = slotInUse + 1
                /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                /\ working' = [working EXCEPT ![s] = FALSE]
-               /\ UNCHANGED << pressured, stage, cooldown, crit, evidence, now,
+               /\ UNCHANGED << pressured, memBlind, stage, cooldown, crit, evidence, now,
                                suspended, suspByHeuristic, waitUntil, escalated >>
 
 \* Fail: findings embedded, bounce to a fresh implementer; at the cap
@@ -364,7 +388,7 @@ Fail(s, w) == /\ ~suspended
                       /\ cooldown' = cooldown
               /\ claim'    = [claim EXCEPT ![s] = NoClaim]
               /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
-              /\ UNCHANGED << pressured, attempts, crit, evidence, now, nextToken,
+              /\ UNCHANGED << pressured, memBlind, attempts, crit, evidence, now, nextToken,
                               slotInUse, suspended, suspByHeuristic, working,
                               waitUntil, escalated >>
 
@@ -378,7 +402,7 @@ Rearm(s) == /\ ~suspended
             /\ stage'    = [stage EXCEPT ![s] = "backlog"]
             /\ attempts' = [attempts EXCEPT ![s] = 0]
             /\ cooldown' = [cooldown EXCEPT ![s] = 0]
-            /\ UNCHANGED << pressured, claim, crit, evidence, now, nextToken,
+            /\ UNCHANGED << pressured, memBlind, claim, crit, evidence, now, nextToken,
                             slotInUse, sessGone, suspended, suspByHeuristic, working,
                             waitUntil, escalated >>
 
@@ -434,7 +458,7 @@ Tick == /\ ~suspended
         /\ sessGone' = [s \in Story |-> IF Cleared(s) THEN FALSE ELSE sessGone[s]]
         /\ working'  = [s \in Story |-> IF Cleared(s) THEN FALSE ELSE working[s]]
         /\ waitUntil' = [s \in Story |-> IF Cleared(s) THEN 0 ELSE waitUntil[s]]
-        /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, nextToken,
+        /\ UNCHANGED << pressured, memBlind, stage, attempts, cooldown, crit, evidence, nextToken,
                         suspended, suspByHeuristic, escalated >>
 
 \* --- the 2026-12-15 machinery: kill / suspend / resume-reconcile ---------
@@ -451,7 +475,7 @@ RefreshKill == /\ \E s \in Story : ~IsNoClaim(claim[s]) /\ ~sessGone[s]
                \* a dead session emits nothing: it is not working
                /\ working' = [s \in Story |-> IF ~IsNoClaim(claim[s])
                                              THEN FALSE ELSE working[s]]
-               /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+               /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                slotInUse, suspended, suspByHeuristic, waitUntil, escalated >>
 
 \* The idle-suspend heuristic - WITH THE BOARD-STATE VETO (IC-SG3). The
@@ -466,6 +490,7 @@ SuspendIdle == /\ ~suspended
                /\ suspended' = TRUE
                /\ suspByHeuristic' = TRUE
                /\ pressured' = FALSE   \* the pod is gone: its sample goes stale (silence heals)
+               /\ memBlind' = FALSE    \* likewise (the engine is down; no mint either way)
                /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                slotInUse, sessGone, working, waitUntil, escalated >>
 
@@ -479,6 +504,7 @@ SuspendExternal == /\ ~suspended
                    /\ suspended' = TRUE
                    /\ suspByHeuristic' = FALSE
                    /\ pressured' = FALSE   \* the pod is gone: its sample goes stale (silence heals)
+                   /\ memBlind' = FALSE    \* likewise (the engine is down; no mint either way)
                    /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                    slotInUse, sessGone, working, waitUntil, escalated >>
 
@@ -512,7 +538,7 @@ Resume == /\ suspended
                 \* a reaped claim's wait and owner question die with it (resume_reconcile.go)
                 /\ waitUntil' = [s \in Story |-> IF s \in reaped THEN 0 ELSE waitUntil[s]]
                 /\ escalated' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE escalated[s]]
-                /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now, nextToken,
+                /\ UNCHANGED << pressured, memBlind, stage, attempts, cooldown, crit, evidence, now, nextToken,
                                 working >>
 
 \* --- the 2026-12-27 machinery: session activity / the wedge verdict -----
@@ -527,7 +553,7 @@ WorkerActivity(s) == /\ ~suspended
                      /\ ~IsNoClaim(claim[s])
                      /\ claim[s].role = "implementer"
                      /\ working' = [working EXCEPT ![s] = ~@]
-                     /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                     /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                      nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
                                      waitUntil, escalated >>
 
@@ -557,7 +583,7 @@ Wedge(s) == /\ ~suspended
             /\ sessGone'  = [sessGone EXCEPT ![s] = FALSE]
             /\ working'   = [working EXCEPT ![s] = FALSE]
             /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
-            /\ UNCHANGED << pressured, attempts, crit, evidence, now, nextToken,
+            /\ UNCHANGED << pressured, memBlind, attempts, crit, evidence, now, nextToken,
                             suspended, suspByHeuristic, escalated >>
 
 \* --- the 2026-12-27 machinery: board backpressure ------------------------
@@ -568,14 +594,33 @@ Wedge(s) == /\ ~suspended
 PressureStart == /\ ~suspended
                  /\ ~pressured
                  /\ pressured' = TRUE
-                 /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                 /\ UNCHANGED << memBlind, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                  slotInUse, suspended, suspByHeuristic, sessGone, working,
                                  waitUntil, escalated >>
 PressureClear == /\ pressured
                  /\ pressured' = FALSE
-                 /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                 /\ UNCHANGED << memBlind, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                  slotInUse, suspended, suspByHeuristic, sessGone, working,
                                  waitUntil, escalated >>
+
+\* --- the 2026-12-28 machinery: the blind memory source (IC-MB) ------------
+
+\* The environment: the reporter loses / regains its memory source (the
+\* sidecar's supervisor stops / starts answering the control socket's
+\* metrics; the boot window before it listens). Only a running pod
+\* reports. Independent of the debounced pressure state: a blind
+\* reporter has no figures to latch on.
+MemSourceLost == /\ ~suspended
+                 /\ ~memBlind
+                 /\ memBlind' = TRUE
+                 /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                                 nextToken, slotInUse, suspended, suspByHeuristic, sessGone,
+                                 working, waitUntil, escalated >>
+MemSourceRestored == /\ memBlind
+                     /\ memBlind' = FALSE
+                     /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence,
+                                     now, nextToken, slotInUse, suspended, suspByHeuristic,
+                                     sessGone, working, waitUntil, escalated >>
 
 \* --- the 2026-12-27 machinery: the typed event-wait (IC-EW) ---------------
 
@@ -593,7 +638,7 @@ DeclareEventWait(s, w) == /\ ~suspended
                           /\ ~WaitDeclared(s)
                           /\ waitUntil' = [waitUntil EXCEPT ![s] = now + MaxWait]
                           /\ escalated' = [escalated EXCEPT ![s] = FALSE]
-                          /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                          /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                           nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
                                           working >>
 
@@ -602,7 +647,7 @@ DeclareEventWait(s, w) == /\ ~suspended
 \* worker's next stage move, or the wait broker's resolution).
 EventFires(s) == /\ WaitDeclared(s)
                  /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
-                 /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                 /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                  nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
                                  working, escalated >>
 
@@ -625,7 +670,7 @@ StuckTurn(s) == /\ ~suspended
                 /\ ~Sheltered(s)
                 /\ escalated' = [escalated EXCEPT ![s] = TRUE]
                 /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
-                /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                 nextToken, slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 \* THE MAX-WAIT BOUND (event_wait_hold.go): a lease-due row whose
@@ -643,14 +688,14 @@ WaitExpire(s) == /\ ~suspended
                  /\ ~escalated[s]
                  /\ escalated' = [escalated EXCEPT ![s] = TRUE]
                  /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
-                 /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                 /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                  nextToken, slotInUse, sessGone, suspended, suspByHeuristic, working >>
 
 \* The owner answers the question (keep going): the flag clears, the
 \* claim untouched - the row re-enters the ladder at its next lapse.
 OwnerResolve(s) == /\ escalated[s]
                    /\ escalated' = [escalated EXCEPT ![s] = FALSE]
-                   /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
+                   /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                    nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
                                    working, waitUntil >>
 
@@ -676,6 +721,8 @@ Next == \/ EngineClaim
         \/ Resume
         \/ PressureStart
         \/ PressureClear
+        \/ MemSourceLost
+        \/ MemSourceRestored
 
 \* The story-claim mint surface as 0-arg actions (the ENABLED/fairness
 \* forms - defined after the actions they quantify, as TLA+ requires).
@@ -683,6 +730,7 @@ Next == \/ EngineClaim
 \* not a slot member (#2339 deliverable 3) and does not appear in the
 \* slot-gate surface.
 TheReclaim == \E s \in Story, w \in Worker : Reclaim(s, w)
+TheReviewerClaim == \E s \in Story, w \in Worker : ReviewerClaim(s, w)
 
 -----------------------------------------------------------------------------
 
@@ -696,6 +744,7 @@ TypeOK == /\ stage \in [Story -> Stage]
           /\ sessGone \in [Story -> BOOLEAN]
           /\ working \in [Story -> BOOLEAN]
           /\ pressured \in BOOLEAN
+          /\ memBlind \in BOOLEAN
           /\ waitUntil \in [Story -> Nat]
           /\ escalated \in [Story -> BOOLEAN]
 
@@ -841,6 +890,18 @@ NoMintUnderPressure ==
     pressured => /\ ~ENABLED EngineClaim
                  /\ ~ENABLED TheReclaim
 
+\* IC-MB1 (the 0.44.80 sidecar canary, 2026-12-28): a BLIND memory source
+\* never admits - while the reporter cannot read the workspace's memory,
+\* no claim of any kind (engine claim, re-claim, reviewer claim) is
+\* minted into the workspace. The pre-fix reporter went silent or sent
+\* no memory figures and the guard read OPEN: unbounded spawns into a
+\* pod the board could not see (the OOM busy-forever class, #2596).
+\* Born-red: NEG_BlindSourceAdmits (BlindSourceDefers = FALSE).
+NoMintWhileMemoryBlind ==
+    memBlind => /\ ~ENABLED EngineClaim
+                /\ ~ENABLED TheReclaim
+                /\ ~ENABLED TheReviewerClaim
+
 \* --- the 2026-12-27 invariants (the typed event-wait class, IC-EW) -------
 
 \* IC-EW0 (well-formedness): a declared wait and an owner question live
@@ -917,15 +978,30 @@ EventWaitAgingResumes == \A s \in Story :
 \* (The mint-surface wrapper TheReclaim below is the SAME operator the
 \* slot-gate invariant uses - one surface, one arithmetic.)
 
+\* (2026-12-28, IC-MB: the promise also assumes the memory source is lost
+\* only FINITELY often - ~[]<><<MemSourceLost>>_vars. Checker-forced: a
+\* source flapping forever, interleaved with the pressure flicker, keeps
+\* admission closed in every state (blind whenever unpressured, pressured
+\* whenever seeing) - and a reporter that never stays sighted SHOULD
+\* defer forever: fail loud, never admit blind. The liveness promise is
+\* made for an environment whose memory source eventually stays up.)
 ResumeUnstarves ==
     /\ WF_vars(Resume)
     /\ WF_vars(PressureClear)
+    /\ WF_vars(MemSourceRestored)
+    /\ ~[]<><<MemSourceLost>>_vars
     /\ SF_vars(EngineClaim)
     /\ SF_vars(TheReclaim)
     => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
 
+\* (2026-12-28: MemSourceRestored is weak-fair - a blind interval ends;
+\* production: the supervisor answers again, or the pod dies and the
+\* sample goes stale. A PERMANENTLY blind workspace defers forever by
+\* design - fail loud, never admit blind - which the liveness property
+\* does not, and must not, promise past.)
 Fairness == /\ WF_vars(Resume)
             /\ WF_vars(PressureClear)
+            /\ WF_vars(MemSourceRestored)
             /\ SF_vars(EngineClaim)
             /\ SF_vars(TheReclaim)
 
