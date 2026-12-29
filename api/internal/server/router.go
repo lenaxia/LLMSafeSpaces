@@ -2175,6 +2175,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
