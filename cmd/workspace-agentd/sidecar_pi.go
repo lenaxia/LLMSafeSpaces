@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -50,6 +51,24 @@ func sidecarPiAgentDir() string {
 		return d
 	}
 	return piAgentDirDefault
+}
+
+// piAgentFilePath is the PLATFORM-side coordinate (reads and marker
+// writes) of one pi config file (tsk-scenic-factory-loses): the render
+// TARGET when the symlink farm is armed, the agent-dir path otherwise
+// (flat / single-container). /pi-agent is the world-writable sticky
+// emptyDir and its entries are symlinks owned by the uid-1000
+// supervisor; fs.protected_symlinks=1 refuses every other uid
+// (the uid-2000 sidecar) the follow — EACCES on open, and the sticky
+// bit refuses the unlink/rename too. The links serve pi alone;
+// agentd addresses the targets directly. No new reach: the target dir
+// is the sidecar's own (2770+sticky, gid 1000) — the same files its
+// ConfigWriter already renders.
+func piAgentFilePath(name string) string {
+	if target := agentConfigTargetDirFromEnv(); target != "" {
+		return filepath.Join(target, name)
+	}
+	return filepath.Join(sidecarPiAgentDir(), name)
 }
 
 // ensureBootPiConfig is the pi twin of ensureBootAgentConfig: S3's
