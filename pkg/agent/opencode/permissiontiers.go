@@ -4,6 +4,8 @@
 package opencode
 
 import (
+	"crypto/sha1" //nolint:gosec // G505: opencode snapshot-key reproduction (dataDirAncestorSnapshotKeys)
+	"encoding/hex"
 	"regexp"
 	"sort"
 	"strings"
@@ -261,9 +263,21 @@ const opencodeDataDirDeny = opencodeDataDir + "/*"
 // those files, and the substring tripwire "*/workspace/.local/opencode/**"
 // denied every such `cat`/`tail` with permission.rejected — agents read
 // it as "shell revoked" and stopped.
+//
+// snapshot/ (tsk-rainy-gondola-exhales): opencode's per-project,
+// per-worktree snapshot git dirs — <data>/snapshot/<projectID>/
+// <sha1(worktree realpath)> (v2.5.1 packages/core/src/snapshot.ts;
+// the same key on the V1 floor 1.18.35; layout proven against the real
+// binary by pkg/ocstorage's integration leg). They hold the agent's own
+// worktree content and are the data dir's largest consumer (2.x never
+// prunes them), so the agent must be able to inspect them (du, ls, git
+// --git-dir … count-objects). Repos keyed by an ANCESTOR of the data
+// dir would hold the data dir's own bytes and stay denied
+// (dataDirAncestorSnapshotKeys).
 var shellCarveOuts = map[string][]string{
 	opencodeDataDirDeny: {
 		opencodeDataDir + "/shell/*",
+		opencodeDataDir + "/snapshot/*",
 		opencodeDataDir + "/tool-output/*",
 	},
 }
@@ -286,11 +300,45 @@ var shellCarveOuts = map[string][]string{
 // Everything else under the data dir (log/, blobs/, snapshot/, …) stays
 // covered by the directory deny for any command that does not also name
 // a carve-out path.
+//
+// Two path-shape guards ride the same list (tsk-rainy-gondola-exhales,
+// added with the snapshot/ carve-out):
+//   - ".." — any parent traversal inside the data dir. The infix
+//     credential names already catch "shell/../auth.json"; this denies
+//     traversal to ANY sibling (log/, repos/, a future store) and the
+//     traversal half of glob tricks ("snapshot/../a*"). Cost: a command
+//     that names a carve-out path AND contains ".." anywhere later
+//     (`cat …/shell/x.out; cd ..`) is denied — rare and conservative.
+//   - the snapshot repos keyed by an ancestor of the data dir
+//     (dataDirAncestorSnapshotKeys): a git repo rooted at /, /workspace,
+//     /workspace/.local or the data dir itself would snapshot auth.json
+//     and opencode.db into git objects under the carved subtree.
+//
+// RESIDUAL (string gate, documented, not solved): shell glob characters
+// cannot be matched literally by the rule grammar (* and ? are
+// wildcards), so a command that names a carve-out path AND a globbed
+// credential name in the data dir root (`…/shell/x …/opencode/auth.js?`)
+// is not caught here. The external_directory plane and the credential
+// files' own modes remain the load-bearing boundary — unchanged since
+// #2574.
 var shellCarvedCredentialFiles = map[string][]string{
-	opencodeDataDirDeny: {
+	opencodeDataDirDeny: append([]string{
 		"auth.json",
 		"opencode*.db",
-	},
+		"..",
+	}, dataDirAncestorSnapshotKeys()...),
+}
+
+// dataDirAncestorSnapshotKeys are the snapshot repo names (opencode's
+// Hash.fast = sha1 hex of the worktree realpath) of every ancestor of
+// the pod's data dir, data dir included.
+func dataDirAncestorSnapshotKeys() []string {
+	var out []string
+	for _, p := range []string{"/", "/workspace", "/workspace/.local", "/workspace/.local/opencode"} {
+		sum := sha1.Sum([]byte(p)) //nolint:gosec // G401: reproduces opencode's key, not a security use
+		out = append(out, hex.EncodeToString(sum[:]))
+	}
+	return out
 }
 
 // tierRule is one rendered external_directory rule (pattern, action).
