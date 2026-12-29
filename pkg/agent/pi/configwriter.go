@@ -938,7 +938,7 @@ func (w *ConfigWriter) renderLocked() error {
 	// Flat mode only: the farm's writes land in the store's OWN target
 	// dir (created by the store with 0750); the harness dir itself is
 	// never a write coordinate when the farm is armed.
-	if err := os.MkdirAll(w.dir, 0o755); err != nil {
+	if err := os.MkdirAll(w.dir, 0o755); err != nil { //nolint:gosec // G301 above; G703: w.dir is the constructor-fixed harness dir, never request-derived
 		return fmt.Errorf("mkdir %s: %w", w.dir, err)
 	}
 
@@ -1114,7 +1114,7 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 	defer w.mu.Unlock()
 
 	state := agent.ConfigLandedState{Location: w.dir}
-	data, err := os.ReadFile(w.manifestPath())
+	data, err := os.ReadFile(w.manifestPath()) //nolint:gosec // G703: the store's own internal manifest coordinate (fixed name under the store-owned dir)
 	if err != nil {
 		state.Reason = "render manifest absent — no completed render to certify"
 		return state
@@ -1659,7 +1659,7 @@ func (w *ConfigWriter) applyFile(name string, data []byte, action fileAction, pe
 }
 
 func removeIfExists(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) { //nolint:gosec // G703: callers pass render-manifest coordinates under the writer's own dirs
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil

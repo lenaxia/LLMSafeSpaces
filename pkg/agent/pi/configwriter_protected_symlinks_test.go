@@ -63,7 +63,7 @@ func newSidecarFarm(t *testing.T) (w *ConfigWriter, harness, target string) {
 	harness = filepath.Join(dir, "pi-agent")
 	target = filepath.Join(dir, "agent-config", "pi")
 	require.NoError(t, os.MkdirAll(harness, 0o755))
-	require.NoError(t, os.Chmod(harness, 0o1777|os.ModeSetgid))
+	require.NoError(t, os.Chmod(harness, 0o777|os.ModeSticky|os.ModeSetgid))
 	require.Empty(t, EnsureSupervisorLinkFarm(configdelivery.NewStore(harness, target, nil)))
 	return NewConfigWriter(harness, WithConfigStore(configdelivery.NewStore(harness, target, nil))), harness, target
 }
@@ -72,7 +72,8 @@ func newSidecarFarm(t *testing.T) (w *ConfigWriter, harness, target string) {
 // always-on pin: with reads through the harness links refused (the
 // protected_symlinks shape), a complete render is still landed — the
 // check never opens a link. Pre-fix this returned Torn = every
-// written file (the canary's exact statusz line).
+// receipted file (the canary's torn-render failure class; the fixture's
+// receipted set differs from the canary's file list).
 func TestConfigLandedWhereRead_ProtectedSymlinks_ReadsTargets(t *testing.T) {
 	w, harness, _ := newSidecarFarm(t)
 	emulateProtectedSymlinks(t, harness)
