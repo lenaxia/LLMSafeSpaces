@@ -259,6 +259,9 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		// A pod that reached Running+Ready passed its platform boot
 		// phase — this transition's status write is what persists it.
 		r.markBootReady(existingPod, workspace)
+		// The build write's False flip may have conflicted; the pod
+		// mounts its PVC, so never promote with VolumeNotProvisioned=True.
+		r.clearVolumeNotProvisioned(workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseActive
 		workspace.Status.PodName = existingPod.Name
 		workspace.Status.PodNamespace = existingPod.Namespace

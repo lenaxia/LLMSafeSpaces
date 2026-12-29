@@ -1390,6 +1390,12 @@ pinned property (plus `TypeOK`).
   `VolumeNotProvisioned=True` (reason `PVCNameUnset`) and sends back through
   Pending. With the resume layer on, Creating is never entered without a PVC,
   so the build guard is defense in depth (unreachable in the model).
+  Outside the model's abstraction (binding is one step, the Pending timeout
+  is not modelled): `handleResuming` persists the fresh `ResumedAt` stamp
+  before `ensurePVC`, since that stamp anchors the Pending timeout and
+  `ensurePVC`'s unbound-PVC branch writes no status; and the Active
+  promotion re-clears `VolumeNotProvisioned` in case the build write's
+  False flip conflicted.
   `NEG_ResumeNeverProvisions` is the lasso (suspend in Pending → resume →
   Creating → refused, stuttering with admission admitting);
   `NEG_RefusedPodRetriesForever`'s shortest lasso is now the admission-refusal

@@ -40,3 +40,15 @@ Found by the S8 `WorkspaceLifecycle.tla` model (PR #2662); task `tsk-tender-jock
 - TLA+: `ProvisionBeforeBuild` constant; `NoClaimlessBuild` action property and
   `ResumeSucceeds` liveness. `MC_WorkspaceLifecycle` green (1,877 states);
   `NEG_ResumeNeverProvisions` fails on exactly `ResumeSucceeds`.
+
+## Review round 1 (findings on b474952ff)
+
+- `resuming-pvc-anchor-never-persisted`: `handleResuming` now persists a freshly
+  stamped `ResumedAt` before running `ensurePVC` (whose unbound, non-WFFC branch
+  writes no status), so the Pending timeout can age and enter recovery from
+  Resuming. Pin: `TestResuming_ConvergenceWaits_AnchorPersisted`, red without the fix.
+- `volume-not-provisioned-stale-on-active`: the Active promotion also runs
+  `clearVolumeNotProvisioned`, so a 409 on the build write cannot leave an Active
+  workspace with `VolumeNotProvisioned=True`. Pin:
+  `TestCreating_BuildWriteConflict_ActiveClearsVolumeNotProvisioned` (interceptor
+  409s the build write), red without the fix.

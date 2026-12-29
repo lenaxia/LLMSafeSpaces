@@ -234,9 +234,11 @@ func (r *WorkspaceReconciler) handleResuming(ctx context.Context, workspace *v1.
 	// Set the resume anchor so handleCreating can measure end-to-end
 	// resume latency via WorkspaceResumeDurationSeconds. Stamped once per
 	// resume: a PVC convergence below may take several passes.
+	stamped := false
 	if workspace.Status.ResumedAt == nil || (workspace.Status.SuspendedAt != nil && workspace.Status.ResumedAt.Before(workspace.Status.SuspendedAt)) {
 		now := metav1.Now()
 		workspace.Status.ResumedAt = &now
+		stamped = true
 	}
 	// Finding L7 (WorkspaceLifecycle.tla): a workspace suspended while
 	// Pending, before handlePending created its PVC, has no
@@ -245,6 +247,16 @@ func (r *WorkspaceReconciler) handleResuming(ctx context.Context, workspace *v1.
 	// claimName "" and the apiserver refuses the pod on every attempt.
 	// The phase stays Resuming until the PVC exists.
 	if workspace.Status.PVCName == "" {
+		// ResumedAt anchors ensurePVC's Pending timeout; its not-ready
+		// branches (an unbound, non-WaitForFirstConsumer PVC) write no
+		// status, so persist the fresh stamp first or the anchor is ~now
+		// on every pass and the recovery never fires.
+		if stamped {
+			if err := r.Status().Update(ctx, workspace); err != nil {
+				recordStatusUpdateConflictOnError("handleResuming_anchor", err)
+				return ctrl.Result{}, err
+			}
+		}
 		if ready, _, res, err := r.ensurePVC(ctx, workspace); !ready {
 			return res, err
 		}
