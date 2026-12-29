@@ -372,10 +372,10 @@ func TestInferenceRelayFleetGuardFailsRender(t *testing.T) {
 		"fleet + namespace scope without watchNamespaces must fail the render (the Secret-informer residual made install-time loud)")
 	assert.Contains(t, err.Error(), "watchNamespaces",
 		"the failure must be THIS guard (a different guard failing the same values would keep the test green for the wrong reason)")
-	// The two remedies each lift the guard (the cluster-scope case must
-	// also opt OUT of relay-only: the default-on relay-only + cluster
-	// scope combination fails the pre-existing render guard, which is
-	// not this test's subject).
+	// The two remedies each lift the guard, under both relay-only
+	// settings for the cluster-scope case (relay-only + cluster scope
+	// renders since tsk-inky-finch-masks).
 	require.NoError(t, helmTemplateErr(t, "controller:\n  inferenceRelay:\n    enabled: true\n  watchNamespaces: llmsafespaces\n"))
 	require.NoError(t, helmTemplateErr(t, "rbac:\n  scope: cluster\nrelayOnlyKeyDelivery:\n  enabled: false\ncontroller:\n  inferenceRelay:\n    enabled: true\n"))
+	require.NoError(t, helmTemplateErr(t, "rbac:\n  scope: cluster\ncontroller:\n  inferenceRelay:\n    enabled: true\n"))
 }
