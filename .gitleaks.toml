@@ -218,7 +218,8 @@ regexes = [
   # history. Not a real credential.
   '''YOUR_API_KEY''',
   # --- Full-history triage 2026-12-29 (pre-commit full-history scan
-  # reported 14 findings; every one classified as a fixture). Each regex
+  # reported 14 findings, plus 2 more that only CI's pinned 8.21.2 over
+  # all refs reports: 16 in total, every one classified as a fixture). Each regex
   # below is anchored to the exact synthetic value/shape so it cannot
   # mask a real credential elsewhere.
   #
@@ -247,6 +248,14 @@ regexes = [
   # table row — the "secret" is the us-70 e2e script FILENAME under
   # local/ — 3 findings.
   '''^us-70-[a-z0-9-]+\.sh$''',
+  # api/internal/app/imagefactory_provider_chart_test.go:127,174
+  # (e86a292bb, reachable only via the stale branch
+  # feat/if-s3-github-runner; PR #2690 review r0): private-key fires on
+  # the PEM markers around the literal body "fixture" (the Go source
+  # escape `\n`, not real newlines). No key material. A regex, not a
+  # path entry, because the file still exists in the tree — 2 findings
+  # (CI-pinned 8.21.2 only; newer gitleaks does not flag it).
+  '''^-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----$''',
 ]
 
 # Specific commits whose findings are documented false positives.

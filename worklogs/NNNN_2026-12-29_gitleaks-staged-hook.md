@@ -24,6 +24,24 @@ Allowlist: five anchored exact-value/shape regexes plus one path entry
 rationale comment in `.gitleaks.toml`. Each flagged commit was re-scanned
 individually with the new config: 0 findings.
 
+### Review r0: 2 more findings under CI's pinned gitleaks 8.21.2
+
+The reviewer found that CI's pinned 8.21.2, scanning every ref
+(`fetch-depth: 0`), reports 2 findings that the workspace gitleaks does not:
+
+| # | rule | path | commit | class |
+|---|------|------|--------|-------|
+| 2 | private-key | api/internal/app/imagefactory_provider_chart_test.go:127,174 | e86a292bb (only on stale branch `feat/if-s3-github-runner`) | PEM markers around the literal body `fixture`; no key material |
+
+Fixed with an anchored exact-value regex. I did not add a path entry
+because the file is still in the tree, and a path entry would also hide
+any real key added to it later. Validation:
+- `gitleaks-8.21.2 detect --log-opts=--all` (8904 commits): no leaks found.
+- Workspace gitleaks, same scope: no leaks found.
+- 8.21.2 `--no-git` tree scan: no leaks found.
+- Negative control: a real generated RSA key in a file with the same name
+  is still reported (1 leak).
+
 ## Hook / CI
 
 - `make gitleaks` → `gitleaks protect --staged` (pre-commit; seconds).
