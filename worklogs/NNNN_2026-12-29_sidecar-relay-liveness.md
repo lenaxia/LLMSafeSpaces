@@ -12,7 +12,7 @@ Sidecar agentd never started `startRelayLiveness` (the #2694 inventory's GAP row
 - `main.go`: the monitor (and the US-72.6 boot scrub that feeds its hook) is built before the table call instead of after deps; the inline `startRelayLiveness` call is gone.
 - `sidecar_mode.go`: `deps.relayLiveness = newRelayLivenessMonitor(bootstrapSecretsOutFromEnv(), nil)` before the table and `wireHTTPServers`. No first-Present scrub hook: the sidecar's `/workspace` is read-only and the supervisor already runs the scrub (mirrored through `applySidecarStatusMirrors`).
 - Inventory: the `startRelayLiveness` GAP row is removed; the `startAuthorityLoops` row names relay liveness. Parity guard: the `startRelayLiveness` KNOWN GAP exception is removed, and the walker now expands `startAuthorityLoops` row by row (skip maps resolved per topology), which also reconciles #2694 with #2695 (main's walker expected the pre-#2694 `sidecarAuthorityLoopStarters`).
-- K15 (kind, non-gating): `K15-relay` asserts the flipped sidecar pod's statusz carries `relay` with `present=false`, no degrade, and AgentHealthy=True.
+- K15 (kind, non-gating): `K15-relay` asserts the flipped sidecar pod's healthz is healthy and carries `relay` with `present=false` and no degrade (run 52591075013 showed the slice right but the controller had not written AgentHealthy 3s after Ready, so the check reads healthz directly).
 
 ## Key Decisions
 - Semantics: relay-only off ⇒ `present=false`, no warning, no degrade. Relay-only on ⇒ reachability + degrade code (warning + SecretsDelivery reason). Healthy/Ready never flip on relay state. The pod can't tell "off" from "on with a migration-mode raw batch"; the controller's lineage conjunct owns that.

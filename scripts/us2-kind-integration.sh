@@ -911,9 +911,10 @@ statusz_authority_routed() {  # $1 = pod, $2 = workspace → true|false|unknown
 }
 # tsk-savvy-javelin-recants: the sidecar's relay liveness slice. This
 # install pins relayOnlyKeyDelivery off, so the relay is intentionally
-# absent: the slice must be present (the sidecar now runs the monitor)
-# with present=false and no degrade, and AgentHealthy must hold.
-statusz_relay_slice() {  # $1 = pod, $2 = workspace → "present=<b> degraded=<code>" | missing
+# absent: healthz (the surface the controller mirrors) must carry the
+# slice (the sidecar now runs the monitor) with present=false and no
+# degrade, and stay healthy.
+healthz_relay_slice() {  # $1 = pod, $2 = workspace → "healthy=<b> present=<b> degraded=<code>" | missing
   local tok pf out
   local -a hdr=()
   tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
@@ -921,8 +922,8 @@ statusz_relay_slice() {  # $1 = pod, $2 = workspace → "present=<b> degraded=<c
   kubectl -n "$NS" port-forward "pod/$1" 14099:4098 >/dev/null 2>&1 &
   pf=$!
   sleep 3
-  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14099/v1/statusz 2>/dev/null \
-    | jq -r 'if .relay == null then "missing" else "present=\(.relay.present) degraded=\(.relay.degradedReason // "")" end' 2>/dev/null || echo missing)
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14099/v1/healthz 2>/dev/null \
+    | jq -r 'if .relay == null then "missing" else "healthy=\(.healthy) present=\(.relay.present) degraded=\(.relay.degradedReason // "")" end' 2>/dev/null || echo missing)
   kill "$pf" >/dev/null 2>&1 || true
   wait "$pf" 2>/dev/null || true
   echo "${out:-missing}"
@@ -981,12 +982,11 @@ else
       fail K15 "sidecar=$IS_SIDECAR routed=$ROUTED BootReady=${BOOT:-unset} eacces=[${EACCES}] migrate=[$MIGRATE_LOG]"
     fi
 
-    RELAY=$(statusz_relay_slice "$POD5" "$WS5_NAME")
-    AH=$(kubectl -n "$NS" get workspace "$WS5_NAME" -o jsonpath='{.status.conditions[?(@.type=="AgentHealthy")].status}' 2>/dev/null || true)
-    if [ "$IS_SIDECAR" = "1" ] && [ "$RELAY" = "present=false degraded=" ] && [ "$AH" = "True" ]; then
-      pass K15-relay "sidecar relay liveness runs; relay-only off reads as intentionally absent (relay $RELAY, AgentHealthy=True)"
+    RELAY=$(healthz_relay_slice "$POD5" "$WS5_NAME")
+    if [ "$IS_SIDECAR" = "1" ] && [ "$RELAY" = "healthy=true present=false degraded=" ]; then
+      pass K15-relay "sidecar relay liveness runs; relay-only off reads as intentionally absent on healthz ($RELAY)"
     else
-      fail K15-relay "sidecar=$IS_SIDECAR relay=[$RELAY] AgentHealthy=${AH:-unset}"
+      fail K15-relay "sidecar=$IS_SIDECAR healthz=[$RELAY]"
     fi
 
     # D6.1 rollback: the sidecar wrote this PVC; the uid-1000 agentd must

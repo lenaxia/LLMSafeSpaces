@@ -154,8 +154,8 @@ func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
 		`pass K15-rollback`,
 		// tsk-savvy-javelin-recants: the sidecar carries the relay
 		// slice, and relay-only off reads as intentionally absent.
-		`statusz_relay_slice "$POD5" "$WS5_NAME"`,
-		`"$RELAY" = "present=false degraded="`,
+		`healthz_relay_slice "$POD5" "$WS5_NAME"`,
+		`"$RELAY" = "healthy=true present=false degraded="`,
 		`pass K15-relay`,
 	} {
 		require.Contains(t, src, want)
