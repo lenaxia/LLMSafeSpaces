@@ -109,4 +109,4 @@ None.
 - `controller/internal/workspace/suspend_request_test.go`
 - `controller/internal/workspace/suspend_request_lost_update_test.go` (new)
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_suspend-request-clear-cas.md` (new)
+- `worklogs/1574_2026-12-27_suspend-request-clear-cas.md` (new)
