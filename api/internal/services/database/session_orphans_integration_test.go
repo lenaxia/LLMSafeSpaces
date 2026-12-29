@@ -31,6 +31,7 @@ func TestIntegration_SessionOrphans_QuotaExcludesConfirmedRowsOnly(t *testing.T)
 	ws := "ws-s5-" + h.ID()
 	t.Cleanup(func() {
 		_, _ = h.Pool().Exec(context.Background(), `DELETE FROM session_index WHERE workspace_id = $1`, ws)
+		_, _ = h.Pool().Exec(context.Background(), `DELETE FROM session_tombstones WHERE workspace_id = $1`, ws)
 	})
 	old := time.Now().Add(-48 * time.Hour).UTC()
 	insert := func(sid string, count int, parent string) {
@@ -115,10 +116,11 @@ func TestIntegration_SessionOrphans_QuotaExcludesConfirmedRowsOnly(t *testing.T)
 	require.NoError(t, err)
 	require.NotContains(t, st, hist[0])
 
-	// The purge's effects (death mark + tree delete) take the rest to 0.
+	// The purge's effects (the S4 durable tombstone + row removal) take
+	// the rest to 0.
 	for _, id := range hist[1:] {
-		require.NoError(t, svc.MarkSessionIndexDeleted(ctx, ws, id))
-		require.NoError(t, svc.DeleteSessionTree(ctx, ws, id))
+		_, err := svc.TombstoneSessionTree(ctx, ws, id)
+		require.NoError(t, err)
 	}
 	rows, err = svc.ListOrphanedSessions(ctx, ws)
 	require.NoError(t, err)

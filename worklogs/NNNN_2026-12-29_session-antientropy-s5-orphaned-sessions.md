@@ -49,7 +49,7 @@ TLC 1.8.0 (vendored jar), local:
 
 | Config | Result |
 |---|---|
-| `MC_SessionIndexReconcile` | PASS, **368,784 distinct** (1,813,513 generated), unchanged; `models.tsv` untouched |
+| `MC_SessionIndexReconcile` | PASS, **369,044 distinct** (1,821,971 generated) after the rebase onto S4, which is S4's count, unchanged by S5 (pre-S4 it was 368,784, also unchanged); `models.tsv` untouched |
 | `NEG_OrphanWithoutProbe` (new) | rc 12, `Invariant NoLiveOrphaned is violated` |
 | `NEG_ListOnlyReap` | rc 12, `NoLiveReap` |
 | `NEG_ProbeIndeterminateForever` | rc 13, `EventuallyConverges` |

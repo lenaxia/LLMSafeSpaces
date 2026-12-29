@@ -38,7 +38,7 @@ import (
 
 // orphanIndex is the mock session index plus an in-memory orphan store
 // with the SQL's semantics: CountTopLevelSessions counts top-level rows
-// that are not orphaned; DeleteSession removes the row.
+// that are not orphaned; DeleteSession and TombstoneSession remove the row.
 type orphanIndex struct {
 	*mockSessionIndex
 	omu   sync.Mutex
@@ -126,6 +126,21 @@ func (o *orphanIndex) DeleteSession(ctx context.Context, ws, sid string) error {
 	if err := o.mockSessionIndex.DeleteSession(ctx, ws, sid); err != nil {
 		return err
 	}
+	o.removeRow(ws, sid)
+	return nil
+}
+
+// TombstoneSession is the S4 delete commit point (PropagateSessionDeleted):
+// the mock's tombstone + delete recording, then the row really goes.
+func (o *orphanIndex) TombstoneSession(ctx context.Context, ws, sid string) error {
+	if err := o.mockSessionIndex.TombstoneSession(ctx, ws, sid); err != nil {
+		return err
+	}
+	o.removeRow(ws, sid)
+	return nil
+}
+
+func (o *orphanIndex) removeRow(ws, sid string) {
 	o.mu.Lock()
 	kept := o.rows[ws][:0]
 	for _, r := range o.rows[ws] {
@@ -138,7 +153,6 @@ func (o *orphanIndex) DeleteSession(ctx context.Context, ws, sid string) error {
 	o.omu.Lock()
 	delete(o.state, ws+"/"+sid)
 	o.omu.Unlock()
-	return nil
 }
 
 // wire2x is the recorded opencode 2.5.1 by-ID wire: live ids answer the

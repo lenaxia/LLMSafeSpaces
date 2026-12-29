@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration `000074` adds `session_index.orphan_confirmations` and
   `orphaned_at`. The TLA+ model gains the `ProbeKept` knob, the
   `NoLiveOrphaned` invariant, and the `NEG_OrphanWithoutProbe` counterexample
-  regression; the state space is unchanged at 368,784 distinct states.
+  regression; the state space is unchanged (369,044 distinct states, with S4).
 - **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
   + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
   session-index ↔ harness anti-entropy root-cause model for the "Sessions

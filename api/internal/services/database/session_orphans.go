@@ -22,13 +22,18 @@ var _ interfaces.SessionOrphanStore = (*Service)(nil)
 
 // ListSessionOrphanState returns the orphan bookkeeping of every visible
 // row of the workspace that has any (confirmations > 0 or orphaned).
+// Visible: not death-marked and not S4-tombstoned (a tombstoned row a
+// racing writer re-inserted is the pass's hard-clean, never an orphan).
 // Keyed by the harness session id.
 func (s *Service) ListSessionOrphanState(ctx context.Context, workspaceID string) (map[string]types.SessionOrphanState, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT session_id, orphan_confirmations, orphaned_at FROM session_index
 		 WHERE workspace_id = $1
 		   AND deleted_at IS NULL
-		   AND (orphan_confirmations > 0 OR orphaned_at IS NOT NULL)`, workspaceID)
+		   AND (orphan_confirmations > 0 OR orphaned_at IS NOT NULL)
+		   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
+		                   WHERE st.workspace_id = session_index.workspace_id
+		                     AND st.session_id = session_index.session_id)`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +86,7 @@ func (s *Service) ClearSessionOrphan(ctx context.Context, workspaceID, sessionID
 }
 
 // ListOrphanedSessions returns the workspace's orphaned rows (orphaned_at
-// set, not death-marked), oldest confirmation first. The payload is the
+// set, not death-marked, not tombstoned), oldest confirmation first. The payload is the
 // listing's shape: ID is the phrase when minted, InternalID the harness id.
 func (s *Service) ListOrphanedSessions(ctx context.Context, workspaceID string) ([]types.SessionListItem, error) {
 	rows, err := s.DB.QueryContext(ctx,
@@ -93,6 +98,8 @@ func (s *Service) ListOrphanedSessions(ctx context.Context, workspaceID string) 
 		 WHERE si.workspace_id = $1
 		   AND si.deleted_at IS NULL
 		   AND si.orphaned_at IS NOT NULL
+		   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
+		                   WHERE st.workspace_id = si.workspace_id AND st.session_id = si.session_id)
 		 ORDER BY si.orphaned_at ASC, si.session_id ASC`, workspaceID)
 	if err != nil {
 		return nil, err

@@ -37,6 +37,7 @@ func TestIntegrationS5_ElevenRowSnapshot_PassListQuotaPurge(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = th.Pool().Exec(context.Background(), `DELETE FROM session_index WHERE workspace_id = $1`, ws)
+		_, _ = th.Pool().Exec(context.Background(), `DELETE FROM session_tombstones WHERE workspace_id = $1`, ws)
 	})
 
 	db := &database.Service{DB: th.SQLDB()}
@@ -132,6 +133,7 @@ func TestIntegrationS5_LiveListInvisible_NeverOrphaned(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = th.Pool().Exec(context.Background(), `DELETE FROM session_index WHERE workspace_id = $1`, ws)
+		_, _ = th.Pool().Exec(context.Background(), `DELETE FROM session_tombstones WHERE workspace_id = $1`, ws)
 	})
 	db := &database.Service{DB: th.SQLDB()}
 	idx := sessionindex.New(db, nil)
