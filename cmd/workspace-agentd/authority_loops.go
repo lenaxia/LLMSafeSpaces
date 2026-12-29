@@ -135,9 +135,8 @@ var authorityLoopTable = []authorityLoop{
 }
 
 // startAuthorityLoops arms every authorityLoopTable row for topo, in
-// order, and returns the names of the rows it ran (for the wiring tests).
-func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, topo agentdTopology, s authorityLoopStarters) []string {
-	var started []string
+// order.
+func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, topo agentdTopology, s authorityLoopStarters) {
 	for _, l := range authorityLoopTable {
 		if _, skipped := l.skip[topo]; skipped {
 			continue
@@ -146,7 +145,5 @@ func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client 
 			continue
 		}
 		l.start(ctx, a, client, s)
-		started = append(started, l.name)
 	}
-	return started
 }

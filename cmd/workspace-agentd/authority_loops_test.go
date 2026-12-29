@@ -103,14 +103,37 @@ func TestProductionAuthorityLoopStarters_AllWired(t *testing.T) {
 func TestAuthorityLoopsCallSitesPinned(t *testing.T) {
 	src, err := os.ReadFile("authority_loops.go")
 	require.NoError(t, err)
-	require.Contains(t, string(src), "publisher: startBoardPresencePublisher,",
-		"the production starter set must wire the REAL presence publisher, not a no-op")
+	// Every production field is pinned to its REAL starter: a no-op swap
+	// of any one passes the injected-starter tests and silently disarms
+	// that loop (the #2688 P0 class).
+	for _, line := range []string{
+		"reseed: startStateAuthorityReseed,",
+		"go runSessionStateWatchdog(ctx, ws, a, d)",
+		"publisher: startBoardPresencePublisher,",
+		"startHarnessZombieSweeper(ctx, c)",
+		"zombieArmed: func() bool { return harnessZombieSweepArmed(os.Getenv) },",
+	} {
+		require.Contains(t, productionStartersSource(t, string(src)), line,
+			"productionAuthorityLoopStarters must wire the REAL starter, not a no-op")
+	}
 
 	require.Contains(t, entryFuncBody(t, "main.go", "main"),
 		"startAuthorityLoops(bgCtx, stateAuthority, client, topologySingleContainer, productionAuthorityLoopStarters)")
 	require.Contains(t, entryFuncBody(t, "sidecar_mode.go", "runSidecarCommand"),
 		"startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)",
 		"runSidecarCommand must arm the authority loops (incl. the board presence publisher) — the 2026-12-29 P0 was exactly this call missing")
+}
+
+// productionStartersSource returns the productionAuthorityLoopStarters
+// literal only, so a pinned line elsewhere in the file can't satisfy it.
+func productionStartersSource(t *testing.T, src string) string {
+	t.Helper()
+	start := strings.Index(src, "var productionAuthorityLoopStarters = authorityLoopStarters{")
+	require.GreaterOrEqual(t, start, 0, "productionAuthorityLoopStarters not found")
+	rest := src[start:]
+	end := strings.Index(rest, "\n}\n")
+	require.Greater(t, end, 0)
+	return rest[:end]
 }
 
 // entryFuncBody returns the source of func name in file (up to the next
