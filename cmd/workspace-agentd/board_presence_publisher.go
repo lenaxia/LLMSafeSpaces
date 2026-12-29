@@ -28,8 +28,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -83,33 +81,17 @@ type presenceWireRow struct {
 	Harness       string     `json:"harness"`
 }
 
-// presenceWireChannel is the heartbeat member. BootID/UptimeSeconds
-// identify THIS agentd process (board.PresenceChannelIn; migration
-// 000074): the board's chain reconcile honors a session's row as
-// liveness evidence only while the process that published it is still
-// the live channel and booted before the claim was minted.
+// presenceWireChannel is the heartbeat member. The harness generation
+// fields (board.PresenceChannelIn; migration 000074) identify the
+// supervised child run this publisher is attached to: the board's
+// chain reconcile honors a session's row as liveness evidence only
+// while that generation is still the live channel generation and it
+// started before the claim was minted (presence_generation.go).
 type presenceWireChannel struct {
-	AgentdInstance    string `json:"agentdInstance"`
-	SessionsPublished int    `json:"sessionsPublished"`
-	BootID            string `json:"bootId,omitempty"`
-	UptimeSeconds     *int64 `json:"uptimeSeconds,omitempty"`
-}
-
-// agentdBootID / agentdBootedAt are the process boot epoch, fixed at
-// package init (both agentd modes run this package in one process; a
-// restart of any kind mints a new id). The hostname is NOT a boot id:
-// it survives a container restart in the same pod.
-var (
-	agentdBootID   = newAgentdBootID()
-	agentdBootedAt = time.Now()
-)
-
-func newAgentdBootID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 36)
-	}
-	return hex.EncodeToString(b[:])
+	AgentdInstance                 string `json:"agentdInstance"`
+	SessionsPublished              int    `json:"sessionsPublished"`
+	HarnessGeneration              string `json:"harnessGeneration,omitempty"`
+	HarnessGenerationUptimeSeconds *int64 `json:"harnessGenerationUptimeSeconds,omitempty"`
 }
 
 // presenceWireBody is one POST's payload.
@@ -209,9 +191,14 @@ func (s *platformPresenceSink) post(ctx context.Context, rows []presenceWireRow,
 	if rows != nil {
 		channel.AgentdInstance = s.instance
 	}
-	channel.BootID = agentdBootID
-	uptime := int64(time.Since(agentdBootedAt).Seconds())
-	channel.UptimeSeconds = &uptime
+	if id, startedAt, ok := presenceGeneration.snapshot(); ok {
+		age := int64(time.Since(startedAt).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		channel.HarnessGeneration = id
+		channel.HarnessGenerationUptimeSeconds = &age
+	}
 	saToken, err := s.resolveToken()
 	if err != nil {
 		return fmt.Errorf("presence sink: token read: %w", err)

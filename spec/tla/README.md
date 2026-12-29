@@ -235,6 +235,26 @@ the whole chain:
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
   TLC can check the hold.
+  **Scope note (2026-12-29, #2717): the same-generation leg is NOT modeled
+  either.** Production also holds a claim whose session has a non-dead
+  presence row published under the harness generation (one run of the
+  supervised opencode/pi child) that is still the workspace's live channel
+  generation, when that generation started at or before the claim mint
+  (migration `000074`). This is how an idle agentd-spawned worker with no
+  declared wait survives: such workers are never in the wsstate ACTIVE set.
+  The model's `sessGone` already reads as "the process that hosted the claim
+  is gone". In production that is a generation change, which this leg treats
+  as no evidence, so the model's `Resume` reaps exactly the claims the leg
+  stops holding. The divergence is the interval while the generation is live
+  and the session idle. There, production holds and the model has no state
+  to express it. Unlike the event-wait hold there is no max-wait clock: the
+  hold lasts exactly as long as the evidence (the child keeps running and
+  the channel keeps beating), with the lease TTL and the quiet-wake ladder
+  owning the episode meanwhile. Pinned by the PG integration tests
+  `TestResumeReconcile_SameGenerationIdleWorkerHeld_RefreshKilledReaped`,
+  `TestResumeReconcile_SameGeneration_InGenerationReseedDoesNotVouch` and
+  `TestResumeReconcile_SameGenerationLeg_DegradedShapesAreNoEvidence`. The
+  same `sessGone` split would let TLC check it.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will

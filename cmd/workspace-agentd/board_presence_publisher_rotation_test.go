@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -113,12 +114,12 @@ func TestPlatformPresenceSink_PresenceRowsRideRotation(t *testing.T) {
 	}
 }
 
-// TestPlatformPresenceSink_BootEpochOnEveryPost pins the boot-epoch
-// fields (migration 000074, tsk-olive-drifter-verifies): both the
-// channel beat and the rows post carry this process's boot id and
-// uptime, and the id is stable across posts from one process — the
-// board's same-boot liveness leg matches on it.
-func TestPlatformPresenceSink_BootEpochOnEveryPost(t *testing.T) {
+// TestPlatformPresenceSink_GenerationOnEveryPost pins the harness
+// generation fields (migration 000074, tsk-olive-drifter-verifies):
+// both the channel beat and the rows post carry the current generation
+// and its age; with no generation observed, neither field is sent (the
+// board reads NULL as no evidence).
+func TestPlatformPresenceSink_GenerationOnEveryPost(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []presenceWireBody
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -133,15 +134,21 @@ func TestPlatformPresenceSink_BootEpochOnEveryPost(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(presenceGeneration.clear)
 
 	sink := &platformPresenceSink{
 		client:       opencode.NewLoopbackClient(srv.URL, ""),
 		resolveToken: func() (string, error) { return "tok", nil },
-		workspaceID:  "ws-boot",
-		instance:     "boot-test",
+		workspaceID:  "ws-gen",
+		instance:     "gen-test",
 		harness:      "opencode",
 		logger:       zap.NewNop(),
 	}
+	presenceGeneration.clear()
+	if err := sink.PublishChannel(t.Context(), 1); err != nil {
+		t.Fatalf("beat: %v", err)
+	}
+	presenceGeneration.set("gen:test", time.Now().Add(-90*time.Second))
 	if err := sink.PublishChannel(t.Context(), 1); err != nil {
 		t.Fatalf("beat: %v", err)
 	}
@@ -151,15 +158,18 @@ func TestPlatformPresenceSink_BootEpochOnEveryPost(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(bodies) != 2 {
-		t.Fatalf("expected 2 posts, got %d", len(bodies))
+	if len(bodies) != 3 {
+		t.Fatalf("expected 3 posts, got %d", len(bodies))
 	}
-	for i, b := range bodies {
-		if b.Channel.BootID == "" || b.Channel.BootID != agentdBootID {
-			t.Fatalf("post %d: bootId %q, want the process id %q", i, b.Channel.BootID, agentdBootID)
+	if bodies[0].Channel.HarnessGeneration != "" || bodies[0].Channel.HarnessGenerationUptimeSeconds != nil {
+		t.Fatalf("no generation observed: neither field may be sent: %+v", bodies[0].Channel)
+	}
+	for i, b := range bodies[1:] {
+		if b.Channel.HarnessGeneration != "gen:test" {
+			t.Fatalf("post %d: generation %q, want gen:test", i+1, b.Channel.HarnessGeneration)
 		}
-		if b.Channel.UptimeSeconds == nil || *b.Channel.UptimeSeconds < 0 {
-			t.Fatalf("post %d: uptimeSeconds must be present and non-negative: %v", i, b.Channel.UptimeSeconds)
+		if up := b.Channel.HarnessGenerationUptimeSeconds; up == nil || *up < 89 || *up > 120 {
+			t.Fatalf("post %d: generation age must be the generation's own (~90s): %v", i+1, up)
 		}
 	}
 }
