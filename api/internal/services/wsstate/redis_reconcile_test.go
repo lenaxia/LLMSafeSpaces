@@ -110,3 +110,41 @@ func TestRedisStore_ClaimReconcileTurn_FailOpenOnOutage(t *testing.T) {
 	assert.True(t, s.ClaimReconcileTurn(context.Background(), "ws-1", time.Minute),
 		"Redis outage must fail OPEN (the pass is idempotent; blocking convergence inverts the S5b priority)")
 }
+
+// Session anti-entropy S3: the probe rotation state round-trips, is
+// replaced wholesale, decays on its own (longer) TTL and is cleared by
+// InvalidateAll.
+func TestRedisStore_ReconcileProbeProgress_RoundTrip(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	ctx := context.Background()
+
+	require.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "absent key reads nil")
+
+	in := map[string]ReconcileProbeProgress{
+		"ses_a": {QueuedAt: 10, LastProbedAt: 20, Passes: 3, Deferrals: 2},
+		"ses_b": {QueuedAt: 11, Passes: 1},
+	}
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	assert.Equal(t, in, s.GetReconcileProbeProgress(ctx, "ws-1"))
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", map[string]ReconcileProbeProgress{"ses_b": {QueuedAt: 11, Passes: 2}})
+	assert.Equal(t, map[string]ReconcileProbeProgress{"ses_b": {QueuedAt: 11, Passes: 2}},
+		s.GetReconcileProbeProgress(ctx, "ws-1"), "whole-map replace")
+
+	mr.FastForward(DefaultReconcileMissesTTL + time.Minute)
+	assert.NotNil(t, s.GetReconcileProbeProgress(ctx, "ws-1"),
+		"the progress outlives the miss TTL: a cadence gap must not reset the overdue streak")
+	mr.FastForward(DefaultReconcileProgressTTL)
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "abandoned progress decays")
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	s.InvalidateAll(ctx, "ws-1")
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "InvalidateAll clears it")
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	s.SetReconcileProbeProgress(ctx, "ws-1", nil)
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "empty map deletes the key")
+
+	require.NoError(t, s.client.Set(ctx, reconcileProgressKey("ws-1"), "not-json", time.Minute).Err())
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "a corrupt payload reads nil, never an error")
+}

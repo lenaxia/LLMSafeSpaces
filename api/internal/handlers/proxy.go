@@ -89,6 +89,10 @@ type ProxyHandler struct {
 		GetAllKnownPhases() map[string]string
 	}
 	sessionIndex interfaces.SessionIndexService
+	// reconcileProbeTuning overrides the reconcile pass's probe
+	// scheduler limits (session anti-entropy S3). Zero fields take the
+	// production defaults; only tests set it.
+	reconcileProbeTuning reconcileProbeSchedule
 	// fleetCount is the worker quota's count seam (the board's live
 	// worker census — WorkspaceFleetCount), wired from the board
 	// service at the app assembly. Nil = the worker count reads 0 in

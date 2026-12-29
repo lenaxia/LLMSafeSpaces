@@ -1352,6 +1352,25 @@ model is that a decided row (surfaced and kept) is never re-probed (`Process`,
 the "decided" arm). The production fix must also rotate the probe order so
 deferred rows go first.
 
+**The production scheduler (session anti-entropy S3,
+`api/internal/handlers/proxy_session_index_probe.go`).** The pass probes at
+most 64 reap candidates (`ProbeBudget`), 8 in flight at a time, inside a 10 s
+probe phase. Candidates go in rotation order: the row whose last probe, or
+whose entry into the candidate set if never probed, is oldest goes first. The
+rotation state persists across passes (`wsstate.ReconcileProbeProgress`).
+`kept_for_operator` rows never reach the probe (the "decided" arm), and a row
+the probe answers live or gone leaves the candidate set. This changes no
+protocol step the model abstracts. `Process` already picks the next row in
+`todo` nondeterministically, so a fixed rotation order is one of the
+schedules TLC explores. The per-pass cap is `ProbeBudget`, and a row not
+reached takes the `budget = 0` arm: no probe, miss pinned at `Threshold`.
+The probes of one pass run in parallel, but the pass goroutine applies their
+verdicts one at a time, which is the same sequence of `Process` steps. The
+model therefore stays as it is: `MC_SessionIndexReconcile` explores the same
+368,784 states and the four NEGs fail as before. The per-row pass streak and
+the `reap_deferred_overdue` alert after K = 10 undecided passes are
+observability. They change no verdict and are not modeled.
+
 ## HarnessOffer.tla — offer only what the controller can build
 
 The formal leg of tsk-crimson-tanker-endures (owner directive 2026-12-28:
