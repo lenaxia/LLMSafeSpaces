@@ -7,7 +7,7 @@ package workspace
 
 // Envtest for finding L7 (WorkspaceLifecycle.tla, PR #2662): a workspace
 // suspended while still Pending — before handlePending created its PVC —
-// could never resume. handlePending honours spec.suspend BEFORE the PVC
+// could never resume. handlePending honors spec.suspend BEFORE the PVC
 // step, so Status.PVCName stays ""; the resume path (handleSuspended →
 // handleResuming → handleCreating) never ran the PVC step, and buildPod
 // stamped persistentVolumeClaim.claimName: Status.PVCName = "". A real
