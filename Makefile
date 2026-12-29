@@ -18,7 +18,7 @@ BINARY_UNIX=$(BINARY_NAME)_unix
         relay-bin \
         abi-generate abi-lint abi-breaking abi-check abi-codegen-tools \
         check tools-install \
-        gitleaks govulncheck trivy-fs trivy-config security-scan \
+        gitleaks gitleaks-tree gitleaks-history govulncheck trivy-fs trivy-config security-scan \
         migration-roundtrip migration-fk-cascade migration-idempotent migration-data-cleanup migration-safety migration-safety-docker \
         test-full cover-floor covgate-build mutation \
         demo demo-teardown \
@@ -528,8 +528,12 @@ recover-stash:
 # Security scanners (Epic 19, PR B)
 # ---------------------------------------------------------------------------
 # Three complementary scanners:
-#   gitleaks    -- secrets in working tree (test fixtures allow-listed
-#                  via .gitleaks.toml)
+#   gitleaks    -- secrets in STAGED changes only (the pre-commit gate;
+#                  seconds). Test fixtures allow-listed via .gitleaks.toml.
+#   gitleaks-tree    -- secrets in the working tree (--no-git; the PR gate)
+#   gitleaks-history -- full commit-graph scan (~5-8 min; the scheduled
+#                  + push-to-main CI job). Never run per-commit: history
+#                  is immutable, so a commit can't fix what it reports.
 #   govulncheck -- Go vulnerability database; only fails on CALLED vulns
 #   trivy fs    -- multi-language CVEs (npm, pip, mvn, go.mod, ...)
 #   trivy config-- K8s manifest + Dockerfile misconfig
@@ -537,6 +541,18 @@ recover-stash:
 # Run individually for fast feedback or all of them via `security-scan`.
 
 gitleaks:
+	@which gitleaks >/dev/null 2>&1 || { \
+		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
+		exit 1; }
+	gitleaks protect --staged --redact -c .gitleaks.toml --no-banner
+
+gitleaks-tree:
+	@which gitleaks >/dev/null 2>&1 || { \
+		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
+		exit 1; }
+	gitleaks detect --redact --no-git -c .gitleaks.toml --no-banner
+
+gitleaks-history:
 	@which gitleaks >/dev/null 2>&1 || { \
 		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
 		exit 1; }
@@ -571,7 +587,7 @@ trivy-config:
 # security-scan: run all four scanners. Mirrors the CI security-scan
 # workflow exactly. Slow (~30s); use the individual targets for tighter
 # loops.
-security-scan: gitleaks govulncheck trivy-fs trivy-config
+security-scan: gitleaks-tree govulncheck trivy-fs trivy-config
 	@echo ""
 	@echo "All security scanners passed."
 
