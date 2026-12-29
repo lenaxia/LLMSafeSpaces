@@ -513,10 +513,36 @@ spec:
             description: >-
               Workspace {{ `{{ $labels.workspace_id }}` }} carries live board claims but its agentd presence
               channel has not beaten for over 90s (see
-              llmsafespaces_board_presence_channel_last_beat_age_seconds). Its claims are frozen and will
-              escalate to stale_presence owner questions 2h after the last beat. Check that agentd is
+              llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen
+              by the presence watchdog and escalate to stale_presence owner questions 2h after the last
+              beat (paused or already-escalated claims are held as they are). Check that agentd is
               publishing board presence (sidecar and single-container modes both start the presence
               publisher), restore the pod, or release the claims.
+
+        # Presence-gap blindness (#2688 review): the watchdog pass could
+        # not read the presence channels or count live claims, so the
+        # presence-gap gauges above hold their last values — a held
+        # down=0 may be a stale "ok" while claims are frozen. One
+        # transient DB blip (a single failed 30s pass) leaves the
+        # increase() true for at most the 5m window and cannot outlast
+        # the 10m hold; only a recurring failure fires. No absent() arm
+        # (a healthy API never ticks it).
+        - alert: LLMSafeSpacesBoardPresenceGapBlind
+          expr: |
+            sum by (stage) (increase(llmsafespaces_board_presence_gap_observe_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Board presence-gap metric is blind ({{ `{{ $labels.stage }}` }} failing)"
+            description: >-
+              The API presence watchdog's {{ `{{ $labels.stage }}` }} read keeps failing, so
+              llmsafespaces_board_presence_channel_down is not being refreshed and
+              LLMSafeSpacesBoardPresenceChannelDown cannot be trusted (a workspace may be down with
+              frozen claims while its gauge still reads 0). Check API logs for "board presence
+              watchdog" and the board database's health; board_health's presence_channel line reads
+              the database directly and is unaffected.
 
         # Bind-not-persisted (#2092): the USER-IMPACT echo of the
         # controller's LLMSafeSpacesCRDSkew page — every tick is a real

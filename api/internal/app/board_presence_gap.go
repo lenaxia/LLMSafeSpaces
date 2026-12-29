@@ -31,12 +31,13 @@ const (
 	boardPresenceDownMetricName       = "llmsafespaces_board_presence_channel_down"
 	boardPresenceBeatAgeMetricName    = "llmsafespaces_board_presence_channel_last_beat_age_seconds"
 	boardPresenceLiveClaimsMetricName = "llmsafespaces_board_presence_channel_live_claims"
+	boardPresenceGapObserveFailures   = "llmsafespaces_board_presence_gap_observe_failures_total"
 )
 
 var (
 	boardPresenceDownGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: boardPresenceDownMetricName,
-		Help: "1 while a workspace's board presence channel is stale (no beat within the channel-stale bound) AND it carries live claims (claims are frozen); 0 while it beats. Series exist only for workspaces with live claims and a channel row.",
+		Help: "1 while a workspace's board presence channel is stale (no beat within the channel-stale bound) AND it carries live claims (in-flight claims are frozen by the watchdog; paused or escalated claims are held); 0 while it beats. Series exist only for workspaces with live claims and a channel row.",
 	}, []string{"workspace_id"})
 	boardPresenceBeatAgeGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: boardPresenceBeatAgeMetricName,
@@ -46,6 +47,20 @@ var (
 		Name: boardPresenceLiveClaimsMetricName,
 		Help: "Live claims (in_progress with a claim token) in the workspace, as seen by the presence watchdog.",
 	}, []string{"workspace_id"})
+	// boardPresenceGapObserveFailuresCounter is the metric's own
+	// blindness detector: a pass that could not read the channels or
+	// count the live claims leaves the gauges at their last values (a
+	// down=0 could be a stale "ok"), so every such pass ticks here and
+	// LLMSafeSpacesBoardPresenceGapBlind pages on a sustained rate.
+	boardPresenceGapObserveFailuresCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: boardPresenceGapObserveFailures,
+		Help: "Presence watchdog passes whose presence-gap observation failed (stage=channel_read|claim_count); the presence-gap gauges were not refreshed on that pass.",
+	}, []string{"stage"})
+)
+
+const (
+	presenceGapStageChannelRead = "channel_read"
+	presenceGapStageClaimCount  = "claim_count"
 )
 
 // presenceGapObservation is one workspace's channel row joined with its
@@ -83,23 +98,24 @@ type presenceGapTransition struct {
 // A stale channel with NO live claims is untracked: nothing is frozen,
 // nothing to page about (and the escalation arm never touches it).
 type presenceGapTracker struct {
-	mu         sync.Mutex
-	staleAfter time.Duration
-	states     map[string]presenceGapState
+	mu     sync.Mutex
+	states map[string]presenceGapState
 }
 
-func newPresenceGapTracker(staleAfter time.Duration) *presenceGapTracker {
-	if staleAfter <= 0 {
-		staleAfter = board.PresenceChannelStaleAfterDef
-	}
-	return &presenceGapTracker{staleAfter: staleAfter, states: map[string]presenceGapState{}}
+func newPresenceGapTracker() *presenceGapTracker {
+	return &presenceGapTracker{states: map[string]presenceGapState{}}
 }
 
 // observe folds one pass's observations into the state machine, moves
-// the gauges, and returns the state edges. The observation set is
-// authoritative: a previously tracked workspace absent from it is
-// dropped.
-func (t *presenceGapTracker) observe(now time.Time, obs []presenceGapObservation) []presenceGapTransition {
+// the gauges, and returns the state edges. staleAfter is the caller's
+// channel-stale bound (the watchdog passes its own cfg value, so the
+// metric's verdict and the freeze's can never disagree); <=0 means the
+// design default. The observation set is authoritative: a previously
+// tracked workspace absent from it is dropped.
+func (t *presenceGapTracker) observe(now time.Time, staleAfter time.Duration, obs []presenceGapObservation) []presenceGapTransition {
+	if staleAfter <= 0 {
+		staleAfter = board.PresenceChannelStaleAfterDef
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var edges []presenceGapTransition
@@ -111,7 +127,7 @@ func (t *presenceGapTracker) observe(now time.Time, obs []presenceGapObservation
 		seen[o.workspaceID] = true
 		age := now.Sub(o.lastBeat)
 		next := presenceGapState{state: board.PresenceStateOK, lastBeatAge: age, liveClaims: o.liveClaims}
-		if age > t.staleAfter {
+		if age > staleAfter {
 			next.state = board.PresenceStateDown
 			next.since = o.lastBeat
 		}

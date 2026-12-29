@@ -33,3 +33,19 @@ signal was the 2h `stale_presence` escalation.
 - PG pins (CI): watchdog pass flips the gauge; health line state/since.
 - promtool: fires at 6m, not at 4m; one alert per workspace across two
   replicas; a 3m blip never fires; it resolves after recovery.
+
+## Review r0 (bot, request-changes)
+
+- Failure paths: the live-claim count is now a seam
+  (`countLiveClaims`). Channel-read and count failures tick
+  `llmsafespaces_board_presence_gap_observe_failures_total{stage}`, and
+  the new `LLMSafeSpacesBoardPresenceGapBlind` alert (warning,
+  `increase[5m] > 0` held 10m, so a single blip can't fire) pages on it.
+  `TestObserveGap_CountFailureHoldsGauges` pins it: gauges and tracker
+  hold, the counter ticks, a warn is logged, and recovery refreshes.
+- Wording: paused and escalated claims aren't frozen by the arm. The
+  gauge help and alert text now say in-flight claims are frozen and
+  paused/escalated ones are held.
+- The tracker no longer keeps its own stale bound. `observe` takes the
+  watchdog's `cfg.channelStaleAfter` (`TestObserveGap_UsesWatchdogStaleBound`).
+- Renamed the shadowing `now` string.

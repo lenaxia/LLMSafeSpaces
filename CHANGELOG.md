@@ -18,7 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state (before, the only signal was the 2h `stale_presence` escalation).
   `board_health`'s `presence_channel` line now carries `state`
   (`ok` / `down` / `never_published`) and `since` (the oldest down
-  channel's last beat). The freeze and escalation behavior is unchanged.
+  channel's last beat). A second warning alert,
+  `LLMSafeSpacesBoardPresenceGapBlind`, fires when the watchdog keeps
+  failing to read the channels or count claims
+  (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
+  gauges then hold stale values. The freeze and escalation behavior is
+  unchanged.
 
 ## [0.44.82] - 2026-12-29
 

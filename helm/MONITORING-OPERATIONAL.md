@@ -147,7 +147,8 @@ Two loop-liveness alerts are armed **regardless of the canary knob**, because th
 
 | Alert | Sev | Trigger |
 |---|---|---|
-| `LLMSafeSpacesBoardPresenceChannelDown` | warning, 5m hold | `llmsafespaces_board_presence_channel_down{workspace_id}` = 1: the workspace carries live claims but its agentd presence channel has not beaten for >90s. Its claims are frozen by the API presence watchdog and escalate to `stale_presence` owner questions only at +2h. The same state reads on `board_health` as `presence_channel.state: down` with `since` (the last beat). Companion gauges: `..._last_beat_age_seconds`, `..._live_claims`. |
+| `LLMSafeSpacesBoardPresenceChannelDown` | warning, 5m hold | `llmsafespaces_board_presence_channel_down{workspace_id}` = 1: the workspace carries live claims but its agentd presence channel has not beaten for >90s. Its in-flight claims are frozen by the API presence watchdog (paused or escalated claims are held) and escalate to `stale_presence` owner questions only at +2h. The same state reads on `board_health` as `presence_channel.state: down` with `since` (the last beat). Companion gauges: `..._last_beat_age_seconds`, `..._live_claims`. |
+| `LLMSafeSpacesBoardPresenceGapBlind` | warning, 10m hold | `llmsafespaces_board_presence_gap_observe_failures_total{stage}` keeps increasing: the watchdog cannot read the presence channels or count live claims, so the gauges above are not refreshed (a held `down=0` may be a stale ok). `board_health` reads the DB directly and is unaffected. |
 
 ### What flips when `api.canary.enabled=true`
 
