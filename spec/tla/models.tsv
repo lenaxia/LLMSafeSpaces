@@ -32,4 +32,5 @@ MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecyc
 MC_ImageBuildLifecycle_Push      1088218   1420000       100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Poll  1264      1700          100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Push  5944      7800          100   ImageBuildLifecycle
+MC_SessionIndexReconcile    368784    480000        100
 MC_HarnessOffer            241       320           100
