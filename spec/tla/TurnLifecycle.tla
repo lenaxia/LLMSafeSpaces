@@ -35,6 +35,10 @@
  *     (inbox id msg_answer_<id>).
  *   - #1732: a turn cut by a restart is re-prompted once, unless the user
  *     re-engaged after the cut.
+ *   - #2420 item 6, the boot turn replay: a fresh agentd process re-derives
+ *     the owed #1732 re-prompt from durable truth (the transcript tail plus
+ *     the PVC restart marker), because the runtime supervisor's ledger died
+ *     with the old process.
  *
  * VARIANT: "as_designed" is 0081 as written. "amended" adds the three
  * amendments the as-designed counterexamples call for (README:
@@ -62,6 +66,21 @@
  * NoDoubleResume. The fixes W1 (AdmissionLock, plus a re-present
  * conditioned on the revision) and W2 (a per-turn identity: the message id)
  * pass in the lane (MC_TurnLifecycle.cfg).
+ *
+ * THE SIDECAR TOPOLOGY (2026-12-29, the boot-replay GAP of #2694's loop
+ * inventory): in single-container mode agentd is the harness's parent, so
+ * every agentd death is a Restart. In sidecar mode the agentd container can
+ * restart alone (OOM, crash, an image roll) while the workspace container's
+ * harness keeps running: AgentdRestart, bounded by MaxAgentdRestarts (0 =
+ * single-container). The fresh process arms one boot pass (BootReplay). Its
+ * fixes, as constants so each has a negative:
+ *   ReplayLiveGuard  the pass skips a session the harness is running a turn
+ *                    for. A just-admitted turn has the same dangling-user
+ *                    tail as a cut one (NEG_BootReplayLiveTurn).
+ *   SharedLedger     the pass fires through the runtime #1732 supervisor's
+ *                    ledger: the in-process cooldown plus, across processes,
+ *                    the msg_resume_<instruction> inbox dedupe. Both key on
+ *                    the cut turn (NEG_BootReplayOwnLedger).
  *
  * MODELING CHOICES:
  *   - One session, one client. The stale-view hazards that remain once
@@ -99,6 +118,9 @@ CONSTANTS
                    \* message id) | "turn_seq" (PR-3 as built: count of folded busy->idle edges)
     QueueNoIdle,   \* TRUE: a prompt queued while BUSY can start at the step boundary with no
                    \* busy->idle edge in between (opencode 2.x queue-at-boundary delivery)
+    MaxAgentdRestarts, \* sidecar: agentd restarts with the harness still running (0 = single-container)
+    ReplayLiveGuard,   \* the boot pass skips a session with a live turn
+    SharedLedger,      \* the boot pass and #1732 share one ledger keyed on the cut turn
     RestartSignal  \* how agentd learns a harness generation change (#2596):
                    \* "boot_id": the supervisor's per-boot identity rides every status read,
                    \*   so EVERY restart is observed, including a workspace-container restart
@@ -151,9 +173,10 @@ VARIABLES
     armSysRev,   \* the revision it was checked at
     sysWrong,    \* witness: the system interrupt's abort/re-present acted on a different state
                  \* than the one its precondition checked
-    nextTurn, prompts, asks, restarts, drops
+    bootDue,     \* a fresh agentd's boot replay pass is pending
+    nextTurn, prompts, asks, restarts, drops, agentdRestarts
 
-vars == <<seq, armStop, armSys, armSysTurn, armSysRev, sysWrong, hs, registering, reg, tailOpen, parts, inflight, busy, pending,
+vars == <<bootDue, agentdRestarts, seq, armStop, armSys, armSysTurn, armSysRev, sysWrong, hs, registering, reg, tailOpen, parts, inflight, busy, pending,
           durable, recTurn, rev, genChanged, answerDue, infraDue, infraFor,
           engagedAfter, seen, ticked, view, stopReq, outcome, resumes, askOpen,
           ansWait, killLive, staleStop, dupOutcome, nextTurn, prompts, asks,
@@ -165,6 +188,7 @@ MaxRev == 2 * MaxTurns + 3 * MaxAsks + MaxRestarts + MaxDrops + 2
 StateConstraint ==
     /\ nextTurn <= MaxTurns /\ prompts <= MaxPrompts /\ asks <= MaxAsks
     /\ restarts <= MaxRestarts /\ drops <= MaxDrops
+    /\ agentdRestarts <= MaxAgentdRestarts
 
 TypeOK ==
     /\ hs \in {"idle", "gen", "ask"}
@@ -186,6 +210,7 @@ TypeOK ==
     /\ resumes \in [Turns -> 0..2]
     /\ askOpen \in BOOLEAN /\ ansWait \in 0..MaxTurns
     /\ killLive \in BOOLEAN /\ staleStop \in BOOLEAN /\ dupOutcome \in BOOLEAN
+    /\ bootDue \in BOOLEAN /\ agentdRestarts \in 0..MaxAgentdRestarts
 
 -------------------------------------------------------------------------------
 (* Assign turn t its terminal outcome (the interrupt ledger and the harness *)
@@ -453,7 +478,7 @@ Reconcile ==
 InfraResume ==
     /\ infraDue /\ hs = "idle" /\ ~busy /\ ~genChanged
     /\ infraDue' = FALSE
-    /\ IF engagedAfter = infraFor
+    /\ IF engagedAfter = infraFor \/ (SharedLedger /\ resumes[infraFor] >= 1)
          THEN UNCHANGED <<nextTurn, inflight, hs, busy, parts, tailOpen, rev, resumes>>
          ELSE /\ resumes' = [resumes EXCEPT ![infraFor] = @ + 1]
               /\ BoundedStart
@@ -476,6 +501,64 @@ AnswerResume ==
                    infraDue, infraFor, engagedAfter, seen, ticked, view,
                    stopReq, outcome, askOpen, killLive, staleStop, dupOutcome,
                    prompts, asks, restarts, drops>>
+
+-------------------------------------------------------------------------------
+(* THE SIDECAR: AGENTD RESTARTS ALONE, AND ITS BOOT REPLAY                   *)
+
+(* The agentd container restarts; the harness, its turn and the durable     *)
+(* stores (asks, transcript) are untouched. agentd's memory is gone: the    *)
+(* runtime #1732 owed re-prompt, the as_designed answer queue, the reaper's *)
+(* sightings, and any armed interrupt (its harness call died with it). The *)
+(* new process arms one boot pass. The pod restart of the sidecar topology *)
+(* is this interleaved with Restart.                                        *)
+AgentdRestart ==
+    /\ agentdRestarts < MaxAgentdRestarts
+    /\ agentdRestarts' = agentdRestarts + 1
+    /\ bootDue' = TRUE
+    /\ infraDue' = FALSE /\ answerDue' = FALSE
+    /\ seen' = NoSeen /\ ticked' = FALSE
+    /\ armStop' = 0 /\ armSys' = FALSE /\ armSysTurn' = 0 /\ armSysRev' = NoSeen
+    /\ UNCHANGED <<hs, registering, reg, tailOpen, parts, inflight, busy, pending,
+                   durable, recTurn, rev, genChanged, infraFor, engagedAfter,
+                   view, stopReq, outcome, resumes, askOpen, ansWait, killLive,
+                   staleStop, dupOutcome, sysWrong, nextTurn, prompts, asks,
+                   restarts, drops>>
+
+(* The transcript tail of turn t dangles: its prompt is the newest message  *)
+(* and nothing of the assistant's persisted. Only a cut turn or a running   *)
+(* one leaves that shape: a completed, errored or user-aborted turn          *)
+(* persists an assistant row, and a running ask is a tool part.             *)
+Dangling(t) ==
+    /\ t /= 0 /\ t = nextTurn /\ ~parts /\ ~tailOpen
+    /\ outcome[t] \in {None, "aborted_system"}
+
+LiveTurn(t) == inflight = t /\ hs /= "idle"
+
+(* A replay target: dangling, the user did not take over, and (with the    *)
+(* guard) the harness is not running it. A turn that ended awaiting input  *)
+(* is not dangling here (its outcome); in code the A1 gate refuses it.     *)
+BootTarget(t) ==
+    /\ Dangling(t) /\ engagedAfter /= t
+    /\ ReplayLiveGuard => ~LiveTurn(t)
+
+(* The ONE boot pass (startBootTurnReplay: the marker's hinted session and *)
+(* the claim-holder sweep). A fire on a live turn is admitted behind it    *)
+(* (the harness queues it); any other fire starts the resumed turn.        *)
+BootReplay ==
+    /\ bootDue /\ ~genChanged
+    /\ bootDue' = FALSE
+    /\ LET t == nextTurn IN
+       IF BootTarget(t) /\ (SharedLedger => resumes[t] = 0)
+         THEN /\ resumes' = [resumes EXCEPT ![t] = @ + 1]
+              /\ infraDue' = IF SharedLedger /\ infraFor = t THEN FALSE ELSE infraDue
+              /\ IF LiveTurn(t)
+                   THEN UNCHANGED <<nextTurn, inflight, hs, busy, parts, tailOpen, rev>>
+                   ELSE BoundedStart
+         ELSE UNCHANGED <<resumes, infraDue, nextTurn, inflight, hs, busy, parts, tailOpen, rev>>
+    /\ UNCHANGED <<registering, reg, pending, durable, recTurn, genChanged,
+                   answerDue, infraFor, engagedAfter, seen, ticked, view,
+                   stopReq, outcome, askOpen, ansWait, killLive, staleStop,
+                   dupOutcome, prompts, asks, restarts, drops, agentdRestarts>>
 
 -------------------------------------------------------------------------------
 (* C3, THE LOST-INPUT REAPER                                                  *)
@@ -576,8 +659,11 @@ Next ==
              \/ ClientSync \/ UserStop \/ AnswerLive \/ AnswerRecovered
              \/ Restart \/ RegistryDrop \/ Reconcile \/ InfraResume \/ AnswerResume
              \/ Tick \/ QueuedContinue
+          /\ UNCHANGED <<bootDue, agentdRestarts>>
           /\ UNCHANGED ArmVars
-       \/ DeliverStop \/ StopAct \/ Sweep \/ SysAct
+       \/ BootReplay /\ UNCHANGED ArmVars
+       \/ AgentdRestart
+       \/ (DeliverStop \/ StopAct \/ Sweep \/ SysAct) /\ UNCHANGED <<bootDue, agentdRestarts>>
     /\ SeqStep
 
 Init ==
@@ -596,6 +682,7 @@ Init ==
     /\ askOpen = FALSE /\ ansWait = 0
     /\ killLive = FALSE /\ staleStop = FALSE /\ dupOutcome = FALSE
     /\ nextTurn = 0 /\ prompts = 0 /\ asks = 0 /\ restarts = 0 /\ drops = 0
+    /\ bootDue = FALSE /\ agentdRestarts = 0
 
 (* Fairness covers the system's own progress only: the harness registers   *)
 (* and ends steps, and agentd reconciles, sweeps, waits out the sweep       *)
@@ -603,14 +690,15 @@ Init ==
 (* stay unfair. A Stop already sent is eventually delivered.                *)
 (* Each fair action as a full Next step (it leaves the arm variables alone  *)
 (* and folds turn_seq like every step).                                       *)
-F(A) == A /\ UNCHANGED ArmVars /\ SeqStep
-G(A) == A /\ SeqStep
+F(A) == A /\ UNCHANGED ArmVars /\ UNCHANGED <<bootDue, agentdRestarts>> /\ SeqStep
+G(A) == A /\ UNCHANGED <<bootDue, agentdRestarts>> /\ SeqStep
+B(A) == A /\ UNCHANGED ArmVars /\ SeqStep
 
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(F(Register)) /\ WF_vars(F(Finish)) /\ WF_vars(F(Reconcile))
         /\ WF_vars(G(Sweep)) /\ WF_vars(F(Tick)) /\ WF_vars(F(InfraResume))
         /\ WF_vars(F(AnswerResume)) /\ WF_vars(G(DeliverStop))
-        /\ WF_vars(G(StopAct)) /\ WF_vars(G(SysAct))
+        /\ WF_vars(G(StopAct)) /\ WF_vars(G(SysAct)) /\ WF_vars(B(BootReplay))
 
 -------------------------------------------------------------------------------
 (* 0081's INVARIANTS                                                         *)
@@ -645,6 +733,13 @@ InputNeverSilentlyLost ==
 (* Mine: no turn is resumed twice: #1732 and the answer-resume never both  *)
 (* fire for one turn.                                                       *)
 NoDoubleResume == \A t \in Turns : resumes[t] <= 1
+
+(* Mine: a re-prompt only ever re-drives a turn that was cut: by a restart *)
+(* (aborted_system) or awaiting input (the answer-resume). The sidecar boot *)
+(* replay must never re-prompt a turn the harness is still running.        *)
+ResumeOnlyCut ==
+    \A t \in Turns : resumes[t] >= 1 =>
+        outcome[t] \in {"aborted_system", "interrupted_awaiting_input"}
 
 (* LIVENESS                                                                  *)
 

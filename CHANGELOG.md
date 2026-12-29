@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- agentd (sidecar mode): a turn cut by a pod restart (node drain, OOM,
+  Spot reclaim, `refresh_workspace`) is replayed once again. Sidecar mode
+  never ran `startBootTurnReplay`, so the replay was silently dropped. The
+  sidecar now reads the pending-turn hint from the PVC restart marker
+  (`platform/last-restart-reason.json`; the pod-local copy dies with the
+  pod), consumes it, and starts the replay through `authorityLoopTable`'s
+  new `boot_turn_replay` row. The replay fires through the runtime #1732
+  supervisor, so the two share one cooldown ledger. pi keeps its own
+  supervisor's boot leg. The boot pass now skips sessions the harness is
+  running a turn for, because in sidecar mode the harness can outlive an
+  agentd restart. TurnLifecycle.tla gains the sidecar topology
+  (`MC_TurnLifecycleSidecar.cfg`, the `ResumeOnlyCut` invariant) and two
+  negatives: `NEG_BootReplayLiveTurn` and `NEG_BootReplayOwnLedger`.
+
 ### Changed
 
 - agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)

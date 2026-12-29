@@ -27,7 +27,7 @@ type startupInventoryRow struct {
 
 var startupInventory = map[string]startupInventoryRow{
 	// Shared by both entry points.
-	"startAuthorityLoops":        {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep (authority_loops.go)"},
+	"startAuthorityLoops":        {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep, boot turn replay (authority_loops.go)"},
 	"resolveServerGeneration":    {true, true, "#2238 boot generation pin"},
 	"startBootCredentialSweep":   {true, true, "#2534 stale empty-key sweep (pi starts nothing)"},
 	"waitForCredentialsVerified": {true, true, "boot gate, not a loop"},
@@ -42,11 +42,16 @@ var startupInventory = map[string]startupInventoryRow{
 	"runGoCacheTrimmer":            {true, false, "sidecar carries no GOCACHE; the supervisor runs it"},
 	"watchAgentConfigForChanges":   {true, false, "sidecar: supervise-opencode watches the config in the workspace container"},
 	"installAdmissionWatchRestart": {true, false, "sidecar: installAdmissionWatchRestartSidecar (control-socket restart)"},
+	// Started in every topology, but not inline in sidecar mode: the
+	// sidecar-opencode leg arms it through authorityLoopTable's
+	// boot_turn_replay row (pinned by TestStartupInventory_TableStarted);
+	// main() fires it inline after its credential + SSE-connect gates;
+	// pi's startPiTurnResumeSupervisor runs its own boot leg.
+	"startBootTurnReplay": {true, false, "single: inline after the gates; sidecar-opencode: authorityLoopTable row boot_turn_replay; sidecar-pi: startPiTurnResumeSupervisor's boot leg"},
 	// Single-container only, NOT covered in sidecar mode (gaps the
 	// inventory found; see the PR body).
-	"boardPressureLoop":   {true, false, "GAP: sidecar pushes no #1747 resource pressure / #2265 spawn_defer"},
-	"startRelayLiveness":  {true, false, "GAP: sidecar healthz carries no US-72.4 relay liveness"},
-	"startBootTurnReplay": {true, false, "GAP: sidecar runs no #2420 item-6 boot resume-replay"},
+	"boardPressureLoop":  {true, false, "GAP: sidecar pushes no #1747 resource pressure / #2265 spawn_defer"},
+	"startRelayLiveness": {true, false, "GAP: sidecar healthz carries no US-72.4 relay liveness"},
 
 	// Sidecar only.
 	"installAdmissionWatchRestartSidecar":     {false, true, "the socket-backed twin of installAdmissionWatchRestart"},
@@ -126,4 +131,25 @@ func bstr(b bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// TestStartupInventory_TableStarted pins the inventory rows whose sidecar
+// start is an authorityLoopTable row rather than an inline call: the row
+// must exist, start in sidecar-opencode, and be skipped (with a reason)
+// only where another starter covers it.
+func TestStartupInventory_TableStarted(t *testing.T) {
+	var row *authorityLoop
+	for i := range authorityLoopTable {
+		if authorityLoopTable[i].name == "boot_turn_replay" {
+			row = &authorityLoopTable[i]
+		}
+	}
+	require.NotNil(t, row, "startBootTurnReplay's inventory row says the sidecar starts it via the boot_turn_replay table row")
+	_, skipped := row.skip[topologySidecarOpencode]
+	require.False(t, skipped, "sidecar-opencode must start the boot turn replay (the pre-fix GAP)")
+	require.Contains(t, row.skip, topologySingleContainer)
+	require.Contains(t, row.skip, topologySidecarPi)
+	require.True(t, startupInventory["startBootTurnReplay"].single)
+	require.Contains(t, entryFuncBody(t, "sidecar_mode.go", "runSidecarCommand"), "startPiTurnResumeSupervisor(",
+		"the pi skip relies on the pi resume supervisor's boot leg")
 }

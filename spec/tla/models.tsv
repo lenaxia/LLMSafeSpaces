@@ -28,6 +28,7 @@ MC_GenerationBreaker        8244      11000         3200
 MC_FailureAccounting        304       400         500
 MC_SessionTurnLifecycle     213824    280000        1000
 MC_TurnLifecycle            141689    185000        1000
+MC_TurnLifecycleSidecar     199707    260000        1000   TurnLifecycle
 MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecycle
 MC_ImageBuildLifecycle_Push      1088218   1420000       100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Poll  1264      1700          100   ImageBuildLifecycle

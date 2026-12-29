@@ -114,6 +114,30 @@ func readBootPendingTurnHint(markerPath string, core zapcore.Core, stale func(st
 	return *m.PendingTurn, true
 }
 
+// readSidecarBootPendingTurnHint is the sidecar's boot read of the
+// refresh hint. In single-container mode the marker lives on the PVC
+// (/workspace/.opencode-restart-reason). In sidecar mode
+// markerPathFromEnv is /sandbox-runtime, a pod-local emptyDir that dies
+// with the pod the refresh deletes, so the hint that survives is the PVC
+// twin (platform/last-restart-reason.json, written 0660 under the
+// sharedmode rule and allowlisted for the uid flip by #2672). The PVC
+// copy wins; the pod-local one covers a sidecar-container restart inside
+// a live pod. Both are consumed (read, logged, deleted) so a later
+// sidecar restart cannot re-read the same hint.
+func readSidecarBootPendingTurnHint(platformMarker, podMarker string, core zapcore.Core, stale func(string) bool) (PendingTurnHint, bool) {
+	hint, ok := readBootPendingTurnHint(platformMarker, core, stale)
+	if !ok {
+		hint, ok = readBootPendingTurnHint(podMarker, core, stale)
+	}
+	logRestartReason(platformMarker, core)
+	logRestartReason(podMarker, core)
+	if ok && log != nil {
+		log.Info("turn boot replay: pending-turn hint read from the restart marker",
+			zap.String("sessionID", hint.SessionID), zap.String("instructionID", hint.InstructionID))
+	}
+	return hint, ok
+}
+
 // bootReplayWorkerIDs is the claim-holder candidate seam (production
 // reads the /exchange registry — the ids survive the pod recreation;
 // tests swap the set).
@@ -165,12 +189,13 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 	sweepCtx, cancel := context.WithTimeout(ctx, bootReplayHarnessWait)
 	defer cancel()
 	reader := bootReplayReader(client)
+	live := bootReplayLiveTurns(sweepCtx, client)
 
 	targets := 0
 	replayed := 0
 
 	// Arm 1: the marker hint (the refresh cut's anchor).
-	if hasHint && hint.SessionID != "" {
+	if hasHint && hint.SessionID != "" && !live[hint.SessionID] {
 		targets++
 		if replayHintedSession(sweepCtx, reader, supervisor, hint) {
 			replayed++
@@ -188,6 +213,9 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 		}
 		if sid == hint.SessionID && hasHint {
 			continue // the hint arm already adjudicated this session
+		}
+		if live[sid] {
+			continue
 		}
 		tail, err := readTranscriptTail(sweepCtx, reader, sid)
 		if err != nil {
@@ -420,6 +448,36 @@ func waitBootReplayHarness(ctx context.Context, client *OpenCodeClient) error {
 
 // sleepBootReplay is the wait seam (tests inject an immediate return).
 var sleepBootReplay = time.Sleep
+
+// bootReplayLiveTurns is the set of sessions the harness is running a
+// turn for right now (TurnLifecycle.tla InfraResume's ~busy guard). In
+// single-container mode the harness is agentd's fresh child, so the set
+// is empty. In sidecar mode agentd can restart while the workspace
+// container's harness keeps running, and a turn whose prompt was just
+// admitted has the same dangling-user tail as a cut one: re-prompting it
+// would queue a second turn on a live one. A failed read returns the
+// empty set (the pre-guard behavior; the msg_resume_<id> inbox dedupe
+// still holds underneath).
+func bootReplayLiveTurns(ctx context.Context, client *OpenCodeClient) map[string]bool {
+	statuses, err := client.GetSessionStatuses(ctx)
+	if err != nil {
+		if log != nil {
+			log.Warn("turn boot replay: live session status unreadable — sweeping without the live-turn guard", zap.Error(err))
+		}
+		return nil
+	}
+	live := map[string]bool{}
+	for sid, st := range statuses {
+		if sessionStatusSaysBusy(st) {
+			live[sid] = true
+		}
+	}
+	if len(live) > 0 && log != nil {
+		log.Info("turn boot replay: skipping sessions with a live turn (the harness outlived this agentd)",
+			zap.Int("live", len(live)))
+	}
+	return live
+}
 
 // bootReplayReader builds the sweep's transcript reader over the boot
 // client — the same store-truth seam the reseed reads (the

@@ -57,6 +57,9 @@ type replayFakeHarness struct {
 	mu       sync.Mutex
 	messages map[string][]fakeEvidenceRow // session → newest-first rows
 	fires    []fakeResumeFire
+	// active is the 2.x busy map (GET /api/session/active): sessions
+	// the harness is running a turn for.
+	active map[string]bool
 }
 
 type fakeEvidenceRow struct {
@@ -76,7 +79,7 @@ type fakeResumeFire struct {
 }
 
 func newReplayFakeHarness() *replayFakeHarness {
-	return &replayFakeHarness{messages: map[string][]fakeEvidenceRow{}}
+	return &replayFakeHarness{messages: map[string][]fakeEvidenceRow{}, active: map[string]bool{}}
 }
 
 // serve mounts the 2.x dialect on an httptest server.
@@ -91,6 +94,15 @@ func (f *replayFakeHarness) serve(t *testing.T) *httptest.Server {
 			// pinned by the unverifiable-truth leg's 500 server).
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			f.mu.Lock()
+			data := map[string]any{}
+			for sid := range f.active {
+				data[sid] = map[string]any{"type": "running"}
+			}
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/message"):
 			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/message")
 			f.mu.Lock()

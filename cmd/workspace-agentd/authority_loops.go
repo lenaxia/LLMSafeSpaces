@@ -53,6 +53,20 @@ type authorityLoopStarters struct {
 	publisher     func(context.Context, *sessionstate.Authority)
 	zombieSweeper func(context.Context, *OpenCodeClient)
 	zombieArmed   func() bool
+	bootReplay    func(context.Context, *OpenCodeClient, bootTurnReplayInputs)
+}
+
+// bootTurnReplayInputs is what the boot_turn_replay row needs from its
+// entry point: the topology's ONE turn-resume supervisor (the runtime
+// #1732 classifier's own, so both arms share one budget and cooldown
+// ledger; nil when AGENTD_TURN_AUTO_RESUME=0 wired none), the restart
+// marker's pending-turn hint, and an optional gate the replay waits on
+// before it fires.
+type bootTurnReplayInputs struct {
+	supervisor *turnResumeSupervisor
+	hint       PendingTurnHint
+	hasHint    bool
+	ready      func(context.Context)
 }
 
 var productionAuthorityLoopStarters = authorityLoopStarters{
@@ -65,6 +79,14 @@ var productionAuthorityLoopStarters = authorityLoopStarters{
 		startHarnessZombieSweeper(ctx, c)
 	},
 	zombieArmed: func() bool { return harnessZombieSweepArmed(os.Getenv) },
+	bootReplay: func(ctx context.Context, c *OpenCodeClient, in bootTurnReplayInputs) {
+		go func() {
+			if in.ready != nil {
+				in.ready(ctx)
+			}
+			startBootTurnReplay(ctx, c, in.hint, in.hasHint, in.supervisor)
+		}()
+	},
 }
 
 type authorityLoop struct {
@@ -73,17 +95,18 @@ type authorityLoop struct {
 	needsAuthority bool
 	// skip maps a topology that does NOT start the row here to why.
 	skip  map[agentdTopology]string
-	start func(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, s authorityLoopStarters)
+	start func(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, replay bootTurnReplayInputs, s authorityLoopStarters)
 }
 
 // authorityLoopTable is in start order: reseed → watchdog → presence
 // publisher → zombie sweep (the merge adjudication's pinned order;
-// async starts, semantically inert, kept for the wiring convention).
+// async starts, semantically inert, kept for the wiring convention) →
+// boot turn replay.
 var authorityLoopTable = []authorityLoop{
 	{
 		name:           "state_authority_reseed",
 		needsAuthority: true,
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
+		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, _ bootTurnReplayInputs, s authorityLoopStarters) {
 			s.reseed(ctx, a, sessionstate.ReseedReasonBoot)
 		},
 	},
@@ -92,7 +115,7 @@ var authorityLoopTable = []authorityLoop{
 		// stall detection, metric refresh. Half the 30s lease bound.
 		name:           "session_state_watchdog",
 		needsAuthority: true,
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
+		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, _ bootTurnReplayInputs, s authorityLoopStarters) {
 			s.watchdog(ctx, os.Getenv("WORKSPACE_ID"), a, sessionstate.ReconcileCadence)
 		},
 	},
@@ -109,7 +132,7 @@ var authorityLoopTable = []authorityLoop{
 			// second start here would run two loops.
 			topologySidecarPi: "piSidecarLoops → piPresencePublisherStart",
 		},
-		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, s authorityLoopStarters) {
+		start: func(ctx context.Context, a *sessionstate.Authority, _ *OpenCodeClient, _ bootTurnReplayInputs, s authorityLoopStarters) {
 			s.publisher(ctx, a)
 		},
 	},
@@ -124,7 +147,7 @@ var authorityLoopTable = []authorityLoop{
 			// pi store has no opencode part rows (review r3).
 			topologySidecarPi: "opencode-store only",
 		},
-		start: func(ctx context.Context, _ *sessionstate.Authority, client *OpenCodeClient, s authorityLoopStarters) {
+		start: func(ctx context.Context, _ *sessionstate.Authority, client *OpenCodeClient, _ bootTurnReplayInputs, s authorityLoopStarters) {
 			// Belt under the skip: the positive harness gate (#2222
 			// gap 1) also disarms a single-container pi boot.
 			if s.zombieArmed() {
@@ -132,11 +155,31 @@ var authorityLoopTable = []authorityLoop{
 			}
 		},
 	},
+	{
+		// #2420 item 6: the ONE boot pass that re-drives a turn a
+		// restart cut (the marker hint + the claim-holder sweep), through
+		// the runtime turn-resume supervisor's ledger. No authority
+		// dependency (the supervisor's A1 awaiting-input gate reads it
+		// when wired).
+		name: "boot_turn_replay",
+		skip: map[agentdTopology]string{
+			// main() fires it inline: after waitForCredentialsVerified
+			// and the SSE-connect wait, which run after this table there.
+			topologySingleContainer: "main.go → startBootTurnReplay (after the credential + SSE-connect gates)",
+			// The replay reads the opencode store. pi's own supervisor
+			// scans the durable session tails once the bridge answers
+			// (its boot leg); a second pass here would double-fire.
+			topologySidecarPi: "startPiTurnResumeSupervisor's boot leg",
+		},
+		start: func(ctx context.Context, _ *sessionstate.Authority, client *OpenCodeClient, replay bootTurnReplayInputs, s authorityLoopStarters) {
+			s.bootReplay(ctx, client, replay)
+		},
+	},
 }
 
 // startAuthorityLoops arms every authorityLoopTable row for topo, in
 // order.
-func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, topo agentdTopology, s authorityLoopStarters) {
+func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client *OpenCodeClient, topo agentdTopology, replay bootTurnReplayInputs, s authorityLoopStarters) {
 	for _, l := range authorityLoopTable {
 		if _, skipped := l.skip[topo]; skipped {
 			continue
@@ -144,6 +187,6 @@ func startAuthorityLoops(ctx context.Context, a *sessionstate.Authority, client 
 		if l.needsAuthority && a == nil {
 			continue
 		}
-		l.start(ctx, a, client, s)
+		l.start(ctx, a, client, replay, s)
 	}
 }

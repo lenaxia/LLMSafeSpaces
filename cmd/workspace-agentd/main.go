@@ -335,8 +335,10 @@ func main() {
 	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 	// The authority loops (reseed → watchdog → presence publisher →
 	// zombie sweep) — the ONE table both topologies arm
-	// (authority_loops.go).
-	startAuthorityLoops(bgCtx, stateAuthority, client, topologySingleContainer, productionAuthorityLoopStarters)
+	// (authority_loops.go). The boot_turn_replay row is skipped here:
+	// startBootTurnReplay fires below, after the credential and
+	// SSE-connect gates.
+	startAuthorityLoops(bgCtx, stateAuthority, client, topologySingleContainer, bootTurnReplayInputs{}, productionAuthorityLoopStarters)
 
 	// 2026-12-24: close the credential-resolution race confirmed live
 	// on a real workspace pod (AI.Error.Authentication: Missing auth

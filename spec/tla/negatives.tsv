@@ -23,3 +23,5 @@ NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_BootReplayLiveTurn    TurnLifecycle        ResumeOnlyCut
+NEG_BootReplayOwnLedger   TurnLifecycle        NoDoubleResume

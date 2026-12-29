@@ -177,6 +177,13 @@ func runSidecarCommand(_ []string) int {
 	// writable uploads mount needs no boot-path change.
 	scrubUploadsAtBoot(log, uploadsPathFromEnv())
 
+	// #2420 item 6, sidecar edition: read (and consume) the restart
+	// marker's pending-turn hint before anything in this process can
+	// write a new marker (refresh_workspace serves on the muxes below).
+	// The PVC twin is the copy that survives the pod the refresh deletes.
+	bootPendingTurnHint, bootHasPendingTurn := readSidecarBootPendingTurnHint(
+		platformDirFromEnv()+"/last-restart-reason.json", markerPathFromEnv(), log.Core(), isStaleRestartReason)
+
 	bgCtx, bgCancel := context.WithCancel(rootCtx)
 	var bgWg sync.WaitGroup
 
@@ -192,7 +199,7 @@ func runSidecarCommand(_ []string) int {
 	// #2534 follow-up: the sidecar twin of main.go's boot credential
 	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a
 	// pi workspace starts nothing.
-	_ = startBootCredentialSweep(bgCtx, os.Getenv, password, log)
+	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 
 	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
 	// selection point for the boot-time config chain, #2167): the
@@ -257,6 +264,10 @@ func runSidecarCommand(_ []string) int {
 	// opencode-only (the else branch, byte-identical).
 	var sidecarAuthority *sessionstate.Authority
 	var piSeam *piAuthoritySeam
+	// The opencode leg's #1732 supervisor, shared with the boot turn
+	// replay (one budget + cooldown ledger, so the two never both fire
+	// for one cut turn). nil on pi and with AGENTD_TURN_AUTO_RESUME=0.
+	var turnResumeSup *turnResumeSupervisor
 	if piWorkspace {
 		poller := piStatusPollerForSidecar()
 		deps.harnessStatus = poller.store
@@ -302,11 +313,11 @@ func runSidecarCommand(_ []string) int {
 		// turn-resume supervisor on the sidecar's own tracker. Same
 		// kill-switch, same bounds.
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			sup := newTurnResumeSupervisor(client)
+			turnResumeSup = newTurnResumeSupervisor(client)
 			if sidecarAuthority != nil {
-				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+				turnResumeSup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
 			}
-			deps.sseTracker.onTurnEvent = sup.Observe
+			deps.sseTracker.onTurnEvent = turnResumeSup.Observe
 		}
 	}
 
@@ -331,9 +342,27 @@ func runSidecarCommand(_ []string) int {
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
 	// The authority loops (reseed → watchdog → presence publisher →
-	// zombie sweep) — the ONE table both topologies arm
-	// (authority_loops.go; per-topology exceptions are on the rows).
-	startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)
+	// zombie sweep → boot turn replay) — the ONE table both topologies
+	// arm (authority_loops.go; per-topology exceptions are on the rows).
+	// The replay waits for the SSE subscriber (started below by
+	// startBackgroundLoops) and the boot credential sweep first, the
+	// same gates main.go holds it behind: a resumed turn's failure event
+	// must reach the supervisor's Observe, and its first LLM call must
+	// see the swept credential store.
+	bootReplay := bootTurnReplayInputs{
+		supervisor: turnResumeSup,
+		hint:       bootPendingTurnHint,
+		hasHint:    bootHasPendingTurn,
+		ready: func(ctx context.Context) {
+			waitCtx, cancel := context.WithTimeout(ctx, sseBootConnectTimeout)
+			defer cancel()
+			if err := deps.sseTracker.WaitConnected(waitCtx); err != nil {
+				log.Warn("boot turn replay: SSE subscriber did not connect within the bound — firing the replay anyway", zap.Error(err))
+			}
+			waitBootCredentialSweep(ctx, bootCredentialSweepDone, bootCredentialSweepReplayWait)
+		},
+	}
+	startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), bootReplay, productionAuthorityLoopStarters)
 
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription

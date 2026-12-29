@@ -926,9 +926,15 @@ if [ -z "$POD5" ]; then
 else
   # Single-container mode: agentd runs in the workspace container (uid
   # 1000) with /platform + /exchange mounted — plant its state exactly as
-  # the pre-fix writers left it.
+  # the pre-fix writers left it. The refresh marker is the boot turn
+  # replay's hint (#2420 item 6): the sidecar must read it across the uid
+  # flip. Its timestamp is ahead of now so the flip's helm upgrade cannot
+  # age it past the 10-minute stale threshold.
+  K15_MARKER_TS=$(date -u -d '+20 min' +%Y-%m-%dT%H:%M:%SZ)
   kubectl -n "$NS" exec "$POD5" -c workspace -- sh -c '
     umask 077
+    printf "{\"reason\":\"agent_refresh\",\"timestamp\":\"%s\",\"pendingTurn\":{\"sessionID\":\"ses_k15_replay\"}}\n" "$1" > /platform/last-restart-reason.json
+    chmod 600 /platform/last-restart-reason.json
     mkdir -p /platform/pi-delivery && chmod 750 /platform /platform/pi-delivery
     [ -s /platform/seq-cursor ] || printf "5\n" > /platform/seq-cursor
     printf "{}\n" > /platform/session-subscriptions.json
@@ -936,7 +942,7 @@ else
     printf "{}\n" >> /exchange/.opencode-board-advances
     printf "{}\n" >> /exchange/.opencode-board-workers
     chmod 600 /platform/seq-cursor /platform/session-subscriptions.json /platform/pi-delivery/legacy.jsonl \
-      /exchange/.opencode-board-advances /exchange/.opencode-board-workers' >/dev/null 2>&1 || true
+      /exchange/.opencode-board-advances /exchange/.opencode-board-workers' k15 "$K15_MARKER_TS" >/dev/null 2>&1 || true
   LEGACY_LS=$(kubectl -n "$NS" exec "$POD5" -c workspace -- ls -ln /platform 2>/dev/null | tr '\n' ' ' || true)
   log "K15 legacy layout: $LEGACY_LS"
 
@@ -958,6 +964,17 @@ else
       pass K15 "legacy single-container PVC flipped to sidecar: authority.routed=true, BootReady=True, no EACCES ($MIGRATE_LOG)"
     else
       fail K15 "sidecar=$IS_SIDECAR routed=$ROUTED BootReady=${BOOT:-unset} eacces=[${EACCES}] migrate=[$MIGRATE_LOG]"
+    fi
+
+    # The sidecar boot turn replay: the uid-2000 sidecar read the legacy
+    # uid-1000 marker's hint across the flip (sharedmode allowlist, #2672).
+    # Consumption is unit-tested (the agentd image has no shell to look).
+    HINT_LOG=$(kubectl -n "$NS" logs "$POD5" -c agentd 2>/dev/null \
+      | grep 'pending-turn hint read from the restart marker' | grep -c 'ses_k15_replay' || true)
+    if [ "${HINT_LOG:-0}" -ge 1 ]; then
+      pass K15-boot-replay "sidecar read the legacy PVC restart marker's pending-turn hint"
+    else
+      fail K15-boot-replay "no hint log for ses_k15_replay (marker planted 0600 uid 1000 at /platform/last-restart-reason.json)"
     fi
 
     # D6.1 rollback: the sidecar wrote this PVC; the uid-1000 agentd must
