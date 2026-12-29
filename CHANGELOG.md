@@ -151,6 +151,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The nightly mutation lane (`mutation.yml`) actually runs now. Each target
+  has a recorded score floor in `.github/mutation-thresholds.json`
+  (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
+  81, `api/internal/services/auth` 68). A PR job refuses to lower a floor
+  or drop a target. The non-existent `pkg/credentials` target is gone.
+  Before this, every run had failed at flag parsing
+  (`unknown flag: --output-format`), so no report was ever produced.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the
