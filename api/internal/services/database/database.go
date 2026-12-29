@@ -1166,6 +1166,11 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 // durable tombstone for a row a racing writer re-inserted before the
 // pass hard-cleans it). Same WHERE shape as ListSessionIndex minus the
 // payload.
+// Plus one exclusion (session anti-entropy S5): ORPHANED rows —
+// history-bearing rows whose session the reconcile pass's by-ID probe
+// confirmed gone on N passes (orphaned_at set; a list miss alone never
+// sets it). They are the operator's call (GET .../sessions/orphaned,
+// the purge), not sessions.
 func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
@@ -1173,6 +1178,7 @@ func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string)
 		 WHERE workspace_id = $1
 		   AND parent_session_id IS NULL
 		   AND deleted_at IS NULL
+		   AND orphaned_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
 		                   WHERE st.workspace_id = session_index.workspace_id
 		                     AND st.session_id = session_index.session_id)`, workspaceID).Scan(&n)

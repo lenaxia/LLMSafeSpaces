@@ -641,6 +641,25 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 				MaxActive: getMaxActiveSessions(c.Request.Context(), cfg.InstanceSettings),
 			})
 		})
+
+		// Session anti-entropy S5: the kept-for-operator rows the
+		// reconcile pass confirmed gone at the harness (history-bearing,
+		// probe-confirmed on N passes) — the sidebar's "Orphaned (n)"
+		// group — and their purge (no body: every orphaned row).
+		idGroup.GET("/sessions/orphaned", func(c *gin.Context) {
+			if services.GetAuth().GetUserID(c) == "" {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+				return
+			}
+			proxyHandler.OrphanedSessionsHandler(c, c.Param("id"))
+		})
+		idGroup.POST("/sessions/orphaned/purge", func(c *gin.Context) {
+			if services.GetAuth().GetUserID(c) == "" {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+				return
+			}
+			proxyHandler.PurgeOrphanedSessionsHandler(c, c.Param("id"))
+		})
 	}
 
 	// Authenticated workspace CRUD routes (Create, List, Get, Delete, Status).

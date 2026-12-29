@@ -11,7 +11,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
-| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 4 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 5 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 
 Run them:
@@ -24,7 +24,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnL
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
-java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
+java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone, NEG_OrphanWithoutProbe
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 ```
@@ -1306,7 +1306,7 @@ worker the run takes about 2.5 minutes.
 | `DeleteEffects` | `PropagateSessionDeleted` (`proxy_handlers.go`): the wsstate tombstone (Redis TTL 30 min `api/internal/services/wsstate/redis.go:37`), then, since S4, `TombstoneSession` — the durable tombstones and the tree's row removal in one statement, then the register-LRU eviction. Pre-S4 it was the `deleted_at` mark followed by the hard `DeleteSessionTree`, which removed the mark with the row |
 | `DeleteEffectsPartial` | a tombstone committed but a row survives it. Since S4, `TombstoneSessionTree` (`api/internal/services/database/database.go`) writes the tombstones and removes the rows in one statement, so this is the writer that raced the commit; the row is hidden (`ListSessionIndex` and `CountTopLevelSessions` exclude tombstoned ids) and the pass hard-cleans it. Pre-S4 it was the tail whose DB writes failed while the caller was told done |
 | `DeleteEffectsFault` | S4: the tail's tombstone statement fails. `PropagateSessionDeleted` returns the error, so `HardDeleteSession` fails and the REST / pod delete answers 502 (`TestProxy_DeleteSession_TombstoneFaultIsNotDone`); nothing is marked done. Enabled only under `Tombstone` (without a commit point the unfixed tail swallows its errors) |
-| `OperatorPurge` | **does not exist today.** It is the fix's purge of a surfaced kept row |
+| `OperatorPurge` | the S5 purge of an orphaned row: `POST /workspaces/:id/sessions/orphaned/purge` (`PurgeOrphanedSessions`, `api/internal/handlers/proxy_session_orphans.go`). Each row is re-probed by ID and purged only on the definitive not-found verdict (the action's `~Live(s)` guard), through `HardDeleteSession` (since S4: the durable tombstone and the tree's row removal in one statement) |
 | `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). Today its only trigger is the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`). The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
 | `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of `runSessionIndexReconciliation`): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
 | `EndPass` | the pass returns (`:478-479`) |
@@ -1320,7 +1320,8 @@ worker the run takes about 2.5 minutes.
 | `Background` | **FALSE**: the pass runs only from the sidebar (`router.go:1585`); quota denials (`api/internal/handlers/proxy.go:725-739`) never run it | a per-workspace background tick |
 | `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
 | `ForeignDeleteOK` | **FALSE** (the 400 fails the delete) | absent-or-invalid = idempotent success |
-| `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
+| `SurfaceKept` | TRUE since S5: the orphaned list `GET /workspaces/:id/sessions/orphaned`, the sidebar's "Orphaned (n)" group and the purge. A surfaced row is out of the quota: `CountTopLevelSessions` adds `orphaned_at IS NULL` (`QuotaCounted`) | keep it |
+| `ProbeKept` | TRUE since S5: a kept history row is surfaced only on the by-ID probe's definitive not-found verdict, counted per pass in `session_index.orphan_confirmations`; `orphaned_at` is stamped at N = 2 (`reconcileOrphans`, `proxy_session_orphans.go`). A live verdict, or the row listed again, resets the count. A surfaced row is never re-probed by the pass (F1) | keep it |
 
 ### Properties
 
@@ -1329,7 +1330,8 @@ worker the run takes about 2.5 minutes.
 | `NoLiveReap` | invariant | the reconciler never deletes the row of a live harness session (`reaped` is a history variable; harness ids are never reused) |
 | `TombNeverLive` | invariant | a tombstoned id is never a live session: the tombstone lands only after the harness side is gone, and ids are never reused. It is what lets S4's pass hard-clean a tombstoned row without a probe |
 | `EventuallyConverges` | liveness | `<>[]` no ghost: every row is backed by a live session, or is a history-bearing, un-tombstoned row (the operator's call) |
-| `QuotaCountsOnlyReal` | liveness | `<>[]` every row `CountTopLevelSessions` counts (`deleted_at IS NULL`, `database.go:1167-1175`) is live or surfaced to the operator |
+| `NoLiveOrphaned` | invariant | a live session is never surfaced as orphaned, so it is never dropped from the quota or offered to the purge (S5 criterion 3) |
+| `QuotaCountsOnlyReal` | liveness | `<>[]` every row `CountTopLevelSessions` counts (`QuotaCounted`: `deleted_at IS NULL AND orphaned_at IS NULL`) is live |
 | `DeleteTombstones` | liveness | `<>[]` no session whose delete was reported **done** is counted |
 
 ### Counterexample regressions (`negatives.tsv`)
@@ -1339,6 +1341,7 @@ worker the run takes about 2.5 minutes.
 | `NEG_ListOnlyReap` | `NoLiveReap` | `Probe = FALSE` (pre-#1850) | `CreateNew(a)` → grace lapses → `ToggleVis(a)` → pass 1 misses → pass 2 reaps the LIVE row |
 | `NEG_ProbeIndeterminateForever` | `EventuallyConverges` | `ProbeDefinitive = FALSE` (H1, as observed live) | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
 | `NEG_SidebarOnlyTrigger` | `EventuallyConverges` | `Background = FALSE` (H4) | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
+| `NEG_OrphanWithoutProbe` | `NoLiveOrphaned` | `ProbeKept = FALSE` (S5 without its probe gate) | `HarnessCreate(a)` → `ToggleVis(a)` (live, list-invisible) → `MessageEvent(a)` (history) → pass 1 misses → pass 2 surfaces the row on the list miss alone: a LIVE session listed as orphaned and dropped from the quota |
 | `NEG_DeleteWithoutTombstone` | `DeleteTombstones` | `Tombstone = FALSE` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
 
 ### Modeling finding F1: decided rows must not consume the probe budget

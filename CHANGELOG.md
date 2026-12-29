@@ -18,7 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stager.startStagingSweeper`) count too. This is the guard that would have
   caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
   started the board presence publisher.
+- **Orphaned sessions are listed, purgeable, and no longer count toward the
+  session limit** (session anti-entropy S5, tsk-wayward-spangle-loses). A
+  history-bearing session the agent no longer has was never auto-deleted, so it
+  stayed in the top-level count (75) forever, and nothing showed it or removed
+  it. This was 11 of the 74/75 in the incident. The reconcile pass now probes
+  each such row by ID. After 2 definitive not-found verdicts on separate passes
+  (a list miss alone never counts) the row is **orphaned**:
+  - it is listed by `GET /workspaces/:id/sessions/orphaned`;
+  - it is shown in the sidebar's new collapsed **"Orphaned (n)"** group, which
+    has a one-click **Purge**;
+  - it is excluded from `CountTopLevelSessions`.
 
+  `POST /workspaces/:id/sessions/orphaned/purge` (optional `sessionIds`)
+  re-probes each row, then deletes it through the normal session delete. A
+  session that answers alive is never listed as orphaned and never purged.
+  Migration `000074` adds `session_index.orphan_confirmations` and
+  `orphaned_at`. The TLA+ model gains the `ProbeKept` knob, the
+  `NoLiveOrphaned` invariant, and the `NEG_OrphanWithoutProbe` counterexample
+  regression; the state space is unchanged at 368,784 distinct states.
 - **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
   + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
   session-index ↔ harness anti-entropy root-cause model for the "Sessions

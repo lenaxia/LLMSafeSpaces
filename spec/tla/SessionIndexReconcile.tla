@@ -47,7 +47,19 @@
  *   ForeignDeleteOK  the delete path treats a non-harness id as absent
  *                    (idempotent success) instead of failing.
  *   SurfaceKept      a history-bearing row confirmed gone is surfaced to
- *                    the operator (FALSE = metric + Warn only).
+ *                    the operator (FALSE = metric + Warn only). A surfaced
+ *                    row is the "Orphaned (n)" group (GET .../sessions/
+ *                    orphaned, session anti-entropy S5): out of the quota
+ *                    count (QuotaCounted), purgeable (OperatorPurge).
+ *   ProbeKept        a history-bearing row is surfaced only on the by-ID
+ *                    probe's definitive gone verdict (FALSE = surfaced on
+ *                    the list miss alone: a live list-invisible session is
+ *                    listed as orphaned and dropped from the quota; S5
+ *                    criterion 3). The code requires the definitive verdict
+ *                    on N distinct passes before it surfaces the row; the
+ *                    intermediate passes leave the row counted and
+ *                    unsurfaced, so surfacing on the first verdict here
+ *                    over-approximates the code's behavior.
  ***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -57,7 +69,8 @@ CONSTANTS
     Threshold,        \* reconcileMissThreshold (2)
     ProbeBudget,      \* by-ID probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events (creates, deletes, writes, faults)
-    Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept
+    Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
+    ProbeKept
 
 ASSUME Foreign \subseteq S /\ Threshold \in 1..3 /\ ProbeBudget \in 1..3 /\ MaxEnv \in Nat
 
@@ -84,7 +97,10 @@ vars == <<h, vis, row, hist, fresh, tomb, surfaced, miss, viewing, phase,
           snap, todo, budget, del, env, reaped, doneDel>>
 
 Live(s)    == h[s] = "live"
-Counted(s) == row[s] /\ ~tomb[s]           \* CountTopLevelSessions: deleted_at IS NULL
+Counted(s) == row[s] /\ ~tomb[s]           \* the row is visible: deleted_at IS NULL
+\* CountTopLevelSessions: deleted_at IS NULL AND orphaned_at IS NULL (S5) --
+\* a surfaced (orphaned) row is the operator's call, not a counted session.
+QuotaCounted(s) == Counted(s) /\ ~(SurfaceKept /\ surfaced[s])
 EnvOK      == env < MaxEnv
 Spend      == env' = env + 1
 
@@ -268,6 +284,10 @@ Process(s) ==
                    /\ UNCHANGED <<tomb, surfaced, budget>>
               ELSE /\ miss' = [miss EXCEPT ![s] = Threshold]   \* kept, never surfaced
                    /\ UNCHANGED <<row, tomb, surfaced, budget, reaped>>
+       ELSE IF KeepClass(s) /\ ~ProbeKept THEN             \* surfaced on the list alone
+            /\ miss' = [miss EXCEPT ![s] = Threshold]
+            /\ surfaced' = [surfaced EXCEPT ![s] = SurfaceKept]
+            /\ UNCHANGED <<row, tomb, budget, reaped>>
        ELSE IF KeepClass(s) /\ surfaced[s] THEN            \* decided: never re-probed
             /\ miss' = [miss EXCEPT ![s] = Threshold]          \* (modeling finding F1)
             /\ UNCHANGED <<row, tomb, surfaced, budget, reaped>>
@@ -331,8 +351,14 @@ TombNeverLive == \A s \in S : tomb[s] => ~Live(s)
 Ghost(s) == row[s] /\ ~Live(s) /\ ~KeepClass(s)
 EventuallyConverges == <>[](\A s \in S : ~Ghost(s))
 
-\* LIVENESS: the quota eventually counts only real rows or surfaced ones.
-QuotaCountsOnlyReal == <>[](\A s \in S : Counted(s) => Live(s) \/ surfaced[s])
+\* SAFETY (S5 criterion 3): a live session is never surfaced as orphaned,
+\* so it is never dropped from the quota count or offered to the purge.
+\* (Harness ids are never reused and "gone" is terminal.)
+NoLiveOrphaned == \A s \in S : surfaced[s] => ~Live(s)
+
+\* LIVENESS: the quota eventually counts only live sessions -- every row
+\* that is neither live nor surfaced is reaped or surfaced (S5 criterion 2).
+QuotaCountsOnlyReal == <>[](\A s \in S : QuotaCounted(s) => Live(s))
 
 \* LIVENESS: a delete reported DONE never leaves a counted row behind.
 DeleteTombstones == <>[](\A s \in doneDel : ~Counted(s))

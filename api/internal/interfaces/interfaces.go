@@ -288,6 +288,24 @@ type SessionIndexService interface {
 	Stop() error
 }
 
+// SessionOrphanStore is the kept-for-operator bookkeeping (session
+// anti-entropy S5): history-bearing index rows whose session the
+// reconcile pass's by-ID probe confirmed gone. Optional: a session
+// index without it keeps the pre-S5 behavior (kept rows counted,
+// never listed). Every method is keyed by the harness session id.
+type SessionOrphanStore interface {
+	// ListSessionOrphanState returns the rows that carry any orphan
+	// bookkeeping (confirmations > 0 or orphaned).
+	ListSessionOrphanState(ctx context.Context, workspaceID string) (map[string]types.SessionOrphanState, error)
+	// RecordSessionOrphanConfirmation counts one definitive not-found
+	// verdict; at threshold the row is orphaned (the return value).
+	RecordSessionOrphanConfirmation(ctx context.Context, workspaceID, sessionID string, threshold int) (bool, error)
+	// ClearSessionOrphan resets the bookkeeping (the session was seen live).
+	ClearSessionOrphan(ctx context.Context, workspaceID, sessionID string) error
+	// ListOrphanedSessions returns the orphaned rows (oldest first).
+	ListOrphanedSessions(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
+}
+
 // SessionAlertsService persists D6 (#998) escalations so hung-session
 // alerts survive SSE disconnects and remain queryable by workflow
 // surfaces (GET /workspaces/:id/alerts).
