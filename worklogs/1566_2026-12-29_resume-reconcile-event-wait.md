@@ -30,4 +30,4 @@ Release as 0.44.82 and unpark 091fa3f6's board.
 - `pkg/board/resume_reconcile.go`
 - `pkg/board/resume_reconcile_integration_test.go`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-29_resume-reconcile-event-wait.md`
+- `worklogs/1566_2026-12-29_resume-reconcile-event-wait.md`
