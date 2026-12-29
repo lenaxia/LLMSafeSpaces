@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI coverage policy (coverage audit S7). Coverage is now measured on a
+  combined profile: the `-short` lane merged with the PG integration,
+  envtest, board-suite and real-binary lanes. The new `Coverage gate`
+  job prints per-package statement and error-branch coverage, combined
+  and `-short`-only, and enforces `.github/coverage-policy.yaml`. That
+  file sets a 68% total floor (was 50%, on the `-short` lane only) and
+  statement and error-branch floors for the critical packages.
+  `Coverage delta` is now blocking: it fails a PR that lowers a touched
+  critical package's coverage by more than 1 pt against the base
+  commit's summary, and it no longer re-runs the base suite. A monthly
+  `coverage-ratchet.yml` bot PR raises the floors to
+  `max(floor, main - 2)`.
+  CI's docs-only fast path no longer skips every test job on a large
+  diff: `git diff | grep -q` under `pipefail` misreported a PR with
+  more than a pipe buffer of changed file names as docs-only.
+
 ## [0.44.82] - 2026-12-29
 
 ### Fixed

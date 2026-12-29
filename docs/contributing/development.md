@@ -108,7 +108,7 @@ make test
 !!! tip "Always use `-timeout`"
     `go test ./...` without a timeout can hang forever on a stuck test. The canonical invocation is `go test -timeout 90s -race ./...`. The `-race` flag is mandatory — race conditions are bugs.
 
-See [Testing](testing.md) for the full testing strategy: TDD workflow, table-driven tests, mocks, the cover floor, envtest, and the e2e suite.
+See [Testing](testing.md) for the full testing strategy: TDD workflow, table-driven tests, mocks, the coverage policy, envtest, and the e2e suite.
 
 ## Run the linter
 
@@ -259,5 +259,5 @@ make deepcopy                   # Regenerate DeepCopy methods
 ## Next
 
 - [Engineering Rules](rules.md) — the bar every change must meet
-- [Testing](testing.md) — TDD, table-driven tests, mocks, the cover floor
+- [Testing](testing.md) — TDD, table-driven tests, mocks, the coverage policy
 - [Worklogs](worklogs.md) — institutional memory

@@ -20,7 +20,7 @@ BINARY_UNIX=$(BINARY_NAME)_unix
         check tools-install \
         gitleaks gitleaks-tree gitleaks-history govulncheck trivy-fs trivy-config security-scan \
         migration-roundtrip migration-fk-cascade migration-idempotent migration-data-cleanup migration-safety migration-safety-docker \
-        test-full cover-floor mutation \
+        test-full cover-floor covgate-build mutation \
         demo demo-teardown \
         release-tag release-verify-changelog
 
@@ -658,21 +658,26 @@ migration-safety-docker:
 test-full:
 	$(GOTEST) -timeout 600s -race -count=1 ./...
 
-# cover-floor: run the coverage-instrumented test suite and assert the
-# total coverage is at or above the floor (50%). Mirrors the gate in
-# the CI `test` job — run locally to verify before pushing.
-cover-floor:
-	$(GOTEST) -timeout 300s -race -short \
+# cover-floor: run the -short coverage lane and check its total against
+# the total floor in .github/coverage-policy.yaml. CI's coverage-gate job
+# enforces that floor on the COMBINED profile (-short + PG integration +
+# envtest + board suite + real-binary lanes), whose total is never lower
+# than this lane's — so passing here means the total floor passes in CI.
+# The per-package floors need the integration lanes and are CI-only.
+cover-floor: covgate-build
+	$(GOTEST) -timeout 900s -race -short \
 		-coverprofile=coverage.out \
 		-covermode=atomic \
 		-coverpkg=./... \
 		./...
-	@total=$$($(GOCMD) tool cover -func=coverage.out | awk '/^total:/ {print $$3}' | tr -d '%'); \
-	if awk -v t="$$total" 'BEGIN { exit !(t < 50) }'; then \
-		echo "FAIL: total coverage $${total}% is below the 50.0% floor."; \
-		exit 1; \
-	fi; \
-	echo "OK: total coverage $${total}% (floor 50.0%)"
+	./bin/covgate report --lane short=coverage.out --summary-out coverage-summary.json
+	./bin/covgate gate --total-only --summary coverage-summary.json
+
+# covgate-build: build the coverage-policy CLI (cmd/covgate; logic in
+# pkg/covgate). Used by the coverage jobs in .github/workflows/ci.yml and
+# coverage-ratchet.yml.
+covgate-build:
+	$(GOBUILD) -o bin/covgate ./cmd/covgate
 
 # mutation: run gremlins mutation testing against the security-critical
 # packages. Slow (~5-15 min per package on a laptop). Mirrors the
