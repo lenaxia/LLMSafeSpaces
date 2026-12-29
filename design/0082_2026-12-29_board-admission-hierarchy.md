@@ -121,11 +121,13 @@ disagree about the same mint.
   revokes a lease or token". The lease is "LAPSE, not freeze": the ladder gives a paused row no
   nudge and no renewal, so the seat stays held until the lease expires (up to 45 min) and RC1
   requeues the row.
-- **REVIEWER.** Live, the paused worker kept heartbeating and the seat stayed held.
+- **MEASURED** (live, cluster-side reviewer, 2026-12-29 13:11 PT). `tsk-mild-signal-types` and
+  `tsk-valued-scroll-notices` were paused, still held live leases, kept heartbeating, and so kept
+  their seats.
 - **CODE.** The heartbeat's renewal arm requires an armed sentinel (`nudge_id IS NOT NULL`,
   `stage.go:1362`), so a bare heartbeat on a paused row records an arrival but does not renew.
-- **UNVERIFIED.** Whether any Tier-B or R4 deferral path renews a paused row was not traced
-  here. §4.7 makes this moot.
+- Not traced here: which renewal path kept those leases live. §4.7 makes this moot, because a
+  paused row stops occupying a seat whatever renews its lease.
 
 ### 1.6 `waiting_on` names only the first reason
 
@@ -788,8 +790,8 @@ over a trailing 7 days.
 - The AWS budget alarm `monthlyBudgetUsd` in `lenaxia/llmsafespaces-aws-cdk` defaults to **300
   USD** (`lib/config.ts:281`, `cdk.context.example.json:31`). It alerts at 80% actual and 100%
   forecast (`lib/monitoring-stack.ts:318-320`).
-- **REVIEWER:** the actual node cost is about **$953/month**, so the alarm is under-set against
-  infrastructure alone.
+- **REVIEWER, UNVERIFIED:** the actual node cost is about **$953/month**. If so, the alarm is
+  under-set against infrastructure alone.
 - The owner needs to decide (a) the monthly **model** spend allowance per owner, which is what
   `C_spend` divides, and (b) whether to raise the infrastructure alarm to the real run rate. They
   are separate numbers. The CDK alarm covers the AWS bill (nodes, plus Bedrock if used), not
@@ -806,10 +808,10 @@ C_ci(R) = floor( J_R / (p · m) )
 
 **Evidence that this binds.**
 
-- **REVIEWER:** a 57-run CI queue overnight on 2026-12-28/29.
 - **MEASURED** (GitHub Actions API, runs created 2026-12-28T18:00Z to 12-29T10:00Z on
   `lenaxia/LLMSafeSpaces`): 712 runs. Up to **95 runs open at once** at 2026-12-28T22:50Z (run
   level, queued and running together).
+- Secondary, **UNVERIFIED** (reviewer report): a 57-run CI queue overnight on 2026-12-28/29.
 - That happened at an owner cap of 8, so even 8 oversubscribes CI.
 
 **Measured.**
@@ -1066,7 +1068,7 @@ identified, per the owner's no-scope-creep rule.
 - *Scope:* the effective-pause term in the occupancy predicates; resume through `Admit`; the
   denied-resume release.
 - *AC:* PG test 7; the paused-row seat is freed without waiting for the lease.
-- *Needed:* a real, observed held seat (REVIEWER, §1.5). It did not cause this incident.
+- *Needed:* a real, observed held seat (MEASURED live, §1.5). It did not cause this incident.
 
 **S3: Weighted fair-share floors and handoff (`hierarchical`). [INCIDENT]**
 
@@ -1132,5 +1134,5 @@ cross-owner contention has been observed.
    REST/UI?
 3. **S4b:** amend the #1747 "no priority field" ruling, or not.
 4. **Spend:** the monthly model-spend allowance per owner, and whether to raise the AWS
-   `monthlyBudgetUsd` (300) to the real run rate (about $953/month, REVIEWER).
+   `monthlyBudgetUsd` (300) to the real run rate (about $953/month, REVIEWER, unverified).
 5. **Fuse:** 32 per owner, applied only together with a bottleneck term.
