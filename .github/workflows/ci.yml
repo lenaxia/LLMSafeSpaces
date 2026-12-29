@@ -516,6 +516,17 @@ jobs:
           # outgrew the 600s per-package race ceiling (see release.yml note).
           go test -timeout 1500s -race -count=1 ./...
 
+      # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
+      # reproduction needs root (uid-1000 link ownership + a uid-2000
+      # child). The REQUIRE env turns the test's skips into failures, so
+      # this step can never pass vacuously. Root gets its own build cache
+      # (the job cache stays runner-owned).
+      - name: pi config seam under fs.protected_symlinks (real kernel, root)
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" GOCACHE=/tmp/root-gocache \
+            LSS_REQUIRE_PROTECTED_SYMLINKS_REPRO=1 \
+            go test -count=1 -v -run '^TestProtectedSymlinks_RealKernel_' ./pkg/agent/pi/
+
   # The generation-health PG pins (tsk-warped-nectar-rushes, PR #2335):
   # the breaker's platform arm (the cause-class-to-policy map's SQL
   # behaviors) and the AC8 cross-layer chaos chain are `//go:build
