@@ -125,4 +125,10 @@ workspace `/seen` / `/title` pins.
 
 ## §1.3 SQL
 
-SQL_RESULT_PLACEHOLDER
+**Operator-pending** (orchestrator ruling, 2026-12-29). The query is
+`/workspace/session-antientropy/id1-sql13.sql`: the 01-root-cause.md §1.3 query for
+workspace `091fa3f6` (the non-`^ses` rows plus the 12 `ses_` ghost ids), plus a second
+SELECT on `session_tombstones`. Nobody can run it now: the prod DB is RDS with no psql in
+any pod, and the second SELECT needs migration 000073 (`session_tombstones`), which ships
+in 0.44.83. It runs after 0.44.83 is deployed; the orchestrator collects the result
+through the cluster side.
