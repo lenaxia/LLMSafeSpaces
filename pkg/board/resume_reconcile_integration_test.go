@@ -592,3 +592,45 @@ type fakeErr struct{ msg string }
 
 func (e fakeErr) Error() string { return e.msg }
 func errFake(msg string) error  { return fakeErr{msg: msg} }
+
+// TestResumeReconcile_ActiveEventWaitHoldsClaim pins the 2026-12-29 P0:
+// on 091fa3f6 every worker that declared board_wait{waitOn:event}
+// (ci_green / pr_merged) ended its turn, went idle by design, and was
+// reaped ~30s later as "no live-process evidence"; the row re-fed and
+// burned a strike each time. An active event-wait must hold the claim
+// even with an idle session, no working presence, and an empty live set.
+func (s *BoardSuite) TestResumeReconcile_ActiveEventWaitHoldsClaim() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	waiter := s.seedTask(e, "event-waiter", nil, false)
+
+	liveSrc := &fakeSessionLiveSource{}
+	frozenSrc := &fakeSuspendSource{}
+	liveSrc.setLive(ws, "sess-"+waiter.ShortID)
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithSuspendSource(frozenSrc),
+		board.WithSessionLiveSource(liveSrc))
+	c := s.claimRegistered(ws)
+	liveSrc.setLive(ws) // the worker's turn ended: no live-process evidence
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	_, err := s.pool.Exec(ctx, `UPDATE tasks SET wait_on='event', wait_reason='ci_green(2631)' WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+	time.Sleep(600 * time.Millisecond)
+
+	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
+	res, err := enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 0, res.ResumeReaps, "an active event-wait holds its claim (the idle session is by design)")
+	row := s.rawTask(waiter.ID)
+	require.NotNil(s.T(), row.ClaimToken, "the event-waiting claim must survive the chain check")
+
+	// Control: the SAME row without the event-wait is reaped (the arm still works).
+	_, err = s.pool.Exec(ctx, `UPDATE tasks SET wait_on=NULL, wait_reason=NULL WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+	res, err = enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 1, res.ResumeReaps, "without the event-wait the ghost is still reaped")
+}
