@@ -516,6 +516,17 @@ jobs:
           # outgrew the 600s per-package race ceiling (see release.yml note).
           go test -timeout 1500s -race -count=1 ./...
 
+      # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
+      # reproduction needs root (uid-1000 link ownership + a uid-2000
+      # child). The REQUIRE env turns the test's skips into failures, so
+      # this step can never pass vacuously. Root gets its own build cache
+      # (the job cache stays runner-owned).
+      - name: pi config seam under fs.protected_symlinks (real kernel, root)
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" GOCACHE=/tmp/root-gocache \
+            LSS_REQUIRE_PROTECTED_SYMLINKS_REPRO=1 \
+            go test -count=1 -v -run '^TestProtectedSymlinks_RealKernel_' ./pkg/agent/pi/
+
   # The generation-health PG pins (tsk-warped-nectar-rushes, PR #2335):
   # the breaker's platform arm (the cause-class-to-policy map's SQL
   # behaviors) and the AC8 cross-layer chaos chain are `//go:build
@@ -587,8 +598,17 @@ jobs:
         # matched nothing would still print ok).
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_)' ./pkg/board/
 
+      - name: The #2535 pool-deadlock pins (TestNudgePoolDeadlockSuite — ladder-nudge, quiet-wake and rc1 busy-belt double-acquire over a 1–3 conn board pool)
+        # test-audit S2: the born-red #2535 suite was path-gated to
+        # secrets-integration only; this leg runs it on every PR. -v is
+        # the r1 rule's own evidence.
+        run: go test -tags integration -timeout 300s -count=1 -v -run '^TestNudgePoolDeadlockSuite$' ./pkg/board/
+
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
+
+      - name: Board REST foreign-id perimeter (PR #2644 authz finding — every /me board route answers a foreign project/epic/task id with the miss 404)
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationBoardForeignIDs404' ./api/internal/handlers/
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
@@ -602,6 +622,30 @@ jobs:
         # loudly everywhere else, naming the gate). -v is the r1 rule's
         # own evidence - the family's tests must appear in the output.
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
+
+      - name: The 000072 populated-migration pin (settings audit S6 — the inert instance-setting rows are deleted, admin values kept)
+        # The #2411 executor-restoration pattern: the pin is
+        # `//go:build integration` and skips without TEST_DATABASE_URL,
+        # so it rides this job's postgres (scratchDB creates and drops
+        # its own throwaway database). A skip would still print ok, so
+        # the step demands the PASS line.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000072' ./api/migrations/ | tee /tmp/mig72.log
+          grep -q -- '--- PASS: TestMigration000072_DeletesInertSettingRowsOnly' /tmp/mig72.log
+
+      - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
+        # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched
+        # seed row holding a superseded default; "untouched" is
+        # updated_at = created_at, which rests on the live
+        # trg_instance_settings_updated_at trigger. This pin migrates a
+        # scratch database and proves an operator-written row is never
+        # matched. -v: the test must appear in the output.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: go test -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -841,8 +885,23 @@ jobs:
       - name: Run the MCP-tools-reach-the-model legs (Code Mode + native + control, the Dockerfile pin)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -run TestMCPToolsReachModel ./pkg/agent/opencode/
 
+      # Audit S3: the positive-capability legs (the #2574 class — the
+      # floor must let the agent read every path the binary tells it to
+      # read: background shell output, truncated shell/tool output) run
+      # against a synthetic pod layout, so they RUN here; they used to
+      # skip off-pod. The grep proves it: a t.Skip would print SKIP, not
+      # PASS, and fail this step.
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/ | tee /tmp/permission-tier.log
+          for leg in TestPermissionTier_LiveShellOutputCarveOut TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo; do
+            if ! grep -q -- "--- PASS: ${leg} " /tmp/permission-tier.log; then
+              echo "::error title=positive-capability leg did not run::${leg} did not PASS (skipped or absent) — see the log above"
+              exit 1
+            fi
+            echo "- ${leg}: PASS" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
@@ -873,6 +932,17 @@ jobs:
       - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
+
+      # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
+      # judged against what the REAL binary writes — the
+      # snapshot/<project>/<sha1(worktree)> layout, orphan-repo pruning
+      # on session delete (live repo kept), the offline conversion
+      # VACUUM shrinking opencode.db, opencode rebooting on the
+      # converted file, and the online incremental_vacuum beside a live
+      # opencode. 2.x-only (the /api/session routes).
+      - name: "Run the opencode storage-GC real-binary leg (Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestIntegration_RealOpencodeStorageGC ./pkg/ocstorage/
 
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the

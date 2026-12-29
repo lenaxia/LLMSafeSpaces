@@ -15,7 +15,10 @@ export interface SettingDef {
   category: string;
   label: string;
   description: string;
+  /** Managed by Helm: PUT returns 409. Static for Helm projections (email.*). */
   readOnly?: boolean;
+  /** Read once at API boot: a change applies after an API restart. */
+  requiresRestart?: boolean;
   rejectMutableTags?: boolean;
 }
 

@@ -26,6 +26,10 @@ on:
       - 'controller/internal/controller/**'
       - 'api/internal/services/workspace/**'
       - 'pkg/kubernetes/**'
+      - 'controller/*.go'
+      - 'helm/templates/rbac.yaml'
+      - 'helm/templates/llm-relay-rbac.yaml'
+      - 'helm/templates/_helpers.tpl'
       - '.github/workflows/envtest.yml'
   schedule:
     # Nightly at 04:00 UTC — catches upstream envtest binary regressions.
@@ -153,3 +157,13 @@ jobs:
 
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
+
+      # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
+      # under rbac.scope=cluster. Applies the chart's rendered RBAC to a
+      # real RBAC-authorizing apiserver and, as the controller SA: the
+      # can-i matrix (no Secret get/list/watch outside the workspace
+      # namespace + name-scoped llm-relay set), the confined cache syncs
+      # with cluster-wide non-Secret informers (#469), and the negative
+      # control (a cluster-wide Secret informer does not sync).
+      - name: Run envtest relay-only cluster-scope Secret RBAC tests
+        run: go test -timeout 300s -race -tags envtest ./controller/ -run TestEnvtestRelayOnlyClusterScope -v

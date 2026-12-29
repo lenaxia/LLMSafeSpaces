@@ -53,6 +53,9 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		// Rule 2: not in the static list, but imports pkg/secrets.
 		{"pg-store handler by import", []string{"api/internal/handlers/secrets.go"}, "true"},
 		{"pg-store handler by database/sql", []string{"api/internal/handlers/usage.go"}, "true"},
+		// #2649: pinned by TestIntegrationRouterRunScope over PgOrgStore, no PG import.
+		{"invitations handler (static)", []string{"api/internal/handlers/invitations.go"}, "true"},
+		{"run-scope router pin", []string{"api/internal/server/router_run_scope_integration_test.go"}, "true"},
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},

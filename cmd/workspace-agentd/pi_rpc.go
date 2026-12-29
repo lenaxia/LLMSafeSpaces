@@ -219,6 +219,13 @@ type piSpawnConfig struct {
 	// mutex (the preSpawn lock discipline; never-block-boot extends to
 	// never-block-spawn).
 	beforeSpawn func()
+	// afterPublish is a TEST SEAM (nil in production): it runs in the
+	// supervise loop right after a generation's child is published
+	// (s.child set, s.mu released — the instant an Attach can return
+	// and a command can reach the child), before upCh closes. The
+	// #2619 pin parks a turn start here to prove the generation
+	// boundary never lands after the child is reachable.
+	afterPublish func()
 }
 
 // piChild manages ONE pi --mode rpc process: the pipes, the id/response

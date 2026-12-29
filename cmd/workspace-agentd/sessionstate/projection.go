@@ -169,6 +169,10 @@ type sessionRecord struct {
 	// ask-episode budget's input; askSince anchors the current episode).
 	askEpisodes int
 	askSince    time.Time
+	// recovered marks pending asks re-surfaced from the durable store
+	// after the harness lost them (design 0081 §3C): the lease diff never
+	// absence-resolves them, and answering one resumes the session.
+	recovered map[string]bool
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -352,6 +356,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 	case abiv1.EventType_EVENT_TYPE_INPUT_REQUEST:
 		if in := evt.GetInput(); in != nil && in.GetId() != "" {
 			rec.pending[in.GetId()] = proto.Clone(in).(*abiv1.InputRequest)
+			a.rememberAskLocked(sid, in)
 			if rec.pendingSince == nil {
 				rec.pendingSince = map[string]uint64{}
 			}
