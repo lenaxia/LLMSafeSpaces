@@ -1102,7 +1102,7 @@ jobs:
       # opencode. 2.x-only (the /api/session routes).
       - name: "Run the opencode storage-GC real-binary leg (Dockerfile pin)"
         if: env.PIN_IS_2X == 'true'
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestIntegration_RealOpencodeStorageGC ./pkg/ocstorage/
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-09.out" -tags=integration -timeout 600s -count=1 -run TestIntegration_RealOpencodeStorageGC ./pkg/ocstorage/
 
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
