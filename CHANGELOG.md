@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
+  `-short` lane): builds the loop set of each agentd topology
+  (single-container `main()`, sidecar-opencode, sidecar-pi) from source
+  and fails when a loop is started in one but not another without an
+  entry in `topologyLoopExceptions` that carries a reason. Stale or
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
+  caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
+  started the board presence publisher.
+
 - **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
   + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
   session-index ↔ harness anti-entropy root-cause model for the "Sessions
@@ -193,6 +203,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Positive-capability permission legs on the real opencode binary
+  (`TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo`): under the
+  production permission floor the agent can read every file the binary
+  tells it to read (background shell output, truncated shell output,
+  truncated tool output under `tool-output/`), and the credential files
+  beside them stay denied. `TestPermissionTier_LiveShellOutputCarveOut`
+  no longer skips off-pod: the floor is rebased onto a synthetic data dir
+  (`permissionRulesV2ForDataDir`), so both legs run on GitHub runners, and
+  the CI step fails unless both report PASS.
 - Workspace storage GC for the agent harness's data dir
   (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
   30 minutes while the harness is idle, and again after an agent deletes
