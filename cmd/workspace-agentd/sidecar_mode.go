@@ -655,7 +655,7 @@ var sidecarAuthorityLoopStarters = sidecarAuthorityLoops{
 	watchdog: func(ctx context.Context, ws string, a *sessionstate.Authority, d time.Duration) {
 		go runSessionStateWatchdog(ctx, ws, a, d)
 	},
-	publisher: startBoardPresencePublisher,
+	publisher: func(context.Context, *sessionstate.Authority) {},
 }
 
 // armSidecarAuthorityLoops mirrors single-container mode's pinned order
