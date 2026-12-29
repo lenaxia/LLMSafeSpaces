@@ -694,6 +694,7 @@ func TestReconcile_Suspended_SpecSuspendFalse_TransitionsToResuming(t *testing.T
 
 func TestReconcile_Resuming_TransitionsToCreating(t *testing.T) {
 	ws := makeWorkspace("ws-resume", "default", v1.WorkspacePhaseResuming)
+	ws.Status.PVCName = "workspace-ws-resume"
 	past := metav1.Now()
 	ws.Status.SuspendedAt = &past
 	// US-23.3: LastActivityAt is written by the API service to the

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,7 +18,17 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 )
 
+// errPVCNameUnset: buildPod refuses a workspace with no Status.PVCName —
+// the pod would mount claimName "", which the apiserver refuses on every
+// attempt (finding L7). Not a podBuildConfigError: it is self-healing —
+// handleCreating sends the workspace back through Pending, which
+// converges the PVC.
+var errPVCNameUnset = errors.New("workspace has no PVC (status.pvcName is empty); refusing to build a pod with an empty claimName")
+
 func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Workspace) (*corev1.Pod, error) {
+	if workspace.Status.PVCName == "" {
+		return nil, errPVCNameUnset
+	}
 	uid := string(workspace.UID)
 	name := podName(workspace.Name, uid)
 

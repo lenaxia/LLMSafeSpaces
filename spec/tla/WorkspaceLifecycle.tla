@@ -69,16 +69,32 @@
  *                       deleting it (as does a first-boot crash) and no
  *                       Creating branch matched a Running-but-never-Ready
  *                       pod — a silent eternal Creating.
+ *   ProvisionBeforeBuild finding L7, also found BY THIS MODEL: a workspace
+ *                       suspended in Pending before handlePending created
+ *                       its PVC resumed straight into Creating, whose
+ *                       buildPod mounted claimName "" — refused by the
+ *                       apiserver on every attempt (surfaced, so
+ *                       CreateResolves held, but it never healed). The fix
+ *                       is two layers: handleResuming converges the PVC
+ *                       (ensurePVC, the create path's step) before Creating,
+ *                       and buildPod refuses an empty claim
+ *                       (errPVCNameUnset → VolumeNotProvisioned, back to
+ *                       Pending). With the resume layer on, the build guard
+ *                       is unreachable here — Creating is only ever entered
+ *                       with a PVC — so it is defense in depth (a status that
+ *                       lost its PVC name, not modelled).
  ***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS
     MaxGen,            \* bound on spec.restartGeneration
     ExhaustionAfter,   \* recoveryPolicies[*].ExhaustionAfter (quotiented)
-    MarkExhaustion, SurfaceRefusal, SuspendKeepsPVC, RebuildOnBump, RecoverCrashloop
+    MarkExhaustion, SurfaceRefusal, SuspendKeepsPVC, RebuildOnBump, RecoverCrashloop,
+    ProvisionBeforeBuild
 
 ASSUME MaxGen \in Nat /\ ExhaustionAfter \in Nat \ {0}
-ASSUME \A b \in {MarkExhaustion, SurfaceRefusal, SuspendKeepsPVC, RebuildOnBump, RecoverCrashloop} :
+ASSUME \A b \in {MarkExhaustion, SurfaceRefusal, SuspendKeepsPVC, RebuildOnBump, RecoverCrashloop,
+                 ProvisionBeforeBuild} :
          b \in BOOLEAN
 
 Phases    == {"Pending", "Creating", "Active", "Suspending", "Suspended",
@@ -186,7 +202,12 @@ RCreating ==
     /\ ~deleteReq /\ phase = "Creating" /\ suspendReq # "true"
     /\ UNCHANGED <<pvc, dataLost, specGen, admission, suspendReq, deleteReq>>
     /\ LET bumped == specGen > obsGen IN
-       CASE pod \in NoObject ->
+       CASE pod \in NoObject /\ pvc = "none" /\ ProvisionBeforeBuild ->
+              \* L7 build guard: buildPod's errPVCNameUnset —
+              \* VolumeNotProvisioned, back to Pending (ensurePVC). No Create.
+              /\ phase' = "Pending"
+              /\ UNCHANGED <<pod, podGen, obsGen, refusedCond, failures, exhausted>>
+         [] pod \in NoObject ->
               \* Create (after the bump bookkeeping in the same pass).
               /\ obsGen' = specGen
               /\ IF bumped THEN ClearRecovery ELSE UNCHANGED <<failures, exhausted>>
@@ -268,11 +289,15 @@ RSuspended ==
     /\ UNCHANGED <<pod, podGen, pvc, dataLost, specGen, obsGen, admission,
                    refusedCond, failures, exhausted, deleteReq>>
 
-\* handleResuming: straight to Creating.
+\* handleResuming: converge the PVC (L7 fix: ensurePVC when Status.PVCName
+\* is empty — the phase stays Resuming until it exists), then Creating.
+\* Without the fix it goes straight to Creating with whatever PVC exists.
 RResuming ==
     /\ ~deleteReq /\ phase = "Resuming"
-    /\ phase' = "Creating"
-    /\ UNCHANGED <<pod, podGen, pvc, dataLost, specGen, obsGen, admission,
+    /\ IF ProvisionBeforeBuild /\ pvc = "none"
+         THEN pvc' = "bound" /\ phase' = "Resuming"
+         ELSE pvc' = pvc /\ phase' = "Creating"
+    /\ UNCHANGED <<pod, podGen, dataLost, specGen, obsGen, admission,
                    refusedCond, failures, exhausted, suspendReq, deleteReq>>
 
 ReconcileStep ==
@@ -370,6 +395,11 @@ AtMostOnePod ==
 ActiveImpliesRunningPod ==
     (phase = "Active" /\ seen) => (pod = "running" /\ podGen = obsGen)
 
+\* L7: a pod Create is only ever attempted with a PVC to mount — never a
+\* pod with claimName "" (the apiserver refuses it on every attempt).
+NoClaimlessBuild ==
+    [][(pod' # pod /\ pod' \in {"starting", "refused"}) => (pvc = "bound")]_vars
+
 \* Suspension never destroys the workspace's volume.
 SuspendPreservesPVC ==
     (phase \in {"Suspending", "Suspended", "Resuming"}) => ~dataLost
@@ -402,5 +432,15 @@ DeleteResolves == deleteReq ~> (phase = "Gone")
 
 \* A resume request is honoured: the workspace leaves Suspended for Creating.
 ResumeResolves == (suspendReq = "false") ~> (phase \in {"Creating", "Gone"})
+
+\* L7: a resume SUCCEEDS — it reaches Active, the user's suspend or delete,
+\* RecoveryExhausted, or a refusal the namespace's admission actually made
+\* (an operator must act). A surfaced refusal while admission admits — the
+\* claimName "" pod — is not success: CreateResolves accepts it, this does
+\* not.
+ResumeSucceeds ==
+    (phase = "Resuming") ~>
+        (phase \in {"Active", "Suspended", "Gone"} \/ exhausted
+         \/ (refusedCond /\ admission = "refuse"))
 
 =============================================================================

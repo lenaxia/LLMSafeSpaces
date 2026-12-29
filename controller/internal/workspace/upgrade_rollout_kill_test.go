@@ -242,6 +242,7 @@ func TestUpgrade_RecreatedPodPicksUpNewDigest(t *testing.T) {
 
 	ws := makeWorkspace("ws-upgrade-lazyroll", "default", v1.WorkspacePhaseActive)
 	ws.Status.PodIP = "127.0.0.1"
+	ws.Status.PVCName = "workspace-" + ws.Name
 	pod := makeUpgradedOverlayPod(podName(ws.Name, string(ws.UID)), "default", "127.0.0.1")
 	pwSec := makePasswordSecret(ws.Name, "default")
 	rte := &v1.RuntimeEnvironment{

@@ -228,15 +228,29 @@ func (r *WorkspaceReconciler) handleResuming(ctx context.Context, workspace *v1.
 	if err := r.ensurePasswordSecret(ctx, workspace); err != nil {
 		return ctrl.Result{}, err
 	}
-	workspace.Status.Phase = v1.WorkspacePhaseCreating
-	workspace.Status.SuspendedAt = nil
 	// US-23.3: LastActivityAt is now written by the API service to the
 	// metadata annotation (see ActivateWorkspace). The controller no
 	// longer writes LastActivityAt — single-writer principle.
 	// Set the resume anchor so handleCreating can measure end-to-end
-	// resume latency via WorkspaceResumeDurationSeconds.
-	now := metav1.Now()
-	workspace.Status.ResumedAt = &now
+	// resume latency via WorkspaceResumeDurationSeconds. Stamped once per
+	// resume: a PVC convergence below may take several passes.
+	if workspace.Status.ResumedAt == nil || (workspace.Status.SuspendedAt != nil && workspace.Status.ResumedAt.Before(workspace.Status.SuspendedAt)) {
+		now := metav1.Now()
+		workspace.Status.ResumedAt = &now
+	}
+	// Finding L7 (WorkspaceLifecycle.tla): a workspace suspended while
+	// Pending, before handlePending created its PVC, has no
+	// Status.PVCName. Converge the PVC here — the create path's step —
+	// before Creating builds the pod; otherwise buildPod would mount
+	// claimName "" and the apiserver refuses the pod on every attempt.
+	// The phase stays Resuming until the PVC exists.
+	if workspace.Status.PVCName == "" {
+		if ready, _, res, err := r.ensurePVC(ctx, workspace); !ready {
+			return res, err
+		}
+	}
+	workspace.Status.Phase = v1.WorkspacePhaseCreating
+	workspace.Status.SuspendedAt = nil
 	if err := r.Status().Update(ctx, workspace); err != nil {
 		recordStatusUpdateConflictOnError("handleResuming_creating", err)
 		return ctrl.Result{}, err

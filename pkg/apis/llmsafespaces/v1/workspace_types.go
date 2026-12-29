@@ -438,6 +438,14 @@ const (
 	// configuration changes; the API returns the message as a 422.
 	// Flips False once a pod builds.
 	WorkspaceConditionPodBuildFailed WorkspaceConditionType = "PodBuildFailed"
+	// WorkspaceConditionVolumeNotProvisioned (finding L7): True when the
+	// controller refused to build the workspace pod because the
+	// workspace has no PVC recorded (Status.PVCName empty) — a pod
+	// mounting claimName "" is refused by the apiserver on every
+	// attempt. The controller sends the workspace back through Pending
+	// to converge the PVC (self-healing, so the API does NOT treat it as
+	// terminal). Flips False once a pod builds.
+	WorkspaceConditionVolumeNotProvisioned WorkspaceConditionType = "VolumeNotProvisioned"
 	// WorkspaceReasonBindNotPersisted (#2092): the DEGRADED reason on a
 	// True HarnessBindingPending condition — the workspace is not merely
 	// waiting for a choice; bind attempts are FAILING to persist because
@@ -579,6 +587,9 @@ const (
 	// reason and its warning-event reason: the controller's configuration
 	// cannot build this workspace's pod.
 	ReasonPodBuildConfigurationError = "ConfigurationError"
+	// ReasonPVCNameUnset is the VolumeNotProvisioned condition's reason:
+	// Status.PVCName was empty when the pod was about to be built.
+	ReasonPVCNameUnset = "PVCNameUnset"
 )
 
 // Epic 72 / design 0058 §4.6 condition reasons (US-72.3). CredentialStale

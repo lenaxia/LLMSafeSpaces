@@ -69,7 +69,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
-  | `MC_WorkspaceLifecycle` | 2,021 | 2,700 | 100 |
+  | `MC_WorkspaceLifecycle` | 1,877 | 2,700 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1312,16 +1312,16 @@ consume/clear window of `clearSuspendRequest` (finding L5) is PR #2588's.
 | `RTerminate` | `handleDeletion` → `handleTerminating` (`phase_terminating.go`); the TTL path's `Terminating` |
 | `RSuspendPreActive` | `suspendFromPreActive` (`phase_suspend.go`), called from `handlePending` / `handleCreating` |
 | `RPending` | `handlePending` (`phase_pending.go`) — PVC create+bind is one step |
-| `RCreating` | `handleCreating` (`phase_creating.go`), branches in the code's order: create (with the bump bookkeeping, `recordPodCreateRefused` / `clearPodCreateFailed`), terminating-wait, #935 Gap 3 bump rebuild, Ready promotion, F49 / FN3a / FN3b delete+recover, FN3d crashloop delete+recover, fall-through requeue |
+| `RCreating` | `handleCreating` (`phase_creating.go`), branches in the code's order: the L7 build guard (`buildPod`'s `errPVCNameUnset` → `recordVolumeNotProvisioned`: `VolumeNotProvisioned=True`, back to Pending), create (with the bump bookkeeping, `recordPodCreateRefused` / `clearPodCreateFailed`), terminating-wait, #935 Gap 3 bump rebuild, Ready promotion, F49 / FN3a / FN3b delete+recover, FN3d crashloop delete+recover, fall-through requeue |
 | `RActive` | `handleActive` (`phase_active.go`): suspend request, restart generation, not-Running / CrashLoopBackOff → `enterRecovery` (no pod delete), terminating → Creating, steady state (`maybeResetConsecutiveFailures`) |
-| `RSuspending` / `RSuspended` / `RResuming` | `handleSuspending` / `handleSuspended` / `handleResuming` |
+| `RSuspending` / `RSuspended` / `RResuming` | `handleSuspending` / `handleSuspended` / `handleResuming` (which, with `Status.PVCName` empty, runs `ensurePVC` and stays Resuming until the PVC exists — L7) |
 | `Recover` / `ClearRecovery` | `enterRecovery` / `clearRecoveryState` (`recovery_policy.go`) |
 | `IdleSuspend` / `TTLExpire` | `handleActive`'s idle/timeout tail; `handleSuspended`'s TTL expiry (unfair: they need time) |
 | `PodSettle` (WF) / `PodCrash` / `PodRecover` / `PodReap` (WF) | the kubelet; WF on `PodSettle` stands for the Pending timeouts that guarantee a verdict |
 | `AdmissionFlip` (unfair) | a LimitRange / ResourceQuota / webhook that may refuse forever |
 | `UserSuspend` / `UserResume` / `UserRestart` / `UserDelete` | the API (suspend only from Pending/Creating/Active, resume only from Suspended, never over an outstanding request) |
 
-**Checked** (`MC_WorkspaceLifecycle.cfg`, 2,021 distinct states, TLC
+**Checked** (`MC_WorkspaceLifecycle.cfg`, 1,877 distinct states, TLC
 complete, MaxGen = 1, ExhaustionAfter = 2): invariants `TypeOK`,
 `ActiveImpliesRunningPod` (after the controller has observed the latest
 event, Active ⇒ a Running pod built from the observed generation — the
@@ -1329,10 +1329,14 @@ event, Active ⇒ a Running pod built from the observed generation — the
 (`failures < ExhaustionAfter ∨ RecoveryExhausted`), `RefusalSurfaced`
 (a refused create ⇒ `PodCreateFailed`), `ResumeRestoresState`; action
 properties `AtMostOnePod` (a new pod appears only where no object of the name
-exists), `TerminatingAbsorbing`; liveness `CreateResolves` (Creating ↝ Active
+exists), `NoClaimlessBuild` (a pod Create is only attempted with a PVC to
+mount — never `claimName: ""`), `TerminatingAbsorbing`; liveness `CreateResolves` (Creating ↝ Active
 ∨ Suspended ∨ Gone ∨ a surfaced `PodCreateFailed` / `RecoveryExhausted` —
 never a silent eternal Creating), `SuspendResolves`, `DeleteResolves`,
-`ResumeResolves`.
+`ResumeResolves`, `ResumeSucceeds` (Resuming ↝ Active ∨ Suspended ∨ Gone ∨
+`RecoveryExhausted` ∨ a refusal while admission really refuses — a surfaced
+refusal of a pod the namespace would admit is not success; `CreateResolves`
+accepts it, this does not).
 
 **Abstractions.** Failure classes collapse into one counter saturated at
 `ExhaustionAfter`: the code's counters are class-agnostic and every decision
@@ -1354,6 +1358,7 @@ pinned property (plus `TypeOK`).
 | `NEG_SuspendDeletesPVC` | `SuspendPreservesPVC` | `SuspendKeepsPVC`: `handleSuspending` deletes the PVC |
 | `NEG_StaleGenerationActive` | `ActiveImpliesRunningPod` | `RebuildOnBump`: a bump in Creating stamps `ObservedRestartGeneration` without deleting the pod (pre-#935 Gap 3) |
 | `NEG_CreatingIgnoresCrashloop` | `CreateResolves` | `RecoverCrashloop`: no FN3d |
+| `NEG_ResumeNeverProvisions` | `ResumeSucceeds` | `ProvisionBeforeBuild`: resume goes straight to Creating and the pod mounts `claimName: ""` (pre-L7-fix) |
 
 ### What the model found
 
@@ -1369,13 +1374,26 @@ pinned property (plus `TypeOK`).
   `NEG_CreatingIgnoresCrashloop`; the fix is `handleCreating`'s FN3d branch
   (same 10-minute timeout and Process class as FN3c), pinned by
   `creating_main_crashloop_test.go`.
-- **L7 (not fixed here) — a workspace suspended before its PVC exists cannot
-  come back.** `handlePending` honours `spec.suspend` before creating the PVC;
-  the resume path (`handleResuming` → `handleCreating`) never ensures one, so
-  the pod is built with `claimName: ""`, which apiserver validation refuses on
-  every attempt (code-read; not yet reproduced against an apiserver). It is
-  surfaced (`PodCreateFailed`), so `CreateResolves` holds, but it never heals.
-  TLC's shortest `NEG_RefusedPodRetriesForever` lasso takes this path.
+- **L7 — a workspace suspended before its PVC exists could not come back.**
+  `handlePending` honours `spec.suspend` (`suspendFromPreActive`) before its
+  PVC step, so `Status.PVCName` stays `""`; `handleResuming` went straight to
+  Creating without a PVC step, and `buildPod` mounted
+  `ClaimName: workspace.Status.PVCName` = `""`. The apiserver refuses that pod
+  (`spec.volumes[0].persistentVolumeClaim.claimName: Required value`) on every
+  attempt: surfaced (`PodCreateFailed`), so `CreateResolves` held, but it never
+  healed. Reproduced against a real apiserver by
+  `suspend_before_pvc_envtest_test.go` (born red). The fix
+  (`ProvisionBeforeBuild`) is two layers: `handleResuming` runs `ensurePVC` —
+  the create path's step, factored out of `handlePending` — and stays
+  Resuming until the PVC exists; `buildPod` refuses an empty claim
+  (`errPVCNameUnset`), which `handleCreating` surfaces as
+  `VolumeNotProvisioned=True` (reason `PVCNameUnset`) and sends back through
+  Pending. With the resume layer on, Creating is never entered without a PVC,
+  so the build guard is defense in depth (unreachable in the model).
+  `NEG_ResumeNeverProvisions` is the lasso (suspend in Pending → resume →
+  Creating → refused, stuttering with admission admitting);
+  `NEG_RefusedPodRetriesForever`'s shortest lasso is now the admission-refusal
+  path it was written for.
 
 ## Scope notes
 

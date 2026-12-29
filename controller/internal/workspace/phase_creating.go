@@ -155,6 +155,9 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			// can never succeed and whose RecoveryExhausted hid the
 			// reason. A spec change or a controller restart (a config
 			// change requires one) reconciles again.
+			if stderrors.Is(buildErr, errPVCNameUnset) {
+				return r.recordVolumeNotProvisioned(ctx, workspace)
+			}
 			var cfgErr *podBuildConfigError
 			if stderrors.As(buildErr, &cfgErr) {
 				// restartGenBumped: the bump's status fields (observed
@@ -183,6 +186,7 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		}
 		r.clearPodCreateFailed(workspace)
 		r.clearPodBuildFailed(workspace)
+		r.clearVolumeNotProvisioned(workspace)
 		workspace.Status.PodName = pod.Name
 		workspace.Status.PodNamespace = pod.Namespace
 		// #1746: the build applied the currently desired agentd digest —
@@ -689,6 +693,38 @@ func (r *WorkspaceReconciler) clearPodBuildFailed(ws *v1.Workspace) bool {
 		}
 	}
 	return false
+}
+
+// recordVolumeNotProvisioned handles buildPod's errPVCNameUnset (finding
+// L7): the workspace reached Creating with no PVC recorded — e.g.
+// suspended in Pending before the PVC step, or restored from a status
+// that lost the PVC name. Building would mount claimName "", which the
+// apiserver refuses forever. Surface VolumeNotProvisioned=True and send
+// the workspace back to Pending, whose ensurePVC converges the PVC (an
+// existing PVC is adopted, a missing one created) before Creating runs
+// again. Status fields the caller changed in memory (the restart
+// generation bookkeeping) ride the same write.
+func (r *WorkspaceReconciler) recordVolumeNotProvisioned(ctx context.Context, ws *v1.Workspace) (ctrl.Result, error) {
+	log.FromContext(ctx).Info("Workspace has no PVC recorded; refusing to build a pod with an empty claimName and returning to Pending to provision it")
+	r.setCondition(ws, v1.WorkspaceConditionVolumeNotProvisioned, "True", v1.ReasonPVCNameUnset, errPVCNameUnset.Error())
+	workspacePhaseTransitions.WithLabelValues(string(v1.WorkspacePhaseCreating), string(v1.WorkspacePhasePending)).Inc()
+	ws.Status.Phase = v1.WorkspacePhasePending
+	if err := r.Status().Update(ctx, ws); err != nil {
+		recordStatusUpdateConflictOnError("handleCreating_volume_not_provisioned", err)
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{Requeue: true}, nil
+}
+
+// clearVolumeNotProvisioned flips a True VolumeNotProvisioned condition to
+// False on the in-memory object (persisted by the caller's status write).
+func (r *WorkspaceReconciler) clearVolumeNotProvisioned(ws *v1.Workspace) {
+	for _, c := range ws.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionVolumeNotProvisioned && c.Status == "True" {
+			r.setCondition(ws, v1.WorkspaceConditionVolumeNotProvisioned, "False", "PodBuilt", "workspace pod built with its PVC")
+			return
+		}
+	}
 }
 
 // hasCondition reports whether ws carries a condition of condType.

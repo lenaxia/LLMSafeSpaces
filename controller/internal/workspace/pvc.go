@@ -28,8 +28,21 @@ func (r *WorkspaceReconciler) isPVCStale(pvc *corev1.PersistentVolumeClaim, work
 	return false
 }
 
+// workspacePVCName is the deterministic name of a workspace's PVC.
+func workspacePVCName(workspaceName string) string {
+	return "workspace-" + workspaceName
+}
+
+// pendingTimedOut reports an unbound PVC past pendingPhaseTimeout. The
+// clock starts at creation, or at the resume (ResumedAt) when a
+// workspace suspended before its PVC existed provisions it on resume
+// (finding L7) — not days earlier at creation.
 func (r *WorkspaceReconciler) pendingTimedOut(workspace *v1.Workspace) bool {
-	return !workspace.CreationTimestamp.IsZero() && time.Since(workspace.CreationTimestamp.Time) > pendingPhaseTimeout
+	anchor := workspace.CreationTimestamp
+	if ra := workspace.Status.ResumedAt; ra != nil && ra.After(anchor.Time) {
+		anchor = *ra
+	}
+	return !anchor.IsZero() && time.Since(anchor.Time) > pendingPhaseTimeout
 }
 
 func (r *WorkspaceReconciler) pvcUsesWaitForFirstConsumer(ctx context.Context, pvc *corev1.PersistentVolumeClaim) bool {

@@ -68,6 +68,7 @@ func makePolicyWorkspace(t *testing.T, name string, busy bool) (*v1.Workspace, *
 	start := metav1.NewTime(time.Now().Add(-10 * time.Minute))
 	ws.Status.StartTime = &start
 	ws.Status.PodIP = "127.0.0.1"
+	ws.Status.PVCName = "workspace-" + name
 	pod := makeUpgradedOverlayPod(podName(ws.Name, string(ws.UID)), "default", "127.0.0.1")
 	pwSec := makePasswordSecret(ws.Name, "default")
 
