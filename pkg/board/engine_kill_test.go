@@ -511,6 +511,19 @@ func (s *BoardSuite) TestKill_WorkerDiedMidLeaseTaskReclaims() {
 // never reaches the count (it blocks on the lock) and the first
 // claims alone — the cap binds EXACTLY, whatever the project count.
 func (s *BoardSuite) TestKill_WorkspaceCapCrossProjectRace() {
+	// Leases outlive the race (2026-12-28, #2636): the racers park up to
+	// 5s at the pre-mint barrier, far past the suite's 200ms lease. The
+	// fleet gate counts only lease-live claims, so lapsed pre-fill
+	// claims free fleet seats mid-race. This pin used to pass only
+	// because the per-user cap census counted every in_progress row
+	// (lapsed or not) and stopped the overshoot at 8; with the census
+	// counting live claims, the fleet gate must be the limit that
+	// answers, over claims that are actually live.
+	orig := s.cfg
+	defer func() { s.cfg = orig }()
+	s.cfg.LeaseDuration = time.Hour
+	s.buildService()
+
 	ws := s.seedWorkspace()
 	// slots=4: ABOVE the fleet cap of 8 — the fleet cap must be the only
 	// limit that answers here (the project gate's own pin is

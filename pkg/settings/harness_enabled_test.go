@@ -6,6 +6,7 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -153,5 +154,90 @@ func TestHarnessEnabled_InstanceServiceSetRoundTrip(t *testing.T) {
 	got, err := svc.GetStrings(ctx, KeyHarnessEnabled.Name())
 	if err != nil || strings.Join(got, ",") != "opencode,pi" {
 		t.Fatalf("GetStrings = %v, %v", got, err)
+	}
+}
+
+// tsk-crimson-tanker-endures (owner directive 2026-12-28: "pi
+// supported by default"): the UNSET default offers pi; the registry
+// Key and the schema def agree.
+func TestHarnessEnabled_UnsetDefaultIsOpencodeAndPi(t *testing.T) {
+	want := []string{"opencode", "pi"}
+	if got, _ := KeyHarnessEnabled.Default().([]string); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("KeyHarnessEnabled default = %v, want %v", KeyHarnessEnabled.Default(), want)
+	}
+	if got, _ := harnessDef(t).Default.([]string); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("schema harness.enabled default = %v, want %v", harnessDef(t).Default, want)
+	}
+	// Read through the service with nothing stored: the default is served.
+	svc := NewInstanceService(newMockStore(), nil)
+	got, err := svc.GetStrings(context.Background(), KeyHarnessEnabled.Name())
+	if err != nil {
+		t.Fatalf("GetStrings: %v", err)
+	}
+	if strings.Join(got, ",") != "opencode,pi" {
+		t.Fatalf("unset harness.enabled reads %v, want [opencode pi]", got)
+	}
+}
+
+// An explicitly stored value is the operator's: Seed never rewrites it
+// — not even when it holds the OLD default (the operator who withdrew
+// pi with harness_enabled_set ["opencode"]).
+func TestHarnessEnabled_SeedKeepsExplicitlyStoredValues(t *testing.T) {
+	for _, stored := range []string{`["opencode"]`, `["opencode","pi"]`, `["pi","opencode"]`} {
+		store := newMockSeedStore()
+		store.data[KeyHarnessEnabled.Name()] = json.RawMessage(stored)
+		store.touched = map[string]bool{KeyHarnessEnabled.Name(): true}
+		res, err := Seed(context.Background(), store, nil)
+		if err != nil {
+			t.Fatalf("Seed: %v", err)
+		}
+		if got := string(store.data[KeyHarnessEnabled.Name()]); got != stored {
+			t.Errorf("explicit %s rewritten to %s", stored, got)
+		}
+		if res.Upgraded != 0 {
+			t.Errorf("explicit %s: Upgraded = %d, want 0", stored, res.Upgraded)
+		}
+	}
+}
+
+// The never-edited seed of the PREVIOUS default (["opencode"], seeded
+// at first boot by Seed itself) is the unset default in all but
+// storage: Seed upgrades it to the new default. Any other untouched
+// value is left alone.
+func TestHarnessEnabled_SeedUpgradesUntouchedOldDefault(t *testing.T) {
+	store := newMockSeedStore()
+	store.data[KeyHarnessEnabled.Name()] = json.RawMessage(`["opencode"]`)
+	res, err := Seed(context.Background(), store, nil)
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	var got []string
+	if err := json.Unmarshal(store.data[KeyHarnessEnabled.Name()], &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if strings.Join(got, ",") != "opencode,pi" {
+		t.Fatalf("untouched old-default seed = %v, want upgraded to [opencode pi]", got)
+	}
+	if res.Upgraded != 1 {
+		t.Fatalf("Upgraded = %d, want 1", res.Upgraded)
+	}
+
+	// An untouched row holding something that was never a default stays.
+	store = newMockSeedStore()
+	store.data[KeyHarnessEnabled.Name()] = json.RawMessage(`["pi"]`)
+	if _, err := Seed(context.Background(), store, nil); err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	if got := string(store.data[KeyHarnessEnabled.Name()]); got != `["pi"]` {
+		t.Fatalf("non-default untouched value rewritten to %s", got)
+	}
+}
+
+func TestSeed_UpgradeErrorFailsSeed(t *testing.T) {
+	store := newMockSeedStore()
+	store.data[KeyHarnessEnabled.Name()] = json.RawMessage(`["opencode"]`)
+	store.upgradeErr = errors.New("boom")
+	if _, err := Seed(context.Background(), store, nil); err == nil {
+		t.Fatal("Seed must surface the store's upgrade error")
 	}
 }

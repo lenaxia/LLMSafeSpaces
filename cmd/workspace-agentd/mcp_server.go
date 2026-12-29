@@ -838,10 +838,10 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "board_wait",
-			Description: "Declare a TYPED WAIT on your claimed story (the REST wire term is 'task'; claim-wait lifecycle): say WHAT the story waits on — the row, board_health's waiting section, and the UI badge all show it. waitOn='user' enters today's pending_input wait byte-identically (the ladder freezes: no nudge, no reclaim while a human is awaited; the exits are the manager moves — you cannot self-exit a manager exit; YOUR OWN worker-set flag answers a same-stage board_move_stage with the in-place retraction: the flag lifts, claim/lease/attempts untouched) plus wait_reason dress. waitOn='event' parks the claim on a declarative condition the platform resolves later: pending_input stays false, the row stays in_progress, and the lease ladder does NOT freeze — you stay a full ladder citizen (answer nudges with board_heartbeat; a resolved event-wait reaches you as a resume message). condition is REQUIRED for event-waits and closed to v1 grammar: pr_merged(<PR number>) | ci_green(<PR number>) | story_done(<story short_id>) — anything else refuses at the verb edge. waitReason (≤512 chars, human prose, required for event-waits) is what every surface shows. ONE active event-wait per story (a second refuses wait_already_declared); any worker-anchored advance (stage move, verdict, criteria write) clears the wait. Requires the claim token from your charter envelope on every arm.",
+			Description: "Declare a TYPED WAIT on your claimed story (the REST wire term is 'task'; claim-wait lifecycle): say WHAT the story waits on — the row, board_health's waiting section, and the UI badge all show it. waitOn='user' enters today's pending_input wait byte-identically (the ladder freezes: no nudge, no reclaim while a human is awaited; the exits are the manager moves — you cannot self-exit a manager exit; YOUR OWN worker-set flag answers a same-stage board_move_stage with the in-place retraction: the flag lifts, claim/lease/attempts untouched) plus wait_reason dress. waitOn='event' parks the claim on a declarative condition the platform resolves later: pending_input stays false, the row stays in_progress, and while the wait is active the platform HOLDS your lease (no nudge, no wedge, no stuck_turn escalation — you may end your turn) for up to the max-wait bound (default 24h), after which the wait expires and escalates to the owner; a resolved event-wait reaches you as a resume message, and any nudge that does arrive is still answered with board_heartbeat. condition is REQUIRED for event-waits and closed to v1 grammar: pr_merged(<PR number>) | ci_green(<PR number>) | story_done(<story short_id>) — anything else refuses at the verb edge. waitReason (≤512 chars, human prose, required for event-waits) is what every surface shows. ONE active event-wait per story (a second refuses wait_already_declared); any worker-anchored advance (stage move, verdict, criteria write) clears the wait. Requires the claim token from your charter envelope on every arm.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"claimToken": map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard — required on every arm; a wait is a claim-holder's declaration)"},
-				"waitOn":     map[string]any{"type": "string", "description": "'user' (await a human — today's pending_input wait, ladder frozen) or 'event' (await a declarative condition — ladder keeps running); required semantically — the engine refuses anything else", "enum": []string{"user", "event"}},
+				"waitOn":     map[string]any{"type": "string", "description": "'user' (await a human — today's pending_input wait, ladder frozen) or 'event' (await a declarative condition — the lease is held until the max-wait bound); required semantically — the engine refuses anything else", "enum": []string{"user", "event"}},
 				"waitReason": map[string]any{"type": "string", "description": "Short human prose naming what the story waits on (e.g. \"PR 2083 merge\", \"owner decision: runtime bump scope\") — shown on the wire, board_health, and the UI badge; required for event-waits"},
 				"condition":  map[string]any{"type": "string", "description": "Event-waits only: the declarative condition, closed grammar pr_merged(N) | ci_green(N) | story_done(tsk-…) — validated here, resolved by the platform's wait broker"},
 				"requestId":  map[string]any{"type": "string", "description": "Optional idempotency key (UUID): reuse it on retry of the SAME declaration — a replay returns the original outcome, never a duplicate"},
@@ -960,6 +960,18 @@ func mcpToolCatalog() []mcpTool {
 				},
 				"required": []string{"sessionId"},
 			},
+		},
+		{
+			Name:        "workspace_storage_report",
+			Annotations: annot(true, false, true),
+			Description: "Report how much disk the agent harness's own data directory (the opencode data dir, /workspace/.local/opencode) uses, by category: snapshot (per-project/per-worktree git snapshot repos opencode keeps for undo/diff), database (opencode.db) and database_wal (-wal/-shm), shell_output and tool_output (saved command/tool output), log, other. Also: snapshot repo counts and how many/how many bytes are orphaned (no remaining session uses that worktree), per-database page/free-page geometry and auto_vacuum mode, and how many output files are past the age-out. Sizes and names only — never file contents. Use when the workspace volume is filling up and you need to know whether the harness data dir is the cause (agents cannot inspect that dir directly: it holds credential stores). Read-only.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
+		},
+		{
+			Name:        "workspace_storage_gc",
+			Annotations: annot(false, true, true),
+			Description: "Run one storage cleanup pass over the agent harness's data directory (/workspace/.local/opencode) and return the bytes freed (total and per category) plus what each step did. The pass: (1) deletes snapshot repos of worktrees that NO remaining session uses (a live session's snapshot is never touched; recently written repos are kept); (2) returns free database pages to the filesystem with a bounded online incremental vacuum when the database is already in incremental mode — the one-time conversion VACUUM only ever runs while opencode is stopped (the next harness restart), reported as deferred_offline; (3) deletes saved shell/tool output files older than the age-out (default 7 days). Deleting sessions first (delete_session / session_delete_bulk) is what makes their snapshot data reclaimable. It never deletes session history or credentials. Runs automatically every 30 minutes when the harness is idle and after agent-driven session deletes; call it when you need the space now.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
 		},
 		{
 			Name:        "compact",
@@ -1341,7 +1353,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	boardAdvanceLedgerInst().observeToolCall(name, args)
 	// tsk-torrid-sapling-kicks: harness_list / harness_enabled_set
 	// (mcp_harness_tools.go) — split out to keep this switch's budget.
-	if out, handled, err := dispatchHarnessTool(ctx, name, args); handled {
+	// tsk-rainy-gondola-exhales: + workspace_storage_report / _gc
+	// (opencode_storage.go), split out for the same budget.
+	if out, handled, err := dispatchSplitOutTool(ctx, name, args); handled {
 		return out, err
 	}
 	switch name {

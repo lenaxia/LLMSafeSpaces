@@ -715,9 +715,10 @@ func (s *Store) ClaimQueuedRuns(ctx context.Context, limit int) ([]*WorkflowRunR
 	return scanWorkflowRunRows(rows)
 }
 
-// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped — run
-// IDs are unguessable UUIDs and the caller has already authorized via the
-// workflow's owner scope.
+// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped:
+// callers serving a user request MUST authorize the run's workflow owner
+// before returning or mutating it (handlers.WorkflowsHandler.authorizeRun
+// for /me/runs/:runId). A run id is not a credential.
 func (s *Store) GetWorkflowRun(ctx context.Context, runID string) (*WorkflowRunRow, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
