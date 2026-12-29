@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
+  `-short` lane): builds the loop set of each agentd topology
+  (single-container `main()`, sidecar-opencode, sidecar-pi) from source
+  and fails when a loop is started in one but not another without an
+  entry in `topologyLoopExceptions` that carries a reason. Stale or
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
+  caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
+  started the board presence publisher.
+
 - **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
   + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
   session-index ↔ harness anti-entropy root-cause model for the "Sessions
@@ -189,6 +199,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Positive-capability permission legs on the real opencode binary
+  (`TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo`): under the
+  production permission floor the agent can read every file the binary
+  tells it to read (background shell output, truncated shell output,
+  truncated tool output under `tool-output/`), and the credential files
+  beside them stay denied. `TestPermissionTier_LiveShellOutputCarveOut`
+  no longer skips off-pod: the floor is rebased onto a synthetic data dir
+  (`permissionRulesV2ForDataDir`), so both legs run on GitHub runners, and
+  the CI step fails unless both report PASS.
 - Workspace storage GC for the agent harness's data dir
   (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
   30 minutes while the harness is idle, and again after an agent deletes
@@ -451,6 +470,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
   counter. A `restore`/`recover` increment means an entry waits in staging
   until the next API start.
+- A suspend or resume requested while the controller is acknowledging the
+  previous one is no longer lost (coverage audit L5). After acting on
+  `Spec.Suspend`, the controller cleared the field whatever it held. So a
+  user who suspended a workspace before it became Active and then resumed
+  it as soon as it read Suspended could have the resume wiped, and the
+  workspace stayed suspended. Direct writers of the Workspace resource
+  (kubectl, operators) could lose either request the same way. The clear is now a compare-and-swap
+  on the value the controller acted on. A different, newer request is left
+  in place and handled on the next reconcile.
+- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
+- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 
 - The memory guard's reason now says "recovering — available X, admission
   reopens above Y" when it defers in the hysteresis band. Before, it said
