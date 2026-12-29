@@ -134,6 +134,10 @@ type ProxyHandler struct {
 	// countPassIndex); a test driving consecutive passes flips this
 	// override instead of sleeping past window boundaries.
 	countPassIndexOverride *int64
+	// gateReconcileAt is the creation gate's per-workspace pass
+	// cooldown (S2, gateReconcile): the last gate pass per workspace.
+	gateReconcileMu sync.Mutex
+	gateReconcileAt map[string]time.Time
 
 	meteringSvc interfaces.MeteringService
 
@@ -723,6 +727,15 @@ func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspac
 	// active gate bounds concurrency; THIS gate bounds accumulation.
 	if h.sessionIndex != nil {
 		topLevel, countErr := h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID)
+		// S2: at the cap, ONE bounded synchronous convergence pass
+		// before the refusal — a cap that ghosts fill must not refuse
+		// while the background tick's next window is still pending. Only
+		// on a ready workspace (no harness to list otherwise), then the
+		// count is re-read: the refusal below answers the healed count.
+		if countErr == nil && ready && topLevel >= h.maxTopLevelSessionsOrDefault() &&
+			h.gateReconcile(c.Request.Context(), workspaceID) {
+			topLevel, countErr = h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID)
+		}
 		if countErr != nil {
 			// Rule 3: never swallow the count error — a DB instability
 			// DISABLES the quota gate (the count is unreadable), and
