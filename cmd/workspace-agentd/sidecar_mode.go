@@ -477,6 +477,9 @@ func buildSidecarDeps(cfg sidecarConfig) serverDeps {
 		// same READ-only-mount reason — the supervisor owns the
 		// PVC-facing execution surfaces.
 		deps.fsAudit = socketFsAudit{client: client}
+		// tsk-rainy-gondola-exhales: the opencode data-dir storage
+		// engine runs in the supervisor (the 0600 db is uid-1000).
+		deps.ocStorage = socketOpencodeStorage{client: client}
 	}
 
 	// Design 0060: the sidecar upload leg — budgeted staging admission
