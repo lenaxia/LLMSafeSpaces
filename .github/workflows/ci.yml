@@ -1093,6 +1093,17 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-06.out" -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
+      # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
+      # judged against what the REAL binary writes — the
+      # snapshot/<project>/<sha1(worktree)> layout, orphan-repo pruning
+      # on session delete (live repo kept), the offline conversion
+      # VACUUM shrinking opencode.db, opencode rebooting on the
+      # converted file, and the online incremental_vacuum beside a live
+      # opencode. 2.x-only (the /api/session routes).
+      - name: "Run the opencode storage-GC real-binary leg (Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -covermode=atomic -coverpkg=./... -coverprofile="${COVDIR}/rb-09.out" -tags=integration -timeout 600s -count=1 -run TestIntegration_RealOpencodeStorageGC ./pkg/ocstorage/
+
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
       # real SSE → the real browser fold → the real render as ONE path
