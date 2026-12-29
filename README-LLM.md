@@ -1053,7 +1053,7 @@ The roles below are the vocabulary; this is how they actually ran. Use this patt
 
 **Topology — one workspace, one worktree per lane.** A single workspace pod hosts the orchestrator and every worker session. Each worker owns a sibling git worktree (`/workspace/wt-<issue>` on branch `fix|feat|docs/<issue>-<slug>` off `origin/main`); nobody works in the shared checkout. File-boundary collisions are prevented by hunk-mapping: before touching a shared file (the recurring case is `api/internal/workflows/engine.go`), workers exchange exact hunk locations over the coordination channel and agree keep-both resolutions for same-anchor insertions (the pattern that let #1462/#1464/#1472 land consecutively in one function cluster without a single force-push or rebase loss).
 
-**Coordination channel.** Intra-workspace coordination rides `llmsafespaces_send_message` (peer sessions addressed by session ID; loop the orchestrator for anything above lane scope). `COORDINATE.md`-style file claims and GitHub issue comments are demoted to the cases send_message cannot reach: cross-WORKSPACE agents (a peer in another workspace cannot receive it) and out-of-band workers reachable only through issues/PRs. Claim comments on the issue ("picking this up") remain mandatory for every lane.
+**Coordination channel.** Intra-workspace coordination rides `llmsafespaces_send_message` (peer sessions addressed by session ID; loop the orchestrator for anything above lane scope). The task board (stage + evidence per story) is the durable record of who owns what; GitHub issue comments are demoted to the cases send_message cannot reach: cross-WORKSPACE agents (a peer in another workspace cannot receive it) and out-of-band workers reachable only through issues/PRs. Claim comments on the issue ("picking this up") remain mandatory for every lane.
 
 **Adjudication protocol.** Workers NEVER merge. The loop per lane: implement per the TDD/worklog rules → push branch → open PR (`Fixes`/`Refs` the issue) → iterate with the adversarial review workflow until it posts APPROVED (expect multiple rounds; reviewers mutation-test claims and their findings are usually empirically reproduced) → STOP at APPROVED and notify the orchestrator with the adjudication packet (PR+URL, final diff summary, validated assumptions, fail-open semantics chosen, test evidence with commands and pass counts, reviewer round count, residual concerns) → the orchestrator independently mutation-verifies (typically: revert the fix in a scratch copy, confirm the pins go red) and merges. Release trains, CHANGELOG, and chart bumps are the orchestrator's — never in a worker lane.
 
@@ -2304,17 +2304,12 @@ The API service is configured via `api/config/config.yaml` with environment vari
 | `auth` | `jwtSecret` | (empty) | `LLMSAFESPACES_AUTH_JWTSECRET` | JWT signing secret (required) |
 | `auth` | `tokenDuration` | `24h` | — | Token expiry |
 | `auth` | `apiKeyPrefix` | `lsp_` | — | API key prefix |
-| `auth` | `lockoutEnabled` | `false` | `LLMSAFESPACES_AUTH_LOCKOUTENABLED` | Enable account lockout after failed logins |
-| `auth` | `lockoutAttempts` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS` | Failed attempts before lockout (e.g. `5`) |
-| `auth` | `lockoutDuration` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTDURATION` | Lockout duration (e.g. `15m`) |
 | `security` | `allowedOrigins` | (empty) | `LLMSAFESPACES_SECURITY_ALLOWEDORIGINS` | Comma-separated CORS origins (e.g. `https://app.example.com,https://admin.example.com`) |
 | `security` | `allowCredentials` | `false` | `LLMSAFESPACES_SECURITY_ALLOWCREDENTIALS` | Allow credentials in CORS |
-| `rateLimiting` | `enabled` | `false` | `LLMSAFESPACES_RATELIMITING_ENABLED` | Enable rate limiting |
-| `rateLimiting` | `defaultLimit` | `100` | `LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT` | Requests per window |
-| `rateLimiting` | `defaultWindow` | `1m` | `LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW` | Window duration |
-| `rateLimiting` | `burstSize` | `20` | `LLMSAFESPACES_RATELIMITING_BURSTSIZE` | Burst allowance |
 | `logging` | `level` | `info` | — | Log level |
 | `logging` | `encoding` | `json` | — | Log format (json/console) |
+
+Account lockout and global rate limiting are **instance settings** (`auth.lockout*`, `rateLimiting.*` — `/admin/settings`), not config keys: the former `auth.lockout*` / `rateLimiting.*` config fields and their `LLMSAFESPACES_AUTH_LOCKOUT*` / `LLMSAFESPACES_RATELIMITING_*` env vars were always shadowed by the settings and were removed (settings audit S6, F15).
 
 ---
 

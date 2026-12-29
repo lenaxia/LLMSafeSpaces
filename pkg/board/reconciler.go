@@ -596,6 +596,17 @@ type victim struct {
 	// stamp is the column's only writer and the claim mint's slot reset
 	// makes stale anchors unreachable.
 	nudgeReactionSeq *int64
+	// The typed event-wait (event_wait_hold.go, 2026-12-27): eventWait
+	// is wait_on='event' at scan time; waitSince is the wait_declared
+	// audit row's timestamp (nil when it aged out); waitExpired is the
+	// SERVER-SIDE bound verdict (age >= EventWaitMax, or no declaration
+	// row) in the scan's now() clock domain; waitCondition is the
+	// declared condition's canonical text (the audit prose).
+	eventWait     bool
+	waitReason    string
+	waitCondition string
+	waitSince     *time.Time
+	waitExpired   bool
 }
 
 // outboundNudge is one ladder-nudge decision awaiting its post-commit
@@ -831,15 +842,36 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			(t.lease_expires_at IS NOT NULL
 				AND t.nudge_id IS NULL
 				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8)),
-			t.nudge_reaction_seq
+			t.nudge_reaction_seq,
+			-- 2026-12-27 (event_wait_hold.go): the typed event-wait's
+			-- facts. The declaration's own audit row (wait_declared,
+			-- minted in the SAME transaction as the wait_on write) is
+			-- the wait's clock; expiry is judged here, in this
+			-- transaction's now() clock domain. A missing declaration
+			-- row (aged out of board_events) is EXPIRED: an unmeasurable
+			-- wait is never an unbounded one.
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$3::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
 		JOIN epics e ON e.id = t.epic_id
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
 		WHERE t.stage='in_progress' AND NOT t.pending_input
 		  AND (t.lease_expires_at IS NULL OR t.lease_expires_at < now())
 		FOR UPDATE OF t SKIP LOCKED`,
 		s.cfg.HeartbeatLapseThreshold.Seconds(),
-		s.cfg.dueMarkObservationLagOrDefault().Seconds())
+		s.cfg.dueMarkObservationLagOrDefault().Seconds(),
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -848,7 +880,8 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var v victim
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.assignee, &v.nudgeID, &v.shortID,
 			&v.nudgedAt, &v.lastHeartbeat, &v.busyRenews, &v.lastProgress, &v.progressLapsed,
-			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq); err != nil {
+			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -985,6 +1018,22 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	pending = append(pending, holdPending...)
 	freezeOut = append(freezeOut, holdOut...)
 	applied += holdApplied
+
+	// --- the event-wait hold (event_wait_hold.go, 2026-12-27) ----------
+	// A victim carrying an ACTIVE typed event-wait (board_wait
+	// {waitOn:'event'}, younger than EventWaitMax) is renewed in place
+	// and never reaches the ladder: a worker that declared what it is
+	// waiting on is neither lapsed, nudged, wedged, nor escalated
+	// stuck_turn. Past the bound the wait escalates the owner question
+	// (wait expired, claim HELD). Runs AFTER the backpressure hold: a
+	// pressured victim is held there first and never gets here.
+	victims, ewPending, ewOut, ewApplied, err := s.applyEventWaitHold(ctx, tx, victims)
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, ewPending...)
+	freezeOut = append(freezeOut, ewOut...)
+	applied += ewApplied
 
 	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
 	// Per workspace: the flag AND a fresh presence channel decide which

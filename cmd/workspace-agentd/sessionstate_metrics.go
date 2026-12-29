@@ -44,6 +44,7 @@ var sessionStateMetrics = struct {
 	orphanPartsAborted     prometheus.Counter
 	answerBudgetExceeded   prometheus.Counter
 	permissionAsksDenied   prometheus.Counter
+	durableAsks            *prometheus.CounterVec
 	boardTurnEndsPublished prometheus.Counter
 	boardTurnEndProbeFails prometheus.Counter
 	ledgerCompactRows      prometheus.Counter
@@ -124,6 +125,10 @@ var sessionStateMetrics = struct {
 		Name: "llmsafespaces_answer_budget_exceeded_total",
 		Help: "Answer forwards that exceeded their 5s deadline budget (#1396) — every count is a would-be multi-minute hang surfaced as a typed retryable DeadlineExceeded instead.",
 	}),
+	durableAsks: promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsafespaces_durable_asks_total",
+		Help: "Durable pending-input outcomes (design 0081 §3C): recovered = re-surfaced after a harness restart; answered_after_recovery = a recovered ask's answer resumed the session; reaped = the lost-input reaper re-surfaced an ask the harness dropped.",
+	}, []string{"outcome"}),
 	permissionAsksDenied: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_permission_asks_denied_total",
 		Help: "Permission asks on board-worker sessions resolved DENIED past the #2127 unanswered-ask bound — every count is a turn that was suspended on an ask no human answered and proceeded instead of parking forever.",
@@ -293,6 +298,28 @@ func answerBudgetDelta(workspaceID string, cumulative int64) int64 {
 	return cumulative - prev
 }
 
+// durableAskLast carries the last cumulative durable-ask outcome counts per
+// workspace and outcome (the delta helper's state).
+var durableAskLast = struct {
+	mu sync.Mutex
+	m  map[string]int64
+}{m: map[string]int64{}}
+
+func durableAskDelta(workspaceID, outcome string, cumulative int64) int64 {
+	durableAskLast.mu.Lock()
+	defer durableAskLast.mu.Unlock()
+	k := workspaceID + "\x00" + outcome
+	prev, seen := durableAskLast.m[k]
+	durableAskLast.m[k] = cumulative
+	if !seen {
+		return cumulative
+	}
+	if cumulative < prev {
+		return 0 // baseline reset after authority recreation: no double count
+	}
+	return cumulative - prev
+}
+
 // permissionAskLast carries the last cumulative #2127 permission-ask
 // deny count per workspace (the delta helper's state).
 var permissionAskLast = struct {
@@ -423,6 +450,15 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 	// authority exposes the cumulative; the scrape is periodic).
 	if d := answerBudgetDelta(workspaceID, m.AnswerBudgetExceeded); d > 0 {
 		sessionStateMetrics.answerBudgetExceeded.Add(float64(d))
+	}
+	// Design 0081 §3C: durable-ask outcomes — same delta convention.
+	for _, o := range []struct {
+		name string
+		cum  int64
+	}{{"recovered", m.AsksRecovered}, {"answered_after_recovery", m.AsksAnsweredAfterRecovery}, {"reaped", m.AsksReaped}} {
+		if d := durableAskDelta(workspaceID, o.name, o.cum); d > 0 {
+			sessionStateMetrics.durableAsks.WithLabelValues(o.name).Add(float64(d))
+		}
 	}
 	// #2127: permission asks resolved DENIED past the unanswered-ask
 	// bound — same delta convention (the authority exposes the

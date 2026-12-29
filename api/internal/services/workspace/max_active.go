@@ -12,12 +12,57 @@ import (
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/settings"
 )
 
 // SetInstanceSettings injects the instance settings service for enforcement.
 func (s *Service) SetInstanceSettings(svc *settings.InstanceService) {
 	s.instanceSettings = svc
+}
+
+// BoardPendingReader answers a workspace's pending board work (the
+// controller's idle-veto source). *board.Service satisfies it.
+type BoardPendingReader interface {
+	PendingWorkForWorkspace(ctx context.Context, workspaceID string) (*board.WorkspacePendingWork, error)
+}
+
+// SetBoardPendingReader makes max-active eviction board-aware (settings
+// audit S3 / F6). Nil keeps stalest-first eviction.
+func (s *Service) SetBoardPendingReader(r BoardPendingReader) {
+	s.boardPending = r
+}
+
+// Eviction ranks: lower is evicted first. Eviction suspends through
+// explicit Spec.Suspend, which the controller's idle board veto does not
+// guard, so the ranking is the only protection a live claim has here.
+const (
+	evictRankNoBoardWork = iota
+	evictRankBacklogOnly
+	evictRankLiveClaim
+)
+
+// evictionRank classifies a workspace's board work for eviction order. A
+// lookup failure ranks as a live claim (fail toward protecting work); the
+// cap is still enforced, because the rank only orders candidates.
+func (s *Service) evictionRank(ctx context.Context, workspaceID string) int {
+	if s.boardPending == nil {
+		return evictRankNoBoardWork
+	}
+	w, err := s.boardPending.PendingWorkForWorkspace(ctx, workspaceID)
+	if err != nil {
+		s.logger.Warn("max-active eviction: board pending-work lookup failed; treating workspace as holding a live claim",
+			"workspace_id", workspaceID, "error", err.Error())
+		return evictRankLiveClaim
+	}
+	switch {
+	case w.IsZero():
+		return evictRankNoBoardWork
+	case w.InProgress > 0 || w.ReviewClaims > 0:
+		return evictRankLiveClaim
+	default:
+		return evictRankBacklogOnly
+	}
 }
 
 // enforceMaxActiveWorkspaces checks if the user is at their active workspace
@@ -60,6 +105,7 @@ func (s *Service) enforceMaxActiveWorkspaces(ctx context.Context, userID, target
 	type evictCandidate struct {
 		ID           string
 		LastActivity time.Time
+		Rank         int
 	}
 	var activeCount int
 	var evictable []evictCandidate
@@ -101,10 +147,17 @@ func (s *Service) enforceMaxActiveWorkspaces(ctx context.Context, userID, target
 		)
 	}
 
-	// Sort by last user activity (oldest first) for stalest selection.
-	// Uses LastActivityAt (CRD annotation, written by ActivityTracker)
-	// not DB UpdatedAt (bumped by background ops unrelated to user).
+	// Order by board work (no work, then backlog only, then live claims),
+	// then by last user activity (oldest first). Uses LastActivityAt (CRD
+	// annotation, written by ActivityTracker) not DB UpdatedAt (bumped by
+	// background ops unrelated to user).
+	for i := range evictable {
+		evictable[i].Rank = s.evictionRank(ctx, evictable[i].ID)
+	}
 	sort.Slice(evictable, func(i, j int) bool {
+		if evictable[i].Rank != evictable[j].Rank {
+			return evictable[i].Rank < evictable[j].Rank
+		}
 		return evictable[i].LastActivity.Before(evictable[j].LastActivity)
 	})
 
@@ -118,6 +171,7 @@ func (s *Service) enforceMaxActiveWorkspaces(ctx context.Context, userID, target
 		"suspended_workspace", stalest.ID,
 		"user_id", userID,
 		"max_active", maxActive,
+		"board_rank", stalest.Rank,
 	)
 
 	return stalest.ID, nil

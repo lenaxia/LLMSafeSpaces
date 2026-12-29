@@ -352,8 +352,14 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 
 	// The parity pin: BOTH opencode legs keep their #1732 supervisor
 	// wiring byte-for-byte.
-	require.Contains(t, src, "deps.sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe",
+	require.Contains(t, src, "sup := newTurnResumeSupervisor(client)",
+		"the opencode SIDECAR turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
+	require.Contains(t, src, "deps.sseTracker.onTurnEvent = sup.Observe",
 		"the opencode SIDECAR turn-resume leg must stay wired (parity: unchanged behavior)")
+	// TurnLifecycle.tla A1 (#2560 G1): both opencode legs skip a turn
+	// awaiting the user's input (delete the edge and the turn is resumed twice).
+	require.Contains(t, src, "sup.awaitingInput = sidecarAuthority.HasDurableAsk",
+		"the SIDECAR leg must wire the awaiting-input skip (A1)")
 	mainSrc, err := os.ReadFile("main.go")
 	require.NoError(t, err)
 	// #2420 item 6: the single-container leg's supervisor is HELD in a
@@ -364,6 +370,8 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 		"the opencode SINGLE-CONTAINER turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
 	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = turnResumeSup.Observe",
 		"the opencode SINGLE-CONTAINER turn-resume leg must stay wired (parity: unchanged behavior)")
+	require.Contains(t, string(mainSrc), "turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk",
+		"the SINGLE-CONTAINER leg must wire the awaiting-input skip (A1)")
 }
 
 // TestPiTurnResumeLiveTurnNeverDoublePrompts pins the live-busy gate:

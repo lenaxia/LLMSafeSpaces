@@ -30,14 +30,23 @@ import (
 )
 
 const (
-	ticketTTL          = 30 * time.Second
-	ticketPrefix       = "tkt_"
-	ticketKeyPrefix    = "terminal:ticket:"
-	defaultIdleTimeout = 30 * time.Minute
-	defaultMaxPerWS    = 5
-	defaultMaxGlobal   = 500
-	terminalShell      = "/bin/sh"
+	ticketTTL        = 30 * time.Second
+	ticketPrefix     = "tkt_"
+	ticketKeyPrefix  = "terminal:ticket:"
+	defaultMaxPerWS  = 5
+	defaultMaxGlobal = 500
+	terminalShell    = "/bin/sh"
+	// defaultTerminalActivityInterval rate-limits activity records per
+	// terminal connection (settings audit S3 / F4). Well under the
+	// tracker's 60s flush and the 5-minute idle-timeout floor.
+	defaultTerminalActivityInterval = 30 * time.Second
 )
+
+// ActivityRecorder records human activity on a workspace (the idle-suspend
+// clock). *ProxyHandler satisfies it via its ActivityTracker.
+type ActivityRecorder interface {
+	RecordActivity(workspaceID string)
+}
 
 // parameterScheme is used to encode PodExecOptions for the exec request.
 var parameterScheme = func() *runtime.Scheme {
@@ -139,6 +148,17 @@ type TerminalHandler struct {
 	clientset  kubernetes.Interface
 
 	upgrader websocket.Upgrader
+
+	// activity records terminal input as workspace activity (nil = off);
+	// activityInterval is the per-connection rate limit.
+	activity         ActivityRecorder
+	activityInterval time.Duration
+}
+
+// SetActivityRecorder makes terminal input count as workspace activity, so
+// a user working only in the terminal is not idle-suspended.
+func (h *TerminalHandler) SetActivityRecorder(r ActivityRecorder) {
+	h.activity = r
 }
 
 // NewTerminalHandler creates a new terminal handler.
@@ -172,6 +192,7 @@ func NewTerminalHandler(
 		wsConns:              make(map[string]int),
 		maxPerWorkspaceConns: defaultMaxPerWS,
 		maxGlobalConns:       defaultMaxGlobal,
+		activityInterval:     defaultTerminalActivityInterval,
 		upgrader: websocket.Upgrader{
 			CheckOrigin:      newCheckOriginChecker(allowedOrigins),
 			HandshakeTimeout: 10 * time.Second,
@@ -436,6 +457,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 	go func() {
 		defer close(done)
 		defer func() { _ = stdinW.Close() }()
+		var lastActivity time.Time
 		for {
 			_, raw, err := conn.ReadMessage()
 			if err != nil {
@@ -447,6 +469,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 			}
 			switch msg.Type {
 			case "input":
+				lastActivity = h.recordInputActivity(workspaceID, lastActivity)
 				_, _ = stdinW.Write([]byte(msg.Data))
 			case "resize":
 				select {
@@ -477,6 +500,21 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 	exitMsg := TerminalMessage{Type: "exit", Code: exitCode}
 	data, _ := json.Marshal(exitMsg)
 	_ = conn.WriteMessage(websocket.TextMessage, data)
+}
+
+// recordInputActivity records a terminal input frame as workspace activity
+// at most once per activityInterval for one connection, returning the time
+// of the latest record.
+func (h *TerminalHandler) recordInputActivity(workspaceID string, last time.Time) time.Time {
+	if h.activity == nil {
+		return last
+	}
+	now := time.Now()
+	if !last.IsZero() && now.Sub(last) < h.activityInterval {
+		return last
+	}
+	h.activity.RecordActivity(workspaceID)
+	return now
 }
 
 // acquireConnection attempts to acquire a terminal connection slot.

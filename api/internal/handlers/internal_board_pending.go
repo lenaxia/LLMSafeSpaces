@@ -28,9 +28,10 @@ type internalBoardPendingReader interface {
 // 2026-12-15 incident, workspace b7e9c337: the controller suspended a
 // workspace holding six pending board stories because its heuristic counted
 // live sessions/leases and was blind to pending work sitting between claim
-// cycles). The answer is the counts of non-terminal rows (every stage except
-// done) across every project targeting the workspace; total > 0 vetoes the
-// AUTOMATIC idle-suspend.
+// cycles). The answer is the counts of pending rows (claimable backlog,
+// in_progress, live reviewer claims; see pkg/board/pending_counts.go) across
+// every active, unpaused project targeting the workspace; total > 0 vetoes
+// the AUTOMATIC idle-suspend.
 //
 // Auth contract is the InternalOrgStatusHandler's, byte for byte: NOT behind
 // AuthMiddleware (the controller has no user identity); the PRIMARY boundary

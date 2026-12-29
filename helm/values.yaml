@@ -186,18 +186,11 @@ api:
       # that should not accept each other's tokens.
       jwtIssuer: ""
       jwtAudience: ""
-    rateLimiting:
-      enabled: true
-      limits:
-        default:
-          requests: 1000
-          window: 1h
-        create_workspace:
-          requests: 100
-          window: 1h
-        execute_code:
-          requests: 500
-          window: 1h
+    # NOTE: there is no rateLimiting block. Global rate limiting is the
+    # rateLimiting.* instance settings (/admin/settings), read per request;
+    # the old api.config.rateLimiting values were always shadowed by them
+    # (`enabled: false` could not disable the limiter) and `limits` was
+    # never read (settings audit S6, F15).
 
     security:
       # allowedOrigins: list of origins permitted to make cross-origin
@@ -271,6 +264,13 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
+  # Settings audit S3: ceiling on how long the automatic idle-suspend may
+  # stay deferred once a workspace's idle timeout has passed (busy agent
+  # session, pending board work, or the board answer unavailable). A
+  # deferral older than this suspends anyway; the board resumes the
+  # workspace when it next dispatches. Go duration ("24h", "90m"). Empty
+  # keeps the controller default (24h).
+  idleSuspendMaxDeferral: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag

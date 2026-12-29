@@ -48,6 +48,12 @@ func TestModuleSealDependencies(t *testing.T) {
 				t.Errorf("%s imports supervision package %q — module seal violated", path, p)
 			case p == "github.com/lenaxia/llmsafespaces/pkg/agentd":
 				// Shared constants package: allowed (port numbers, paths).
+			case p == "github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode":
+				// The PVC cross-uid mode rule (stdlib-only leaf): the
+				// cursor and ledger live on platform/, whose modes must
+				// survive a sidecar flip in either direction — one
+				// definition of that rule, shared with init-fs's
+				// legacy-PVC migration (2026-12-27 canary).
 			default:
 				// stdlib + third-party (connect, zap, protobuf) + the ABI
 				// schema are allowed; anything else under llmsafespaces

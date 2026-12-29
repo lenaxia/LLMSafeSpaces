@@ -44,8 +44,10 @@ func TestPlatformSubPath_SingleContainerOverlay(t *testing.T) {
 	require.NotNil(t, pi)
 	assert.Contains(t, strings.Join(pi.Args, " "), "--platform-subpath=create",
 		"single-container overlay: platform-init (uid 1000) creates platform/")
-	assert.Nil(t, findInitContainer(pod, "platform-dirs"),
-		"platform-dirs init is sidecar-mode only")
+	// The rollback leg (legacy-PVC fix): the uid-2000 platform-dirs init
+	// runs in single-container mode too, AFTER platform-init, so a PVC a
+	// sidecar wrote is re-moded group-writable for the uid-1000 agentd.
+	assertPlatformDirsAfterPlatformInit(t, pod)
 
 	mainIdx := containerIndexByName(pod.Spec.Containers, mainContainerName)
 	require.NotEqual(t, -1, mainIdx)
@@ -90,4 +92,31 @@ func TestPlatformSubPath_SidecarTopology(t *testing.T) {
 	assert.Equal(t, int64(2000), *pd.SecurityContext.RunAsUser,
 		"platform-dirs runs as the sidecar uid so the directory is owned by the writer")
 	assert.Contains(t, strings.Join(pd.Args, " "), "--platform-subpath=only")
+	assertPlatformDirsAfterPlatformInit(t, pod)
+}
+
+// assertPlatformDirsAfterPlatformInit pins the legacy-PVC migration's
+// init order (both modes): platform-init (uid 1000) FIRST — it creates
+// the subPath roots and re-modes uid-1000 agentd state — then
+// platform-dirs (uid 2000), which re-modes uid-2000 state, then
+// everything else; and the agentd sidecar (when present) strictly
+// after both, so it never boots over an unmigrated PVC.
+func assertPlatformDirsAfterPlatformInit(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	names := initContainerNames(pod)
+	require.GreaterOrEqual(t, len(names), 2, "init containers: %v", names)
+	assert.Equal(t, "platform-init", names[0], "init containers: %v", names)
+	assert.Equal(t, "platform-dirs", names[1], "init containers: %v", names)
+	pd := findInitContainer(pod, "platform-dirs")
+	require.NotNil(t, pd)
+	require.NotNil(t, pd.SecurityContext.RunAsUser)
+	assert.Equal(t, int64(2000), *pd.SecurityContext.RunAsUser)
+	pinit := findInitContainer(pod, "platform-init")
+	require.NotNil(t, pinit.SecurityContext.RunAsUser)
+	assert.Equal(t, int64(1000), *pinit.SecurityContext.RunAsUser)
+	for i, n := range names {
+		if n == agentdSidecarContainerName {
+			assert.Greater(t, i, 1, "the agentd sidecar must start after both migration inits: %v", names)
+		}
+	}
 }

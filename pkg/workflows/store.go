@@ -715,9 +715,10 @@ func (s *Store) ClaimQueuedRuns(ctx context.Context, limit int) ([]*WorkflowRunR
 	return scanWorkflowRunRows(rows)
 }
 
-// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped — run
-// IDs are unguessable UUIDs and the caller has already authorized via the
-// workflow's owner scope.
+// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped:
+// callers serving a user request MUST authorize the run's workflow owner
+// before returning or mutating it (handlers.WorkflowsHandler.authorizeRun
+// for /me/runs/:runId). A run id is not a credential.
 func (s *Store) GetWorkflowRun(ctx context.Context, runID string) (*WorkflowRunRow, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
@@ -998,6 +999,11 @@ func (s *Store) DisableTrigger(ctx context.Context, triggerID string) error {
 	return err
 }
 
+// tickNotFiredResult is the action_result of the skipped row
+// ClaimDueCronTriggers writes for a previous tick that was claimed but never
+// recorded a fire (audit L3).
+var tickNotFiredResult = json.RawMessage(`{"reason":"tick_not_fired","hint":"the scheduler claimed this tick but recorded no fire (the replica stopped or a store call failed before the fire was written); the tick was not run"}`)
+
 // ClaimDueCronTriggers atomically claims due cron triggers and advances each
 // trigger's last_fired_at and next_fire_at within the same transaction. This
 // prevents sibling API replicas from claiming the same trigger concurrently:
@@ -1030,6 +1036,42 @@ func (s *Store) ClaimDueCronTriggers(ctx context.Context, now time.Time, limit i
 	rows.Close()
 	if err != nil {
 		return nil, err
+	}
+
+	// Account for the PREVIOUS tick before advancing past it (audit L3).
+	// The advance commits here, but the scheduler records the tick's fire
+	// row afterwards, in separate statements — a replica that stops in
+	// between, or a fire path that returns without a row (a transient
+	// GetWorkflow error), leaves a claimed tick with no trace. Every
+	// scheduler fire row for a tick has fired_at = its claim time
+	// (last_fired_at), or — a missed-tick skip — fired_at = its scheduled
+	// time (computed after the prior claim) with completed_at = the claim
+	// time, so the trigger's newest row by fired_at always covers a fired
+	// tick. A previous tick whose newest row ends before last_fired_at
+	// was never recorded: log it as skipped (the epic-64 edge case 12
+	// policy for ticks the platform did not fire), in this transaction.
+	if len(triggers) > 0 {
+		ids := make([]string, len(triggers))
+		for i, t := range triggers {
+			ids[i] = t.ID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO trigger_fires (trigger_id, source_type, action_type, action_result, status, fired_at, completed_at)
+			SELECT t.id, 'cron',
+			       CASE WHEN t.workflow_id IS NOT NULL THEN 'run_workflow' ELSE 'routine' END,
+			       $2::jsonb, 'skipped', t.last_fired_at, $3
+			FROM triggers t
+			WHERE t.id = ANY($1::uuid[])
+			  AND t.last_fired_at IS NOT NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM (
+			          SELECT f.fired_at, f.completed_at FROM trigger_fires f
+			          WHERE f.trigger_id = t.id ORDER BY f.fired_at DESC LIMIT 1
+			      ) latest
+			      WHERE COALESCE(latest.completed_at, latest.fired_at) >= t.last_fired_at)
+		`, ids, tickNotFiredResult, now); err != nil {
+			return nil, fmt.Errorf("account unfired cron ticks: %w", err)
+		}
 	}
 
 	for _, t := range triggers {
