@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,4 +67,27 @@ func TestSidecarAuthorityLoopStarters_ProductionWiresThePublisher(t *testing.T) 
 	require.NotNil(t, sidecarAuthorityLoopStarters.reseed)
 	require.NotNil(t, sidecarAuthorityLoopStarters.watchdog)
 	require.NotNil(t, sidecarAuthorityLoopStarters.publisher)
+}
+
+// TestSidecarPresencePublisherCallSitePinned pins the CALL SITE (review r1
+// of #2688): the helper tests inject their own starters, so deleting the
+// production call in runSidecarCommand, or swapping the publisher for a
+// no-op, would leave them green. This is the same source-pin discipline as
+// TestSidecarGenerationWiringPinned.
+func TestSidecarPresencePublisherCallSitePinned(t *testing.T) {
+	body, err := os.ReadFile("sidecar_mode.go")
+	require.NoError(t, err)
+	src := string(body)
+	require.Contains(t, src, "armSidecarAuthorityLoops(bgCtx, sidecarAuthority, piWorkspace, sidecarAuthorityLoopStarters)",
+		"runSidecarCommand must arm the authority loops (incl. the board presence publisher) — the 2026-12-29 P0 was exactly this call missing")
+	require.Contains(t, src, "publisher: startBoardPresencePublisher,",
+		"the production starter set must wire the REAL presence publisher, not a no-op")
+	// The call must sit inside runSidecarCommand, not only in a helper.
+	start := strings.Index(src, "func runSidecarCommand(")
+	require.GreaterOrEqual(t, start, 0)
+	rest := src[start+1:]
+	end := strings.Index(rest, "\nfunc ")
+	require.Greater(t, end, 0)
+	require.Contains(t, rest[:end], "armSidecarAuthorityLoops(bgCtx, sidecarAuthority, piWorkspace, sidecarAuthorityLoopStarters)",
+		"the arm call must be inside runSidecarCommand")
 }
