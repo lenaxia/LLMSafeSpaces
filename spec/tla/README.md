@@ -1314,10 +1314,10 @@ worker the run takes about 2.5 minutes.
 | Knob | Today | The fix |
 |---|---|---|
 | `Probe` | TRUE since #1850 (`proxy_session_index.go:386`) | keep it |
-| `ProbeDefinitive` | **FALSE for non-ses ids.** `SessionGetV2` (`client_245.go:266`) → 400 `InvalidRequestError` → `classifyV2Error` (`:128-137`) is untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`) | classify "not a harness id" as definitively absent |
+| `ProbeDefinitive` | **TRUE since S1.** Before it, `SessionGetV2` on a non-ses id → 400 `InvalidRequestError` → `classifyV2Error` left it untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`). Now the sessionID-param 400 (`isForeignSessionIDRejection`, `client_245.go`) classifies as `ErrSessionNotFound`; transport failures and 5xx stay indeterminate | done |
 | `Background` | **FALSE**: the pass runs only from the sidebar (`router.go:1585`); quota denials (`api/internal/handlers/proxy.go:725-739`) never run it | a per-workspace background tick |
 | `Tombstone` | **FALSE in effect**: `deleted_at` dies with the hard delete (`database.go:1307-1319`), the wsstate mark expires after 30 min, `Register` never consults it, and the pass never sees death-marked rows (`ListSessionIndex` filters `deleted_at`, `database.go:1216`) | a durable tombstone consulted by every row-creating writer; the pass reaps tombstoned rows |
-| `ForeignDeleteOK` | **FALSE** (the 400 fails the delete) | absent-or-invalid = idempotent success |
+| `ForeignDeleteOK` | **TRUE since S1**: `SessionDeleteV2` treats the sessionID-param 400 as the idempotent miss, so `HardDeleteSession` runs its effects and the REST DELETE answers 204 | done |
 | `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
 
 ### Properties
