@@ -690,7 +690,23 @@ type HealthPresenceChannel struct {
 	Fresh          int `json:"fresh"`
 	Stale          int `json:"stale"`
 	NeverPublished int `json:"never_published"`
+	// State is the line's one-word verdict (#2688): down when ANY
+	// claims-carrying workspace's channel is stale (its claims are
+	// frozen — the LLMSafeSpacesBoardPresenceChannelDown alert's
+	// condition), else ok when any channel beats, else never_published.
+	State string `json:"state"`
+	// Since is the oldest down channel's last beat (when the gap
+	// began); absent unless State is down.
+	Since *time.Time `json:"since,omitempty"`
 }
+
+// Presence channel states (#2688) — the board_health presence_channel
+// verdict and the API presence-gap metric share this vocabulary.
+const (
+	PresenceStateOK             = "ok"
+	PresenceStateDown           = "down"
+	PresenceStateNeverPublished = "never_published"
+)
 
 // HealthPresenceChannelWorkspace is one workspace's channel line.
 type HealthPresenceChannelWorkspace struct {
@@ -700,8 +716,12 @@ type HealthPresenceChannelWorkspace struct {
 	// event_channel line's own convention).
 	LastBeatAgeSeconds float64 `json:"last_beat_age_seconds"`
 	Stale              bool    `json:"stale"`
-	AgentdInstance     string  `json:"agentd_instance,omitempty"`
-	SessionsPublished  int     `json:"sessions_published"`
+	// State is down when Stale (this workspace carries live claims by
+	// the line's perimeter, so a stale channel means frozen claims),
+	// else ok.
+	State             string `json:"state"`
+	AgentdInstance    string `json:"agentd_instance,omitempty"`
+	SessionsPublished int    `json:"sessions_published"`
 	// DownEscalatesAt is when the ChannelDownEscalation bound fires
 	// (last beat + 2h, one value everywhere — red-team F6). Zero
 	// value when no row exists; advisory on this surface (the

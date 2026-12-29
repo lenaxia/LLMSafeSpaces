@@ -28,6 +28,7 @@ package board_test
 
 import (
 	"context"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -147,6 +148,9 @@ func (s *BoardSuite) TestPin_Lane3_PresenceChannelHealthLine() {
 	s.Equal(1, h.PresenceChannel.Fresh)
 	s.Zero(h.PresenceChannel.Stale)
 	s.Zero(h.PresenceChannel.NeverPublished)
+	s.Equal(board.PresenceStateOK, h.PresenceChannel.State, "#2688: a beating channel reads state ok")
+	s.Equal(board.PresenceStateOK, h.PresenceChannel.Channels[0].State)
+	s.Nil(h.PresenceChannel.Since, "since is only set while down")
 
 	// Stale channel: the line turns stale with its age — readable on
 	// the surface a human reads, before any freeze/escalation verdict.
@@ -157,6 +161,12 @@ func (s *BoardSuite) TestPin_Lane3_PresenceChannelHealthLine() {
 	s.True(h.PresenceChannel.Channels[0].Stale, "the stale channel reads stale on the health line")
 	s.Equal(1, h.PresenceChannel.Stale)
 	s.Greater(h.PresenceChannel.Channels[0].LastBeatAgeSeconds, 0.0)
+	// #2688: the orchestrator-visible verdict — down, since the last beat.
+	s.Equal(board.PresenceStateDown, h.PresenceChannel.State)
+	s.Equal(board.PresenceStateDown, h.PresenceChannel.Channels[0].State)
+	s.Require().NotNil(h.PresenceChannel.Since)
+	s.WithinDuration(time.Now().Add(-time.Duration(h.PresenceChannel.Channels[0].LastBeatAgeSeconds*float64(time.Second))),
+		*h.PresenceChannel.Since, 5*time.Second, "since is the down channel's last beat")
 
 	// Never published: the flag-off shape counts, never degrades.
 	ws2, task2, assignee2, _ := s.claimForV3("lane3-health-off")
@@ -167,4 +177,5 @@ func (s *BoardSuite) TestPin_Lane3_PresenceChannelHealthLine() {
 	s.Require().NotNil(h2.PresenceChannel)
 	s.Empty(h2.PresenceChannel.Channels, "no channel row: no per-workspace entry")
 	s.Equal(1, h2.PresenceChannel.NeverPublished, "the claims-carrying never-published workspace is counted (reported, never a verdict)")
+	s.Equal(board.PresenceStateNeverPublished, h2.PresenceChannel.State)
 }

@@ -143,6 +143,12 @@ Two loop-liveness alerts are armed **regardless of the canary knob**, because th
 | `LLMSafeSpacesLoopParkedSweeperStale` | `outbox_parked_sweeper` (API, 60s cadence) | critical | Parked user-visible errors stop re-arming (S3-adjacent strand path silent). Includes the `absent()` arm: a fleet that never stamped is dead since boot. |
 | `LLMSafeSpacesLoopReconcileWatchdogStale` | `reconcile_watchdog` (agentd, 15s cadence) | critical | S5/S7 convergence and the L4/L5 lease bounds are dark for one pod. No `absent()` arm — agentd pods are ephemeral (suspend/resume); only a live-but-not-stamping pod pages. |
 
+### Board presence gap (#2688)
+
+| Alert | Sev | Trigger |
+|---|---|---|
+| `LLMSafeSpacesBoardPresenceChannelDown` | warning, 5m hold | `llmsafespaces_board_presence_channel_down{workspace_id}` = 1: the workspace carries live claims but its agentd presence channel has not beaten for >90s. Its claims are frozen by the API presence watchdog and escalate to `stale_presence` owner questions only at +2h. The same state reads on `board_health` as `presence_channel.state: down` with `since` (the last beat). Companion gauges: `..._last_beat_age_seconds`, `..._live_claims`. |
+
 ### What flips when `api.canary.enabled=true`
 
 The API starts probing each configured class once per interval (GetSnapshot round-trip + resolve-by-absence Act; zero model spend). Four alert arms light up on the new series, plus the loop-liveness arm for the runner itself:

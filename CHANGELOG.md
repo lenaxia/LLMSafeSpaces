@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Board, observability (#2688):** a presence-gap signal. The API's
+  presence watchdog now exports, per workspace with live claims,
+  `llmsafespaces_board_presence_channel_down` (1 while the agentd presence
+  channel is stale and claims are frozen), the last-beat age and the
+  live-claim count. The new warning alert
+  `LLMSafeSpacesBoardPresenceChannelDown` fires after 5 minutes in that
+  state (before, the only signal was the 2h `stale_presence` escalation).
+  `board_health`'s `presence_channel` line now carries `state`
+  (`ok` / `down` / `never_published`) and `since` (the oldest down
+  channel's last beat). The freeze and escalation behavior is unchanged.
+
 ## [0.44.82] - 2026-12-29
 
 ### Fixed

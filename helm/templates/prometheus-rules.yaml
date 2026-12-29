@@ -490,6 +490,34 @@ spec:
               absent arm). Parked user-visible errors will not re-arm or resolve until
               the API outbox Run loop recovers.
 
+        # Presence gap (#2688, the 2026-12-29 P0): a workspace with live
+        # claims whose agentd presence channel stopped beating — the
+        # watchdog freezes its claims (renew-in-place) and only files
+        # the stale_presence owner question at +2h. The gauge is 1
+        # exactly while the channel is stale (>90s) AND live claims > 0
+        # (series exist only for claims-carrying workspaces). max by
+        # workspace_id: every API replica runs the watchdog and exports
+        # the same verdict. Warning tier, held 5m; no absent() arm (a
+        # board with no claims legitimately exports nothing). The
+        # orchestrator sees the same state on board_health
+        # (presence_channel.state=down, since).
+        - alert: LLMSafeSpacesBoardPresenceChannelDown
+          expr: |
+            max by (workspace_id) (llmsafespaces_board_presence_channel_down{job=~"{{ $apiJob }}"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Board presence channel down for workspace {{ `{{ $labels.workspace_id }}` }} with live claims"
+            description: >-
+              Workspace {{ `{{ $labels.workspace_id }}` }} carries live board claims but its agentd presence
+              channel has not beaten for over 90s (see
+              llmsafespaces_board_presence_channel_last_beat_age_seconds). Its claims are frozen and will
+              escalate to stale_presence owner questions 2h after the last beat. Check that agentd is
+              publishing board presence (sidecar and single-container modes both start the presence
+              publisher), restore the pod, or release the claims.
+
         # Bind-not-persisted (#2092): the USER-IMPACT echo of the
         # controller's LLMSafeSpacesCRDSkew page — every tick is a real
         # bind attempt (picker submit or PUT /harness) that verified

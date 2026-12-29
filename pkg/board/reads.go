@@ -981,8 +981,14 @@ func (s *Service) healthPresenceChannel(ctx context.Context, h *Health, claimsSQ
 		w.Stale = w.LastBeatAgeSeconds > staleAfter.Seconds()
 		w.DownEscalatesAt = lastBeat.Add(ChannelDownEscalationDefault)
 		if w.Stale {
+			w.State = PresenceStateDown
 			line.Stale++
+			if line.Since == nil || lastBeat.Before(*line.Since) {
+				since := lastBeat
+				line.Since = &since
+			}
 		} else {
+			w.State = PresenceStateOK
 			line.Fresh++
 		}
 		found[w.WorkspaceID] = true
@@ -996,7 +1002,21 @@ func (s *Service) healthPresenceChannel(ctx context.Context, h *Health, claimsSQ
 			line.NeverPublished++
 		}
 	}
+	line.State = presenceLineState(line)
 	h.PresenceChannel = line
+}
+
+// presenceLineState is the presence_channel line's verdict (#2688):
+// any stale channel ⇒ down; else any fresh ⇒ ok; else never_published.
+func presenceLineState(line *HealthPresenceChannel) string {
+	switch {
+	case line.Stale > 0:
+		return PresenceStateDown
+	case line.Fresh > 0:
+		return PresenceStateOK
+	default:
+		return PresenceStateNeverPublished
+	}
 }
 
 // healthAskOutbox assembles the ask_outbox line (#2152): the
