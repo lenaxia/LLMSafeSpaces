@@ -97,8 +97,17 @@ CONSTANTS
                    \* revision is still the one it checked
     Identity,      \* the USER interrupt's turn identity: "message" (the in-flight assistant
                    \* message id) | "turn_seq" (PR-3 as built: count of folded busy->idle edges)
-    QueueNoIdle    \* TRUE: a prompt queued while BUSY can start at the step boundary with no
+    QueueNoIdle,   \* TRUE: a prompt queued while BUSY can start at the step boundary with no
                    \* busy->idle edge in between (opencode 2.x queue-at-boundary delivery)
+    RestartSignal  \* how agentd learns a harness generation change (#2596):
+                   \* "boot_id": the supervisor's per-boot identity rides every status read,
+                   \*   so EVERY restart is observed, including a workspace-container restart
+                   \*   (OOM kill) that takes the supervisor with it (the fix);
+                   \* "pid_epoch": the pre-#2596 (child PID, in-process restart epoch) pair.
+                   \*   A container restart resets the epoch to 0 and the new supervisor's
+                   \*   deterministic early spawn can reuse the PID, so a restart may go
+                   \*   unobserved: no reconcile, no outcome, BUSY with nothing running
+                   \*   (NEG_RestartUnobserved.cfg)
 
 Amended == Variant = "amended"
 None == "none"
@@ -380,7 +389,10 @@ AnswerRecovered ==
 (* RESTARTS AND THE HARNESS'S OWN LOSS                                       *)
 
 (* Any harness generation change: env/credential reload, OOM, drain/        *)
-(* restartGeneration, pod restart. The harness's memory is gone. agentd's   *)
+(* restartGeneration, pod restart. With RestartSignal = "pid_epoch" a       *)
+(* restart may leave genChanged as it was: the #2596 miss (an OOM-killed    *)
+(* workspace container restarts the supervisor too; same PID, epoch 0).     *)
+(* The harness's memory is gone. agentd's                                   *)
 (* in-memory state is gone too on a pod restart, which is the case that    *)
 (* matters for the in-memory answer queue; the model keeps the stronger    *)
 (* case and drops it on every generation change. The deferred-restart wait  *)
@@ -389,7 +401,7 @@ Restart ==
     /\ restarts < MaxRestarts
     /\ restarts' = restarts + 1
     /\ hs' = "idle" /\ registering' = FALSE /\ reg' = FALSE
-    /\ genChanged' = TRUE
+    /\ genChanged' \in IF RestartSignal = "boot_id" THEN {TRUE} ELSE {TRUE, genChanged}
     /\ answerDue' = FALSE
     /\ seen' = NoSeen /\ ticked' = FALSE
     /\ UNCHANGED <<tailOpen, parts, inflight, busy, pending, durable, recTurn,
