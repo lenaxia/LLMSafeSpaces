@@ -62,6 +62,8 @@ func (g *gateCapIndex) liveRowsLocked() []types.SessionListItem {
 }
 
 // ListByWorkspace is the pass's index read; lists counts the passes.
+func (g *gateCapIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) { return 0, nil }
+
 func (g *gateCapIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

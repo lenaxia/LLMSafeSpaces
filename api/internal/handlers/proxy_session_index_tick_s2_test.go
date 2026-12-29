@@ -53,6 +53,8 @@ func (x *tickIndex) seed(workspaceID, id string, count int, age time.Duration) {
 	})
 }
 
+func (x *tickIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) { return 0, nil }
+
 func (x *tickIndex) ListByWorkspace(_ context.Context, workspaceID string) ([]types.SessionListItem, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()

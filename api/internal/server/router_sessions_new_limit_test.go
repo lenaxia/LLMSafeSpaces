@@ -194,6 +194,11 @@ func (t *totalCapIndex) ListByWorkspace(_ context.Context, _ string) ([]types.Se
 	return nil, nil
 }
 
+// CleanTombstoned answers the gate pass's S4 hard-clean: nothing tombstoned.
+func (t *totalCapIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
+}
+
 // TestSessionsNew_TopLevelQuota_CountsArchived — the owner's
 // 2026-12-21 ruling: the workspace's TOP-LEVEL session count (the
 // children/workers ride their own caps) — active AND archived counted —

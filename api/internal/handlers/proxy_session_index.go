@@ -334,6 +334,17 @@ func (h *ProxyHandler) runSessionIndexPass(parent context.Context, workspaceID s
 // reconcileSessionIndexLocked is the pass body; the caller holds the
 // workspace's pass lock.
 func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspaceID string) {
+	// S4: hard-clean tombstoned rows first. A tombstone is a definitive
+	// "gone" (harness ids are never reused), so no probe is spent and the
+	// history guard does not apply: a writer that raced the delete's
+	// commit, or a pre-S4 death-marked row whose delete failed, converges
+	// here instead of lingering forever (ListByWorkspace filters both).
+	if n, err := h.sessionIndex.CleanTombstoned(ctx, workspaceID); err != nil {
+		h.logger.Debug("session reconcile: tombstone clean failed", "workspaceID", workspaceID, "error", err.Error())
+	} else {
+		sessionindex.ReconcileOutcomeN("reaped_tombstoned", n)
+	}
+
 	rows, err := h.sessionIndex.ListByWorkspace(ctx, workspaceID)
 	if err != nil {
 		h.logger.Debug("session reconcile: index list failed", "workspaceID", workspaceID, "error", err.Error())
@@ -1158,12 +1169,12 @@ func (h *ProxyHandler) persistSessionMeta(ctx context.Context, workspaceID, sess
 		h.sessionIndex.Register(ctx, workspaceID, sessionID, "")
 	}
 	if title != "" {
-		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil {
+		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
 			h.logger.Error("Failed to persist session title", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
 	if parentID != "" {
-		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil {
+		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
 			h.logger.Error("Failed to persist session parent", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
