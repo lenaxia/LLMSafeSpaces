@@ -30,4 +30,4 @@ Release as a patch (0.44.81), roll 091fa3f6. Follow-up: a K15 kind assertion tha
 - `cmd/workspace-agentd/sidecar_mode.go`
 - `cmd/workspace-agentd/sidecar_presence_publisher_test.go`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-29_sidecar-presence-publisher.md`
+- `worklogs/1562_2026-12-29_sidecar-presence-publisher.md`
