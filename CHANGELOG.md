@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.82] - 2026-12-29
+
 ### Fixed
 
 - **P0, board:** the stale-lease chain check (`rcResumeReconcile`) no longer
