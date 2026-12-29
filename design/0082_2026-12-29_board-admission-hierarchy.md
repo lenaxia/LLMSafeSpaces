@@ -262,13 +262,19 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
     - S1 closes it (§11).
 - **The event-wait hold and paused rows: what the code does, and the latent risk.**
   - **Per code, a row that is paused at scan time is not renewed by the hold.**
-    - RC1 locks its victims `FOR UPDATE OF t SKIP LOCKED` (`reconciler.go:869-871`), so a pause
-      cannot land between the scan and the write. `PauseTask`'s `UPDATE` waits on the row lock.
+    - RC1 locks its victims `FOR UPDATE OF t SKIP LOCKED` (`reconciler.go:869-871`). That locks
+      **only the task row**, so:
+      - a **task-level** pause cannot land between the scan and the write (`PauseTask`'s
+        `UPDATE` waits on the row lock);
+      - a **project- or epic-level** pause **can** land in that window, since its `UPDATE` hits
+        `projects`/`epics`, which are not locked (should-fix 5). The hold can then renew such a
+        row once, at that sweep.
     - The scan-time effective pause routes the victim to the reclaim through
       `ladderLapseReason` (`event_wait_hold.go:176`).
-    - So the cluster side's further claim, that "a paused in_progress row with an active
-      event-wait is renewed every 45 min for up to 24 h", is **not reachable per code**, and the
-      doc records that as a disagreement.
+    - So "a paused in_progress row with an active event-wait is renewed every 45 min for up to
+      24 h" is **not reachable per code for a task-level pause**. For a project or epic pause it
+      is reachable at most once per pause, in the race window; the next sweep sees the pause.
+      The doc records the narrowed disagreement.
   - **The rule still does not hold at write time.** `freezeLeaseSQL` (`suspend.go:118-121`) has no
     pause term. It is shared by:
     - the suspension freeze (`reconciler.go:922`, row 1: **no** decision-time pause check, so a
@@ -277,9 +283,11 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
     - the event-wait hold (`event_wait_hold.go:187`, row 5: decision-time check only);
     - the in_review persona freeze (`reconciler.go:2015`, whose lapse scan "ran UNLOCKED",
       `reconciler.go:2011-2013`).
-  - **S2b fixes this so the design rule holds:** `freezeLeaseSQL` gains the effective-pause and
-    `queued` terms, and every caller gains them in its decision, as for every other
-    in_progress ∧ claim_token writer (§4.7). That also closes #2100-R3 for rows 1 and 4.
+  - **S2b fixes this so the design rule holds:** the in_progress callers' SQL gains the
+    effective-pause and `queued` terms, and every caller gains them in its decision, as for every
+    other in_progress ∧ claim_token writer (§4.7). That also closes #2100-R3 for rows 1 and 4.
+    - `freezeLeaseSQL` is **split** (should-fix 4) so the in_review persona freeze stays
+      unchanged (§4.7).
   - **The pause race itself is closed by §4.7**, not by any renewal guard. Under pause = suspend,
     a pause releases the seat at once whatever lease the row holds, so a renewal that lands just
     before a pause no longer keeps a paused row's seat.
@@ -362,7 +370,7 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 | M5 | `rc2Drift` re-entry (in_review → in_progress, reconciler) | `reconciler.go:2985-3000` | project gate, skip this sweep | `continuation` (§4.2 bounds) |
 | M6 | **new:** resume of a paused claimed row | `ResumeTask`/project/epic resume (`pause.go:86`, `:131`) | none today (the lease just continues) | `admitted` (re-admission); denied ⇒ queued, session kept (§4.7) |
 | M7 | **new:** pending-coupling resume (worker-origin ask resolved; §1.5 row 8) | `reconciler.go:2649-2652` | **none**: re-arms the lease and re-occupies the seat a park freed | `continuation`, accounted, never refused (§4.2) |
-| M8 | **new:** worker retraction of its own flag (§1.5 row 9) | `stage.go:636-643` (case `:606`, eligibility `:212-230`) | **none** | `admitted` (re-admission) through the fair-share belt; denied ⇒ queued for the drive (§4.2) |
+| M8 | **new:** worker retraction of its own flag (§1.5 row 9) | `stage.go:636-643` (case `:606`, eligibility `:212-230`) | **none** | `admitted` (re-admission), count caps only; denied ⇒ queued, with a non-retryable "end your turn" and the pause-mode abort (§4.2) |
 | R1 | `personaClaimMintTx` (reviewer at review entry, wrap-up) | `persona.go:359-389` | spawn admission only (`persona.go:368`) | unchanged: fleet member, not a story seat |
 | R2 | `rc1PersonaClaims` re-arm | `reconciler.go:1959` | spawn admission | unchanged |
 
@@ -479,16 +487,34 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
   **accounted, never refused**:
   - it takes the seat back in the census;
   - it is exempt from rule 4's wait (it cannot wait);
-  - its aggregate is bounded by the number of coupling parks, each of which held a seat when it
-    was staged, and per claim by `AskEpisodeCap`, which escalates to the owner at the cap
-    (`reconciler.go:2440-2450`).
+  - **its bound is per claim, not concurrent (should-fix 1).**
+    - `AskEpisodeCap` (default **3**, `AskEpisodeCapDefault`, `presence.go:103`; config
+      `board.go:70-78`) counts ask-resolution cycles **per session** and resets with each new
+      session.
+    - It is enforced only when the ask-episode seam returns a count for the session
+      (`askEpisodeBudgetExhausted`, `reconciler.go:2687-2697`: no seam or no presence row ⇒ not
+      exhausted). Whether pi publishes `ask_episodes` is **UNCONFIRMED**.
+    - So it bounds how often one claim loops, not how many M7 resumes land at once.
+  - **The real concurrent overshoot is P:** the number of coupling parks that are answered while
+    their level is at cap. P is unbounded by count but **human-paced**, since each one is a human
+    answering a question.
+  - **Worst cases**, with the rule 4 bounds:
+    - owner `C_O + reserve + 2 + P` (live: 12 + 1 + 2 + P = **15 + P**);
+    - CI pool `C_ci + 1 + P`;
+    - instance `C_I + 2 + P`.
+
+    The project and fleet levels absorb M7 the same way. At the fleet, the sweep eviction
+    removes the surplus (should-fix 3).
+  - **Made visible:** gauge `llmsafespaces_board_coupling_parks{owner}` (parks that would come
+    back as M7) and counter `continuation_overshoot_total{level}`.
 
   The alternative, coupling parks keeping their seat (amending `slots.go:36-42` ruling (a) for
   worker-origin asks), is owner decision 9.
 
 *The rules:*
 1. **Continuations bypass count caps only.** M4 and M5 deliver a turn or spawn, so they never
-   bypass the physical gates: spawn admission (`admission.go:62`), suspension, project cooldown.
+   bypass the physical gates: spawn admission (`admission.go:62`), suspension, project cooldown,
+   and, for M5, a full workspace fleet (should-fix 3; M4 is fleet-neutral).
    When a physical gate blocks, the verdict still commits; the row stays in_review with the
    reviewer's claim ended, marked `continuation_pending_at`. The drive mints pending
    continuations ahead of new admissions once the gate opens, and the reviewer gets no strike.
@@ -513,9 +539,16 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
    - **The reserve counts inside the owner bound:** it is the `reserve` term.
    - Admissions gate on `in_use < cap` over all classes (§4.4.4), so every seat above `cap(L)` is a
      continuation or the reserve, and overshoot only drains.
-   - M7 is exempt from the wait (above) but counts in `in_use`. A coupling resume above a bound is
-     recorded (metric `llmsafespaces_board_continuation_overshoot_total{level}`), and the drive
-     admits nothing new there until it drains.
+   - M7 is exempt from the wait (above) but counts in `in_use`, so each level's worst case is
+     its bound **+ P** (above). A coupling resume above a bound is recorded
+     (`continuation_overshoot_total{level}`), and nothing new is admitted there until it drains.
+   - **The fleet is a physical gate for M5 too (should-fix 3).** A drift re-entry into a full
+     fleet waits as `continuation_pending` (rule 1).
+   - M4 is fleet-neutral (it ends the reviewer's claim as it starts the implementer's).
+   - **M7 at a full fleet** takes the seat anyway (it cannot wait). `rcQuotaEvictions` then
+     evicts the oldest seat-holding worker on its next pass, about one sweep (30 s) later, per the
+     12-21 ruling. That worker is usually unrelated to the parked story. This is stated, not
+     avoided.
 
 *The health invariant.* It moves from `in_use ≤ worker_slots` (`slotGateCondition`,
 `slots.go:210-224`) to:
@@ -532,13 +565,32 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
   (`slots.go:36-42`), and a park can last days. It keeps today's graceful degrade: if refused,
   the flag still clears and the row parks ready (`stage.go:676-689`). **Behaviour change:** M3
   now also respects the owner level. When a human acted, it may use the reserve (§4.5).
-- **M8 (the worker retraction, `stage.go:606-654`).** Worker-initiated (agent surface), so it is
-  gated **and** passes the fair-share belt, like a drive admission: no worker can re-enter around
-  `pick` by flag-then-retract.
-  - **Denied:** the retraction is refused with a retryable `GuardBackpressure` naming the holder.
-    The row stays parked (flag set, no seat) and gets `admission_queued_at`, so the drive admits
-    it in its turn. That admission performs the retraction on the worker's behalf (flag cleared,
-    lease re-armed) and delivers RESUME to the same session.
+- **M8 (the worker retraction, `stage.go:606-654`).** Worker-initiated (agent surface). M7 and M8
+  are disjoint: `retractionEligible` refuses coupling-composed reasons (`stage.go:221-223`).
+  - **Checks: count caps and physical gates only, no fairness belt.** M8 reclaims the seat its
+    own park released, so a fairness denial would only strand a worker that is mid-turn.
+  - **Denied (a cap binds):** the worker is mid-turn, so a retryable refusal would leave it
+    running unseated, the case M7's rationale forbids. Instead:
+    - the retraction returns a **non-retryable** `GuardBackpressure`: "queued: end your turn; a
+      RESUME follows", naming the holder;
+    - the pause-mode abort (§4.7) stops the in-flight turn, holding any pi queue;
+    - the row becomes **queued**. It stays parked (`pending_input` still set, so RC1 and every
+      renewal already skip it) **and** `claim_admission='queued'`, with `admission_queued_at`
+      as its FIFO key. The claim token and session are kept.
+  - **The drive's admission of a queued parked row** is a grant, not a mint: it clears the flag
+    (`pending_input=false`, `pending_origin`, `wait_on`, `wait_reason` cleared), sets
+    `claim_admission='admitted'`, clears `admission_queued_at`, re-arms the lease, and delivers
+    RESUME to the same session. **No new token, attempts unchanged** (§4.4.4, `candidateSQL`).
+
+**The queued state: one representation.** `claim_admission='queued'` **is** the state.
+`admission_queued_at` is only its FIFO timestamp, set exactly when the class is `queued`
+(enforced by a `CHECK ((claim_admission = 'queued') = (admission_queued_at IS NOT NULL))`).
+There are two entry shapes:
+
+- M6 denied: paused cleared, not parked;
+- M8 denied: still parked.
+
+Both are seat-free, and the census, RC1 and every writer key on `claim_admission='queued'`.
 - **M6 (resume of a paused row):** §4.7.
 
 ### 4.3 Data model and migrations
@@ -553,7 +605,9 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claim_admission text
 -- claim_token-writer lint (§4.2) enforces the pairing.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS continuation_credit boolean NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS continuation_pending_at timestamptz;
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admission_queued_at timestamptz;  -- M6/M8 denied (§4.2, §4.7)
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admission_queued_at timestamptz;  -- FIFO key of the queued state
+ALTER TABLE tasks ADD CONSTRAINT tasks_admission_queued_ck
+  CHECK ((claim_admission = 'queued') = (admission_queued_at IS NOT NULL));      -- one representation
 
 CREATE TABLE IF NOT EXISTS board_admission_last (
   node_kind  text NOT NULL CHECK (node_kind IN ('owner','workspace','project')),
@@ -697,19 +751,46 @@ Admit(tx, owner, class, origin, target):      # target = project (M1 via pick; o
         return Deny(lvl, holders(lvl))
   if not physical_ok_recheck(target.workspace): # the chosen workspace only, cached sample (§4.6)
      return Deny(<the gate>, …)
-  if origin ∈ {drive, agent} ∧ pick(owner, X) ≠ target:
+  if origin ∈ {drive, agent_task_start} ∧ unfair(target, K):
      return Deny(fair_share, next = pick(owner, X))
-         # the drive asked pick() first (a belt); agent-surface admissions (agent task_start,
-         # M8) must also be the pick's answer, so worker surfaces cannot bypass fair share
+  if fleet_full(K, target.workspace) ∧ origin ∈ {human_pending_exit, resume, retraction}:
+     workspace_lock(tx, target.workspace)
+     evictOldestSeatHolder(tx, target.workspace)   # §4.7: inline, as the drive does; SKIP LOCKED
   convert_reserve(tx, owner, K)                 # §4.5, SKIP LOCKED
   stamp last_admitted_at(owner, workspace, project)
   return Allow(class)
+
+unfair(target, K):                              # MF-1 (third review)
+  for each parent n on the path owner → workspace(target) → target, with child c on the path:
+     s ← alloc(capacity(n), children(n))
+     if K.in_use(c) ≥ s[c] ∧ ∃ sibling d ≠ c : eligible(d, ∅) ∧ K.in_use(d) < s[d]:
+        return true                             # c is at/over its share AND someone eligible
+  return false                                  #   is below theirs: the seat is theirs
+  # When alloc is OVERSUBSCRIBED (§4.4.3), "below share" means in_use(d) = 0.
 ```
 
 - **Gate and invariant are deliberately different.** The gate compares `in_use` over **all**
   classes, so overshoot drains. The invariant constrains only `admitted` and `reserve` (§4.2).
-- **Human admissions skip the fair-share belt.** Human `task_start`, human M3 and M6 return or
-  name a story the owner chose. All three obey every count cap and physical gate.
+- **The fair-share belt is narrow (MF-1).** An admission is refused for fairness only when its
+  target is **at or over** its share **and** an eligible sibling is **below** its share. It is not
+  refused merely for differing from `pick`'s single choice.
+  - So agent `task_start` (manager dispatch, R7, which the orchestrator relies on) works into
+    any project that is under its share, or whenever no eligible sibling is starved, including
+    well under the owner cap.
+  - The belt applies to the drive (where it is redundant: `pick` never chooses an unfair target)
+    and to agent `task_start`.
+- **No fairness belt for:**
+  - human `task_start`, human M3 and M6, which name or return a story the owner chose;
+  - M8, which reclaims the seat its own park released, so it checks count caps only
+    (should-fix 2).
+
+  All of them obey every count cap and physical gate.
+- **The fleet at these sites (should-fix 3).** M3, M6 and M8 reach `Admit` but never
+  `claimInProject`, so `Admit` runs the inline eviction for them when the fleet is full, exactly
+  as the drive does (above).
+  - **Human `task_start` keeps refusing at a full fleet** (`engine.go:252-265`, fleet predicate
+    `:260-264`). **This is intended:** a human dispatching by hand can choose what to stop,
+    whereas the drive and the returning sites cannot.
 
 **The drive is owner-keyed, and it calls `Admit`:**
 
@@ -732,7 +813,20 @@ DriveOwner(owner):                       # replaces per-workspace ClaimNext loop
 
 claimInProject(tx, p, K):                # engine.go; takes a project id and the census, never an owner
   workspace_lock(tx, p.workspace)
-  c ← candidateSQL(p)  (queued rows of p first, then backlog FIFO)
+  q ← queuedSQL(p)      # FIRST: SELECT id, claim_token, assignee_session FROM tasks
+                        #   WHERE project_id=$1 AND claim_admission='queued'
+                        #     AND claim_token IS NOT NULL AND NOT <effectively paused>
+                        #   ORDER BY admission_queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+  if q ≠ ∅:
+     if fleet_full: evictOldestSeatHolder(tx, p.workspace)
+     regrant(q)         # UPDATE … SET claim_admission='admitted', admission_queued_at=NULL,
+                        #   pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
+                        #   lease_expires_at=now()+lease, last_progress_at=now()
+                        # WHERE id=$1 AND claim_admission='queued' AND claim_token=$2
+                        # — NO new token, attempts unchanged; RESUME to q.assignee_session
+                        #   post-commit, or the fresh-spawn fallback (counted admitted) if gone
+     return granted
+  c ← candidateSQL(p)   # unchanged backlog FIFO (engine.go:83-93)
   if c = ∅: return project_empty
   if c.attempts ≥ AttemptsCap: escalation / salvage-depose arm, unchanged; return escalated
   if K.fleet_in_use(p.workspace) ≥ WorkerCap:
@@ -928,11 +1022,30 @@ unboundedly:
 - **Rule:** every write or scan whose predicate is `stage='in_progress' … claim_token …` gains the
   effective-pause term and the `queued` term, unless it is the admission itself. That covers:
   - every renewal writer in §1.5's table: rows 1-7. That includes:
-    - **`freezeLeaseSQL` itself** (`suspend.go:118-121`), shared by the suspension freeze, the
-      pressure hold, the event-wait hold and the in_review persona freeze. It gains the terms at
-      write time, and each caller gains them in its decision. The event-wait hold already skips
-      scan-time-paused victims (`event_wait_hold.go:176`); the suspension freeze and the pressure
-      hold do not;
+    - **`freezeLeaseSQL`, split (should-fix 4).** Today it is one bare `UPDATE … WHERE id=$1 AND
+      stage=$3` (`suspend.go:118-121`), shared by the suspension freeze, the pressure hold and the
+      event-wait hold (all `StageInProgress`) **and** the in_review persona freeze
+      (`reconciler.go:2015`, `StageInReview`). It splits into:
+      - `freezeLeaseInProgressSQL`, for the three in_progress callers, with the terms written as
+        subqueries, because the statement has no join:
+
+        ```sql
+        UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
+          nudge_id=NULL, nudged_at=NULL, busy_renews=0, no_advance_renews=0, updated_at=now()
+        WHERE id=$1 AND stage='in_progress'
+          AND NOT paused
+          AND claim_admission IS DISTINCT FROM 'queued'
+          AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = tasks.project_id AND p.paused)
+          AND NOT EXISTS (SELECT 1 FROM epics e WHERE e.id = tasks.epic_id AND e.status = 'paused')
+        ```
+
+      - `freezeLeaseInReviewSQL`, today's statement **unchanged**, for the persona freeze. That
+        keeps "in_review reviewer claims: unchanged" true. Pausing a story under review is
+        outside this design: a reviewer seat is a fleet member, not a story seat.
+
+      Each in_progress caller also gains the terms in its decision. The event-wait hold already
+      skips scan-time-paused victims (`event_wait_hold.go:176`); the suspension freeze and the
+      pressure hold do not;
     - the watchdog (`board_presence_watchdog.go:262-265`), whose task-flag-only `NOT paused`
       becomes the effective form;
   - the coupling's **stage** scan and write (`reconciler.go:2461-2463`, `:2535-2538`), so a
@@ -995,8 +1108,9 @@ unboundedly:
    project calls `Admit(class=admitted, origin=resume)` **individually**, in FIFO order.
    - **Allowed:** re-arm the lease, set `claim_admission='admitted'`, deliver RESUME (plus any
      held pi queue) to the **same session** (`pause.go:109`).
-   - **Denied:** the row becomes **queued, with its session kept** (`claim_admission='queued'`,
-     `admission_queued_at=now()`, paused flag cleared, claim token kept, session not archived).
+   - **Denied:** the row becomes **queued, with its session kept** (`claim_admission='queued'`
+     with its `admission_queued_at` FIFO key; paused flag cleared, claim token kept, session not
+     archived).
      The drive admits queued rows of a project **ahead of** its backlog FIFO.
    - **ResumeProject under contention** admits as many rows as there are seats and queues the
      rest. **None is archived.**
@@ -1027,6 +1141,16 @@ census.
 - **Placement (MF-E).** `claimInProject` runs the eviction **only after** `Admit` allowed the
   mint, after the escalation check, and immediately before the grant (§4.4.4). A full fleet never
   makes a workspace ineligible; it makes the mint evict first, as ruled 12-21.
+- **Sites outside the drive (should-fix 3):**
+
+| Site | At a full fleet |
+|---|---|
+| M3, M6, M8 | `Admit` runs the **inline** eviction (workspace lock, SKIP LOCKED victim) immediately before their own write, so they never overshoot (§4.4.4) |
+| M5 | waits as `continuation_pending` (the fleet is one of rule 1's physical gates) |
+| M4 | fleet-neutral |
+| M7 | takes the seat anyway; `rcQuotaEvictions` evicts the oldest seat-holder about 30 s later (stated in §4.2) |
+| Human `task_start` | **refuses**, as today (`engine.go:252-265`). Intended: a human can choose what to stop |
+
 - **The trigger** is the single census' fleet count: `seatHeldWhere` widened to in_review, so a
   live lease, not pending, not paused, not queued (§4.3). Today's trigger is `quota_evict.go:69-74`.
 - **The victim (MF-C).** `oldestQuotaVictim` (`quota_evict.go:41-53`) today has **no** lease,
@@ -1097,6 +1221,7 @@ uses, `ladder_metrics.go:249`):
 | `llmsafespaces_board_pause_abort_failures_total` | counter | — |
 | `llmsafespaces_board_continuation_overshoot_total` | counter | `level` (M7 above its §4.2 bound) |
 | `llmsafespaces_board_parked_sessions` | gauge | `workspace` (sessions kept by parked, paused and queued rows; §4.7) |
+| `llmsafespaces_board_coupling_parks` | gauge | `owner` (worker-origin coupling parks: the P that can return as M7 above a bound; §4.2) |
 | `llmsafespaces_board_ready_starved_stories` | gauge | `workspace` |
 
 **Alert `LLMSafeSpacesBoardReadyStoryStarved`** (`helm/templates/prometheus-rules.yaml`):
@@ -1385,17 +1510,36 @@ down-migration drops them.
   - `HumanPendingExit` (M3);
   - `Resume` (M6);
   - `CouplingResume` (M7, accounted, never refused);
-  - `Retract` (M8, through the fair-share belt).
-- **Agent `task_start`** (workers delegate as the owner, R7) is modelled **through the fair-share
-  belt**, as §4.4.4 makes it in the design. That bounds it: it can only take the seat `pick`
-  would give.
-- **The bypass budget `B` now has a code counterpart.** The only remaining bypasses of `pick` are
-  human-initiated (M2 human, M3, M6) and continuations (M4/M5, bounded by one credit per
-  admission; M7, bounded per claim by `AskEpisodeCap` and in aggregate by the parked count).
-  - The model bounds human bypasses by `B` between two pick-driven admissions.
-  - **Liveness is stated as conditional:** it holds if the number of human-initiated bypass mints
-    between consecutive pick-driven handoffs is finite. Human action is finite in any real run,
-    but the design does not rate-limit it.
+  - `Retract` (M8, count caps only).
+- **Agent `task_start`** (workers delegate as the owner, R7) is modelled with the **narrow**
+  fairness belt of §4.4.4 (MF-1): refused only when its target is at or over share while an
+  eligible sibling is below.
+- **The bypass budget `B`** counts every admission that is not `pick`'s choice:
+  - human-initiated: M2 human, M3, M6;
+  - **agent `task_start` into a target under its share** (MF-1);
+  - M8;
+  - continuations: M4/M5, bounded by one credit per admission; **M7, counted in B** (should-fix
+    1), since its per-claim `AskEpisodeCap` does not bound it concurrently.
+
+  The model bounds these by `B` between two pick-driven admissions.
+- **Re-check of the MG liveness argument after MF-1. It still holds, conditionally, and the
+  condition is now wider:**
+  - **Unconditional (safety, new `NoOverShareWhileSiblingBelow`):** no admission takes a child to
+    or past its share while an eligible sibling is below its share. Only continuations, M7 and
+    the human sites can overshoot, and they are in B.
+  - **Conditional (liveness):** `EventuallyAdmitted` holds if the number of bypass admissions
+    between consecutive pick-driven handoffs is finite.
+  - **Why the condition is needed.** Before MF-1, agent `task_start` had a code bound: it could
+    only take `pick`'s seat. After MF-1, a manager that dispatches continuously into under-share
+    siblings can keep taking freed seats before the drive does. Every seat it takes still goes to
+    an under-share child, so no child is starved *by an over-share sibling*, but a specific
+    under-share child X can be delayed.
+  - Human and M7 bypasses are human-paced. Agent dispatch is not, so in the code this condition
+    now rests on manager behaviour.
+  - **Optional tightening, not in the incident cut:** cap agent non-pick admissions at one per
+    pick-driven handoff per owner. That restores a code bound for agents at the cost of
+    occasionally deferring a legitimate manager dispatch by one handoff. It is flagged for the
+    owner, not adopted.
 
 **Fairness.**
 
@@ -1409,6 +1553,8 @@ down-migration drops them.
 - `AdmittedWithinCaps`: per level, `admitted_in_use ≤ cap`;
 - `InUseWithinBound`: the per-level bounds of §4.2 rule 4, for M4/M5;
 - `ReserveBounded`;
+- `NoOverShareWhileSiblingBelow` (MF-1): no non-continuation, non-human admission takes a child to
+  or past its share while an eligible sibling is below its share;
 - `NoPreemption`: a seat leaves only by `Release`, `Pause`, `Park` or `Evict`, and `Evict` only
   when the fleet census is at cap and only on a seat-holding victim;
 - `QueuedHoldsNoSeat`;
@@ -1490,8 +1636,10 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
     into the freed seat.
     - The coupling resume lands as an accounted `continuation`, and `continuation_overshoot_total`
       ticks.
-    - A worker retraction in the same state is refused with the holder named and queued; the drive
-      later admits it and delivers RESUME. Red on main (both exits re-occupy silently).
+    - A worker retraction in the same state gets the non-retryable "queued: end your turn; a
+      RESUME follows". The turn is aborted and the row is queued with its token and session kept.
+      The drive later regrants it **without a new token** and delivers RESUME. Red on main (both
+      exits re-occupy silently).
 16. **Paused rows and every writer** (MF-A/B): an epic-paused row is not renewed by the watchdog
     freeze, and a paused row's resolved ask does not re-arm its lease. Red on main.
 17. **Eviction victim and sweep** (MF-C/D): with paused, queued and lapsed rows present, the
@@ -1509,6 +1657,16 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
       the pause (red on main: it is held to the renewed expiry).
     - The latent paths: a paused row in a suspended or pressure-held workspace is not renewed by
       `freezeLeaseSQL` (red on main for both).
+22. **Narrow fairness belt** (MF-1): owner well under cap, an agent `task_start` into a project
+    that is not `pick`'s choice but is under its share is **admitted**. The same call into a
+    project at its share while an eligible sibling is below is refused `fair_share`, naming the
+    sibling.
+23. **Fleet outside the drive** (should-fix 3): at a full fleet, M3, M6 and M8 evict inline and
+    never overshoot; M5 waits `continuation_pending`; M7 overshoots and the next
+    `rcQuotaEvictions` pass removes exactly the surplus; human `task_start` refuses.
+24. **`freezeLeaseSQL` split** (should-fix 4): a project-paused in_progress row is not renewed by
+    the suspension freeze; an in_review reviewer claim in a suspended workspace still is
+    (unchanged).
 
 ---
 
@@ -1578,13 +1736,16 @@ useful, can be cut; **[DEFER]** = no real need identified.
   - M4/M5 continuations under §4.2's rules and per-level bounds (subsumes
     `tsk-salted-hurdle-covers`);
   - M7 (coupling resume) as an accounted continuation, and M8 (retraction) as a re-admission
-    through the fair-share belt with denied ⇒ queued;
-  - agent-surface `task_start` through the fair-share belt;
+    with count caps only, denied ⇒ queued with a non-retryable "end your turn" and the
+    pause-mode abort; the queued representation and the `queuedSQL`/`regrant` path (§4.2,
+    §4.4.4);
+  - agent-surface `task_start` through the **narrow** fairness belt (`unfair()`, §4.4.4, MF-1);
+  - the inline fleet eviction for M3/M6/M8; the fleet as a physical gate for M5;
   - M3 respecting the owner level;
   - empty-project exclusion;
   - the `board.admissionPolicy` setting (`legacy` default, `flat`).
 - *AC:*
-  - §8.2.2-6, 9, 11, 12, 14, 15, 17, 18 red → green;
+  - §8.2.2-6, 9, 11, 12, 14, 15, 17, 18, 22, 23 red → green;
   - all existing slot-gate and fleet suites pass under `legacy` unchanged (decision-equivalent);
   - `TestKill_SourceLevelOwnershipPins` holds;
   - decision parity with `legacy` at the live cap 12 on a recorded corpus, except the listed
@@ -1608,7 +1769,7 @@ need]**
   - M6 with `queued` rows and admission ahead of backlog; stage writes refused while queued; the
     fresh-spawn fallback when the session is gone;
   - ResumeProject per row.
-- *AC:* §8.2.10, 16, 19, 20, 21.
+- *AC:* §8.2.10, 16, 19, 20, 21, 24.
 - Needed: the live seat hold is VERIFIED (§1.5). It did not cause this incident.
 
 **S3: Weighted fair-share floors and handoff (`hierarchical`). [INCIDENT]**
@@ -1678,31 +1839,37 @@ confirmation.
      non-live session) (§4.7).
 2. **Reserve. PROPOSED: yes,** in the incident cut, 1 seat, usable only when a **human** acted
    (§4.5).
-3. **Human-answered pending exits. PROPOSED (revised): the reserve is keyed on WHO answered, not on
-   the exit's surface.**
-   - **Detection by exit:**
-     - *Manager/REST exit (M3):* the request's actor is the user (`actor.Kind` user, the REST/UI
-       surface, not a delegated worker, R7). That is a human, so the reserve is usable.
-     - *Session-UI answer:* this is exited by the reconciler coupling (M7, system surface), which
-       cannot see who answered.
-   - **This revision makes M7 an accounted continuation that is never refused** (§4.2). A
-     session-UI answer therefore never waits at the cap and never needs the reserve. No gap
-     remains for the human.
-   - If the owner instead rejects that classification (decision 9's alternative, or gating M7),
-     detecting a human session-UI answer would need the API proxy's question/permission reply
-     path, which carries the user's JWT, to stamp `answered_by` on the ask. Whether the ask
-     registry can carry that is **UNCONFIRMED**. Until then the reserve would be REST/UI-only for
-     pending exits: that is the stated gap.
-4. **Continuations. PROPOSED: confirm** that M4/M5 obey the physical gates, the fresh-spawn
-   fallback counts as `admitted`, and the per-level bounds are as in §4.2 rule 4 (2× at project
-   only; +reserve+2 at owner; +1 at the CI pool; +2 at instance; none at the fleet).
+3. **Human-answered waits. PROPOSED (revised again, third review): the reserve is keyed on WHO
+   answered, and the "no gap" claim is narrowed to coupling parks.**
+   - *Manager/REST exit (M3):* the actor is the user (`actor.Kind` user on the REST/UI surface,
+     not a delegated worker, R7). That is a human, so the reserve is usable.
+   - *Coupling parks* (a question the worker's harness raised, answered in the session UI): the
+     exit is M7, an accounted continuation that is never refused. **No gap here:** it never waits
+     at the cap, so it never needs the reserve.
+   - *Worker-declared waits* (`board_wait`, or a worker-set flag answered by a human): the worker
+     resumes through **M8 on the agent surface**, so the reserve **cannot** apply. That is a
+     remaining gap.
+     - Should-fix 2 narrows it: M8 checks count caps only (no fairness belt). On denial it
+       queues the row with the session kept and tells the worker "end your turn; a RESUME
+       follows", so the story keeps its place instead of losing its session.
+   - Detecting a human answer behind an agent-surface M8 would need the answer path to record
+     its answerer (an `answered_by` on the ask). Whether that is feasible is **UNCONFIRMED**.
+4. **Continuations. PROPOSED: confirm** that:
+   - M4/M5 obey the physical gates, including a full fleet for M5;
+   - the fresh-spawn fallback counts as `admitted`;
+   - the per-level bounds are as in §4.2 rule 4 (2× at project only; +reserve+2 at owner; +1 at
+     the CI pool; +2 at instance; none at the fleet).
+
+   **M7 is unbounded by count, but human-paced:** each M7 is a human answering a question, so
+   every level's worst case is its bound + P (§4.2).
 5. **Spend. PROPOSED:** a per-owner token budget (the `llm_tokens` quota), not dollars, until cost
    data exists. Default allowance: none (no spend cap) until the owner sets one; a 1-seat floor; a
    `budget_exhausted` reason (§5.2.1). Separately, whether to raise the AWS `monthlyBudgetUsd`
    (300) toward the reported ~$953/month node cost (REVIEWER, unverified).
 6. **Caps. PROPOSED:** keep 12 through S3. Raise to the 32 fuse only together with `C_ci` (S7a)
    (§5.2, §7). With rule 4's owner bound at `C_O + reserve + 2`, the live worst case through S3
-   is 15, not 24.
+   is **15 + P**, where P is the number of coupling parks answered while the owner is at cap
+   (human-paced; gauge `coupling_parks{owner}`). It is not 24.
 7. **#1747 (no priority field). PROPOSED: keep it.** The reserve is a surface- and actor-based
    admission class, not a per-story priority field. The deferred S4b is what would amend it
    (§4.5).
@@ -1713,12 +1880,15 @@ confirmation.
       row;
    3. a per-workspace `parked_sessions` gauge, plus an optional soft bound of 2 × WorkerCap claim
       rows on pi workspaces.
-9. **Coupling parks (new, raised by MF-A). PROPOSED: no change to `slots.go` ruling (a) now.**
-   Worker-origin coupling parks keep releasing their seat, and their resume (M7) is an accounted
-   continuation. The alternative is that coupling parks keep their seat while the human answers.
-   That would remove M7's overshoot entirely, at the cost of an idle seat during the wait.
-   Revisit if `continuation_overshoot_total{level}` shows M7 overshoot in practice.
-
+9. **Coupling parks. PROPOSED: keep `slots.go` ruling (a): coupling parks release their seat.**
+   Seat-holding parks would recreate the #2636 stall, where parks held 4 of 8 seats forever.
+   - Accepted with:
+     - should-fix 1's bound and visibility (worst case bound + P; `coupling_parks{owner}`;
+       `continuation_overshoot_total{level}`);
+     - should-fix 3's statement (M7 at a full fleet causes a sweep eviction about 30 s later).
+   - **Revisit trigger:** if `continuation_overshoot_total{level="owner"}` is ever non-zero,
+     consider a short seat-hold window (about 10 min) for coupling parks. Within it the seat stays
+     held for a fast answer; after it the seat releases as today.
 ---
 
 ## 13. Review response
@@ -1812,8 +1982,32 @@ Anchors re-verified against origin/main `5d1fa57aa` (re-fetched; unchanged).
 is not what main does: `event_wait_hold.go:176` skips any victim with a non-empty
 `ladderLapseReason`, which is `PausedLapse` for the scan-time effective pause
 (`reconciler.go:3274-3277`), and RC1's victim rows are locked `FOR UPDATE` (`reconciler.go:871`).
-So "a paused event-wait row is renewed every 45 min for up to 24 h" is not reachable per code.
+So "a paused event-wait row is renewed every 45 min for up to 24 h" is not reachable per code
+**for a task-level pause**. A project- or epic-level pause can land between scan and write,
+because `FOR UPDATE OF t` locks only the task row. So for those the hold can renew once per
+pause, at the racing sweep (narrowed per the third review's should-fix 5; §1.5).
 
 The fix is kept anyway. The write-time guard is missing on `freezeLeaseSQL`, and two of its
 callers (the suspension freeze and the pressure hold) have no decision-time pause check at all,
 which **does** reach the 45-min-per-lapse, indefinite renewal the reviewer describes.
+
+### 13.4 Third review ("approve with small changes", at `e5a8f881a`)
+
+MF-A–G, should-fix 1-6 and the event-wait hold were accepted, and M7 and M8 are confirmed
+disjoint (`stage.go:221-223`). Anchors were re-verified against origin/main `5d1fa57aa`
+(re-fetched; unchanged).
+
+| Point | Where addressed |
+|---|---|
+| **MF-1** the fairness belt refuses every non-pick agent dispatch | §4.4.4: `unfair()` denies only when the target is at or over its share **and** an eligible sibling is below its share; the belt applies to the drive and agent `task_start`; M8 has no belt. §8.1 re-checks MG: the new unconditional safety `NoOverShareWhileSiblingBelow`; liveness still holds but is conditional on finitely many bypasses between pick-driven handoffs, now including agent dispatch into under-share targets (not human-paced); an optional one-per-handoff agent cap is flagged, not adopted. Test §8.2.22 |
+| SF1 M7's bound is per claim, not concurrent | §4.2: `AskEpisodeCap` default 3 (`presence.go:103`), per session, enforced only with a seam count (`reconciler.go:2687-2697`); pi `ask_episodes` UNCONFIRMED; the overshoot is P; worst cases owner 15 + P, CI `C_ci` + 1 + P, instance `C_I` + 2 + P; gauge `coupling_parks{owner}` (§4.8); M7 counted in B (§8.1); §12 items 4 and 6 |
+| SF2 M8 denial | §4.2: count caps only; a non-retryable "queued: end your turn; a RESUME follows" plus the pause-mode abort; one representation (`claim_admission='queued'`, with `admission_queued_at` as its FIFO key under a CHECK, §4.3); §4.4.4 `queuedSQL` picks queued rows first, and `regrant` clears the flag with no new token; §3 M8 row; test §8.2.15 |
+| SF3 fleet outside the drive | §4.4.4 (inline eviction in `Admit` for M3/M6/M8); §4.2 rule 1 (the fleet is a physical gate for M5) and the M7 statement (a sweep eviction about 30 s later); §4.7 table; human `task_start` refusal at a full fleet stated as intended (`engine.go:252-265`); test §8.2.23 |
+| SF4 `freezeLeaseSQL` vs the in_review persona freeze | §1.5 and §4.7: split into `freezeLeaseInProgressSQL` (effective pause via `NOT EXISTS` over projects and epics, plus the `queued` term) and `freezeLeaseInReviewSQL` (unchanged, `reconciler.go:2015`); test §8.2.24 |
+| SF5 `FOR UPDATE OF t` locks only the task row | §1.5 and §13.3 narrowed: a task-level pause cannot race; a project or epic pause can, renewing at most once; the conclusion stands |
+| A3 | §12 item 3: "no gap" only for coupling parks; worker-declared waits answered by a human go through M8 on the agent surface (no reserve), narrowed by SF2; answerer detection UNCONFIRMED |
+| A6 | §12 item 6: worst case 15 + P |
+| A4 | §12 item 4: "M7 is unbounded by count, but human-paced" |
+| Q9 | §12 item 9: keep ruling (a) (seat-holding parks would recreate the #2636 stall), with SF1's bound and gauge, SF3's statement, and a revisit (a ~10-min seat-hold window) if `continuation_overshoot_total{level="owner"}` is non-zero |
+
+**Disagreements:** none.
