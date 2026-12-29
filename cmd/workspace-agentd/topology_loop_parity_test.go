@@ -29,9 +29,10 @@ package main
 // topology being built, including inside expanded helpers whose parameter
 // carries the same name.
 //
-// When the shared authority-loop table (Gap 1, tsk-weathered-shanty-sings)
-// lands, the table is a starter-table var or an arm*/wire* helper. It is
-// expanded the same way, so this test keeps working against it.
+// The shared authority-loop table (Gap 1, tsk-weathered-shanty-sings): a
+// call to startAuthorityLoops expands authorityLoopTable's rows for the
+// topology being built, minus the rows whose skip map names it, with the
+// starter table passed as the last argument bound to each row's start.
 
 import (
 	"go/ast"
@@ -121,6 +122,7 @@ func parseAgentdPackage(t *testing.T) pkgDecls {
 type topologyLoopWalker struct {
 	decls    pkgDecls
 	pi       bool
+	topo     loopTopology
 	starters map[string]bool
 	visited  map[string]bool
 	// bound maps an expanded helper's parameter name to the starter table
@@ -146,6 +148,10 @@ func (w *topologyLoopWalker) node(n ast.Node) {
 				return false
 			}
 		case *ast.CallExpr:
+			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "startAuthorityLoops" {
+				w.expandAuthorityLoops(x.Args)
+				return false
+			}
 			if id, ok := x.Fun.(*ast.Ident); ok && w.isExpandFunc(id.Name) {
 				w.expandCall(id.Name, x.Args)
 				return false
@@ -242,6 +248,62 @@ func (w *topologyLoopWalker) expandCall(name string, args []ast.Expr) {
 	w.bound = saved
 }
 
+// skipTopology maps the authority-loop table's skip keys onto the walk's
+// topologies.
+var skipTopology = map[string]loopTopology{
+	"topologySingleContainer": topoSingle,
+	"topologySidecarOpencode": topoSidecarOpencod,
+	"topologySidecarPi":       topoSidecarPi,
+}
+
+// expandAuthorityLoops walks each authorityLoopTable row the topology
+// starts: its start func with the call's starter table (the last
+// argument) bound to the row's starter parameter.
+func (w *topologyLoopWalker) expandAuthorityLoops(args []ast.Expr) {
+	var starters *ast.CompositeLit
+	if len(args) > 0 {
+		if id, ok := args[len(args)-1].(*ast.Ident); ok {
+			starters = w.table(id.Name)
+		}
+	}
+	table, _ := w.decls.vars["authorityLoopTable"].(*ast.CompositeLit)
+	if table == nil {
+		return
+	}
+	for _, e := range table.Elts {
+		row, ok := e.(*ast.CompositeLit)
+		if !ok {
+			continue
+		}
+		if skip, ok := tableField(row, "skip").(*ast.CompositeLit); ok {
+			skipped := false
+			for _, se := range skip.Elts {
+				if kv, ok := se.(*ast.KeyValueExpr); ok {
+					if k, ok := kv.Key.(*ast.Ident); ok && skipTopology[k.Name] == w.topo {
+						skipped = true
+					}
+				}
+			}
+			if skipped {
+				continue
+			}
+		}
+		fn, ok := tableField(row, "start").(*ast.FuncLit)
+		if !ok {
+			continue
+		}
+		saved := w.bound
+		w.bound = map[string]*ast.CompositeLit{}
+		if params := fn.Type.Params.List; starters != nil && len(params) > 0 {
+			for _, n := range params[len(params)-1].Names {
+				w.bound[n.Name] = starters
+			}
+		}
+		w.node(fn.Body)
+		w.bound = saved
+	}
+}
+
 // ident records a referenced loop starter (a call, a `go` target or a func
 // value). A bare reference to a wiring helper (not a call) is expanded
 // without bindings; a bare reference to a starter table is ignored: its
@@ -306,7 +368,7 @@ func buildTopologyLoopSets(t *testing.T, d pkgDecls) map[loopTopology]map[string
 	require.True(t, ok, "runSidecarCommand not found")
 
 	sets := map[loopTopology]map[string]bool{}
-	single := &topologyLoopWalker{decls: d, starters: map[string]bool{}, visited: map[string]bool{}}
+	single := &topologyLoopWalker{decls: d, topo: topoSingle, starters: map[string]bool{}, visited: map[string]bool{}}
 	for _, s := range mainFn.Body.List {
 		if !isDispatchPrologue(s) {
 			single.node(s)
@@ -314,7 +376,11 @@ func buildTopologyLoopSets(t *testing.T, d pkgDecls) map[loopTopology]map[string
 	}
 	sets[topoSingle] = single.starters
 	for _, pi := range []bool{false, true} {
-		w := &topologyLoopWalker{decls: d, pi: pi, starters: map[string]bool{}, visited: map[string]bool{"runSidecarCommand": true}}
+		topo := topoSidecarOpencod
+		if pi {
+			topo = topoSidecarPi
+		}
+		w := &topologyLoopWalker{decls: d, pi: pi, topo: topo, starters: map[string]bool{}, visited: map[string]bool{"runSidecarCommand": true}}
 		w.node(sidecarFn.Body)
 		if pi {
 			sets[topoSidecarPi] = w.starters
@@ -350,6 +416,8 @@ var topologyLoopExceptions = map[string]loopException{
 	// pi leg.
 	"startBoardPresencePublisher": {in: notPi, coveredBy: "piPresencePublisherStart",
 		reason: "pi starts its publisher in startBackgroundLoops → piSidecarLoops → piPresencePublisherStart (the authority publisher, or the harness-status fold on a nil-authority boot); arming it again would run two loops"},
+	"startBootTurnReplay": {in: notPi,
+		reason: "the opencode boot pass reads the opencode store; pi's startPiTurnResumeSupervisor scans the durable session tails once the bridge answers (its boot leg), and a second pass would double-fire"},
 	"startHarnessZombieSweeper": {in: notPi,
 		reason: "#2151 lane 7 repairs opencode store rows; the pi bridge answers /v1/pi/* only and has no opencode part rows (review r3, the pi topology gap)"},
 	"startPiTurnResumeSupervisor": {in: onlyPi,
@@ -382,8 +450,6 @@ var topologyLoopExceptions = map[string]loopException{
 		reason: "KNOWN GAP (#2694): reads the local cgroup, which in the sidecar is the sidecar container's, not the workspace's; starting it as-is brings back the 2026-12-27 page-cache false spawn_defer"},
 	"startRelayLiveness": {in: onlySingle,
 		reason: "KNOWN GAP (#2694): changes healthz and CRD conditions on every sidecar pod, and its first-Present legacy scrub can't run on the sidecar's read-only /workspace"},
-	"startBootTurnReplay": {in: onlySingle,
-		reason: "KNOWN GAP (#2694): depends on the restart-marker hint, which sidecar mode never consumes"},
 }
 
 // checkTopologyLoopParity returns one line per violation: a one-sided loop
@@ -487,30 +553,44 @@ func TestTopologyLoopExceptions_CoveredByStillReferencesTheStarter(t *testing.T)
 
 // TestTopologyLoopParity_RedWithoutSidecarPresencePublisher is the
 // in-suite red demo: the walker, run over the real package with the
-// publisher dropped from sidecarAuthorityLoopStarters (exactly the
-// pre-#2688 shape), must flag startBoardPresencePublisher as missing from
-// sidecar-opencode.
+// presence-publisher row skipped for sidecar-opencode in
+// authorityLoopTable (exactly the pre-#2688 shape), must flag
+// startBoardPresencePublisher as missing from sidecar-opencode.
 func TestTopologyLoopParity_RedWithoutSidecarPresencePublisher(t *testing.T) {
 	d := parseAgentdPackage(t)
-	lit, ok := d.vars["sidecarAuthorityLoopStarters"].(*ast.CompositeLit)
-	require.True(t, ok, "sidecarAuthorityLoopStarters is no longer a composite literal; update this demo to the new table")
-	mutated := &ast.CompositeLit{Type: lit.Type}
-	dropped := false
-	for _, e := range lit.Elts {
-		if kv, ok := e.(*ast.KeyValueExpr); ok {
-			if id, ok := kv.Value.(*ast.Ident); ok && id.Name == "startBoardPresencePublisher" {
-				dropped = true
-				continue
+	table, ok := d.vars["authorityLoopTable"].(*ast.CompositeLit)
+	require.True(t, ok, "authorityLoopTable is no longer a composite literal; update this demo to the new table")
+	mutatedRows := &ast.CompositeLit{Type: table.Type}
+	found := false
+	for _, e := range table.Elts {
+		row := e.(*ast.CompositeLit)
+		if lit, ok := tableField(row, "name").(*ast.BasicLit); ok && lit.Value == `"board_presence_publisher"` {
+			found = true
+			skip := &ast.CompositeLit{Elts: []ast.Expr{&ast.KeyValueExpr{
+				Key: ast.NewIdent("topologySidecarOpencode"), Value: &ast.BasicLit{Kind: token.STRING, Value: `"x"`}}}}
+			if orig, ok := tableField(row, "skip").(*ast.CompositeLit); ok {
+				skip.Elts = append(skip.Elts, orig.Elts...)
 			}
+			mutated := &ast.CompositeLit{Type: row.Type}
+			for _, re := range row.Elts {
+				if kv, ok := re.(*ast.KeyValueExpr); ok {
+					if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "skip" {
+						continue
+					}
+				}
+				mutated.Elts = append(mutated.Elts, re)
+			}
+			mutated.Elts = append(mutated.Elts, &ast.KeyValueExpr{Key: ast.NewIdent("skip"), Value: skip})
+			row = mutated
 		}
-		mutated.Elts = append(mutated.Elts, e)
+		mutatedRows.Elts = append(mutatedRows.Elts, row)
 	}
-	require.True(t, dropped, "the sidecar starter table no longer wires startBoardPresencePublisher")
+	require.True(t, found, "authorityLoopTable no longer has the board_presence_publisher row")
 	vars := map[string]ast.Expr{}
 	for k, v := range d.vars {
 		vars[k] = v
 	}
-	vars["sidecarAuthorityLoopStarters"] = mutated
+	vars["authorityLoopTable"] = mutatedRows
 	d.vars = vars
 
 	sets := buildTopologyLoopSets(t, d)
@@ -518,6 +598,16 @@ func TestTopologyLoopParity_RedWithoutSidecarPresencePublisher(t *testing.T) {
 	violations := checkTopologyLoopParity(sets, topologyLoopExceptions)
 	require.Contains(t, strings.Join(violations, "\n"),
 		"startBoardPresencePublisher: started in [single] but missing from [sidecar-opencode, sidecar-pi]")
+}
+
+// TestTopologyLoopParity_SeesTheBootReplayRow: the sidecar-opencode
+// leg starts the boot turn replay only through the table row (the
+// GAP #2694 found); skipping the row reddens the guard.
+func TestTopologyLoopParity_SeesTheBootReplayRow(t *testing.T) {
+	sets := buildTopologyLoopSets(t, parseAgentdPackage(t))
+	require.True(t, sets[topoSingle]["startBootTurnReplay"])
+	require.True(t, sets[topoSidecarOpencod]["startBootTurnReplay"])
+	require.False(t, sets[topoSidecarPi]["startBootTurnReplay"])
 }
 
 // TestTopologyLoopParity_SeesMethodStarters pins the method-call path
