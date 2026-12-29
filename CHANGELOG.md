@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
+
 - `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
   `-short` lane): builds the loop set of each agentd topology
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
