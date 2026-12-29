@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SprintBoard.tla models the chain check's event-wait hold** (#2699 follow-up,
+  tsk-gusty-okra-drills). The single `sessGone` bit is split into `procGone`
+  (the process is gone) and `sessDeleted` (the session is tombstoned). The
+  resume-time reap now holds a claim that has a declared event-wait while its
+  session still exists, and the event wake resumes the session's process. New
+  checks: `SessionFactsWellFormed`, `EventWaitHeldWhileSessionExists`, and
+  `DeletedSessionReaped`. New born-red regression `NEG_ReapActiveEventWait`
+  (the reap ignores the hold) fails on `EventWaitHeldWhileSessionExists`.
+  `MC_SprintBoard` grows from 193,089 to 406,869 distinct states, and the
+  bounds were raised to 530,000 / 420,000.
+
 - `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
   `-short` lane): builds the loop set of each agentd topology
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
