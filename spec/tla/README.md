@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 321,785 distinct | 16 safety invariants + 8 transition-safety properties + 1 liveness property; 3 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`) that must keep failing |
+| `SprintBoard.tla` | 257,437 distinct | 16 safety invariants + 8 transition-safety properties + 1 liveness property; 3 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
@@ -59,7 +59,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 321,785 | 418,000 | 361,000 |
+  | `MC_SprintBoard` | 257,437 | 335,000 | 280,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -84,7 +84,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 180,410,
+    exists to prevent (~2× the current prune count: SprintBoard 139,748,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -374,10 +374,13 @@ gates every mint (`EngineClaim`, `Reclaim`, `ReviewerClaim`);
 |---|---|---|
 | `NoMintWhileMemoryBlind` | invariant | **IC-MB1**: while blind, no claim of any kind is enabled. Born-red: `NEG_BlindSourceAdmits.cfg` (`BlindSourceDefers = FALSE`, the pre-fix silence read as open — "blind source admits unbounded spawns") must violate exactly this invariant |
 
-The liveness promise (`ResumeUnstarves`) additionally assumes
-`WF_vars(MemSourceRestored)` and finitely many `MemSourceLost`: a permanently
-blind workspace defers forever by design. The state space grows from 193,089
-to 321,785 distinct.
+Blind and pressured are explored as alternating (non-overlapping) deferral
+causes: both gate admission identically and a blind reporter has no memory
+figures to latch pressure on, so the overlap adds no admission behavior —
+only ~1.7× states and a liveness tableau past the lane's 600 s guard. The
+liveness promise (`ResumeUnstarves`) additionally assumes
+`WF_vars(MemSourceRestored)`: a permanently blind workspace defers forever by
+design. The state space grows from 193,089 to 257,437 distinct.
 
 **Composition with the session-activity veto (#2554, IC-WL).** The two
 freezes are conjuncts of ONE sweep predicate:

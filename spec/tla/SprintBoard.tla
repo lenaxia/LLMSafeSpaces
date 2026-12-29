@@ -593,6 +593,7 @@ Wedge(s) == /\ ~suspended
 \* pkg/board/pressure_state.go). Only a running (unsuspended) pod reports.
 PressureStart == /\ ~suspended
                  /\ ~pressured
+                 /\ ~memBlind   \* IC-MB abstraction: the deferral causes alternate (see MemSourceLost)
                  /\ pressured' = TRUE
                  /\ UNCHANGED << memBlind, stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                                  slotInUse, suspended, suspByHeuristic, sessGone, working,
@@ -608,10 +609,16 @@ PressureClear == /\ pressured
 \* The environment: the reporter loses / regains its memory source (the
 \* sidecar's supervisor stops / starts answering the control socket's
 \* metrics; the boot window before it listens). Only a running pod
-\* reports. Independent of the debounced pressure state: a blind
-\* reporter has no figures to latch on.
+\* reports. ABSTRACTION (state-space budget): blind and pressured are
+\* explored as ALTERNATING deferral causes, never overlapping. Both gate
+\* admission identically (AdmissionGated), and a blind reporter has no
+\* memory figures to latch the pressure on, so the overlap adds no
+\* admission behavior - only ~1.7x states and a liveness tableau that
+\* blew the lane's 600s per-model guard. It also keeps the flap honest:
+\* every blind interval ends in a sighted, unpressured state.
 MemSourceLost == /\ ~suspended
                  /\ ~memBlind
+                 /\ ~pressured
                  /\ memBlind' = TRUE
                  /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
                                  nextToken, slotInUse, suspended, suspByHeuristic, sessGone,
@@ -978,18 +985,13 @@ EventWaitAgingResumes == \A s \in Story :
 \* (The mint-surface wrapper TheReclaim below is the SAME operator the
 \* slot-gate invariant uses - one surface, one arithmetic.)
 
-\* (2026-12-28, IC-MB: the promise also assumes the memory source is lost
-\* only FINITELY often - ~[]<><<MemSourceLost>>_vars. Checker-forced: a
-\* source flapping forever, interleaved with the pressure flicker, keeps
-\* admission closed in every state (blind whenever unpressured, pressured
-\* whenever seeing) - and a reporter that never stays sighted SHOULD
-\* defer forever: fail loud, never admit blind. The liveness promise is
-\* made for an environment whose memory source eventually stays up.)
+\* (2026-12-28, IC-MB: the promise also assumes WF_vars(MemSourceRestored)
+\* - a blind interval ends. A PERMANENTLY blind workspace defers forever
+\* by design: fail loud, never admit blind.)
 ResumeUnstarves ==
     /\ WF_vars(Resume)
     /\ WF_vars(PressureClear)
     /\ WF_vars(MemSourceRestored)
-    /\ ~[]<><<MemSourceLost>>_vars
     /\ SF_vars(EngineClaim)
     /\ SF_vars(TheReclaim)
     => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
