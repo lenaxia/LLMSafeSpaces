@@ -311,6 +311,13 @@ subjects:
 # workspace namespace by the per-namespace Role above; writes on the
 # CR families and anything a conditional branch grants are
 # cluster-wide under this scope.
+#
+# Relay-only key delivery (design 0058 §4.3) EXCLUDES secrets from this
+# grant: the rules live in the llmsafespaces.controller.clusterRules
+# helper, the controller's Secret informer is confined by
+# --secret-namespaces (llmsafespaces.controller.secretNamespaces), and the
+# guard in llm-relay-rbac.yaml fails the render if these rules ever grant
+# Secrets cluster-wide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -318,47 +325,7 @@ metadata:
   labels:
     {{- include "llmsafespaces.controller.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["llmsafespaces.dev"]
-    resources:
-      - workspaces
-      - workspaces/status
-      - workspaces/finalizers
-      - runtimeenvironments
-{{- if .Values.controller.inferenceRelay.enabled }}
-      - inferencerelays
-      - inferencerelays/status
-      - inferencerelays/finalizers
-{{- end }}
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Read-only cluster-wide watches for the controller-runtime
-  # informer cache. CRUD on these resources is restricted to the
-  # workspace namespace via the Role above. Without these the cache
-  # reflector fails to start and the controller crash-loops.
-  - apiGroups: [""]
-    resources: ["pods", "secrets", "persistentvolumeclaims", "events", "serviceaccounts"]
-    verbs: ["get", "list", "watch"]
-{{- if .Values.controller.inferenceRelay.enabled }}
-  # ConfigMaps for relay-router-peers sync (InferenceRelay reconciler).
-  # Full CRUD including delete (the reconciler destroys + reprovisions
-  # relay VMs, which involves deleting the peer-config ConfigMap).
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-{{- else if .Values.controller.freeModelsRefresher.enabled }}
-  # ConfigMaps for the free-models refresher informer cache (#469).
-  # Read-only at cluster scope — the manager's cache creates a cluster-
-  # wide ConfigMap informer on first Get; without this grant the
-  # reflector fails with "configmaps is forbidden ... at the cluster
-  # scope". Writes (create/update/patch) go through the namespace-scoped
-  # Role, which restricts them to the release namespace. Mirrors the
-  # read-only ClusterRole pattern used for pods/secrets/PVCs.
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "watch"]
-{{- end }}
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch"]
+  {{- include "llmsafespaces.controller.clusterRules" . | nindent 2 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
