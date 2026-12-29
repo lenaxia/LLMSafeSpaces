@@ -151,11 +151,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The nightly mutation lane (`mutation.yml`) actually runs now. Each target
+  has a recorded score floor in `.github/mutation-thresholds.json`
+  (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
+  81, `api/internal/services/auth` 68). A PR job refuses to lower a floor
+  or drop a target. The non-existent `pkg/credentials` target is gone.
+  Before this, every run had failed at flag parsing
+  (`unknown flag: --output-format`), so no report was ever produced.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Workspace storage GC for the agent harness's data dir
+  (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
+  30 minutes while the harness is idle, and again after an agent deletes
+  sessions. The pass:
+  - removes snapshot repos of worktrees that no session uses any more
+    (opencode 2.x never prunes them);
+  - bounds `opencode.db` with an online incremental vacuum. The one-time
+    conversion VACUUM runs only between opencode restarts, and never while
+    the file is open;
+  - ages out `shell/` and `tool-output/` files older than
+    `AGENTD_OPENCODE_OUTPUT_MAX_AGE_DAYS` (default 7).
+
+  New MCP tools `workspace_storage_report` (sizes per category, never
+  contents) and `workspace_storage_gc` (runs a pass and returns the bytes
+  freed). New metrics `workspace_agentd_opencode_storage_bytes`,
+  `…_gc_freed_bytes_total` and `…_gc_passes_total`. Agents may now
+  inspect the `snapshot/` subtree from the shell. `auth.json`,
+  `opencode*.db` and `..` traversal stay denied.
 - Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
   A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
   real-binary legs (`origin-plugin-pin`) ran green against the new pin.
