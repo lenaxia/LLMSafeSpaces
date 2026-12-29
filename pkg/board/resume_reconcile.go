@@ -206,6 +206,27 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- NO ARMED SENTINEL: a nudged episode is the ladder's — the
 		  -- quiet arms own its verdict (no second writer).
 		  AND t.nudge_id IS NULL
+		  -- AN ACTIVE EVENT-WAIT HOLDS THE CLAIM (2026-12-29 P0): a worker
+		  -- that declared board_wait{waitOn:event} (ci_green / pr_merged)
+		  -- ends its turn and goes idle BY DESIGN (wait.go, event_wait_hold.go);
+		  -- its claim must not be read as "no live-process evidence". The
+		  -- sibling arms guard the same way (reconciler.go's
+		  -- wait_on IS DISTINCT FROM 'event'). The EventWaitMax bound
+		  -- (event_wait_hold.go) is what ends an over-long wait.
+		  --
+		  -- THE DEAD-HOLDER POSTURE (review r1): an event-waiter has no
+		  -- running process BY DESIGN, live or after a pod refresh, so
+		  -- process evidence cannot tell them apart; the board's event wake
+		  -- resumes the claim by prompting the SESSION. The discriminator is
+		  -- therefore the session itself: an event-waiting claim is held
+		  -- while its session still exists (not tombstoned) in the session index,
+		  -- and reaped (as before) once the session is gone.
+		  AND (t.wait_on IS DISTINCT FROM 'event'
+		       OR NOT EXISTS (SELECT 1 FROM session_index si
+		                      WHERE si.workspace_id = p.target_workspace_id::text
+		                        AND si.deleted_at IS NULL
+		                        AND (si.session_id = t.assignee_session
+		                             OR lower(si.short_id) = lower(t.assignee_session))))
 		  AND p.target_workspace_id IS NOT NULL`,
 		grace.Seconds(), fresh)
 	if err != nil {
@@ -310,7 +331,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
-			  AND lease_expires_at >= now()`,
+			  AND lease_expires_at >= now()
+			  AND (wait_on IS DISTINCT FROM 'event'
+			       OR NOT EXISTS (SELECT 1 FROM session_index si
+			                      JOIN projects p ON p.id = tasks.project_id
+			                      WHERE si.workspace_id = p.target_workspace_id::text
+			                        AND si.deleted_at IS NULL
+			                        AND (si.session_id = tasks.assignee_session
+			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
 			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)

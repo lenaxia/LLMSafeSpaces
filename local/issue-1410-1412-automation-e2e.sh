@@ -113,8 +113,14 @@ create_trigger() { # name expr -> trigger id (echoed), 201 enforced
     printf '%s' "${id}"
 }
 
-trigger_field() { # id field -> value
-    api GET "/api/v1/me/triggers/$1" | jq -r ".$2 // empty"
+trigger_field() { # id field -> value ("" only when the field is absent/null)
+    # NOT `.field // empty`: jq's `//` treats FALSE as absent, so the
+    # pre-#2597 form returned "" for enabled=false — R4d/R10/R11c's
+    # `enabled == "false"` checks could never pass (probe 52152397089:
+    # "consecutiveFailures='0' enabled=''", and R4d's auto-disabled
+    # trigger read as "still enabled"). The 1812 script documents the
+    # same trap (gate_field).
+    api GET "/api/v1/me/triggers/$1" | jq -r --arg f "$2" '.[$f] | if . == null then empty else tostring end'
 }
 
 slot_hm() { # rfc3339 -> "HH:MM" (UTC)
@@ -640,8 +646,11 @@ r10_attempt() { # suffix -> sets r10_verdict
     [[ "${tcode}" == "202" ]] || { warn "R10: delivery returned ${tcode}, expected 202"; r10_verdict=2; return 0; }
 
     # Retarget BEFORE the next tick drains the pending fire.
+    # prompt:"" — since #2295 a workflow-mode patch must clear the
+    # routine-only fields (prompt/agent/scriptPath) or it 400s "require
+    # a routine target" (probe 52152397089 R10 setup failure).
     api PUT "/api/v1/me/triggers/${trig_id}" \
-        '{"workflowId":"'"${wf_id}"'","workspaceId":""}'
+        '{"workflowId":"'"${wf_id}"'","workspaceId":"","prompt":""}'
     patch_resp="${api_body}"
     [[ "${api_status}" == "200" ]] || { warn "R10: retarget patch returned ${api_status} ${patch_resp}"; r10_verdict=2; return 0; }
 
@@ -649,9 +658,14 @@ r10_attempt() { # suffix -> sets r10_verdict
     for _ in $(seq 1 30); do
         sleep 2
         fire_result=$(api GET "/api/v1/me/triggers/${trig_id}/fires" \
-            | jq -rc '.fires[] | select(.status=="failed" or .status=="delivered") | [.status, ((.actionResult // "") | tostring)] | @tsv' | head -1 || true)
+            | jq -rc '.fires[] | select(.status=="failed" or .status=="delivered") | [.status, ((.actionResult // "") | tostring), ((.result // "") | tostring)] | @tsv' | head -1 || true)
         if [[ -n "${fire_result}" ]]; then break; fi
     done
+    # The DRAIN verbs persist through UpdateTriggerFireResult, which
+    # writes the fire's .result — not .actionResult (that is the
+    # cron-route CreateTriggerFire column R4d reads). Pre-#2597 this
+    # row read .actionResult only and saw 'failed<TAB>' (probe
+    # 52320186377); R11c already reads both.
     if [[ "${fire_result}" == *"workspace activation failed"* ]]; then
         warn "R10: lost the tick race (attempt ${suffix}) — fire drained before the retarget patch"
         r10_verdict=1; return 0
