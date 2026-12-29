@@ -510,6 +510,14 @@ Resume == /\ suspended
                 /\ suspended' = FALSE
                 /\ suspByHeuristic' = FALSE
                 \* a reaped claim's wait and owner question die with it (resume_reconcile.go)
+                \* SCOPE NOTE (2026-12-29, #2699): production's chain check now
+                \* HOLDS an event-waiting claim whose session still exists in the
+                \* session index (no process runs during an event-wait; the wake
+                \* resumes the session). This model does not distinguish "process
+                \* gone" from "session deleted" (one sessGone bit), so Resume still
+                \* reaps every DeadLease; the hold is covered by the PG pins
+                \* TestResumeReconcile_ActiveEventWaitHoldsClaim / _EventWaitDeadHolder,
+                \* not by TLC. Splitting sessGone into the two facts is the follow-up.
                 /\ waitUntil' = [s \in Story |-> IF s \in reaped THEN 0 ELSE waitUntil[s]]
                 /\ escalated' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE escalated[s]]
                 /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now, nextToken,

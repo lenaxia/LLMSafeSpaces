@@ -59,10 +59,13 @@ package board
 //
 // WHAT THE HOLD DOES NOT SHELTER. Paused and identity-less rows keep
 // their ladderLapseReason path (the pause's documented lapse
-// accounting). Dead holder sessions stay the phantom-reap and
-// resume-reconcile arms' business (phantom_reap.go,
-// resume_reconcile.go — they run outside the ladder and do not consult
-// wait_on), so a refresh-killed waiting worker is still reaped. The
+// accounting). The phantom reap (phantom_reap.go) runs outside the
+// ladder and does not consult wait_on. The resume reconcile
+// (resume_reconcile.go) DOES (2026-12-29): an event-waiting claim is
+// held while its assignee session still exists in the session index —
+// an event-waiter has no running process by design, live or after a pod
+// refresh, and the event wake resumes it by prompting the session — and
+// reaped once that session is gone. The
 // wait's exits are unchanged: any worker-anchored advance clears it
 // (stage.go), and the next lapse after a clear takes the ordinary
 // ladder.

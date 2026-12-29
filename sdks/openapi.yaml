@@ -2214,6 +2214,11 @@ paths:
       tags: [secrets]
       summary: Secret access audit log
       operationId: getSecretAuditLog
+      description: >-
+        Returns the caller's newest 100 audit entries, newest first. The log is
+        eventually consistent: entries are persisted by an asynchronous writer,
+        so an entry for an operation that just returned may not be visible
+        immediately. Poll with a bounded deadline if a specific entry is required.
       responses:
         "200":
           description: Audit entries
