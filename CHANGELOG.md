@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.82] - 2026-12-29
+
+### Fixed
+
+- **P0, board:** the stale-lease chain check (`rcResumeReconcile`) no longer
+  reaps a claim whose worker is in a declared event-wait (`board_wait`
+  `waitOn:event`, e.g. waiting for CI or a merge). Such a worker ends its
+  turn and goes idle by design; the reaper read that as "no live-process
+  evidence", reaped the claim, charged a failure and re-fed the story,
+  so every CI wait cost a strike. Its sibling arms already excluded
+  event-waits.
+
 ## [0.44.81] - 2026-12-29
 
 ### Fixed
@@ -59,6 +71,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
     backoff is now executed by a behavior test, which caught a cap bug
     (the 7th delay was 64s, not the documented 60s cap).
+- OOM kill mid-turn (#2596, J3): after the workspace container was
+  OOM-killed, the session stayed `busy` forever, the user's turn silently
+  vanished, and `/status` reported zero restarts. Now the session reads
+  idle (the 2.x row's busy stamp is checked against the live registry),
+  the interrupted turn ends with an `aborted_system` assistant error, and
+  the container restart is counted (the supervisor's per-boot id makes it
+  visible to agentd). The controller attributes it as `oom` from kubelet's
+  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
+  interrupted verdict brackets the registry read with two row reads (same
+  busy stamp on both sides), so a turn that starts or ends between the
+  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
+  completions are never served `aborted_system`.
 
 ## [0.44.80] - 2026-12-28
 
@@ -127,11 +151,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The nightly mutation lane (`mutation.yml`) actually runs now. Each target
+  has a recorded score floor in `.github/mutation-thresholds.json`
+  (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
+  81, `api/internal/services/auth` 68). A PR job refuses to lower a floor
+  or drop a target. The non-existent `pkg/credentials` target is gone.
+  Before this, every run had failed at flag parsing
+  (`unknown flag: --output-format`), so no report was ever produced.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Workspace storage GC for the agent harness's data dir
+  (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
+  30 minutes while the harness is idle, and again after an agent deletes
+  sessions. The pass:
+  - removes snapshot repos of worktrees that no session uses any more
+    (opencode 2.x never prunes them);
+  - bounds `opencode.db` with an online incremental vacuum. The one-time
+    conversion VACUUM runs only between opencode restarts, and never while
+    the file is open;
+  - ages out `shell/` and `tool-output/` files older than
+    `AGENTD_OPENCODE_OUTPUT_MAX_AGE_DAYS` (default 7).
+
+  New MCP tools `workspace_storage_report` (sizes per category, never
+  contents) and `workspace_storage_gc` (runs a pass and returns the bytes
+  freed). New metrics `workspace_agentd_opencode_storage_bytes`,
+  `…_gc_freed_bytes_total` and `…_gc_passes_total`. Agents may now
+  inspect the `snapshot/` subtree from the shell. `auth.json`,
+  `opencode*.db` and `..` traversal stay denied.
 - Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
   A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
   real-binary legs (`origin-plugin-pin`) ran green against the new pin.
