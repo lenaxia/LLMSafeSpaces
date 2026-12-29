@@ -336,3 +336,44 @@ func TestUS2KindScript_K3SecretsEnvPredicate(t *testing.T) {
 		require.Contains(t, src, guarded, "K3 block statement must stay errexit-guarded")
 	}
 }
+
+// TestUS2KindScript_K15PiConfigSeamPredicate runs the script's own
+// k15pi_verdict (tsk-scenic-factory-loses): the canary's torn-render
+// statusz must FAIL, a routed config seam on the protected_symlinks
+// shape must PASS, and the precondition (node protected_symlinks=1,
+// uid-1000 links) is enforced so the leg cannot go green on a node
+// where the bug class cannot occur.
+func TestUS2KindScript_K15PiConfigSeamPredicate(t *testing.T) {
+	src := scriptSource(t)
+	start := strings.Index(src, "k15pi_verdict() {")
+	require.GreaterOrEqual(t, start, 0, "k15pi_verdict must be defined")
+	end := strings.Index(src[start:], "\n}\n")
+	require.Greater(t, end, 0)
+	fn := src[start : start+end+3]
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
+	const (
+		noModel = `"models":{"routed":false,"detail":"no model source (the boot chain's model leg never landed — settings.json carries no default)"}`
+		routed  = `{"providers_configured":0,"seam_routing":{"config":{"routed":true,"detail":"config landed at /pi-agent"},` + noModel + `}}`
+		canary  = `{"providers_configured":0,"seam_routing":{"config":{"routed":false,"detail":"torn render: [auth.json mcp.json models.json settings.json]"},` + noModel + `}}`
+	)
+	cases := []struct {
+		name, body, psym, owner, want string
+	}{
+		{"routed", routed, "1", "1000", "ok:"},
+		{"canary torn render", canary, "1", "1000", "bad:config"},
+		{"no statusz", "", "1", "1000", "bad:config"},
+		{"protected_symlinks off", routed, "0", "1000", "bad:precondition"},
+		{"sidecar-owned links", routed, "1", "2000", "bad:precondition"},
+		{"unknown models detail", `{"seam_routing":{"config":{"routed":true},"models":{"routed":false,"detail":"model source \"x\" does not resolve"}}}`, "1", "1000", "bad:models"},
+		{"providers without model", `{"providers_configured":2,"seam_routing":{"config":{"routed":true},` + noModel + `}}`, "1", "1000", "bad:providers_configured"},
+	}
+	for _, c := range cases {
+		out, err := exec.Command("bash", "-c", fn+`k15pi_verdict "$1" "$2" "$3"`, "_", c.body, c.psym, c.owner).Output()
+		require.NoError(t, err, c.name)
+		assert.True(t, strings.HasPrefix(strings.TrimSpace(string(out)), c.want), "%s: got %q", c.name, out)
+	}
+	require.Contains(t, src, "harness: pi", "K15-pi runs a pi workspace")
+	require.Contains(t, src, `pass K15-pi "pi sidecar config seam routed`)
+}
