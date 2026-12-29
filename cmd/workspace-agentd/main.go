@@ -333,34 +333,10 @@ func main() {
 	// 2.x latch and the credential routes itself; the boot replay below
 	// waits for it briefly so the first LLM call sees the clean store.
 	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
-	if stateAuthority != nil {
-		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
-		// US-69.12 + #1311: the convergence watchdog — store-evidence
-		// ledger sweep + stall detection + metric refresh (seq stall,
-		// ledger funnel, promotion stall; wake failures escalate via
-		// alerts). Cadence: half the 30s lease-convergence bound.
-		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), stateAuthority, sessionstate.ReconcileCadence)
-		// Design 0073 lane 1: the presence publisher loop (flag-gated —
-		// default ON since lane 4's flip; the sink was injected at
-		// construction only when the flag resolved on, so a flag-off
-		// boot starts nothing and publishes nothing, byte-identical to
-		// pre-0073).
-		startBoardPresencePublisher(bgCtx, stateAuthority)
-	}
-
-	// #2151 lane 7: the harness-store zombie repair — settles stuck-
-	// running tool parts the live registry proves turnless, writing
-	// terminal state back through the harness's own part-update API.
-	// Store-side (no projection dependency): boot pass, every harness
-	// generation boundary, and the interval wake. Order note: after the
-	// authority arms (publisher → watchdog → sweep, the merge
-	// adjudication's pinned order) — async starts, semantically inert,
-	// kept for the wiring convention. Harness-gated (review r3, the pi
-	// topology gap): opencode-store machinery only — the entry guard is
-	// the belt under this call-site gate.
-	if harnessZombieSweepArmed(os.Getenv) {
-		startHarnessZombieSweeper(bgCtx, client)
-	}
+	// The authority loops (reseed → watchdog → presence publisher →
+	// zombie sweep) — the ONE table both topologies arm
+	// (authority_loops.go).
+	startAuthorityLoops(bgCtx, stateAuthority, client, topologySingleContainer, productionAuthorityLoopStarters)
 
 	// 2026-12-24: close the credential-resolution race confirmed live
 	// on a real workspace pod (AI.Error.Authentication: Missing auth
@@ -417,16 +393,9 @@ func main() {
 	// ack/pending is the at-least-once engine), and the lease
 	// consumer group stands ready for the API nudge ladder's
 	// publishes. Unset (default) or unreachable → nil bus → the v1
-	// point-to-point delivery layer runs verbatim.
-	workspaceBus := eventbusFromEnv(os.Getenv, log)
-	notifier := wireSessionNotifier(sessionNotifierWiring{
-		Authority: stateAuthority,
-		Password:  password,
-		Bus:       workspaceBus,
-		Logger:    log,
-	})
-	runEventbusConsumers(bgCtx, &bgWg, workspaceBus, notifier, password, log)
-	startSessionNotifierLoops(bgCtx, &bgWg, notifier)
+	// point-to-point delivery layer runs verbatim. One wiring for both
+	// topologies (sidecar_eventbus.go).
+	wireSidecarNotifierBus(bgCtx, &bgWg, stateAuthority, os.Getenv, password, log)
 
 	// startedAt and gr are the instances hoisted above, before
 	// startManagedProcess — reused here, not re-constructed, so

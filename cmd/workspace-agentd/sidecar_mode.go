@@ -330,21 +330,11 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
-	armSidecarAuthorityLoops(bgCtx, sidecarAuthority, piWorkspace, sidecarAuthorityLoopStarters)
+	// The authority loops (reseed → watchdog → presence publisher →
+	// zombie sweep) — the ONE table both topologies arm
+	// (authority_loops.go; per-topology exceptions are on the rows).
+	startAuthorityLoops(bgCtx, sidecarAuthority, client, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)
 
-	// #2151 lane 7: the harness-store zombie repair — the sidecar's
-	// opencode leg (the sweep talks to the harness through the agent-
-	// addr seam): boot pass, generation boundaries, interval wake.
-	// Harness-gated (review r3, the pi topology gap): a pi pod's agent
-	// addr is the supervise-pi bridge (/v1/pi/* only) — /session/status
-	// 404s deterministically and the pi store has no opencode part
-	// rows: never work, only a permanent false "sweep failing" signal.
-	// Order note: after the authority arms (the single-container
-	// twin's pinned order — publisher → watchdog → sweep; async
-	// starts, semantically inert, kept for the wiring convention).
-	if !piWorkspace {
-		startHarnessZombieSweeper(bgCtx, client)
-	}
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription
 	// surface, so THIS process runs the notifier's delivery engine and
@@ -639,43 +629,4 @@ func applySidecarStatusMirrors(deps *serverDeps, store *supervisorStatusStore) {
 	deps.spawnEnvSnapshot = store.spawnEnvHealth
 	deps.legacyScrubSnapshot = store.legacyScrubHealth
 	deps.supervisorLinkConflicts = store.linkConflicts
-}
-
-// sidecarAuthorityLoops are the authority-side loop starters the sidecar
-// arms after the authority is constructed (a seam so the wiring is
-// unit-testable; production uses sidecarAuthorityLoopStarters).
-type sidecarAuthorityLoops struct {
-	reseed    func(context.Context, *sessionstate.Authority, sessionstate.ReseedReason)
-	watchdog  func(context.Context, string, *sessionstate.Authority, time.Duration)
-	publisher func(context.Context, *sessionstate.Authority)
-}
-
-var sidecarAuthorityLoopStarters = sidecarAuthorityLoops{
-	reseed: startStateAuthorityReseed,
-	watchdog: func(ctx context.Context, ws string, a *sessionstate.Authority, d time.Duration) {
-		go runSessionStateWatchdog(ctx, ws, a, d)
-	},
-	publisher: startBoardPresencePublisher,
-}
-
-// armSidecarAuthorityLoops mirrors single-container mode's pinned order
-// (main.go: reseed → watchdog → presence publisher). 2026-12-28 P0: the
-// opencode sidecar never started the board presence publisher, so after
-// the 0.44.80 sidecar re-flip no opencode workspace published presence
-// and the API watchdog froze every claim (channel down → stale_presence
-// at +2h). The pi leg already starts its publisher inside
-// wirePiSidecarAuthority (piPresencePublisherStart), so it is skipped
-// here to avoid a second loop.
-func armSidecarAuthorityLoops(ctx context.Context, a *sessionstate.Authority, piWorkspace bool, l sidecarAuthorityLoops) {
-	if a == nil {
-		return
-	}
-	l.reseed(ctx, a, sessionstate.ReseedReasonBoot)
-	// #1311: sidecar mode previously ran NO watchdog — no stall
-	// detection, no metric refresh, and (with the convergence pass)
-	// no L4/L5 cadence. Same loop, same cadence as single-container.
-	l.watchdog(ctx, os.Getenv("WORKSPACE_ID"), a, sessionstate.ReconcileCadence)
-	if !piWorkspace {
-		l.publisher(ctx, a)
-	}
 }
