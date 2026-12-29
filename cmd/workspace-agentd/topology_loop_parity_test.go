@@ -19,8 +19,9 @@ package main
 //   - sidecar-pi:       runSidecarCommand with piWorkspace=true.
 //
 // The walk records every same-package function a topology references (a
-// call, a func value such as a starter-table field, or a `go` target) whose
-// name looks like a loop starter (loopStarterName). It descends into
+// call, a func value such as a starter-table field, or a `go` target), and
+// every call to a same-package method (`stager.startStagingSweeper(...)`),
+// whose name looks like a loop starter (isLoopStarterName). It descends into
 // same-package wiring helpers and starter tables (expandName: arm*/wire*
 // funcs and *LoopStarters vars) so a loop moved into a helper is still
 // counted. It does not descend into the starters themselves. A branch on
@@ -58,19 +59,30 @@ var allLoopTopologies = []loopTopology{topoSingle, topoSidecarOpencod, topoSidec
 // loopStarterName matches the package's loop-starter naming convention.
 var loopStarterName = regexp.MustCompile(`^(start|maybeStart|run|watch|install)[A-Z]|(Loop|Loops|Start|Sweeper|Poller|Watchdog|Trimmer)$`)
 
+// eventHookName excludes event handlers (`onOpencodeGenerationStart`):
+// they react to a boundary, they do not start a loop.
+var eventHookName = regexp.MustCompile(`^on[A-Z]`)
+
+func isLoopStarterName(name string) bool {
+	return loopStarterName.MatchString(name) && !eventHookName.MatchString(name)
+}
+
 // expandName matches wiring helpers and starter tables the walk descends into.
 var expandName = regexp.MustCompile(`^(arm|wire)[A-Z]|^build[A-Z]\w*Deps$|LoopStarters$`)
 
 type pkgDecls struct {
 	funcs map[string]*ast.FuncDecl
-	vars  map[string]ast.Expr
+	// methods holds same-package method names; a method-call starter
+	// (`stager.startStagingSweeper(...)`) is recorded by name.
+	methods map[string]bool
+	vars    map[string]ast.Expr
 }
 
 func parseAgentdPackage(t *testing.T) pkgDecls {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
-	d := pkgDecls{funcs: map[string]*ast.FuncDecl{}, vars: map[string]ast.Expr{}}
+	d := pkgDecls{funcs: map[string]*ast.FuncDecl{}, methods: map[string]bool{}, vars: map[string]ast.Expr{}}
 	fset := token.NewFileSet()
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -83,6 +95,8 @@ func parseAgentdPackage(t *testing.T) pkgDecls {
 			case *ast.FuncDecl:
 				if x.Recv == nil {
 					d.funcs[x.Name.Name] = x
+				} else {
+					d.methods[x.Name.Name] = true
 				}
 			case *ast.GenDecl:
 				if x.Tok != token.VAR {
@@ -136,6 +150,7 @@ func (w *topologyLoopWalker) node(n ast.Node) {
 				w.expandCall(id.Name, x.Args)
 				return false
 			}
+			w.methodCall(x)
 		case *ast.SelectorExpr:
 			if id, ok := x.X.(*ast.Ident); ok {
 				if lit := w.table(id.Name); lit != nil {
@@ -236,8 +251,25 @@ func (w *topologyLoopWalker) ident(name string) {
 		w.expandCall(name, nil)
 		return
 	}
-	if _, ok := w.decls.funcs[name]; ok && loopStarterName.MatchString(name) {
+	if _, ok := w.decls.funcs[name]; ok && isLoopStarterName(name) {
 		w.starters[name] = true
+	}
+}
+
+// methodCall records a call to a same-package method whose name looks like
+// a loop starter. Only calls count: a method value such as
+// `legacyScrub.runOnce` passed as a callback is not a start. A selector on
+// a starter table is a field, handled by node.
+func (w *topologyLoopWalker) methodCall(call *ast.CallExpr) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	if id, ok := sel.X.(*ast.Ident); ok && w.table(id.Name) != nil {
+		return
+	}
+	if w.decls.methods[sel.Sel.Name] && isLoopStarterName(sel.Sel.Name) {
+		w.starters[sel.Sel.Name] = true
 	}
 }
 
@@ -332,6 +364,8 @@ var topologyLoopExceptions = map[string]loopException{
 		reason: "not a loop: the sidecar's boot-secret step; single-container mode materializes in the init container"},
 	"startSupervisorStatusPollerWithInterval": {in: onlySidecar,
 		reason: "the supervisor link (generation boundaries, crash attribution) exists only when a supervise-* process owns the child"},
+	"startStagingSweeper": {in: onlySidecar,
+		reason: "design 0060: the upload stager (budgeted staging on the shared tmpfs + the control-socket upload_apply seam) is built only in buildSidecarDeps; single-container mode wires no stager, so there is no staging dir to sweep"},
 	"installAdmissionWatchRestartSidecar": {in: onlySidecar,
 		reason: "the sidecar's admission-watch fire trigger goes over the control socket; single-container mode uses installAdmissionWatchRestart"},
 
@@ -484,6 +518,64 @@ func TestTopologyLoopParity_RedWithoutSidecarPresencePublisher(t *testing.T) {
 	violations := checkTopologyLoopParity(sets, topologyLoopExceptions)
 	require.Contains(t, strings.Join(violations, "\n"),
 		"startBoardPresencePublisher: started in [single] but missing from [sidecar-opencode, sidecar-pi]")
+}
+
+// TestTopologyLoopParity_SeesMethodStarters pins the method-call path
+// (review r1 on #2695): stager.startStagingSweeper is a method, started
+// only in buildSidecarDeps. Without its exception row the walk must flag
+// it, and with the call deleted the row must go stale. Either way the
+// guard turns red.
+func TestTopologyLoopParity_SeesMethodStarters(t *testing.T) {
+	t.Run("one-sided method starter without an exception fails", func(t *testing.T) {
+		sets := buildTopologyLoopSets(t, parseAgentdPackage(t))
+		exc := map[string]loopException{}
+		for k, v := range topologyLoopExceptions {
+			if k != "startStagingSweeper" {
+				exc[k] = v
+			}
+		}
+		require.Contains(t, strings.Join(checkTopologyLoopParity(sets, exc), "\n"),
+			"startStagingSweeper: started in [sidecar-opencode, sidecar-pi] but missing from [single]; start it there or add a topologyLoopExceptions entry")
+	})
+	t.Run("deleting the method call fails", func(t *testing.T) {
+		d := parseAgentdPackage(t)
+		fn, ok := d.funcs["buildSidecarDeps"]
+		require.True(t, ok)
+		removed := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			blk, ok := n.(*ast.BlockStmt)
+			if !ok {
+				return true
+			}
+			kept := blk.List[:0]
+			for _, st := range blk.List {
+				if es, ok := st.(*ast.ExprStmt); ok {
+					if c, ok := es.X.(*ast.CallExpr); ok {
+						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "startStagingSweeper" {
+							removed = true
+							continue
+						}
+					}
+				}
+				kept = append(kept, st)
+			}
+			blk.List = kept
+			return true
+		})
+		require.True(t, removed, "buildSidecarDeps no longer calls stager.startStagingSweeper; update this pin")
+		sets := buildTopologyLoopSets(t, d)
+		require.False(t, sets[topoSidecarOpencod]["startStagingSweeper"])
+		require.Contains(t, strings.Join(checkTopologyLoopParity(sets, topologyLoopExceptions), "\n"),
+			"startStagingSweeper: exception for a loop no topology starts")
+	})
+	t.Run("a method value is not a start", func(t *testing.T) {
+		w := &topologyLoopWalker{decls: pkgDecls{funcs: map[string]*ast.FuncDecl{}, methods: map[string]bool{"runOnce": true, "startX": true}},
+			starters: map[string]bool{}, visited: map[string]bool{}}
+		expr, err := parser.ParseExpr(`register(scrub.runOnce, s.startX(ctx))`)
+		require.NoError(t, err)
+		w.node(expr)
+		require.Equal(t, map[string]bool{"startX": true}, w.starters)
+	})
 }
 
 func TestCheckTopologyLoopParity(t *testing.T) {

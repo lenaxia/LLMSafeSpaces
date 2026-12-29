@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
   and fails when a loop is started in one but not another without an
   entry in `topologyLoopExceptions` that carries a reason. Stale or
-  mismatched exceptions also fail. This is the guard that would have
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
   caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
   started the board presence publisher.
 
