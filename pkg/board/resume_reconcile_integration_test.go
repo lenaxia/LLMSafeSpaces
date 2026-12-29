@@ -634,3 +634,48 @@ func (s *BoardSuite) TestResumeReconcile_ActiveEventWaitHoldsClaim() {
 	s.Require().NoError(err)
 	require.Equal(s.T(), 1, res.ResumeReaps, "without the event-wait the ghost is still reaped")
 }
+
+// TestResumeReconcile_EventWaitDeadHolder pins the dead-holder posture
+// (review r1 of #2699). An event-waiter whose pod was refreshed is
+// indistinguishable from a live idle one by process evidence (neither
+// runs a process), so the discriminator is the SESSION: held while the
+// assignee session still exists in the session index (the event wake
+// resumes it), reaped once that session is gone.
+func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	waiter := s.seedTask(e, "event-waiter-dead", nil, false)
+
+	liveSrc := &fakeSessionLiveSource{}
+	frozenSrc := &fakeSuspendSource{}
+	liveSrc.setLive(ws, "sess-"+waiter.ShortID)
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithSuspendSource(frozenSrc),
+		board.WithSessionLiveSource(liveSrc))
+	c := s.claimRegistered(ws)
+	liveSrc.setLive(ws) // the pod refresh: no process evidence at all
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	_, err := s.pool.Exec(ctx, `UPDATE tasks SET wait_on='event', wait_reason='pr_merged(2650)' WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+	var assignee string
+	s.Require().NoError(s.pool.QueryRow(ctx, `SELECT assignee_session FROM tasks WHERE id=$1`, c.TaskID).Scan(&assignee))
+	_, err = s.pool.Exec(ctx, `INSERT INTO session_index (workspace_id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, ws, assignee)
+	s.Require().NoError(err)
+	time.Sleep(600 * time.Millisecond)
+
+	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
+	res, err := enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 0, res.ResumeReaps, "the session still exists: the event wake can resume it, so the claim is held")
+	require.NotNil(s.T(), s.rawTask(waiter.ID).ClaimToken)
+
+	// The session is deleted: nothing can resume the claim, so it is reaped.
+	_, err = s.pool.Exec(ctx, `DELETE FROM session_index WHERE workspace_id=$1 AND (session_id=$2 OR lower(short_id)=lower($2))`, ws, assignee)
+	s.Require().NoError(err)
+	res, err = enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 1, res.ResumeReaps, "an event-waiter whose session is gone is reaped (the documented recovery)")
+}

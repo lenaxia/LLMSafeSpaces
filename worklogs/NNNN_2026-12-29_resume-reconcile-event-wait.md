@@ -12,6 +12,8 @@ Stop `rcResumeReconcile` reaping claims whose worker declared `board_wait{waitOn
 - Added the guard to the candidate scan and to the guarded UPDATE (so a concurrent wait declaration between scan and write also holds).
 
 ## Key Decisions
+- **Dead-holder posture (review r1):** an event-waiter runs no process by design, live or after a pod refresh, so process evidence can't distinguish them. The discriminator is the session: held while the assignee session exists in `session_index` (the event wake resumes it by prompting the session), reaped once the session is gone. Residual: if the wake can't deliver into a surviving session after a refresh, the wait is bounded by `EventWaitMax` (24h) and then escalates; that path is the wake-delivery layer's, not this arm's.
+- **TLA+:** scope note in SprintBoard.tla and spec/tla/README.md (the single `sessGone` bit conflates 'process gone' and 'session deleted'); splitting it is a follow-up.
 - An over-long wait is bounded by `EventWaitMax` (#2611), not by this arm.
 
 ## Blockers
