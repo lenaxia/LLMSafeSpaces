@@ -52,6 +52,17 @@ func (f *providerDeadlineFlags) validate() error {
 	return nil
 }
 
+// firstStartupFlagError returns the first non-nil startup flag validation
+// error, in argument order (keeps main's refuse-startup checks in one place).
+func firstStartupFlagError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // config converts the parsed flags.
 func (f *providerDeadlineFlags) config() workspace.ProviderDeadlineConfig {
 	return workspace.ProviderDeadlineConfig{

@@ -386,15 +386,8 @@ func main() {
 	// resolve from the image index annotations, covered by the digest.
 	// Hash flags are optional per-image overrides (both or neither).
 	// #1507: below-budget grace refuses startup.
-	if err := validateWorkspaceTerminationGrace(workspaceTerminationGrace); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := validateIdleSuspendMaxDeferral(idleSuspendMaxDeferral); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := providerDeadlines.validate(); err != nil {
+	if err := firstStartupFlagError(validateWorkspaceTerminationGrace(workspaceTerminationGrace),
+		validateIdleSuspendMaxDeferral(idleSuspendMaxDeferral), providerDeadlines.validate()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

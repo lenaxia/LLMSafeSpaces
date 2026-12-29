@@ -11,6 +11,7 @@ package main
 import (
 	"github.com/lenaxia/llmsafespaces/controller/internal/workspace"
 
+	"errors"
 	"flag"
 	"testing"
 
@@ -146,4 +147,13 @@ func TestProviderDeadlineFlags_ValidateRefusesOverflow(t *testing.T) {
 	// The literal mirrors opencode.MaxProviderDeadlineSeconds (pinned on
 	// the agentd side too).
 	assert.Equal(t, int64(2147483), workspace.MaxProviderDeadlineSeconds)
+}
+
+// TestFirstStartupFlagError pins main's refuse-startup fold: the first
+// non-nil validation error wins, and all-nil admits startup.
+func TestFirstStartupFlagError(t *testing.T) {
+	first, second := errors.New("first"), errors.New("second")
+	assert.NoError(t, firstStartupFlagError(nil, nil, nil))
+	assert.Equal(t, first, firstStartupFlagError(nil, first, second))
+	assert.Equal(t, second, firstStartupFlagError(second, nil, first))
 }
