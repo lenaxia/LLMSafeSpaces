@@ -136,4 +136,4 @@ None.
 - `pkg/apis/llmsafespaces/v1/workspace_types.go`
 - `pkg/types/harness_buildability.go`
 - `pkg/types/workspace.go`
-- `worklogs/NNNN_2026-12-28_unbuildable-harness.md`
+- `worklogs/1553_2026-12-28_unbuildable-harness.md`

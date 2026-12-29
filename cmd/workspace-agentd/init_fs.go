@@ -185,14 +185,20 @@ func repairAgentdStateModes(pvcRoot string, stderr io.Writer) {
 	uid := os.Getuid()
 	for _, t := range []struct {
 		root  string
-		scope sharedmode.Scope
+		allow sharedmode.Allowlist
 	}{
-		{filepath.Join(pvcRoot, "platform"), sharedmode.ScopeTree},
-		{filepath.Join(pvcRoot, "exchange"), sharedmode.ScopeExchangeState},
+		{filepath.Join(pvcRoot, "platform"), sharedmode.PlatformState},
+		{filepath.Join(pvcRoot, "exchange"), sharedmode.ExchangeState},
 	} {
-		rep := sharedmode.Repair(t.root, t.scope, uid)
-		_, _ = fmt.Fprintf(stderr, "init-fs: state modes %s uid=%d repaired=%d foreign=%d skipped=%d errors=%d\n",
-			t.root, uid, rep.Repaired, rep.Foreign, rep.Skipped, len(rep.Errors))
+		rep := sharedmode.Repair(t.root, t.allow, uid)
+		_, _ = fmt.Fprintf(stderr, "init-fs: state modes %s uid=%d repaired=%d foreign=%d skipped=%d refused=%d errors=%d\n",
+			t.root, uid, rep.Repaired, rep.Foreign, rep.Skipped, len(rep.Refused), len(rep.Errors))
+		// Unlisted names are logged for platform/ only (anything there is
+		// unexpected); exchange/ holds user payloads, whose names stay
+		// out of the init log — the count above is enough.
+		if len(rep.Refused) > 0 && t.allow.RootDir {
+			_, _ = fmt.Fprintf(stderr, "init-fs: state modes: not on the allowlist, left untouched: %v\n", rep.Refused)
+		}
 		for _, e := range rep.Errors {
 			_, _ = fmt.Fprintf(stderr, "init-fs: state modes (non-fatal): %s\n", e)
 		}

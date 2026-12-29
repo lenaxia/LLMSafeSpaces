@@ -56,6 +56,11 @@ func TestHarnessExecuteSmoke_RepoWide(t *testing.T) {
 		// credential-row call-shape lock live in
 		// pi_chat_e2e_script_test.go's own ExecuteSmoke.
 		{"pi-chat e2e", "pi-chat-e2e.sh", "Active", "seam-routing block green (5/5 legs)", "SKIP: LLM_BASE_URL", nil},
+		// The pi-restart lane (tsk-crimson-tanker-endures). Unarmed, the
+		// shims serve no pi catalog, so it dies at P0 after the harness
+		// start; the armed full P0–P6 traversal and its must-fail rows
+		// live in pi_restart_e2e_script_test.go's ExecuteSmoke.
+		{"pi-restart e2e", "pi-restart-e2e.sh", "Active", "P0 — pi is offered by default", "P0–P6 green", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -808,6 +808,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 			userTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			orgTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			// Authz matrix finding (PR #2644): the same shared target
+			// predicate gates workflow targetWorkspaceId create/update
+			// and the manual-run workspaceId override.
+			userWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			orgWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			// #1757: phrase-form targetWorkspaceId acceptance (the
 			// database service resolves phrases to UUIDs).
 			userTriggersHandler.SetWorkspacePhraseResolver(svc.Database)
@@ -852,6 +857,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// #1882: a confirmed node-retry delete propagates the
 			// platform-side teardown (tombstone + index row + SSE).
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the fire-time ownership backstop — a run
+			// whose workspace its workflow's owner may not target fails
+			// before activation (the write-time handlers' predicate).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
 		}
 		wfScheduler = &apiwf.Scheduler{
 			Store: wfStore,
@@ -873,6 +882,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// observes (agentd-reported ephemeral teardowns) converges
 			// on the user route's teardown — no more ghost rows.
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the routine fire-time ownership backstop
+			// (cron + webhook drain both converge on executeRoutine).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
+		}
+		// PR #2650: never build the engine with the fire-time
+		// workspace-target ownership backstop unwired — a stored
+		// foreign-target routine/run would execute. Fail boot closed.
+		if err := apiwf.RequireTargetAuthz(wfReconciler, wfScheduler); err != nil {
+			cancel()
+			return nil, fmt.Errorf("workflow engine: %w", err)
 		}
 		// #1901 carrier reap bypass (discriminated): the #1340 reconcile
 		// reaps CARRIER-class origin-marked routine carriers
@@ -1097,6 +1116,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		} else if imageFactorySel.Disabled != nil {
 			log.Info("image factory builds disabled", "reason", imageFactorySel.Disabled.Error())
 		}
+		// Image-factory S5: the read-only admin health view (provider,
+		// probe, in-flight count) and the admin build view (logs link,
+		// failure class). Both are AdminGuard'd routes.
+		imageFactorySel.Health = handlers.NewImageFactoryHealth(imageFactorySel.Provider, imageFactorySel.Explicit, imageFactorySel.Disabled)
+		imageFactoryAdminHandler.SetHealth(imageFactorySel.Health, dbSvc)
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
 			imageFactoryHandler.SetFailureExplainer(
@@ -3001,7 +3025,7 @@ func (a *App) Run() error {
 	// Design §3.6 step 5: one non-fatal readiness probe for an explicitly
 	// selected provider (the legacy path keeps today's no-call boot).
 	if sel := a.imageFactorySel; sel.Explicit && sel.Provider != nil {
-		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger)
+		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger, sel.Health.RecordProbe)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API
@@ -3050,17 +3074,13 @@ func (a *App) Run() error {
 		a.logger.Info("presence watcher started (lane 4b, v3-gated)")
 	}
 
-	// Start instance settings (loads cache from DB).
-	if err := a.instanceSettings.Start(); err != nil {
-		a.logger.Warn("Instance settings failed to start (will use defaults)", "error", err.Error())
-		// Non-fatal: settings will fall back to schema defaults.
-	}
-
-	// Seed instance settings defaults (idempotent).
-	if result, err := settings.Seed(a.ctx, a.services.Database.(*database.Service), a.logger); err != nil {
+	// Seed instance settings defaults (idempotent, may upgrade an
+	// untouched superseded default), THEN load the cache, so the first
+	// reads see the upgraded rows (settings.SeedThenLoad).
+	if result, err := settings.SeedThenLoad(a.ctx, a.services.Database.(*database.Service), a.instanceSettings, a.logger); err != nil {
 		a.logger.Warn("Settings seed failed", "error", err.Error())
 	} else {
-		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "orphaned", len(result.Orphaned))
+		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "upgraded", result.Upgraded, "orphaned", len(result.Orphaned))
 	}
 
 	if err := a.k8sClient.Start(); err != nil {

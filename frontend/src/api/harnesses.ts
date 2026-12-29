@@ -24,6 +24,12 @@ export interface HarnessCatalogEntry {
   buildable?: boolean;
   /** Names the missing controller prerequisite when buildable is false. */
   unbuildableReason?: string;
+  /**
+   * True when harness.enabled lists this harness but it is not offered
+   * because buildable is false; the first-session picker names it with
+   * unbuildableReason.
+   */
+  withheld?: boolean;
 }
 
 export interface HarnessCatalog {
