@@ -571,28 +571,17 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 	}
 }
 
-// translateSessionIDToPhraseNoMint is the READ-ONLY twin of
+// translateSessionIDToKnownPhrase is the READ-ONLY twin of
 // translateSessionIDToPhrase for the LIFECYCLE CLEAR path (the delete tail).
-// #1817 piece 3 (r2 finding 4): the delete tail runs AFTER DeleteSession has
-// removed the row, so calling the minting translateSessionIDToPhrase here
-// would Register(workspace, harness) → EnsureSessionRegistered → INSERT a
-// ghost row for a session that was just deleted, and the `deleted` clear
-// would carry a freshly-minted phrase the frontend does not recognize.
-// ResolveShortID is LRU-only (no mint): it returns the phrase the session
-// was ALREADY known under, and the clear matches the busy flip's phrase
-// key. (S4: the delete tail now evicts the LRU, so it captures the phrase
-// first and passes it through translateSessionIDToKnownPhrase.) When unknown (cold/evicted LRU) it
-// returns "" and the clear passes the harness id through — never worse:
+// #1817 piece 3 (r2 finding 4): the delete tail runs after the row is gone,
+// so calling the minting translateSessionIDToPhrase here would
+// Register(workspace, harness) for a session that was just deleted, and the
+// `deleted` clear would carry a freshly-minted phrase the frontend does not
+// recognize. The S4 delete tail captures the phrase BEFORE the tombstone
+// evicts the register LRU and passes it as known; an empty known phrase
+// falls back to ResolveShortID, which is LRU-only (no mint). When neither
+// knows the phrase the clear passes the harness id through — never worse:
 // the frontend removes the session by identity either way.
-func (h *ProxyHandler) translateSessionIDToPhraseNoMint(workspaceID string, evt *apitypes.WorkspaceSSEEvent) {
-	h.translateSessionIDToKnownPhrase(workspaceID, evt, "")
-}
-
-// translateSessionIDToKnownPhrase is translateSessionIDToPhraseNoMint with
-// the phrase supplied by the caller when it already knows it. The S4
-// delete tail captures the phrase BEFORE the tombstone evicts the LRU, so
-// the `deleted` clear stays phrase-keyed; an empty known phrase falls
-// back to the read-only LRU lookup.
 func (h *ProxyHandler) translateSessionIDToKnownPhrase(workspaceID string, evt *apitypes.WorkspaceSSEEvent, known string) {
 	harnessID := evt.SessionID
 	if h.sessionIndex == nil || harnessID == "" {
