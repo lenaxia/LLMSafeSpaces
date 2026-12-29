@@ -206,6 +206,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- NO ARMED SENTINEL: a nudged episode is the ladder's — the
 		  -- quiet arms own its verdict (no second writer).
 		  AND t.nudge_id IS NULL
+		  -- AN ACTIVE EVENT-WAIT HOLDS THE CLAIM (2026-12-29 P0): a worker
+		  -- that declared board_wait{waitOn:event} (ci_green / pr_merged)
+		  -- ends its turn and goes idle BY DESIGN (wait.go, event_wait_hold.go);
+		  -- its claim must not be read as "no live-process evidence". The
+		  -- sibling arms guard the same way (reconciler.go's
+		  -- wait_on IS DISTINCT FROM 'event'). The EventWaitMax bound
+		  -- (event_wait_hold.go) is what ends an over-long wait.
+		  AND t.wait_on IS DISTINCT FROM 'event'
 		  AND p.target_workspace_id IS NOT NULL`,
 		grace.Seconds(), fresh)
 	if err != nil {
@@ -310,7 +318,8 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
-			  AND lease_expires_at >= now()`,
+			  AND lease_expires_at >= now()
+			  AND wait_on IS DISTINCT FROM 'event'`,
 			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
