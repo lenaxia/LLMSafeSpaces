@@ -787,28 +787,38 @@ func selects(inv goTestInvocation, tt taggedTest) (bool, error) {
 }
 
 // unselectedTests returns the tagged tests that no invocation selects, and
-// for each selected test the first invocation that selects it.
+// for each selected test the first invocation that selects it. A suite
+// method run by more than one runner (e.g. pkg/board's TestBoardSuite and
+// TestBoardSuiteConstrainedPool) is collected once per runner; it counts as
+// selected if any runner instance is, and all holds one entry per Key.
 func unselectedTests(t *testing.T, root string) (unselected []string, selectedBy map[string]string, all []taggedTest) {
 	t.Helper()
 	invs := collectInvocations(t, root)
-	all = collectTaggedTests(t, root)
+	instances := collectTaggedTests(t, root)
 	selectedBy = map[string]string{}
-	for _, tt := range all {
-		hit := ""
+	seen := map[string]bool{}
+	for _, tt := range instances {
+		if !seen[tt.Key] {
+			seen[tt.Key] = true
+			all = append(all, tt)
+		}
+		if _, ok := selectedBy[tt.Key]; ok {
+			continue
+		}
 		for _, inv := range invs {
 			ok, err := selects(inv, tt)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if ok {
-				hit = inv.Source
+				selectedBy[tt.Key] = inv.Source
 				break
 			}
 		}
-		if hit == "" {
+	}
+	for _, tt := range all {
+		if _, ok := selectedBy[tt.Key]; !ok {
 			unselected = append(unselected, tt.Key)
-		} else {
-			selectedBy[tt.Key] = hit
 		}
 	}
 	return unselected, selectedBy, all
@@ -880,6 +890,10 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 		"pkg/c/c2_integration_test.go:TestWrongTagSet",
 		"pkg/d/d_integration_test.go:SuiteD.TestDropped",
 		"pkg/d/d_integration_test.go:TestSkippedByItsOnlyLane",
+		"pkg/e/e_integration_test.go:SuiteF.TestOrphanedTwice",
+		"pkg/e/e_integration_test.go:TestSuiteE",
+		"pkg/e/e_integration_test.go:TestSuiteF",
+		"pkg/e/e_integration_test.go:TestSuiteFAlt",
 	}
 	if strings.Join(unselected, "\n") != strings.Join(want, "\n") {
 		t.Errorf("unselected:\n  got  %q\n  want %q\nselected: %v", unselected, want, selectedBy)
@@ -893,6 +907,7 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 		"pkg/a/a_untagged_test.go:TestUntaggedNeverCounted": "",
 		"pkg/d/d_integration_test.go:TestRunsBesideTheSkip": "ci.yml",
 		"pkg/d/d_integration_test.go:SuiteD.TestKept":       "ci.yml",
+		"pkg/e/e_integration_test.go:SuiteE.TestShared":     "ci.yml",
 	}
 	for k, src := range wantSelected {
 		got, ok := selectedBy[k]
@@ -902,6 +917,14 @@ func TestIntegrationSelection_FixtureOrphanIsReported(t *testing.T) {
 		case src != "" && !strings.HasPrefix(got, src):
 			t.Errorf("%s: selected by %q, want prefix %q", k, got, src)
 		}
+	}
+	// pkg/e's suites each have two runners; every key appears once.
+	seen := map[string]bool{}
+	for _, tt := range all {
+		if seen[tt.Key] {
+			t.Errorf("%s collected more than once", tt.Key)
+		}
+		seen[tt.Key] = true
 	}
 	for _, tt := range all {
 		if strings.Contains(tt.Key, "Untagged") || strings.Contains(tt.Key, "NotIntegration") {
