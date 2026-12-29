@@ -18,6 +18,7 @@ package main
 // token on the second.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -109,5 +110,56 @@ func TestPlatformPresenceSink_PresenceRowsRideRotation(t *testing.T) {
 	defer mu.Unlock()
 	if len(bearers) != 2 || bearers[1] != "Bearer r2" {
 		t.Fatalf("the rotated token must reach the wire: %v", bearers)
+	}
+}
+
+// TestPlatformPresenceSink_BootEpochOnEveryPost pins the boot-epoch
+// fields (migration 000074, tsk-olive-drifter-verifies): both the
+// channel beat and the rows post carry this process's boot id and
+// uptime, and the id is stable across posts from one process — the
+// board's same-boot liveness leg matches on it.
+func TestPlatformPresenceSink_BootEpochOnEveryPost(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []presenceWireBody
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b presenceWireBody
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		mu.Lock()
+		bodies = append(bodies, b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	sink := &platformPresenceSink{
+		client:       opencode.NewLoopbackClient(srv.URL, ""),
+		resolveToken: func() (string, error) { return "tok", nil },
+		workspaceID:  "ws-boot",
+		instance:     "boot-test",
+		harness:      "opencode",
+		logger:       zap.NewNop(),
+	}
+	if err := sink.PublishChannel(t.Context(), 1); err != nil {
+		t.Fatalf("beat: %v", err)
+	}
+	rows := []sessionstate.PresenceRow{{SessionID: "s1", State: sessionstate.PresenceStateIdle}}
+	if err := sink.PublishPresence(t.Context(), rows); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 posts, got %d", len(bodies))
+	}
+	for i, b := range bodies {
+		if b.Channel.BootID == "" || b.Channel.BootID != agentdBootID {
+			t.Fatalf("post %d: bootId %q, want the process id %q", i, b.Channel.BootID, agentdBootID)
+		}
+		if b.Channel.UptimeSeconds == nil || *b.Channel.UptimeSeconds < 0 {
+			t.Fatalf("post %d: uptimeSeconds must be present and non-negative: %v", i, b.Channel.UptimeSeconds)
+		}
 	}
 }

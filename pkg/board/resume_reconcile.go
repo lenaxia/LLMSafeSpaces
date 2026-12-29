@@ -53,29 +53,73 @@ import (
 //	           - a FRESH presence row in a WORKING state
 //	             (mid_turn/suspended_ask — a turn attestation IS a live
 //	             process; the #2100 ruling), OR
+//	           - THE SAME-BOOT LEG: a non-dead presence row for the
+//	             session published by the agentd process that is
+//	             STILL the workspace's live presence channel (fresh
+//	             channel beat, same agentd_boot_id), where that
+//	             process booted at or before the claim mint (no pod
+//	             restart since the claim — migration 000074), OR
 //	           - membership in the workspace's LIVE session set
 //	             (SessionLiveSource — the pod's own process registry:
 //	             the wsstate ACTIVE set, admission + TTL + the
-//	         boot-epoch converge pass, so a refresh-killed session's
+//	             boot-epoch converge pass, so a refresh-killed session's
 //	             stale entry is cleared by evidence, not by hope).
 //
 // Session-index EXISTENCE is deliberately NOT evidence: that is the
 // exact vouch the incident defeated (the charter's "not session-
-// existence alone"). Fresh idle/unknown presence beats are likewise NOT
-// evidence: the boot reseed publishes unknown/idle beats for every
-// historical session from the SAME live agentd, so a fresh non-working
-// row attests the POD, never the SESSION. An ARMED sentinel (nudge_id
+// existence alone"). A fresh idle/unknown presence row ON ITS OWN is
+// likewise NOT evidence: the boot reseed publishes unknown/idle rows for
+// every historical session from the SAME live agentd, so a non-working
+// row alone attests the POD, never the SESSION. The same-boot leg is
+// what makes a non-working row evidence: it is honored only when the
+// pod has NOT restarted since the claim, so the reseed's rows (stamped
+// with a boot that postdates the mint) never qualify. An ARMED sentinel (nudge_id
 // set) is skipped — the ladder owns that episode (no second writer on a
 // row the quiet arms are actively converging). A frozen workspace is
 // skipped — the freeze owns it (the phantom reap's own posture).
 //
+// THE LIVENESS SOURCE FOR AGENTD-SPAWNED BOARD WORKERS
+// (tsk-olive-drifter-verifies, found root-causing the 0.44.81 reaps):
+// wsstate ACTIVE admission happens only on the USER proxy path
+// (api/internal/handlers/proxy_connections.go checkAndAddActiveSession),
+// so a board worker agentd spawned is never in LiveSessions once its
+// turn is idle — in either agentd mode (main and sidecar). The wsstate
+// ACTIVE set is the BUSY/concurrency set: it gates maxSessions turn
+// admission (opencode's SQLite must never run two turns of one session),
+// and the reconcile's present-but-idle clear evicts every session the
+// pod reports idle. Admitting workers on their board API calls
+// (heartbeat/wait/move) was rejected: it would charge idle workers
+// against the user's turn slots, the idle clear would evict them within
+// one reconcile tick anyway, and a worker that stops calling (the very
+// case at issue) would still go dark. The chosen source is the
+// same-boot leg above, which needs no admission at all:
+//
+//	evidence(claim) = the session's presence row (state <> dead) carries
+//	  the boot id of the workspace's CURRENT channel beat (fresh within
+//	  PresenceChannelStaleAfter), and that boot's instant (rendered in
+//	  the store's clock: write time minus the reported uptime) is at or
+//	  before the claim mint (last_progress_at — set only by mints).
+//
+// So an idle-but-alive worker with no declared wait (a turn that forgot
+// board_wait, a long pause) holds its claim for as long as the pod that
+// hosted the claim stays up — the quiet-wake ladder owns waking it —
+// while a refresh-killed worker still converges: the new agentd's boot
+// postdates the mint, so every row it re-publishes (the boot reseed) is
+// not evidence, and the mint-age grace reaps it as before. A publisher
+// that predates the boot fields writes NULLs, which are no evidence (the
+// pre-fix behavior). A session DELETED in the same boot keeps its last
+// row; the phantom reap (which runs first and keys on the session's
+// death mark) owns that claim.
+//
 // WHAT THIS ARM IS NOT: it is not the wake machinery. A session that is
-// LIVE (in the set) but idle between turns is the quiet-wake's
-// constituency — its claim is NEVER reaped here; the chain holds (the
-// session can continue the claim). The known fault window is the
-// SessionLiveSource's own TTL: a live-but-idle session past the ACTIVE
-// set's recovery window with no working presence and no armed sentinel
-// has no live evidence and converges here — depose-or-lapse with the
+// LIVE (in the set, or vouched by the same-boot leg) but idle between
+// turns is the quiet-wake's constituency — its claim is NEVER reaped
+// here; the chain holds (the session can continue the claim). The
+// remaining fault window is a live-but-idle session with NO same-boot
+// evidence (the presence publisher off, an agentd image that predates
+// the boot fields, a dark channel) past the ACTIVE set's recovery
+// window with no working presence and no armed sentinel: it has no live
+// evidence and converges here — depose-or-lapse with the
 // work preserved on the workspace (the deliverable rides the tree; the
 // row re-feeds through the ordinary machinery). That is the honest
 // no-live-evidence posture, the same one the live-vs-restored read-edge
@@ -191,6 +235,28 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 				                              AND lower(si2.short_id) = lower(t.assignee_session)))
 				  AND sp.state IN ('mid_turn','suspended_ask')
 				  AND sp.published_at > now() - make_interval(secs=>$2::float8)
+			),
+			-- THE SAME-BOOT LEG (tsk-olive-drifter-verifies): the session's
+			-- row was published by the agentd process that is STILL the
+			-- workspace's live channel (fresh beat, same boot id), and that
+			-- process booted at or before the claim mint — no restart since
+			-- the claim, so the process that hosted the claim still hosts
+			-- the session. Any state but dead (an idle row publishes once
+			-- and then ages; the channel beat is the ongoing attestation).
+			EXISTS (
+				SELECT 1 FROM session_presence sp
+				JOIN presence_channels pc ON pc.workspace_id = sp.workspace_id
+				WHERE sp.workspace_id = p.target_workspace_id
+				  AND (sp.session_id = t.assignee_session
+				       OR sp.session_id IN (SELECT si3.session_id FROM session_index si3
+				                            WHERE si3.workspace_id = p.target_workspace_id::text
+				                              AND lower(si3.short_id) = lower(t.assignee_session)))
+				  AND sp.state <> 'dead'
+				  AND sp.agentd_boot_id IS NOT NULL
+				  AND sp.agentd_boot_id = pc.agentd_boot_id
+				  AND pc.agentd_booted_at IS NOT NULL
+				  AND pc.agentd_booted_at <= COALESCE(t.last_progress_at, t.stage_entered_at)
+				  AND pc.last_beat_at > now() - make_interval(secs=>$3::float8)
 			)
 		FROM tasks t
 		JOIN projects p ON p.id = t.project_id
@@ -228,22 +294,24 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		                        AND (si.session_id = t.assignee_session
 		                             OR lower(si.short_id) = lower(t.assignee_session))))
 		  AND p.target_workspace_id IS NOT NULL`,
-		grace.Seconds(), fresh)
+		grace.Seconds(), fresh, s.cfg.presenceChannelStaleAfterOrDefault().Seconds())
 	if err != nil {
 		return 0, resumed, err
 	}
 	var candidates []resumeVictim
-	workingPresence := map[string]bool{} // task id → the assignee showed a fresh working-state row
+	// task id → the assignee showed claim-directed presence evidence: a
+	// fresh working-state row OR the same-boot leg.
+	presenceVouched := map[string]bool{}
 	for rows.Next() {
 		var v resumeVictim
-		var working bool
+		var working, sameBoot bool
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee,
-			&v.ws, &v.stage, &v.mintAgeSecs, &working); err != nil {
+			&v.ws, &v.stage, &v.mintAgeSecs, &working, &sameBoot); err != nil {
 			rows.Close()
 			return 0, resumed, err
 		}
 		candidates = append(candidates, v)
-		workingPresence[v.id] = working
+		presenceVouched[v.id] = working || sameBoot
 	}
 	rows.Close()
 
@@ -261,8 +329,8 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		if frozen[v.ws] {
 			continue // the freeze owns the episode (the phantom posture)
 		}
-		if workingPresence[v.id] {
-			continue // claim-directed evidence: a fresh working-state attestation
+		if presenceVouched[v.id] {
+			continue // claim-directed evidence: a working-state attestation or the same-boot leg
 		}
 		live, ok := liveByWS[v.ws]
 		if !ok {

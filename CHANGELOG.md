@@ -34,6 +34,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle board workers without a declared wait are no longer reaped as
+  refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
+  live-process leg is the wsstate ACTIVE set, but only the user proxy
+  path admits sessions to it, so agentd-spawned workers had no evidence
+  once their turn went idle. The presence publisher now stamps its
+  agentd boot (`bootId` + `uptimeSeconds`, migration `000074`), and the
+  reconcile treats a non-dead presence row from the workspace's current,
+  fresh agentd boot as liveness when that boot predates the claim mint.
+  A worker killed by a compute refresh is still reaped: the new boot
+  postdates the mint. Admitting workers to the ACTIVE set was rejected
+  because it is the turn-concurrency set (see `pkg/board/resume_reconcile.go`).
+
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
   the row together with its `deleted_at` mark, and the only other death mark

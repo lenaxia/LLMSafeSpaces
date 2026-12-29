@@ -104,6 +104,7 @@ const (
 	presenceReadBatchSize         = 512
 	presenceSessionIDMaxLen       = 128
 	presenceAgentdInstanceMaxLen  = 256
+	presenceBootIDMaxLen          = 128
 )
 
 // ErrPresenceBatchTooLarge refuses an oversized publication (the
@@ -139,6 +140,18 @@ type PresenceRowIn struct {
 type PresenceChannelIn struct {
 	AgentdInstance    string `json:"agentdInstance"`
 	SessionsPublished int    `json:"sessionsPublished"`
+	// BootID is the publishing agentd PROCESS identity (opaque, new on
+	// every restart; migration 000074). Stamped on every session row
+	// this publication lands and on the channel row — the chain
+	// reconcile's same-boot leg (resume_reconcile.go) matches a row's
+	// boot to the channel's CURRENT boot. Empty = an older publisher:
+	// the columns land NULL (no evidence, never life).
+	BootID string `json:"bootId,omitempty"`
+	// UptimeSeconds is the process's own uptime at publication; the
+	// store renders the boot instant in ITS clock (write time minus
+	// uptime — the one-clock rule published_at follows). Nil = an older
+	// publisher (agentd_booted_at lands NULL).
+	UptimeSeconds *int64 `json:"uptimeSeconds,omitempty"`
 }
 
 // PresenceRow is one stored row with the read model's derivations.
@@ -261,6 +274,14 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 		return ErrPresenceBatchTooLarge
 	}
 	now := time.Now().UTC()
+	if channel.UptimeSeconds != nil && *channel.UptimeSeconds < 0 {
+		return fmt.Errorf("%w: channel uptimeSeconds negative", ErrPresenceWireDrift)
+	}
+	bootID := nullableStr(truncStr(channel.BootID, presenceBootIDMaxLen))
+	var bootedAt any
+	if channel.UptimeSeconds != nil && bootID != nil {
+		bootedAt = now.Add(-time.Duration(*channel.UptimeSeconds) * time.Second)
+	}
 	for _, r := range rows {
 		if err := validatePresenceRow(r); err != nil {
 			// The refusal keeps its text and gains the wire-drift
@@ -277,8 +298,8 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO session_presence
 				(session_id, workspace_id, state, state_since, turn_started_at, last_frame_at,
-				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at, agentd_boot_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (session_id) DO UPDATE SET
 				workspace_id = EXCLUDED.workspace_id,
 				state = EXCLUDED.state,
@@ -290,22 +311,35 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 				ask_episodes = EXCLUDED.ask_episodes,
 				harness = EXCLUDED.harness,
 				agentd_instance = EXCLUDED.agentd_instance,
-				published_at = EXCLUDED.published_at`,
+				published_at = EXCLUDED.published_at,
+				agentd_boot_id = EXCLUDED.agentd_boot_id`,
 			r.SessionID, workspaceID, r.State, r.StateSince.UTC(), nullableTime(r.TurnStartedAt),
 			nullableTime(r.LastFrameAt), r.ReactionSeq, r.TurnSeq, r.AskEpisodes, r.Harness,
-			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now); err != nil {
+			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now, bootID); err != nil {
 			return err
 		}
 	}
 	instance := truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published,
+			agentd_boot_id, agentd_booted_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (workspace_id) DO UPDATE SET
 			last_beat_at = EXCLUDED.last_beat_at,
 			agentd_instance = EXCLUDED.agentd_instance,
-			sessions_published = EXCLUDED.sessions_published`,
-		workspaceID, now, instance, len(rows)); err != nil {
+			sessions_published = EXCLUDED.sessions_published,
+			agentd_boot_id = EXCLUDED.agentd_boot_id,
+			-- The boot instant is fixed per process: keep the FIRST
+			-- rendering for the same boot id (each beat re-derives it
+			-- from a whole-second uptime plus transport latency, so a
+			-- later rendering only drifts later).
+			agentd_booted_at = CASE
+				WHEN presence_channels.agentd_boot_id IS NOT DISTINCT FROM EXCLUDED.agentd_boot_id
+				     AND presence_channels.agentd_booted_at IS NOT NULL
+				     AND EXCLUDED.agentd_booted_at IS NOT NULL
+				THEN LEAST(presence_channels.agentd_booted_at, EXCLUDED.agentd_booted_at)
+				ELSE EXCLUDED.agentd_booted_at END`,
+		workspaceID, now, instance, len(rows), bootID, bootedAt); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -316,6 +350,13 @@ func nullableTime(t *time.Time) any {
 		return nil
 	}
 	return t.UTC()
+}
+
+func nullableStr(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 func truncStr(v string, max int) string {
