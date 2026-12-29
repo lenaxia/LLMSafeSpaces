@@ -52,6 +52,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the delete reported done. The TLA+ model gains the pass's tombstone
   hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
   invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session index, observations minted rows for sessions the harness never
+  held** (session anti-entropy ID1, tsk-wooden-nutmeg-stencils; absorbs S6 and
+  S7's birth half): `PUT /seen`, `PUT /title`, the busy snapshot, usagestream,
+  the message record, the title/parent bridge and the board gap sweep all
+  created a `session_index` row for any id they saw, so a stale URL or a
+  foreign-harness id (the 55 hex rows of the 74/75 incident) became a
+  permanent ghost, and subagent rows were born parentless and counted as
+  top-level. There is now one session-registry writer API in
+  `sessionindex.Service`: `Create` is the only row birth (it needs existence
+  evidence — the harness create response, the pod's report, the harness list
+  or a by-id probe — and writes the parent in the birth statement); the
+  observation legs are update-only and tombstone-gated in-statement, and an
+  unknown id is queued for an adopter that probes the harness by id and
+  creates the row (with the harness's parent) only for a live session; the
+  board sweep's blind re-mint became that probe-gated adoption; `Reap` is a
+  state transition that writes a durable tombstone for every harness-side
+  death the reconciler confirms (pass and read-path reap). `/seen` and
+  `/title` on an unknown session answer 404. The pod `session-register`
+  endpoint probes for the parent and refuses a session the harness has lost.
+  TLA+: new knob `ReapTombstones`, invariant `ReapedTombstoned` and
+  `NEG_ReapWithoutTombstone` (357,732 distinct states).
 ## [0.44.82] - 2026-12-29
 
 ### Fixed

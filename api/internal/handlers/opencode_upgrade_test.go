@@ -48,6 +48,9 @@ type mockSessionIndex struct {
 	failRebuild   map[string]bool   // key: "workspaceID/sessionID" → RebuildMessageCount errors when set (#1880 r2 persist-error pin)
 	mint          bool              // model production: mint a new phrase for an unknown session
 	mintSeq       int
+	created       map[string]types.SessionBirth // key: "workspaceID/sessionID" → the registry Create's birth (ID1)
+	observedMiss  map[string]int                // key: "workspaceID/sessionID" → Observe calls on an unknown id (queued for the adopter)
+	reaped        map[string]bool               // key: "workspaceID/sessionID" (ID1: Reap — the tombstoning reap)
 }
 
 func (m *mockSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
@@ -281,6 +284,70 @@ func TestBridge_NilSessionIndex_NoPanic(t *testing.T) {
 		(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s", "t", "")
 		(&usageBridge{h: env.handler}).ContextUsed("ws-1", "s", 10)
 	})
+}
+
+// Create: the ID1 registry birth — records the birth and returns the
+// seeded phrase, or mints one (production Create always births).
+func (m *mockSessionIndex) Create(_ context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	if !birth.Evidence.Valid() {
+		return "", types.ErrNoExistenceEvidence
+	}
+	key := workspaceID + "/" + sessionID
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.markedDeleted[key] {
+		return "", types.ErrSessionTombstoned
+	}
+	m.registerCalls[key]++
+	if m.created == nil {
+		m.created = map[string]types.SessionBirth{}
+	}
+	m.created[key] = birth
+	if birth.Parent != "" {
+		if m.parents == nil {
+			m.parents = map[string]string{}
+		}
+		m.parents[key] = birth.Parent
+	}
+	if p, ok := m.phrases[key]; ok {
+		return p, nil
+	}
+	m.mintSeq++
+	minted := fmt.Sprintf("minted-phrase-%d", m.mintSeq)
+	m.phrases[key] = minted
+	return minted, nil
+}
+
+// Observe: the ID1 update-only identity read — the seeded (or created)
+// phrase, never a mint; an unknown id is recorded as queued.
+func (m *mockSessionIndex) Observe(_ context.Context, workspaceID, sessionID string) string {
+	key := workspaceID + "/" + sessionID
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.registerCalls[key]++
+	if p, ok := m.phrases[key]; ok && !m.markedDeleted[key] {
+		return p
+	}
+	if m.observedMiss == nil {
+		m.observedMiss = map[string]int{}
+	}
+	m.observedMiss[key]++
+	return ""
+}
+
+// Reap: the ID1 tombstoning reap — the tombstone plus the row removal.
+func (m *mockSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	if err := m.DeleteSession(ctx, workspaceID, sessionID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reaped == nil {
+		m.reaped = map[string]bool{}
+	}
+	m.reaped[workspaceID+"/"+sessionID] = true
+	m.markedDeleted[workspaceID+"/"+sessionID] = true
+	return nil
 }
 
 // Register: design 0066 registration seam — returns a seeded phrase

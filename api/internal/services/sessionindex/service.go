@@ -109,8 +109,8 @@ type Service struct {
 	wg     sync.WaitGroup
 
 	// registerLRU is the known-registered (workspace, session) cache
-	// (design 0066 §4.2): the hot per-message row-creating paths call
-	// Register before every upsert; after first sight the pair is
+	// (design 0066 §4.2): the hot per-event paths call
+	// Create or Observe; after first sight the pair is
 	// LRU-resident and the seam costs one map lookup. Bounded; a miss
 	// is never a correctness event (registration is idempotent).
 	registerMu  sync.Mutex
@@ -124,6 +124,13 @@ type Service struct {
 	// phrase-bearing INSERT leg births a fresh visible ghost). Nil (or
 	// never set) disables the consult — pre-#1901 drain semantics.
 	deletedChecker DeletedSessionChecker
+
+	// The ID1 adopter (adopter.go): observed ids with no row wait here
+	// for one by-id harness probe; only a live verdict Creates the row.
+	adoptProbe AdoptProbe
+	adoptQ     chan adoptJob
+	adoptMu    sync.Mutex
+	adoptSeen  map[string]time.Time
 }
 
 // registeredPair is one LRU entry.
@@ -176,7 +183,7 @@ func (s *Service) markRegistered(workspaceID, sessionID, shortID string) {
 
 // forgetRegistered evicts (workspace, session) pairs from the
 // known-registered LRU (S4: on delete — a cached pair would otherwise
-// answer Register with a phrase while no row exists).
+// answer Create or Observe with a phrase while no row exists).
 func (s *Service) forgetRegistered(workspaceID string, sessionIDs ...string) {
 	s.registerMu.Lock()
 	defer s.registerMu.Unlock()
@@ -191,7 +198,7 @@ func (s *Service) forgetRegistered(workspaceID string, sessionIDs ...string) {
 
 // ResolveShortID is the #1817 piece-3 READ-ONLY seam: it returns the
 // short id a session is registered to WITHOUT minting a new row (unlike
-// Register, which EnsureSessionRegisters). It consults only the
+// Create and Observe, which reach the DB). It consults only the
 // known-registered LRU (no DB write, no DB read). Today's caller is the
 // delete tail, which resolves the phrase BEFORE TombstoneSession evicts
 // the LRU (a minting translate there would try to re-register the
@@ -209,37 +216,119 @@ func (s *Service) ResolveShortID(workspaceID, sessionID string) string {
 	return ""
 }
 
-// Register is the registration seam's wrapper (design 0066 §4.2):
-// EnsureSessionRegistered behind the known-registered LRU, best-effort
-// by contract — a failed registration degrades to a short-id-less row
-// that the convergence sweep backfills; it must never fail the
-// caller's actual write. Returns the short id, "" when degraded or
-// when the session is tombstoned (S4: no row is born).
-func (s *Service) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
+// Create is the registry's ONE row birth (session anti-entropy ID1;
+// design 0066 §4.2's registration seam): every session_index row is born
+// here, and only for a session the harness is known to hold —
+// birth.Evidence names how that was established, and a birth without it
+// answers types.ErrNoExistenceEvidence before any write. The birth
+// statement is tombstone-gated (S4: types.ErrSessionTombstoned) and
+// carries the parent link, so a subagent row is never top-level for even
+// one write (S7's birth half). Idempotent: re-creating returns the
+// surviving short id. The LRU makes the steady state a map lookup.
+func (s *Service) Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	if s.db == nil || workspaceID == "" || sessionID == "" {
+		return "", types.ErrInvalidInput
+	}
+	if !birth.Evidence.Valid() {
+		registryCreates.WithLabelValues("no_evidence", originLabel(birth.Origin)).Inc()
+		return "", types.ErrNoExistenceEvidence
+	}
+	if birth.Parent == "" {
+		// A parented birth always reaches the statement: the row may
+		// pre-date its parent link (the LRU cannot know).
+		if shortID, ok := s.knownRegistered(workspaceID, sessionID); ok {
+			return shortID, nil
+		}
+	}
+	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	shortID, err := s.db.EnsureSessionRegistered(regCtx, workspaceID, sessionID, birth)
+	if errors.Is(err, types.ErrSessionTombstoned) {
+		// S4: a deleted session is never re-created — the expected
+		// answer for a late creator, not a degraded seam.
+		sessionIndexEvents.WithLabelValues("register_skip_tombstoned").Inc()
+		registryCreates.WithLabelValues("tombstoned", originLabel(birth.Origin)).Inc()
+		return "", err
+	}
+	if err != nil {
+		registryCreates.WithLabelValues("error", originLabel(birth.Origin)).Inc()
+		if s.logger != nil {
+			s.logger.Warn("session registry: create failed",
+				"workspaceID", workspaceID, "sessionID", sessionID, "evidence", string(birth.Evidence),
+				"origin", birth.Origin, "fireID", birth.FireID, "error", err.Error())
+		}
+		return "", err
+	}
+	registryCreates.WithLabelValues(string(birth.Evidence), originLabel(birth.Origin)).Inc()
+	s.markRegistered(workspaceID, sessionID, shortID)
+	return shortID, nil
+}
+
+// Observe is the registry's update-only identity read (ID1): the short
+// id of the session's EXISTING row (filling a NULL one in place, the
+// rollout backfill), never a new row. An id with no row and no
+// tombstone is queued for the adopter — which probes the harness by id
+// and Creates the row, with its parent, only on a live verdict — and
+// answers "" (callers degrade exactly as on a failed registration). A
+// tombstoned id answers "".
+func (s *Service) Observe(ctx context.Context, workspaceID, sessionID string) string {
 	if s.db == nil || workspaceID == "" || sessionID == "" {
 		return ""
 	}
 	if shortID, ok := s.knownRegistered(workspaceID, sessionID); ok {
 		return shortID
 	}
-	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	obsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	shortID, err := s.db.EnsureSessionRegistered(regCtx, workspaceID, sessionID, harnessType)
-	if errors.Is(err, types.ErrSessionTombstoned) {
-		// S4: a deleted session is never re-registered — the expected
-		// answer for a late writer, not a degraded seam.
-		sessionIndexEvents.WithLabelValues("register_skip_tombstoned").Inc()
-		return ""
-	}
+	shortID, err := s.db.EnsureSessionPhrase(obsCtx, workspaceID, sessionID)
 	if err != nil {
-		if s.logger != nil {
-			s.logger.Warn("session_index: short-id registration failed; backfill sweep will converge",
-				"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
-		}
+		s.observeMiss(workspaceID, sessionID, adoptHint{}, err)
 		return ""
 	}
 	s.markRegistered(workspaceID, sessionID, shortID)
 	return shortID
+}
+
+// Reap is the reconciler's state transition for a session whose by-id
+// probe answered definitively gone (ID1): the durable tombstone for that
+// one session and the removal of its row, in one statement, then the
+// register-LRU eviction. The obligation behind AE_SessionRuntime's
+// ExternalAuthDelete = FALSE: every harness-side death the identity
+// reconciler confirms reaches the runtime plane as a tombstone, never as
+// a silently missing row.
+func (s *Service) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	if err := s.db.TombstoneSessionRow(ctx, workspaceID, sessionID); err != nil {
+		return err
+	}
+	s.forgetRegistered(workspaceID, sessionID)
+	return nil
+}
+
+// observeMiss routes an Observe-leg refusal: an unknown id is queued for
+// the adopter (never minted); a tombstoned id and a DB fault are counted.
+func (s *Service) observeMiss(workspaceID, sessionID string, hint adoptHint, err error) {
+	switch {
+	case errors.Is(err, types.ErrSessionUnknown):
+		sessionIndexEvents.WithLabelValues("observe_unknown").Inc()
+		s.enqueueAdopt(workspaceID, sessionID, hint)
+	case errors.Is(err, types.ErrSessionTombstoned):
+		sessionIndexEvents.WithLabelValues("observe_skip_tombstoned").Inc()
+	default:
+		sessionIndexEvents.WithLabelValues("observe_error").Inc()
+		if s.logger != nil {
+			s.logger.Warn("session registry: observe failed",
+				"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+		}
+	}
+}
+
+// observed classifies an Observe field write's error for the caller:
+// unknown ids are queued for the adopter; the error is returned as is.
+func (s *Service) observed(workspaceID, sessionID string, hint adoptHint, err error) error {
+	if err != nil {
+		s.observeMiss(workspaceID, sessionID, hint, err)
+	}
+	return err
 }
 
 type recordEvent struct {
@@ -252,10 +341,12 @@ type recordEvent struct {
 // New creates a new SessionIndexService.
 func New(db interfaces.DatabaseService, log *logger.Logger) *Service {
 	return &Service{
-		db:     db,
-		logger: log,
-		queue:  make(chan recordEvent, 1024),
-		closeC: make(chan struct{}),
+		db:        db,
+		logger:    log,
+		queue:     make(chan recordEvent, 1024),
+		closeC:    make(chan struct{}),
+		adoptQ:    make(chan adoptJob, adoptQueueCap),
+		adoptSeen: map[string]time.Time{},
 	}
 }
 
@@ -263,6 +354,10 @@ func New(db interfaces.DatabaseService, log *logger.Logger) *Service {
 func (s *Service) Start() error {
 	s.wg.Add(1)
 	go s.drain()
+	if s.adoptProbe != nil {
+		s.wg.Add(1)
+		go s.adopt()
+	}
 	if s.logger != nil {
 		s.logger.Info("SessionIndexService started")
 	}
@@ -328,15 +423,10 @@ func (s *Service) DeleteByWorkspace(ctx context.Context, workspaceID string) err
 	return s.db.DeleteSessionIndex(ctx, workspaceID)
 }
 
-// DeleteSession removes a single session and its descendants from the session index.
-func (s *Service) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
-	return s.db.DeleteSessionTree(ctx, workspaceID, sessionID)
-}
-
 // TombstoneSession is the S4 delete commit point: the durable
 // session_tombstones rows for the session + descendants and the removal
 // of their index rows, in one transaction; then the register LRU forgets
-// the tombstoned ids, so this replica's Register stops answering a
+// the tombstoned ids, so this replica's Create and Observe stop answering a
 // phrase for a dead session. A nil return means the tombstone is
 // durable.
 func (s *Service) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
@@ -355,9 +445,11 @@ func (s *Service) CleanTombstoned(ctx context.Context, workspaceID string) (int6
 	return s.db.CleanTombstonedSessionRows(ctx, workspaceID)
 }
 
-// UpsertTitle updates just the title for a session.
+// UpsertTitle updates just the title for an existing session row
+// (update-only Observe leg, ID1).
 func (s *Service) UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error {
-	return s.db.UpsertSessionTitle(ctx, workspaceID, sessionID, title)
+	return s.observed(workspaceID, sessionID, adoptHint{title: title},
+		s.db.UpsertSessionTitle(ctx, workspaceID, sessionID, title))
 }
 
 // RebuildMessageCount sets a session's message_count absolutely from the
@@ -365,7 +457,8 @@ func (s *Service) UpsertTitle(ctx context.Context, workspaceID, sessionID, title
 // the incremental path's duplicate-event double-count. The DB-level
 // DISTINCT guard keeps converged workspaces write-free.
 func (s *Service) RebuildMessageCount(ctx context.Context, workspaceID, sessionID string, count int) error {
-	return s.db.UpsertSessionMessageCount(ctx, workspaceID, sessionID, count)
+	return s.observed(workspaceID, sessionID, adoptHint{},
+		s.db.UpsertSessionMessageCount(ctx, workspaceID, sessionID, count))
 }
 
 // UpsertParent records the parent session of a (sub)session. Used by the
@@ -375,7 +468,8 @@ func (s *Service) RebuildMessageCount(ctx context.Context, workspaceID, sessionI
 // callers typically only invoke this when they have observed a non-empty
 // parentID on a session.
 func (s *Service) UpsertParent(ctx context.Context, workspaceID, sessionID, parentID string) error {
-	return s.db.UpsertSessionParent(ctx, workspaceID, sessionID, parentID)
+	return s.observed(workspaceID, sessionID, adoptHint{parent: parentID},
+		s.db.UpsertSessionParent(ctx, workspaceID, sessionID, parentID))
 }
 
 // UpsertContextUsed persists the prompt token count from the most recent LLM
@@ -383,11 +477,15 @@ func (s *Service) UpsertParent(ctx context.Context, workspaceID, sessionID, pare
 // handler on every adapter-declared usage event. Low frequency (at most
 // once per LLM call), so a direct synchronous write is appropriate.
 func (s *Service) UpsertContextUsed(ctx context.Context, workspaceID, sessionID string, contextUsed int64) error {
-	return s.db.UpsertSessionContextUsed(ctx, workspaceID, sessionID, contextUsed)
+	return s.observed(workspaceID, sessionID, adoptHint{},
+		s.db.UpsertSessionContextUsed(ctx, workspaceID, sessionID, contextUsed))
 }
 
+// UpdateLastSeen stamps last_seen_at on an existing row (PUT
+// /sessions/:id/seen; update-only, ID1).
 func (s *Service) UpdateLastSeen(ctx context.Context, workspaceID, sessionID string) error {
-	return s.db.UpdateSessionLastSeen(ctx, workspaceID, sessionID)
+	return s.observed(workspaceID, sessionID, adoptHint{},
+		s.db.UpdateSessionLastSeen(ctx, workspaceID, sessionID))
 }
 
 // SetArchived flips the platform-level archived marker (#1627). The
@@ -532,6 +630,11 @@ func (s *Service) drain() {
 				// S4: the durable tombstone refused the late write (the
 				// wsstate consult above expires after 30 minutes).
 				sessionIndexEvents.WithLabelValues("drain_skip_tombstoned").Inc()
+			} else if errors.Is(err, types.ErrSessionUnknown) {
+				// ID1: a message for a session with no row is never a
+				// birth — the adopter probes it and Creates the row.
+				sessionIndexEvents.WithLabelValues("drain_skip_unknown").Inc()
+				s.enqueueAdopt(ev.workspaceID, ev.sessionID, adoptHint{title: ev.title})
 			} else if err != nil {
 				sessionIndexEvents.WithLabelValues("db_error").Inc()
 				if s.logger != nil {
@@ -552,6 +655,8 @@ func (s *Service) drain() {
 				}
 				if err := s.db.UpsertSessionMessage(ctx, ev.workspaceID, ev.sessionID, ev.at); errors.Is(err, types.ErrSessionTombstoned) {
 					sessionIndexEvents.WithLabelValues("drain_skip_tombstoned").Inc()
+				} else if errors.Is(err, types.ErrSessionUnknown) {
+					sessionIndexEvents.WithLabelValues("drain_skip_unknown").Inc()
 				} else if err != nil {
 					if s.logger != nil {
 						s.logger.Warn("Failed to flush session message on shutdown", "error", err, "workspaceID", ev.workspaceID, "sessionID", ev.sessionID)

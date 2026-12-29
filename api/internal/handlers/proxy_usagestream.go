@@ -5,7 +5,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -418,9 +417,9 @@ func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Design 0066 registration seam (context-usage row-creating path).
-	b.h.sessionIndex.Register(ctx, workspaceID, rowID, "")
-	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
+	// ID1: an update-only registry observation — a session with no row
+	// is queued for the adopter, never minted from a usage frame.
+	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !observeRefusal(err) {
 		b.h.logger.Warn("usagestream: context-usage upsert failed", "error", err, "workspaceID", workspaceID, "sessionID", sessionID)
 	}
 }
@@ -543,9 +542,11 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 		setInternalSessionID(evt, internalID)
 		return
 	}
+	// ID1: Observe is update-only — an id with no row is queued for the
+	// adopter and the frame passes through flagged, never minting a row.
 	regCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	phrase := h.sessionIndex.Register(regCtx, workspaceID, harnessID, "")
+	phrase := h.sessionIndex.Observe(regCtx, workspaceID, harnessID)
 	if phrase == "" || phrase == harnessID {
 		markDeprecatedSessionID(evt)
 		return

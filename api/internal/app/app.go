@@ -322,6 +322,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	}
 	proxyHandler.SetSessionIndex(sessionIndexSvc)
 	proxyHandler.SetSessionRefs(svc.Database)
+	// Session anti-entropy ID1: observations never mint a row; an
+	// observed id with no row is adopted only after this by-id harness
+	// probe answers live (then Created with the harness's parent).
+	sessionIndexSvc.SetAdopter(sessionindex.AdoptProbe(proxyHandler.SessionProbe()))
 
 	// D6 (#998) finding 4: persist hung-session escalations so alerts
 	// survive SSE disconnects and remain queryable (GET /workspaces/:id/alerts).
@@ -2658,9 +2662,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// (create_session). Same pod-identity contract; the database
 		// service is the single mint owner.
 		podSessionRegistryHandler = handlers.NewPodSessionRegistryHandlerFromClientset(
-			k8sClient.Clientset(), dbSvc, dbSvc, dbSvc, cfg.Kubernetes.Namespace,
+			k8sClient.Clientset(), dbSvc, sessionIndexSvc, dbSvc, cfg.Kubernetes.Namespace,
 		)
 		podSessionRegistryHandler.SetLogger(log)
+		podSessionRegistryHandler.SetSessionProbe(proxyHandler.SessionProbe())
 	} else {
 		log.Error("session-archive wiring: workspace service is not the concrete type; the pod session routes are NOT installed",
 			errors.New("svc.Workspace type assertion failed"))

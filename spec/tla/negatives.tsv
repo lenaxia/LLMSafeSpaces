@@ -19,6 +19,7 @@ NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
 NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
 NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
 NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
+NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
