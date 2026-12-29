@@ -201,9 +201,15 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 	// exactly as the opencode arm's does (applyPreBootRelay's read): a
 	// failed read stamps NO entry and warns — never an
 	// enabled-but-unauthenticated one that would 401 every call
-	// (#847). The read-failure topology on pi sidecars is #2169's
-	// fix; this arm only owns the routing.
-	pw, pwErr := readAgentPasswordFromPath(agentd.PasswordPath)
+	// (#847). The read resolves through #2169's file-first,
+	// env-fallback channel (resolveAgentPasswordFrom): the uid-2000
+	// sidecar cannot read the 0600 uid-1000 /sandbox-cfg/password —
+	// by design 0051 — and its credential channel is the
+	// controller-projected AGENTD_SIDECAR_PASSWORD env. The pre-fix
+	// file-only read left every pi sidecar pod's mcp.json without the
+	// platform entry ("open /sandbox-cfg/password: permission
+	// denied", 2026-12-27, fresh-PVC workspace 57d76dfa).
+	pw, pwErr := resolveAgentPasswordFrom(effectivePasswordFilePath(), getenv)
 	if pwErr != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: password read failed, pi MCP entry not stamped: %v\n", pwErr)
 	}
@@ -334,9 +340,10 @@ func (c *piMaterializeChain) ApplyPreBootRelay(stderr io.Writer, lg *zap.Logger)
 }
 
 // piAuthJSONPath is the auth.json the pi writer renders inside the
-// agent dir — the bypass predicate's read location on a pi pod.
+// agent dir — the bypass predicate's read location on a pi pod (the
+// render target in farm mode: piAgentFilePath).
 func (c *piMaterializeChain) piAuthJSONPath() string {
-	return filepath.Join(sidecarPiAgentDir(), "auth.json")
+	return piAgentFilePath("auth.json")
 }
 
 func (c *piMaterializeChain) ApplyWorkspaceModel(secretsPath string) {
@@ -476,7 +483,7 @@ func newRelayInjectorKit(getenv func(string) string) (relayInjectorKit, error) {
 			// harness). The injector's own path argument (opencode's
 			// auth store) is ignored.
 			SkipRelayReport: func(string) (bool, string) {
-				return shouldSkipRelay(filepath.Join(sidecarPiAgentDir(), "auth.json"))
+				return shouldSkipRelay(piAgentFilePath("auth.json"))
 			},
 		}, nil
 	}
@@ -655,7 +662,14 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 		// this push just bound.
 		opencodeCredentialWriteMu.Lock()
 		defer opencodeCredentialWriteMu.Unlock()
-		return oc.StageCredentials(ctx, staged)
+		err := oc.StageCredentials(ctx, staged)
+		// 2.x: the PUT above never reaches auth.json; re-merge the batch
+		// into the file so a superseded boot-time key does not linger
+		// (auth_store_resync.go).
+		if syncErr := syncAuthStoreFileAfterStage(getenv("HOME"), staged, agentdServerGeneration.Load()); syncErr != nil && lg != nil {
+			lg.Warn("credential stage: auth.json resync failed", zap.Error(syncErr))
+		}
+		return err
 	}
 }
 

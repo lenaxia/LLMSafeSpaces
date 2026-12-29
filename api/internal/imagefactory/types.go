@@ -205,7 +205,8 @@ type Build struct {
 	// Provider seam (migration 000071, image-factory design §3.8). Every
 	// field is persisted so the core can rebuild a provider.BuildHandle
 	// from the row alone. None is serialized: provider/logs/class detail
-	// is admin-only (the admin surface is a later story), and the
+	// is admin-only (re-exposed solely by handlers.AdminBuildView on the
+	// AdminGuard'd GET /admin/image-factory/builds), and the
 	// scheduling columns are internal.
 	Provider     string `json:"-"` // registered provider name
 	ProviderRef  string `json:"-"` // opaque provider.BuildRef

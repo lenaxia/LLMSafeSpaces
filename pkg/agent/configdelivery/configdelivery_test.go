@@ -728,3 +728,69 @@ func TestFarmCooperationProtocol_SidecarRenderSupervisorLinkFollowerConsume(t *t
 	require.NoError(t, err, "the supervisor recreated the link; the follower reads again")
 	assert.Equal(t, rendered["settings.json"], string(data))
 }
+
+// TestStore_LinkIntact_ShapeWithoutFollowing (tsk-scenic-factory-loses):
+// the platform-side "landed where read" leg verifies what the harness
+// would read WITHOUT following the link (fs.protected_symlinks refuses
+// the uid-2000 sidecar the follow of the supervisor's uid-1000 link).
+// Intact = a symlink whose literal target is ours; in deferred mode it
+// must also be FOREIGN-owned (our own link is the one the harness
+// cannot follow). Flat mode is always intact (the path is the file).
+func TestStore_LinkIntact_ShapeWithoutFollowing(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	require.Empty(t, s.Ensure())
+
+	intact, present := s.LinkIntact("settings.json")
+	assert.True(t, intact, "the link-owning side's own link to our target is intact")
+	assert.True(t, present)
+	// The target need not exist for the link to be intact (an absent
+	// receipt reads ENOENT through it — consistent).
+	_, err := os.Stat(filepath.Join(target, "settings.json"))
+	require.True(t, os.IsNotExist(err))
+
+	link := filepath.Join(harness, "settings.json")
+	require.NoError(t, os.Remove(link))
+	intact, present = s.LinkIntact("settings.json")
+	assert.False(t, intact, "absent link: the harness reads nothing")
+	assert.False(t, present)
+
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "x"), link))
+	intact, present = s.LinkIntact("settings.json")
+	assert.False(t, intact, "a redirected link is never certified")
+	assert.True(t, present)
+
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.WriteFile(link, []byte(`{}`), 0o640))
+	intact, present = s.LinkIntact("settings.json")
+	assert.False(t, intact, "a real file at the link path is never certified")
+	assert.True(t, present)
+
+	flat := NewStore(harness, "", nil)
+	intact, present = flat.LinkIntact("settings.json")
+	assert.True(t, intact)
+	assert.True(t, present)
+}
+
+// TestStore_LinkIntact_DeferredOwnLinkNotIntact: the sidecar (deferred)
+// side's OWN link at a harness path is unfollowable for the uid-1000
+// harness — not intact; the supervisor-owned (foreign) link is.
+func TestStore_LinkIntact_DeferredOwnLinkNotIntact(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	s.DeferLinkCreation()
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	require.NoError(t, os.Symlink(filepath.Join(target, "settings.json"), filepath.Join(harness, "settings.json")))
+
+	intact, present := s.LinkIntact("settings.json")
+	assert.False(t, intact, "our own link in deferred mode is the one the harness cannot follow")
+	assert.True(t, present)
+
+	orig := currentUID
+	currentUID = func() uint32 { return 4242 } // the sidecar's uid ≠ the link's owner
+	t.Cleanup(func() { currentUID = orig })
+	intact, _ = s.LinkIntact("settings.json")
+	assert.True(t, intact, "the supervisor-owned link to our target is what the harness follows")
+}
