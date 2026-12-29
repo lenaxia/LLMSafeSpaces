@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -78,4 +79,27 @@ func buildCacheOptions(watchNamespaces, secretNamespaces string, relayEnabled bo
 			"the informer would LIST the keypair Secret (design 0058 §4.3 no-read guarantee); llm-relay reads are name-scoped uncached GETs only", relayNamespace)
 	}
 	return opts, nil
+}
+
+// mustCacheOptions is buildCacheOptions for main: a refused scope exits the
+// process (fail closed) and the effective scope is logged.
+func mustCacheOptions(watchNamespaces, secretNamespaces string, relayEnabled bool, relayNamespace string) cache.Options {
+	opts, err := buildCacheOptions(watchNamespaces, secretNamespaces, relayEnabled, relayNamespace)
+	if err != nil {
+		setupLog.Error(err, "invalid cache scope")
+		os.Exit(1)
+	}
+	logCacheScope(opts, watchNamespaces, secretNamespaces)
+	return opts
+}
+
+func logCacheScope(opts cache.Options, watchNamespaces, secretNamespaces string) {
+	if opts.DefaultNamespaces != nil {
+		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
+	} else {
+		setupLog.Info("watching all namespaces")
+	}
+	if secretNamespaces != "" {
+		setupLog.Info("secret cache confined", "namespaces", secretNamespaces)
+	}
 }

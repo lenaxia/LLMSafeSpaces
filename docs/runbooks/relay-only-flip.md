@@ -227,7 +227,9 @@ Verify (in order; stop and roll back on any failure):
    both complete; the controller log has `secret cache confined` and
    **no** `secrets is forbidden` lines.
 2. The controller's live args carry `--relay-only-key-delivery=true` and
-   `--secret-namespaces=…` and no `--watch-namespaces`.
+   `--secret-namespaces=…`, and no `--watch-namespaces` unless
+   `controller.watchNamespaces` is set deliberately (operator-bound
+   namespaces, above; the can-i script reports it as a NOTE, not a FAIL).
 3. The `auth can-i` matrix:
    `CTX=<ctx> NS=<release-ns> RELEASE=<release> bash local/relay-only-cluster-scope-cani.sh`
    — every row PASS (no Secret get/list/watch outside the allowed set,

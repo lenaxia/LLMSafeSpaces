@@ -67,8 +67,9 @@ else
     failures=$((failures + 1))
 fi
 if grep -q -- '--watch-namespaces=' <<<"${args}"; then
-    echo "  FAIL  controller args carry --watch-namespaces — the non-Secret informers must stay cluster-wide (#469)"
-    failures=$((failures + 1))
+    # Operator-bound namespaces (controller.watchNamespaces) are a supported
+    # shape; they narrow the non-Secret informers by explicit choice.
+    echo "  NOTE  controller args carry $(grep -o -- '--watch-namespaces=[^"]*' <<<"${args}") (operator-bound controller.watchNamespaces; the non-Secret informers are NOT cluster-wide — expected only if set deliberately)"
 fi
 
 k create namespace "${PROBE_NS}" >/dev/null

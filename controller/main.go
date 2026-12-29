@@ -466,20 +466,7 @@ func main() {
 	// namespaces if --watch-namespaces is set. Empty or "*" means cluster-wide.
 	// --secret-namespaces confines the Secret informer on its own (design
 	// 0058 §4.3 under rbac.scope=cluster).
-	cacheOpts, err := buildCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
-	if err != nil {
-		setupLog.Error(err, "invalid cache scope")
-		os.Exit(1)
-	}
-	options.Cache = cacheOpts
-	if cacheOpts.DefaultNamespaces != nil {
-		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
-	} else {
-		setupLog.Info("watching all namespaces")
-	}
-	if *secretNamespaces != "" {
-		setupLog.Info("secret cache confined", "namespaces", *secretNamespaces)
-	}
+	options.Cache = mustCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
 
 	if enableLeaderElection {
 		leaseDuration := 15 * time.Second
