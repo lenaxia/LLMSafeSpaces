@@ -222,6 +222,16 @@ the whole chain:
   starvation cannot WORSEN) plus a reap that converges (the first
   post-resume sweep) together exclude it; the interim a real deployment
   waits through is exactly the gate's domain.
+  **Scope note (2026-12-29, #2699): the event-wait hold in the chain check is
+  NOT modeled.** Production (`pkg/board/resume_reconcile.go`) holds an
+  event-waiting claim while its session still exists in the session index,
+  because no process runs during an event-wait and the board's event wake
+  resumes the session. The model has a single `sessGone` bit ("process gone"
+  and "session deleted" are one fact), so `Resume` still reaps every
+  `DeadLease`. The hold is pinned by the PG integration tests
+  `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
+  `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
+  TLC can check the hold.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will
