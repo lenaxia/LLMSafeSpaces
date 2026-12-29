@@ -11,10 +11,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
 	imocks "github.com/lenaxia/llmsafespaces/api/internal/mocks"
 	kmocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
 	lmocks "github.com/lenaxia/llmsafespaces/mocks/logger"
@@ -24,7 +27,8 @@ import (
 )
 
 // RefreshWorkspaceCompute re-syncs a workspace CRD with the platform's current
-// defaults (resources, security level, storage class, max active sessions) and
+// defaults (resources and max active sessions — NOT the security level (S6 / F16) or the storage
+// class, settings audit S5 / F9: the PVC class is immutable) and
 // bumps spec.restartGeneration so the controller rebuilds the pod — picking up
 // the latest image version (resolved from the RuntimeEnvironment CR at build
 // time) and the refreshed resource requests.
@@ -50,6 +54,7 @@ func TestRefreshWorkspaceCompute_Active_OverwritesResourcesAndBumpsGeneration(t 
 	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", Memory: "512Mi"}
 	crd.Spec.SecurityLevel = "standard"
 	crd.Spec.MaxActiveSessions = 5
+	crd.Spec.Storage.StorageClassName = "slow-hdd"
 	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	f.ws.On("Update", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
@@ -57,8 +62,10 @@ func TestRefreshWorkspaceCompute_Active_OverwritesResourcesAndBumpsGeneration(t 
 			ws.Spec.Resources != nil &&
 			ws.Spec.Resources.CPU == "1000m" &&
 			ws.Spec.Resources.Memory == "2Gi" &&
-			ws.Spec.SecurityLevel == "high" &&
-			ws.Spec.Storage.StorageClassName == "fast-ssd" &&
+			ws.Spec.SecurityLevel == "standard" && // F16: no longer re-stamped from a setting
+			// Settings audit S5 / F9: the PVC's class is immutable, so
+			// refresh must NOT rewrite the CRD's class (drift).
+			ws.Spec.Storage.StorageClassName == "slow-hdd" &&
 			ws.Spec.MaxActiveSessions == 8
 	})).Return(crd, nil)
 
@@ -518,4 +525,33 @@ func TestRefreshWorkspaceCompute_ConflictRetries_ReturnsFinalGeneration(t *testi
 	require.NotNil(t, res)
 	assert.Equal(t, int64(5), res.RestartGeneration,
 		"each attempt re-derives from its own fresh read (4→5); the response is the generation that landed")
+}
+
+// 2026-12-27 e845e1d1: a refresh that would converge the workspace to a
+// default the namespace LimitRange refuses (a 4-CPU maximum vs a 2-CPU
+// max) is refused with a 422 before any write — never a rebuilt pod the
+// apiserver then refuses invisibly.
+func TestRefreshWorkspaceCompute_ExceedsNamespaceLimitRange_Refused422(t *testing.T) {
+	f := newDefaultsFixture(t, map[string]any{"workspace.defaultResources.cpu": "1.0", "workspace.defaultResources.cpuLimit": "4.0"})
+	f.svc.SetLimitRangeLister(func(context.Context, string) ([]corev1.LimitRange, error) {
+		return []corev1.LimitRange{{
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-defaults"},
+			Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+				Type: corev1.LimitTypeContainer,
+				Max:  corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+			}}},
+		}}, nil
+	})
+	ctx := context.Background()
+	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
+
+	_, err := f.svc.RefreshWorkspaceCompute(ctx, "user1", "ws-1")
+	var apiErr *apierrors.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, 422, apiErr.StatusCode())
+	assert.Equal(t, "workspace_resources_exceed_limits", apiErr.Code)
+	f.ws.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
 }

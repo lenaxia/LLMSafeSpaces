@@ -780,7 +780,7 @@ func TestTransitionBuildFailed_GuardLostRaceWritesNoKnownFailure(t *testing.T) {
 	t.Parallel()
 	svc, mock := newMockService(t)
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'failed'.*failure_class = 'build'.*WHERE id = \$3 AND status = 'dispatched'`).
+	mock.ExpectExec(`UPDATE image_factory_builds SET status = 'failed'.*failure_class = 'build'.*WHERE id = \$3 AND status = 'dispatched' AND verify_pending_since IS NULL`).
 		WithArgs("reason", "expl", "b-1").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
@@ -790,6 +790,31 @@ func TestTransitionBuildFailed_GuardLostRaceWritesNoKnownFailure(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, imagefactory.ErrBuildNotOpen)
 	require.NoError(t, mock.ExpectationsWereMet(), "a lost race must not write a known_failure row")
+}
+
+// MarkBuildVerifyPending (story S3b) is the model's Observe(succeeded):
+// one guarded UPDATE that sets verify_pending_since and schedules the
+// reconciler's retry, only from a plain dispatched row.
+func TestMarkBuildVerifyPending_GuardedAndSchedulesRetry(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	at := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	next := at.Add(30 * time.Second)
+	mock.ExpectExec(`UPDATE image_factory_builds SET verify_pending_since = \$1, next_poll_at = \$2\s+WHERE id = \$3 AND status = 'dispatched' AND verify_pending_since IS NULL`).
+		WithArgs(at, next, "b-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, svc.MarkBuildVerifyPending(context.Background(), "b-1", at, next))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMarkBuildVerifyPending_LostRaceIsErrBuildNotOpen(t *testing.T) {
+	t.Parallel()
+	svc, mock := newMockService(t)
+	mock.ExpectExec(`UPDATE image_factory_builds SET verify_pending_since`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	err := svc.MarkBuildVerifyPending(context.Background(), "b-1", time.Now(), time.Now())
+	assert.ErrorIs(t, err, imagefactory.ErrBuildNotOpen, "already verifying or terminal: another observer won")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestTransitionBuildFailedClass_NoKnownFailureRow(t *testing.T) {

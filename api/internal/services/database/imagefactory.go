@@ -995,7 +995,11 @@ func (s *Service) TransitionBuildSucceeded(ctx context.Context, buildID, configI
 // TransitionBuildFailed atomically marks a dispatched build failed with
 // class 'build' (the selection's fault), records the known failure, and
 // flips the config to rejected. Single tx — no partial state, and a lost
-// race writes no known_failure row.
+// race writes no known_failure row. A class-'build' failure is only ever
+// an observation of the backend, so it is also guarded on
+// verify_pending_since IS NULL: a row already `verifying` (the backend
+// reported success) accepts no further observation — the model's guarded
+// Observe — and can never gain a known_failure row.
 func (s *Service) TransitionBuildFailed(ctx context.Context, buildID, configID string, kf imagefactory.KnownFailure) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -1005,7 +1009,7 @@ func (s *Service) TransitionBuildFailed(ctx context.Context, buildID, configID s
 	res, err := tx.ExecContext(ctx,
 		`UPDATE image_factory_builds SET status = 'failed', failure_reason = $1, explanation = $2, finished_at = now(),
 		        failure_class = 'build', next_poll_at = NULL, verify_pending_since = NULL
-		  WHERE id = $3 AND status = 'dispatched'`,
+		  WHERE id = $3 AND status = 'dispatched' AND verify_pending_since IS NULL`,
 		kf.FailureReason, kf.Explanation, buildID)
 	if err != nil {
 		return fmt.Errorf("transition failed: update build: %w", err)
@@ -1060,6 +1064,27 @@ func (s *Service) TransitionBuildFailedClass(ctx context.Context, buildID, confi
 		return fmt.Errorf("transition failed (class): update config: %w", err)
 	}
 	return tx.Commit()
+}
+
+// MarkBuildVerifyPending is the model's Observe(succeeded) under the
+// verify gate (image-factory design §3.5 step 2, §7): a dispatched build
+// whose provider reported success enters `verifying` = status
+// 'dispatched' + verify_pending_since. next_poll_at schedules the
+// reconciler's retry of the verification, so a registry outage never
+// strands the row (it is claimed again at nextCheckAt; deadline_at still
+// bounds it). Guarded on status = 'dispatched' AND verify_pending_since IS
+// NULL: a row another observer already moved to verifying, or any
+// terminal row, matches nothing and imagefactory.ErrBuildNotOpen is
+// returned with no side effect.
+func (s *Service) MarkBuildVerifyPending(ctx context.Context, buildID string, at, nextCheckAt time.Time) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE image_factory_builds SET verify_pending_since = $1, next_poll_at = $2
+		  WHERE id = $3 AND status = 'dispatched' AND verify_pending_since IS NULL`,
+		at, nextCheckAt, buildID)
+	if err != nil {
+		return fmt.Errorf("mark build verify pending: %w", err)
+	}
+	return requireOneRow(res, "mark build verify pending")
 }
 
 // requireOneRow maps a guarded UPDATE's zero-rows result to ErrBuildNotOpen.
@@ -1130,6 +1155,31 @@ func (s *Service) ListStaleForeignBuilds(ctx context.Context, activeProvider str
 		return nil, fmt.Errorf("list stale foreign builds: %w", err)
 	}
 	return scanBuilds(rows, "list stale foreign builds")
+}
+
+// CountInFlightBuilds counts builds still in 'dispatched', across every
+// provider (the admin factory health view, image-factory design §8 S5).
+func (s *Service) CountInFlightBuilds(ctx context.Context) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM image_factory_builds WHERE status = 'dispatched'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count in-flight builds: %w", err)
+	}
+	return n, nil
+}
+
+// ListRecentBuilds returns up to limit builds, newest first (the admin
+// build view; it carries the admin-only columns, so its only caller is
+// an AdminGuard'd route).
+func (s *Service) ListRecentBuilds(ctx context.Context, limit int) ([]imagefactory.Build, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+buildColumns+` FROM image_factory_builds
+		  ORDER BY started_at DESC, id
+		  LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent builds: %w", err)
+	}
+	return scanBuilds(rows, "list recent builds")
 }
 
 func scanBuilds(rows *sql.Rows, op string) ([]imagefactory.Build, error) {

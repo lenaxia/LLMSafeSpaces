@@ -109,6 +109,19 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+
+  # 2026-12-27 57d76dfa: the controller publishes which harnesses it can
+  # build (ConfigMap llmsafespaces-controller-harnesses, read uncached —
+  # no list/watch). Same least-privilege shape as the pins grants:
+  # scoped get/update + unscoped create (create cannot be
+  # resourceNames-scoped). Guarded by helm/harness_capabilities_chart_test.go.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["llmsafespaces-controller-harnesses"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -421,6 +434,19 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # 2026-12-27: the workspace create/refresh LimitRange pre-check reads the
+  # namespace's LimitRanges (read-only) to refuse a spec the pod admission
+  # would refuse invisibly.
+  - apiGroups: [""]
+    resources: ["limitranges"]
+    verbs: ["get", "list"]
+  # 2026-12-27 57d76dfa: the API reads the controller's harness
+  # buildability verdicts to never offer or bind a harness the controller
+  # cannot build. Read-only, scoped to the one ConfigMap.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["llmsafespaces-controller-harnesses"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     # F1.3.6 caveat: standard k8s RBAC does not support resourceNames
@@ -479,6 +505,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ include "llmsafespaces.fullname" . }}-api-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "llmsafespaces.api.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Settings audit S5 / F10: the API checks at save time that
+# workspace.defaultStorageClass names an existing StorageClass (a typo
+# otherwise parks every create in Pending → Recovery). storageclasses are
+# cluster-scoped, so this is a ClusterRole regardless of rbac.scope; a
+# single named Get is all the check does, so the grant is get-only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
+  labels:
+    {{- include "llmsafespaces.api.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
+  labels:
+    {{- include "llmsafespaces.api.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "llmsafespaces.fullname" . }}-api-storageclass-reader
 subjects:
   - kind: ServiceAccount
     name: {{ include "llmsafespaces.api.serviceAccountName" . }}

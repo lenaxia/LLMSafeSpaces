@@ -79,13 +79,11 @@ files survive on the PVC, but in-flight agent turns do not. A workspace that sta
 guaranteed memory is not evicted for memory pressure (unless system daemons alone exhaust
 the node).
 
-The build-cache tmpfs at `/sandbox-cache` counts as memory usage: its pages are charged to
-the container's memory cgroup. Its size limit is `min(maximum memory ÷ 4, 8Gi)` (see
-[Storage → build cache](storage.md#the-build-cache-tmpfs-emptydir-1758-2420)). With the
-defaults (2Gi guaranteed / 16Gi maximum), the cache can hold 4Gi, so a full cache alone puts
-a workspace 2Gi above its guarantee. That is the first thing pressure eviction looks at.
-Raise the guarantee, or lower `controller.workspaceBuildCacheSizeLimit`, if Go-heavy
-workspaces get evicted on busy nodes.
+The Go build cache does not count as memory. It lives on the workspace PVC
+(`$HOME/.cache/go-build`) and agentd bounds its size (see
+[Storage → build cache](storage.md#the-build-cache-on-the-workspace-pvc)). Earlier releases
+put it on a memory-backed tmpfs, where a full cache could hold a workspace several GiB above
+its guarantee.
 
 Rules of thumb:
 
@@ -170,6 +168,6 @@ default maximum, creates fail with a 422 naming the setting until you save a lar
 
 ## Related
 
-- [Storage](storage.md): PVC sizing and the build-cache tmpfs
+- [Storage](storage.md): PVC sizing and the PVC-backed build cache
 - [Configuration](configuration.md): instance settings and Helm overrides
 - [Multi-tenant isolation](multi-tenant.md): per-tenant quotas, which sum **guaranteed** values

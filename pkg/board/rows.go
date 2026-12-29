@@ -300,7 +300,20 @@ type Task struct {
 	// "backpressure" (the pod's pressure latch, or the debounced board
 	// backpressure state's clear dwell — 2026-12-27). Empty when not
 	// waiting.
+	//
+	// 2026-12-28: a backlog row OUTSIDE the claimable set names the
+	// structural gate that excludes it instead of a cap it never reaches
+	// (the caps are consulted only for a row that is claimable now):
+	// "project_inactive", "project_paused", "epic_draft", "epic_paused",
+	// "epic_inactive" (completed/archived), "cooldown" (the row's own
+	// retry backoff), "slot_cooldown" (the project's throttle pause).
+	// See taskWaitingGate (pause.go).
 	WaitingOn string `json:"waiting_on,omitempty"`
+	// WaitingDetail (derived, informational) carries the numbers or the
+	// state behind WaitingOn, e.g. "per-user claim cap: 8 live claims
+	// of cap 8 (counted across all the owner's workspaces)". Empty when
+	// WaitingOn is empty or carries its own note (backpressure).
+	WaitingDetail string `json:"waiting_detail,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure   string    `json:"backpressure,omitempty"`
 	StageEnteredAt time.Time `json:"stage_entered_at"`
