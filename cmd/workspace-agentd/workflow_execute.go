@@ -1255,5 +1255,6 @@ func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool
 		return false
 	}
 	currentSessionShortIDs().forget(sessionID)
+	notifyOpencodeSessionDeleted()
 	return true
 }

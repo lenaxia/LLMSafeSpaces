@@ -214,6 +214,11 @@ type controlSocketServer struct {
 	// supervisor (same RW-PVC-view finding as diskRecover). Nil answers
 	// internal — never a silent no-op.
 	fsAudit fsAuditEngine
+	// ocStorage (tsk-rainy-gondola-exhales) runs the opencode data-dir
+	// report/GC in the uid-1000 supervisor (the RW view of the 0600
+	// db and snapshot repos). Nil answers internal — never a silent
+	// no-op.
+	ocStorage opencodeStorageEngine
 	// harnessStatus (S5, capability-typed like vitals): the non-opencode
 	// harness driver's parity snapshot — supervise-pi's state aggregator
 	// over the JSONL-RPC children. Served to the sidecar's poller
@@ -370,6 +375,10 @@ func (s *controlSocketServer) handleConn(conn net.Conn) {
 		writeJSON(conn, s.scriptExecControlMethod(connCtx, conn, req, req.Params))
 	case "fs_audit":
 		writeJSON(conn, s.fsAuditControlMethod(connCtx, conn, req))
+	case "storage_report":
+		writeJSON(conn, s.storageReportControlMethod(connCtx, conn, req))
+	case "storage_gc":
+		writeJSON(conn, s.storageGCControlMethod(connCtx, conn, req))
 	case "harness_status":
 		writeJSON(conn, s.harnessStatusMethod(req.ID))
 	case "agent_config_quarantine":
