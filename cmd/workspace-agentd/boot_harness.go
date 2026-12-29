@@ -661,7 +661,14 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 		// this push just bound.
 		opencodeCredentialWriteMu.Lock()
 		defer opencodeCredentialWriteMu.Unlock()
-		return oc.StageCredentials(ctx, staged)
+		err := oc.StageCredentials(ctx, staged)
+		// 2.x: the PUT above never reaches auth.json; re-merge the batch
+		// into the file so a superseded boot-time key does not linger
+		// (auth_store_resync.go).
+		if syncErr := syncAuthStoreFileAfterStage(getenv("HOME"), staged, agentdServerGeneration.Load()); syncErr != nil && lg != nil {
+			lg.Warn("credential stage: auth.json resync failed", zap.Error(syncErr))
+		}
+		return err
 	}
 }
 
