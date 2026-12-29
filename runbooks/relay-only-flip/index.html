@@ -2249,6 +2249,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#cluster-scope-installs-rbacscopecluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cluster-scope installs (rbac.scope=cluster)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Cluster-scope installs (rbac.scope=cluster)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#flip-procedure-for-an-existing-cluster-scope-install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flip procedure for an existing cluster-scope install
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-strict-mode-flip-m2-design-0061-4" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2446,7 +2474,7 @@ re-seal path — expect one staging pass per workspace).</p>
 uid-1000-readable path in a live post-flip pod (K1) — is proven by
 <code>local/us-72-rogue-agent-sweep.sh</code>, wired into the nightly AFTER the
 flip drill (it rides the drill's flipped-ON end state: relay on,
-namespaced scope, router up). The step SKIPs loudly until the sweep
+cluster scope, router up). The step SKIPs loudly until the sweep
 script merges (its vehicle is #1537); a SKIP row means the exit
 criterion is UNVERIFIED for that run, not passed.</p>
 <ul>
@@ -2469,6 +2497,123 @@ criterion is UNVERIFIED for that run, not passed.</p>
   first green run satisfies the criterion, a red run is the
   regression signal.</li>
 </ul>
+<h2 id="cluster-scope-installs-rbacscopecluster">Cluster-scope installs (<code>rbac.scope=cluster</code>)<a class="headerlink" href="#cluster-scope-installs-rbacscopecluster" title="Permanent link">&para;</a></h2>
+<p>Design 0058 §4.3 (the cluster-scope addendum): the controller never reads
+the <code>llm-relay</code> private-key Secret and never lists <code>llm-relay</code> Secrets —
+and that binds its informer cache too. Under <code>rbac.scope=cluster</code> +
+relay-only the chart renders the controller's Secret access NAMESPACED
+while every other informer stays cluster-wide (#469):</p>
+<table>
+<thead>
+<tr>
+<th>Controller Secret access</th>
+<th>Where</th>
+<th>Verbs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>workspace-lifecycle Role</td>
+<td>workspace namespace (<code>api.config.kubernetes.namespace</code>, default the release namespace)</td>
+<td>get/list/watch/create/update/patch/delete</td>
+</tr>
+<tr>
+<td>release-namespace Role (InferenceRelay fleet only)</td>
+<td>release namespace</td>
+<td>its existing token/VM-key grants</td>
+</tr>
+<tr>
+<td><code>llmsafespaces-controller-llm-relay</code> Role</td>
+<td><code>llm-relay</code></td>
+<td>create/update/delete (write-blind); get + update on <code>llm-relay-mint-key</code>; get on <code>llm-relay-hpke-pub</code> — never list/watch, never <code>llm-relay-hpke-key</code></td>
+</tr>
+<tr>
+<td><code>&lt;release&gt;-controller-cluster</code> ClusterRole</td>
+<td>cluster</td>
+<td><strong>no Secrets</strong> (pods, PVCs, events, serviceaccounts, configmaps, networkpolicies, the CRs only)</td>
+</tr>
+</tbody>
+</table>
+<p>The controller runs with <code>--secret-namespaces=&lt;the namespaced set above&gt;</code>
+(no <code>--watch-namespaces</code>), so its Secret informer lists exactly the
+namespaces its Roles grant. Fail-closed checks:</p>
+<ul>
+<li><strong>render:</strong> the <code>llm-relay-rbac.yaml</code> guard inspects the exact cluster
+  rules (<code>llmsafespaces.controller.clusterRules</code>) and fails on any rule
+  whose apiGroups include <code>""</code>/<code>"*"</code> and resources include
+  <code>secrets</code>/<code>"*"</code>; it also fails if the Secret-informer namespaces would
+  include the relay namespace (e.g. <code>controller.watchNamespaces</code>
+  containing <code>llm-relay</code>, or a workspace namespace of <code>llm-relay</code>);</li>
+<li><strong>startup:</strong> the controller refuses relay-only with a cluster-wide
+  Secret cache (no <code>--secret-namespaces</code>/<code>--watch-namespaces</code>), a <code>"*"</code>
+  in <code>--secret-namespaces</code>, or the relay namespace in the Secret cache.</li>
+</ul>
+<p>Operator-bound workspace namespaces (<code>controller.watchNamespaces</code>
+entries) are added to <code>--secret-namespaces</code>; they need their own Secret
+RoleBinding for the controller exactly as under namespace scope.</p>
+<h3 id="flip-procedure-for-an-existing-cluster-scope-install">Flip procedure for an existing cluster-scope install<a class="headerlink" href="#flip-procedure-for-an-existing-cluster-scope-install" title="Permanent link">&para;</a></h3>
+<p>Pre-checks:</p>
+<ol>
+<li>The chart version carries this change: <code>helm template</code> with
+   <code>rbac.scope=cluster</code> + <code>relayOnlyKeyDelivery.enabled=true</code> renders
+   (older charts fail with "requires rbac.scope=namespace").</li>
+<li>The workspace egress policy admits the router: workspace pods must
+   reach <code>llm-relay-router.llm-relay.svc.cluster.local:80</code> (the chart's
+   <code>llm-relay-router-allow-workspaces</code> ingress policy ships with the
+   flag; an operator-managed egress allowlist — e.g. a Cilium FQDN CNP
+   — must allow the <code>llm-relay</code> namespace / router Service too, or every
+   relayed request fails as <code>relay_unreachable</code>).</li>
+<li>The router image is pullable (<code>controller.inferenceRelay.router.image</code>,
+   default the release's ghcr image).</li>
+</ol>
+<p>Rollout:</p>
+<ol>
+<li>Remove the <code>relayOnlyKeyDelivery.enabled: false</code> pin (leave
+   <code>fallbackMode</code> at the chart default <code>migration</code> — not-ready staging
+   delivers the pre-flip raw key and counts
+   <code>relay_fallback_deliveries_total</code> instead of failing closed; strict
+   mode is a later, separate flip, "The strict-mode flip" below).</li>
+<li>Apply (<code>helm upgrade</code> / the GitOps reconcile). Expect: the
+   <code>llm-relay</code> namespace + router Deployment (2 replicas), a controller
+   rollout with the new args, an api rollout with the batch-builder env.</li>
+</ol>
+<p>Verify (in order; stop and roll back on any failure):</p>
+<ol>
+<li><code>kubectl -n llm-relay rollout status deploy/llm-relay-router</code> and
+   <code>kubectl -n &lt;release-ns&gt; rollout status deploy/&lt;release&gt;-controller</code>
+   both complete; the controller log has <code>secret cache confined</code> and
+   <strong>no</strong> <code>secrets is forbidden</code> lines.</li>
+<li>The controller's live args carry <code>--relay-only-key-delivery=true</code> and
+   <code>--secret-namespaces=…</code>, and no <code>--watch-namespaces</code> unless
+   <code>controller.watchNamespaces</code> is set deliberately (operator-bound
+   namespaces, above; the can-i script reports it as a NOTE, not a FAIL).</li>
+<li>The <code>auth can-i</code> matrix:
+   <code>CTX=&lt;ctx&gt; NS=&lt;release-ns&gt; RELEASE=&lt;release&gt; bash local/relay-only-cluster-scope-cani.sh</code>
+   — every row PASS (no Secret get/list/watch outside the allowed set,
+   cluster-wide non-Secret reads kept, impersonated reads of a foreign
+   Secret / <code>llm-relay-hpke-key</code> Forbidden). It creates and deletes one
+   throwaway namespace.</li>
+<li>Canary one workspace (the "Live-fleet canary" steps above):
+   suspend → activate, <code>CredentialsStaged=True</code>, <code>agent-config.json</code>
+   apiKey is a token and baseURL the router, zero raw-key bytes in the
+   pod (<code>local/us-72-rogue-agent-sweep.sh</code> is the reference sweep), one
+   chat turn through the router.</li>
+<li>Watch <code>relay_fallback_deliveries_total</code> and the
+   <code>llmsafespaces.llm-relay</code> alert group through the waves; a non-zero
+   fallback counter means a workspace still received its raw key
+   (migration mode) — investigate before strict.</li>
+</ol>
+<p>Rollback: re-add the pin (<code>relayOnlyKeyDelivery.enabled: false</code>) — the
+cluster grant regains its legacy Secret read and <code>--secret-namespaces</code>
+disappears in the same render; then the "Rollback" section above
+(namespace-termination budget included).</p>
+<p>Kind evidence: the nightly (<code>e2e-nightly.yml</code>) installs with
+<code>rbac.scope=cluster</code>, flips relay-only ON in the drill-shape step
+keeping cluster scope, runs the can-i matrix step, then the flip drill,
+the rogue-agent sweep and the migration rows in that posture. The
+envtest leg (<code>controller/secret_cache_scope_envtest_test.go</code>) applies
+the rendered RBAC to an RBAC-authorizing apiserver and proves the
+confined cache syncs while a cluster-wide Secret informer cannot.</p>
 <h2 id="the-strict-mode-flip-m2-design-0061-4">The strict-mode flip (M2, design 0061 §4)<a class="headerlink" href="#the-strict-mode-flip-m2-design-0061-4" title="Permanent link">&para;</a></h2>
 <p>Migration mode (the chart default since M2) delivers pre-flip raw keys when staging is not ready, counted per provider by <code>relay_fallback_deliveries_total</code> — the alert fires on ANY increase (10m window); every firing means the migration is still live. <strong>Flip to <code>relayOnlyKeyDelivery.fallbackMode: "strict"</code> only when BOTH hold:</strong></p>
 <ol>
@@ -2478,14 +2623,12 @@ criterion is UNVERIFIED for that run, not passed.</p>
 <p>After the flip, strict-mode detection rides <code>relay_degraded_batches_total</code> (the mode-independent series — a strict-mode staging death is a CRITICAL alert, not a silent mute). Rollback is the value back to <code>migration</code> — one helm upgrade, no re-flip machinery.</p>
 <h2 id="known-interactions">Known interactions<a class="headerlink" href="#known-interactions" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong><code>rbac.scope=cluster</code> installs</strong>: the flipped default renders the
-  <code>llm-relay</code> RBAC, which hard-fails the render under cluster scope
-  (the fail-loud guard in <code>helm/templates/llm-relay-rbac.yaml</code> — cluster
-  scope would grant cluster-wide Secret reads and defeat design 0058
-  §4.3's no-read guarantee). An existing cluster-scope install MUST
-  either pin <code>relayOnlyKeyDelivery.enabled=false</code> or migrate to
-  namespaced scope before its next <code>helm upgrade</code>. Fail-loud is the
-  right posture; this note is the operational half.</li>
+<li><strong><code>rbac.scope=cluster</code> installs</strong>: supported since tsk-inky-finch-masks
+  (see "Cluster-scope installs" above). Before that change the chart
+  refused relay-only + cluster scope at render and cluster-scope installs
+  had to pin <code>relayOnlyKeyDelivery.enabled=false</code>; a pin that is still in
+  place keeps working (it is the pre-flip posture) and is removed by the
+  procedure in that section.</li>
 <li><strong>Namespaced scope implies cache scoping (the migration's first
   exercise, nightly run 35872827066)</strong>: migrating
   <code>rbac.scope=cluster → namespace</code> deletes the ClusterRole/Binding —
@@ -2551,7 +2694,7 @@ criterion is UNVERIFIED for that run, not passed.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="September 24, 2026 21:05:38 UTC"><span class="timeago" datetime="2026-09-24T21:05:38+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="September 24, 2026 21:05:38 UTC">2026-09-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 29, 2026 15:54:43 UTC"><span class="timeago" datetime="2026-12-29T15:54:43+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 15:54:43 UTC">2026-12-29</span>
   </span>
 
     
