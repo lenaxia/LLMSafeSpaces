@@ -8,7 +8,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 193,089 distinct | 15 safety invariants + 8 transition-safety properties + 1 liveness property; 2 counterexample regressions (`NEG_EventWait*.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
+| `TurnLifecycle.tla` | 141,689 / 199,707 distinct (single-container / sidecar configs) | 8 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes; the sidecar config adds agentd-only restarts and the boot turn replay); 0081 as written and PR-3 as built fail some (recorded below); 3 counterexample regressions (`NEG_RestartUnobserved`, #2596; `NEG_BootReplayLiveTurn`, `NEG_BootReplayOwnLedger`) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `SessionIndexReconcile.tla` | 368,784 distinct (bound 480,000) | 2 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
@@ -22,6 +22,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropaga
 java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
+java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycleSidecar.cfg TurnLifecycle        # also NEG_BootReplayLiveTurn, NEG_BootReplayOwnLedger
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
@@ -67,6 +68,7 @@ machine-checked in CI:
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
   | `MC_TurnLifecycle` | 141,689 | 185,000 | 1,000 |
+  | `MC_TurnLifecycleSidecar` | 199,707 | 260,000 | 1,000 |
   | `MC_ImageBuildLifecycle_Poll` | 136,440 | 180,000 | 100 |
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
@@ -951,6 +953,7 @@ hold:
 | `OutcomeFidelity` | I-B1 | Every ended turn has exactly one outcome, and `empty_completion` occurs only with no content. In this model that holds by construction, because the outcome writers are the ledger and harness-record arms. The translation layers are `SessionTurnLifecycle`'s and PR-2's fixture table's job. |
 | `InputNeverSilentlyLost` | I-C1 | A projected, unanswered ask is always pending as `live` or `recovered`. |
 | `NoDoubleResume` | (added) | No turn is resumed twice: #1732 and the answer-resume never both fire. |
+| `ResumeOnlyCut` | (added) | A re-prompt only re-drives a cut turn (`aborted_system` or `interrupted_awaiting_input`): the sidecar boot replay never re-prompts a running turn. |
 | `RecoveredInputProgress` | L-C2 | Answering a recovered ask leads to its resume. With `NoDoubleResume`, that is exactly once. |
 | `AskBecomesAnswerable` | (added) | An open ask eventually becomes answerable (live in the registry, or recovered). |
 | `NoStuckBusy` | (added) | The session never stays BUSY with nothing running. |
@@ -1052,6 +1055,37 @@ at 0 again and its early spawn can reuse the PID. The cut turn then never gets
 `local/s4-failure-journeys-e2e.sh` is the same failure on the kind stack).
 `MC_TurnLifecycle`'s state count is unchanged, because with `"boot_id"` the action is
 the old `Restart`.
+
+**The sidecar topology: agentd restarts alone, and its boot replay (#2420 item 6).**
+In single-container mode agentd is the harness's parent, so every agentd death is a
+`Restart` and the model's `infraDue` surviving it is the boot turn replay
+(`startBootTurnReplay`) re-deriving the owed #1732 resume from the transcript. Sidecar
+mode never ran that pass (the GAP row of #2694's loop inventory), and it has a restart
+the single-container model cannot express: the agentd container restarts while the
+workspace container's harness keeps running. `AgentdRestart` (bounded by
+`MaxAgentdRestarts`, 0 in every single-container config) drops agentd's memory (the
+runtime arm's owed resume, the reaper's sightings, armed interrupts) and arms one
+`BootReplay`. The pass re-prompts the newest turn if its tail dangles (no assistant
+output persisted: only a cut or a running turn looks like that) and the user did not
+take over. A sidecar pod restart is `Restart` and `AgentdRestart` interleaved. Two
+defenses, each a constant with a negative:
+
+- `ReplayLiveGuard`: the pass skips a session the harness is running a turn for
+  (`bootReplayLiveTurns`). Without it a just-admitted turn reads as cut
+  (`NEG_BootReplayLiveTurn`).
+- `SharedLedger`: the pass fires through the runtime supervisor's ledger (the
+  in-process cooldown and, across processes, the `msg_resume_<instruction>` inbox
+  dedupe), keyed on the cut turn. Without it the pass and #1732 both re-prompt one cut
+  (`NEG_BootReplayOwnLedger`).
+
+The new invariant `ResumeOnlyCut` (every re-prompt re-drives a turn whose outcome is
+`aborted_system` or `interrupted_awaiting_input`) holds in both lane configs.
+`MC_TurnLifecycleSidecar.cfg` checks the sidecar topology with one harness restart
+(two take the run past the lane's wall-clock guard); `MC_TurnLifecycle`'s count is
+unchanged, because with `MaxAgentdRestarts = 0` neither new action is enabled.
+Honest boundary, as in single-container mode: a cut that persisted assistant output
+before it landed has no dangling tail, so without a refresh marker the pass does not
+re-derive its resume after an agentd restart; no property claims it does.
 
 ## ImageBuildLifecycle.tla — the image factory's provider-agnostic build lifecycle
 
@@ -1192,6 +1226,8 @@ property it pins).
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
+| `NEG_BootReplayLiveTurn` | `ResumeOnlyCut` | TurnLifecycle (sidecar): `ReplayLiveGuard = FALSE`: the boot pass without `bootReplayLiveTurns` | **AgentdRestart** (the sidecar container restarts; boot pass armed) → Prompt (turn 1 running, no output yet) → **BootReplay**: the live turn's dangling prompt reads as a cut and is re-prompted | in sidecar mode the harness outlives agentd; a running turn is not a cut (`turn_resume_boot_replay.go`) |
+| `NEG_BootReplayOwnLedger` | `NoDoubleResume` | TurnLifecycle (sidecar): `SharedLedger = FALSE`: the boot pass on its own supervisor / resume id | Prompt → ToolStart → **Restart** (pod restart) → **AgentdRestart** → Reconcile (turn 1 `aborted_system`, #1732 owes a resume) → **BootReplay** (re-prompt 1) → Finish → **InfraResume** (re-prompt 2) | the sidecar's boot replay rides the runtime supervisor (`turnResumeSup` in `sidecar_mode.go`): one cooldown, one `msg_resume_<id>` |
 
 ### `buildsvc` transition → model action
 

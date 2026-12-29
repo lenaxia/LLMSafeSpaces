@@ -152,6 +152,8 @@ func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
 		`.seam_routing.authority.routed`,
 		`pass K15 "legacy single-container PVC flipped to sidecar`,
 		`pass K15-rollback`,
+		`chmod 600 /platform/last-restart-reason.json`,
+		`pass K15-boot-replay`,
 	} {
 		require.Contains(t, src, want)
 	}

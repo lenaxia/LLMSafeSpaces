@@ -352,13 +352,15 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 
 	// The parity pin: BOTH opencode legs keep their #1732 supervisor
 	// wiring byte-for-byte.
-	require.Contains(t, src, "sup := newTurnResumeSupervisor(client)",
+	// The sidecar leg's supervisor is held too, so the boot_turn_replay
+	// table row shares the SAME instance (one ledger).
+	require.Contains(t, src, "turnResumeSup = newTurnResumeSupervisor(client)",
 		"the opencode SIDECAR turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
-	require.Contains(t, src, "deps.sseTracker.onTurnEvent = sup.Observe",
+	require.Contains(t, src, "deps.sseTracker.onTurnEvent = turnResumeSup.Observe",
 		"the opencode SIDECAR turn-resume leg must stay wired (parity: unchanged behavior)")
 	// TurnLifecycle.tla A1 (#2560 G1): both opencode legs skip a turn
 	// awaiting the user's input (delete the edge and the turn is resumed twice).
-	require.Contains(t, src, "sup.awaitingInput = sidecarAuthority.HasDurableAsk",
+	require.Contains(t, src, "turnResumeSup.awaitingInput = sidecarAuthority.HasDurableAsk",
 		"the SIDECAR leg must wire the awaiting-input skip (A1)")
 	mainSrc, err := os.ReadFile("main.go")
 	require.NoError(t, err)
