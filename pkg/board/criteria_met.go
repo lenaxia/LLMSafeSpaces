@@ -55,7 +55,7 @@ func (s *Service) SetCriteriaMet(ctx context.Context, actor Actor, taskID, short
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	// Grant guard, tier 1 — the persona seam. A row that is not held

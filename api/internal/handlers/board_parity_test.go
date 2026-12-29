@@ -932,7 +932,13 @@ func TestBoardParity_ExternalMCPColumn(t *testing.T) {
 	assert.True(t, res.IsError, "foreign row: %s", text)
 	assert.Contains(t, text, "API error 404")
 	assert.NotContains(t, text, "someone-else", "foreign owner identity never disclosed")
-	assert.NotContains(t, text, "suggestions", "foreign rows never carry did-you-mean suggestions")
+	assert.NotContains(t, text, `"suggestions":["`, "foreign rows never carry did-you-mean suggestions")
+	// PR #2644 finding: byte-identical to the engine's unscoped miss of
+	// the same ref (store.notFoundProject: item + the caller's ref, an empty
+	// suggestion list) — the foreign arm previously rendered its own
+	// distinct body.
+	assert.Contains(t, text, `{"error":"board: project \"prj-aaaa1111\" not found","suggestions":[]}`,
+		"a foreign board renders exactly the miss body")
 }
 
 // boardParityExtToolArgs maps a matrix action to its representative

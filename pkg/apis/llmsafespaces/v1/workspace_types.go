@@ -429,6 +429,15 @@ const (
 	// cause instead of a generic workspace_timeout. Flips False once a
 	// pod create succeeds.
 	WorkspaceConditionPodCreateFailed WorkspaceConditionType = "PodCreateFailed"
+	// WorkspaceConditionPodBuildFailed (2026-12-27 57d76dfa incident):
+	// True when the controller cannot BUILD the workspace pod with its
+	// own configuration — a deterministic configuration error such as a
+	// pi workspace on a controller without the agentd sidecar — carrying
+	// the error verbatim (Reason ConfigurationError). The workspace is
+	// parked (no recovery retries) until its spec or the controller
+	// configuration changes; the API returns the message as a 422.
+	// Flips False once a pod builds.
+	WorkspaceConditionPodBuildFailed WorkspaceConditionType = "PodBuildFailed"
 	// WorkspaceReasonBindNotPersisted (#2092): the DEGRADED reason on a
 	// True HarnessBindingPending condition — the workspace is not merely
 	// waiting for a choice; bind attempts are FAILING to persist because
@@ -566,6 +575,10 @@ const (
 	// reason and its warning-event reason (#760): consecutive failures
 	// crossed the class's exhaustion threshold.
 	ReasonRecoveryExhausted = "RecoveryExhausted"
+	// ReasonPodBuildConfigurationError is the PodBuildFailed condition's
+	// reason and its warning-event reason: the controller's configuration
+	// cannot build this workspace's pod.
+	ReasonPodBuildConfigurationError = "ConfigurationError"
 )
 
 // Epic 72 / design 0058 §4.6 condition reasons (US-72.3). CredentialStale

@@ -93,3 +93,29 @@ func (s *Service) SetUserSetting(ctx context.Context, userID, key string, value 
 	}
 	return nil
 }
+
+// UpgradeUntouchedInstanceSettingSQL is the guarded swap (exported for
+// the real-Postgres pin in api/migrations, which proves the
+// updated_at = created_at discriminator against the live trigger).
+const UpgradeUntouchedInstanceSettingSQL = `UPDATE instance_settings SET value = $3
+  WHERE key = $1 AND value = $2::jsonb AND updated_at = created_at`
+
+// UpgradeUntouchedInstanceSetting swaps a seed row still holding a
+// superseded default for the current one — only when the row has never
+// been written since its insert (updated_at = created_at: every
+// SetInstanceSetting on an existing row is an UPDATE, and
+// trg_instance_settings_updated_at bumps updated_at on it). An
+// operator's explicit value, including the old default written back
+// by hand, is never matched. jsonb equality is semantic, so the
+// stored formatting does not matter.
+func (s *Service) UpgradeUntouchedInstanceSetting(ctx context.Context, key string, from, to json.RawMessage) (bool, error) {
+	result, err := s.DB.ExecContext(ctx, UpgradeUntouchedInstanceSettingSQL, key, from, to)
+	if err != nil {
+		return false, fmt.Errorf("upgrade instance_setting %q: %w", key, err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

@@ -2175,6 +2175,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
@@ -2722,7 +2726,8 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())

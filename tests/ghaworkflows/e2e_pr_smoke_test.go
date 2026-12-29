@@ -157,3 +157,29 @@ func TestE2EPRSmoke_LaneShape(t *testing.T) {
 		t.Errorf("smoke token must be contents: read only, got %v", smoke.Permissions)
 	}
 }
+
+// TestE2EPRSmoke_HealthProbeIsTestShs pins that the smoke has no opencode
+// health probe of its own. Its verdict is local/test.sh's dual-stack
+// probe, the one #2521 fixed for opencode 2.x (GET /api/info JSON, V1
+// /global/health fallback). A second copy in the workflow could drift
+// back to "any 200", and 2.x answers a dead route with its SPA's 200.
+func TestE2EPRSmoke_HealthProbeIsTestShs(t *testing.T) {
+	raw := readFile(t, filepath.Join(repoRoot(t), ".github/workflows/e2e-pr-smoke.yml"))
+	for _, route := range []string{"/global/health", "/api/info", ":4096"} {
+		if strings.Contains(raw, route) {
+			t.Errorf("e2e-pr-smoke.yml mentions %q: the smoke must not probe opencode itself; local/test.sh's shared probe is the verdict", route)
+		}
+	}
+	smoke := loadWorkflow(t, ".github/workflows/e2e-pr-smoke.yml")
+	found := false
+	for _, job := range smoke.Jobs {
+		for _, s := range job.Steps {
+			if strings.TrimSpace(s.Run) == "bash local/test.sh" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the smoke must run `bash local/test.sh` verbatim (its health probe is the shared one)")
+	}
+}

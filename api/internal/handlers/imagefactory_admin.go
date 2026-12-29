@@ -43,6 +43,11 @@ type imageFactoryAdminStore interface {
 // AdminGuard (platform owner only).
 type ImageFactoryAdminHandler struct {
 	store imageFactoryAdminStore
+
+	// Health and build views (imagefactory_admin_health.go); nil until
+	// SetHealth.
+	health *ImageFactoryHealth
+	builds imageFactoryBuildViewStore
 }
 
 // NewImageFactoryAdminHandler constructs the handler.
