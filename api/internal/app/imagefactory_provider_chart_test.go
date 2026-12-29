@@ -178,6 +178,40 @@ imageFactory:
 	}
 }
 
+// Story S7: the optional baseMirror list survives the chart passthrough
+// and Viper (a list of maps — a registry host cannot be a Viper map key),
+// and a mirror outside the factory's registry fails boot like any other
+// invalid provider config.
+func TestImageFactoryChart_CodeBuildECRBaseMirror(t *testing.T) {
+	values := func(mirror string) string {
+		return `
+imageFactory:
+  provider: codebuild-ecr
+  providers:
+    codebuild-ecr:
+      region: us-west-2
+      projectName: llmsafespaces-imagefactory
+      repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/ws
+      contextBucket: llmsafespaces-imagefactory-contexts
+      baseMirror:
+        - upstream: ghcr.io/lenaxia/llmsafespaces/base
+          mirror: ` + mirror + `
+`
+	}
+	log, _ := logger.NewObserved()
+	sel, err := selectImageFactoryProvider(loadRendered(t, values("123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/base")), log)
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if sel.Provider == nil || sel.Provider.Name() != "codebuild-ecr" {
+		t.Fatalf("selection = %+v, want codebuild-ecr", sel)
+	}
+	_, err = selectImageFactoryProvider(loadRendered(t, values("210987654321.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/base")), log)
+	if err == nil || !strings.Contains(err.Error(), "baseMirror[0].mirror") {
+		t.Fatalf("select with a foreign mirror: %v, want a baseMirror boot error", err)
+	}
+}
+
 // Legacy-only values keep today's gate: no App credentials → builds
 // disabled (never a boot failure); with them → github-runner from the
 // legacy keys.
