@@ -674,6 +674,11 @@ Resume == /\ suspended
                 \* reaps every DeadLease; the hold is covered by the PG pins
                 \* TestResumeReconcile_ActiveEventWaitHoldsClaim / _EventWaitDeadHolder,
                 \* not by TLC. Splitting sessGone into the two facts is the follow-up.
+                \* The wake's dead-subscriber release (dead_subscriber.go: a provable
+                \* wake 404 / index miss clears the hold so the next Resume reaps) is
+                \* likewise unmodeled until the split; pinned by
+                \* TestDropDeadSubscriber_ReleasesEventWaitThenChainCheckReaps and
+                \* TestIntegrationBoardWakeDeadSubscriberReleasesEventWait.
                 /\ waitUntil' = [s \in Story |-> IF s \in reaped THEN 0 ELSE waitUntil[s]]
                 /\ escalated' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE escalated[s]]
                 /\ answered' = [s \in Story |-> IF s \in reaped THEN "none" ELSE answered[s]]

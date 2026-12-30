@@ -2582,7 +2582,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardSubWakeStore != nil {
 				wakeWorker := newBoardWakeWorker(boardWakeWorkerDeps{
 					Store:  boardSubWakeStore,
-					DB:     newBoardWakeDB(boardPool),
+					DB:     newBoardWakeDB(boardPool, boardSvc),
 					Sender: boardSender,
 					Logger: log,
 				})

@@ -220,7 +220,10 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- resumes the claim by prompting the SESSION. The discriminator is
 		  -- therefore the session itself: an event-waiting claim is held
 		  -- while its session still exists (not tombstoned) in the session index,
-		  -- and reaped (as before) once the session is gone.
+		  -- and reaped (as before) once the session is gone. When the index row
+		  -- outlives the harness session, the wake's provably-dead verdict
+		  -- clears wait_on (dead_subscriber.go), and the row then takes this
+		  -- arm's ordinary path on the next sweep.
 		  AND (t.wait_on IS DISTINCT FROM 'event'
 		       OR NOT EXISTS (SELECT 1 FROM session_index si
 		                      WHERE si.workspace_id = p.target_workspace_id::text

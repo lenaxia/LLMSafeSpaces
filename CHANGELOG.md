@@ -74,6 +74,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Five kind-backed failure journeys in e2e-nightly
+  (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
+  the error state the user sees:
+  - J1: a pod refused by the tenant-quota admission webhook (status
+    message plus the `PodCreateFailed` condition; `sessions/new` returns
+    422 `workspace_pod_refused`).
+  - J2: workspace-limit exceeded on create (429 `workspace quota
+    exceeded`, and the list does not grow).
+  - J3: an OOM kill mid-turn (the interrupted turn is marked failed in
+    the transcript; the workspace returns to Active and answers again).
+  - J4: a persistent provider 503 (`provider_error` with the upstream
+    text) and a hung provider (the user's abort ends the turn as
+    `aborted`).
+  - J5: cross-user actions (403 `workspace access denied`, no list leak,
+    the owner's workspace intact).
+  The nightly install now enables the tenant-quota pod webhook at
+  32768Mi per tenant.
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
   integration suite, including the CAS race pins
   (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
@@ -108,6 +125,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A dead wake subscriber releases its claims' event-waits** (#2699 review
+  residual). Since #2699 the stale-lease chain check holds an event-waiting
+  claim while its session has a `session_index` row. When that row outlived
+  the harness session, the wake's POST got a 404 and dropped the subscriber,
+  but `wait_on='event'` stayed set, so the claim and its worker slot were held
+  until `EventWaitMax` (24h). Now a provable dead verdict (a session-index miss
+  or a harness 404/410) clears the dead session's event-waits in the same
+  transaction as the edge drop (`board.Service.DropDeadSubscriber`, audited
+  `wait_cleared {cleared: subscriber_dead}`), and the next sweep's chain check
+  reaps the claim. Transient errors (5xx, transport errors, a phrase-registry
+  outage) keep the wait. A registry outage used to count as a dead verdict
+  and now takes the bounded retry. `boardPhraseLookupFor` now filters
+  `session_index.deleted_at IS NULL`, so a tombstoned phrase counts as a miss
+  before any POST.
 - **Session index, ghosts converge without the sidebar** (session anti-entropy
   S2, tsk-ember-nutmeg-covers): the convergence pass used to run only from the
   sidebar's `GET /sessions`, so a workspace nobody viewed never reaped its
