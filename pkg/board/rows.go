@@ -308,6 +308,11 @@ type Task struct {
 	// "epic_inactive" (completed/archived), "cooldown" (the row's own
 	// retry backoff), "slot_cooldown" (the project's throttle pause).
 	// See taskWaitingGate (pause.go).
+	//
+	// Design 0082 S3 (hierarchical policy only): "fair_share" — the owner
+	// is at its cap and the row's workspace or project is at or over its
+	// share while an eligible sibling is below; the detail names the next
+	// seat's recipient (fairShareWaiting, admitctl_share.go).
 	WaitingOn string `json:"waiting_on,omitempty"`
 	// WaitingDetail (derived, informational) carries the numbers or the
 	// state behind WaitingOn, e.g. "per-user claim cap: 8 live claims

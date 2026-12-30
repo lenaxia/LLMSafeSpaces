@@ -29,6 +29,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   000074). The setting is read on every decision, so both API replicas
   switch together.
 
+- **`hierarchical` board admission: fair share between workspaces and
+  projects (design 0082 S3).** A third `board.admissionPolicy` value. It is
+  `flat` plus fair share:
+  - every workspace and project with ready work gets at least one seat;
+  - a freed seat goes to whichever is furthest below its fair share
+    (workspaces weigh equally; a project weighs its `worker_slots`), not
+    back to the workspace that freed it;
+  - when there are more of them than seats, they take turns (the oldest
+    last admission goes first, migration 000075 `board_admission_last`);
+  - at the owner cap, a ready story whose workspace or project already has
+    its share reads `waiting_on: fair_share`, naming who gets the next seat.
+
+  The default stays `legacy`. A one-workspace, one-project owner sees the
+  same decisions as under `flat`.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed

@@ -140,7 +140,12 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // controller's per-decision policy flag. New key; admin UI schema cache
 // must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 25
+// Bumped to 26 (2026-12-30, design 0082 S3): board.admissionPolicy's
+// enum gained `hierarchical` (flat plus weighted fair share, floors and
+// round-robin); default unchanged (legacy). Admin UI schema cache must
+// refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 26
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -332,7 +337,7 @@ func InstanceSettings() []SettingDef {
 		// flat caps checked at each mint site; flat = one controller
 		// (owner lock, single census, the accounted coupling resume,
 		// gated re-admissions).
-		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). Fail-verdict bounces behave the same under both values. Read on every decision; takes effect immediately on both API replicas."},
+		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat", "hierarchical"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). hierarchical: flat plus fair share — every workspace and project with ready work gets at least one seat, and a freed seat goes to whichever is furthest below its fair share (round-robin when there are more of them than seats). Fail-verdict bounces behave the same under every value. Read on every decision; takes effect immediately on both API replicas."},
 	}
 }
 

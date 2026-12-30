@@ -1286,3 +1286,25 @@ func TestInstanceSettings_AutoSuspendDescriptionsAreTruthful(t *testing.T) {
 		t.Errorf("ttlDaysAfterSuspended description %q must state the pending-board-work hold", ttl)
 	}
 }
+
+// TestBoardAdmissionPolicyEnum pins board.admissionPolicy's vocabulary
+// (design 0082 §7): `hierarchical` (story S3) is selectable beside
+// legacy and flat, and the default stays legacy.
+func TestBoardAdmissionPolicyEnum(t *testing.T) {
+	def, ok := InstanceSettingIndex()["board.admissionPolicy"]
+	if !ok {
+		t.Fatal("board.admissionPolicy missing from InstanceSettings")
+	}
+	if !reflect.DeepEqual(def.Enum, []string{"legacy", "flat", "hierarchical"}) {
+		t.Errorf("board.admissionPolicy enum = %v, want [legacy flat hierarchical]", def.Enum)
+	}
+	if def.Default != "legacy" {
+		t.Errorf("board.admissionPolicy default = %v, want legacy (unchanged)", def.Default)
+	}
+	if err := Validate(def, "hierarchical"); err != nil {
+		t.Errorf("hierarchical rejected: %v", err)
+	}
+	if err := Validate(def, "fair"); err == nil {
+		t.Error("an unknown policy must be rejected")
+	}
+}

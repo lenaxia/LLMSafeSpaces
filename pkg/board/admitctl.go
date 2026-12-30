@@ -34,11 +34,12 @@ package board
 // they pass ordinary admission. The dead-implementer fallback is not
 // built.
 //
-// Deliberate S2 limits (each the named later story's scope, design §11):
-// the drive's pick stays the epic min-vft order across the owner's
-// projects (fair-share pick, floors and round-robin are S3); there is no
-// reserve class (S4a); the census has no pause term and resume (M6) is
-// not re-admitted (S2b).
+// Deliberate limits (each the named later story's scope, design §11):
+// under `flat` the drive's pick stays the epic min-vft order across the
+// owner's projects; `hierarchical` replaces it with the fair-share pick,
+// floors and round-robin (S3, admitctl_share.go); there is no reserve
+// class (S4a); the census has no pause term and resume (M6) is not
+// re-admitted (S2b).
 
 import (
 	"context"
@@ -66,6 +67,12 @@ const (
 	// continuation (M7)
 	// and gated re-admissions.
 	AdmissionPolicyFlat AdmissionPolicy = "flat"
+	// AdmissionPolicyHierarchical is `flat` plus weighted fair share
+	// over owner → workspace → project: every child with ready work gets
+	// a floor seat, a freed seat goes to the child furthest below its
+	// share, round-robin when the floors oversubscribe (design 0082 §4.4,
+	// story S3; admitctl_share.go).
+	AdmissionPolicyHierarchical AdmissionPolicy = "hierarchical"
 )
 
 // AdmissionPolicySettingKey is the instance setting the policy is read
@@ -86,8 +93,9 @@ func WithAdmissionPolicySource(src AdmissionPolicySource) Option {
 // ParseAdmissionPolicy maps a stored value onto a policy; anything that
 // is not a known non-legacy value reads `legacy` (the safe direction).
 func ParseAdmissionPolicy(v string) AdmissionPolicy {
-	if AdmissionPolicy(strings.TrimSpace(v)) == AdmissionPolicyFlat {
-		return AdmissionPolicyFlat
+	switch p := AdmissionPolicy(strings.TrimSpace(v)); p {
+	case AdmissionPolicyFlat, AdmissionPolicyHierarchical:
+		return p
 	}
 	return AdmissionPolicyLegacy
 }
@@ -100,8 +108,17 @@ func (s *Service) AdmissionPolicy(ctx context.Context) AdmissionPolicy {
 	return ParseAdmissionPolicy(s.policySrc(ctx))
 }
 
+// flatAdmission reports whether the controller decides (`flat` or
+// `hierarchical`: hierarchical is flat plus the fair-share pick).
 func (s *Service) flatAdmission(ctx context.Context) bool {
-	return s.AdmissionPolicy(ctx) == AdmissionPolicyFlat
+	p := s.AdmissionPolicy(ctx)
+	return p == AdmissionPolicyFlat || p == AdmissionPolicyHierarchical
+}
+
+// hierarchicalAdmission reports whether the fair-share pick, floors and
+// round-robin apply (design 0082 S3).
+func (s *Service) hierarchicalAdmission(ctx context.Context) bool {
+	return s.AdmissionPolicy(ctx) == AdmissionPolicyHierarchical
 }
 
 // --- Seat classes ------------------------------------------------------------
@@ -402,16 +419,6 @@ func (k *ownerCensus) project(id string) *projectSeats {
 	return nil
 }
 
-func (k *ownerCensus) workspaceInUse(ws string) int {
-	n := 0
-	for _, p := range k.Projects {
-		if p.WorkspaceID == ws {
-			n += p.InUse
-		}
-	}
-	return n
-}
-
 const ownerCensusProjectsSQL = `
 	SELECT p.id::text, COALESCE(p.target_workspace_id::text, ''), p.worker_slots,
 	  (p.status = 'active' AND NOT p.paused AND p.target_workspace_id IS NOT NULL
@@ -556,6 +563,10 @@ type admitRequest struct {
 	Physical *physicalVerdict
 	// Census is a census already read under the held lock (the drive).
 	Census *ownerCensus
+	// Tree is the hierarchical drive's share tree (built from Census with
+	// the pick's own eligibility); non-nil arms the drive's fairness belt
+	// (redundant by construction: pick never chooses an unfair target).
+	Tree *shareTree
 }
 
 type admitDecision struct {
@@ -632,6 +643,11 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 			return s.deny(dec, levelFairShare, sib), nil
 		}
 	}
+	if r.Origin == admitOriginDrive && r.Tree != nil {
+		if sib := r.Tree.unfair(ps); sib != "" {
+			return s.deny(dec, levelFairShare, sib), nil
+		}
+	}
 	if fleetFull && (r.Origin == admitOriginPendingExit || r.Origin == admitOriginRetraction) {
 		// §4.4.4 / should-fix 3: the returning sites never reach
 		// claimInProject, so Admit runs the 12-21 eviction inline,
@@ -647,6 +663,14 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 			return s.deny(dec, levelFleet, "workspace fleet full and every seat-holding worker is under a concurrent write — retry"), nil
 		}
 		dec.Evicted, dec.EvtEvt = v, evt
+	}
+	// The round-robin cursor (S3): the sites that mint inside the caller's
+	// transaction stamp here; the drive stamps after its grant, so an
+	// escalation (not an admission) never moves the cursor.
+	if r.Origin != admitOriginDrive && s.hierarchicalAdmission(ctx) {
+		if err := stampLastAdmittedTx(ctx, tx, r.Owner, ps.WorkspaceID, ps.ProjectID); err != nil {
+			return admitDecision{}, err
+		}
 	}
 	dec.Allow = true
 	return dec, nil
@@ -692,154 +716,6 @@ func short8(id string) string {
 	return id
 }
 
-// --- Shares (the narrow fairness belt, MF-1) ---------------------------------
-
-type allocChild struct {
-	id     string
-	demand int
-	weight float64
-}
-
-// allocShares is design §4.4.1's weighted max-min with floors: every
-// child with demand gets one seat, the rest water-fills by weight capped
-// at demand. ok=false is OVERSUBSCRIBED (more active children than seats).
-func allocShares(capacity float64, kids []allocChild) (map[string]float64, bool) {
-	s := map[string]float64{}
-	var active []allocChild
-	for _, c := range kids {
-		if c.demand > 0 {
-			active = append(active, c)
-		}
-	}
-	if len(active) == 0 {
-		return s, true
-	}
-	if capacity < float64(len(active)) {
-		return nil, false
-	}
-	for _, c := range active {
-		s[c.id] = 1
-	}
-	remaining := capacity - float64(len(active))
-	for iter := 0; iter <= len(active); iter++ {
-		var unsat []allocChild
-		wsum := 0.0
-		for _, c := range active {
-			if s[c.id] < float64(c.demand) {
-				unsat = append(unsat, c)
-				wsum += c.weight
-			}
-		}
-		if remaining <= 1e-9 || len(unsat) == 0 || wsum <= 0 {
-			break
-		}
-		r := remaining
-		for _, c := range unsat {
-			give := r * c.weight / wsum
-			if room := float64(c.demand) - s[c.id]; give > room {
-				give = room
-			}
-			s[c.id] += give
-			remaining -= give
-		}
-	}
-	return s, true
-}
-
-// unfairSibling is unfair() (design §4.4.4, MF-1): the target is refused
-// only when, at some level on its path (owner → workspace → project), it
-// is at or over its share while an eligible sibling is below its own.
-// It returns the sibling it would starve ("" = fair). Sibling physical
-// gates are not consulted (their verdicts are not cached at this site);
-// a gated sibling is treated as eligible, the conservative direction for
-// the sibling.
-func unfairSibling(k *ownerCensus, target *projectSeats, ownerCap int) string {
-	byWS := map[string][]*projectSeats{}
-	var wsIDs []string
-	for _, p := range k.Projects {
-		if p.WorkspaceID == "" {
-			continue
-		}
-		if _, ok := byWS[p.WorkspaceID]; !ok {
-			wsIDs = append(wsIDs, p.WorkspaceID)
-		}
-		byWS[p.WorkspaceID] = append(byWS[p.WorkspaceID], p)
-	}
-	sort.Strings(wsIDs)
-	wsDemand := func(ws string) int {
-		d := 0
-		for _, p := range byWS[ws] {
-			d += p.demand()
-		}
-		return d
-	}
-	wsEligible := func(ws string) bool {
-		for _, p := range byWS[ws] {
-			if p.eligible() {
-				return true
-			}
-		}
-		return false
-	}
-	// Owner level: children are workspaces (weight 1).
-	var kids []allocChild
-	for _, ws := range wsIDs {
-		kids = append(kids, allocChild{id: ws, demand: wsDemand(ws), weight: 1})
-	}
-	shares, ok := allocShares(float64(ownerCap), kids)
-	tws := target.WorkspaceID
-	if sib := starvedSibling(tws, k.workspaceInUse(tws), shares, ok, wsIDs, k.workspaceInUse, wsEligible); sib != "" {
-		return fmt.Sprintf("workspace %s is at or over its share while workspace %s is below its own (next seat → %s)", short8(tws), short8(sib), short8(sib))
-	}
-	// Workspace level: children are the workspace's projects (weight
-	// worker_slots), capacity the workspace's share.
-	wsCap := 1.0
-	if ok {
-		wsCap = shares[tws]
-	}
-	var pkids []allocChild
-	var pIDs []string
-	inUse := map[string]int{}
-	elig := map[string]bool{}
-	for _, p := range byWS[tws] {
-		pkids = append(pkids, allocChild{id: p.ProjectID, demand: p.demand(), weight: float64(p.WorkerSlots)})
-		pIDs = append(pIDs, p.ProjectID)
-		inUse[p.ProjectID] = p.InUse
-		elig[p.ProjectID] = p.eligible()
-	}
-	pshares, pok := allocShares(wsCap, pkids)
-	if sib := starvedSibling(target.ProjectID, target.InUse, pshares, pok, pIDs,
-		func(id string) int { return inUse[id] }, func(id string) bool { return elig[id] }); sib != "" {
-		return fmt.Sprintf("project %s is at or over its share while project %s is below its own (next seat → %s)", short8(target.ProjectID), short8(sib), short8(sib))
-	}
-	return ""
-}
-
-func starvedSibling(c string, cInUse int, shares map[string]float64, ok bool, ids []string,
-	inUse func(string) int, eligible func(string) bool) string {
-	atOrOver := func(id string, n int) bool {
-		if !ok {
-			return n >= 1
-		}
-		return float64(n) >= shares[id]-1e-9
-	}
-	below := func(id string) bool {
-		if !ok {
-			return inUse(id) == 0
-		}
-		return float64(inUse(id)) < shares[id]-1e-9
-	}
-	if !atOrOver(c, cInUse) {
-		return ""
-	}
-	for _, d := range ids {
-		if d != c && eligible(d) && below(d) {
-			return d
-		}
-	}
-	return ""
-}
-
 // --- The drive ---------------------------------------------------------------
 
 // DriveOwner runs the owner-keyed drive (design §4.4.4) for one owner
@@ -883,6 +759,9 @@ func (s *Service) dispatchDriveFlat(ctx context.Context) (int, error) {
 	owners, err := s.driveOwners(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if s.hierarchicalAdmission(ctx) {
+		owners = s.sortOwnersByLastAdmitted(ctx, owners)
 	}
 	const maxClaimsPerSweep = 64
 	granted := 0
@@ -1042,8 +921,24 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 		return driveStep{}, err
 	}
 
+	hier := s.hierarchicalAdmission(ctx)
 	var projectID string
-	if err := tx.QueryRow(ctx, pickProjectSQL, owner, restrictWS, st.excludedList(), st.closedWS).Scan(&projectID); err != nil {
+	var tree *shareTree
+	if hier {
+		// S3: the fair-share pick (admitctl_share.go).
+		var locked bool
+		projectID, tree, locked, err = s.pickHierarchicalTx(ctx, tx, k, restrictWS, st)
+		if err != nil {
+			return driveStep{}, err
+		}
+		if projectID == "" {
+			return driveStep{status: "none"}, tx.Commit(ctx)
+		}
+		if !locked {
+			st.excluded[projectID] = true
+			return driveStep{status: "skip"}, nil
+		}
+	} else if err := tx.QueryRow(ctx, pickProjectSQL, owner, restrictWS, st.excludedList(), st.closedWS).Scan(&projectID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return driveStep{status: "none"}, tx.Commit(ctx)
 		}
@@ -1062,7 +957,7 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 	phys := st.phys[ps.WorkspaceID]
 	dec, err := s.admitTx(ctx, tx, admitRequest{
 		Owner: owner, ProjectID: projectID, Class: ClaimAdmitted, Origin: admitOriginDrive,
-		Lock: admitLockHeld, Physical: &phys, Census: k,
+		Lock: admitLockHeld, Physical: &phys, Census: k, Tree: tree,
 	})
 	if err != nil {
 		return driveStep{}, err
@@ -1107,6 +1002,13 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 		return driveStep{status: "skip"}, nil
 	case "escalated":
 		return driveStep{status: "escalated", claim: r.claim}, nil // committed inside
+	}
+	if hier {
+		if err := stampLastAdmittedTx(ctx, tx, owner, ps.WorkspaceID, projectID); err != nil {
+			return driveStep{}, err
+		}
+	}
+	switch r.status {
 	case "regranted":
 		if err := s.commitPublishing(ctx, tx, r.events...); err != nil {
 			return driveStep{}, err
