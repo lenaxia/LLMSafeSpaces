@@ -896,6 +896,10 @@ const (
 	sessionBulkErrNotFound     = "not_found"           // resolve miss, platform 404, or (delete) absence
 	sessionBulkErrInternal     = "internal_error"      // transport/5xx — honest, never a fabricated miss
 	sessionBulkErrSelfDelete   = "self_delete_refused" // the caller's own current session (delete bulk)
+	// the workspace orchestrator without a decision (deterministic: a
+	// retry never converges; use delete_session / session_archive with
+	// successor or replace="fresh").
+	sessionBulkErrOrchestrator = "orchestrator_needs_decision"
 )
 
 // sessionBulkItemError is one failed item's error: the class code plus
@@ -1074,6 +1078,10 @@ func mcpSessionArchiveBulk(ctx context.Context, password string, refs []any, arc
 						suggest.clause(resolved))))
 				continue
 			}
+			if isOrchestratorNeedsDecision(werr) {
+				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("archive", werr)))
+				continue
+			}
 			// Transient class: the item's own internal_error row —
 			// never a fabricated miss (a retry converges).
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,
@@ -1156,6 +1164,10 @@ func mcpDeleteSessionBulk(ctx context.Context, password string, refs []any, inje
 				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrNotFound,
 					fmt.Sprintf("failed to delete session: %v%s", werr,
 						suggest.clause(resolved))))
+				continue
+			}
+			if isOrchestratorNeedsDecision(werr) {
+				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("delete", werr)))
 				continue
 			}
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,

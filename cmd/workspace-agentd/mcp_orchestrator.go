@@ -11,10 +11,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
 
@@ -83,4 +86,19 @@ func dispatchOrchestratorTool(ctx context.Context, password, name string, args m
 		return out, true, err
 	}
 	return "", false, nil
+}
+
+// isOrchestratorNeedsDecision reports the platform's deterministic 409
+// orchestrator_delete_needs_decision refusal.
+func isOrchestratorNeedsDecision(err error) bool {
+	var se *agent.HTTPStatusError
+	return errors.As(err, &se) && se.Status == http.StatusConflict &&
+		strings.Contains(se.Body, "orchestrator_delete_needs_decision")
+}
+
+// orchestratorBulkRefusal is the bulk item's message for that refusal: the
+// bulk tools carry no per-item decision, so it names the single tool.
+func orchestratorBulkRefusal(verb string, err error) string {
+	return fmt.Sprintf("this session is the workspace orchestrator and was not %sd: a retry never converges — use the single %s tool with successor=<session> or replace=\"fresh\" (%v)",
+		verb, map[string]string{"delete": "delete_session", "archive": "session_archive"}[verb], err)
 }

@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,4 +92,47 @@ func TestMCPSessionOrchestratorTools_RelayTheCaller(t *testing.T) {
 
 	_, err = mcpSessionSetOrchestrator(context.Background(), mcpTestPassword, "  ", "", "ses-me")
 	require.Error(t, err)
+}
+
+// TestMCPBulkDelete_OrchestratorRefusalIsNotTransient — the bulk twins
+// carry no decision, so the platform's deterministic 409 renders as its
+// own item class, never the retry-converges internal_error.
+func TestMCPBulkDelete_OrchestratorRefusalIsNotTransient(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), `"sessionID":"ses-orch"`) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"orchestrator_delete_needs_decision"}`))
+			return
+		}
+		if r.URL.Path == "/internal/v1/session-archived" {
+			_, _ = w.Write([]byte(`{"archived":["ses-plain"]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer api.Close()
+	setupPodSessionEnv(t, api)
+
+	for name, run := range map[string]func() (string, error){
+		"delete": func() (string, error) {
+			return mcpDeleteSessionBulk(context.Background(), mcpTestPassword, []any{"ses-orch", "ses-plain"}, "ses-other")
+		},
+		"archive": func() (string, error) {
+			return mcpSessionArchiveBulk(context.Background(), mcpTestPassword, []any{"ses-orch", "ses-plain"}, true)
+		},
+	} {
+		out, err := run()
+		require.NoError(t, err, name)
+		var res struct {
+			Results []map[string]any `json:"results"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &res), name)
+		require.Len(t, res.Results, 2, name)
+		assert.Equal(t, "failed", res.Results[0]["status"], name)
+		itemErr, _ := res.Results[0]["error"].(map[string]any)
+		assert.Equal(t, sessionBulkErrOrchestrator, itemErr["code"], name)
+		assert.Contains(t, itemErr["detail"], "successor", name)
+		assert.Equal(t, "done", res.Results[1]["status"], name)
+	}
 }

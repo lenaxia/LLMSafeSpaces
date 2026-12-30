@@ -131,7 +131,6 @@ func TestIntegration_Orchestrator_EligibilityAndBackfillCandidate(t *testing.T) 
 	cand, err = f.store.MostRecentEligible(f.ctx, f.ws)
 	require.NoError(t, err)
 	assert.Equal(t, "ses_old", cand)
-
 	for sid, want := range map[string]string{
 		"ses_recent":   "",
 		"ses_manual":   "",
@@ -150,6 +149,64 @@ func TestIntegration_Orchestrator_EligibilityAndBackfillCandidate(t *testing.T) 
 	id, err := f.store.ResolveSession(f.ctx, f.ws, "short-ses_recent")
 	require.NoError(t, err)
 	assert.Equal(t, "ses_recent", id)
+}
+
+func TestIntegration_Orchestrator_BackfillFallbackIsMostRecentWhenNothingActiveToday(t *testing.T) {
+	f := newPG(t, true)
+	now := time.Now().UTC()
+	f.seed(t, "ses_stale_heavy", "", false, now.Add(-72*time.Hour))
+	f.seed(t, "ses_stale_recent", "", false, now.Add(-30*time.Hour))
+	_, err := f.h.Pool().Exec(f.ctx, `UPDATE session_index SET message_count = 900 WHERE workspace_id = $1 AND session_id = 'ses_stale_heavy'`, f.ws)
+	require.NoError(t, err)
+	cand, err := f.store.MostRecentEligible(f.ctx, f.ws)
+	require.NoError(t, err)
+	assert.Equal(t, "ses_stale_recent", cand, "with nothing active in 24h, recency decides, not history")
+}
+
+func TestIntegration_Orchestrator_TombstonedPointerHealsThroughTheRealStore(t *testing.T) {
+	f := newPG(t, true)
+	f.seed(t, "ses_orch", "", false, time.Now().UTC())
+	ok, _, err := f.store.CAS(f.ctx, f.ws, orchestrator.Unset, orchestrator.SessionPointer("ses_orch"), orchestrator.NoteDesignated)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	short, err := f.store.ShortIDOf(f.ctx, f.ws, "ses_orch")
+	require.NoError(t, err)
+	assert.Equal(t, "short-ses_orch", short)
+
+	tomb, err := f.store.IsTombstoned(f.ctx, f.ws, "ses_orch")
+	require.NoError(t, err)
+	assert.False(t, tomb)
+	provisioned := 0
+	svc := orchestrator.New(f.store, func(context.Context, string) (string, error) {
+		provisioned++
+		return "ses_fresh", nil
+	}, nil)
+	out, err := svc.Converge(f.ctx, f.ws)
+	require.NoError(t, err)
+	assert.Equal(t, orchestrator.OutcomeNoop, out, "a live pointer is left alone")
+
+	// The S4 delete commit point: tombstone the session, remove its row.
+	_, err = f.h.Pool().Exec(f.ctx, `INSERT INTO session_tombstones (workspace_id, session_id) VALUES ($1, 'ses_orch')`, f.ws)
+	require.NoError(t, err)
+	_, err = f.h.Pool().Exec(f.ctx, `DELETE FROM session_index WHERE workspace_id = $1 AND session_id = 'ses_orch'`, f.ws)
+	require.NoError(t, err)
+	tomb, err = f.store.IsTombstoned(f.ctx, f.ws, "ses_orch")
+	require.NoError(t, err)
+	assert.True(t, tomb)
+	other, err := f.store.IsTombstoned(f.ctx, uuid.New().String(), "ses_orch")
+	require.NoError(t, err)
+	assert.False(t, other, "the tombstone lookup is workspace-scoped")
+
+	out, err = svc.Converge(f.ctx, f.ws)
+	require.NoError(t, err)
+	assert.Equal(t, orchestrator.OutcomeHealing, out)
+	assert.Equal(t, 1, provisioned)
+	st, err := f.store.Get(f.ctx, f.ws)
+	require.NoError(t, err)
+	assert.Equal(t, "ses_fresh", st.Pointer.SessionID())
+	assert.Equal(t, orchestrator.NoteHealed, st.Note)
+
 }
 
 func TestIntegration_Orchestrator_BackfillDesignatesUnderOrchestratorRole(t *testing.T) {

@@ -208,7 +208,7 @@ func (s *Store) MostRecentEligible(ctx context.Context, workspaceID string) (str
 		`SELECT si.session_id FROM session_index si
 		  WHERE `+eligibleWhere+`
 		  ORDER BY (si.last_message_at >= now() - interval '24 hours') DESC NULLS LAST,
-		           si.message_count DESC,
+		           CASE WHEN si.last_message_at >= now() - interval '24 hours' THEN si.message_count END DESC NULLS LAST,
 		           si.last_message_at DESC NULLS LAST, si.created_at DESC NULLS LAST, si.session_id
 		  LIMIT 1`, workspaceID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
