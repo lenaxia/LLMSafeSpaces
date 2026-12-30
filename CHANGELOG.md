@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Board reads name who holds the seats** (design 0082 S1). A backlog
+  story's read gains `waiting_reasons`: every gate that blocks it, not only
+  the first (draft epic, full project, owner cap, instance cap, workspace
+  fleet, memory guard), with the holders named, e.g. `owner at 12/12:
+  091fa3f6 ×11, aacdc929 ×1`. A story in a full project now says so
+  (`project_slots`). `waiting_on` and `waiting_detail` are unchanged.
+- **Board starvation metrics and alert.** `llmsafespaces_board_claims_in_flight`
+  (live claims by owner, workspace and project) and
+  `llmsafespaces_board_ready_starved_stories` (ready stories waiting over
+  15 min while their own project has free slots). The alert
+  `LLMSafeSpacesBoardReadyStoryStarved` fires after 5 more minutes.
+- **`monitoring.vmServiceScrape.api.enabled`**: a VictoriaMetrics-native
+  scrape of the API for clusters without the `monitoring.coreos.com` CRDs.
+  Off by default.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed
@@ -52,20 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Board reads name who holds the seats** (design 0082 S1). A backlog
-  story's read gains `waiting_reasons`: every gate that blocks it, not only
-  the first (draft epic, full project, owner cap, instance cap, workspace
-  fleet, memory guard), with the holders named, e.g. `owner at 12/12:
-  091fa3f6 ×11, aacdc929 ×1`. A story in a full project now says so
-  (`project_slots`). `waiting_on` and `waiting_detail` are unchanged.
-- **Board starvation metrics and alert.** `llmsafespaces_board_claims_in_flight`
-  (live claims by owner, workspace and project) and
-  `llmsafespaces_board_ready_starved_stories` (ready stories waiting over
-  15 min while their own project has free slots). The alert
-  `LLMSafeSpacesBoardReadyStoryStarved` fires after 5 more minutes.
-- **`monitoring.vmServiceScrape.api.enabled`**: a VictoriaMetrics-native
-  scrape of the API for clusters without the `monitoring.coreos.com` CRDs.
-  Off by default.
 - Five kind-backed failure journeys in e2e-nightly
   (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
   the error state the user sees:
