@@ -121,6 +121,20 @@ fi
 ok "AC-1 PASS"
 
 # -----------------------------------------------------------------------------
+# The mock OpenAI-compatible upstream deploys HERE — before AC-1b — so the
+# three registry rows (AC-1b/1c/1d) share one live catalog. It originally
+# lived in the AC-1d section; the 2026-12-25 nightly triage (runs
+# 51384336140/51625545452) moved it up when AC-1b's stub moved to the
+# reachable-catalog shape (the #1575 port, below).
+#
+# #1541 property preserved: this step still creates the mock-llm Service
+# the epic-72 drill depends on — the apply moved earlier WITHIN this step,
+# not out of it.
+# -----------------------------------------------------------------------------
+deploy_mock_llm
+ok "mock-llm upstream deployed (shared live catalog for AC-1b/1c/1d)"
+
+# -----------------------------------------------------------------------------
 # AC-1b — llm-provider credential bound before first Active → the model
 #         REGISTRY admits the provider's model (the #1300 contract)
 #
@@ -129,22 +143,40 @@ ok "AC-1 PASS"
 # model.available() — the registry SessionRunnerModel.resolve searches —
 # admitted NOTHING, because the OPENCODE_CONFIG file never feeds the V2
 # catalog. This row pins the real contract end-to-end:
-#   1. create a user provider credential (openai_compatible stub),
+#   1. create a user provider credential (openai_compatible stub) whose
+#      live catalog vouches for the allowlisted id,
 #   2. bind it BEFORE the pod exists (same cold-create shape as AC-1),
 #   3. assert the XDG registry-layer COPY the supervisor installs and
 #      keeps writable (the post-1d0e5be1/#1310 mechanism: opencode writes
 #      to the XDG path, so a symlink at the read-only /agentd-config mount
 #      broke model-selection persistence),
 #   4. assert the provider's allowlisted model appears in GET /api/model
-#      (the registry), NOT merely in /config/providers (the lying view).
-# The stub baseURL is unreachable on purpose — the enricher's /models
-# fetch fails and the allowlist render is the model source, which is
-# exactly the production shape for allowlisted credentials.
+#      (the registry), NOT merely in the config-service view — the
+#      lying-view distinction #1300 turned up is unchanged.
+#
+# The stub baseURL points at the mock upstream — REACHABLE, serving a
+# live catalog that vouches for stub-model-1. The row previously used an
+# unreachable baseURL (http://127.0.0.1:9/v1) on the premise that "the
+# enricher's /models fetch fails and the allowlist render is the model
+# source" — the PRE-#1575 contract. #1575 (2026-10-06, r2/r3) replaced
+# that: a custom-endpoint credential's model is delivered iff the
+# provider's LIVE CATALOG vouches for it — no synthesis on fetch failure
+# (a fetch failure leaves the provider with an EMPTY model list by
+# design, and a stored model list would SUPPRESS the pod-side fetch;
+# pkg/secrets/injection.go applyModelAllowlist). The old premise made
+# this row deterministically red on every nightly since 2026-10-06
+# (observed live 11-14→12-24 across the 1.18.15/1.18.35/2.4.5/2.5.1
+# pins): the enricher logged its degrade, opencode registered the
+# provider with NO models, and the registry could never admit
+# stub-model-1. Ground truth on a live opencode 2.5.1 serve (2026-12-25
+# sandbox probe): a config-fed provider block IS admitted by GET
+# /api/model once the config carries the model — the registry side of
+# the contract is intact; only the catalog-vouching was missing.
 # -----------------------------------------------------------------------------
 WS1B=$(ws_id 90)
 log "AC-1b — llm-provider credential bound before Active → registry admits the model (#1300)"
 
-CRED_ID=$(create_stub_credential "ac1b-stub" "stub-model-1")
+CRED_ID=$(create_stub_credential "ac1b-stub" "stub-model-1" "http://mock-llm.${NS}.svc/v1")
 ok "provider credential created (${CRED_ID})"
 
 seed_workspace "${WS1B}"
@@ -233,7 +265,7 @@ seed_workspace "${WS1C}"
 wait_phase "${WS1C}" Active 240 || die "AC-1c: workspace never Active"
 secrets_converged "${WS1C}" 120 || die "AC-1c: secretsDelivery not converged"
 
-CRED1C=$(create_stub_credential "ac1c-stub" "late-model-1")
+CRED1C=$(create_stub_credential "ac1c-stub" "late-model-1" "http://mock-llm.${NS}.svc/v1")
 BIND1C=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
     -H "Authorization: Bearer ${AUTH_TOKEN}" \
     "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED1C}/bind/${WS1C}")
@@ -262,144 +294,10 @@ fi
 # -----------------------------------------------------------------------------
 log "AC-1d — credential-backed TURN resolves against a mock upstream (synchronous V1 route)"
 
-kubectl --context "${CTX}" apply -f - >/dev/null <<'MOCK'
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: mock-llm-config
-  namespace: llmsafespaces
-data:
-  serve.py: |
-    import json, sys, datetime
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    def chunk(delta, finish=None):
-        return json.dumps({
-            "id": "chatcmpl-mock", "object": "chat.completion.chunk",
-            "created": 0, "model": "mock-model-1",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-        })
-    class H(BaseHTTPRequestHandler):
-        def do_POST(self):
-            n = int(self.headers.get("content-length", 0))
-            body = self.rfile.read(n)
-            print(f"MOCK-HIT {datetime.datetime.utcnow().isoformat()} {self.path} bytes={n}", flush=True)
-            # AC-1e's contract is "MCP tools visible to the model". They
-            # reach it on one of TWO surfaces, both echoed here (one per
-            # line) so the row discriminates every shape:
-            #   - native function definitions in the REQUEST's tools
-            #     array (1.x, or a 2.x server with codemode:false) ⇒
-            #     llmsafespaces_* lines;
-            #   - the opencode 2.x CODE MODE catalog (the 2.x default:
-            #     MCP tools are called inside the native `execute` tool,
-            #     listed in the system prompt as
-            #     "- llmsafespaces (N tools, none shown)") ⇒
-            #     "codemode:llmsafespaces(N)" lines. The row format is
-            #     pinned against the real binary by
-            #     TestMCPToolsReachModel_* (pkg/agent/opencode).
-            # No tools on either surface (the #1313 V2-steer regression)
-            # ⇒ marker only. The MOCK-TURN-OK marker stays first — AC-1d
-            # greps for it as a substring.
-            marker = "MOCK-TURN-OK"
-            try:
-                import re
-                parsed = json.loads(body)
-                names = []
-                for t in parsed.get("tools") or []:
-                    fn = t.get("function") or {}
-                    nm = fn.get("name") or t.get("name") or ""
-                    if nm:
-                        names.append(nm)
-                for m in parsed.get("messages") or []:
-                    if m.get("role") != "system":
-                        continue
-                    c = m.get("content")
-                    if isinstance(c, list):
-                        c = "\n".join(p.get("text") or "" for p in c if isinstance(p, dict))
-                    if not isinstance(c, str):
-                        continue
-                    for ns, n in re.findall(r"(?m)^- ([A-Za-z0-9_-]+) \((\d+) tools?\b", c):
-                        names.append("codemode:%s(%s)" % (ns, n))
-                if names:
-                    marker = marker + "\n" + "\n".join(sorted(set(names)))
-            except Exception:
-                pass
-            if b'"stream":true' in body or b'"stream": true' in body:
-                # SSE: the AI SDK defaults to streaming — reply with
-                # chat.completion.chunk frames.
-                # Each SSE event MUST be terminated with a blank line
-                # (data: <json>\n\n) — a single \n concatenates frames
-                # into one malformed multi-line event.
-                frames = "".join([
-                    "data: " + chunk({"role": "assistant", "content": ""}) + "\n\n",
-                    "data: " + chunk({"content": marker}) + "\n\n",
-                    "data: " + chunk({}, finish="stop") + "\n\n",
-                    "data: [DONE]\n\n",
-                ])
-                resp = frames.encode()
-                ctype = "text/event-stream"
-            else:
-                resp = json.dumps({
-                    "id": "chatcmpl-mock", "object": "chat.completion",
-                    "created": 0, "model": "mock-model-1",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": marker}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-                }).encode()
-                ctype = "application/json"
-            self.send_response(200)
-            self.send_header("content-type", ctype)
-            self.send_header("cache-control", "no-cache")
-            self.send_header("content-length", str(len(resp)))
-            self.end_headers()
-            self.wfile.write(resp)
-        def log_message(self, *a):
-            pass
-    HTTPServer(("0.0.0.0", 8080), H).serve_forever()
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: mock-llm
-  namespace: llmsafespaces
-spec:
-  replicas: 1
-  selector: {matchLabels: {app: mock-llm}}
-  template:
-    metadata:
-      labels:
-        app: mock-llm
-        # Ride the relay-router egress allow (rendered via
-        # networkPolicy.allowRelayRouterEgress): podSelector rules match
-        # the post-DNAT endpoint pod — the only mechanism that admits
-        # sandbox traffic to an in-cluster Service.
-        app.kubernetes.io/name: llmsafespaces
-        app.kubernetes.io/instance: llmsafespaces
-        app.kubernetes.io/component: relay-router
-    spec:
-      containers:
-        - name: serve
-          image: python:3.12-alpine
-          command: ["python", "/srv/serve.py"]
-          volumeMounts: [{name: cfg, mountPath: /srv}]
-      volumes:
-        - name: cfg
-          configMap: {name: mock-llm-config}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: mock-llm
-  namespace: llmsafespaces
-spec:
-  # Pinned inside the kind serviceSubnet (10.217/16): the helm install
-  # pre-grants exactly this /32 via networkPolicy.extraEgressCIDRs —
-  # the operator-carve-out for an in-cluster LLM endpoint (sandbox
-  # egress otherwise blocks all RFC1918 by design).
-  clusterIP: 10.217.200.200
-  selector: {app: mock-llm}
-  ports: [{port: 80, targetPort: 8080}]
-MOCK
-kubectl --context "${CTX}" -n "${NS}" rollout status deployment/mock-llm --timeout=180s >/dev/null \
-    || die "AC-1d: mock upstream failed to deploy"
+# The mock upstream deploys before AC-1b now (shared by AC-1b/1c/1d); its
+# serve.py gained the GET /v1/models live-catalog handler there. Its
+# registry_admits row below (mock-model-1) now runs under the same
+# live-catalog vouching as AC-1b/1c — the mock catalog lists it.
 
 WS1D=$(ws_id 92)
 CRED1D=$(create_stub_credential "ac1d-stub" "mock-model-1" "http://mock-llm.${NS}.svc/v1")

@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 	"go.uber.org/zap"
 )
 
@@ -123,12 +124,12 @@ func newBoardAdvanceLedger(path string, logger *zap.Logger) *boardAdvanceLedger 
 		logger = zap.NewNop()
 	}
 	l := &boardAdvanceLedger{last: map[string]time.Time{}, path: path, logger: logger}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
 		l.fails++
 		boardAdvanceTailWriteFailures.Add(1)
 		return l
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := sharedmode.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		l.fails++
 		boardAdvanceTailWriteFailures.Add(1)
@@ -226,7 +227,7 @@ func (l *boardAdvanceLedger) compactTailLocked() {
 	}
 	lines = lines[len(lines)-boardAdvancesKeepLines:]
 	tmp := l.path + ".compact"
-	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tf, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
 	if err != nil {
 		l.logger.Warn("board advance ledger: compaction temp unavailable — tail grows past the bound (retried next append)", zap.Error(err))
 		return
@@ -249,7 +250,7 @@ func (l *boardAdvanceLedger) compactTailLocked() {
 	} else {
 		l.lines = len(lines)
 	}
-	af, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	af, err := sharedmode.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		l.logger.Warn("board advance ledger: append handle lost after compaction — memory-only degrade (restart re-opens)", zap.Error(err))
 		return

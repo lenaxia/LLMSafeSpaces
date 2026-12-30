@@ -35,7 +35,7 @@ import (
 // its crashes have their own health/recovery paths.
 func platformBootContainer(name string) bool {
 	switch name {
-	case "platform-init", "platform-bootstrap", "platform-materialize", "agentd":
+	case "platform-init", "platform-dirs", "platform-bootstrap", "platform-materialize", "agentd":
 		return true
 	}
 	return false
@@ -111,11 +111,36 @@ func (r *WorkspaceReconciler) reportPlatformBootFailure(ctx context.Context, ws 
 }
 
 // markBootReady sets the positive condition once a pod's platform boot
-// phase is observed clean. Cheap and idempotent.
+// phase is observed clean. Cheap and idempotent. It only mutates the
+// in-memory status: callers must sit on a path that persists it — the
+// Creating→Active transition and handleActive's tail write (the
+// 2026-12-27 canary: the only pre-fix call site was Creating's
+// not-yet-Ready fallthrough, which persists nothing, so a recreated
+// pod reached Active with BootReady never written).
 func (r *WorkspaceReconciler) markBootReady(pod *corev1.Pod, ws *v1.Workspace) {
+	if platformBootFailed(pod) {
+		return // never paint a failing boot ready; detectPlatformBootFailure owns that verdict
+	}
 	if prev := conditionOfTypeLocal(ws, v1.WorkspaceConditionBootReady); prev != nil && prev.Status == "True" {
 		return
 	}
 	r.setCondition(ws, v1.WorkspaceConditionBootReady, "True", string(v1.ReasonBootReady),
 		"platform boot phase (init-fs/bootstrap/materialize) completed")
+}
+
+// platformBootFailed is detectPlatformBootFailure's pure predicate (no
+// condition, event or metric): any platform boot container terminated
+// with an error, now or as its last state.
+func platformBootFailed(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	for _, list := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for i := range list {
+			if platformBootContainer(list[i].Name) && bootFailureStatus(&list[i]) != nil {
+				return true
+			}
+		}
+	}
+	return false
 }

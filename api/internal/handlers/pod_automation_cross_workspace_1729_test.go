@@ -166,8 +166,10 @@ func TestPodAutomation_CrossWorkspaceRoutineCreate_OwnedTarget(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"workspaceId":"ws-2"`, "response reports the target workspace")
 }
 
-// Owner targeting a workspace they hold NO rights on: 403, nothing
-// persisted.
+// Owner targeting a workspace they hold NO rights on: 404 — the same
+// answer a nonexistent target gets (existence hiding, authz matrix
+// finding PR #2644; pre-fix the UUID form answered an honest 403) —
+// nothing persisted.
 func TestPodAutomation_CrossWorkspaceRoutineCreate_NonOwnedTarget(t *testing.T) {
 	r, trigStore, _ := newCrossWSAutomationRouter(t, crossWSAuthorizer())
 
@@ -179,7 +181,7 @@ func TestPodAutomation_CrossWorkspaceRoutineCreate_NonOwnedTarget(t *testing.T) 
 		"sourceConfig":{"expr":"5 * * * *"},
 		"prompt":"p"
 	}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, "non-owned target must be rejected: %s", w.Body.String())
+	assert.Equal(t, http.StatusNotFound, w.Code, "non-owned target must be rejected: %s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "target workspace", "rejection names the target workspace")
 	assert.Empty(t, trigStore.triggers, "rejected create must not persist a trigger")
 }
@@ -434,7 +436,8 @@ func doREST(t *testing.T, r *gin.Engine, method, path, body string) *httptest.Re
 }
 
 // The DIRECT user REST route: the gate is not delegation-only. 201 with
-// the named target, 404 nonexistent, 403 non-owned.
+// the named target, 404 nonexistent, and the byte-identical 404 for a
+// non-owned target (existence hiding, PR #2644 finding).
 func TestTriggerREST_CrossWorkspaceCreate_GateArms(t *testing.T) {
 	r, store := newRESTTriggerRouter(t, crossWSAuthorizer())
 
@@ -456,13 +459,15 @@ func TestTriggerREST_CrossWorkspaceCreate_GateArms(t *testing.T) {
 		"targetWorkspaceId":"ws-ghost"
 	}`)
 	assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+	ghostBody := w.Body.String()
 
 	w = doREST(t, r, "POST", "/api/v1/me/triggers", `{
 		"name":"rest-evil","sourceType":"cron",
 		"sourceConfig":{"expr":"5 * * * *"},"prompt":"p",
 		"targetWorkspaceId":"ws-evil"
 	}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, ghostBody, w.Body.String(), "foreign and missing targets must be indistinguishable")
 	assert.Len(t, store.triggers, 1, "rejections persist nothing")
 }
 
@@ -513,13 +518,13 @@ func TestTriggerOrg_CrossWorkspaceCreate_AuthorizesActingUser(t *testing.T) {
 	}`)
 	require.Equal(t, http.StatusCreated, w.Code, "admin branch must pass via the acting user: %s", w.Body.String())
 
-	// No rights on the target: still 403 (fail-closed preserved).
+	// No rights on the target: 404 (fail-closed, existence-hiding).
 	w = doREST(t, r, "POST", "/api/v1/orgs/org-42/triggers", `{
 		"name":"org-cross-evil","sourceType":"cron",
 		"sourceConfig":{"expr":"5 * * * *"},"prompt":"p",
 		"targetWorkspaceId":"ws-evil"
 	}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
 	assert.Len(t, store.triggers, 2, "only the two authorized creates persisted")
 }
 
@@ -534,7 +539,7 @@ func TestTriggerREST_CrossWorkspaceCreate_LapsedOrgMember(t *testing.T) {
 		"sourceConfig":{"expr":"5 * * * *"},"prompt":"p",
 		"targetWorkspaceId":"ws-lapsed"
 	}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, "a lapsed org member must not reach their old org workspace: %s", w.Body.String())
+	assert.Equal(t, http.StatusNotFound, w.Code, "a lapsed org member must not reach their old org workspace: %s", w.Body.String())
 	assert.Empty(t, store.triggers)
 }
 

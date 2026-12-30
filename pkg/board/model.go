@@ -352,6 +352,31 @@ type modelBatch struct {
 	creatorModel *string            // the project row's creator snapshot (lazy, once per call)
 	decoded      bool               // the project-level decode happened
 	epicModels   map[string]*string // epicID → the epic's own override (presence = resolved; nil value = resolved-empty or failed)
+	epicStatuses map[string]string  // epicID → epics.status for the waiting-gate read ("" = read failed)
+}
+
+// epicStatus reads one epic's status ONCE per call (a list's distinct
+// epics, the §3 load discipline). A failed read answers "" and is
+// logged: the waiting gate then skips its epic arm rather than invent
+// a reason.
+func (b *modelBatch) epicStatus(ctx context.Context, s *Service, epicID string) string {
+	if epicID == "" {
+		return ""
+	}
+	if st, ok := b.epicStatuses[epicID]; ok {
+		return st
+	}
+	if b.epicStatuses == nil {
+		b.epicStatuses = map[string]string{}
+	}
+	var st string
+	if err := s.q().QueryRow(ctx, `SELECT status FROM epics WHERE id=$1`, epicID).Scan(&st); err != nil {
+		slog.WarnContext(ctx, "board: epic status read failed (waiting_on epic arm skipped)",
+			"epic_id", epicID, "error", err.Error())
+		st = ""
+	}
+	b.epicStatuses[epicID] = st
+	return st
 }
 
 // modelBatchFor opens one call's batch over a shared project row (a

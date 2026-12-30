@@ -619,7 +619,7 @@ func (s *Service) RecordWrapUpVerdict(ctx context.Context, actor Actor, taskID, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, nil, err
 	}
 	if err := ValidateWrapUpVerdictInput(in); err != nil {
@@ -884,7 +884,7 @@ func (s *Service) AckWrapUp(ctx context.Context, actor Actor, epicID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	// The #1747 manager-action scope on the agent surfaces: a pod manages
