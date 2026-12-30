@@ -1088,16 +1088,34 @@ unboundedly:
      Archiving is a separate seam (`board.WithSessionArchiver`, `app.go:2176-2177`).
    - **pi, OPEN until these changes land:**
      - today's `Abort` drains steering and follow-up messages with `clear_queue` and **re-queues**
-       them after the abort (`pkg/agent/pi/adapter.go:479-497`), so queued input runs as a new
-       turn;
+       them after the abort (`pi.Adapter.Abort`), so queued input runs as a new turn;
      - it attaches through `transport.Session`, which **spawns the child** if it is not live (the
        `Release` doc, `pi/adapter.go:500-504`).
 
      The design adds a **pause-mode abort** that drains and **holds** the queue (not re-queued),
-     to be re-queued with the RESUME delivery. The storage shape is decided in S2b. If it cannot
-     be held durably, the drained items are dropped with an audit event naming them. The
+     to be re-queued with the RESUME delivery. The storage shape is decided in S2b. The
      pause-mode abort is also **skipped for a non-live session** (the presence feed or session
      index shows no live child), so a pause never spawns a pi child.
+
+     **A held message is never dropped** (tsk-level-seasoning-seizes, 0.44.84; this replaces the
+     earlier "if it cannot be held durably, the drained items are dropped with an audit event"):
+     - The adapter primitive is `pi.Adapter.AbortHold`. It runs the same clear_queue → abort →
+       clear_queue as `Abort` (the second drain collects a message that raced the abort) and
+       returns the drained messages in order **without** re-queueing them. The caller owns them
+       and hands them back with `pi.Adapter.Requeue` in the RESUME delivery.
+     - If the pause path cannot hold them durably, it must `Requeue` them **at once**: they may
+       then run behind the HALT turn. A message that runs early is acceptable; a dropped one is
+       not.
+     - If the abort itself fails, `AbortHold` restores the drained messages itself and holds
+       nothing (the run goes on).
+     - Owner messages delivered through the outbox have a second backstop. Their agentd ledger
+       row is admitted only once pi persists the user entry; while the message is queued in pi,
+       or held by a pause, the row stays LEDGERED (held) and the outbox keeps its entry. The
+       held row is deduped against the same child, so a paused child is not re-prompted. If the
+       child goes away (reap, crash, release), the row re-prompts the new child.
+     - *Residual:* if the child is replaced while the pause path holds an outbox message, that
+       re-prompt delivers it during the pause, and the RESUME `Requeue` delivers it again. That
+       is a duplicate, never a loss. S2b can remove it by holding only what has no ledger row.
    - Then deliver **HALT** as today.
 2. **The seat releases at once:** `seatHeldWhere` excludes effectively paused rows (§4.3).
    - *Residual:* if the abort fails, the worker may run uncounted until a retry lands. The sweep
@@ -1544,7 +1562,9 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
     deleted is admitted as a fresh spawn counted as `admitted`.
 20. **Pi pause** (MF-F): the pause-mode abort runs before HALT, holds the drained queue, does not
     re-queue it as a turn, and is skipped for a non-live session (no child spawned). An adapter
-    test plus a harness test.
+    test plus a harness test. A held message is never lost: the adapter primitive's pins are
+    `TestAbortHold_*` (`pkg/agent/pi/abort_requeue_test.go`) and
+    `TestPiAbortHold_PauseModeNeverLosesAMessage` (`cmd/workspace-agentd`).
 21. **The pinned pause race and `freezeLeaseSQL`.**
     - The race: an event-wait row renewed by the hold at the sweep, then paused. The seat frees at
       the pause (red on main: it is held to the renewed expiry).

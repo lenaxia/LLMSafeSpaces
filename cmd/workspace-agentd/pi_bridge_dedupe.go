@@ -61,8 +61,9 @@ type bridgeDedupeLedger struct {
 }
 
 type bridgeDedupeEntry struct {
-	key string
-	at  time.Time
+	key  string
+	at   time.Time
+	text string // the forwarded message text (matches clear_queue's drained texts)
 }
 
 func newBridgeDedupeLedger() *bridgeDedupeLedger {
@@ -79,6 +80,13 @@ func newBridgeDedupeLedger() *bridgeDedupeLedger {
 // construction (the bridge's dedupeLedgerFor), so the key alone
 // identifies an entry here.
 func (l *bridgeDedupeLedger) admit(key string) bool {
+	return l.admitText(key, "")
+}
+
+// admitText is admit that also remembers the forwarded message text,
+// so a later clear_queue drain can name the keys it took out of the
+// child.
+func (l *bridgeDedupeLedger) admitText(key, text string) bool {
 	if key == "" {
 		return true
 	}
@@ -95,7 +103,7 @@ func (l *bridgeDedupeLedger) admit(key string) bool {
 		l.lru.Remove(el)
 		delete(l.keys, key)
 	}
-	l.keys[key] = l.lru.PushFront(&bridgeDedupeEntry{key: key, at: now})
+	l.keys[key] = l.lru.PushFront(&bridgeDedupeEntry{key: key, at: now, text: text})
 	for l.lru.Len() > bridgeDedupeMax {
 		el := l.lru.Back()
 		if el == nil {
@@ -189,4 +197,130 @@ func (b *piBridge) dedupeLedgerFor(sessionID string, generation uint64) *bridgeD
 		b.dedupe[sessionID] = st
 	}
 	return st.ledger
+}
+
+// piResponseRefused reports a response envelope pi answered with
+// success:false (a refusal: the child did not take the command). An
+// envelope that does not decode is not a refusal.
+func piResponseRefused(resp []byte) bool {
+	var env struct {
+		Success *bool `json:"success"`
+	}
+	if json.Unmarshal(resp, &env) != nil || env.Success == nil {
+		return false
+	}
+	return !*env.Success
+}
+
+// bridgeMessageOf is the command's message text ("" when absent).
+func bridgeMessageOf(cmd map[string]any) string {
+	v, _ := cmd["message"].(string)
+	return v
+}
+
+// keysForTexts maps drained texts back to the keys that forwarded
+// them: for each text, the oldest admitted key carrying it that no
+// earlier text already claimed. Texts no key forwarded (keyless
+// sends) map to nothing.
+func (l *bridgeDedupeLedger) keysForTexts(texts []string) []bridgeDrainedKey {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	claimed := map[string]bool{}
+	var out []bridgeDrainedKey
+	for _, t := range texts {
+		var best *bridgeDedupeEntry
+		for el := l.lru.Front(); el != nil; el = el.Next() {
+			e := el.Value.(*bridgeDedupeEntry)
+			if e.text != t || claimed[e.key] {
+				continue
+			}
+			if best == nil || e.at.Before(best.at) {
+				best = e
+			}
+		}
+		if best != nil {
+			claimed[best.key] = true
+			out = append(out, bridgeDrainedKey{key: best.key, text: t})
+		}
+	}
+	return out
+}
+
+// bridgeDrainedKey is one keyed message an abort drained out of the
+// child, waiting for its re-queue.
+type bridgeDrainedKey struct {
+	key  string
+	text string
+}
+
+// bridgeDrainedMax bounds one session's drained-key memory.
+const bridgeDrainedMax = 256
+
+// trackDrainAndRestore keeps the dedupe ledger true across an abort's
+// drain and re-queue (tsk-level-seasoning-seizes). The adapter's
+// Abort drains pi's queue (clear_queue) and re-queues the texts as
+// KEYLESS follow_ups; when the child restarts in between, the new
+// generation's ledger starts empty, and the delivery ledger's held
+// re-drive would then re-prompt a message the re-queue already put
+// back: a duplicate. So:
+//   - a clear_queue response records which admitted keys it drained
+//     (matched by text, oldest first);
+//   - a keyless follow_up carrying a drained text re-admits that key
+//     in the generation that took the follow_up, so the re-drive
+//     dedupes against the re-queued copy;
+//   - a keyed forward clears its key's drained mark (the message was
+//     re-prompted directly).
+//
+// A drained key keeps its admission in the old generation until then:
+// a held (pause-mode) drain is still deduped, and a generation change
+// lets the re-drive re-prompt it, so it is never lost.
+func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key string, cmd map[string]any, resp []byte) {
+	switch commandTypeOf(cmd) {
+	case "clear_queue":
+		var env struct {
+			Data struct {
+				Steering []string `json:"steering"`
+				FollowUp []string `json:"followUp"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(resp, &env) != nil {
+			return
+		}
+		texts := append(append([]string(nil), env.Data.Steering...), env.Data.FollowUp...)
+		if len(texts) == 0 {
+			return
+		}
+		keys := b.dedupeLedgerFor(sessionID, generation).keysForTexts(texts)
+		if len(keys) == 0 {
+			return
+		}
+		b.mu.Lock()
+		if b.drained == nil {
+			b.drained = map[string][]bridgeDrainedKey{}
+		}
+		d := append(b.drained[sessionID], keys...)
+		if len(d) > bridgeDrainedMax {
+			d = d[len(d)-bridgeDrainedMax:]
+		}
+		b.drained[sessionID] = d
+		b.mu.Unlock()
+	case "follow_up", "steer", "prompt":
+		b.mu.Lock()
+		d := b.drained[sessionID]
+		restored := ""
+		for i, dk := range d {
+			if (key != "" && dk.key == key) || (key == "" && dk.text == bridgeMessageOf(cmd)) {
+				restored = dk.key
+				b.drained[sessionID] = append(d[:i:i], d[i+1:]...)
+				break
+			}
+		}
+		if len(b.drained[sessionID]) == 0 {
+			delete(b.drained, sessionID)
+		}
+		b.mu.Unlock()
+		if restored != "" && key == "" {
+			b.dedupeLedgerFor(sessionID, generation).admitText(restored, bridgeMessageOf(cmd))
+		}
+	}
 }

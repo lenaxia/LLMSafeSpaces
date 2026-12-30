@@ -260,6 +260,10 @@ const (
 	dispositionStarted piDisposition = "started"
 	dispositionQueued  piDisposition = "queued"
 	dispositionHandled piDisposition = "handled"
+	// dispositionDeduped is not a pi verdict: the bridge answers
+	// "handled" with deduped=true for a dedupe key it already
+	// forwarded, and deliver() reports that case apart.
+	dispositionDeduped piDisposition = "deduped"
 )
 
 // piCallResult is the decoded envelope common to every command response.
@@ -424,6 +428,9 @@ type piModelsData struct {
 // piDispositionData is prompt/steer/follow_up's data.
 type piDispositionData struct {
 	Disposition piDisposition `json:"disposition"`
+	// Deduped marks the bridge's synthetic no-op envelope
+	// (dedupeNoopResponse in cmd/workspace-agentd).
+	Deduped bool `json:"deduped,omitempty"`
 }
 
 // piQueueData is clear_queue's data: the drained queue contents that

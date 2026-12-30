@@ -343,8 +343,11 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 			"estimatedTokensAfter": 32000,
 		}), nil
 	case "clear_queue":
+		// Real-pi semantics: clear_queue EMPTIES the queue, so a second
+		// drain returns nothing.
 		fc.ft.mu.Lock()
 		drain := append([]string(nil), fc.ft.drainResponse...)
+		fc.ft.drainResponse = nil
 		fc.ft.mu.Unlock()
 		return okEnvelope(name, map[string]any{"steering": drain, "followUp": []string{}}), nil
 	case "abort":
@@ -499,6 +502,10 @@ func (fc *fixtureClient) deliver(command map[string]any, name string) (json.RawM
 	fc.ft.mu.Unlock()
 	if disp == "" {
 		disp = "started"
+	}
+	if disp == "bridge-deduped" {
+		// The bridge's synthetic dedupe answer (pi_bridge_dedupe.go).
+		return okEnvelope(name, map[string]any{"disposition": "handled", "deduped": true}), nil
 	}
 	if disp != "started" {
 		return okEnvelope(name, map[string]any{"disposition": disp}), nil

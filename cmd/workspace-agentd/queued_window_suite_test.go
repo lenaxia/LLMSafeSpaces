@@ -14,7 +14,8 @@ package main
 //
 //   1. RENDER-DURING-GAP — the queued message is VISIBLE in the
 //      platform view for the whole window (the delivery ledger row in
-//      a QUEUED state: LEDGERED/ADMITTED — harness-agnostic shape, the
+//      a QUEUED state: LEDGERED, held until pi persists the entry —
+//      tsk-level-seasoning-seizes; harness-agnostic shape, the
 //      same ledger + GetDeliveryStatus op both legs serve), and stays
 //      distinguishable from the delivered terminal states
 //      (PROMOTED/TURN_ENDED). The pre-fix invisibility reddens this
@@ -179,6 +180,10 @@ func queuedWindowCrossBoundary(t *testing.T, authority *sessionstate.Authority, 
 	t.Helper()
 	_ = os.Remove(filepath.Join(fixture, "state", sid+".state.json"))
 	dupDeliveryCloseQueuedWindow(t, fixture, sid)
+	// The held rows admit on their own re-drive once the entry lands
+	// (tsk-level-seasoning-seizes); give them a few held passes before
+	// the sweep resolves them.
+	time.Sleep(time.Second)
 	require.NoError(t, authority.Reseed(context.Background(), sessionstate.ReseedReasonBoot))
 }
 
@@ -195,6 +200,7 @@ func queuedWindowCrossBoundary(t *testing.T, authority *sessionstate.Authority, 
 func TestPiQueuedWindow_RenderDuringGap(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -211,13 +217,13 @@ func TestPiQueuedWindow_RenderDuringGap(t *testing.T) {
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state, "the 202-equivalent ack: the queued row exists at once")
 
-	// The row admits into the child's queue (the queued disposition)
-	// and then STAYS VISIBLE-QUEUED past the admission budget — the
-	// whole-window render contract.
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qrender", 1)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond, "the queued admission must resolve ADMITTED (the prompt is in the child's queue)")
+	// The prompt is in the child's queue (the queued disposition); the
+	// row is HELD (LEDGERED until pi persists the entry) and STAYS
+	// VISIBLE-QUEUED past the admission budget — the whole-window
+	// render contract.
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 1 },
+		30*time.Second, 50*time.Millisecond, "the prompt must reach the child's queue")
+	dupDeliveryRequireHeld(t, base, pw, "entry-qrender", 1)
 	queuedWindowRequireQueuedVisible(t, base, pw, "entry-qrender", 1, time.Second)
 	// The WAL row carries the queued TEXT (the harness-agnostic queued
 	// part shape — joined delivery parts): the platform view holds WHAT
@@ -258,6 +264,7 @@ func TestPiQueuedWindow_RenderDuringGap(t *testing.T) {
 func TestPiQueuedWindow_BoundaryDeliveryExactlyOnce(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -270,10 +277,9 @@ func TestPiQueuedWindow_BoundaryDeliveryExactlyOnce(t *testing.T) {
 	code, state := piAuthDeliverText(t, base, pw, sid, "entry-qbound", 1, text)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qbound", 1)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 1 },
+		30*time.Second, 50*time.Millisecond)
+	dupDeliveryRequireHeld(t, base, pw, "entry-qbound", 1)
 
 	// THE BOUNDARY DELIVERY, end-to-end:
 	queuedWindowCrossBoundary(t, authority, fixture, sid)
@@ -298,7 +304,7 @@ func TestPiQueuedWindow_BoundaryDeliveryExactlyOnce(t *testing.T) {
 		states = append(states, r.State)
 	}
 	require.Equal(t, 1, states[0], "the WAL walk starts at LEDGERED")
-	require.Contains(t, states, 2, "the WAL walk passes ADMITTED (the queued state)")
+	require.Contains(t, states, 2, "the WAL walk passes ADMITTED (after the entry lands)")
 	require.Contains(t, states, 4, "the WAL walk reaches TURN_ENDED (delivered — the consuming turn ended)")
 	require.Less(t, states[len(states)-1], 6, "the walk must end delivered/terminal — never FAILED (6)")
 
@@ -319,6 +325,7 @@ func TestPiQueuedWindow_BoundaryDeliveryExactlyOnce(t *testing.T) {
 func TestPiQueuedWindow_AckTearSurvival(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	fixture := t.TempDir()
 	// The prompt's answer is held open PAST the shrunk call budget:
@@ -337,20 +344,18 @@ func TestPiQueuedWindow_AckTearSurvival(t *testing.T) {
 	code, state := piAuthDeliverText(t, base, pw, sid, "entry-qtear", 1, text)
 	require.Equal(t, 200, code, "the Deliver is accepted (the admission runs; its forward's ack is what tears)")
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qtear", 1)
-		return st == "LEDGER_STATE_FAILED" || st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond, "the torn-ack attempt must resolve terminal (FAILED re-armable, or ADMITTED via the ladder's retained-key no-op) — the prompt is already queued in the child")
+	// The torn-ack attempt's re-drive meets the retained key: the
+	// prompt is already queued in the child, so the row is HELD.
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 1 },
+		30*time.Second, 50*time.Millisecond)
+	dupDeliveryRequireHeld(t, base, pw, "entry-qtear", 1)
 
 	// Mid-window the re-drive (the terminus's re-arm shape): the
 	// retained key no-ops at the bridge — no second prompt.
 	code, state = piAuthDeliverText(t, base, pw, sid, "entry-qtear", 2, text)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qtear", 2)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond, "the re-drive must resolve ADMITTED via the retained-key no-op")
+	dupDeliveryRequireHeld(t, base, pw, "entry-qtear", 2)
 
 	// THE BOUNDARY: exactly ONE prompt was ever forwarded, exactly ONE
 	// entry lands — zero loss, zero duplication across the tear.
@@ -378,6 +383,7 @@ func TestPiQueuedWindow_AckTearSurvival(t *testing.T) {
 func TestPiQueuedWindow_ChildRestartSurvival(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -393,31 +399,16 @@ func TestPiQueuedWindow_ChildRestartSurvival(t *testing.T) {
 	code, state := piAuthDeliverText(t, base, pw, sid, "entry-qrestart", 1, text)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	// The prompt was queued and the child died with it: attempt 1's
-	// row resolves terminal (the ladder's re-armable FAILED, or — if
-	// the queued disposition raced the death — ADMITTED against a dead
-	// child; either way the copy is GONE and the re-drive must land
-	// the text).
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qrestart", 1)
-		return st == "LEDGER_STATE_FAILED" || st == "LEDGER_STATE_ADMITTED" || st == "LEDGER_STATE_STALLED"
-	}, 30*time.Second, 50*time.Millisecond)
-
-	// Wait for the respawn's boot (a NEW generation) before the
-	// re-drive — the honest window the #2319 restart pin also rides.
+	// The prompt was queued and the child died with it. The row was
+	// never admitted (tsk-level-seasoning-seizes), so its own re-drive
+	// re-prompts the respawn (a NEW generation, the ledger reset) — no
+	// outbox re-arm is needed.
 	require.Eventually(t, func() bool {
 		return countFileLines(filepath.Join(fixture, "boot", sid+".boot")) >= 2
 	}, 30*time.Second, 100*time.Millisecond, "the respawn must boot after the mid-window death")
-
-	// THE RE-DRIVE across the generation bump: the ledger RESET, the
-	// forward goes through, the message re-queues in the new child.
-	code, state = piAuthDeliverText(t, base, pw, sid, "entry-qrestart", 2, text)
-	require.Equal(t, 200, code)
-	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qrestart", 2)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond, "the post-respawn re-drive must re-prompt (the stale key never swallows a re-drive)")
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 2 },
+		30*time.Second, 50*time.Millisecond, "the held row must re-prompt the new generation")
+	dupDeliveryRequireHeld(t, base, pw, "entry-qrestart", 1)
 
 	// THE BOUNDARY: the text lands EXACTLY ONCE — zero loss (the dead
 	// generation's copy is replaced by the re-drive's), zero
@@ -428,7 +419,7 @@ func TestPiQueuedWindow_ChildRestartSurvival(t *testing.T) {
 	require.Equal(t, 2, piAuthCountPrompts(t, fixture, sid),
 		"one prompt per generation (the dead generation's + the re-drive's) — never two in one live generation")
 	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qrestart", 2)
+		_, st := piAuthLedgerStatus(t, base, pw, "entry-qrestart", 1)
 		return st == "LEDGER_STATE_TURN_ENDED" || st == "LEDGER_STATE_PROMOTED"
 	}, 30*time.Second, 100*time.Millisecond, "the re-drive's row must resolve delivered")
 }
@@ -442,6 +433,7 @@ func TestPiQueuedWindow_ChildRestartSurvival(t *testing.T) {
 func TestPiQueuedWindow_OrderPreservation(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -457,13 +449,12 @@ func TestPiQueuedWindow_OrderPreservation(t *testing.T) {
 		require.Equal(t, 200, code)
 		require.Equal(t, "LEDGER_STATE_LEDGERED", state, "queued %q must ledger", text)
 	}
-	// All three admit into the child's FIFO queue (in order — the
-	// deliveries are sequential here).
+	// All three sit in the child's FIFO queue (in order — the
+	// deliveries are sequential here), their rows held.
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 3 },
+		30*time.Second, 50*time.Millisecond, "all three must reach the child's queue")
 	for i := range texts {
-		require.Eventually(t, func() bool {
-			_, st := piAuthLedgerStatus(t, base, pw, entries[i], 1)
-			return st == "LEDGER_STATE_ADMITTED"
-		}, 30*time.Second, 50*time.Millisecond, "queued %q must admit", texts[i])
+		dupDeliveryRequireHeld(t, base, pw, entries[i], 1)
 	}
 
 	// THE BOUNDARY: all three flush, IN ORDER, each its own entry.
@@ -490,6 +481,7 @@ func TestPiQueuedWindow_OrderPreservation(t *testing.T) {
 func TestPiQueuedWindow_MultiTurnAccumulation(t *testing.T) {
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -506,10 +498,8 @@ func TestPiQueuedWindow_MultiTurnAccumulation(t *testing.T) {
 	code, state := piAuthDeliverText(t, base, pw, sid, "entry-qaccum-1", 1, "accum m1")
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qaccum-1", 1)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 1 },
+		30*time.Second, 50*time.Millisecond)
 	queuedWindowCrossBoundary(t, authority, fixture, sid)
 	require.Equal(t, []string{"accum m1"}, landed(), "boundary 1 must deliver exactly m1")
 	require.Eventually(t, func() bool {
@@ -523,10 +513,8 @@ func TestPiQueuedWindow_MultiTurnAccumulation(t *testing.T) {
 	code, state = piAuthDeliverText(t, base, pw, sid, "entry-qaccum-2", 1, "accum m2")
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	require.Eventually(t, func() bool {
-		_, st := piAuthLedgerStatus(t, base, pw, "entry-qaccum-2", 1)
-		return st == "LEDGER_STATE_ADMITTED"
-	}, 30*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 2 },
+		30*time.Second, 50*time.Millisecond)
 	queuedWindowCrossBoundary(t, authority, fixture, sid)
 	require.Equal(t, []string{"accum m1", "accum m2"}, landed(),
 		"boundary 2 must deliver m2 behind m1 — the accumulated window preserves the cross-turn order")
@@ -549,10 +537,9 @@ func TestPiQueuedWindow_MultiTurnAccumulation(t *testing.T) {
 		// queue against the NEXT window (the honest edge semantics —
 		// the documented boundary delivers what the queue held AT the
 		// stop), so the deterministic timeline waits for the admission.
-		require.Eventually(t, func() bool {
-			_, st := piAuthLedgerStatus(t, base, pw, entry, 1)
-			return st == "LEDGER_STATE_ADMITTED"
-		}, 30*time.Second, 50*time.Millisecond, "%q must admit before the boundary", text)
+		want := 3 + i
+		require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == want },
+			30*time.Second, 50*time.Millisecond, "%q must be queued in the child before the boundary", text)
 	}
 	queuedWindowCrossBoundary(t, authority, fixture, sid)
 	require.Equal(t, []string{"accum m1", "accum m2", "accum m3", "accum m4"}, landed(),

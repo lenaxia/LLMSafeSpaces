@@ -122,7 +122,13 @@ type piBridge struct {
 	// bridgeDedupeState), consulted ONLY on commands carrying the
 	// optional dedupeKey field (pi_bridge_dedupe.go).
 	dedupe map[string]*bridgeDedupeState
-	mu     sync.Mutex
+	// drained holds, per session, the dedupe keys whose messages an
+	// abort's clear_queue took out of the child and that have not been
+	// re-queued yet (pi_bridge_dedupe.go trackDrainAndRestore). It is
+	// NOT generation-scoped: the drained copy lives in the caller, not
+	// in the child.
+	drained map[string][]bridgeDrainedKey
+	mu      sync.Mutex
 }
 
 // newPiBridge constructs the bridge and installs the aggregator tap
@@ -137,6 +143,7 @@ func newPiBridge(sup *piSupervisor, password string) *piBridge {
 		hub:        newEventHub(),
 		password:   password,
 		dedupe:     map[string]*bridgeDedupeState{},
+		drained:    map[string][]bridgeDrainedKey{},
 	}
 	sup.agg.setEventTap(func(sessionID string, raw []byte) {
 		if sessionID != "" {
@@ -375,7 +382,7 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	if key != "" {
-		if !b.dedupeLedgerFor(id, handle.Generation()).admit(key) {
+		if !b.dedupeLedgerFor(id, handle.Generation()).admitText(key, bridgeMessageOf(cmd)) {
 			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
 			b.log.Info("pi bridge: dedupe no-op — a repeat of an already-forwarded key (the at-most-once-per-key contract)",
 				zap.String("session", id),
@@ -402,6 +409,18 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		}
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
+	}
+	refused := piResponseRefused(resp)
+	if key != "" && refused {
+		// pi answered and REFUSED the command (success:false — e.g.
+		// "Cannot submit a prompt while compaction is in progress"): the
+		// child does not hold it. Keeping the key would turn every
+		// re-drive into a deduped no-op for a message pi never took
+		// (tsk-level-seasoning-seizes).
+		b.dedupeLedgerFor(id, handle.Generation()).unadmit(key)
+	}
+	if !refused {
+		b.trackDrainAndRestore(id, handle.Generation(), key, cmd, resp)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

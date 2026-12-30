@@ -41,9 +41,10 @@ package main
 //      SendOpts.DedupKey — the #2257 boundary seam the bridge's
 //      session-message admission consults. A re-drive's repeat of an
 //      already-forwarded key no-ops at the BRIDGE with the synthetic
-//      "handled" envelope; the admitter resolves the row ADMITTED
-//      and the ladder stops. Exactly one prompt ever reaches the
-//      child.
+//      "handled" envelope. Exactly one prompt ever reaches the child.
+//      (tsk-level-seasoning-seizes: that answer no longer ADMITS the
+//      row. The row stays held until pi persists the user entry, so a
+//      queued copy that pi loses is re-driven, never acked.)
 //   2. The bridge RETAINS the key when a forward's bytes were
 //      written but its response never came back (piResponseLostError
 //      — the ctx deadline after the write): the child already holds
@@ -80,6 +81,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 )
 
 // piAuthDeliverText POSTs one Deliver envelope the way the outbox
@@ -210,18 +213,39 @@ func dupDeliveryCloseQueuedWindow(t *testing.T, fixture, sid string) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "the boundary probe must reach the child")
 }
 
-// dupDeliveryWaitTerminal waits for one ledger row to leave LEDGERED
-// (ADMITTED post-fix; FAILED pre-fix — the ladder exhausted) so the
-// pin's scripted timeline stays deterministic.
-func dupDeliveryWaitTerminal(t *testing.T, base, pw, entryID string, attempt int) string {
+// dupDeliveryWaitAdmitted waits for one ledger row to resolve ADMITTED
+// (it fails fast on FAILED: a held row must never exhaust the ladder).
+func dupDeliveryWaitAdmitted(t *testing.T, base, pw, entryID string, attempt int) {
 	t.Helper()
 	state := ""
 	require.Eventually(t, func() bool {
 		_, st := piAuthLedgerStatus(t, base, pw, entryID, attempt)
 		state = st
-		return st == "LEDGER_STATE_ADMITTED" || st == "LEDGER_STATE_FAILED"
-	}, 45*time.Second, 100*time.Millisecond, "the ladder must resolve row (%s, %d) — last state %s", entryID, attempt, state)
-	return state
+		require.NotEqual(t, "LEDGER_STATE_FAILED", st, "row (%s, %d) failed: a held message must never exhaust the ladder", entryID, attempt)
+		return st == "LEDGER_STATE_ADMITTED"
+	}, 45*time.Second, 50*time.Millisecond, "row (%s, %d) must resolve ADMITTED once the message persists — last state %q", entryID, attempt, state)
+}
+
+// dupDeliveryRequireHeld asserts one row is still LEDGERED (held: not
+// admitted, not failed) after the held re-drive has run several
+// passes — the queued message has not been persisted, so the outbox
+// must keep its entry (tsk-level-seasoning-seizes).
+func dupDeliveryRequireHeld(t *testing.T, base, pw, entryID string, attempt int) {
+	t.Helper()
+	time.Sleep(600 * time.Millisecond) // several held passes at the test backoff
+	_, st := piAuthLedgerStatus(t, base, pw, entryID, attempt)
+	require.NotEqual(t, "LEDGER_STATE_ADMITTED", st,
+		"row (%s, %d) admitted while the message sits only in pi's in-memory queue (the lost-message ack)", entryID, attempt)
+	require.NotEqual(t, "LEDGER_STATE_FAILED", st,
+		"row (%s, %d) failed while held: the held re-drive must not spend the ladder", entryID, attempt)
+}
+
+// dupDeliveryFastHeld collapses the held re-drive interval for the pins.
+func dupDeliveryFastHeld(t *testing.T) {
+	t.Helper()
+	prevMin, prevMax := sessionstate.HeldRetryBackoff, sessionstate.HeldRetryMaxBackoff
+	sessionstate.HeldRetryBackoff, sessionstate.HeldRetryMaxBackoff = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { sessionstate.HeldRetryBackoff, sessionstate.HeldRetryMaxBackoff = prevMin, prevMax })
 }
 
 // TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce is the
@@ -233,6 +257,13 @@ func dupDeliveryWaitTerminal(t *testing.T, base, pw, entryID string, attempt int
 // distinct-id sibling entry per prompt — the six-arrivals shape at
 // test scale. The fixed contract: exactly ONE prompt at the child,
 // exactly ONE user entry in the transcript.
+//
+// tsk-level-seasoning-seizes: while the message sits queued in the
+// child the rows stay LEDGERED (held). The 2026-12-13 fix admitted
+// them on the bridge's deduped answer — an ack for a message that
+// lived only in pi's memory, which an abort's drain or a child exit
+// then dropped with nothing left to redeliver it. The rows admit on
+// their own once the turn boundary persists the entry.
 func TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce(t *testing.T) {
 	// The collapsed admitter budget BEFORE construction (the Config
 	// snapshots it): each settle-wait dies fast, the ack never lands
@@ -240,6 +271,7 @@ func TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce(t *testing.T) {
 	// lost-ack window, at test scale.
 	piAdmitterTimeoutBudget = 300 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -254,30 +286,26 @@ func TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce(t *testing.T) {
 	const deliveries = 4
 
 	// 1. THE SEND + THE THREE RE-DELIVERIES (the terminus re-arm
-	// shape: the same entry, attempt+1, a fresh row, a fresh ladder —
-	// exactly what the outbox drives when a ladder's row FAILED).
+	// shape: the same entry, attempt+1, a fresh row, a fresh ladder).
+	// Every row is HELD while the window is open.
 	for attempt := 1; attempt <= deliveries; attempt++ {
 		code, state := piAuthDeliverText(t, base, pw, sid, entry, attempt, text)
 		require.Equal(t, 200, code, "attempt %d's Deliver must be accepted", attempt)
 		require.Equal(t, "LEDGER_STATE_LEDGERED", state, "attempt %d's row must ledger", attempt)
-		dupDeliveryWaitTerminal(t, base, pw, entry, attempt)
+		dupDeliveryRequireHeld(t, base, pw, entry, attempt)
+	}
+	require.Equal(t, 1, piAuthCountPrompts(t, fixture, sid),
+		"the held re-drives must not re-prompt the child that holds the message")
+
+	// 2. THE TURN ENDS: the boundary crosses and the queued prompt
+	// flushes as a user entry. No further Deliver is needed: the held
+	// rows' own re-drives see the entry and admit.
+	dupDeliveryCloseQueuedWindow(t, fixture, sid)
+	for attempt := 1; attempt <= deliveries; attempt++ {
+		dupDeliveryWaitAdmitted(t, base, pw, entry, attempt)
 	}
 
-	// 2. THE TURN ENDS: the boundary crosses, the queued prompts
-	// flush as user entries (one per prompt the child actually
-	// received — the observable the whole story turns on).
-	dupDeliveryCloseQueuedWindow(t, fixture, sid)
-
-	// 3. A final delivery (the outbox's last re-arm): its oracle read
-	// triggers the flush at the fake and resolves the row against the
-	// landed truth. Pre-fix this is also where the pileup becomes
-	// countable.
-	code, state := piAuthDeliverText(t, base, pw, sid, entry, deliveries+1, text)
-	require.Equal(t, 200, code)
-	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
-	dupDeliveryWaitTerminal(t, base, pw, entry, deliveries+1)
-
-	// 4. THE CONTRACT: one send → one prompt at the child, one user
+	// 3. THE CONTRACT: one send → one prompt at the child, one user
 	// entry in the transcript.
 	prompts := piAuthCountPrompts(t, fixture, sid)
 	require.Equal(t, 1, prompts,
@@ -292,13 +320,6 @@ func TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce(t *testing.T) {
 	require.Equal(t, 1, siblings,
 		"the transcript must hold exactly ONE user entry for one send — got %d (the incident's sibling-entries shape)", siblings)
 	require.Len(t, texts, 1, "no other user entries may exist (the send was the only traffic)")
-
-	// The rows resolve ADMITTED (the first on the no-op's handled
-	// disposition, the last on the oracle's landed-truth drop).
-	for attempt := 1; attempt <= deliveries+1; attempt++ {
-		_, st := piAuthLedgerStatus(t, base, pw, entry, attempt)
-		require.Equal(t, "LEDGER_STATE_ADMITTED", st, "row (entry, %d) must resolve ADMITTED — got %s", attempt, st)
-	}
 }
 
 // TestPiUserMessageDeliveryExactlyOnceClass is the CLASS-level
@@ -308,6 +329,11 @@ func TestPiUserMessageRedeliveryQueuedWindowIsExactlyOnce(t *testing.T) {
 // still records exactly ONE transcript entry, and no two user entries
 // share an id (the incident's distinct-ids signature must stay a
 // one-per-message property, not a per-delivery one).
+//
+// The restart case is the loss half (tsk-level-seasoning-seizes): the
+// child dies holding the only copy of the queued prompt. The row was
+// never admitted, so its own held re-drive re-prompts the new child —
+// no outbox re-arm is needed for the message to land.
 func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -335,7 +361,7 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 		{
 			name:     "mid-delivery child restart",
 			msgs:     []string{"restart one"},
-			delivers: 2,
+			delivers: 1,
 			kill:     true,
 		},
 	}
@@ -345,6 +371,7 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 			// snapshots it) — the #2257 pin's discipline.
 			piAdmitterTimeoutBudget = 300 * time.Millisecond
 			t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+			dupDeliveryFastHeld(t)
 
 			authority, _, fixture, _ := piAuthorityFixture(t)
 			base := piAuthServe(t, authority, nil)
@@ -386,7 +413,7 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 					require.Equal(t, 200, code)
 					require.Equal(t, "LEDGER_STATE_LEDGERED", state)
 				}
-				dupDeliveryWaitTerminal(t, base, pw, entries[i], 1)
+				dupDeliveryRequireHeld(t, base, pw, entries[i], 1)
 			}
 
 			// Rounds 2..N (the redrive storm — the terminus re-arm
@@ -395,23 +422,23 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 				for i, m := range tc.msgs {
 					code, _ := piAuthDeliverText(t, base, pw, sid, entries[i], attempt, m)
 					require.Equal(t, 200, code)
-					dupDeliveryWaitTerminal(t, base, pw, entries[i], attempt)
+					dupDeliveryRequireHeld(t, base, pw, entries[i], attempt)
 				}
 			}
 
-			// The turn ends; a final probe delivery per message lets
-			// the oracle see the landed truth.
+			// The turn ends: the held rows' own re-drives see the
+			// landed truth and admit.
 			dupDeliveryCloseQueuedWindow(t, fixture, sid)
-			for i, m := range tc.msgs {
-				code, _ := piAuthDeliverText(t, base, pw, sid, entries[i], tc.delivers+1, m)
-				require.Equal(t, 200, code)
-				dupDeliveryWaitTerminal(t, base, pw, entries[i], tc.delivers+1)
+			for i := range tc.msgs {
+				for attempt := 1; attempt <= tc.delivers; attempt++ {
+					dupDeliveryWaitAdmitted(t, base, pw, entries[i], attempt)
+				}
 			}
 
 			// THE PROPERTY: exactly one transcript entry per message,
 			// no strays, no shared ids. The kill case's first queued
-			// copy died with its child — the respawn's re-prompt is
-			// the one that lands (still exactly one entry).
+			// copy died with its child — the held re-drive's re-prompt
+			// into the respawn is the one that lands.
 			texts := piAuthUserEntryTexts(t, fixture, sid)
 			require.Len(t, texts, len(tc.msgs),
 				"exactly one user entry per message — got %v", texts)
@@ -434,16 +461,6 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 			}
 			require.Equal(t, want, prompts,
 				"one forward per message per live generation — got %d", prompts)
-
-			// Every row resolves terminal-ADMITTED (no FAILED rows
-			// parked for the sweeper to re-drive later).
-			for i := range tc.msgs {
-				for attempt := 1; attempt <= tc.delivers+1; attempt++ {
-					_, st := piAuthLedgerStatus(t, base, pw, entries[i], attempt)
-					require.Equal(t, "LEDGER_STATE_ADMITTED", st,
-						"row (%s, %d) must resolve ADMITTED — got %s", entries[i], attempt, st)
-				}
-			}
 		})
 	}
 }
