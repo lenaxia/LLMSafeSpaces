@@ -149,6 +149,11 @@ type piTurnResumeSupervisor struct {
 	// SDK chain and the real os.Getenv binding. Injectable for tests.
 	credResolver awsCredentialsResolver
 	credGetenv   func(string) string
+
+	// turnCuts is the authority's durable in-flight turn record
+	// (sessionstate/turncut.go): the boot leg's authoritative cut set,
+	// and the user-Stop latch every resume honors. Nil = not wired.
+	turnCuts turnCutJournal
 }
 
 // piTurnResumeSession is one session's resume ledger (the #1732
@@ -201,17 +206,26 @@ func newPiTurnResumeSupervisor(seam *piAuthoritySeam, bridgePassword string) *pi
 // sidecar's arming site (sidecar_mode.go) beside the opencode legs —
 // this function starts unconditionally so tests drive the legs
 // directly.
-func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string) *piTurnResumeSupervisor {
+func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string, cuts turnCutJournal) *piTurnResumeSupervisor {
 	sup := newPiTurnResumeSupervisor(seam, bridgePassword)
+	sup.turnCuts = cuts
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		deadline := time.Now().Add(piTurnResumeBootWait)
+		cutsDone := false
 		for {
 			if ctx.Err() != nil {
 				return
 			}
 			scanCtx, cancel := context.WithTimeout(ctx, piTurnResumeScanBudget)
+			if !cutsDone {
+				// The authoritative arm first: the turns the previous
+				// process was running at its death, whatever the tail
+				// shows (an aborted marker included). The tail scan
+				// below is the fallback net.
+				cutsDone = sup.ReplayTurnCuts(scanCtx)
+			}
 			storeOK := sup.Scan(scanCtx)
 			cancel()
 			if storeOK {
@@ -274,6 +288,12 @@ func (s *piTurnResumeSupervisor) Scan(ctx context.Context) bool {
 			continue
 		}
 		interrupted := tail.Interrupted
+		if interrupted && s.turnCuts != nil && s.turnCuts.TurnStopped(f.ID) {
+			// A user Stop is latched on this turn (one that raced the
+			// admission leaves the same dangling user entry a cut does):
+			// never re-driven.
+			interrupted = false
+		}
 		if interrupted && s.now().Sub(tail.LastAt) > piTurnResumeMaxTailAge {
 			// Stale: mtime-gate the verdict. A stale tail can only
 			// become fresh via a new file write, and any write moves
@@ -390,7 +410,12 @@ func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Con
 // was found to still have post-boot applies here identically. One
 // short, bounded check before firing; never drops the resume on a
 // failed check.
-func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
+func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) bool {
+	if s.turnCuts != nil && s.turnCuts.TurnStopped(sessionID) {
+		log.Info("pi turn auto-resume skipped: the user stopped this turn — a Stop is never overridden by an automatic resume",
+			zap.String("sessionID", sessionID))
+		return false
+	}
 	s.awaitRuntimeCredentialReadiness(ctx)
 	now := s.now()
 	s.mu.Lock()
@@ -398,7 +423,7 @@ func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	eligible := s.eligibleLocked(st, now)
 	s.mu.Unlock()
 	if !eligible {
-		return
+		return false
 	}
 	// The prompt's budget derives from the scan's ctx (the contextcheck
 	// discipline — a detached context.Background() is the #2045 class):
@@ -409,16 +434,58 @@ func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	// Fire-time re-check: a turn that started since the scan's gate
 	// must not be double-prompted.
 	if live, err := s.status.GetSessionStatuses(promptCtx); err == nil && sessionStatusSaysBusy(live[sessionID]) {
-		return
+		return false
 	}
 	if s.seam.bootstrapFeed != nil {
 		s.seam.bootstrapFeed(promptCtx, sessionID)
 	}
 	if _, err := s.seam.adapter.SendAsync(promptCtx, "", "", sessionID, TurnResumeText, session.SendOpts{}); err != nil {
 		s.notePromptFailure(sessionID, err)
-		return
+		return false
 	}
 	s.noteResume(sessionID)
+	return true
+}
+
+// ReplayTurnCuts is the boot leg's authoritative arm: every turn the
+// authority's durable record says the previous process was running at
+// its death (or saw aborted inside the attribution window) is re-driven
+// once, whatever the durable tail shows — pi writes the same
+// stopReason "aborted" for the cut's shutdown as for a user's Stop, so
+// the tail classifier alone would skip it. The record already excludes
+// turns a user stopped and turns an earlier boot claimed. Returns false
+// only while the bridge's live status cannot be read (the boot leg
+// retries); a session the bridge reports busy is left alone (a live
+// turn superseded the cut).
+func (s *piTurnResumeSupervisor) ReplayTurnCuts(ctx context.Context) bool {
+	if s.turnCuts == nil {
+		return true
+	}
+	cuts := s.turnCuts.BootTurnCuts()
+	if len(cuts) == 0 {
+		return true
+	}
+	busy, err := s.status.GetSessionStatuses(ctx)
+	if err != nil {
+		return false
+	}
+	for _, c := range cuts {
+		if ctx.Err() != nil {
+			return true
+		}
+		if sessionStatusSaysBusy(busy[c.SessionID]) {
+			continue
+		}
+		if !s.turnCuts.BeginTurnCutReplay(c.SessionID) {
+			continue
+		}
+		fired := s.resume(ctx, c.SessionID)
+		s.turnCuts.FinishTurnCutReplay(c.SessionID, fired)
+		log.Info("pi turn boot replay: restart-cut turn adjudicated from the in-flight record",
+			zap.String("sessionID", c.SessionID), zap.Bool("runningAtCut", c.EndedAt.IsZero()),
+			zap.String("endCode", c.EndCode), zap.Bool("fired", fired))
+	}
+	return true
 }
 
 // eligibleLocked applies the cooldown + rolling-hour budget (the

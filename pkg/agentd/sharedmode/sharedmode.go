@@ -21,7 +21,7 @@
 //	| platform/, platform/pi-delivery/                      | writer    | 0770 |   —   |
 //	| platform/{seq-cursor,ledger.wal,                      | uid,      |  —   | 0660  |
 //	|   session-subscriptions.json,last-restart-reason.json,|   gid     |      |       |
-//	|   pending-asks.json}                                  |           |      |       |
+//	|   pending-asks.json,inflight-turns.json}              |           |      |       |
 //	|   + their .tmp/.compact temps                         |   1000    |      |       |
 //	| platform/pi-delivery/<session>.jsonl                  |           |  —   | 0660  |
 //	| exchange/.opencode-board-{advances,workers,turnends}  |           |  —   | 0660  |
@@ -239,6 +239,9 @@ var PlatformState = Allowlist{
 		// requests and their pending answers (InputRequest has no
 		// secret-input kind — same class as the WAL's message text).
 		"pending-asks.json", "pending-asks.json.tmp",
+		// tsk-vanilla-brochure-reviews: the in-flight turn record (session
+		// ids, message ids, timestamps — no message text).
+		"inflight-turns.json", "inflight-turns.json.tmp",
 	},
 	DirFileSuffix: ".jsonl",
 }

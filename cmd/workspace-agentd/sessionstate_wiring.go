@@ -597,7 +597,9 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	cfg := sessionstate.Config{
 		PlatformDir: platformDirFromEnv(),
 		Parser:      &opencode.ABITranslator{},
-		Store:       opencodeStoreReader{client: client, gen: askGen},
+		// The in-flight turn record's infra-loss rule (turncut.go).
+		TurnCutInfraLoss: session.IsAutoResumeEligibleFailure,
+		Store:            opencodeStoreReader{client: client, gen: askGen},
 		Admitter: opencodeAdmitter{password: password, client: client, gen: askGen,
 			notice429: func(sessionID string, p *abiv1.Part) {
 				if notice429 != nil {

@@ -62,6 +62,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -152,9 +153,23 @@ type turnResumeSupervisor struct {
 	// would resume the same turn twice, the first time without the
 	// answer. Nil = no durable asks wired (the pre-0081 behavior).
 	awaitingInput func(sessionID string) bool
+	// turnCuts is the session-state authority's durable in-flight turn
+	// record (sessionstate/turncut.go): the boot replay's authoritative
+	// cut set, and the user-Stop latch every resume honors. Nil = not
+	// wired (no authority).
+	turnCuts turnCutJournal
 
 	mu    sync.Mutex
 	state map[string]*turnResumeSession
+}
+
+// turnCutJournal is the authority's in-flight turn record surface the
+// resume supervisors consume (*sessionstate.Authority satisfies it).
+type turnCutJournal interface {
+	BootTurnCuts() []sessionstate.TurnCut
+	TurnStopped(sessionID string) bool
+	BeginTurnCutReplay(sessionID string) bool
+	FinishTurnCutReplay(sessionID string, fired bool)
 }
 
 type turnResumeSession struct {
@@ -577,6 +592,11 @@ func (s *turnResumeSupervisor) resumeWithIDCtx(ctx context.Context, sessionID, r
 	}
 	if s.awaitingInput != nil && s.awaitingInput(sessionID) {
 		log.Info("turn auto-resume skipped: the turn ended awaiting the user's input — the answer resumes it (TurnLifecycle A1)",
+			zap.String("sessionID", sessionID))
+		return
+	}
+	if s.turnCuts != nil && s.turnCuts.TurnStopped(sessionID) {
+		log.Info("turn auto-resume skipped: the user stopped this turn — a Stop is never overridden by an automatic resume",
 			zap.String("sessionID", sessionID))
 		return
 	}

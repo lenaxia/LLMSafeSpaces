@@ -128,7 +128,7 @@ func (a *Authority) Reconcile(ctx context.Context) ReconcileStats {
 // a.mu must be held.
 func (a *Authority) enforceDeclaredTimeoutsLocked(now time.Time) int64 {
 	var terminated int64
-	for _, rec := range a.sessions {
+	for sid, rec := range a.sessions {
 		if rec == nil || len(rec.toolDeadlines) == 0 {
 			continue
 		}
@@ -169,9 +169,15 @@ func (a *Authority) enforceDeclaredTimeoutsLocked(now time.Time) int64 {
 			// arms: the residual terminal parts can never flip the
 			// view back to BUSY).
 			if activePartCount(rec.inFly) == 0 {
+				wasBusy := rec.busy
 				rec.busy = false
 				rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 				rec.foldedDead = true
+				if wasBusy && a.turnCuts != nil {
+					// The turn died under a wedged tool: an interruption,
+					// so a restart inside the window re-drives it.
+					a.turnCutEndLocked(sid, &abiv1.Error{Code: "aborted_system", Message: DeclaredTimeoutReason})
+				}
 			}
 		}
 	}

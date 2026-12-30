@@ -124,6 +124,13 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		if ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errText("interrupt reason SYSTEM_STUCK_INPUT is reserved for agentd's own lost-input reaper"))
 		}
+		// A user's Stop latches on the in-flight turn record (turncut.go)
+		// so a restart that cuts the turn never re-drives it — including
+		// a Stop refused because it raced the turn's admission: it still
+		// means "do not run this turn" (tsk-spatial-coach-picnics). A
+		// stale Stop (its turn already ended) latches nothing. The
+		// platform's own restart interrupt is not a user's Stop.
+		userStop := ia.GetReason() != abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_RESTART
 		// TurnLifecycle.tla W1 (#2572): a CONDITIONAL stop holds the
 		// session admission lock from the precondition check until the
 		// harness abort returns, so no turn can be admitted in between
@@ -136,12 +143,18 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		if ia.IfTurnSeq != nil || ia.IfRevision != nil {
 			lock := a.sessionLock(m.GetSessionId())
 			if !lockWithin(lock, a.interruptLockWait()) {
+				if userStop {
+					a.NoteUserStop(m.GetSessionId())
+				}
 				return nil, connect.NewError(connect.CodeUnavailable, errText("a turn is being admitted for this session; retry the stop"))
 			}
 			defer lock.Unlock()
 		}
 		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
 			return nil, err
+		}
+		if userStop {
+			a.NoteUserStop(m.GetSessionId())
 		}
 	}
 	if m.GetInterrupt() == nil && m.GetSend() == nil {

@@ -169,8 +169,31 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 	targets := 0
 	replayed := 0
 
+	// Arm 0: the authoritative cut set — the turns the previous process
+	// was running when it died, from agentd's own durable record
+	// (sessionstate/turncut.go), whatever the transcript's last role.
+	// The arms below are the transcript-shaped fallbacks; a session
+	// this arm adjudicated, or one whose turn the user stopped, is
+	// never re-adjudicated by them.
+	adjudicated, cutTargets, cutReplayed := replayTurnCuts(sweepCtx, reader, supervisor)
+	targets += cutTargets
+	replayed += cutReplayed
+	skip := func(sid string) bool {
+		if adjudicated[sid] {
+			return true
+		}
+		if supervisor.turnCuts != nil && supervisor.turnCuts.TurnStopped(sid) {
+			if log != nil {
+				log.Info("turn boot replay: the user stopped this session's last turn — never replaying it",
+					zap.String("sessionID", sid))
+			}
+			return true
+		}
+		return false
+	}
+
 	// Arm 1: the marker hint (the refresh cut's anchor).
-	if hasHint && hint.SessionID != "" {
+	if hasHint && hint.SessionID != "" && !skip(hint.SessionID) {
 		targets++
 		if replayHintedSession(sweepCtx, reader, supervisor, hint) {
 			replayed++
@@ -188,6 +211,9 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 		}
 		if sid == hint.SessionID && hasHint {
 			continue // the hint arm already adjudicated this session
+		}
+		if skip(sid) {
+			continue
 		}
 		tail, err := readTranscriptTail(sweepCtx, reader, sid)
 		if err != nil {
@@ -211,6 +237,65 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 			zap.Int("targets", targets), zap.Int("replayed", replayed))
 	}
 	return nil
+}
+
+// replayTurnCuts is the boot replay's authoritative arm: every turn
+// agentd's durable record says the previous process was running at its
+// death (or saw aborted inside the attribution window — opencode's own
+// graceful-shutdown "Step interrupted"), re-driven once through the
+// supervisor's ONE bounded contract. The record already excludes turns
+// a user stopped and turns an earlier boot claimed. One transcript
+// guard remains: a row still RUNNING whose transcript shows a settled
+// assistant finish is a turn that completed while its idle event was
+// lost with the process — it cut nothing and is not replayed. Returns
+// the adjudicated sessions (the fallback arms skip them) and the
+// target/replayed counts.
+func replayTurnCuts(ctx context.Context, reader opencodeStoreReader, supervisor *turnResumeSupervisor) (map[string]bool, int, int) {
+	adjudicated := map[string]bool{}
+	j := supervisor.turnCuts
+	if j == nil {
+		return adjudicated, 0, 0
+	}
+	targets, replayed := 0, 0
+	for _, c := range j.BootTurnCuts() {
+		if targets >= bootReplayMaxTargets {
+			break
+		}
+		adjudicated[c.SessionID] = true
+		if c.EndedAt.IsZero() {
+			tail, err := readTranscriptTail(ctx, reader, c.SessionID)
+			if err != nil {
+				if log != nil {
+					log.Warn("turn boot replay: cut turn's transcript read failed — left for the next boot (never replay on an unverifiable tail)",
+						zap.String("sessionID", c.SessionID), zap.Error(err))
+				}
+				continue
+			}
+			if tail.assistantTail && settledTurnFinish(tail.assistantFinish) {
+				if log != nil {
+					log.Info("turn boot replay: the recorded in-flight turn completed before the cut (a settled assistant tail) — not replaying",
+						zap.String("sessionID", c.SessionID))
+				}
+				j.FinishTurnCutReplay(c.SessionID, false)
+				continue
+			}
+		}
+		targets++
+		if !j.BeginTurnCutReplay(c.SessionID) {
+			continue
+		}
+		fired := supervisor.replayPendingTurn(ctx, c.SessionID, c.InstructionID)
+		j.FinishTurnCutReplay(c.SessionID, fired)
+		if fired {
+			replayed++
+		}
+		if log != nil {
+			log.Info("turn boot replay: restart-cut turn adjudicated from the in-flight record",
+				zap.String("sessionID", c.SessionID), zap.Bool("runningAtCut", c.EndedAt.IsZero()),
+				zap.String("endCode", c.EndCode), zap.Bool("fired", fired))
+		}
+	}
+	return adjudicated, targets, replayed
 }
 
 // replayHintedSession adjudicates the hinted session: the marker names

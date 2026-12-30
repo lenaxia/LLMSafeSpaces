@@ -301,6 +301,10 @@ func main() {
 		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
 		// input is resumed by the answer, never by the blind auto-resume.
 		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+		// The authoritative restart-cut set + the user-Stop latch
+		// (sessionstate/turncut.go, tsk-vanilla-brochure-reviews).
+		turnResumeSup.turnCuts = stateAuthority
+		setUserStopWitness(stateAuthority.NoteUserStop)
 	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe

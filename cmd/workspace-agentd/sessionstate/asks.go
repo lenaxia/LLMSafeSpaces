@@ -530,6 +530,11 @@ func (a *Authority) redriveAnsweredResumes(ctx context.Context) {
 func (a *Authority) HasDurableAsk(sessionID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.hasDurableAskLocked(sessionID)
+}
+
+// hasDurableAskLocked is HasDurableAsk's body. a.mu must be held.
+func (a *Authority) hasDurableAskLocked(sessionID string) bool {
 	if a.asks == nil {
 		return false
 	}
