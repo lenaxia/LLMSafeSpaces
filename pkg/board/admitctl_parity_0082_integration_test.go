@@ -14,7 +14,7 @@
 // The listed differences (design §7 "flat … not today's behavior, by
 // design") are exactly the shapes the §8.2 pins exercise: the owner-lock
 // races (§1.3.1-2), the eviction order/census/victim (§1.3.4-5, MF-C/E),
-// the bounded continuations (M4/M5), the gated park exits (M3/M7/M8), the
+// the accounted coupling continuation (M7), the gated park exits (M3/M8), the
 // fairness belt (agent task_start), the deleted-workspace exclusion. The
 // corpus states contain none of them; the replay asserts that they are
 // absent (no eviction ran, no class other than admitted was minted).
@@ -160,9 +160,9 @@ func (s *BoardSuite) seedParityState(c parityCorpus, release, fill int) []string
 			s.Require().NoError(err)
 			exec(`INSERT INTO tasks (id, project_id, epic_id, short_id, title, project_name, epic_name, stage,
 					pending_input, pending_origin, paused, is_blocked, attempts, created_at, stage_entered_at,
-					claim_token, assignee_session, lease_expires_at, last_progress_at, claim_admission, continuation_credit)
+					claim_token, assignee_session, lease_expires_at, last_progress_at, claim_admission)
 				VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14, $15, $16, now(),
-					CASE WHEN $14::uuid IS NULL THEN NULL ELSE 'admitted' END, $14::uuid IS NOT NULL)`,
+					CASE WHEN $14::uuid IS NULL THEN NULL ELSE 'admitted' END)`,
 				detID("tsk", t.ID), pid, eid, t.ID, p.ShortID, t.Epic, stage, t.PendingInput, origin, t.Paused, t.Blocked,
 				t.Attempts, created, token, assignee, lease)
 		}

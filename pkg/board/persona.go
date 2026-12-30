@@ -426,11 +426,7 @@ const personaRearmCandidatesSQL = `
 	WHERE t.stage='in_review' AND t.claim_token IS NULL AND t.lease_expires_at IS NULL
 	  AND NOT t.pending_input
 	  AND NOT t.paused AND e.status <> 'paused' AND NOT p.paused
-	  AND (t.cooldown_until IS NULL OR t.cooldown_until < now())
-	  -- design 0082 §4.2 rule 1: a held continuation (the reviewer already
-	  -- answered; the bounce waits for its gate) is the drive's to land,
-	  -- never a fresh review.
-	  AND t.continuation_pending_at IS NULL`
+	  AND (t.cooldown_until IS NULL OR t.cooldown_until < now())`
 
 // effectiveConfigForProject merges the owner's user-level defaults
 // with the project's overrides (A1 semantics, read time).

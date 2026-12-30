@@ -7,9 +7,9 @@
  * SCOPE (design 0082 S2, 2026-12-30): this model verifies the LEGACY
  * admission policy (board.admissionPolicy = legacy, the default): the
  * per-project slot gate and the verdict-bounce exemption below. The FLAT
- * policy (pkg/board/admitctl.go) replaces that discipline — continuations
- * landing within 2*worker_slots, held bounces left continuation_pending,
- * queued re-admissions, the owner lock — and is outside this model's
+ * policy (pkg/board/admitctl.go) adds an owner-scoped decision on top of
+ * it — the owner lock, the single census, the accounted coupling resume,
+ * queued re-admissions — and is outside this model's
  * jurisdiction: it is owner-scoped (several workspaces and projects under
  * one owner lock), which this per-project model cannot express. It is
  * verified by the PG pins (admitctl_0082_integration_test.go) until the

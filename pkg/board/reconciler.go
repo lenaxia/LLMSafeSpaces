@@ -2330,7 +2330,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		token := uuidNew()
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET `+personaClaimSQL+`
-			WHERE id=$1 AND stage='in_review' AND claim_token IS NULL AND NOT paused AND continuation_pending_at IS NULL
+			WHERE id=$1 AND stage='in_review' AND claim_token IS NULL AND NOT paused
 			  AND (cooldown_until IS NULL OR cooldown_until < now())`,
 			v.id, token, s.cfg.LeaseDuration.Seconds(), persona.Label())
 		if err != nil {
@@ -2675,7 +2675,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		if tag.RowsAffected() > 0 && s.flatAdmission(ctx) {
 			// design 0082 §4.2: M7 is an accounted continuation — never
 			// refused (the harness turn proceeds whatever the board
-			// decides); a landing above a level's bound is counted.
+			// decides); a landing above a level's cap is counted.
 			if err := s.recordCouplingResumeTx(ctx, tx, r.project); err != nil {
 				_ = tx.Rollback(ctx)
 				return staged, resumed, askLoop, err
@@ -3015,43 +3015,16 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				// mint. Blocked ⇒ skip this sweep — the row stays in_review
 				// tokenless and the next sweep converges (the persona re-arm's
 				// own shape). Decision logged, never silent.
-				// design 0082 §4.2: the re-entry is M5 — a continuation
-				// when the story holds its credit. Under the flat policy it
-				// passes Admit (bounds + physical gates, a full fleet
-				// included); a held re-entry is marked continuation_pending
-				// and retried here every sweep.
-				var reentryClass string
-				if s.flatAdmission(ctx) {
-					allow, cls, aerr := s.driftAdmitTx(ctx, tx, t.ID, t.ProjectID)
-					if aerr != nil {
-						_ = tx.Rollback(ctx)
-						return done, review, reentry, aerr
-					}
-					if !allow {
-						if err := tx.Commit(ctx); err != nil {
-							return done, review, reentry, err
-						}
-						continue
-					}
-					reentryClass = cls
-				} else {
-					blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
-					if gerr != nil {
-						_ = tx.Rollback(ctx)
-						return done, review, reentry, gerr
-					}
-					if blocked {
-						_ = tx.Rollback(ctx)
-						slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
-							"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
-						continue
-					}
-					credit, cerr := continuationCreditTx(ctx, tx, t.ID)
-					if cerr != nil {
-						_ = tx.Rollback(ctx)
-						return done, review, reentry, cerr
-					}
-					reentryClass = continuationClass(credit)
+				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
+				if gerr != nil {
+					_ = tx.Rollback(ctx)
+					return done, review, reentry, gerr
+				}
+				if blocked {
+					_ = tx.Rollback(ctx)
+					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
+						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
+					continue
 				}
 				newToken = uuidNew()
 				// S8 review round 3 (the capture-point guard, the
@@ -3080,8 +3053,7 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				tag, err := tx.Exec(ctx, `
 					UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
 						claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
-						claim_admission='`+reentryClass+`', continuation_credit=`+boolSQL(reentryClass == ClaimAdmitted)+`,
-						continuation_pending_at=NULL, admission_queued_at=NULL,
+						claim_admission='admitted', admission_queued_at=NULL,
 						last_progress_at=now(), assignee_session=NULL,
 						claim_incremented_attempts=false, claim_persona=NULL,
 						-- The re-entry lands a NEW lease episode: resolve the

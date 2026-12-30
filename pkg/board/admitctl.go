@@ -13,8 +13,8 @@ package board
 //     sites (M3, M8).
 //   - DriveOwner: the owner-keyed drive that replaces the per-workspace
 //     ClaimNext loops. It holds the owner advisory lock (try-lock: a busy
-//     owner is marked dirty and re-driven), lands held continuations and
-//     queued rows ahead of new admissions, and calls claimInProject
+//     owner is marked dirty and re-driven), serves queued rows ahead of
+//     new admissions, and calls claimInProject
 //     (engine.go) in the order Admit → candidate → escalation → evict →
 //     grant.
 //   - The project → owner mapping and the owner iteration (driveOwners)
@@ -25,7 +25,14 @@ package board
 // decision through the AdmissionPolicySource seam, so both API replicas
 // run the same policy. `legacy` (the default) leaves every decision
 // exactly as main makes it; the only legacy-visible change is the
-// claim_admission/continuation_credit bookkeeping at the mint sites.
+// claim_admission bookkeeping at the mint sites.
+//
+// The owner's simplification (2026-12-30, story description): the
+// coupling resume (M7) is the ONLY continuation. A fail verdict (M4) and
+// the closed-unmerged drift re-entry (M5) keep main's behavior here under
+// both policies; tsk-torrid-pulley-types re-queues them to backlog, where
+// they pass ordinary admission. The dead-implementer fallback is not
+// built.
 //
 // Deliberate S2 limits (each the named later story's scope, design §11):
 // the drive's pick stays the epic min-vft order across the owner's
@@ -55,7 +62,8 @@ const (
 	// board: four flat caps checked at each mint site (design 0082 §7).
 	AdmissionPolicyLegacy AdmissionPolicy = "legacy"
 	// AdmissionPolicyFlat is the controller with flat caps: one census,
-	// the owner lock, the eviction after admission, bounded continuations
+	// the owner lock, the eviction after admission, the accounted coupling
+	// continuation (M7)
 	// and gated re-admissions.
 	AdmissionPolicyFlat AdmissionPolicy = "flat"
 )
@@ -115,22 +123,6 @@ const seatHeldWhere = slotOccupancyWhere + `
 // claims are fleet members).
 const fleetSeatHeldWhere = fleetOccupancyWhere + `
 	  AND claim_admission IS DISTINCT FROM 'queued'`
-
-// continuationClass is §4.2 rule 3: a continuation (M4, M5) spends the
-// credit its admission minted; without one it is gated as admitted.
-func continuationClass(credit bool) string {
-	if credit {
-		return ClaimContinuation
-	}
-	return ClaimAdmitted
-}
-
-// continuationCreditTx reads the row's credit inside the caller's tx.
-func continuationCreditTx(ctx context.Context, tx pgx.Tx, taskID string) (bool, error) {
-	var credit bool
-	err := tx.QueryRow(ctx, `SELECT continuation_credit FROM tasks WHERE id=$1`, taskID).Scan(&credit)
-	return credit, err
-}
 
 // --- Per-replica state -------------------------------------------------------
 
@@ -318,7 +310,7 @@ func (s *Service) ownerWorkspaces(ctx context.Context, owner string) ([]string, 
 }
 
 // driveOwners lists the owners the sweep drives: every owner with ready
-// work (a backlog candidate, a queued row or a held continuation) in an
+// work (a backlog candidate or a queued row) in an
 // active project, plus every owner a busy try-lock marked dirty.
 func (s *Service) driveOwners(ctx context.Context) ([]string, error) {
 	rows, err := s.q().Query(ctx, `
@@ -331,10 +323,7 @@ func (s *Service) driveOwners(ctx context.Context) ([]string, error) {
 		                 AND NOT t3.is_blocked AND NOT t3.paused AND NOT t3.pending_input
 		                 AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))
 		       OR EXISTS (SELECT 1 FROM tasks tq WHERE tq.project_id = p.id
-		                    AND tq.claim_admission = 'queued' AND tq.claim_token IS NOT NULL)
-		       OR EXISTS (SELECT 1 FROM tasks tc WHERE tc.project_id = p.id
-		                    AND tc.stage = 'in_review' AND tc.continuation_pending_at IS NOT NULL
-		                    AND tc.claim_token IS NULL AND tc.assignee_session IS NULL))
+		                    AND tq.claim_admission = 'queued' AND tq.claim_token IS NOT NULL))
 		ORDER BY 1`)
 	if err != nil {
 		return nil, err
@@ -374,7 +363,6 @@ type projectSeats struct {
 	AdmittedInUse int  // the admitted class (NULL included)
 	Ready         int  // backlog candidates
 	Queued        int  // queued rows waiting for a seat
-	Pending       int  // held continuations (§4.2 rule 1)
 }
 
 func (p *projectSeats) demand() int {
@@ -383,7 +371,7 @@ func (p *projectSeats) demand() int {
 	}
 	ready := 0
 	if p.Open {
-		ready = p.Ready + p.Queued + p.Pending
+		ready = p.Ready + p.Queued
 	}
 	d := p.InUse + ready
 	if d > p.WorkerSlots {
@@ -393,7 +381,7 @@ func (p *projectSeats) demand() int {
 }
 
 func (p *projectSeats) eligible() bool {
-	return p != nil && p.Open && p.Ready+p.Queued+p.Pending > 0 && p.InUse < p.WorkerSlots
+	return p != nil && p.Open && p.Ready+p.Queued > 0 && p.InUse < p.WorkerSlots
 }
 
 // ownerCensus is the one owner-scoped read every decision makes (G1).
@@ -437,10 +425,7 @@ const ownerCensusProjectsSQL = `
 	     AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused AND NOT t3.pending_input
 	     AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now())),
 	  (SELECT count(*) FROM tasks tq WHERE tq.project_id = p.id
-	     AND tq.claim_admission = 'queued' AND tq.claim_token IS NOT NULL AND NOT tq.paused),
-	  (SELECT count(*) FROM tasks tc WHERE tc.project_id = p.id
-	     AND tc.stage = 'in_review' AND tc.continuation_pending_at IS NOT NULL
-	     AND tc.claim_token IS NULL AND tc.assignee_session IS NULL AND NOT tc.paused)
+	     AND tq.claim_admission = 'queued' AND tq.claim_token IS NOT NULL AND NOT tq.paused)
 	FROM projects p WHERE p.user_id = $1
 	ORDER BY p.id`
 
@@ -463,7 +448,7 @@ func ownerCensusQ(ctx context.Context, q Queryer, owner string) (*ownerCensus, e
 	for rows.Next() {
 		p := &projectSeats{}
 		if err := rows.Scan(&p.ProjectID, &p.WorkspaceID, &p.WorkerSlots, &p.Open, &p.InUse, &p.AdmittedInUse,
-			&p.Ready, &p.Queued, &p.Pending); err != nil {
+			&p.Ready, &p.Queued); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -538,16 +523,13 @@ const (
 	admitOriginHumanTaskStart admitOrigin = "human_task_start"
 	admitOriginAgentTaskStart admitOrigin = "agent_task_start"
 	admitOriginPendingExit    admitOrigin = "human_pending_exit" // M3
-	admitOriginBounce         admitOrigin = "bounce"             // M4
-	admitOriginDrift          admitOrigin = "drift"              // M5
 	admitOriginRetraction     admitOrigin = "retraction"         // M8
 )
 
 type admitLock int
 
 const (
-	admitLockNone admitLock = iota // continuations: no admission lock (§4.6)
-	admitLockHeld                  // the drive already holds it
+	admitLockHeld admitLock = iota // the drive already holds it
 	admitLockHTTP                  // request-scoped: semaphore + lock_timeout
 )
 
@@ -572,8 +554,6 @@ type admitRequest struct {
 	// Physical is the target workspace's cached verdict; nil skips the
 	// physical gates (M8 checks count caps only).
 	Physical *physicalVerdict
-	// FleetPhysical makes a full workspace fleet a physical gate (M5).
-	FleetPhysical bool
 	// Census is a census already read under the held lock (the drive).
 	Census *ownerCensus
 }
@@ -586,16 +566,6 @@ type admitDecision struct {
 	Census  *ownerCensus
 	Evicted quotaEviction
 	EvtEvt  Event
-}
-
-// continuationBound is §4.2 rule 4's per-level bound on in_use (all
-// classes) a continuation may land under. The reserve (S4a) is not in
-// S2, so the owner bound is C_O + 2.
-func continuationBound(level string, cap int) int {
-	if level == levelProject {
-		return 2 * cap
-	}
-	return cap + 2
 }
 
 func (s *Service) deny(dec admitDecision, level, detail string) admitDecision {
@@ -646,9 +616,6 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 		if c.inUse < c.cap {
 			continue
 		}
-		if r.Class == ClaimContinuation && c.inUse < continuationBound(c.level, c.cap) {
-			continue
-		}
 		return s.deny(dec, c.level, c.detail()), nil
 	}
 	if r.Physical != nil {
@@ -660,9 +627,6 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 		}
 	}
 	fleetFull := k.Fleet[ps.WorkspaceID] >= s.cfg.workerCapOrDefault()
-	if r.FleetPhysical && fleetFull {
-		return s.deny(dec, levelFleet, fmt.Sprintf("workspace fleet %d/%d", k.Fleet[ps.WorkspaceID], s.cfg.workerCapOrDefault())), nil
-	}
 	if r.Origin == admitOriginAgentTaskStart {
 		if sib := unfairSibling(k, ps, s.cfg.UserClaimCap); sib != "" {
 			return s.deny(dec, levelFairShare, sib), nil
@@ -937,7 +901,7 @@ func (s *Service) dispatchDriveFlat(ctx context.Context) (int, error) {
 }
 
 type driveStep struct {
-	status string // busy | none | denied | skip | granted | regranted | continuation | escalated
+	status string // busy | none | denied | skip | granted | regranted | escalated
 	claim  *Claim
 }
 
@@ -959,7 +923,7 @@ func (s *Service) driveOwner(ctx context.Context, owner, restrictWS string, limi
 			closedWS = append(closedWS, ws)
 		}
 	}
-	st := &driveState{phys: phys, excluded: map[string]bool{}, closedWS: closedWS, skipPending: map[string]bool{}}
+	st := &driveState{phys: phys, excluded: map[string]bool{}, closedWS: closedWS}
 	granted := 0
 	var first *Claim
 	rolled := false
@@ -1002,10 +966,9 @@ func (s *Service) driveOwner(ctx context.Context, owner, restrictWS string, limi
 }
 
 type driveState struct {
-	phys        map[string]physicalVerdict
-	excluded    map[string]bool // X: projects found empty or gated this drive
-	closedWS    []string        // workspaces a physical gate closes
-	skipPending map[string]bool // held continuations denied this drive
+	phys     map[string]physicalVerdict
+	excluded map[string]bool // X: projects found empty or gated this drive
+	closedWS []string        // workspaces a physical gate closes
 }
 
 func (st *driveState) excludedList() []string {
@@ -1077,11 +1040,6 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 	k, err := ownerCensusQ(ctx, txQ{tx}, owner)
 	if err != nil {
 		return driveStep{}, err
-	}
-
-	// §4.2 rule 1: held continuations land ahead of new admissions.
-	if step, handled, err := s.landHeldContinuationTx(ctx, tx, owner, restrictWS, k, st); err != nil || handled {
-		return step, err
 	}
 
 	var projectID string
@@ -1187,107 +1145,6 @@ func (s *Service) afterEviction(ctx context.Context, v quotaEviction) {
 	}})
 }
 
-// heldContinuationSQL selects the owner's oldest held bounce (§4.2 rule
-// 1/2): in_review, the reviewer's claim ended by the verdict
-// (assignee_session cleared), continuation_pending_at set. A drift
-// re-entry held at its gate keeps its assignee and is retried by rc2.
-const heldContinuationSQL = `
-	SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id
-	WHERE p.user_id = $1 AND ($2::text = '' OR p.target_workspace_id::text = $2::text)
-	  AND t.stage = 'in_review' AND t.continuation_pending_at IS NOT NULL
-	  AND t.claim_token IS NULL AND t.assignee_session IS NULL AND NOT t.paused
-	  AND NOT (t.id::text = ANY($3::text[]))
-	  AND NOT (p.target_workspace_id::text = ANY($4::text[]))
-	ORDER BY t.continuation_pending_at, t.id
-	FOR UPDATE OF t SKIP LOCKED LIMIT 1`
-
-func (s *Service) landHeldContinuationTx(ctx context.Context, tx pgx.Tx, owner, restrictWS string, k *ownerCensus, st *driveState) (driveStep, bool, error) {
-	skip := make([]string, 0, len(st.skipPending))
-	for id := range st.skipPending {
-		skip = append(skip, id)
-	}
-	var taskID string
-	if err := tx.QueryRow(ctx, heldContinuationSQL, owner, restrictWS, skip, st.closedWS).Scan(&taskID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return driveStep{}, false, nil
-		}
-		return driveStep{}, false, err
-	}
-	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
-	if err != nil {
-		return driveStep{}, false, err
-	}
-	ps := k.project(cur.ProjectID)
-	if ps == nil {
-		st.skipPending[taskID] = true
-		return driveStep{status: "skip"}, true, nil
-	}
-	imp := s.bounceTarget(ctx, tx, cur)
-	credit, err := continuationCreditTx(ctx, tx, taskID)
-	if err != nil {
-		return driveStep{}, false, err
-	}
-	class := ClaimAdmitted
-	if imp != "" {
-		class = continuationClass(credit)
-	}
-	phys := st.phys[ps.WorkspaceID]
-	dec, err := s.admitTx(ctx, tx, admitRequest{
-		Owner: owner, ProjectID: cur.ProjectID, Class: class, Origin: admitOriginBounce,
-		Lock: admitLockHeld, Physical: &phys, Census: k,
-	})
-	if err != nil {
-		return driveStep{}, false, err
-	}
-	if !dec.Allow {
-		st.skipPending[taskID] = true
-		_ = tx.Rollback(ctx)
-		return driveStep{status: "skip"}, true, nil
-	}
-	sys := Actor{Kind: ActorSystem, Surface: "engine"}
-	resulting, n, err := s.bounceTxClass(ctx, tx, taskID, imp, sys, class)
-	if err != nil {
-		var g *GuardError
-		if errors.As(err, &g) {
-			st.skipPending[taskID] = true
-			_ = tx.Rollback(ctx)
-			return driveStep{status: "skip"}, true, nil
-		}
-		return driveStep{}, false, err
-	}
-	if err := writeTransition(ctx, txQ{tx}, taskID, StageInReview, resulting, "", sys); err != nil {
-		return driveStep{}, false, err
-	}
-	evt, err := recordEventTx(ctx, tx, cur.ProjectID, "engine:continuation_landed:"+taskID+":"+uuidNew(), "continuation_landed",
-		"task", taskID, sys, map[string]any{"task_id": taskID, "class": class})
-	if err != nil {
-		return driveStep{}, false, err
-	}
-	if err := s.commitPublishing(ctx, tx, evt); err != nil {
-		return driveStep{}, false, err
-	}
-	n.fire(ctx, s)
-	c := &Claim{TaskID: taskID, ShortID: cur.ShortID, ProjectID: cur.ProjectID, EpicID: cur.EpicID,
-		ClaimToken: n.token, WorkspaceID: ps.WorkspaceID, Task: s.mustTask(ctx, taskID)}
-	return driveStep{status: "continuation", claim: c}, true, nil
-}
-
-// bounceTarget resolves the bounce's re-dispatch target: the captured
-// implementer, or "" when it is provably dead (the fresh-spawn fallback).
-func (s *Service) bounceTarget(ctx context.Context, tx pgx.Tx, cur *Task) string {
-	imp := bounceImplementer(cur)
-	if imp == "" {
-		return ""
-	}
-	var bws string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); err == nil && s.bounceImplementerGone(ctx, txQ{tx}, bws, imp) {
-		slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
-			"task_id", cur.ID, "implementer", imp)
-		return ""
-	}
-	return imp
-}
-
 // ownerAtQuotaCandidatesExist / resetOwnerDeficits are the owner-wide
 // form of the dispatcher-level DRR rollover.
 func (s *Service) ownerAtQuotaCandidatesExist(ctx context.Context, owner, restrictWS string) bool {
@@ -1391,79 +1248,6 @@ func (s *Service) retractionAdmitTx(ctx context.Context, tx pgx.Tx, cur *Task, n
 	return dec, nil
 }
 
-// bounceAdmitTx is M4 under the flat policy: a continuation when the
-// story holds its credit and the implementer is alive (no admission
-// lock, count caps within the §4.2 bounds, physical gates bind); a
-// gated admission otherwise (the second bounce, the dead-implementer
-// fallback).
-func (s *Service) bounceAdmitTx(ctx context.Context, tx pgx.Tx, cur *Task, imp string) (admitDecision, error) {
-	owner, ws, err := ownerOfProject(ctx, txQ{tx}, cur.ProjectID)
-	if err != nil {
-		return admitDecision{}, err
-	}
-	credit, err := continuationCreditTx(ctx, tx, cur.ID)
-	if err != nil {
-		return admitDecision{}, err
-	}
-	class := ClaimAdmitted
-	lock := admitLockHTTP
-	if imp != "" && credit {
-		class, lock = ClaimContinuation, admitLockNone
-	}
-	phys := s.physicalFor(ctx, ws, cur.ProjectID, cur.ID)
-	return s.admitTx(ctx, tx, admitRequest{
-		Owner: owner, ProjectID: cur.ProjectID, Class: class, Origin: admitOriginBounce,
-		Lock: lock, Physical: &phys,
-	})
-}
-
-// driftAdmitTx is M5 under the flat policy: a continuation (or, without
-// credit, an admission taken under a try-lock) whose physical gates
-// include a full workspace fleet. A denial marks the row
-// continuation_pending (rc2 retries it every sweep).
-func (s *Service) driftAdmitTx(ctx context.Context, tx pgx.Tx, taskID, projectID string) (bool, string, error) {
-	owner, ws, err := ownerOfProject(ctx, txQ{tx}, projectID)
-	if err != nil {
-		return false, "", err
-	}
-	credit, err := continuationCreditTx(ctx, tx, taskID)
-	if err != nil {
-		return false, "", err
-	}
-	class := continuationClass(credit)
-	lock := admitLockNone
-	if class == ClaimAdmitted {
-		ok, err := s.tryOwnerLock(ctx, tx, owner)
-		if err != nil {
-			return false, "", err
-		}
-		if !ok {
-			admissionLockBusy.WithLabelValues("drive").Inc()
-			return false, class, nil
-		}
-		lock = admitLockHeld
-	}
-	phys := s.physicalFor(ctx, ws, projectID, taskID)
-	dec, err := s.admitTx(ctx, tx, admitRequest{
-		Owner: owner, ProjectID: projectID, Class: class, Origin: admitOriginDrift,
-		Lock: lock, Physical: &phys, FleetPhysical: true,
-	})
-	if err != nil {
-		return false, "", err
-	}
-	if !dec.Allow {
-		if _, err := tx.Exec(ctx, `
-			UPDATE tasks SET continuation_pending_at = COALESCE(continuation_pending_at, now()), updated_at = now()
-			WHERE id = $1 AND stage = 'in_review'`, taskID); err != nil {
-			return false, "", err
-		}
-		slog.WarnContext(ctx, "board: drift re-entry held — continuation_pending (rc2 retries each sweep)",
-			"task_id", taskID, "project_id", projectID, "binding_level", dec.Level, "detail", dec.Detail)
-		return false, class, nil
-	}
-	return true, class, nil
-}
-
 // recordCouplingResumeTx is M7's accounting (an accounted continuation,
 // never refused, no lock): a resume that lands with a level ABOVE its
 // cap — the owner, the instance, the project dial or the workspace
@@ -1509,49 +1293,6 @@ func (n *nudge) carryEviction(dec admitDecision) {
 	n.evicted = append(n.evicted, dec.Evicted)
 }
 
-// bounceFlatTx is the fail-verdict / manager bounce under the flat
-// policy (M4). Allowed: bounceTx mints with the decided class. Denied: a
-// verdict bounce is HELD — the reviewer's claim ends (no strike), the
-// row stays in_review with continuation_pending_at set, and the drive
-// lands it when the gate opens; a manager bounce is a loud 409 to its
-// live caller. Returns the original implementer for the archive rule.
-func (s *Service) bounceFlatTx(ctx context.Context, tx pgx.Tx, actor Actor, cur *Task, verdictBounce bool) (string, nudge, string, error) {
-	origImp := bounceImplementer(cur)
-	imp := s.bounceTarget(ctx, tx, cur)
-	dec, err := s.bounceAdmitTx(ctx, tx, cur, imp)
-	if err != nil {
-		return "", nudge{}, origImp, err
-	}
-	if dec.Allow {
-		resulting, n, err := s.bounceTxClass(ctx, tx, cur.ID, imp, actor, dec.Class)
-		return resulting, n, origImp, err
-	}
-	if !verdictBounce {
-		return "", nudge{}, origImp, &GuardError{Code: GuardBackpressure,
-			Detail: "the bounce re-claim is held by admission (" + dec.Level + ": " + dec.Detail + ") — the row stays in_review; retry when a claim completes, or record a fail verdict (held continuations land automatically)"}
-	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE tasks SET claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL,
-			lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL, claim_incremented_attempts=false,
-			nudge_id=NULL, nudged_at=NULL, continuation_pending_at=now(), updated_at=now()
-		WHERE id=$1 AND stage='in_review' AND NOT paused`, cur.ID)
-	if err != nil {
-		return "", nudge{}, origImp, err
-	}
-	if tag.RowsAffected() == 0 {
-		return "", nudge{}, origImp, &GuardError{Code: GuardStage, Detail: "row moved, paused, or terminal — the write is a no-op"}
-	}
-	evt, err := recordEventTx(ctx, tx, cur.ProjectID, "engine:continuation_pending:"+cur.ID+":"+uuidNew(), "continuation_pending",
-		"task", cur.ID, actor, map[string]any{"task_id": cur.ID, "binding_level": dec.Level, "detail": dec.Detail,
-			"note": "the fail verdict landed; the bounce waits for its gate and the drive lands it (design 0082 §4.2 rule 1)"})
-	if err != nil {
-		return "", nudge{}, origImp, err
-	}
-	slog.WarnContext(ctx, "board: bounce held — continuation_pending (the verdict committed; the drive lands it when the gate opens)",
-		"task_id", cur.ID, "project_id", cur.ProjectID, "binding_level", dec.Level, "detail", dec.Detail)
-	return StageInReview, nudge{events: []Event{evt}, pokeProjects: []string{cur.ProjectID}}, origImp, nil
-}
-
 // retractOrQueueTx runs M8's admission. queued=true: the row is now
 // queued (claim_admission='queued', still parked), the post-commit abort
 // is armed on n, and res carries the non-retryable refusal.
@@ -1584,11 +1325,4 @@ func (s *Service) retractOrQueueTx(ctx context.Context, tx pgx.Tx, cur *Task, n 
 	res.postCommitErr = &GuardError{Code: GuardBackpressure,
 		Detail: "queued: end your turn; a RESUME follows — do not retry (" + dec.Level + ": " + dec.Detail + "). Your claim and session are kept; the board resumes this story when a seat frees."}
 	return true, nil
-}
-
-func boolSQL(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
 }

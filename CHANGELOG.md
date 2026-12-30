@@ -18,9 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     take the last seat;
   - a full workspace fleet evicts only after the claim is admitted, counts
     only seat-holding workers, and never blocks on a busy row;
-  - a fail-verdict bounce lands as a bounded continuation even in a full
-    project; when a gate holds it, the verdict still counts and the drive
-    lands the bounce later;
+  - a worker whose question is answered resumes at once and is counted
+    (the one continuation); a resume above a cap is recorded;
   - a worker answering its own wait is re-admitted; if a cap is full the
     row is queued with its session kept and resumed when a seat frees;
   - an orchestrator's `task_start` is refused only when it would take a

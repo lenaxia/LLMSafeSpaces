@@ -230,9 +230,12 @@ func (s *Service) storyClaimGateTx(ctx context.Context, tx pgx.Tx, projectID str
 // shape (the gate makes in_use > worker_slots impossible; a violation
 // is a loud regression, never a silent drift).
 //
-// Under the flat admission policy (design 0082 §4.2) continuations may
-// land above the dial within their bound, so the invariant is
-// admitted_in_use ≤ worker_slots and in_use ≤ 2·worker_slots.
+// Under the flat admission policy (design 0082 §4.2) the invariant is
+// admitted_in_use − verdict_bounces ≤ worker_slots: the one continuation,
+// the coupling resume (M7), is accounted but never refused, so its
+// overshoot is reported beside it (continuation_in_use), not as a
+// violation; the fail-verdict bounce keeps the 2026-12-29 exemption under
+// both policies (until tsk-torrid-pulley-types re-queues it to backlog).
 func slotGateCondition(slots []HealthProjectSlots) *HealthSlotGate {
 	return slotGateConditionFor(slots, false)
 }
@@ -241,11 +244,12 @@ func slotGateConditionFor(slots []HealthProjectSlots, flat bool) *HealthSlotGate
 	g := &HealthSlotGate{OK: true, Violations: []HealthSlotViolation{}}
 	for _, ps := range slots {
 		if flat {
-			if ps.AdmittedInUse > ps.WorkerSlots || ps.InUse > 2*ps.WorkerSlots {
+			if ps.AdmittedInUse-ps.VerdictBounces > ps.WorkerSlots {
 				g.OK = false
 				g.Violations = append(g.Violations, HealthSlotViolation{
 					ProjectID: ps.ProjectID, ShortID: ps.ShortID, InUse: ps.InUse,
 					WorkerSlots: ps.WorkerSlots, AdmittedInUse: ps.AdmittedInUse,
+					VerdictBounces: ps.VerdictBounces,
 				})
 			}
 			continue

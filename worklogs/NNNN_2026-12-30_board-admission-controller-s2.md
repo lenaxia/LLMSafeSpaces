@@ -22,11 +22,11 @@ level, the empty-project exclusion and the policy setting. Legacy stays decision
 
 ## Work Completed
 
-- **Migration 000074** (`tasks.claim_admission`, `continuation_credit`,
-  `continuation_pending_at`, `admission_queued_at` + the one-representation CHECK).
+- **Migration 000074** (`tasks.claim_admission`, `admission_queued_at` + the one-representation
+  CHECK).
 - **`pkg/board/admitctl.go`**: policy read, owner lock, census, `admitTx` (Admit),
-  `allocShares`/`unfairSibling` (the MF-1 belt), `DriveOwner`/`driveOwners`, the held-continuation
-  lander, the mint-site adapters (M2/M3/M4/M5/M7/M8). Owner-keyed SQL lives only here
+  `allocShares`/`unfairSibling` (the MF-1 belt), `DriveOwner`/`driveOwners`, the mint-site
+  adapters (M2/M3/M7/M8). Owner-keyed SQL lives only here
   (`TestKill_SourceLevelOwnershipPins` holds).
 - **`engine.go`**: `claimInProject` (queued rows first, then the candidate, escalation without
   eviction, eviction, grant); claimOnce's escalation and grant arms extracted
@@ -38,12 +38,23 @@ level, the empty-project exclusion and the policy setting. Legacy stays decision
   whose terms are S2b's).
 - **Setting** `board.admissionPolicy` (schema v25, canary twins), wired in `app.go` for both the
   drive service and the reconciler service.
-- **Health panel**: under `flat` the slot-gate condition is `admitted_in_use ≤ worker_slots` and
-  `in_use ≤ 2·worker_slots` (`admitted_in_use`/`continuation_in_use` fields, omitted under legacy).
+- **Health panel**: under `flat` the slot-gate condition is `admitted_in_use ≤ worker_slots`, with
+  the M7 overshoot reported beside it (`admitted_in_use`/`continuation_in_use`, omitted under
+  legacy).
+
+## Owner simplification (2026-12-30), applied in revision 2
+
+The story description gained two owner rulings after the first push: a fail verdict (M4) and the
+closed-unmerged drift re-entry (M5) re-queue to backlog (`tsk-torrid-pulley-types`), the
+dead-implementer fallback is removed, and the coupling resume (M7) is the only continuation. So
+the revision removes the M4/M5 continuation paths (held bounces, the drive's continuation
+lander, the M5 fleet gate), `continuation_credit`/`continuation_pending_at`, the 2× project
+bound, and their tests (§8.2.9, the M5 leg of §8.2.23, the verdict-channel semaphore pin); the
+verdict bounce and the drift re-entry are main's under both policies.
 
 ## Tests
 
-- `admitctl_0082_integration_test.go`: §8.2.2-6, 9, 11, 12, 14, 15, 17, 18, 22, 23. Each was
+- `admitctl_0082_integration_test.go`: §8.2.2-6, 11, 12, 14, 15, 17, 18, 22, 23 and the M3 deny pin. Each was
   checked red under `legacy` (= main's decisions) and green under `flat`, in both `TestBoardSuite`
   and `TestBoardSuiteConstrainedPool`.
 - `admitctl_parity_0082_integration_test.go`: decision parity at the live cap 12 on a corpus
@@ -51,9 +62,7 @@ level, the empty-project exclusion and the policy setting. Legacy stays decision
   states, 201 decisions per policy, identical.
 - Full `pkg/board` integration suite under `legacy`: green.
 - Audit: the full `TestBoardSuite` under `flat` (`BOARD_ADMISSION_POLICY=flat`, a new harness
-  knob) fails only `TestSlotGate_BounceRespectsTheGate` (intended: M4 is a continuation under
-  flat) and the env-sensitive flag pin; two timing pins that flaked under a concurrent second
-  suite run pass alone.
+  knob): green — every existing pin passes under `flat` too (revision 2).
 
 ## Deviations from the doc (noted in the PR)
 

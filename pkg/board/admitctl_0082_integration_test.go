@@ -57,7 +57,7 @@ func (s *BoardSuite) stampSeat(t *board.Task, stage string, minsAgo int) string 
 		UPDATE tasks SET stage=$1, claim_token=gen_random_uuid(), assignee_session=$2,
 		  lease_expires_at = now() + interval '1 hour',
 		  stage_entered_at = now() - make_interval(mins=>$3), last_progress_at = now(),
-		  claim_admission='admitted', continuation_credit=true
+		  claim_admission='admitted'
 		WHERE id=$4`, stage, sess, minsAgo, t.ID)
 	s.Require().NoError(err)
 	return sess
@@ -90,10 +90,9 @@ func (s *BoardSuite) allQuotaEvictions() int {
 	return n
 }
 
-func (s *BoardSuite) admissionCols(id string) (class *string, credit bool, pendingAt, queuedAt *time.Time) {
+func (s *BoardSuite) admissionCols(id string) (class *string, queuedAt *time.Time) {
 	s.Require().NoError(s.pool.QueryRow(context.Background(), `
-		SELECT claim_admission, continuation_credit, continuation_pending_at, admission_queued_at
-		FROM tasks WHERE id=$1`, id).Scan(&class, &credit, &pendingAt, &queuedAt))
+		SELECT claim_admission, admission_queued_at FROM tasks WHERE id=$1`, id).Scan(&class, &queuedAt))
 	return
 }
 
@@ -304,105 +303,6 @@ func (s *BoardSuite) TestAdmit0082_06_EvictionSkipsLockedVictimNoDeadlock() {
 	s.Equal(board.StageBacklog, s.rawTask(next.ID).Stage, "the next oldest seat holder was evicted")
 }
 
-// verdictFail records a fail verdict as the owner.
-func (s *BoardSuite) verdictFail(t *board.Task) (*board.Task, *board.Verdict) {
-	out, v, err := s.svc.RecordVerdict(context.Background(), s.owner(), t.ID, "", board.VerdictInput{
-		Verdict: board.VerdictFail, Reviewer: "rev-0082",
-		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0"}},
-	}, "")
-	s.Require().NoError(err)
-	return out, v
-}
-
-// toReview claims the next ready story in ws and moves it to in_review.
-func (s *BoardSuite) toReview(ws, wantID string) *board.Claim {
-	c := s.claimOrFail(ws)
-	s.Require().Equal(wantID, c.TaskID)
-	_, err := s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), c.TaskID, "", board.StageInReview, "", "")
-	s.Require().NoError(err)
-	return c
-}
-
-// §8.2.9 — the bounce in a full project lands as a continuation; a second
-// bounce of the same story is gated (held, the verdict still lands); a
-// bounce under spawn deferral is held continuation_pending and lands
-// when admission reopens; health reports admitted_in_use ≤ slots and
-// in_use ≤ 2·slots. Red on main (the bounce is refused at worker_slots,
-// the reviewer-strike loop of §1.4).
-func (s *BoardSuite) TestAdmit0082_09_BounceInFullProjectIsABoundedContinuation() {
-	s.flat0082(64, 25)
-	ctx := context.Background()
-	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 1)
-	e := s.seedEpic(p, board.EpicActive)
-	s.wideQuantum(e)
-	x := s.seedTask(e, "bounced", nil, false)
-	y := s.seedTask(e, "fills-the-slot", nil, false)
-	z := s.seedTask(e, "deferred-bounce", nil, false)
-
-	s.toReview(ws, x.ID)
-	s.claimOrFail(ws) // y holds the project's one slot
-
-	// First bounce: the story's admission credit → a continuation.
-	out, v := s.verdictFail(x)
-	s.True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage, "the bounce lands in a full project")
-	class, credit, _, _ := s.admissionCols(x.ID)
-	s.Require().NotNil(class)
-	s.Equal(board.ClaimContinuation, *class)
-	s.False(credit, "the continuation spent the story's credit")
-
-	h, err := s.svc.BoardHealth(ctx, testUser)
-	s.Require().NoError(err)
-	s.True(h.SlotGate.OK, "admitted_in_use 1 ≤ 1 and in_use 2 ≤ 2·1")
-	for _, ps := range h.ProjectSlots {
-		if ps.ProjectID == p.ID {
-			s.Equal(2, ps.InUse)
-			s.Equal(1, ps.AdmittedInUse)
-			s.Equal(1, ps.ContinuationInUse)
-		}
-	}
-
-	// Second bounce: no credit → gated as admitted → held (the project
-	// is full of admitted work); the verdict still lands, the reviewer's
-	// claim ends, no strike.
-	xr := s.rawTask(x.ID)
-	_, err = s.svc.MoveStage(ctx, s.agent("impl", *xr.ClaimToken), x.ID, "", board.StageInReview, "", "")
-	s.Require().NoError(err)
-	out, v = s.verdictFail(x)
-	s.True(v.Applied, "a held bounce is an applied verdict, never a refusal")
-	s.Equal(board.StageInReview, out.Stage)
-	_, _, pendingAt, _ := s.admissionCols(x.ID)
-	s.NotNil(pendingAt, "continuation_pending")
-	s.Nil(s.rawTask(x.ID).ClaimToken, "the reviewer's claim ended")
-
-	// Spawn deferral holds a credited bounce; it lands once admission reopens.
-	_, err = s.pool.Exec(ctx, `UPDATE projects SET worker_slots = 3 WHERE id = $1`, p.ID)
-	s.Require().NoError(err)
-	// The drive lands the held continuation AHEAD of new admissions.
-	landed := s.claimOrFail(ws)
-	s.Equal(x.ID, landed.TaskID, "the held bounce lands before the backlog")
-	s.Equal(board.StageInProgress, s.rawTask(x.ID).Stage)
-	s.toReview(ws, z.ID)
-	s.Require().NoError(s.svc.ReportResourcePressure(ctx, ws, board.PressureSample{SpawnDefer: true, At: time.Now()}))
-	out, v = s.verdictFail(z)
-	s.True(v.Applied)
-	s.Equal(board.StageInReview, out.Stage, "the physical gate holds the continuation")
-	_, _, zPending, _ := s.admissionCols(z.ID)
-	s.NotNil(zPending)
-
-	s.Require().NoError(s.svc.ReportResourcePressure(ctx, ws, board.PressureSample{At: time.Now()}))
-	_, err = s.svc.DriveProject(ctx, p.ID)
-	s.Require().NoError(err)
-	zr := s.rawTask(z.ID)
-	s.Equal(board.StageInProgress, zr.Stage, "the held continuation lands when admission reopens")
-	zc, _, zPending, _ := s.admissionCols(z.ID)
-	s.Nil(zPending)
-	s.Require().NotNil(zc)
-	s.Equal(board.ClaimContinuation, *zc)
-	_ = y
-}
-
 // §8.2.11 — the empty-project exclusion: a project whose candidate is
 // locked by a concurrent writer is picked ONCE per drive, not up to 64
 // times.
@@ -583,7 +483,7 @@ func (s *BoardSuite) TestAdmit0082_15_ParkExitsAreAccountedAndGated() {
 	s.sweep()
 	ar := s.rawTask(a.ID)
 	s.False(ar.PendingInput, "the coupling resume lands (the harness turn proceeds whatever the board decides)")
-	cls, _, _, _ := s.admissionCols(a.ID)
+	cls, _ := s.admissionCols(a.ID)
 	s.Require().NotNil(cls)
 	s.Equal(board.ClaimContinuation, *cls)
 	s.Equal(3, s.ownerSeats())
@@ -609,7 +509,7 @@ func (s *BoardSuite) TestAdmit0082_15_ParkExitsAreAccountedAndGated() {
 	s.Equal(cb.ClaimToken, *br.ClaimToken, "token kept")
 	s.Require().NotNil(br.Assignee)
 	s.Equal(cb.Assignee, *br.Assignee, "session kept")
-	bc, _, _, queuedAt := s.admissionCols(b.ID)
+	bc, queuedAt := s.admissionCols(b.ID)
 	s.Require().NotNil(bc)
 	s.Equal(board.ClaimQueued, *bc)
 	s.NotNil(queuedAt)
@@ -629,7 +529,7 @@ func (s *BoardSuite) TestAdmit0082_15_ParkExitsAreAccountedAndGated() {
 	s.False(br.PendingInput)
 	s.Equal(cb.ClaimToken, *br.ClaimToken, "a grant, not a mint: no new token")
 	s.Equal(1, br.Attempts, "attempts unchanged")
-	bc, _, _, queuedAt = s.admissionCols(b.ID)
+	bc, queuedAt = s.admissionCols(b.ID)
 	s.Equal(board.ClaimAdmitted, *bc)
 	s.Nil(queuedAt)
 	resumes := 0
@@ -644,7 +544,7 @@ func (s *BoardSuite) TestAdmit0082_15_ParkExitsAreAccountedAndGated() {
 // §8.2.17 — the eviction victim and the sweep (MF-C/D): with paused,
 // queued and lapsed rows present, the dispatch eviction and the sweep's
 // surplus eviction pick only seat-holding, unpaused victims; the sweep's
-// surplus counts continuations. Red on main (the victim scan has no
+// surplus counts continuations (M7). Red on main (the victim scan has no
 // lease, pause or queued term and the sweep counts every claimed row).
 func (s *BoardSuite) TestAdmit0082_17_EvictionVictimsAreSeatHolders() {
 	s.flat0082(64, 3)
@@ -767,10 +667,11 @@ func (s *BoardSuite) TestAdmit0082_22_NarrowFairnessBeltForAgentTaskStart() {
 }
 
 // §8.2.23 — the fleet outside the drive (should-fix 3): at a full fleet
-// M3 and M8 evict inline and never overshoot; M5 waits continuation_
-// pending; M7 overshoots and the next rcQuotaEvictions pass removes
-// exactly the surplus; human task_start refuses. Red on main (M3/M8/M5
-// mint past the fleet cap).
+// M3 and M8 evict inline and never overshoot; M7 overshoots and the next
+// rcQuotaEvictions pass removes exactly the surplus; human task_start
+// refuses. Red on main (M3/M8 mint past the fleet cap). M5's fleet gate
+// is not built: under the owner's 2026-12-30 simplification the drift
+// re-entry re-queues to backlog (tsk-torrid-pulley-types).
 func (s *BoardSuite) TestAdmit0082_23_FleetOutsideTheDrive() {
 	s.flat0082(64, 3)
 	ctx := context.Background()
@@ -778,11 +679,6 @@ func (s *BoardSuite) TestAdmit0082_23_FleetOutsideTheDrive() {
 	p := s.seedProject(ws, 16)
 	e := s.seedEpic(p, board.EpicActive)
 	s.wideQuantum(e)
-
-	// M5's row: reviewed before the fleet fills (in_review, tokenless,
-	// its implementer recorded — the drift re-entry's input).
-	m5 := s.seedTask(e, "m5", []string{"pr:5"}, true)
-	s.toReview(ws, m5.ID)
 
 	// M3: a manager park exits to in_progress at a full fleet.
 	m3 := s.seedTask(e, "m3", nil, false)
@@ -823,16 +719,6 @@ func (s *BoardSuite) TestAdmit0082_23_FleetOutsideTheDrive() {
 	s.Require().Error(err)
 	s.Equal(board.GuardProjectState, guardCode(err))
 
-	// M5: a closed-unmerged drift re-entry at a full fleet waits.
-	s.drift.set(5, board.PRState{Closed: true, URL: "https://git.example/pr/5"})
-	s.Require().Equal(3, s.fleetSeats(ws))
-	s.sweep()
-	s.Equal(board.StageInReview, s.rawTask(m5.ID).Stage, "M5 waits at a full fleet")
-	_, _, pendingAt, _ := s.admissionCols(m5.ID)
-	s.NotNil(pendingAt, "continuation_pending")
-	s.Equal(3, s.fleetSeats(ws))
-	s.drift.set(5, board.PRState{})
-
 	// M7: a coupling resume at a full fleet overshoots; the next sweep
 	// pass evicts exactly the surplus.
 	m7 := s.seedTask(e, "m7", nil, false)
@@ -858,105 +744,11 @@ func (s *BoardSuite) TestAdmit0082_LegacyWritesClassBookkeepingOnly() {
 	t := s.seedTask(e, "legacy", nil, false)
 	c := s.claimOrFail(ws)
 	s.Equal(t.ID, c.TaskID)
-	cls, credit, pendingAt, queuedAt := s.admissionCols(t.ID)
+	cls, queuedAt := s.admissionCols(t.ID)
 	s.Require().NotNil(cls)
 	s.Equal(board.ClaimAdmitted, *cls)
-	s.True(credit)
-	s.Nil(pendingAt)
 	s.Nil(queuedAt)
 	_ = testutil.ToFloat64
-}
-
-// §4.6 on the verdict channel (review round 0): a fail verdict's GATED
-// bounce (no continuation credit) is an HTTP admission whose semaphore
-// slot lives for the whole request: with the owner lock held elsewhere,
-// two concurrent gated verdict bounces hold both slots while they wait,
-// a third is refused at once as a recorded (strike-free) verdict outcome,
-// the slots never exceed 2, and a lock_timeout leaves the verdict's
-// transaction usable (the savepoint) so the refusal is still recorded.
-func (s *BoardSuite) TestAdmit0082_14b_VerdictBounceHoldsAdmissionSlot() {
-	if s.pool.Config().MaxConns < 4 {
-		s.T().Skip("needs concurrent connections beyond the constrained pool")
-	}
-	s.flat0082(12, 25)
-	ctx := context.Background()
-	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 8)
-	e := s.seedEpic(p, board.EpicActive)
-	s.wideQuantum(e)
-	var rows []*board.Task
-	for i := 0; i < 3; i++ {
-		t := s.seedTask(e, fmt.Sprintf("gated-bounce-%d", i), nil, false)
-		s.toReview(ws, t.ID)
-		_, err := s.pool.Exec(ctx, `UPDATE tasks SET continuation_credit=false WHERE id=$1`, t.ID)
-		s.Require().NoError(err)
-		rows = append(rows, t)
-	}
-
-	holder, err := s.pool.Begin(ctx)
-	s.Require().NoError(err)
-	defer func() { _ = holder.Rollback(ctx) }()
-	_, err = holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('board-owner:' || $1::text, 0))`, testUser)
-	s.Require().NoError(err)
-
-	var maxHeld int32
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if n := int32(s.svc.AdmissionSlotsHeldForTest()); n > atomic.LoadInt32(&maxHeld) {
-				atomic.StoreInt32(&maxHeld, n)
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-	}()
-	var wg sync.WaitGroup
-	verdicts := make([]*board.Verdict, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_, verdicts[i] = s.verdictFail(rows[i])
-		}(i)
-	}
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for s.svc.AdmissionSlotsHeldForTest() < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	s.Require().Equal(2, s.svc.AdmissionSlotsHeldForTest(), "both waiting gated bounces hold their slot")
-	_, third := s.verdictFail(rows[2])
-	s.False(third.Applied)
-	s.Equal("refused:"+board.GuardConcurrency, third.Transition, "the third HTTP admission is refused at once — recorded, never a strike")
-	wg.Wait() // both wait out lock_timeout (the holder never releases in time)
-	for _, v := range verdicts {
-		s.False(v.Applied, "past lock_timeout the bounce is refused; the savepoint kept the verdict transaction usable")
-		s.Equal("refused:"+board.GuardConcurrency, v.Transition)
-	}
-	close(stop)
-	<-sampled
-	s.LessOrEqual(atomic.LoadInt32(&maxHeld), int32(2), "holders plus waiters never exceed the per-replica bound")
-	s.Equal(0, s.svc.AdmissionSlotsHeldForTest())
-	s.Require().NoError(holder.Rollback(ctx))
-
-	// With the lock free the gated bounce is admitted (the project has
-	// room) — and its slot is still held AFTER the lock is taken, for the
-	// rest of the verdict's transaction (the holder is counted).
-	heldInTx := -1
-	s.fps.armAtFn("review_verdict.effect", func() error {
-		heldInTx = s.svc.AdmissionSlotsHeldForTest()
-		return nil
-	})
-	out, v := s.verdictFail(rows[0])
-	s.True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage)
-	s.Equal(1, heldInTx, "the admitted holder keeps its slot until the request ends")
-	s.Equal(0, s.svc.AdmissionSlotsHeldForTest())
 }
 
 // M3's DENIED arm (review round 0): owner at cap, a manager resume of a

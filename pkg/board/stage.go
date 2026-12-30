@@ -41,9 +41,6 @@ type moveStageResult struct {
 	RequestedTo    string `json:"requested_to"`
 	ResultingStage string `json:"resulting_stage"`
 	Reclaimed      bool   `json:"reclaimed"`
-	// ContinuationPending: the bounce's verdict committed but a gate holds
-	// the continuation (design 0082 §4.2 rule 1, flat policy only).
-	ContinuationPending bool `json:"continuation_pending,omitempty"`
 	// postCommitErr is returned to the caller AFTER the transaction
 	// commits (the M8 denial: the row is durably queued and the worker is
 	// told to end its turn).
@@ -76,14 +73,12 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 		entryPersona = s.stagePersona(ctx, p, StageInReview)
 	}
 	if s.flatAdmission(ctx) {
-		// design 0082 §4.6: an HTTP admission (M3, M8, a gated bounce)
+		// design 0082 §4.6: an HTTP admission (M3, M8)
 		// holds its per-replica semaphore slot for the whole transaction.
 		var release func()
 		ctx, release = withAdmissionScope(ctx)
 		defer release()
-		admits := (t.PendingInput && (toStage == StageInProgress || toStage == t.Stage)) ||
-			(t.Stage == StageInReview && toStage == StageInProgress)
-		if admits {
+		if t.PendingInput && (toStage == StageInProgress || toStage == t.Stage) {
 			if err := s.reserveAdmissionSlot(ctx); err != nil {
 				return nil, err
 			}
@@ -130,9 +125,6 @@ func structMap(r moveStageResult) map[string]any {
 	m := map[string]any{
 		"task_id": r.TaskID, "from_stage": r.FromStage, "requested_to": r.RequestedTo,
 		"resulting_stage": r.ResultingStage, "reclaimed": r.Reclaimed,
-	}
-	if r.ContinuationPending {
-		m["continuation_pending"] = true
 	}
 	if r.postCommitErr != nil {
 		m["admission_queued"] = true
@@ -555,23 +547,6 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// the census simply answers "live": nothing archives).
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
-		}
-		if s.flatAdmission(ctx) {
-			// design 0082 §4.2 (flat): the bounce is M4 — a continuation
-			// under the per-level bounds, or a gated admission without
-			// credit / for a dead implementer. A verdict whose bounce a
-			// gate holds still commits: the reviewer's claim ends (no
-			// strike) and the row is held continuation_pending for the
-			// drive to land.
-			var origImp string
-			resulting, postNudge, origImp, err = s.bounceFlatTx(ctx, tx, actor, cur, verdictBounce)
-			if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
-				s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
-			}
-			if err == nil && resulting == StageInReview {
-				res.ContinuationPending = true
-			}
-			break
 		}
 		// SLOT GATE (slots.go) — RULING 2026-12-29 (tsk-salted-hurdle-covers):
 		// a reviewer's FAIL-VERDICT bounce is the CONTINUATION of an
@@ -1228,20 +1203,7 @@ func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string)
 // post-commit) or the fresh-spawn arm (no identity). implementer=""
 // mints assignee_session=NULL for the fallback's fresh worker, whose
 // guarded spawn-stamp then records the fresh identity.
-//
-// The seat class follows design 0082 §4.2 rules 2-3: a continuation
-// spends the story's credit; without one (or for the dead-implementer
-// fallback, implementer="") the bounce is an admission and mints a fresh
-// credit. bounceTxClass takes the class an Admit decision already chose.
 func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer string, actor Actor) (string, nudge, error) {
-	credit, err := continuationCreditTx(ctx, tx, taskID)
-	if err != nil {
-		return "", nudge{}, err
-	}
-	return s.bounceTxClass(ctx, tx, taskID, implementer, actor, continuationClass(credit && implementer != ""))
-}
-
-func (s *Service) bounceTxClass(ctx context.Context, tx pgx.Tx, taskID, implementer string, actor Actor, class string) (string, nudge, error) {
 	token := uuidNew()
 	var assignee *string // nil = the fresh-worker fallback's unstamped shape
 	if implementer != "" {
@@ -1251,11 +1213,11 @@ func (s *Service) bounceTxClass(ctx context.Context, tx pgx.Tx, taskID, implemen
 		UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
-			claim_admission=$5, continuation_credit=($5 = 'admitted'), continuation_pending_at=NULL, admission_queued_at=NULL,
+			claim_admission='admitted', admission_queued_at=NULL,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
 		WHERE id=$1 AND stage='in_review' AND NOT paused`,
-		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee, class)
+		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
 	if err != nil {
 		return "", nudge{}, err
 	}
@@ -1287,7 +1249,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
-			claim_admission='admitted', continuation_credit=true, continuation_pending_at=NULL, admission_queued_at=NULL,
+			claim_admission='admitted', admission_queued_at=NULL,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
 		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())

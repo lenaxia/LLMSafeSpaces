@@ -472,8 +472,8 @@ type HealthSlotViolation struct {
 	WorkerSlots    int    `json:"worker_slots"`
 	VerdictBounces int    `json:"verdict_bounces"`
 	// AdmittedInUse is set under the flat admission policy only (design
-	// 0082 §4.2: the invariant is admitted_in_use ≤ worker_slots and
-	// in_use ≤ 2·worker_slots).
+	// 0082 §4.2: the invariant is admitted_in_use − verdict_bounces ≤
+	// worker_slots).
 	AdmittedInUse int `json:"admitted_in_use,omitempty"`
 }
 
@@ -504,7 +504,8 @@ type HealthProjectSlots struct {
 	// many; the gated claims (in_use - verdict_bounces) never do.
 	VerdictBounces int `json:"verdict_bounces"`
 	// AdmittedInUse / ContinuationInUse split in_use by seat class under
-	// the flat admission policy (design 0082 §4.2); omitted under legacy.
+	// the flat admission policy (design 0082 §4.2; the continuation is the
+	// coupling resume, M7); omitted under legacy.
 	AdmittedInUse     int `json:"admitted_in_use,omitempty"`
 	ContinuationInUse int `json:"continuation_in_use,omitempty"`
 }
