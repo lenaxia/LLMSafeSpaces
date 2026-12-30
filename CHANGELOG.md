@@ -422,6 +422,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   badge, a project banner and a sidebar workspace indicator. The SprintBoard
   TLA+ model adds IC-BP1..3.
 
+- Chat: a message refused by the usage quota (429 `quota exceeded`) now
+  says the quota is used up ("Usage quota reached (LLM token limit) …").
+  Before, it showed "Session limit reached — retrying in 60s" and then
+  hid the banner without retrying. A failed quota check (the fail-closed
+  503) is also named, instead of "The agent is not responding".
+- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
+  Workspace CRD default, every workspace created without an explicit
+  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
+  52136024791 failed this way: test.sh Test 4 never reached Active, and
+  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
+  points the installed CRD's default at the node architecture after the
+  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
+  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
+  production default are unchanged.
 - Pending input survives restarts (design 0081 §3C). agentd records every
   question or permission it projects in `pending-asks.json` on the
   workspace PVC. After a harness or pod restart it re-surfaces the asks the
