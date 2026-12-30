@@ -37,7 +37,12 @@ const registerRetries = 5
 // a deleted session, the resurrection vector) CONVERGES on its
 // original phrase instead of a fresh mint. The base drawn once still
 // holds: the suffix ladder climbs from the ledger phrase.
-func (s *Service) execWithMintedPhrase(ctx context.Context, workspaceID, sessionID string, fn func(phrase string) error) error {
+//
+// S4 (session anti-entropy): every leg's INSERT is tombstone-gated in
+// the same statement (sessionTombstoneGate). A gated leg affects no row;
+// a zero-row outcome on a tombstoned id answers ErrSessionTombstoned so
+// callers can tell "refused" from "written".
+func (s *Service) execWithMintedPhrase(ctx context.Context, workspaceID, sessionID string, fn func(phrase string) (sql.Result, error)) error {
 	base := s.phraseBaseFor(ctx, workspaceID, sessionID)
 	if base == "" {
 		// The ledger degraded AND the mint failed — surface the mint
@@ -53,11 +58,15 @@ func (s *Service) execWithMintedPhrase(ctx context.Context, workspaceID, session
 		if attempt > 0 {
 			minted = shortid.WithCounterSuffix(base, attempt+1)
 		}
-		if err := fn(minted); err != nil {
+		res, err := fn(minted)
+		if err != nil {
 			if isUniqueViolation(err) {
 				continue
 			}
 			return err
+		}
+		if n, rerr := res.RowsAffected(); rerr == nil && n == 0 && s.sessionTombstoned(ctx, workspaceID, sessionID) {
+			return types.ErrSessionTombstoned
 		}
 		if attempt > 0 {
 			// A suffixed birth won: the base phrase is owned by another
@@ -110,7 +119,8 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 		}
 		tag, err := s.DB.ExecContext(ctx,
 			`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
-			 VALUES ($1, $2, $3, 0, NOW())
+			 SELECT $1::text, $2::text, $3::text, 0, NOW()
+			 WHERE `+sessionTombstoneGate+`
 			 ON CONFLICT (workspace_id, session_id) DO NOTHING`,
 			workspaceID, sessionID, minted)
 		if err != nil {
@@ -139,6 +149,14 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 		err = s.DB.QueryRowContext(ctx,
 			`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`,
 			workspaceID, sessionID).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			// S4: no row and nothing inserted — the tombstone gate
+			// refused the birth (or a delete raced the read-back).
+			if s.sessionTombstoned(ctx, workspaceID, sessionID) {
+				return "", types.ErrSessionTombstoned
+			}
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -177,6 +195,24 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 		}
 	}
 	return "", fmt.Errorf("session registration did not converge (workspace %s, session %s) after %d attempts", workspaceID, sessionID, registerRetries)
+}
+
+// sessionTombstoneGate is the S4 writer gate: every row-creating
+// session_index INSERT selects its values WHERE this holds, so a
+// tombstoned session's row is never (re)born — the consult and the write
+// are one statement. $1 is the workspace id, $2 the session id (both
+// text; the INSERT legs cast their select-list parameters to match).
+const sessionTombstoneGate = `NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.workspace_id = $1::text AND st.session_id = $2::text)`
+
+// sessionTombstoned reports whether the session carries a durable
+// tombstone. Used only to classify a write the gate already refused, so
+// a read error answers false (the refusal itself was in-statement).
+func (s *Service) sessionTombstoned(ctx context.Context, workspaceID, sessionID string) bool {
+	var one int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM session_tombstones WHERE workspace_id = $1 AND session_id = $2`,
+		workspaceID, sessionID).Scan(&one)
+	return err == nil
 }
 
 // FindSessionByShortID resolves a case-insensitive short id (ruling 2:

@@ -7,11 +7,19 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"time"
 
 	canary "github.com/lenaxia/llmsafespaces/sdks/canary/go"
+)
+
+// Bounded wait for the async audit writer: the audit log is eventually
+// consistent (see docs/api/rest.md, "Audit log").
+const (
+	auditWait = 10 * time.Second
+	auditPoll = 250 * time.Millisecond
 )
 
 func Handler(w http.ResponseWriter, r *http.Request) {
@@ -54,11 +62,13 @@ func runSecretAudit(ctx context.Context, run *canary.Runner, cfg canary.Config) 
 		run.Assert(entries != nil, "get-audit: entries non-nil", "")
 
 		// P2: After creating, log contains an entry for our secret
-		// Retry loop: AsyncAuditLogger writes entries asynchronously;
-		// the entry may not be flushed yet when we read immediately.
+		// Bounded poll: AsyncAuditLogger (pkg/secrets/pg_secret_store.go)
+		// persists entries from a background goroutine, so the entry may
+		// not be visible when we read immediately after create.
 		if s != nil {
 			found := false
-			for attempt := 0; attempt < 5; attempt++ {
+			deadline := time.Now().Add(auditWait)
+			for {
 				entries, err = c.Secrets.GetAuditLog(ctx)
 				if err == nil {
 					for i := range entries {
@@ -70,12 +80,12 @@ func runSecretAudit(ctx context.Context, run *canary.Runner, cfg canary.Config) 
 						}
 					}
 				}
-				if found {
+				if found || time.Now().After(deadline) {
 					break
 				}
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(auditPoll)
 			}
-			run.Assert(found, "get-audit: entry for created secret present", "")
+			run.Assert(found, "get-audit: entry for created secret present", fmt.Sprintf("not visible within %s", auditWait))
 		}
 	}
 

@@ -22,10 +22,10 @@
 # Expected-violation configs (NEG_*.cfg) are NOT rows here: see spec/tla/negatives.tsv.
 #
 # model                     distinct  max_distinct  max_prunes  [module]
-MC_SprintBoard              193089    251000        200000
+MC_SprintBoard              474765    620000        660000
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
-MC_FailureAccounting        304       400         500
+MC_FailureAccounting        4156      5400        500
 MC_SessionTurnLifecycle     213824    280000        1000
 MC_TurnLifecycle            141689    185000        1000
 MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecycle
@@ -33,3 +33,6 @@ MC_ImageBuildLifecycle_Push      1088218   1420000       100   ImageBuildLifecyc
 MC_ImageBuildLifecycleLive_Poll  1264      1700          100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Push  5944      7800          100   ImageBuildLifecycle
 MC_TriggerFiring            7592      10000         100
+MC_SessionIndexReconcile    369044    480000        100
+MC_HarnessOffer            241       320           100
+MC_PresenceOrdinal         1934      2600          100
