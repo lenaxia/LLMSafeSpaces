@@ -1378,6 +1378,8 @@ func registerInternalPodRoutes(router *gin.Engine, cfg RouterConfig) {
 		router.POST("/internal/v1/session-archive", cfg.PodSessionArchiveHandler.Archive)
 		router.POST("/internal/v1/session-delete", cfg.PodSessionArchiveHandler.Delete)
 		router.GET("/internal/v1/session-archived", cfg.PodSessionArchiveHandler.ArchivedSet)
+		router.GET("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.GetOrchestrator)
+		router.POST("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.SetOrchestrator)
 	}
 
 	// Pod-identity harness catalog + enabled-set write (agentd
@@ -2096,6 +2098,18 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		}
 		wsID := c.Param("id")
 		sID := c.Param("sessionId")
+		// tsk-junior-henna-wounds: archiving makes a session
+		// janitor-eligible, so archiving the workspace orchestrator needs
+		// the same decision as deleting it (successor= / replace=fresh).
+		if *body.Archived && proxyHandler != nil {
+			decision, ok := handlers.RemovalDecision(c)
+			if !ok {
+				return
+			}
+			if !proxyHandler.GuardOrchestratorRemoval(c, wsID, sID, decision) {
+				return
+			}
+		}
 		if err := wsSvc.SetSessionArchived(c.Request.Context(), userID, wsID, sID, *body.Archived); err != nil {
 			// Design 0066 §4.6: the update-only 404 (unindexed or
 			// unknown session) carries the did-you-mean payload —
@@ -2122,6 +2136,11 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	if cfg.PromptHandler != nil {
 		idGroup.GET("/prompt", cfg.PromptHandler.GetWorkspacePrompt)
 		idGroup.PUT("/prompt", cfg.PromptHandler.SetWorkspacePrompt)
+	}
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer.
+	if proxyHandler != nil {
+		idGroup.GET("/orchestrator", proxyHandler.GetWorkspaceOrchestrator)
+		idGroup.PUT("/orchestrator", proxyHandler.SetWorkspaceOrchestrator)
 	}
 	if cfg.AgentRoleHandler != nil {
 		idGroup.GET("/agent-role", cfg.AgentRoleHandler.GetWorkspaceRole)

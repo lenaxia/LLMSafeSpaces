@@ -22,6 +22,7 @@ type Backend interface {
 	MostRecentEligible(ctx context.Context, workspaceID string) (string, error)
 	WorkspaceRoleSlug(ctx context.Context, workspaceID string) (string, error)
 	IsTombstoned(ctx context.Context, workspaceID, sessionID string) (bool, error)
+	ShortIDOf(ctx context.Context, workspaceID, sessionID string) (string, error)
 }
 
 // Provisioner creates a fresh top-level session on the workspace's bound
@@ -165,7 +166,28 @@ func (s *Service) IsOrchestrator(ctx context.Context, workspaceID, sessionID str
 	if err != nil {
 		return true
 	}
-	return st.Pointer.SessionID() == sessionID
+	cur := st.Pointer.SessionID()
+	if cur == "" {
+		return false
+	}
+	if cur == sessionID {
+		return true
+	}
+	// The caller may hold the short id (phrase) rather than the harness id.
+	raw, err := s.backend.ResolveSession(ctx, workspaceID, sessionID)
+	if err != nil {
+		return true
+	}
+	return raw == cur
+}
+
+// ShortID returns the session's short id ("" when unminted or unknown).
+func (s *Service) ShortID(ctx context.Context, workspaceID, sessionID string) string {
+	short, err := s.backend.ShortIDOf(ctx, workspaceID, sessionID)
+	if err != nil {
+		return ""
+	}
+	return short
 }
 
 // Resolve maps a session ref (id or short id) in this workspace to its

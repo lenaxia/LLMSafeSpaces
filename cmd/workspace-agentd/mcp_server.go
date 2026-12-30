@@ -939,12 +939,14 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "session_archive",
-			Description: "Archive (archived:true) or unarchive (archived:false) a session in this workspace — a PLATFORM-level marker, reversible, never destructive. What archiving does: the session becomes READ-ONLY for the user (their chat sends to it are rejected with a clear 'archived' error; its history stays fully viewable in the UI's Archived group; in-pod agent traffic is NOT blocked). What it does NOT do: delete anything, touch the session's history or files, or stop a running turn. Use when the user asks to tidy up, shelve, or retire a finished session ('archive that old chat'), or to move YOUR OWN finished work out of the way (a completed peer session you created). Unarchiving (archived:false) restores chat instantly. The success reply carries archived_visibility: verified (a post-write read of the archived set confirmed the transition — this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, but listings may lag up to ~15s — do NOT re-archive on unverified, check with session_metadata instead). NOT for deleting — delete_session is the destructive tool; archive first when in doubt. The sessionId comes from session_list / session_metadata.",
+			Description: "Archive (archived:true) or unarchive (archived:false) a session in this workspace — a PLATFORM-level marker, reversible, never destructive. What archiving does: the session becomes READ-ONLY for the user (their chat sends to it are rejected with a clear 'archived' error; its history stays fully viewable in the UI's Archived group; in-pod agent traffic is NOT blocked). What it does NOT do: delete anything, touch the session's history or files, or stop a running turn. Use when the user asks to tidy up, shelve, or retire a finished session ('archive that old chat'), or to move YOUR OWN finished work out of the way (a completed peer session you created). Unarchiving (archived:false) restores chat instantly. The success reply carries archived_visibility: verified (a post-write read of the archived set confirmed the transition — this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, but listings may lag up to ~15s — do NOT re-archive on unverified, check with session_metadata instead). NOT for deleting — delete_session is the destructive tool; archive first when in doubt. Archiving the WORKSPACE ORCHESTRATOR needs the same decision as deleting it (successor or replace=\"fresh\"). The sessionId comes from session_list / session_metadata.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"sessionId": map[string]any{"type": "string", "description": "The session to archive or unarchive (from session_list / session_metadata)"},
 					"archived":  map[string]any{"type": "boolean", "description": "REQUIRED DIRECTION: true = ARCHIVE (make read-only, move to the Archived group); false = UNARCHIVE (restore chat). There is no default — pass it explicitly."},
+					"successor": orchestratorSuccessorSchema,
+					"replace":   orchestratorReplaceSchema,
 				},
 				"required": []string{"sessionId", "archived"},
 			},
@@ -952,11 +954,36 @@ func mcpToolCatalog() []mcpTool {
 		{
 			Name:        "delete_session",
 			Annotations: annot(false, true, false),
-			Description: "PERMANENTLY delete a session from this workspace — HARD DELETE, no undo: the session's transcript disappears from BOTH the platform's index AND the agent's store in this workspace. This is not archive (session_archive is the reversible read-only marker); this is destruction. Use ONLY when the user explicitly asks to delete a session and its history ('delete that chat', 'get rid of it'), or to clean up an empty/accidental session YOU created (a leftover carrier or probe). Always prefer archiving when the user's intent is ambiguous — deletion cannot be undone. Refuses to delete YOUR OWN current session (identified by the platform's injection, or — on pods without the plugin — as the single busy session; its turn — this tool call — is still running; finish the turn and let the user or a peer delete it). The sessionId comes from session_list / session_metadata.",
+			Description: "PERMANENTLY delete a session from this workspace — HARD DELETE, no undo: the session's transcript disappears from BOTH the platform's index AND the agent's store in this workspace. This is not archive (session_archive is the reversible read-only marker); this is destruction. Use ONLY when the user explicitly asks to delete a session and its history ('delete that chat', 'get rid of it'), or to clean up an empty/accidental session YOU created (a leftover carrier or probe). Always prefer archiving when the user's intent is ambiguous — deletion cannot be undone. Refuses to delete YOUR OWN current session (identified by the platform's injection, or — on pods without the plugin — as the single busy session; its turn — this tool call — is still running; finish the turn and let the user or a peer delete it). Deleting the WORKSPACE ORCHESTRATOR (session_get_orchestrator) needs a decision: successor=<session> hands the role over first, or replace=\"fresh\" starts a new orchestrator session first; without one the platform refuses with orchestrator_delete_needs_decision. The sessionId comes from session_list / session_metadata.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"sessionId": map[string]any{"type": "string", "description": "The session to hard-delete (from session_list / session_metadata) — its history is destroyed on both sides"},
+					"successor": orchestratorSuccessorSchema,
+					"replace":   orchestratorReplaceSchema,
+				},
+				"required": []string{"sessionId"},
+			},
+		},
+		{
+			Name:        "session_get_orchestrator",
+			Annotations: annot(true, false, true),
+			Description: "Read THIS workspace's orchestrator: the one session the platform designates as the workspace's orchestrator (every workspace has exactly one). Returns sessionId/shortId, state (set | pending = being provisioned | unset = not yet backfilled), how it last moved (note: designated, provisioned, healed, moved, replaced), and you: true when the CALLING session is the orchestrator. Use it to answer 'am I the orchestrator?' (the Orchestrator role's first check), and to find where role:orchestrator messages land.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+		{
+			Name:        "session_set_orchestrator",
+			Annotations: annot(false, false, true),
+			Description: "Move THIS workspace's orchestrator role to another session (only the CURRENT orchestrator session may call this from inside the workspace; the owner can also move it from the UI). The target must be a top-level session that is not a board worker/reviewer, routine or child session, not archived and not deleted (otherwise orchestrator_ineligible with the reason). Compare-and-set: pass expected (the current orchestrator's id) to refuse if it moved meanwhile (orchestrator_changed). Setting it to the current session is a no-op.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"sessionId": map[string]any{"type": "string", "description": "The session that becomes the workspace orchestrator (id or short name, from session_list / session_metadata)"},
+					"expected":  map[string]any{"type": "string", "description": "Optional: the current orchestrator session id; the move is refused if the pointer no longer holds it"},
 				},
 				"required": []string{"sessionId"},
 			},
@@ -1571,7 +1598,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		if !ok {
 			return "", fmt.Errorf("archived (boolean) is required: true = archive, false = unarchive — no default")
 		}
-		return mcpSessionArchive(ctx, password, sessionID, archived)
+		return mcpSessionArchiveDecision(ctx, password, sessionID, archived, orchestratorDecisionArgs(args))
 	case "session_archive_bulk":
 		// #1836: the batch twin. The direction is batch-level (ONE
 		// shared boolean — per-item direction would be N single
@@ -1589,7 +1616,13 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	case "delete_session":
 		sessionID := argStr(args, "sessionId")
 		injected, _ := args["lsp_injected_session"].(string)
-		return mcpDeleteSession(ctx, password, sessionID, injected)
+		return mcpDeleteSessionDecision(ctx, password, sessionID, injected, orchestratorDecisionArgs(args))
+	case "session_get_orchestrator":
+		injected, _ := args["lsp_injected_session"].(string)
+		return mcpSessionGetOrchestrator(ctx, password, injected)
+	case "session_set_orchestrator":
+		injected, _ := args["lsp_injected_session"].(string)
+		return mcpSessionSetOrchestrator(ctx, password, argStr(args, "sessionId"), argStr(args, "expected"), injected)
 	case "session_delete_bulk":
 		refs, ok := argSlice(args, "sessionIds")
 		if !ok {

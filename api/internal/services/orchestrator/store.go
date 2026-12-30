@@ -69,7 +69,7 @@ type Store struct {
 	DB *sql.DB
 }
 
-// ErrWorkspaceNotFound: the workspace row is absent or soft-deleted.
+// ErrWorkspaceNotFound reports an absent or soft-deleted workspace row.
 var ErrWorkspaceNotFound = errors.New("workspace not found")
 
 // Get reads the pointer.
@@ -196,14 +196,20 @@ const eligibleWhere = `si.workspace_id = $1
 	                   WHERE so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
 	                     AND (so.origin IN ('worker', 'routine', 'workflow') OR so.kind = 'carrier'))`
 
-// MostRecentEligible is the backfill's candidate: the most recently
-// active eligible session ("" when none).
+// MostRecentEligible is the backfill's candidate ("" when none): among
+// the eligible sessions active in the last day, the one with the most
+// history; else the most recently active. Plain recency alone would pick
+// a top-level session the orchestrator itself spawned with create_session
+// (those carry no origin mark), while the session the user has been
+// running as the orchestrator is the long-lived, history-heavy one.
 func (s *Store) MostRecentEligible(ctx context.Context, workspaceID string) (string, error) {
 	var id string
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT si.session_id FROM session_index si
 		  WHERE `+eligibleWhere+`
-		  ORDER BY si.last_message_at DESC NULLS LAST, si.created_at DESC NULLS LAST, si.session_id
+		  ORDER BY (si.last_message_at >= now() - interval '24 hours') DESC NULLS LAST,
+		           si.message_count DESC,
+		           si.last_message_at DESC NULLS LAST, si.created_at DESC NULLS LAST, si.session_id
 		  LIMIT 1`, workspaceID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -233,4 +239,16 @@ func (s *Store) IsTombstoned(ctx context.Context, workspaceID, sessionID string)
 		return false, fmt.Errorf("orchestrator: tombstone lookup: %w", err)
 	}
 	return tomb, nil
+}
+
+// ShortIDOf returns the session's short id (phrase), "" when unminted.
+func (s *Store) ShortIDOf(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	var short sql.NullString
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2 AND deleted_at IS NULL`,
+		workspaceID, sessionID).Scan(&short)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return short.String, err
 }
