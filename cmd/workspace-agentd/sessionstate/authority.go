@@ -494,6 +494,21 @@ type Authority struct {
 	presenceDeadPublished int64
 	presenceRederived     int64
 	presenceConsults      int64
+	// The boot re-derivation's outcome counters (presence_ordinal.go):
+	// Degraded = sessions whose tail reads failed past the bound and
+	// published the fold's store-attested state; Gone = sessions the
+	// tail read proved absent (reaped); Interrupted = open turns the
+	// restart killed (the tail open, the live registry idle).
+	presenceRederiveDegraded    int64
+	presenceRederiveGone        int64
+	presenceInterruptedAtReseed int64
+	// presenceHigh is the durable ordinal high-water mark (the last
+	// PUBLISHED pair per session — presence-ordinals.json in
+	// presenceHighDir): the boot derivation's floor, so a restart never
+	// lowers a published ordinal.
+	presenceHigh      map[string]presenceOrdinals
+	presenceHighDirty bool
+	presenceHighDir   string
 }
 
 // New constructs the authority and loads the durable seq cursor from
@@ -572,6 +587,10 @@ func New(cfg Config) (*Authority, error) {
 	if askErr != nil {
 		logger.Warn("sessionstate: durable pending-ask store degraded", zap.Error(askErr))
 	}
+	presenceHigh, highErr := loadPresenceOrdinals(dir)
+	if highErr != nil {
+		logger.Warn("sessionstate: presence ordinal high-water degraded", zap.Error(highErr))
+	}
 	if cfg.ABIVersion == "" {
 		cfg.ABIVersion = "1"
 	}
@@ -589,6 +608,8 @@ func New(cfg Config) (*Authority, error) {
 		sessionLocks:        map[string]*sync.Mutex{},
 		reconcileTimeoutVal: defaultReconcileTimeout,
 		asks:                asks,
+		presenceHigh:        presenceHigh,
+		presenceHighDir:     dir,
 	}
 	if cfg.Admitter != nil {
 		// The driver joins the authority's per-session single-flight —
@@ -922,9 +943,31 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// lists are dead by evidence: queue their ONE-SHOT dead publication
 	// (never a false idle — the boot rule's twin for the absent class).
 	a.capturePresenceDeadLocked(seeds)
+	// The ordinal floor (never go backwards): the pre-reseed record's
+	// live ordinals (an in-process reseed) or the durable high-water
+	// mark (a process restart) carry into the rebuilt record — the
+	// re-derivation then lifts them with the store tail's timestamps.
+	prevOrd := make(map[string]presenceOrdinals, len(a.sessions))
+	for id, old := range a.sessions {
+		if old != nil {
+			prevOrd[id] = presenceOrdinals{Reaction: old.reactionSeq, Turn: old.turnSeq}
+		}
+	}
+	for id := range a.presenceHigh {
+		if _, live := seeds[id]; !live {
+			a.forgetPresenceHighLocked(id) // the clean read no longer lists it
+		}
+	}
 	a.sessions = make(map[string]*sessionRecord, len(seeds))
 	for id, seed := range seeds {
 		rec := seedLocked(seed)
+		floor := a.presenceHighLocked(id)
+		if p := prevOrd[id]; p.Reaction > floor.Reaction || p.Turn > floor.Turn {
+			floor.Reaction = max(floor.Reaction, p.Reaction)
+			floor.Turn = max(floor.Turn, p.Turn)
+		}
+		rec.reactionSeq, rec.turnSeq = floor.Reaction, floor.Turn
+		rec.seedLiveBusy = seed.LiveBusy
 		if foldDeadBefore[id] && seed.Status == abiv1.SessionStatus_SESSION_STATUS_BUSY {
 			rec.foldedDead = true
 		}
@@ -1346,6 +1389,15 @@ type Metrics struct {
 	PresenceRederived     int64
 	PresenceConsults      int64
 	PresenceBootUnknown   int64
+	// PresenceRederiveDegraded counts boot re-derivations that failed
+	// their tail read past the bound and published the fold's
+	// store-attested state instead (a sustained non-zero rate is the
+	// harness-store-unreadable signal); PresenceRederiveGone counts tail
+	// reads that proved the session absent (reaped dead);
+	// PresenceInterruptedAtReseed counts open turns the restart killed.
+	PresenceRederiveDegraded    int64
+	PresenceRederiveGone        int64
+	PresenceInterruptedAtReseed int64
 	// DeliveryCompact (#2194) — the WAL compaction sweep's surface.
 	// Rows counts terminal rows dropped (cumulative; the boot-replay
 	// bound doing its work). Fails counts failed rewrites (the WAL is
@@ -1402,6 +1454,9 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceRederived = a.presenceRederived
 	m.PresenceConsults = a.presenceConsults
 	m.PresenceBootUnknown = a.presenceBootUnknownLocked()
+	m.PresenceRederiveDegraded = a.presenceRederiveDegraded
+	m.PresenceRederiveGone = a.presenceRederiveGone
+	m.PresenceInterruptedAtReseed = a.presenceInterruptedAtReseed
 	m.DeliveryCompactRows = a.compactRowsCum.Load()
 	m.DeliveryCompactFails = a.compactFailsCum.Load()
 	return m
