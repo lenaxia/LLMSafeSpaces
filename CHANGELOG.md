@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
     neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
 
+## [0.44.83] - 2026-12-30
+
 ### Fixed
 
 - **"This workspace is recovering from a fault … (1 remaining)" stayed on
