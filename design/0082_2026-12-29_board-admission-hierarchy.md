@@ -2,8 +2,9 @@
 
 **Status:** design, reviewed (2026-12-29; four review rounds, responses in §13). **Owner decision
 2026-12-30:** questions 1-4 and 7-9 DECIDED as proposed. Questions 5 (spend), 6 (cap sizing) and
-10 (per-handoff agent cap) are removed together with their scope (§12, §13.6). No implementation in this PR. Proposed by the cluster-side reviewer
-at the owner's request for "an architecturally robust fix, not a bigger number".
+10 (per-handoff agent cap) are removed together with their scope (§12, §13.6).
+No implementation in this PR. Proposed by the cluster-side reviewer at the owner's request for
+"an architecturally robust fix, not a bigger number".
 **Incident:** v0.44.82, 2026-12-29. Release-blocking story `tsk-insular-teapot-tasks` sat ready
 for 40+ min in a new 1-slot project at 0/1 slots, held by the per-user claim cap. The same cap
 starved `tsk-valued-echo-blooms` in workspace aacdc929 (1 of 5 project slots used).
@@ -44,7 +45,7 @@ revision; main has not moved).**
   workspace that released it. One workspace held 7 of your 8 seats while a brand-new project in
   it, and a project in another workspace, waited.
 - **The fix.** One admission decision, made in one place, over the tree owner → workspace →
-  project → epic. Each part of the tree that has ready work gets at least one seat. A freed seat
+  project → epic, under the existing instance cap. Each part of the tree that has ready work gets at least one seat. A freed seat
   goes to whoever is furthest below their fair share. Running workers are never stopped to make
   room; the existing workspace quota eviction stays exactly as you ruled on 12-21.
 - **Release-blockers.** `task_start` from the human surface may use one reserved seat above your
@@ -1566,7 +1567,7 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 
 | Option | For | Against |
 |---|---|---|
-| **Raise the cap** (8 → 12, done live; or 32) | One-line change | Still oversubscribed; handoff stays drive mechanics; adds CI load (§5); the next incident is the same at a higher number |
+| **Raise the cap** (8 → 12, done live) | One-line change | Still oversubscribed; handoff stays drive mechanics; adds CI load (§5); the next incident is the same at a higher number |
 | **Per-workspace caps only** | Removes the cross-workspace coupling | Loses the per-owner bound; does nothing for within-workspace fairness |
 | **Leave it as is**, improve `waiting_on` | Cheapest (S1) | Starvation and the §1.3 races and bugs remain |
 | **Strict priority queue** | Simple | Starves low-priority work (violates G2) |
@@ -1902,8 +1903,15 @@ disjoint (`stage.go:221-223`). Anchors were re-verified against origin/main `5d1
 
 ### 13.6 Owner decision (2026-12-30)
 
-Earlier rows in §13.1-13.5 that point at §5's subsections, §12 items 5, 6 and 10, or stories
-S7a-c refer to scope that has since been removed. They are kept as the review record.
+Earlier rows in §13.1-13.5 that point at removed scope are kept as the review record. That
+covers rows citing:
+
+- §5's subsections or §12 items 5, 6 and 10;
+- stories S7a-c;
+- `C_ci` or the CI pool;
+- the 32 fuse;
+- `budget_exhausted` or the spend floor;
+- the per-handoff agent cap (the "optional one-per-handoff" cap in §13.4's MF-1 row).
 
 | Decision | Where applied |
 |---|---|
