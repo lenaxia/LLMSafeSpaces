@@ -43,6 +43,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
+  a reviewer's fail verdict on a project at `worker_slots` was refused by the
+  bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
+  idle reviewer was then reaped by the stale-lease reaper with a strike, and
+  fresh reviewers re-failed the story up to the attempts cap
+  (tsk-dual-snorkel-covers: 4 reaps in 23 minutes). An approve refused by the
+  Done guard looped the same way (tsk-wooden-nutmeg-stencils). Now:
+  - the fail-verdict bounce is exempt from the slot gate (ruling 2026-12-29:
+    it continues an already-admitted story). The manager-surface bounce and
+    normal dispatch stay gated, and board_health's `project_slots` reports
+    `verdict_bounces`; the slot-gate condition is stated over the gated claims;
+  - a reviewer claim that already answered with a refused verdict is ended by
+    the resume reconcile, the phantom reap and the persona lapse without a
+    failure increment (reclaim reason `verdict_answered`);
+  - the verdict response carries `verdict.refusalReason`, `verdict.nextStep`
+    and a top-level `notice` saying the story did not move and what to do;
+    the reviewer charters and tool descriptions say to read them;
+  - `board_health.verdict_loops` lists in_review stories with two or more
+    refused verdicts since entering review, and
+    `board_verdict_transition_refusals_total{verdict,code}` counts refusals;
+  - `SprintBoard.tla` models the gated bounce and the reaper, with the
+    born-red `NEG_VerdictBounceGated` and `NEG_RefusedVerdictStrike`.
+
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
   the row together with its `deleted_at` mark, and the only other death mark

@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 193,089 distinct | 15 safety invariants + 8 transition-safety properties + 1 liveness property; 2 counterexample regressions (`NEG_EventWait*.cfg`) that must keep failing |
+| `SprintBoard.tla` | 474,765 distinct | 17 safety invariants + 10 transition-safety properties + 1 liveness property; 4 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -26,6 +26,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBui
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 ```
 
@@ -62,7 +63,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 193,089 | 251,000 | 200,000 |
+  | `MC_SprintBoard` | 474,765 | 620,000 | 660,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -87,7 +88,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 99,086,
+    exists to prevent (~2× the current prune count: SprintBoard 329,100,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -428,6 +429,50 @@ Born-red, lane-enforced (`negatives.tsv`): `NEG_EventWaitNoHold`
 (`EventWaitHold = FALSE`) violates `NoEscalationWhileWaitingOnEvent`;
 `NEG_EventWaitUnbounded` (`EventWaitBounded = FALSE`) violates
 `EventWaitExpiryEscalates` (traces in the NEG table below).
+
+### The 2026-12-29 refused-verdict extension (IC-RV, tsk-salted-hurdle-covers)
+
+The incident: a reviewer's fail verdict on a project at `worker_slots` — the
+bounce re-claim passed the slot gate and was REFUSED (a recorded 200 outcome,
+`applied=false`, `refused:backpressure`); nothing held the idle reviewer's
+claim, the stale-lease reaper took it with a strike, and fresh reviewers
+re-failed the story to the attempts cap (tsk-dual-snorkel-covers: 4 reaps in
+23 minutes). The approve twin: an unchecked criterion refused every approve
+by the Done guard (tsk-wooden-nutmeg-stencils, escalated at failure_count 5).
+
+New state: `failures` (the #1813 failure_count a reaper charges — the persona
+re-arm stops at the cap, so `ReviewerClaim` is guarded `failures < MaxAttempts`)
+and `answered` (the live reviewer claim's verdict was RECORDED but REFUSED:
+`"none" | "fail" | "approve"` — production's `claimRef` marker, the token hash
+on the `review_verdict` event); the claim record gains `bounce` (minted by an
+applied fail-verdict bounce — the slot-gate-exempt claim; production's
+`verdict_bounces` health column). Two new constants: `BounceSlotExempt` (the
+ruling) and `RefusedVerdictNoStrike` (the reaper exemption). The old `Fail`
+split into `FailTerminus` (the cap), `FailBounce` (the verdict's own mint of
+the implementer claim — production mints in the verdict transaction; gated
+by `BounceGateOpen == BounceSlotExempt \/ slotInUse < WorkerSlots`) and
+`FailRefused` (the gated bounce's recorded refusal); `ApproveRefused` is the
+Done guard's recorded refusal; `ReviewerReap(s)` is the stale-lease reaper on
+a reviewer claim whose session is gone or which already answered (idle after
+its verdict), charging a strike unless `RefusedVerdictNoStrike` and the claim
+answered.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `SlotSanity` (restated) | invariant | the GATED story claims never exceed `worker_slots` (`in_use - verdict_bounces <= worker_slots` — the health panel's condition) |
+| `BounceOvershootBounded` | invariant | the overshoot is exactly the bounce claims; with the bounce gated there is none. Normal dispatch stays gated: `NoClaimWhenFull` is unchanged (EngineClaim/Reclaim count the bounce claims) |
+| `FailVerdictNeverRefused` | invariant | **IC-RV1** (the ruling): with the exemption a valid fail verdict always bounces |
+| `ValidFailNeverCostsAStrike` | transition property | **IC-RV2** (the incident): no step raises `failures` on a row whose live reviewer claim answered `"fail"` |
+| `RefusedVerdictNeverCostsAStrike` | transition property | **IC-RV3** (the second instance): the same for ANY recorded refusal — the Done guard's refused approve included |
+
+Born-red, lane-enforced: `NEG_VerdictBounceGated` (`BounceSlotExempt =
+FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-fix world) violates
+`ValidFailNeverCostsAStrike`; `NEG_RefusedVerdictStrike` (the bounce exempt,
+the reaper exemption disarmed) violates `RefusedVerdictNeverCostsAStrike` —
+the slot-gate fix alone does not close the class. (Model accounting note:
+`FailBounce` consumes an attempt — it IS the re-claim the pre-extension model
+routed through `Reclaim`, and `FailTerminus` needs the counter to move;
+production keeps attempts unchanged on a bounce.)
 
 Coverage (193,089 distinct, depth 30): `DeclareEventWait` 5,877:21,120 ·
 `StuckTurn` 620:1,926 · `WaitExpire` 1,034:3,996 · `EventFires` 0:84,924 and
@@ -1190,6 +1235,8 @@ property it pins).
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
+| `NEG_VerdictBounceGated` | `ValidFailNeverCostsAStrike` | SprintBoard: `BounceSlotExempt = FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-2026-12-29 gated bounce and strike-charging reaper | story 1 to done → EngineClaim(2) → ToReview(2) → EngineClaim(3) (the one slot full) → ReviewerClaim(2) → **FailRefused(2)** (the gated bounce, recorded applied=false) → **ReviewerReap(2)**: failures 0 → 1, the row still in_review, no new work | a fail-verdict bounce continues an admitted story (the ruling, `stage.go`'s bounce arm); a refused verdict is never billed to the story (`verdict_refusal.go`; tsk-dual-snorkel-covers) |
+| `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the bounce exempt) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
 
