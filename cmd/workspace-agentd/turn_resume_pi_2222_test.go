@@ -49,8 +49,14 @@ import (
 // turn's event lines).
 func piTurnResumeRig(t *testing.T, sessionID, script string) (*piTurnResumeSupervisor, *sessionstate.Authority, string, string) {
 	t.Helper()
+	return piTurnResumeRigAt(t, t.TempDir(), sessionID, script)
+}
+
+// piTurnResumeRigAt is piTurnResumeRig over a caller-owned fixture (a
+// test that plants a previous boot's platform/ state first).
+func piTurnResumeRigAt(t *testing.T, fixture, sessionID, script string) (*piTurnResumeSupervisor, *sessionstate.Authority, string, string) {
+	t.Helper()
 	withTestLogger(t)
-	fixture := t.TempDir()
 	cfg := piFakeBaseConfig(t, fixture)
 	cfg.SessionDir = filepath.Join(fixture, "persist")
 
@@ -316,7 +322,7 @@ func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
 	var wg sync.WaitGroup
 	// The production starter over the SAME seam the rig's supervisor
 	// holds: prove the boot leg fires on its own.
-	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()
@@ -341,7 +347,7 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 	require.NoError(t, err)
 	src := string(sidecarSrc)
 
-	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)",
+	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, turnCutJournalOf(sidecarAuthority))",
 		"the sidecar's pi branch must arm the pi turn-resume supervisor (delete the edge and the pod-restart turn is lost with no red)")
 	require.Contains(t, src, "sidecarAuthority, piSeam = wirePiSidecarAuthority(",
 		"the pi branch must capture the seam the supervisor consumes")
@@ -372,6 +378,16 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 		"the opencode SINGLE-CONTAINER turn-resume leg must stay wired (parity: unchanged behavior)")
 	require.Contains(t, string(mainSrc), "turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk",
 		"the SINGLE-CONTAINER leg must wire the awaiting-input skip (A1)")
+	// tsk-vanilla-brochure-reviews: every leg consumes the authority's
+	// in-flight turn record (the authoritative cut set + the Stop latch).
+	require.Contains(t, string(mainSrc), "turnResumeSup.turnCuts = stateAuthority",
+		"the SINGLE-CONTAINER leg must wire the in-flight turn record")
+	require.Contains(t, string(mainSrc), "setUserStopWitness(stateAuthority.NoteUserStop)",
+		"the SINGLE-CONTAINER leg must latch MCP abort_session Stops")
+	require.Contains(t, src, "sup.turnCuts = sidecarAuthority",
+		"the opencode SIDECAR leg must wire the in-flight turn record")
+	require.Contains(t, src, "setUserStopWitness(sidecarAuthority.NoteUserStop)",
+		"the SIDECAR legs must latch MCP abort_session Stops")
 }
 
 // TestPiTurnResumeLiveTurnNeverDoublePrompts pins the live-busy gate:
@@ -667,7 +683,7 @@ func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()

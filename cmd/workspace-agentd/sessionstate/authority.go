@@ -317,6 +317,14 @@ type Config struct {
 	// ask_episodes; the engine's pendingCoupling escalates origin
 	// ask_loop at the cap instead of re-arming. Zero = 3.
 	AskEpisodeCap int
+	// TurnCutWindow is how long an interruption-class turn end stays
+	// attributable to a restart cut (turncut.go). Zero =
+	// TurnCutAttributionWindowDefault.
+	TurnCutWindow time.Duration
+	// TurnCutInfraLoss classifies a turn-ending error as a platform
+	// infrastructure loss (session.IsAutoResumeEligibleFailure at
+	// wiring). Nil = only the abort/interrupt family counts.
+	TurnCutInfraLoss func(code, msg string) bool
 }
 
 // BoardTurnEndFacts is the board seam's verdict for one observed turn
@@ -357,8 +365,11 @@ type Authority struct {
 	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
 	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
 	// re-surfaced asks and their resumed answers.
-	asks                      *askStore
-	asksRecovered             int64
+	asks          *askStore
+	asksRecovered int64
+	// turnCuts is the durable in-flight turn record (turncut.go): the
+	// previous process's rows are the restart-cut set. Under mu.
+	turnCuts                  *turnCutStore
 	asksAnsweredAfterRecovery int64
 	// askAbsence tracks durable asks the live registry lacks, per input
 	// id: the first gather that saw it absent and the consecutive count
@@ -587,6 +598,10 @@ func New(cfg Config) (*Authority, error) {
 	if askErr != nil {
 		logger.Warn("sessionstate: durable pending-ask store degraded", zap.Error(askErr))
 	}
+	turnCuts, cutErr := openTurnCutStore(dir, cfg.TurnCutWindow)
+	if cutErr != nil {
+		logger.Warn("sessionstate: durable in-flight turn record degraded", zap.Error(cutErr))
+	}
 	presenceHigh, highErr := loadPresenceOrdinals(dir)
 	if highErr != nil {
 		logger.Warn("sessionstate: presence ordinal high-water degraded", zap.Error(highErr))
@@ -608,6 +623,7 @@ func New(cfg Config) (*Authority, error) {
 		sessionLocks:        map[string]*sync.Mutex{},
 		reconcileTimeoutVal: defaultReconcileTimeout,
 		asks:                asks,
+		turnCuts:            turnCuts,
 		presenceHigh:        presenceHigh,
 		presenceHighDir:     dir,
 	}

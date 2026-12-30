@@ -961,13 +961,15 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 	var authority *sessionstate.Authority
 	actor := piActor{seam: seam, password: password}
 	cfg := sessionstate.Config{
-		PlatformDir:     platformDirFromEnv(),
-		Parser:          newPiEventParser(),
-		Store:           piStoreReader{seam: seam},
-		Admitter:        piAdmitter{seam: seam},
-		Actor:           actor,
-		AdmitterTimeout: piAdmitterTimeoutBudget,
-		Capabilities:    piCapabilityReport(piActionSurface()),
+		PlatformDir: platformDirFromEnv(),
+		Parser:      newPiEventParser(),
+		// The in-flight turn record's infra-loss rule (turncut.go).
+		TurnCutInfraLoss: session.IsAutoResumeEligibleFailure,
+		Store:            piStoreReader{seam: seam},
+		Admitter:         piAdmitter{seam: seam},
+		Actor:            actor,
+		AdmitterTimeout:  piAdmitterTimeoutBudget,
+		Capabilities:     piCapabilityReport(piActionSurface()),
 		Wake: func(ctx context.Context, sessionID string) error {
 			if authority == nil {
 				return nil

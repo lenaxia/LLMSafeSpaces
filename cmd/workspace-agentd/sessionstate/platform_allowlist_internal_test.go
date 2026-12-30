@@ -24,6 +24,7 @@ func TestPlatformFilesOnSharedModeAllowlist(t *testing.T) {
 		"seq-cursor", "seq-cursor.tmp", // cursor.go
 		"ledger.wal", "ledger.wal.compact", // ledger.go
 		durableAsksFile, durableAsksFile + ".tmp", // asks.go
+		turnCutFile, turnCutFile + ".tmp", // turncut.go
 	} {
 		if !listed[f] {
 			t.Errorf("%s is written on platform/ but missing from sharedmode.PlatformState.Files", f)

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **After a restart, turns cut mid-step were not resumed when the
+  transcript ended in an assistant message**
+  (tsk-vanilla-brochure-reviews). On the 2026-12-30 restart of workspace
+  aacdc929, four sessions ended "aborted: Step interrupted", which is
+  opencode's own abort when it shuts down. The boot replay only resumed
+  transcripts ending in a user message, so it skipped all four. agentd
+  now keeps a small record on the workspace PVC
+  (`platform/inflight-turns.json`) of each session's in-flight turn: it
+  is written when a turn starts, kept when the turn ends in an abort the
+  process does not outlive by more than 2 minutes, and marked when the
+  user presses Stop (including a Stop refused while the turn was being
+  admitted, and `abort_session`). At the next boot, every recorded turn
+  is resumed once, whatever the transcript's last role, on opencode and
+  pi. A stopped turn is never resumed, by the boot replay or by any other
+  auto-resume. The claim is saved before the resume is sent, so a second
+  restart never resumes the same turn again, and a per-session limit of
+  3 boot resumes per hour stops a crash-looping pod from looping.
+
 ### Added
 
 - Real-binary IRSA credential-delivery leg

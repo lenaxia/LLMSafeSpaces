@@ -184,6 +184,11 @@ type sessionRecord struct {
 	// after the harness lost them (design 0081 §3C): the lease diff never
 	// absence-resolves them, and answering one resumes the session.
 	recovered map[string]bool
+	// turnCutInstruction / turnCutErr are the in-flight turn record's
+	// per-turn inputs (turncut.go): the turn's newest user message id
+	// and its last step's error (cleared by a clean step).
+	turnCutInstruction string
+	turnCutErr         *abiv1.Error
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -255,6 +260,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 		rec = newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_UNKNOWN)
 		a.sessions[sid] = rec
 	}
+	wasBusy, foldRec := rec.busy, rec
 	// NOTE: the #1576 fold-dead hold is NOT cleared here (r2's
 	// provenance fix) — applyContractLocked sees store-derived
 	// lease-diff events and platform-local action events too; the hold
@@ -402,6 +408,9 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 		if evt.GetError() != nil {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
+	}
+	if rec == foldRec {
+		a.turnCutFoldLocked(sid, rec, wasBusy, evt)
 	}
 	rec.revision = a.seq
 	// Design 0073 lane 1: the presence fold's transition accounting —

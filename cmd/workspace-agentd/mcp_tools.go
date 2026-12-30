@@ -2465,6 +2465,9 @@ func mcpAbortSession(ctx context.Context, password, sessionID string) (string, e
 	}
 	sessionID = resolved
 	client := seamClientWithPassword(password)
+	// A deliberate Stop: latched on the in-flight turn record before the
+	// abort lands, so a restart never re-drives the stopped turn.
+	witnessUserStop(sessionID)
 	if err := client.Abort(ctx, sessionID); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663: aborting a mistyped id silently no-ops into a

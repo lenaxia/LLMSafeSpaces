@@ -275,7 +275,7 @@ func runSidecarCommand(_ []string) int {
 		// session tail and fires the same bounded re-prompt. Same
 		// kill-switch, same bounds (turn_resume_pi.go).
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
+			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, turnCutJournalOf(sidecarAuthority))
 		}
 		// The release-on-archive wiring (pi_fleet_release.go — the
 		// idle-child attach leak fix): the archived set's arrival at
@@ -305,9 +305,14 @@ func runSidecarCommand(_ []string) int {
 			sup := newTurnResumeSupervisor(client)
 			if sidecarAuthority != nil {
 				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+				sup.turnCuts = sidecarAuthority                    // the in-flight turn record (turncut.go)
 			}
 			deps.sseTracker.onTurnEvent = sup.Observe
 		}
+	}
+
+	if sidecarAuthority != nil {
+		setUserStopWitness(sidecarAuthority.NoteUserStop) // MCP abort_session latches the user's Stop (turncut.go)
 	}
 
 	// Same loop set as single-container mode: SSE tracking, pressure
