@@ -105,7 +105,16 @@ func (s *Scheduler) deliverRoutineGateSend(ctx context.Context, logger Logger, t
 		}
 		if err := s.GateMessenger.DeliverMessage(ctx, userID, workspaceID, sessionID, composeGateSendMessage(trigger, send.Message)); err != nil {
 			fail = &gateSendFailure{reason: GateSendReasonDeliveryFailed, detail: err.Error()}
-			if errors.Is(err, ErrGateSessionNotFound) {
+			gone := errors.Is(err, ErrGateSessionNotFound)
+			if !gone && s.GateProbe != nil {
+				// Not every harness arm types a prompt-route 404 as
+				// not-found (opencode 1.x's V1 prompt route deliberately
+				// doesn't); the by-id probe is typed on every arm, so it
+				// disambiguates a session the index still holds but the
+				// harness lost.
+				gone = s.GateProbe(ctx, workspaceID, sessionID) == GateSessionGone
+			}
+			if gone {
 				if send.To == wf.GateRoleOrchestrator {
 					fail = &gateSendFailure{reason: GateSendReasonOrchestratorPending, detail: "the orchestrator session is gone; the pointer heals to a fresh one"}
 				} else {

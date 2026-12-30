@@ -171,11 +171,12 @@ Outcomes, in `trigger_fires`:
 | Fire | `result.reason` | Trigger |
 |---|---|---|
 | `delivered`, actionResult `{gate: {proceed: false}, send: {to, sessionId, outcome: "delivered"}}` | — | unchanged; failures reset |
-| `failed` | `destination_not_found`: the session was deleted, or the ref never named a session | **disabled at once**, `disabledReason` = the reason |
+| `failed` | `destination_not_found`: the session was deleted (including one the harness reports gone at delivery), or the ref never named a session | **disabled at once**, `disabledReason` = the reason |
 | `failed` | `workspace_not_found`: the trigger's workspace is gone | **disabled at once** |
 | `failed` | `orchestrator_pending`: `role:orchestrator` while the orchestrator is unset, being provisioned or being healed | stays enabled; the next fire retries |
 | `failed` | `destination_unresolved`: a lookup or harness probe could not decide | stays enabled |
 | `failed` | `delivery_failed`: the pod was unreachable or the post failed | stays enabled |
+| `failed` | `gate_send_unavailable`: delivery isn't wired on this API replica (an operator problem) | stays enabled |
 
 A suspended workspace or a failed activation fails the fire before the gate
 runs and leaves the trigger enabled. Temporary failures still count toward

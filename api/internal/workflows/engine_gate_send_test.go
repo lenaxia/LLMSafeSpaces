@@ -224,6 +224,24 @@ func TestGateSend_HarnessNotFoundAtDeliveryDisablesTrigger(t *testing.T) {
 	f.assertFailed(t, f.fire(t), GateSendReasonDestinationNotFound, true)
 }
 
+// An untyped 404-shaped delivery error (the opencode 1.x V1 prompt route)
+// is disambiguated by the typed by-id probe: Gone ⇒ permanent; anything
+// else stays temporary.
+func TestGateSend_Delivery404DisambiguatedByProbe(t *testing.T) {
+	const out = `{"proceed":false,"send":{"to":"ses_abc","message":"x"}}`
+	f := newGateSendFixture(t, out)
+	f.dir.sessions["ses_abc"] = "ses_abc"
+	f.msgr.err = fmt.Errorf("POST /session/ses_abc/message: status 404")
+	f.sched.GateProbe = func(context.Context, string, string) GateSessionPresence { return GateSessionGone }
+	f.assertFailed(t, f.fire(t), GateSendReasonDestinationNotFound, true)
+
+	f = newGateSendFixture(t, out)
+	f.dir.sessions["ses_abc"] = "ses_abc"
+	f.msgr.err = fmt.Errorf("POST /session/ses_abc/message: status 404")
+	f.sched.GateProbe = func(context.Context, string, string) GateSessionPresence { return GateSessionIndeterminate }
+	f.assertFailed(t, f.fire(t), GateSendReasonDeliveryFailed, false)
+}
+
 func TestGateSend_DeliveryErrorIsTemporary(t *testing.T) {
 	f := newGateSendFixture(t, `{"proceed":false,"send":{"to":"ses_abc","message":"x"}}`)
 	f.dir.sessions["ses_abc"] = "ses_abc"
