@@ -27,3 +27,6 @@ NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_NoTurnDeadline        TurnLifecycle        GenerationBounded
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError

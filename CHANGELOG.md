@@ -30,6 +30,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`NEG_NoTurnDeadline`) and the restart signal from the OOM busy-forever
   fix (`RestartSignal`, `NEG_RestartUnobserved`); every lane cfg sets
   both constants.
+
+## [0.44.83] - 2026-12-30
+
+### Fixed
+
+- **"This workspace is recovering from a fault … (1 remaining)" stayed on
+  for a day** (tsk-windy-magnet-pearls). agentd's boot re-derivation
+  recounted a session's whole message history (50 × 40 pages, a hard
+  2000-message ceiling); any longer session (the orchestrator's own
+  ~2950-message one) stayed `unknown` until agentd restarted, and the
+  sessions list counted that one re-published row as a workspace fault.
+  - agentd now reads only the session's newest ≤10 messages (one page,
+    metadata only) at boot. A failed read keeps the row `unknown` (never
+    `idle`) and retries with backoff; after 5 failures the row publishes
+    the store-attested state (`PresenceRederiveDegraded`). A 404 reaps the
+    session. An open turn with no live owner ends as interrupted.
+  - `reaction_seq` / `turn_seq` are now timestamp-based ordinals, not
+    counts: every update is `max(prev + 1, ts_ms)`, floored across
+    restarts by `presence-ordinals.json` in the platform dir. They still
+    only increase on new activity.
+  - The recovery banner now shows only for rows whose `unknown` state
+    began within the last 15 minutes (a real re-derivation window).
+  - **Rollback hazard:** the upgrade raises the ordinals from counts
+    (~thousands) to epoch milliseconds (~1.8e12). Rolling agentd back to a
+    count-based build lowers them again. The board's reaction rung now
+    treats any ordinal motion, including a decrease (a reset), as
+    reaction evidence, so a rollback can cause one extra renewal but
+    never a false wedge. The next nudge re-anchors in the new epoch.
+
 - **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
   (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
   model IDs. pi's models.json entry replaces pi's built-in catalog entry
@@ -64,7 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the owner's workspace intact).
   The nightly install now enables the tenant-quota pod webhook at
   32768Mi per tenant.
-
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
   integration suite, including the CAS race pins
   (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
@@ -99,6 +127,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A dead wake subscriber releases its claims' event-waits** (#2699 review
+  residual). Since #2699 the stale-lease chain check holds an event-waiting
+  claim while its session has a `session_index` row. When that row outlived
+  the harness session, the wake's POST got a 404 and dropped the subscriber,
+  but `wait_on='event'` stayed set, so the claim and its worker slot were held
+  until `EventWaitMax` (24h). Now a provable dead verdict (a session-index miss
+  or a harness 404/410) clears the dead session's event-waits in the same
+  transaction as the edge drop (`board.Service.DropDeadSubscriber`, audited
+  `wait_cleared {cleared: subscriber_dead}`), and the next sweep's chain check
+  reaps the claim. Transient errors (5xx, transport errors, a phrase-registry
+  outage) keep the wait. A registry outage used to count as a dead verdict
+  and now takes the bounded retry. `boardPhraseLookupFor` now filters
+  `session_index.deleted_at IS NULL`, so a tombstoned phrase counts as a miss
+  before any POST.
+- **Session index, ghosts converge without the sidebar** (session anti-entropy
+  S2, tsk-ember-nutmeg-covers): the convergence pass used to run only from the
+  sidebar's `GET /sessions`, so a workspace nobody viewed never reaped its
+  ghosts and the top-level quota stayed full of them. The API now runs the
+  pass on a per-workspace 30 s background tick for every Active workspace,
+  under the same cross-replica cadence claim the sidebar uses. At the
+  top-level cap, `POST /sessions/new` first runs one bounded (5 s) synchronous
+  pass and recounts, so a cap that only ghosts fill no longer refuses. Every
+  trigger holds a per-workspace pass lock, so the miss counters keep a single
+  writer. The miss threshold and the by-ID probe are unchanged.
+  `count_pass_ran` is now recorded for every pass whose harness list
+  succeeded, including ghost-only workspaces, and the new outcomes
+  `pass_tick`, `pass_gate` and `pass_skipped_in_flight` name the trigger.
 - **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
   a reviewer's fail verdict on a project at `worker_slots` was refused by the
   bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The

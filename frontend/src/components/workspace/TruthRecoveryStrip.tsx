@@ -17,7 +17,9 @@ import { XCircle } from "lucide-react";
 // to ignore the safety banner). ChatPage feeds it the same list
 // fetch's headers (X-Workspace-Truth-Recovering /
 // X-Workspace-Truth-Unknown-Fresh — additive response headers, the
-// array contract preserved).
+// array contract preserved). The API counts only rows inside a bounded
+// re-derivation window (unknown since < 15 minutes), so one long-lived
+// unknown session never holds this strip on (tsk-windy-magnet-pearls).
 interface Props {
   recovering?: boolean;
   unknownFresh?: number;
