@@ -515,11 +515,49 @@ describe("DiskRecoveryStrip — negligible rows fold away; Free-now stays reacha
     expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
   });
 
+  it("the toggle resets to folded on a workspace switch", async () => {
+    const user = userEvent.setup();
+    mocked.mockResolvedValueOnce(noisyReport());
+    mocked.mockResolvedValueOnce(noisyReport());
+    const view = render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    await user.click(screen.getByTestId("disk-recover-review"));
+    await user.click(await screen.findByTestId("disk-recover-small-toggle"));
+    expect(screen.getByText("pip cache")).toBeInTheDocument();
+
+    view.rerender(<DiskRecoveryStrip workspaceId="ws-2" diskUsedBytes={9600} diskTotalBytes={10000} />);
+    await user.click(await screen.findByTestId("disk-recover-review"));
+    const toggle = await screen.findByTestId("disk-recover-small-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("4 small items hidden");
+    expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
+  });
+
+  it("the toggle resets to folded on a new run", async () => {
+    const user = userEvent.setup();
+    mocked.mockResolvedValueOnce(noisyReport());
+    mocked.mockResolvedValueOnce(
+      noisyReport({ dryRun: false, bytesFreed: 3 * MB, classes: [
+        { class: "go-build-cache", path: "/a", bytes: 3 * MB, bytesFreed: 3 * MB, entries: 7, status: "freed" },
+        { class: "pip-cache", path: "/d", bytes: 0, bytesFreed: 0, entries: 0, status: "not_present" },
+      ] })
+    );
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    await user.click(screen.getByTestId("disk-recover-review"));
+    await user.click(await screen.findByTestId("disk-recover-small-toggle"));
+    expect(screen.getByText("pip cache")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("disk-recover-free-now"));
+    expect(await screen.findByText(/Freed 3\.0 MB/)).toBeInTheDocument();
+    expect(screen.getByTestId("disk-recover-small-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("1 small item hidden (total 0 B)");
+    expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
+  });
+
   it("the button amount still includes hidden rows and stays enabled", async () => {
     await openReport(noisyReport());
     const btn = screen.getByTestId("disk-recover-free-now");
     expect(btn).toBeEnabled();
-    // 3 MB + 40 KB + (100 KB - 1 B) = 3,288,063 B → 3.1 MB.
+    // 3 MB + 40 KB + (100 KB - 1 B) = 3,289,087 B → 3.1 MB.
     expect(btn).toHaveTextContent("Free 3.1 MB now");
   });
 
