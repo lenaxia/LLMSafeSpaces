@@ -17,6 +17,10 @@
 #     (types.ResolveMCPAutoApplyTarget) are exercised by
 #     pkg/secrets' MCPStoreIntegrationSuite. Coverage audit 01-matrix.md
 #     §2.3 / gap 9: the #2562 surface changed without running that suite.
+#     Likewise api/internal/handlers/invitations.go: its decline
+#     invitee check is pinned by the server package's
+#     TestIntegrationRouterRunScope over the real PgOrgStore (#2649),
+#     but the handler only talks to an interface, so rule 2 misses it.
 #
 #  2. PG-store handlers: any changed, still-present
 #     api/internal/handlers/*.go file that imports a Postgres-backed store
@@ -31,7 +35,7 @@
 #   Run from the repository root (rule 2 reads the changed files).
 set -euo pipefail
 
-static_re='^api/internal/app/|^pkg/secrets/|^pkg/workflows/|^api/internal/workflows/|^pkg/board/|^api/internal/services/database/|^api/internal/imagefactory/buildsvc/|^api/internal/services/passkey/|^api/internal/services/usagestream/|^api/internal/services/sessionindex/|^api/internal/testharness/|^api/internal/handlers/board|^api/internal/handlers/mcp|^pkg/mcp/|^pkg/types/|^api/internal/server/|^api/internal/handlers/proxy_usagestream\.go$|^api/internal/handlers/proxy_handlers\.go$|^api/internal/handlers/pod_session_registry\.go$|^api/internal/handlers/usagestream_phrase_integration_test\.go$|^api/internal/handlers/session_registry_integration_test\.go$|^pkg/shortid/|^pkg/abi/v1/|^cmd/workspace-agentd/mcp_|^cmd/workspace-agentd/board_manager_e2e_integration_test\.go$|^cmd/workspace-agentd/session_ref\.go$|^cmd/workspace-agentd/session_shortids\.go$|^cmd/workspace-agentd/sessionstate_wiring\.go$|^cmd/workspace-agentd/session_warm_integration_test\.go$|^cmd/workspace-agentd/sessionstate/|^pkg/abi/abiclient/|^pkg/agent/opencode/loopback\.go$|^api/migrations/|^cmd/rotate-kek/|^cmd/migrate-kek/|^go\.mod$|^go\.sum$|^\.github/workflows/secrets-integration\.yml$|^hack/secrets-integration-paths\.sh$'
+static_re='^api/internal/app/|^pkg/secrets/|^pkg/workflows/|^api/internal/workflows/|^pkg/board/|^api/internal/services/database/|^api/internal/imagefactory/buildsvc/|^api/internal/services/passkey/|^api/internal/services/usagestream/|^api/internal/services/sessionindex/|^api/internal/testharness/|^api/internal/handlers/board|^api/internal/handlers/mcp|^pkg/mcp/|^pkg/types/|^api/internal/server/|^api/internal/handlers/proxy_usagestream\.go$|^api/internal/handlers/proxy_handlers\.go$|^api/internal/handlers/invitations\.go$|^api/internal/handlers/pod_session_registry\.go$|^api/internal/handlers/usagestream_phrase_integration_test\.go$|^api/internal/handlers/session_registry_integration_test\.go$|^pkg/shortid/|^pkg/abi/v1/|^cmd/workspace-agentd/mcp_|^cmd/workspace-agentd/board_manager_e2e_integration_test\.go$|^cmd/workspace-agentd/session_ref\.go$|^cmd/workspace-agentd/session_shortids\.go$|^cmd/workspace-agentd/sessionstate_wiring\.go$|^cmd/workspace-agentd/session_warm_integration_test\.go$|^cmd/workspace-agentd/sessionstate/|^pkg/abi/abiclient/|^pkg/agent/opencode/loopback\.go$|^api/migrations/|^cmd/rotate-kek/|^api/internal/services/keyrewrap/|^cmd/migrate-kek/|^go\.mod$|^go\.sum$|^\.github/workflows/secrets-integration\.yml$|^hack/secrets-integration-paths\.sh$'
 
 # The Postgres-backed store packages this lane runs integration suites
 # for, plus the raw drivers. A handler importing one of them calls a PG

@@ -119,6 +119,92 @@ the release namespace if not explicitly set.
 {{- end }}
 
 {{/*
+The controller's Secret-informer namespaces under rbac.scope=cluster +
+relayOnlyKeyDelivery.enabled (design 0058 §4.3: the controller never reads
+the llm-relay keypair Secret, and a cluster-wide Secret informer would LIST
+it). Comma-joined, deduplicated, in order: the workspace namespace (the
+workspace-lifecycle Role grants Secrets there), the release namespace when
+the InferenceRelay fleet is on (the release-ns Role grants Secrets there for
+its tokens/VM keys), then any explicit controller.watchNamespaces entries
+(operator-bound namespaces; "*" contributes nothing). Empty on every other
+path (namespace scope keeps Secrets on --watch-namespaces). The llm-relay
+namespace is never added; the guard in llm-relay-rbac.yaml refuses a render
+where it would appear.
+*/}}
+{{- define "llmsafespaces.controller.secretNamespaces" -}}
+{{- if and (eq (.Values.rbac.scope | default "namespace") "cluster") .Values.relayOnlyKeyDelivery.enabled -}}
+{{- $ns := list (include "llmsafespaces.workspaceNamespace" .) -}}
+{{- if .Values.controller.inferenceRelay.enabled -}}
+{{- $ns = append $ns .Release.Namespace -}}
+{{- end -}}
+{{- range (splitList "," (default "" .Values.controller.watchNamespaces | toString)) -}}
+{{- $w := trim . -}}
+{{- if and $w (ne $w "*") -}}
+{{- $ns = append $ns $w -}}
+{{- end -}}
+{{- end -}}
+{{- join "," (uniq $ns) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The rules of the controller's opt-in cluster-wide grant
+(<fullname>-controller-cluster, bound only under rbac.scope=cluster). A
+named template so the relay-only guard in llm-relay-rbac.yaml inspects
+the exact rules rbac.yaml renders. Under relayOnlyKeyDelivery.enabled the
+core read rule omits secrets: the controller's Secret reads come from the
+namespaced Roles, and its Secret informer is confined by
+--secret-namespaces (design 0058 §4.3).
+*/}}
+{{- define "llmsafespaces.controller.clusterRules" -}}
+- apiGroups: ["llmsafespaces.dev"]
+  resources:
+    - workspaces
+    - workspaces/status
+    - workspaces/finalizers
+    - runtimeenvironments
+{{- if .Values.controller.inferenceRelay.enabled }}
+    - inferencerelays
+    - inferencerelays/status
+    - inferencerelays/finalizers
+{{- end }}
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# Read-only cluster-wide watches for the controller-runtime
+# informer cache. CRUD on these resources is restricted to the
+# workspace namespace via the Role above. Without these the cache
+# reflector fails to start and the controller crash-loops.
+- apiGroups: [""]
+{{- if .Values.relayOnlyKeyDelivery.enabled }}
+  resources: ["pods", "persistentvolumeclaims", "events", "serviceaccounts"]
+{{- else }}
+  resources: ["pods", "secrets", "persistentvolumeclaims", "events", "serviceaccounts"]
+{{- end }}
+  verbs: ["get", "list", "watch"]
+{{- if .Values.controller.inferenceRelay.enabled }}
+# ConfigMaps for relay-router-peers sync (InferenceRelay reconciler).
+# Full CRUD including delete (the reconciler destroys + reprovisions
+# relay VMs, which involves deleting the peer-config ConfigMap).
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- else if .Values.controller.freeModelsRefresher.enabled }}
+# ConfigMaps for the free-models refresher informer cache (#469).
+# Read-only at cluster scope — the manager's cache creates a cluster-
+# wide ConfigMap informer on first Get; without this grant the
+# reflector fails with "configmaps is forbidden ... at the cluster
+# scope". Writes (create/update/patch) go through the namespace-scoped
+# Role, which restricts them to the release namespace. Mirrors the
+# read-only ClusterRole pattern used for pods/PVCs.
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
+
+{{/*
 Resolve image references — defaults the tag to .Chart.AppVersion if omitted.
 When .Values.<svc>.image.digest is set, the image is pinned to
 repo@digest (immutable content-addressable ref, ignoring tag). Operators

@@ -643,7 +643,7 @@ func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID
 }
 
 // GetHistoryFromFile is the store-reader's read path (the sessionstate
-// authority's MessagePresence / SessionEventCounts evidence — the F4
+// authority's MessagePresence / SessionPresenceTail evidence — the F4
 // ruling, the 2026-12-19 rev-2 real-LLM verification): the SAME
 // transcript GetHistory answers, read from the PERSISTED .jsonl — never
 // attach-on-demand. GetHistory's first hop is transport.Session: the
