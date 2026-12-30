@@ -413,16 +413,7 @@ func (h *InvitationsHandler) Accept(c *gin.Context) {
 		return
 	}
 
-	// Verify the accepting user's email matches the invited email. This prevents
-	// token theft from granting org membership to an attacker who controls a
-	// different account.
-	userEmail, err := h.store.GetUserEmail(ctx, userID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to verify user email"})
-		return
-	}
-	if !strings.EqualFold(userEmail, inv.Email) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "this invitation was sent to a different email address"})
+	if !h.requireInvitee(c, userID, inv) {
 		return
 	}
 
@@ -460,9 +451,28 @@ func (h *InvitationsHandler) Accept(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"membership": member})
 }
 
+// requireInvitee is the invitee check Accept and Decline share: the
+// authenticated caller's email must match the invited email. Holding the
+// token alone does not let a different account act on the invitation.
+// On false the response (500 or 403) has been written.
+func (h *InvitationsHandler) requireInvitee(c *gin.Context, userID string, inv *types.OrgInvitation) bool {
+	userEmail, err := h.store.GetUserEmail(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to verify user email"})
+		return false
+	}
+	if userEmail == "" || !strings.EqualFold(userEmail, inv.Email) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "this invitation was sent to a different email address"})
+		return false
+	}
+	return true
+}
+
 // Decline handles POST /api/v1/invitations/:token/decline (JWT required).
+// Only the invitee (requireInvitee, shared with Accept) may decline.
 func (h *InvitationsHandler) Decline(c *gin.Context) {
 	token := c.Param("token")
+	userID := h.authSvc.GetUserID(c)
 	ctx := c.Request.Context()
 
 	hash := hashToken(token)
@@ -473,6 +483,9 @@ func (h *InvitationsHandler) Decline(c *gin.Context) {
 	}
 	if inv == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "invitation not found"})
+		return
+	}
+	if !h.requireInvitee(c, userID, inv) {
 		return
 	}
 

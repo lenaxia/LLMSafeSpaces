@@ -51,10 +51,6 @@ func newLockoutServiceWithSettings(t *testing.T, settingsData map[string]any) (*
 	cfg.Auth.JWTSecret = "test-secret-1234567890"
 	cfg.Auth.TokenDuration = 24 * time.Hour
 	cfg.Auth.APIKeyPrefix = "lsp_"
-	// Static config: lockout DISABLED (settings should override)
-	cfg.Auth.LockoutEnabled = false
-	cfg.Auth.LockoutAttempts = 99
-	cfg.Auth.LockoutDuration = 1 * time.Hour
 	mockDb := new(mocks.MockDatabaseService)
 	mockCache := new(mocks.MockCacheService)
 	svc, err := New(cfg, log, mockDb, mockCache)
@@ -68,7 +64,7 @@ func newLockoutServiceWithSettings(t *testing.T, settingsData map[string]any) (*
 // === US-13.11: Auth lockout reads from instance settings ===
 
 func TestLogin_LockoutFromSettings_Enabled(t *testing.T) {
-	// Static config has lockout DISABLED, but settings enable it with 2 attempts
+	// Settings enable lockout with 2 attempts (schema default: disabled)
 	svc, _, mockCache := newLockoutServiceWithSettings(t, map[string]any{
 		"auth.lockoutEnabled":         true,
 		"auth.lockoutAttempts":        2,
@@ -85,15 +81,12 @@ func TestLogin_LockoutFromSettings_Enabled(t *testing.T) {
 }
 
 func TestLogin_LockoutFromSettings_Disabled(t *testing.T) {
-	// Static config has lockout ENABLED, but settings disable it
+	// Settings disable lockout
 	log, _ := logger.New(true, "debug", "console")
 	cfg := &config.Config{}
 	cfg.Auth.JWTSecret = "test-secret-1234567890"
 	cfg.Auth.TokenDuration = 24 * time.Hour
 	cfg.Auth.APIKeyPrefix = "lsp_"
-	cfg.Auth.LockoutEnabled = true // static says enabled
-	cfg.Auth.LockoutAttempts = 1
-	cfg.Auth.LockoutDuration = 15 * time.Minute
 	mockDb := new(mocks.MockDatabaseService)
 	mockCache := new(mocks.MockCacheService)
 	svc, _ := New(cfg, log, mockDb, mockCache)

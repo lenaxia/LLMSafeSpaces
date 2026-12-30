@@ -26,6 +26,10 @@ source "${SCRIPT_DIR}/lib/us70-common.sh"
 
 harness_start
 
+# Per-script workspace isolation (the 1455 r21 pattern): the lib's
+# default WS_BASE (e2e5d000-…) is shared with the us-70 suites, so this
+# row's workspace must never silently land in that namespace (#2597).
+WS_BASE="e2e14170-0000-4000-8000-000000000000"
 WS="$(ws_id 17)"
 created_triggers=()
 RUN_WAIT_S="${RUN_WAIT_S:-300}"
@@ -73,13 +77,39 @@ metadata:
   namespace: llmsafespaces
 data:
   serve.py: |
+    # #2597: two contracts the pre-fix mock missed.
+    #  - GET {baseURL}/models: under #1575 a custom-endpoint credential's
+    #    model is delivered iff the live catalog vouches for it (no
+    #    allowlist synthesis), so a POST-only mock meant the registry
+    #    could never admit mock-1417-model (probe 52320186377).
+    #  - stream:true: the AI SDK streams by default — answer with
+    #    chat.completion.chunk SSE frames (the us-70 mock-llm shape).
     import json
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    MOCK_MODELS = ["mock-1417-model"]
+    def chunk(delta, model, finish=None):
+        return json.dumps({
+            "id": "chatcmpl-mock", "object": "chat.completion.chunk",
+            "created": 0, "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        })
     class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.rstrip("/").endswith("/models"):
+                body = json.dumps({"object": "list", "data": [{"id": m, "object": "model"} for m in MOCK_MODELS]}).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
         def do_POST(self):
             n = int(self.headers.get("content-length", 0))
             req = json.loads(self.rfile.read(n) or b"{}")
             msgs = req.get("messages", [])
+            model = req.get("model", "mock-1417-model")
             content = ""
             for m in reversed(msgs):
                 if m.get("role") == "user":
@@ -89,14 +119,24 @@ data:
                     elif isinstance(parts, list):
                         content = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     break
-            resp = json.dumps({
-                "id": "chatcmpl-mock", "object": "chat.completion",
-                "created": 0, "model": req.get("model", "mock-model-1"),
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            }).encode()
+            if req.get("stream"):
+                resp = "".join([
+                    "data: " + chunk({"role": "assistant", "content": ""}, model) + "\n\n",
+                    "data: " + chunk({"content": content}, model) + "\n\n",
+                    "data: " + chunk({}, model, finish="stop") + "\n\n",
+                    "data: [DONE]\n\n",
+                ]).encode()
+                ctype = "text/event-stream"
+            else:
+                resp = json.dumps({
+                    "id": "chatcmpl-mock", "object": "chat.completion",
+                    "created": 0, "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                }).encode()
+                ctype = "application/json"
             self.send_response(200)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
@@ -116,7 +156,16 @@ spec:
     metadata:
       labels:
         app: mock-llm-1417
+        # Ride the relay-router egress allow (networkPolicy.
+        # allowRelayRouterEgress, set by the nightly install): sandbox
+        # egress blocks RFC1918 by design and podSelector rules match
+        # the post-DNAT endpoint pod, so an in-cluster upstream must
+        # carry the FULL relay-router selector (name+instance+component
+        # — the us-70 mock-llm shape). name alone matched nothing, and
+        # the workspace's dial timed out (#2597, probe 52152397089).
         app.kubernetes.io/name: llmsafespaces
+        app.kubernetes.io/instance: llmsafespaces
+        app.kubernetes.io/component: relay-router
     spec:
       containers:
         - name: serve
@@ -142,7 +191,10 @@ kc rollout status deployment/mock-llm-1417 --timeout=120s >/dev/null
 
 # --- workspace + admitted stub model -------------------------------------
 seed_workspace "${WS}"
-wait_phase "${WS}" Ready 600 || die "workspace ${WS} never Ready"
+# "Active" is the Workspace's serving phase — there is no "Ready"
+# phase (pkg/apis/llmsafespaces/v1 WorkspacePhase*), so the pre-#2597
+# wait could only ever time out (probe 52152397089: last: Active).
+wait_phase "${WS}" Active 600 || die "workspace ${WS} never Active"
 
 SLUG="mock1417"
 MODEL="mock-1417-model"
@@ -203,7 +255,10 @@ fi
 # -----------------------------------------------------------------------------
 log "#1446 — fire result observability rows"
 
-api POST /api/v1/me/triggers '{"name":"e2e-1417-fires","sourceType":"cron","sourceConfig":{"expr":"0 3 1 * *","tz":"UTC"},"prompt":"ACK","captureMode":"full","autoDisableAfter":10}'
+# A routine needs its target: a prompt trigger without workspaceId (or
+# workflowId) answers 400 "either workflowId or workspaceId is required"
+# (probe 52340665920, #2597).
+api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS}" '{name:"e2e-1417-fires",sourceType:"cron",sourceConfig:{expr:"0 3 1 * *",tz:"UTC"},workspaceId:$ws,prompt:"ACK",captureMode:"full",autoDisableAfter:10}')"
 FTR_RESP="${api_body}"
 if [[ "${api_status}" == "201" ]]; then
     FTR_ID=$(printf '%s' "${FTR_RESP}" | jq -r '.id')
@@ -243,7 +298,7 @@ api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS}" \
     '{name:"e2e-1417-capfull",sourceType:"webhook",sourceConfig:{method:"POST"},workspaceId:$ws,prompt:"E2E-CAPTURED-MARKER reply ACK",captureMode:"full",autoDisableAfter:10}')"
 CAP_TR_RESP="${api_body}"
 [[ "${api_status}" == "201" ]] || note_fail "T5 setup: capture trigger create ${api_status} ${CAP_TR_RESP:0:120}"
-CAP_ID=$(printf '%s' "${CAP_TR_RESP}" | jq -r '.id // empty')
+CAP_ID=$(printf '%s' "${CAP_TR_RESP}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
 [[ -n "${CAP_ID}" ]] && created_triggers+=("${CAP_ID}")
 api POST "/api/v1/me/triggers/${CAP_ID}/rotate-secret" >/dev/null
 CAP_ROT="${api_body}"
@@ -281,7 +336,7 @@ seed_workspace "${WS2}" >/dev/null 2>&1 || true
 api POST /api/v1/me/triggers "$(jq -nc --arg ws "${WS2}" \
     '{name:"e2e-1417-failcause",sourceType:"webhook",sourceConfig:{method:"POST"},workspaceId:$ws,prompt:"ACK",captureMode:"full",autoDisableAfter:50}')"
 FAIL_TR_RESP="${api_body}"
-FAIL_ID=$(printf '%s' "${FAIL_TR_RESP}" | jq -r '.id // empty')
+FAIL_ID=$(printf '%s' "${FAIL_TR_RESP}" | jq -r '.trigger.id // .id // empty') # webhook create wraps {trigger:{…}} (#2597)
 [[ -n "${FAIL_ID}" ]] && created_triggers+=("${FAIL_ID}")
 kc delete workspace "${WS2}" --ignore-not-found >/dev/null 2>&1 || true
 # give the controller a beat to tear the pod down

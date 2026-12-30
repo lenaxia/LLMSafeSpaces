@@ -161,8 +161,12 @@ func boardStages() map[string]bool {
 }
 
 // ownerProject is the read perimeter: resolves a project and enforces
-// R7 ownership at the edge — a foreign row renders the same plain 404
-// a miss renders (never disclosed, never suggested across the boundary).
+// R7 ownership at the edge — a foreign row renders the SAME 404 an
+// unscoped miss of the caller's ref renders (renderBoardError over a
+// suggestion-less NotFoundError — unscoped misses never suggest), so the
+// body cannot tell "exists, not yours" from "does not exist" (authz
+// matrix finding, PR #2644: the foreign arm previously answered a
+// distinct body).
 func (h *BoardHandler) ownerProject(c *gin.Context, idOrShort string) (*board.Project, bool) {
 	p, err := h.board.GetProject(c.Request.Context(), "", idOrShort)
 	if err != nil {
@@ -170,10 +174,31 @@ func (h *BoardHandler) ownerProject(c *gin.Context, idOrShort string) (*board.Pr
 		return nil, false
 	}
 	if p.UserID != c.GetString("userID") {
-		c.JSON(http.StatusNotFound, gin.H{"error": "board: project not found"})
+		renderBoardError(c, board.ForeignNotFound("project", idOrShort))
 		return nil, false
 	}
 	return p, true
+}
+
+// ownedThrough enforces ownership of an epic/task through its project,
+// rendering a foreign row as the miss of the item the CALLER addressed
+// (item + their ref) — never the project it resolved through, which
+// would name the foreign project's id.
+func (h *BoardHandler) ownedThrough(c *gin.Context, projectID, item, ref string) bool {
+	p, err := h.board.GetProject(c.Request.Context(), "", projectID)
+	if err != nil {
+		if _, nf := err.(*board.NotFoundError); nf {
+			renderBoardError(c, board.ForeignNotFound(item, ref))
+			return false
+		}
+		renderBoardError(c, err)
+		return false
+	}
+	if p.UserID != c.GetString("userID") {
+		renderBoardError(c, board.ForeignNotFound(item, ref))
+		return false
+	}
+	return true
 }
 
 // ownerEpic resolves an epic and enforces ownership through its project.
@@ -183,7 +208,7 @@ func (h *BoardHandler) ownerEpic(c *gin.Context, idOrShort string) (*board.Epic,
 		renderBoardError(c, err)
 		return nil, false
 	}
-	if _, ok := h.ownerProject(c, e.ProjectID); !ok {
+	if !h.ownedThrough(c, e.ProjectID, "epic", idOrShort) {
 		return nil, false
 	}
 	// Re-render the row: GetEpic carries the derived progress.
@@ -200,7 +225,7 @@ func (h *BoardHandler) ownerTask(c *gin.Context, idOrShort string, render bool) 
 		renderBoardError(c, err)
 		return nil, false
 	}
-	if _, ok := h.ownerProject(c, t.ProjectID); !ok {
+	if !h.ownedThrough(c, t.ProjectID, "task", idOrShort) {
 		return nil, false
 	}
 	if render {
@@ -777,7 +802,7 @@ func (h *BoardHandler) TaskEvents(c *gin.Context) {
 		limit = n
 	}
 	if t, err := h.board.GetTask(c.Request.Context(), "", c.Param("id")); err == nil {
-		if _, ok := h.ownerProject(c, t.ProjectID); !ok {
+		if !h.ownedThrough(c, t.ProjectID, "task", c.Param("id")) {
 			return
 		}
 		events, err := h.board.TaskEvents(c.Request.Context(), "", c.Param("id"), limit)
@@ -795,7 +820,7 @@ func (h *BoardHandler) TaskEvents(c *gin.Context) {
 		renderBoardError(c, err)
 		return
 	}
-	if _, ok := h.ownerProject(c, proj.ID); !ok {
+	if !h.ownedThrough(c, proj.ID, "task", c.Param("id")) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"events": events})

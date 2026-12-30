@@ -209,6 +209,17 @@ if [[ "${key}" == "${CANARY_KEY}" ]]; then
     ok "R2: the fallback delivered the RAW canary key (the pre-flip batch — the migration's availability half)"
 else
     note_fail "R2: apiKey is not the raw canary ('${key:0:12}…') — the fallback did not deliver"
+    # Self-diagnosing (#2597, probe 52340665920): did the controller
+    # re-stage the torn handoff before the resync (staging self-heal
+    # racing the tear — then a token batch is CORRECT and the row's
+    # premise is what broke), or is the handoff still absent and the
+    # fallback genuinely not firing?
+    if kc get secret "${HANDOFF}" -o jsonpath='{.metadata.creationTimestamp}' >/dev/null 2>&1; then
+        warn "R2 diag: handoff ${HANDOFF} EXISTS again (created $(kc get secret "${HANDOFF}" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)) — staging self-healed before/at the resync (resync_ok=${RESYNC_OK})"
+    else
+        warn "R2 diag: handoff ${HANDOFF} still ABSENT after the resync (resync_ok=${RESYNC_OK}) — the fallback did not fire"
+    fi
+    kc logs "$(pod_of "${WS}")" -c agentd --tail=40 2>/dev/null | grep -iE "relay|fallback|batch|resync" | cut -c1-300 >&2 || true
 fi
 
 # The counter DELTA — the pre-tear baseline was captured in R1
