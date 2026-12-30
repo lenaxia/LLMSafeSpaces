@@ -141,4 +141,4 @@ Before every go/vitest run I read `memory.current`. It stayed at about 10–14.7
 - `frontend/src/api/settings.ts`, `frontend/src/components/settings/SettingsForm.tsx`, `SettingsForm.test.tsx`, `BedrockStatusPanel.tsx`, `BedrockStatusPanel.test.tsx`
 - `sdks/canary/{go/scenarios/s-user-settings/main.go,python/scenarios/s_user_settings.py,typescript/scenarios/s-user-settings.ts}`
 - `README-LLM.md`, `CHANGELOG.md`, `docs/api/authentication.md`, `docs/operator/configuration.md`, `docs/reference/helm-values.md`
-- `worklogs/NNNN_2026-12-27_settings-inert-keys-wired-removed.md`
+- `worklogs/1548_2026-12-27_settings-inert-keys-wired-removed.md`

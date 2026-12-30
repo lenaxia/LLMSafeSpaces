@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // harnessDeliverySpec is one harness's overlay-delivery pin set — the
@@ -109,16 +110,54 @@ func harnessSupervisorSubcommand(ws *v1.Workspace) string {
 // configuration mismatch the operator must resolve on the controller
 // (helm agentdSidecar.enabled) — not something to half-build.
 func (r *WorkspaceReconciler) validateWorkspaceHarness(workspace *v1.Workspace) error {
-	h := workspaceHarness(workspace)
-	d, ok := r.harnessDeliveries()[h]
+	return harnessBuildError(workspaceHarness(workspace), r.harnessDeliveries(), r.AgentdSidecarEnabled)
+}
+
+// podBuildConfigError is a DETERMINISTIC pod-build configuration error:
+// the controller's own configuration (not the cluster, not a transient
+// read) makes this workspace's pod unbuildable, so retrying cannot help
+// until the workspace spec or the controller configuration changes
+// (2026-12-27 57d76dfa: a pi workspace on a sidecar-off controller cycled
+// enterRecovery every 5 minutes forever with no reason surfaced).
+// handleCreating surfaces it as PodBuildFailed and parks instead of
+// entering recovery.
+type podBuildConfigError struct{ msg string }
+
+func (e *podBuildConfigError) Error() string { return e.msg }
+
+// harnessBuildError is the ONE pure buildability check for a harness:
+// validateWorkspaceHarness (pod build) and HarnessBuildability (the
+// verdicts published to the API) both call it, so the API's offer and
+// the controller's refusal cannot drift. nil = buildable; otherwise a
+// *podBuildConfigError naming the missing prerequisite.
+func harnessBuildError(h v1.HarnessType, deliveries map[v1.HarnessType]harnessDeliverySpec, agentdSidecarEnabled bool) error {
+	d, ok := deliveries[h]
 	if !ok {
-		return fmt.Errorf("workspace harness %q has no delivery configured on this controller", h)
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q has no delivery configured on this controller", h)}
 	}
 	if d.Image == "" {
-		return fmt.Errorf("workspace harness %q requires its overlay delivery (--%s-image) configured on this controller", h, h)
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q requires its overlay delivery (--%s-image) configured on this controller", h, h)}
 	}
-	if h == v1.HarnessPi && !r.AgentdSidecarEnabled {
-		return fmt.Errorf("workspace harness %q requires the agentd sidecar topology (supervise-pi is a PID-1 supervisor; set helm agentdSidecar.enabled on this controller)", h)
+	if h == v1.HarnessPi && !agentdSidecarEnabled {
+		return &podBuildConfigError{fmt.Sprintf("workspace harness %q requires the agentd sidecar topology (supervise-pi is a PID-1 supervisor; set helm agentdSidecar.enabled on this controller)", h)}
 	}
 	return nil
+}
+
+// HarnessBuildability returns, for every harness this controller has a
+// delivery entry for, whether it can build that harness's pod — or the
+// reason naming the missing prerequisite (the harnessBuildError
+// verdict, verbatim). Published to the API via the
+// llmsafespaces-controller-harnesses ConfigMap.
+func (r *WorkspaceReconciler) HarnessBuildability() map[string]types.HarnessBuildability {
+	deliveries := r.harnessDeliveries()
+	out := make(map[string]types.HarnessBuildability, len(deliveries))
+	for h := range deliveries {
+		if err := harnessBuildError(h, deliveries, r.AgentdSidecarEnabled); err != nil {
+			out[string(h)] = types.HarnessBuildability{Buildable: false, Reason: err.Error()}
+			continue
+		}
+		out[string(h)] = types.HarnessBuildability{Buildable: true}
+	}
+	return out
 }

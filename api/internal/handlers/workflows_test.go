@@ -40,6 +40,9 @@ type mockWorkflowStore struct {
 	// already went terminal refuses further writes (exactly-once).
 	fireStatuses map[string]string
 	fireResults  map[string]json.RawMessage
+	// runWorkflowID is the WorkflowID of the default (unpinned) run rows
+	// GetWorkflowRun synthesizes; the run-id routes authorize through it.
+	runWorkflowID string
 }
 
 func newMockWorkflowStore() *mockWorkflowStore {
@@ -160,7 +163,25 @@ func (m *mockWorkflowStore) GetWorkflowRun(_ context.Context, runID string) (*wf
 	if s, ok := m.runStatuses[runID]; ok {
 		status = s
 	}
-	return &wf.WorkflowRunRow{ID: runID, Status: status}, nil
+	return &wf.WorkflowRunRow{ID: runID, WorkflowID: m.runWorkflowID, Status: status}, nil
+}
+
+// GetWorkflowPolicy mirrors the store's unscoped owner lookup.
+func (m *mockWorkflowStore) GetWorkflowPolicy(_ context.Context, workflowID string) (string, string, string, error) {
+	r, ok := m.workflows[workflowID]
+	if !ok {
+		return "", "", "", wf.ErrNotFound
+	}
+	return "abort", r.OwnerType, r.OwnerID, nil
+}
+
+// ownedRunStore returns a mock whose default runs belong to a workflow
+// owned by "test-user" — the caller setupWorkflowRouter authenticates.
+func ownedRunStore() *mockWorkflowStore {
+	m := newMockWorkflowStore()
+	m.workflows["wf-own"] = &wf.WorkflowRow{ID: "wf-own", OwnerType: types.WorkflowOwnerUser, OwnerID: "test-user"}
+	m.runWorkflowID = "wf-own"
+	return m
 }
 
 func (m *mockWorkflowStore) UpdateWorkflowRunStatus(_ context.Context, runID, status string, _ *string, _ json.RawMessage, _ json.RawMessage) error {
@@ -514,7 +535,7 @@ func TestWorkflowDelete_NotFound(t *testing.T) {
 }
 
 func TestWorkflowCancelRun_Success(t *testing.T) {
-	store := newMockWorkflowStore()
+	store := ownedRunStore()
 	quota := &mockQuotaChecker{values: map[string]int{}}
 	r := setupWorkflowRouter(t, store, quota)
 
@@ -524,7 +545,7 @@ func TestWorkflowCancelRun_Success(t *testing.T) {
 }
 
 func TestWorkflowCancelRun_AlreadyTerminal(t *testing.T) {
-	store := newMockWorkflowStore()
+	store := ownedRunStore()
 	store.preSetStatus("run-2", "succeeded")
 	quota := &mockQuotaChecker{values: map[string]int{}}
 	r := setupWorkflowRouter(t, store, quota)
@@ -534,7 +555,7 @@ func TestWorkflowCancelRun_AlreadyTerminal(t *testing.T) {
 }
 
 func TestWorkflowCancelRun_NotFound(t *testing.T) {
-	store := newMockWorkflowStore()
+	store := ownedRunStore()
 	store.getRunErr = wf.ErrNotFound
 	quota := &mockQuotaChecker{values: map[string]int{}}
 	r := setupWorkflowRouter(t, store, quota)
@@ -544,7 +565,7 @@ func TestWorkflowCancelRun_NotFound(t *testing.T) {
 }
 
 func TestWorkflowCancelRun_StoreError(t *testing.T) {
-	store := newMockWorkflowStore()
+	store := ownedRunStore()
 	store.updateRunErr = errors.New("DB down")
 	quota := &mockQuotaChecker{values: map[string]int{}}
 	r := setupWorkflowRouter(t, store, quota)
@@ -568,10 +589,10 @@ func TestWorkflowCancelRun_MirrorsTriggerFireTerminal(t *testing.T) {
 	triggerID := "trig-cancel-1"
 
 	t.Run("queued trigger-minted run: the fire ends skipped with the reason", func(t *testing.T) {
-		store := newMockWorkflowStore()
+		store := ownedRunStore()
 		store.runs["run-c1"] = &wf.WorkflowRunRow{
 			ID: "run-c1", Status: types.RunStatusQueued,
-			TriggerID: &triggerID, TriggerFireID: &fireID,
+			WorkflowID: "wf-own", TriggerID: &triggerID, TriggerFireID: &fireID,
 		}
 		r := setupWorkflowRouter(t, store, quota)
 
@@ -584,10 +605,10 @@ func TestWorkflowCancelRun_MirrorsTriggerFireTerminal(t *testing.T) {
 	})
 
 	t.Run("fire already terminal: the sticky guard keeps its status", func(t *testing.T) {
-		store := newMockWorkflowStore()
+		store := ownedRunStore()
 		store.runs["run-c2"] = &wf.WorkflowRunRow{
 			ID: "run-c2", Status: types.RunStatusQueued,
-			TriggerID: &triggerID, TriggerFireID: &fireID,
+			WorkflowID: "wf-own", TriggerID: &triggerID, TriggerFireID: &fireID,
 		}
 		// The engine already failed this run's fire mid-flight; the run
 		// row was re-queued (a crash-recovery shape) and is now canceled.
@@ -603,8 +624,8 @@ func TestWorkflowCancelRun_MirrorsTriggerFireTerminal(t *testing.T) {
 	})
 
 	t.Run("manual run (no fire): no fire write attempted", func(t *testing.T) {
-		store := newMockWorkflowStore()
-		store.runs["run-c3"] = &wf.WorkflowRunRow{ID: "run-c3", Status: types.RunStatusQueued}
+		store := ownedRunStore()
+		store.runs["run-c3"] = &wf.WorkflowRunRow{ID: "run-c3", WorkflowID: "wf-own", Status: types.RunStatusQueued}
 		r := setupWorkflowRouter(t, store, quota)
 
 		w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-c3/cancel", nil)

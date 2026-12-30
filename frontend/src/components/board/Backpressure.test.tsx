@@ -98,6 +98,19 @@ describe("StoryCard backpressure badge", () => {
     expect(screen.queryByTestId("backpressure-badge-tsk-cccc0009")).toBeNull();
   });
 
+  it("names a structural gate (draft epic) instead of the concurrency cap (2026-12-28)", () => {
+    renderCard({ ...TASK, waiting_on: "epic_draft", waiting_detail: "the epic is a draft" });
+    const badge = screen.getByTestId("waiting-gate-badge-tsk-cccc0009");
+    expect(badge.textContent).toBe("waiting: epic draft");
+    expect(badge.getAttribute("title")).toBe("the epic is a draft");
+    expect(screen.queryByText("waiting: concurrency")).toBeNull();
+  });
+
+  it("carries the cap's live-claim numbers on the concurrency badge", () => {
+    renderCard({ ...TASK, waiting_on: "concurrency_limit", waiting_detail: "per-user claim cap: 8 live claims of cap 8" });
+    expect(screen.getByText("waiting: concurrency").getAttribute("title")).toBe("per-user claim cap: 8 live claims of cap 8");
+  });
+
   it("is absent on an unpressured row", () => {
     renderCard(TASK);
     expect(screen.queryByTestId("backpressure-badge-tsk-cccc0009")).toBeNull();

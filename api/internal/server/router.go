@@ -1611,13 +1611,24 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 	// (the array contract preserved byte-for-byte): the frontend's
 	// list fetch reads them and renders the workspace-level recovering
 	// banner + the per-session syncing badge.
+	//
+	// RECOVERY MEANS A RE-DERIVATION WINDOW, never a steady state
+	// (tsk-windy-magnet-pearls — the #1686 principle: never a permanent
+	// line): a row counts only while it is INSIDE its boot re-derivation
+	// window — its unknown state began (state_since: agentd stamps the
+	// reseed instant, preserved across the ~60s re-publishes) within
+	// truthRecoveryWindow. One long-lived unknown row (the 2026-12-29
+	// shape: a >2000-message session agentd re-published unknown for a
+	// day) is that session's own syncing badge, not a workspace fault.
 	if dbRaw := services.GetDatabase(); dbRaw != nil {
 		if dbSvc, ok := dbRaw.(*database.Service); ok && dbSvc.DB != nil {
 			var unknownFresh int
 			if err := dbSvc.DB.QueryRowContext(c.Request.Context(), `
 				SELECT count(*) FROM session_presence
 				WHERE workspace_id = $1::uuid AND state = 'unknown'
-				  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
+				  AND published_at > now() - interval '10 minutes'
+				  AND state_since > now() - make_interval(secs => $2)`,
+				workspaceID, truthRecoveryWindow.Seconds()).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
 				c.Header("X-Workspace-Truth-Recovering", "true")
 				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
 			} else if err == nil {
@@ -1634,6 +1645,15 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 	}
 	c.JSON(http.StatusOK, sessions)
 }
+
+// truthRecoveryWindow bounds the recovery banner to a real boot
+// re-derivation window: an unknown presence row whose unknown state
+// began longer ago than this is no longer "recovering". agentd's own
+// bound sits well inside it (the one-page tail read converges on the
+// first pass; a failing read degrades after 5 backed-off attempts,
+// ~4 minutes — cmd/workspace-agentd/sessionstate/presence_ordinal.go),
+// with headroom for a large boot backlog's batched drain.
+const truthRecoveryWindow = 15 * time.Minute
 
 // workspaceSessionsNewHandler is the POST /sessions/new route body
 // (extracted from registerWorkspaceRoutes for the gocyclo gate): the
@@ -2175,6 +2195,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
@@ -2722,7 +2746,8 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())

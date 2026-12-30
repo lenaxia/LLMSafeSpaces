@@ -203,6 +203,10 @@ func (s *seedRecorder) InsertInstanceSettingIfMissing(_ context.Context, key str
 	return true, nil
 }
 
+func (s *seedRecorder) UpgradeUntouchedInstanceSetting(context.Context, string, json.RawMessage, json.RawMessage) (bool, error) {
+	return false, nil
+}
+
 // walkHelmOverrideKeys returns every string-literal map key passed to a
 // SetHelmOverrides(map[string]any{…}) call in non-test Go code outside
 // pkg/settings.

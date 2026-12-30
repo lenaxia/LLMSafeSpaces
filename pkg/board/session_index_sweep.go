@@ -96,6 +96,13 @@ func (s *Service) rcSessionIndexRepair(ctx context.Context) (int, error) {
 		      WHERE si2.workspace_id = p.target_workspace_id::text
 		        AND (si2.session_id = t.assignee_session
 		             OR lower(si2.short_id) = lower(t.assignee_session)))
+		  -- S4: a TOMBSTONED session was deleted — not a gap. Register
+		  -- would refuse it anyway; excluding it keeps the budget for
+		  -- real gaps (the claim itself is the phantom reap's business)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM session_tombstones st
+		      WHERE st.workspace_id = p.target_workspace_id::text
+		        AND st.session_id = t.assignee_session)
 		LIMIT $1`, sessionIndexRepairBudget)
 	if err != nil {
 		return 0, err
