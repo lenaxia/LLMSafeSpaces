@@ -339,7 +339,7 @@ func TestPgRotationStore_UpdateRotationRow(t *testing.T) {
 	akID := seedAPIKey(t, pool, userID, ct, 1)
 	newCT, err := secrets.EncryptSecret(newKey, []byte("ak-plain"))
 	require.NoError(t, err)
-	require.NoError(t, store.UpdateRotationRow(ctx, "api_keys", akID, newCT, 2))
+	require.NoError(t, store.UpdateRotationRow(ctx, "api_keys", akID, ct, newCT, 2))
 	var gotCT []byte
 	var gotVer int
 	err = pool.QueryRow(ctx, `SELECT key_ciphertext, key_version FROM api_keys WHERE id = $1`, akID).Scan(&gotCT, &gotVer)
@@ -352,13 +352,23 @@ func TestPgRotationStore_UpdateRotationRow(t *testing.T) {
 	pcID := seedProviderCredential(t, pool, "admin", pcCT, 1)
 	pcNew, err := secrets.EncryptSecret(newKey, []byte("pc-plain"))
 	require.NoError(t, err)
-	require.NoError(t, store.UpdateRotationRow(ctx, "provider_credentials", pcID, pcNew, 2))
+	require.NoError(t, store.UpdateRotationRow(ctx, "provider_credentials", pcID, pcCT, pcNew, 2))
 	err = pool.QueryRow(ctx, `SELECT ciphertext, key_version FROM provider_credentials WHERE id = $1::uuid`, pcID).Scan(&gotCT, &gotVer)
 	require.NoError(t, err)
 	assert.Equal(t, pcNew, gotCT)
 	assert.Equal(t, 2, gotVer)
 
-	require.Error(t, store.UpdateRotationRow(ctx, "bogus_table", "x", newCT, 2), "unknown table must be rejected")
+	// CAS: a stale expected ciphertext (the row was re-written since it was
+	// listed) must write nothing and report ErrRotationRowChanged.
+	stale, err := secrets.EncryptSecret(newKey, []byte("stale"))
+	require.NoError(t, err)
+	require.ErrorIs(t, store.UpdateRotationRow(ctx, "provider_credentials", pcID, pcCT, stale, 3), secrets.ErrRotationRowChanged)
+	err = pool.QueryRow(ctx, `SELECT ciphertext, key_version FROM provider_credentials WHERE id = $1::uuid`, pcID).Scan(&gotCT, &gotVer)
+	require.NoError(t, err)
+	assert.Equal(t, pcNew, gotCT, "a CAS miss must leave the row untouched")
+	assert.Equal(t, 2, gotVer)
+
+	require.Error(t, store.UpdateRotationRow(ctx, "bogus_table", "x", ct, newCT, 2), "unknown table must be rejected")
 }
 
 // --- e2e: the runbook scenario ---
@@ -394,12 +404,12 @@ type failingUpdateStore struct {
 	failAt  int
 }
 
-func (f *failingUpdateStore) UpdateRotationRow(ctx context.Context, table, rowID string, ct []byte, ver int) error {
+func (f *failingUpdateStore) UpdateRotationRow(ctx context.Context, table, rowID string, oldCT, ct []byte, ver int) error {
 	if f.okCount >= f.failAt {
 		return fmt.Errorf("simulated interruption at %s/%s", table, rowID)
 	}
 	f.okCount++
-	return f.RotationStore.UpdateRotationRow(ctx, table, rowID, ct, ver)
+	return f.RotationStore.UpdateRotationRow(ctx, table, rowID, oldCT, ct, ver)
 }
 
 // ownRowsStore scopes a real RotationStore to a fixed set of row IDs so a

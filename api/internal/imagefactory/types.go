@@ -4,6 +4,7 @@
 package imagefactory
 
 import (
+	"errors"
 	"sort"
 	"time"
 )
@@ -16,6 +17,11 @@ const (
 	ExtensionTypeApt  ExtensionType = "apt"
 	ExtensionTypeMise ExtensionType = "mise"
 	ExtensionTypeFile ExtensionType = "file"
+	// ExtensionTypeNpm: Value is a package-lock.json (v3) locking exactly
+	// one top-level npm package; rendered as an integrity-checked
+	// `npm ci --ignore-scripts` into /opt/llmsafespaces/<package> plus
+	// `npm audit signatures`. Validation + rendering live in npm.go.
+	ExtensionTypeNpm ExtensionType = "npm"
 )
 
 // FileSpec is the target for a type=file extension. Path must be absolute
@@ -195,4 +201,34 @@ type Build struct {
 	// coalesced builds (build initiated by a different scope).
 	Scope ConfigScope `json:"scope,omitempty"`
 	OrgID *string     `json:"orgId,omitempty"`
+
+	// Provider seam (migration 000071, image-factory design §3.8). Every
+	// field is persisted so the core can rebuild a provider.BuildHandle
+	// from the row alone. None is serialized: provider/logs/class detail
+	// is admin-only (re-exposed solely by handlers.AdminBuildView on the
+	// AdminGuard'd GET /admin/image-factory/builds), and the
+	// scheduling columns are internal.
+	Provider     string `json:"-"` // registered provider name
+	ProviderRef  string `json:"-"` // opaque provider.BuildRef
+	LogsURL      string `json:"-"` // admin-only (a console link can reveal an account id)
+	FailureClass string `json:"-"` // build | infra | timeout | canceled; "" while open
+	// DeadlineAt is the core's absolute deadline; nil = none.
+	DeadlineAt *time.Time `json:"-"`
+	// NextPollAt is the reconciler's next Status call; nil = never polled.
+	NextPollAt *time.Time `json:"-"`
+	// PollMisses counts consecutive ErrBuildNotFound answers.
+	PollMisses int `json:"-"`
+	// VerifyPendingSince marks the model's `verifying` state (written
+	// from the multi-arch verify story onward).
+	VerifyPendingSince *time.Time `json:"-"`
 }
+
+// Open reports whether the build still accepts an observation: only a
+// dispatched row may transition (the guarded UPDATE's WHERE clause).
+func (b Build) Open() bool { return b.Status == BuildDispatched }
+
+// ErrBuildNotOpen is returned by a guarded build transition that matched
+// zero rows: another path (a racing callback or poll, a cancel, a
+// deadline) already moved the build out of 'dispatched'. It is a lost
+// race, not a failure — the caller treats it as a no-op.
+var ErrBuildNotOpen = errors.New("build is no longer dispatched")

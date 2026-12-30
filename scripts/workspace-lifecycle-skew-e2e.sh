@@ -326,6 +326,7 @@ helm upgrade --install "$RELEASE" helm \
   --skip-crds \
   --set api.enabled=false \
   --set mcp.enabled=false \
+  --set frontend.enabled=false \
   --set migrations.enabled=false \
   --set rbac.scope=cluster \
   --set relayOnlyKeyDelivery.enabled=false \

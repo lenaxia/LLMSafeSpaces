@@ -409,3 +409,38 @@ func TestAdmin_PublishExtension_Mise_HappyPath(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
+
+// npm entries are validated at publish time (imagefactory npm.go): a
+// lockfile that floats a version / lacks a sha512 never reaches the DB.
+func TestAdmin_PublishExtension_NpmMalformedLockfile422(t *testing.T) {
+	t.Parallel()
+	store := &fakeAdminStore{}
+	r := newAdminRouter(t, store)
+	w := adminJSON(t, r, "POST", "/api/v1/admin/image-factory/extensions", publishExtensionRequest{
+		ID: "mcp-remote-0.19.0", Type: imagefactory.ExtensionTypeNpm,
+		Value:          `{"lockfileVersion":3,"packages":{"":{"name":"x","version":"0.0.0","dependencies":{"mcp-remote":"^0.19.0"}}}}`,
+		SupportedBases: []string{"bookworm"},
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "exact version")
+}
+
+func TestAdmin_PublishExtension_NpmSeedLockfile_HappyPath(t *testing.T) {
+	t.Parallel()
+	seed, err := imagefactory.LoadSeed()
+	require.NoError(t, err)
+	var lock string
+	for _, e := range seed.Extensions {
+		if e.ID == "mcp-remote-0.19.0" {
+			lock = e.Value
+		}
+	}
+	require.NotEmpty(t, lock)
+	store := &fakeAdminStore{}
+	r := newAdminRouter(t, store)
+	w := adminJSON(t, r, "POST", "/api/v1/admin/image-factory/extensions", publishExtensionRequest{
+		ID: "mcp-remote-0.19.0", Type: imagefactory.ExtensionTypeNpm, Value: lock,
+		SupportedBases: []string{"bookworm"},
+	})
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}

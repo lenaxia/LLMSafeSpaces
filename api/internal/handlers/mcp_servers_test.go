@@ -36,6 +36,21 @@ type stubMCPStore struct {
 	// Empty (default) means "personal workspace" → resolveWorkspaceQuota
 	// early-returns. Set non-empty to exercise the org-policy quota path.
 	wsOrgID string
+	// wsCount is returned by CountWorkspaceMCPServers (the bind quota input).
+	wsCount int
+	// autoApplyCalls records every CreateMCPServerAutoApply call;
+	// autoApplyErr is returned from it (store-level scope rejection).
+	autoApplyCalls []autoApplyCall
+	autoApplyErr   error
+	backfillCalls  int
+	listRuleCalls  int
+	deleteRuleCall int
+}
+
+type autoApplyCall struct {
+	serverID   string
+	targetType string
+	targetID   *string
 }
 
 func (s *stubMCPStore) CreateMCPServer(_ context.Context, row *secrets.MCPServerRow) error {
@@ -79,7 +94,7 @@ func (s *stubMCPStore) CountMCPServersByOwner(_ context.Context, _, _ string) (i
 	return s.count, s.countErr
 }
 func (s *stubMCPStore) CountWorkspaceMCPServers(_ context.Context, _ string) (int, error) {
-	return 0, nil
+	return s.wsCount, nil
 }
 func (s *stubMCPStore) GetWorkspaceOrgIDForMCP(_ context.Context, _ string) (string, error) {
 	return s.wsOrgID, nil
@@ -99,16 +114,20 @@ func (s *stubMCPStore) BindMCPServerToWorkspace(_ context.Context, _, _ string) 
 	return s.bindErr
 }
 func (s *stubMCPStore) UnbindMCPServerFromWorkspace(_ context.Context, _, _ string) error { return nil }
-func (s *stubMCPStore) CreateMCPServerAutoApply(_ context.Context, _, _ string, _ *string) error {
-	return nil
+func (s *stubMCPStore) CreateMCPServerAutoApply(_ context.Context, serverID, targetType string, targetID *string) error {
+	s.autoApplyCalls = append(s.autoApplyCalls, autoApplyCall{serverID: serverID, targetType: targetType, targetID: targetID})
+	return s.autoApplyErr
 }
 func (s *stubMCPStore) DeleteMCPServerAutoApply(_ context.Context, _, _ string, _ *string) error {
+	s.deleteRuleCall++
 	return nil
 }
 func (s *stubMCPStore) ListMCPServerAutoApply(_ context.Context, _ string) ([]secrets.MCPAutoApplyRule, error) {
+	s.listRuleCalls++
 	return nil, nil
 }
 func (s *stubMCPStore) BackfillMCPServerAutoApply(_ context.Context, _ string) (int64, error) {
+	s.backfillCalls++
 	return 0, nil
 }
 func (s *stubMCPStore) SeedWorkspaceMCPServers(_ context.Context, _, _ string, _ *string) error {
@@ -799,7 +818,7 @@ func TestAutoApplyCreate_RealServer_Created(t *testing.T) {
 	r.POST("/servers/:serverId/auto-apply", h.CreateAutoApply)
 
 	w := httptest.NewRequest("POST", "/servers/srv-1/auto-apply",
-		strings.NewReader(`{"targetType":"all"}`))
+		strings.NewReader(`{"targetType":"user"}`))
 	w.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, w)

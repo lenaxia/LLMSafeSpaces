@@ -187,7 +187,12 @@ func runSidecarCommand(_ []string) int {
 	// the bounded /api/info body-read once the supervisor's child
 	// answers; the latch feeds this client and every later seam
 	// construction). See server_generation.go.
-	go pinServerGenerationWhenKnown(bgCtx, client, log)
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
+
+	// #2534 follow-up: the sidecar twin of main.go's boot credential
+	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a
+	// pi workspace starts nothing.
+	_ = startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 
 	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
 	// selection point for the boot-time config chain, #2167): the
@@ -297,7 +302,11 @@ func runSidecarCommand(_ []string) int {
 		// turn-resume supervisor on the sidecar's own tracker. Same
 		// kill-switch, same bounds.
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			deps.sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe
+			sup := newTurnResumeSupervisor(client)
+			if sidecarAuthority != nil {
+				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+			}
+			deps.sseTracker.onTurnEvent = sup.Observe
 		}
 	}
 
@@ -321,13 +330,7 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
-	if sidecarAuthority != nil {
-		startStateAuthorityReseed(bgCtx, sidecarAuthority, sessionstate.ReseedReasonBoot)
-		// #1311: sidecar mode previously ran NO watchdog — no stall
-		// detection, no metric refresh, and (with the convergence pass)
-		// no L4/L5 cadence. Same loop, same cadence as single-container.
-		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), sidecarAuthority, sessionstate.ReconcileCadence)
-	}
+	armSidecarAuthorityLoops(bgCtx, sidecarAuthority, piWorkspace, sidecarAuthorityLoopStarters)
 
 	// #2151 lane 7: the harness-store zombie repair — the sidecar's
 	// opencode leg (the sweep talks to the harness through the agent-
@@ -484,6 +487,9 @@ func buildSidecarDeps(cfg sidecarConfig) serverDeps {
 		// same READ-only-mount reason — the supervisor owns the
 		// PVC-facing execution surfaces.
 		deps.fsAudit = socketFsAudit{client: client}
+		// tsk-rainy-gondola-exhales: the opencode data-dir storage
+		// engine runs in the supervisor (the 0600 db is uid-1000).
+		deps.ocStorage = socketOpencodeStorage{client: client}
 	}
 
 	// Design 0060: the sidecar upload leg — budgeted staging admission
@@ -636,4 +642,43 @@ func applySidecarStatusMirrors(deps *serverDeps, store *supervisorStatusStore) {
 	deps.spawnEnvSnapshot = store.spawnEnvHealth
 	deps.legacyScrubSnapshot = store.legacyScrubHealth
 	deps.supervisorLinkConflicts = store.linkConflicts
+}
+
+// sidecarAuthorityLoops are the authority-side loop starters the sidecar
+// arms after the authority is constructed (a seam so the wiring is
+// unit-testable; production uses sidecarAuthorityLoopStarters).
+type sidecarAuthorityLoops struct {
+	reseed    func(context.Context, *sessionstate.Authority, sessionstate.ReseedReason)
+	watchdog  func(context.Context, string, *sessionstate.Authority, time.Duration)
+	publisher func(context.Context, *sessionstate.Authority)
+}
+
+var sidecarAuthorityLoopStarters = sidecarAuthorityLoops{
+	reseed: startStateAuthorityReseed,
+	watchdog: func(ctx context.Context, ws string, a *sessionstate.Authority, d time.Duration) {
+		go runSessionStateWatchdog(ctx, ws, a, d)
+	},
+	publisher: startBoardPresencePublisher,
+}
+
+// armSidecarAuthorityLoops mirrors single-container mode's pinned order
+// (main.go: reseed → watchdog → presence publisher). 2026-12-28 P0: the
+// opencode sidecar never started the board presence publisher, so after
+// the 0.44.80 sidecar re-flip no opencode workspace published presence
+// and the API watchdog froze every claim (channel down → stale_presence
+// at +2h). The pi leg already starts its publisher inside
+// wirePiSidecarAuthority (piPresencePublisherStart), so it is skipped
+// here to avoid a second loop.
+func armSidecarAuthorityLoops(ctx context.Context, a *sessionstate.Authority, piWorkspace bool, l sidecarAuthorityLoops) {
+	if a == nil {
+		return
+	}
+	l.reseed(ctx, a, sessionstate.ReseedReasonBoot)
+	// #1311: sidecar mode previously ran NO watchdog — no stall
+	// detection, no metric refresh, and (with the convergence pass)
+	// no L4/L5 cadence. Same loop, same cadence as single-container.
+	l.watchdog(ctx, os.Getenv("WORKSPACE_ID"), a, sessionstate.ReconcileCadence)
+	if !piWorkspace {
+		l.publisher(ctx, a)
+	}
 }

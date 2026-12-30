@@ -48,6 +48,12 @@ type Project struct {
 	// "backpressure: disk 92%" — the engine stops claiming into the
 	// workspace; the row says why).
 	Backpressure string `json:"backpressure,omitempty"`
+	// Pressure is the board-level backpressure state of the project's
+	// target workspace (pressure_state.go, 2026-12-27): the DEBOUNCED
+	// state over the spawn-admission guard — {active, since, cpu,
+	// memory, available, floor, reasons, ...}. Nil when the workspace
+	// has no live sample and no tracked episode. Derived, never stored.
+	Pressure *BoardPressure `json:"pressure,omitempty"`
 	// TargetWorkspaceName / TargetWorkspaceOrphaned are the #2309
 	// provenance columns (design 0078 §2), DERIVED AT THE READ EDGE —
 	// never stored: every projectColumns read LEFT JOINs workspaces on
@@ -289,8 +295,25 @@ type Task struct {
 	// WaitingOn (derived, informational): "concurrency_limit" when the
 	// row is ready but the per-user or per-instance concurrent-claim cap
 	// is saturated (#1747 round 3 — over-cap is never an error; the row
-	// says why it waits). Empty when not waiting.
+	// says why it waits); "worker_cap" (the workspace fleet cap);
+	// "memory_guard" (the spawn-admission memory floor, #2265);
+	// "backpressure" (the pod's pressure latch, or the debounced board
+	// backpressure state's clear dwell — 2026-12-27). Empty when not
+	// waiting.
+	//
+	// 2026-12-28: a backlog row OUTSIDE the claimable set names the
+	// structural gate that excludes it instead of a cap it never reaches
+	// (the caps are consulted only for a row that is claimable now):
+	// "project_inactive", "project_paused", "epic_draft", "epic_paused",
+	// "epic_inactive" (completed/archived), "cooldown" (the row's own
+	// retry backoff), "slot_cooldown" (the project's throttle pause).
+	// See taskWaitingGate (pause.go).
 	WaitingOn string `json:"waiting_on,omitempty"`
+	// WaitingDetail (derived, informational) carries the numbers or the
+	// state behind WaitingOn, e.g. "per-user claim cap: 8 live claims
+	// of cap 8 (counted across all the owner's workspaces)". Empty when
+	// WaitingOn is empty or carries its own note (backpressure).
+	WaitingDetail string `json:"waiting_detail,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure   string    `json:"backpressure,omitempty"`
 	StageEnteredAt time.Time `json:"stage_entered_at"`
@@ -443,18 +466,22 @@ type HealthReclaim struct {
 // accounting reads OVER the project's worker_slots (the slot-gate ruling's
 // typed violation row).
 type HealthSlotViolation struct {
-	ProjectID   string `json:"project_id"`
-	ShortID     string `json:"short_id"`
-	InUse       int    `json:"in_use"`
-	WorkerSlots int    `json:"worker_slots"`
+	ProjectID      string `json:"project_id"`
+	ShortID        string `json:"short_id"`
+	InUse          int    `json:"in_use"`
+	WorkerSlots    int    `json:"worker_slots"`
+	VerdictBounces int    `json:"verdict_bounces"`
 }
 
 // HealthSlotGate is the slot gate's typed board_health condition (the
 // 2026-12-13 slot-gate ruling): ok:true with an empty violations list
-// is the only healthy shape. in_use > worker_slots is impossible by
-// construction (the gate binds at every claim-mint site, slots.go), so
-// a non-empty violations list is a LOUD regression — the accounting
-// drifted from the gate — never a silent drift the panel shrugs off.
+// is the only healthy shape. The GATED claims exceeding worker_slots
+// (in_use - verdict_bounces > worker_slots) is impossible by
+// construction (the gate binds at every gated claim-mint site,
+// slots.go; the fail-verdict bounce is the one exempt mint — the
+// 2026-12-29 ruling), so a non-empty violations list is a LOUD
+// regression — the accounting drifted from the gate — never a silent
+// drift the panel shrugs off.
 type HealthSlotGate struct {
 	OK         bool                  `json:"ok"`
 	Violations []HealthSlotViolation `json:"violations"`
@@ -467,6 +494,11 @@ type HealthProjectSlots struct {
 	ShortID     string `json:"short_id"`
 	WorkerSlots int    `json:"worker_slots"`
 	InUse       int    `json:"in_use"`
+	// VerdictBounces is the subset of in_use minted by an applied
+	// fail-verdict bounce — the slot-gate-EXEMPT claims (the 2026-12-29
+	// ruling, slots.go). in_use may exceed worker_slots by at most this
+	// many; the gated claims (in_use - verdict_bounces) never do.
+	VerdictBounces int `json:"verdict_bounces"`
 }
 
 // HealthWait is one waiting claimed row on the health panel's `waiting`
@@ -557,6 +589,28 @@ type Health struct {
 	// "the feed stopped" are different diagnoses. Nil (no source) ⇒ the
 	// line is absent, never zero-valued.
 	TruthPlane *HealthTruthPlane `json:"truth_plane,omitempty"`
+	// Backpressure is the board backpressure line (pressure_state.go,
+	// 2026-12-27): the DEBOUNCED pressure state of every workspace the
+	// perimeter's projects target — active, since, the numbers, the
+	// guard's reasons, and what is gated. Always present on both health
+	// perimeters (active=false with an empty list is the healthy shape).
+	Backpressure *HealthBackpressure `json:"backpressure,omitempty"`
+	// VerdictLoops is the refused-verdict loop signal (tsk-salted-hurdle-
+	// covers, verdict_refusal.go): every in_review story with >= 2
+	// refused verdict transitions (applied=false) since it entered review
+	// — a reviewer re-reaching a verdict the machine keeps refusing. The
+	// strike exemption makes such a loop strike-free; this line keeps it
+	// visible. Always present (empty is the healthy shape).
+	VerdictLoops []HealthVerdictLoop `json:"verdict_loops"`
+}
+
+// HealthBackpressure is the health panel's backpressure line.
+type HealthBackpressure struct {
+	// Active is true when ANY perimeter workspace's state is active.
+	Active bool `json:"active"`
+	// Workspaces lists every perimeter workspace with something to say
+	// (a live sample or a tracked episode); active rows first.
+	Workspaces []BoardPressure `json:"workspaces"`
 }
 
 // HealthTruthPlane is the truth_plane health line. Degraded is true
@@ -849,10 +903,23 @@ type PressureSample struct {
 	// MemAvailBytes / MemLimitBytes / MemFloorBytes are the raw numbers
 	// the deferral's Warn line and the reads' waiting note render (the
 	// guard logs its decision — never silent).
-	MemAvailBytes uint64    `json:"mem_avail_bytes,omitempty"`
-	MemLimitBytes uint64    `json:"mem_limit_bytes,omitempty"`
-	MemFloorBytes uint64    `json:"mem_floor_bytes,omitempty"`
-	At            time.Time `json:"at"`
+	//
+	// 2026-12-27: MemAvailBytes counts reclaimable page cache (the
+	// cgroup's inactive_file + active_file — MemReclaimableBytes is that
+	// credit) as available; shmem/tmpfs and kernel memory stay used
+	// (cmd/workspace-agentd/board_pressure.go boardMemoryAvailable).
+	MemAvailBytes       uint64 `json:"mem_avail_bytes,omitempty"`
+	MemLimitBytes       uint64 `json:"mem_limit_bytes,omitempty"`
+	MemFloorBytes       uint64 `json:"mem_floor_bytes,omitempty"`
+	MemReclaimableBytes uint64 `json:"mem_reclaimable_bytes,omitempty"`
+	// MemReopenBytes is the latched guard's hysteresis release mark
+	// (floor + 25% × limit, reporter-computed — the one place the band
+	// lives): a deferral whose available is ABOVE the floor is the
+	// recovering band, and the reason text names this mark. Zero on
+	// pre-2026-12-27 reporters (the text then names the band without
+	// a number — never a fabricated one).
+	MemReopenBytes uint64    `json:"mem_reopen_bytes,omitempty"`
+	At             time.Time `json:"at"`
 }
 
 // Pressured reports whether the sample trips any dimension.
@@ -881,12 +948,35 @@ func (p PressureSample) Summary() string {
 // the raw numbers (the Warn line at the mint site and the reads'
 // waiting_on=memory_guard note share it — the guard's decision is
 // always observable, never silent).
+//
+// TRUTHFUL IN BOTH LATCH STATES (2026-12-27, the orchestrator's 07:45
+// finding): the guard defers in two distinct bands — BELOW the floor
+// (the latch's entry), and RECOVERING (available is back above the
+// floor but has not yet crossed the hysteresis release mark, floor +
+// 25% × limit). The pre-fix text said "below the floor" in both, so a
+// pod holding six stories at "available 4.5 GiB below the floor
+// 2.4 GiB" read as a contradiction for 17 minutes. The recovering band
+// now names the mark admission reopens above.
 func (p PressureSample) SpawnAdmissionReason() string {
 	if !p.SpawnDefer {
 		return ""
 	}
-	return fmt.Sprintf("memory guard: available %s below the spawn-admission floor %s (limit %s)",
+	if p.MemAvailBytes < p.MemFloorBytes || p.MemFloorBytes == 0 {
+		return fmt.Sprintf("memory guard: available %s below the spawn-admission floor %s (limit %s)",
+			humanBytes(p.MemAvailBytes), humanBytes(p.MemFloorBytes), humanBytes(p.MemLimitBytes))
+	}
+	if p.MemReopenBytes > 0 {
+		return fmt.Sprintf("memory guard: recovering — available %s, admission reopens above %s (floor %s + 25%% of limit %s; hysteresis)",
+			humanBytes(p.MemAvailBytes), humanBytes(p.MemReopenBytes), humanBytes(p.MemFloorBytes), humanBytes(p.MemLimitBytes))
+	}
+	return fmt.Sprintf("memory guard: recovering — available %s is above the spawn-admission floor %s; admission reopens once it clears the hysteresis band (floor + 25%% of limit %s)",
 		humanBytes(p.MemAvailBytes), humanBytes(p.MemFloorBytes), humanBytes(p.MemLimitBytes))
+}
+
+// SpawnRecovering reports the guard's recovering band: deferring while
+// available is already at/above the floor (the hysteresis hold).
+func (p PressureSample) SpawnRecovering() bool {
+	return p.SpawnDefer && p.MemFloorBytes > 0 && p.MemAvailBytes >= p.MemFloorBytes
 }
 
 // humanBytes renders a byte count at GiB/MiB/KiB scale for the guard's

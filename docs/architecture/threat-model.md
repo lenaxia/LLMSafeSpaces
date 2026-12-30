@@ -128,7 +128,7 @@ These are documented with rationale and compensating controls:
 | **G23** | `/workspace` PVC mount lacks `nosuid` | Operator responsibility via StorageClass mountOptions. Mitigated by runAsNonRoot + NoNewPrivs + cap-drop ALL. |
 | **G28** | Workspace bind handler defers first-time delivery to pod boot | Architecture (Epic 35 secretless injection): bindings persist to PostgreSQL; bootstrap reads them at pod boot. Live HTTP push is best-effort. |
 | **G30** | Egress NetPol allows external DNS resolvers | Standard `NetworkPolicy` cannot restrict DNS by domain. Requires Cilium FQDN policies or Calico `GlobalNetworkPolicy`. |
-| **G32** | No per-user workspace quota | Intentional for single-tenant. Multi-tenant SaaS should add `MAX_WORKSPACES_PER_USER`. |
+| **G32** | No per-user workspace quota | Intentional for single-tenant. Multi-tenant SaaS should set the `workspace.maxWorkspacesPerUser` instance setting (0 = unlimited by default). |
 | **G40** | Agentd user port (4097) has no application-layer auth | NetworkPolicy is the documented trust boundary — only API server pods can reach workspace pods on port 4097. Application-layer auth would be defense-in-depth that existing controls make redundant for documented deployment topologies. |
 | **G9** | opencode binary not checksum-verified | opencode upstream doesn't publish checksums or Sigstore signatures. gh CLI is now checksum-verified via `checksums.txt`. Compensating controls: cosign-signed release images, Trivy scanning, Renovate digest-pinning. |
 

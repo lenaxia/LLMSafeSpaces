@@ -690,8 +690,12 @@ func requireTyped(t *testing.T, msg *session.Message, err error, tc taxonomyClas
 	if msg.Error == nil {
 		t.Fatalf("class %s rendered WITHOUT a failure marker (want typed with reason %q): %+v", tc.name, want.reason, msg)
 	}
-	if msg.Error.Code != session.ErrCodeProviderError {
-		t.Fatalf("class %s: error code %q, want %q", tc.name, msg.Error.Code, session.ErrCodeProviderError)
+	wantCode := session.ErrCodeProviderError
+	if want.reason == session.ZeroPartTurnReason {
+		wantCode = session.ErrCodeEmptyCompletion // design 0081 §3B: nothing observed
+	}
+	if msg.Error.Code != wantCode {
+		t.Fatalf("class %s: error code %q, want %q", tc.name, msg.Error.Code, wantCode)
 	}
 	if msg.Error.Message != want.reason {
 		t.Fatalf("class %s: reason %q, want %q (the verbatim-or-canonical reason must ride intact)", tc.name, msg.Error.Message, want.reason)

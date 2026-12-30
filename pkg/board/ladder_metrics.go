@@ -48,6 +48,11 @@ const (
 	// it" as the alternative arm; this counter plus the payload reason
 	// NudgeReasonHeartbeatLapse are that arm, always-on.
 	LadderHeartbeatLapseMetricName = "board_ladder_heartbeat_lapse_total"
+	// LadderWedgeActivityMetricName counts the wedge verdicts re-examined
+	// against session activity (the 2026-12-27 fix, session_activity.go),
+	// by outcome: idle (the verdict stands), deferred (session_active
+	// hold), escalated (stuck_turn owner question at the cap).
+	LadderWedgeActivityMetricName = "board_ladder_wedge_activity_checks_total"
 	// LadderFreshDueMarkGuardMetricName — would-be renewal evidence
 	// denied by the #2128 fresh-due-mark veto: a lease-due,
 	// sentinel-less row whose due-mark stamp is younger than
@@ -184,6 +189,11 @@ var (
 		Name: LadderHeartbeatLapseMetricName,
 		Help: "Board ladder heartbeat-lapse arms fired (#2043): lease-due rows whose worker-anchored progress clock (last_progress_at) is stale past HeartbeatLapseThreshold (nil = lapsed by default) had their observation renewal evidence (movement/busy/post-nudge reaction) overridden into the quiet arms (nudge → heartbeat-or-wedge). The suppressed-renewal count is the two-clock split's always-on signature — the 2026-11-15 incident was invisible because renewal masqueraded as progress.",
 	})
+
+	ladderWedgeActivityChecks = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: LadderWedgeActivityMetricName,
+		Help: "Board ladder wedge verdicts re-examined against the holder session's activity (the 2026-12-27 incident fix): outcome=idle — no worker-activity frame inside SessionActivityWindow and not busy inside SessionBusyQuietBound, the wedge stands; outcome=deferred — the session was executing (fresh frame or a tool call in flight), the wedge is vetoed into a session_active deferral (busy-cap bounded); outcome=escalated — vetoed at the cap, parked as the stuck_turn owner question with the claim held.",
+	}, []string{"outcome"})
 
 	ladderFreshDueMarkGuard = promauto.NewCounter(prometheus.CounterOpts{
 		Name: LadderFreshDueMarkGuardMetricName,

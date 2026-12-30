@@ -44,7 +44,6 @@ vi.mock("../../api/board", () => ({
     setProjectBoardConfig: vi.fn(),
     updateProject: vi.fn(),
   },
-  BOARD_REVIEW_COLUMNS: ["off", "manual", "auto"],
 }));
 
 // The persona editor's role vocabulary (owner ruling 2026-10-29:
@@ -161,8 +160,69 @@ beforeEach(() => {
 describe("BoardDefaultsDialog — the user tier, ON the board", () => {
   it("renders the global defaults from GET /me/board/config", async () => {
     renderDefaults();
-    expect(await screen.findByTestId("cfg-reviewColumn")).toBeInTheDocument();
-    expect((screen.getByTestId("cfg-reviewColumn") as HTMLElement).textContent).toContain("manual");
+    expect(await screen.findByTestId("cfg-defaultWorkerSlots")).toBeInTheDocument();
+    // A stored non-auto reviewColumn (set before the control was removed)
+    // stays visible as a read-only note with a one-click reset.
+    expect(screen.getByTestId("cfg-reviewColumn-legacy").textContent).toContain("manual");
+  });
+
+  // F20: off/manual have no consumer (only auto feeds the reviewer
+  // composition), so the Review column select is gone at both tiers.
+  it("offers no Review column select (off/manual were dead values)", async () => {
+    vi.mocked(boardApi.getUserBoardConfig).mockResolvedValue({ ...USER, reviewColumn: "auto" });
+    renderDefaults();
+    await screen.findByTestId("cfg-defaultWorkerSlots");
+    expect(screen.queryByTestId("cfg-reviewColumn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("cfg-reviewColumn-legacy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Review column")).not.toBeInTheDocument();
+  });
+
+  it("the legacy reviewColumn reset saves reviewColumn: auto", async () => {
+    const user = userEvent.setup();
+    renderDefaults();
+    await user.click(await screen.findByTestId("cfg-reviewColumn-reset"));
+    await user.click(screen.getByTestId("cfg-save-global"));
+    await waitFor(() => expect(boardApi.setUserBoardConfig).toHaveBeenCalled());
+    expect(vi.mocked(boardApi.setUserBoardConfig).mock.calls[0]![0]).toMatchObject({ reviewColumn: "auto" });
+  });
+
+  // F21: the user PUT is REPLACE; an MCP/API-set wrapUpReviewer must ride
+  // back on every UI save, and an unset one must stay unset.
+  it("carries a STORED wrapUpReviewer back on save", async () => {
+    const user = userEvent.setup();
+    vi.mocked(boardApi.getUserBoardConfig).mockResolvedValue({
+      ...USER,
+      wrapUpReviewer: "role-wrap-1",
+      wrapUpReviewerSet: true,
+    });
+    renderDefaults();
+    const slots = await screen.findByTestId("cfg-defaultWorkerSlots");
+    await user.clear(slots.querySelector("input")!);
+    await user.type(slots.querySelector("input")!, "4");
+    await user.click(screen.getByTestId("cfg-save-global"));
+    await waitFor(() => expect(boardApi.setUserBoardConfig).toHaveBeenCalled());
+    expect(vi.mocked(boardApi.setUserBoardConfig).mock.calls[0]![0]).toEqual({
+      reviewColumn: "manual",
+      autoAssignReviewer: false,
+      defaultWorkerSlots: 4,
+      wrapUpReviewer: "role-wrap-1",
+    });
+  });
+
+  it("does not materialize the default wrapUpReviewer when none is stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(boardApi.getUserBoardConfig).mockResolvedValue({
+      ...USER,
+      wrapUpReviewer: "wrapup-reviewer",
+      wrapUpReviewerSet: false,
+    });
+    renderDefaults();
+    const slots = await screen.findByTestId("cfg-defaultWorkerSlots");
+    await user.clear(slots.querySelector("input")!);
+    await user.type(slots.querySelector("input")!, "4");
+    await user.click(screen.getByTestId("cfg-save-global"));
+    await waitFor(() => expect(boardApi.setUserBoardConfig).toHaveBeenCalled());
+    expect("wrapUpReviewer" in vi.mocked(boardApi.setUserBoardConfig).mock.calls[0]![0]).toBe(false);
   });
 
   it("Save writes the full config through the API (typed body)", async () => {
@@ -524,7 +584,6 @@ describe("ProjectConfigDialog — the project tier, alongside the projects", () 
     const project = { ...PROJECT, short_id: "prj-aaaa1111" };
     renderProject(project);
     await screen.findByTestId("cfg-personas-prj-aaaa1111");
-    expect(screen.getByTestId("cfg-provenance-prj-aaaa1111-reviewColumn").textContent).toContain("override");
     expect(screen.getByTestId("cfg-provenance-prj-aaaa1111-autoAssignReviewer").textContent).toContain("inherited");
     expect(screen.getByTestId("cfg-effective-prj-aaaa1111").textContent).toContain("effective: auto");
   });
@@ -547,32 +606,63 @@ describe("ProjectConfigDialog — the project tier, alongside the projects", () 
     const user = userEvent.setup();
     const project = { ...PROJECT, short_id: "prj-cccc3333" };
     renderProject(project);
-    const sel = await screen.findByTestId("cfg-ov-prj-cccc3333-reviewColumn");
+    const sel = await screen.findByTestId("cfg-ov-prj-cccc3333-autoAssignReviewer");
     await user.click(sel);
-    await user.click(await screen.findByRole("option", { name: "manual" }));
+    await user.click(await screen.findByRole("option", { name: "Off" }));
     await user.click(screen.getByTestId("cfg-save-prj-cccc3333"));
     await waitFor(() => expect(boardApi.setProjectBoardConfig).toHaveBeenCalled());
     const [id, body] = vi.mocked(boardApi.setProjectBoardConfig).mock.calls[0]!;
     expect(id).toBe("prj-cccc3333");
-    expect((body as { reviewColumn?: string }).reviewColumn).toBe("manual");
+    expect((body as { autoAssignReviewer?: boolean }).autoAssignReviewer).toBe(false);
     expect((body as { stagePersonas?: unknown }).stagePersonas).toEqual({
       in_review: REVIEWER_ROLE.id,
     });
-    expect(Object.keys(body).sort()).toEqual(["reviewColumn", "stagePersonas"]);
+    expect(Object.keys(body).sort()).toEqual(["autoAssignReviewer", "stagePersonas"]);
   });
 
-  it("Inherit-everything sends {} (full inheritance)", async () => {
+  it("clearing a legacy reviewColumn override sends {} (full inheritance)", async () => {
     const user = userEvent.setup();
-    const project = { ...PROJECT, short_id: "prj-aaaa1111" };
-    renderProject(project);
-    const sel = await screen.findByTestId("cfg-ov-prj-aaaa1111-reviewColumn");
-    await user.click(sel);
-    const inheritOption = (await screen.findAllByRole("option", { name: "Inherit" }))[0]!;
-    await user.click(inheritOption);
-    await user.click(screen.getByTestId("cfg-save-prj-aaaa1111"));
+    vi.mocked(boardApi.getProjectBoardConfig).mockResolvedValue({
+      project_id: "prj-bbbb2222",
+      overrides: { reviewColumn: "off" },
+      effective: { ...USER, reviewColumn: "off" },
+    });
+    renderProject();
+    expect((await screen.findByTestId("cfg-ov-prj-bbbb2222-reviewColumn-legacy")).textContent).toContain("off");
+    expect(screen.queryByTestId("cfg-ov-prj-bbbb2222-reviewColumn")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("cfg-ov-prj-bbbb2222-reviewColumn-clear"));
+    await user.click(screen.getByTestId("cfg-save-prj-bbbb2222"));
     await waitFor(() => expect(boardApi.setProjectBoardConfig).toHaveBeenCalled());
-    const body = vi.mocked(boardApi.setProjectBoardConfig).mock.calls[0]![1];
-    expect(body).toEqual({});
+    expect(vi.mocked(boardApi.setProjectBoardConfig).mock.calls[0]![1]).toEqual({});
+  });
+
+  // F21: the project PUT is REPLACE; keys the dialog has no control for
+  // (wrapUpReviewer, model — MCP/API-set) and a stored reviewColumn must
+  // ride back verbatim on every save.
+  it("carries stored wrapUpReviewer, model and reviewColumn overrides back on save", async () => {
+    const user = userEvent.setup();
+    vi.mocked(boardApi.getProjectBoardConfig).mockResolvedValue({
+      project_id: "prj-bbbb2222",
+      overrides: { reviewColumn: "auto", wrapUpReviewer: "role-wrap-1", model: "anthropic/claude-x" },
+      effective: { ...USER, reviewColumn: "auto", wrapUpReviewer: "role-wrap-1", model: "anthropic/claude-x" },
+    });
+    renderProject();
+    await user.click(await screen.findByTestId("cfg-ov-prj-bbbb2222-autoAssignReviewer"));
+    await user.click(await screen.findByRole("option", { name: "On" }));
+    await user.click(screen.getByTestId("cfg-save-prj-bbbb2222"));
+    await waitFor(() => expect(boardApi.setProjectBoardConfig).toHaveBeenCalled());
+    expect(vi.mocked(boardApi.setProjectBoardConfig).mock.calls[0]![1]).toEqual({
+      reviewColumn: "auto",
+      autoAssignReviewer: true,
+      wrapUpReviewer: "role-wrap-1",
+      model: "anthropic/claude-x",
+    });
+  });
+
+  it("the effective line shows THIS project's worker slots, not the user default", async () => {
+    renderProject({ ...PROJECT, worker_slots: 4 });
+    const eff = await screen.findByTestId("cfg-effective-prj-bbbb2222");
+    expect(eff.textContent).toContain("slots 4");
   });
 
   it("worker slots ride the PROJECT PATCH (not the config override)", async () => {
@@ -754,13 +844,13 @@ describe("ProjectConfigDialog — the project tier, alongside the projects", () 
     expectNoTextInputs(screen.getByTestId("cfg-personas-prj-bbbb2222"));
     // Dirty an unrelated key so the save fires; the stored reference
     // carries back verbatim (REPLACE never silently wipes personas).
-    await user.click(screen.getByTestId("cfg-ov-prj-bbbb2222-reviewColumn"));
-    await user.click(await screen.findByRole("option", { name: "manual" }));
+    await user.click(screen.getByTestId("cfg-ov-prj-bbbb2222-autoAssignReviewer"));
+    await user.click(await screen.findByRole("option", { name: "Off" }));
     await user.click(screen.getByTestId("cfg-save-prj-bbbb2222"));
     await waitFor(() => expect(boardApi.setProjectBoardConfig).toHaveBeenCalled());
     const [id, body] = vi.mocked(boardApi.setProjectBoardConfig).mock.calls[0]!;
     expect(id).toBe("prj-bbbb2222");
-    expect((body as { reviewColumn?: string }).reviewColumn).toBe("manual");
+    expect((body as { autoAssignReviewer?: boolean }).autoAssignReviewer).toBe(false);
     expect((body as { stagePersonas?: unknown }).stagePersonas).toEqual({ in_review: "deleted-role" });
   });
 });

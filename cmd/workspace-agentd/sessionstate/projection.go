@@ -140,14 +140,38 @@ type sessionRecord struct {
 	// fold; read by rederiveCandidates to order the live sessions ahead
 	// of the never-spoken-for backlog.
 	harnessSpoken bool
-	// reactionSeq is the per-session monotonic count of TOOL-part events
-	// (#2130's reaction class) — incremented ONLY at the harness-event
-	// boundary (applyHarnessEventLocked), anchored on the durable
-	// harness event log (re-derived at reseed via PresenceRederiver).
+	// reactionSeq is the per-session monotonic ordinal over TOOL-part
+	// events (#2130's reaction class) — stepped ONLY at the
+	// harness-event boundary (applyHarnessEventLocked) by the Lamport
+	// rule new = max(prev+1, event_ts_ms) (presence_ordinal.go), lifted
+	// at reseed from the store tail's tool timestamps and the durable
+	// high-water mark. Timestamp-based, never a count.
 	reactionSeq int64
-	// turnSeq is the per-session monotonic turn count (busy-to-idle
-	// edges observed by the fold).
+	// turnSeq is the per-session monotonic ordinal over turn ends
+	// (busy-to-idle edges observed by the fold) — the same Lamport rule.
 	turnSeq int64
+	// presenceRederiveFails / presenceRederiveNextAt are the boot
+	// re-derivation's failed-read accounting (corner case 15): the
+	// backoff gate and the degrade bound (presenceRederiveMaxFails).
+	presenceRederiveFails  int
+	presenceRederiveNextAt time.Time
+	// seedLiveBusy is the reseed's live-registry verdict (SessionSeed.
+	// LiveBusy) — the boot re-derivation's "a live process still owns
+	// the turn" input alongside the seed status.
+	seedLiveBusy bool
+	// turnID is the per-session TURN IDENTITY (TurnLifecycle.tla W2,
+	// #2572): bumped at every turn ADMISSION the fold observes — a user
+	// message starting, or busy rising — never at idle. opencode 2.x
+	// drains a queued prompt at a step boundary with NO idle edge between
+	// the two turns (17 of 117 turns in a live 2.5.1 store), so an
+	// idle-counted ordinal (turnSeq) cannot tell them apart and a stale
+	// stop would kill the next turn. Published as SessionSnapshot.turn_seq
+	// and Event.session_turn_seq; InterruptAction.if_turn_seq checks it.
+	turnID int64
+	// revision is the authority seq of the LAST event folded onto this
+	// session (design 0081 §3A) — the interrupt precondition's staleness
+	// check and SessionSnapshot.revision.
+	revision uint64
 	// lastFrameAt is the fold's own activity clock (advisory — the
 	// #2047 context + the FrameSilenceBound input): the last
 	// worker-activity event (message/part) fold time.
@@ -156,6 +180,10 @@ type sessionRecord struct {
 	// ask-episode budget's input; askSince anchors the current episode).
 	askEpisodes int
 	askSince    time.Time
+	// recovered marks pending asks re-surfaced from the durable store
+	// after the harness lost them (design 0081 §3C): the lease diff never
+	// absence-resolves them, and answering one resumes the session.
+	recovered map[string]bool
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -169,6 +197,9 @@ func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
 // markBusy stamps the busy flag with the marking event's seq (the
 // evidence-freshness gate for the reconcile busy-clear).
 func (r *sessionRecord) markBusy(seq uint64) {
+	if !r.busy {
+		r.turnID++ // W2: a turn starts on busy rising
+	}
 	r.busy = true
 	r.busySince = time.Now()
 	r.lastBusySeq = seq
@@ -288,6 +319,13 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			// on the adapter path (I12 stitch by ID).
 		}
 	case abiv1.EventType_EVENT_TYPE_MESSAGE_START:
+		// W2: a user message starting is a turn admission — a new turn
+		// identity, whether or not an idle edge preceded it.
+		// (markBusy counts the busy-rising case; a user message while
+		// already busy is the queued-at-boundary turn.)
+		if rec.busy && evt.GetMessage().GetType() == abiv1.MessageType_MESSAGE_TYPE_USER {
+			rec.turnID++
+		}
 		rec.markBusy(a.seq)
 		if m := evt.GetMessage(); m != nil {
 			for _, p := range m.GetParts() {
@@ -329,6 +367,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 	case abiv1.EventType_EVENT_TYPE_INPUT_REQUEST:
 		if in := evt.GetInput(); in != nil && in.GetId() != "" {
 			rec.pending[in.GetId()] = proto.Clone(in).(*abiv1.InputRequest)
+			a.rememberAskLocked(sid, in)
 			if rec.pendingSince == nil {
 				rec.pendingSince = map[string]uint64{}
 			}
@@ -364,6 +403,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
 	}
+	rec.revision = a.seq
 	// Design 0073 lane 1: the presence fold's transition accounting —
 	// ONE call under the same a.mu hold, after the event is fully
 	// folded (state transitions, turn boundaries, ask-resolution
@@ -571,6 +611,8 @@ func (a *Authority) sessionSnapshotLocked(id string, rec *sessionRecord) *abiv1.
 		snap.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
 	}
 	snap.Busy = v.BusyComponents
+	snap.Revision = rec.revision
+	snap.TurnSeq = rec.turnID
 	if a.ledger != nil {
 		snap.QueueDepth = int32(a.ledger.queueDepth(id)) //nolint:gosec // G115: bounded by delivery rate limits
 	}

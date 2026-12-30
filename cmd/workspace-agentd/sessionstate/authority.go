@@ -221,6 +221,30 @@ type Config struct {
 	// provider error VERBATIM ("" when none). Nil = unwired — no
 	// streaks tracked, the incident's blind spot unchanged.
 	GenerationBreaker func(sessionID string, turnParts int, lastError string)
+	// InterruptLockWait bounds how long a conditional stop waits for the
+	// session admission lock (TurnLifecycle W1). Zero = 3s.
+	InterruptLockWait time.Duration
+	// AskToolFinished (design 0081 §3C) is agentd's own evidence for a
+	// durable ask the harness registry no longer holds: whether the
+	// harness store shows the asking tool part FINISHED (answered — its
+	// resolution event was missed) rather than lost to a restart. Nil =
+	// no evidence: every lost ask is re-surfaced (fail toward re-showing).
+	AskToolFinished func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error)
+	// AnswerResumer (design 0081 §3C) delivers a RECOVERED ask's answer as
+	// one idempotent resume prompt (resumeID dedupes a re-drive). Nil =
+	// recovered asks are still re-surfaced but answering them is refused
+	// (NotSupported) rather than silently dropped.
+	AnswerResumer func(ctx context.Context, sessionID, resumeID, text string) error
+	// LostAskConfirmSweeps / LostAskConfirmSpan / LostAskRegistrationGrace
+	// bound the lost-input reaper (TurnLifecycle.tla A3; 221's tail-part-
+	// age check): a durable ask is reaped only after it was absent from
+	// the live registry on N consecutive gathers spanning at least the
+	// span, AND it was first asked at least the grace ago — so an ask
+	// still registering (the cut→observe window) is never reaped,
+	// independent of sweep timing. Zero = defaults (2, 10s, 30s).
+	LostAskConfirmSweeps     int
+	LostAskConfirmSpan       time.Duration
+	LostAskRegistrationGrace time.Duration
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny
@@ -329,6 +353,21 @@ type subscriber struct {
 type Authority struct {
 	cfg    Config
 	logger *zap.Logger
+
+	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
+	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
+	// re-surfaced asks and their resumed answers.
+	asks                      *askStore
+	asksRecovered             int64
+	asksAnsweredAfterRecovery int64
+	// askAbsence tracks durable asks the live registry lacks, per input
+	// id: the first gather that saw it absent and the consecutive count
+	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
+	askAbsence map[string]*askAbsence
+	// reseedEpoch counts completed projection rebuilds (TurnLifecycle W1:
+	// a reaper re-present never follows a reseed inside its window).
+	reseedEpoch uint64
+	asksReaped  int64
 
 	mu  sync.Mutex
 	seq uint64
@@ -455,6 +494,21 @@ type Authority struct {
 	presenceDeadPublished int64
 	presenceRederived     int64
 	presenceConsults      int64
+	// The boot re-derivation's outcome counters (presence_ordinal.go):
+	// Degraded = sessions whose tail reads failed past the bound and
+	// published the fold's store-attested state; Gone = sessions the
+	// tail read proved absent (reaped); Interrupted = open turns the
+	// restart killed (the tail open, the live registry idle).
+	presenceRederiveDegraded    int64
+	presenceRederiveGone        int64
+	presenceInterruptedAtReseed int64
+	// presenceHigh is the durable ordinal high-water mark (the last
+	// PUBLISHED pair per session — presence-ordinals.json in
+	// presenceHighDir): the boot derivation's floor, so a restart never
+	// lowers a published ordinal.
+	presenceHigh      map[string]presenceOrdinals
+	presenceHighDirty bool
+	presenceHighDir   string
 }
 
 // New constructs the authority and loads the durable seq cursor from
@@ -529,6 +583,14 @@ func New(cfg Config) (*Authority, error) {
 			return nil, fmt.Errorf("sessionstate: ledger: %w", err)
 		}
 	}
+	asks, askErr := openAskStore(dir)
+	if askErr != nil {
+		logger.Warn("sessionstate: durable pending-ask store degraded", zap.Error(askErr))
+	}
+	presenceHigh, highErr := loadPresenceOrdinals(dir)
+	if highErr != nil {
+		logger.Warn("sessionstate: presence ordinal high-water degraded", zap.Error(highErr))
+	}
 	if cfg.ABIVersion == "" {
 		cfg.ABIVersion = "1"
 	}
@@ -545,6 +607,9 @@ func New(cfg Config) (*Authority, error) {
 		ledger:              ledger,
 		sessionLocks:        map[string]*sync.Mutex{},
 		reconcileTimeoutVal: defaultReconcileTimeout,
+		asks:                asks,
+		presenceHigh:        presenceHigh,
+		presenceHighDir:     dir,
 	}
 	if cfg.Admitter != nil {
 		// The driver joins the authority's per-session single-flight —
@@ -693,7 +758,16 @@ func (a *Authority) applyLocked(evt *abiv1.Event) {
 	a.seq = next
 	a.lastSeqAt = time.Now()
 	a.projectLocked(evt)
-	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: a.wireEvent(evt)}}}
+	wire := a.wireEvent(evt)
+	// Design 0081 §3A: stamp the folded turn ordinal on the emitted copy
+	// (never on the projected event — the clone detaches it).
+	if rec := a.sessions[evt.GetSessionId()]; rec != nil && rec.turnID != 0 {
+		if wire == evt {
+			wire = proto.Clone(evt).(*abiv1.Event)
+		}
+		wire.SessionTurnSeq = rec.turnID
+	}
+	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Event{Event: &abiv1.SequencedEvent{Seq: next, Event: wire}}}
 	a.fanoutLocked(frame)
 }
 
@@ -760,6 +834,9 @@ func (a *Authority) fanoutLocked(frame *abiv1.StreamFrame) {
 func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	a.reseedMu.Lock()
 	defer a.reseedMu.Unlock()
+	// TurnLifecycle.tla A2: after the rebuild, re-drive answered recovered
+	// asks whose resume an earlier process never saw admitted.
+	defer a.redriveAnsweredResumes(ctx)
 
 	if a.cfg.Store == nil {
 		return ErrNoStore
@@ -772,6 +849,9 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	if err != nil {
 		return fmt.Errorf("sessionstate: store read during reseed: %w", err)
 	}
+	// Design 0081 §3C: durable asks the fresh registry no longer holds,
+	// filtered by agentd's own tool-part evidence (I/O outside a.mu).
+	recoverKeep, recoverAnswered := a.recoveryCandidates(ctx, seeds)
 
 	a.mu.Lock()
 	a.buffering = true
@@ -863,9 +943,31 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// lists are dead by evidence: queue their ONE-SHOT dead publication
 	// (never a false idle — the boot rule's twin for the absent class).
 	a.capturePresenceDeadLocked(seeds)
+	// The ordinal floor (never go backwards): the pre-reseed record's
+	// live ordinals (an in-process reseed) or the durable high-water
+	// mark (a process restart) carry into the rebuilt record — the
+	// re-derivation then lifts them with the store tail's timestamps.
+	prevOrd := make(map[string]presenceOrdinals, len(a.sessions))
+	for id, old := range a.sessions {
+		if old != nil {
+			prevOrd[id] = presenceOrdinals{Reaction: old.reactionSeq, Turn: old.turnSeq}
+		}
+	}
+	for id := range a.presenceHigh {
+		if _, live := seeds[id]; !live {
+			a.forgetPresenceHighLocked(id) // the clean read no longer lists it
+		}
+	}
 	a.sessions = make(map[string]*sessionRecord, len(seeds))
 	for id, seed := range seeds {
 		rec := seedLocked(seed)
+		floor := a.presenceHighLocked(id)
+		if p := prevOrd[id]; p.Reaction > floor.Reaction || p.Turn > floor.Turn {
+			floor.Reaction = max(floor.Reaction, p.Reaction)
+			floor.Turn = max(floor.Turn, p.Turn)
+		}
+		rec.reactionSeq, rec.turnSeq = floor.Reaction, floor.Turn
+		rec.seedLiveBusy = seed.LiveBusy
 		if foldDeadBefore[id] && seed.Status == abiv1.SessionStatus_SESSION_STATUS_BUSY {
 			rec.foldedDead = true
 		}
@@ -878,6 +980,11 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 		rec.PresenceState = PresenceStateUnknown
 		rec.PresenceStateSince = time.Now()
 		a.sessions[id] = rec
+		// Design 0081 §3C: an ask the store read seeds is projected
+		// without an event fold — persist it here too.
+		for _, in := range seed.PendingInputs {
+			a.rememberAskLocked(id, in)
+		}
 	}
 	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Reseeded{Reseeded: &abiv1.ReseedNotice{Seq: next, Reason: reason.proto()}}}
 	a.fanoutLocked(frame)
@@ -888,6 +995,10 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 	// published: applyLocked drops the event on a cursor-persist failure,
 	// and the metric must not overcount in exactly the disk-failure case it
 	// exists to surface.
+	a.reseedEpoch++
+	// Design 0081 §3C: re-surface the asks the restart lost — after the
+	// reseeded notice, so subscribers see the rebuilt projection first.
+	a.resurfaceRecoveredLocked(recoverKeep, recoverAnswered, RecoveredDetailHarnessRestart)
 	for sid, parts := range orphans {
 		for _, p := range parts {
 			seqBefore := a.seq
@@ -1226,6 +1337,10 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
+	// after a restart, recovered asks answered (resume delivered), and asks
+	// the lost-input reaper re-surfaced.
+	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped int64
 	// PermissionAskDenied (#2127) is the cumulative count of permission
 	// asks on board-worker sessions resolved DENIED past the
 	// PermissionAskBound (resolve-by-absence races included) — every
@@ -1274,6 +1389,15 @@ type Metrics struct {
 	PresenceRederived     int64
 	PresenceConsults      int64
 	PresenceBootUnknown   int64
+	// PresenceRederiveDegraded counts boot re-derivations that failed
+	// their tail read past the bound and published the fold's
+	// store-attested state instead (a sustained non-zero rate is the
+	// harness-store-unreadable signal); PresenceRederiveGone counts tail
+	// reads that proved the session absent (reaped dead);
+	// PresenceInterruptedAtReseed counts open turns the restart killed.
+	PresenceRederiveDegraded    int64
+	PresenceRederiveGone        int64
+	PresenceInterruptedAtReseed int64
 	// DeliveryCompact (#2194) — the WAL compaction sweep's surface.
 	// Rows counts terminal rows dropped (cumulative; the boot-replay
 	// bound doing its work). Fails counts failed rewrites (the WAL is
@@ -1313,6 +1437,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
+	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures
@@ -1329,6 +1454,9 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceRederived = a.presenceRederived
 	m.PresenceConsults = a.presenceConsults
 	m.PresenceBootUnknown = a.presenceBootUnknownLocked()
+	m.PresenceRederiveDegraded = a.presenceRederiveDegraded
+	m.PresenceRederiveGone = a.presenceRederiveGone
+	m.PresenceInterruptedAtReseed = a.presenceInterruptedAtReseed
 	m.DeliveryCompactRows = a.compactRowsCum.Load()
 	m.DeliveryCompactFails = a.compactFailsCum.Load()
 	return m

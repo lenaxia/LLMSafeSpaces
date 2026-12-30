@@ -233,7 +233,7 @@ export interface SupervisorStatus {
 
 /** One recorded agent restart by the supervisor (watchdog/crash/oom). */
 export interface AgentRestartEvent {
-  /** health_watchdog | health_watchdog_unknown_episode | crash | oom */
+  /** health_watchdog | health_watchdog_unknown_episode | crash | oom | container_restart */
   reason: string;
   /** hung | starved | flat | respawn | unknown; empty when uncorroborated */
   verdict?: string;
@@ -332,6 +332,12 @@ export interface CreateApiKeyResponse {
 export interface ApiError {
   error: string;
   code?: string;
+  /**
+   * The metered event type a usage-quota 429 refused (`llm_tokens` or
+   * `llm_request`; proxy.go checkProxyQuota, body
+   * `{"error":"quota exceeded","event_type":...}`).
+   */
+  event_type?: string;
   /**
    * #1651 / US-49.6: present (false) on the login 403 that gates unverified
    * users — the credentials were correct, so the backend deliberately says

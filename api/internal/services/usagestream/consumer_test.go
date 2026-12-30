@@ -172,8 +172,12 @@ func (r *recordedBridge) InputRequested(workspaceID string, req *abiv1.InputRequ
 func (r *recordedBridge) InputResolved(workspaceID, sessionID, inputID string) {
 	r.resolved = append(r.resolved, workspaceID+":"+sessionID+":"+inputID)
 }
-func (r *recordedBridge) SessionTitle(workspaceID, sessionID, title string) {
-	r.titles = append(r.titles, workspaceID+":"+sessionID+":"+title)
+func (r *recordedBridge) SessionTitle(workspaceID, sessionID, title, parentID string) {
+	rec := workspaceID + ":" + sessionID + ":" + title
+	if parentID != "" {
+		rec += "^" + parentID
+	}
+	r.titles = append(r.titles, rec)
 }
 func (r *recordedBridge) ContextUsed(workspaceID, sessionID string, used int64) {
 	r.contexts = append(r.contexts, workspaceID+":"+sessionID+":"+fmtInt(used))
@@ -396,6 +400,22 @@ func TestSessionUpdatedBridgesTitle(t *testing.T) {
 		Session: &abiv1.Session{Id: "s1", Title: "new title"}})
 
 	require.Equal(t, []string{"ws1:s1:new title"}, br.titles)
+}
+
+// tsk-spurious-wagon-types: a subagent child's session record carries
+// its parent — the bridge must forward it (the session index's parent
+// link is the sidebar's nesting key; dropping it here rendered every
+// live-created child as a top-level row until the 24h backfill).
+func TestSessionUpdatedBridgesParent(t *testing.T) {
+	c, fc, _, br := newTestConsumer(t)
+	requireOpen(t, c, fc)
+
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "child",
+		Session: &abiv1.Session{Id: "child", Title: "Audit settings-like dialogs", ParentId: "parent"}})
+	fc.apply(2, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "child2",
+		Session: &abiv1.Session{Id: "child2", ParentId: "parent"}})
+
+	require.Equal(t, []string{"ws1:child:Audit settings-like dialogs^parent", "ws1:child2:^parent"}, br.titles)
 }
 
 func TestStreamErrorAfterFramesSignalsDeathAndRetries(t *testing.T) {

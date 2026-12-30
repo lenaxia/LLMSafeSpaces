@@ -50,10 +50,6 @@ import { useClearPendingUnread, useClearSessionBusy, useConfirmSessionBusy, useA
 
 type StreamPart = { type: "text" | "thinking" | "tool" | "file_notice"; text: string; partID?: string; toolState?: string; toolError?: string; toolStartedAt?: string; toolCallID?: string; toolInput?: unknown; toolOutput?: string; messageID?: string };
 
-// Dwell before the stuck-session auto-abort fires once all evidence
-// conditions hold. Guards the sub-second race where a question registers
-// in the projection between the stamped snapshot and its observation.
-const AUTO_ABORT_DWELL_MS = 1_500;
 
 // messageIdentityKey returns a stable identity for a chat message, used to tell
 // when an optimistic local message (id `local-N`) has round-tripped into server
@@ -648,10 +644,6 @@ export function ChatPage() {
   // arrives via MESSAGE_START(type USER); its part echoes are dropped by
   // entity ID, not by text matching).
   const knownUserMessageIds = useRef<Set<string>>(new Set());
-  // Timestamp of the last contract-stream snapshot application — the
-  // auto-abort's evidence gate (replaces the D9/D10 input-snapshot flight:
-  // a stamped snapshot is authoritative for pending inputs, I12).
-  const lastContractSnapshotAtRef = useRef(0);
   // #1687 (pin 3): the fold's latest session statuses, read at RECONCILE
   // time. reconcileOnIdle is a long-lived callback; its render closure
   // would pin a stale fold, and the stream's onEvent fires before React
@@ -659,37 +651,22 @@ export function ChatPage() {
   // Kept current by the effect below the useContractStream call and by
   // onSnapshot (which lands before the re-render).
   const foldSessionsRef = useRef<ContractStreamState["sessions"]>(new Map());
-  // Dwell anchor: set when all abort evidence first holds; cleared when any
-  // evidence breaks (or on session change — evidence is per-session).
-  // A persistent anchor (not a fresh timer) means frequent effect re-runs
-  // (history refetches on reconnect churn) cannot defer the abort
-  // indefinitely — each timer schedules only the REMAINING dwell.
-  const abortDwellStartRef = useRef<number | null>(null);
-  // Last-known history for the stuck-tool check. A workspace-status refetch
-  // gap can momentarily gate the messages query off (history === undefined
-  // while isReady flickers) — the stuck tool did not vanish; evaluating the
-  // last-known transcript keeps the anchor from being reset by refetch churn.
-  // Reset on session change (N4): stale transcripts must never satisfy the
-  // stuck-tool check for the newly-viewed session.
-  const lastHistoryRef = useRef<Message[] | null>(null);
-  const sessionMountedAtRef = useRef(0); // set in the session-change effect (runs on mount) — keeps render pure
 
-  const [sessionWasInterrupted, setSessionWasInterrupted] = useState(false);
   const [agentDied, setAgentDied] = useState(false);
   const [agentDiedMessage, setAgentDiedMessage] = useState<string | null>(null);
   // #1760: live agent_restarted toast payload (from the SSE platform
   // event); the chat-load banner reads status.supervisor.lastAgentRestart.
   const [agentRestarted, setAgentRestarted] = useState<AgentRestartEvent | null>(null);
-  const hasAutoAbortedRef = useRef(false);
+  // Design 0081 §3A: the server refused a stop aimed at a turn that had
+  // already ended (409 stale_turn) — say so instead of stopping the next.
+  const [stopNotice, setStopNotice] = useState<string | null>(null);
 
   // Reset per-session state on session change. Keyed on workspaceId
   // TOO (#1760 r3): agentRestarted (and agentDied) are workspace-scoped
   // — the /chat/:workspaceId route carries no sessionId, so a
   // sessionId-only key would never re-run on workspace-only switches.
   useEffect(() => {
-    hasAutoAbortedRef.current = false;
     knownUserMessageIds.current.clear();
-    setSessionWasInterrupted(false);
     setAgentDied(false);
     setAgentDiedMessage(null);
     // #1760 review r1: the live agent_restarted payload must not leak
@@ -704,14 +681,6 @@ export function ChatPage() {
     // switch loses the banner; the completion's typed record still
     // lands in the transcript when the history catches up).
     setCompactionInProgress(false);
-    // Stamp this view's mount time (auto-abort snapshot-evidence gate):
-    // only a snapshot received AFTER this page started viewing the session
-    // counts as evidence.
-    sessionMountedAtRef.current = Date.now();
-    // Per-session abort state must not leak across the switch — see the
-    // lastHistoryRef declaration below.
-    lastHistoryRef.current = null;
-    abortDwellStartRef.current = null;
   }, [workspaceId, sessionId]); // #1760 r3: workspaceId in deps (workspace-only switches)
 
   // US-15.5: Reconcile on idle — fetch authoritative history and clear streaming state
@@ -798,7 +767,6 @@ export function ChatPage() {
   const contractStream = useContractStream(sseWorkspaceId, {
     onEvent: (evt) => handleContractABIEvent(evt),
     onSnapshot: (state) => {
-      lastContractSnapshotAtRef.current = Date.now();
       // #1687 (pin 3): snapshots land before the fold's state publish
       // re-renders — capture the statuses now so a reconnect racing the
       // commit still reads the freshest fold in reconcileOnIdle's gate.
@@ -925,20 +893,13 @@ export function ChatPage() {
     // key off the fold), so re-running on prompt-store changes converges.
   }, [workspaceId, sessionId, contractStream, sessionsListData, pendingQuestions, pendingPermissions, addPendingQuestion, addPendingPermission, dropPendingAction]);
 
-  // Auto-abort sessions stuck on a question/permission tool that the agent
-  // lost from its queue (e.g. the harness restarting while a question was
-  // pending; agentd reseeds its projection from the store on boot, so a
-  // lost question is absent from the fold by construction — I3/I12).
-  //
-  // Trigger: the fold says the viewed session is BUSY + history has loaded
-  // + the last assistant message ends with a question/permission tool in
-  // "running" state + no pending inputs in the fold (projection-authoritative)
-  // + no prompts in the provider store + a stamped snapshot received AFTER
-  // this page started viewing the session. A short dwell then guards the
-  // cut→observe race where a just-asked question is not yet in the fold.
-  //
-  // After abort we reconcile history and surface an "interrupted" banner.
-  const pendingPromptCount = pendingQuestions.length + pendingPermissions.length;
+  // The client never decides a session is stuck (design 0081 §3A,
+  // 2026-12-27 rational-abbey-wiggles incident): the former client
+  // auto-abort killed a live turn seconds after the user answered its
+  // question — the answer empties the fold's pendingInputs while the
+  // turn stays BUSY and the cached history still shows the question
+  // tool "running". Stuck-on-lost-input recovery is agentd's, behind a
+  // revision-guarded server check.
   const foldViewedSession = sessionId ? contractStream.sessions.get(sessionId) : undefined;
   // The session-view resume fix (view gate leg): the fold is the pod's
   // live projection of the viewed session — BUSY there means the turn
@@ -947,54 +908,6 @@ export function ChatPage() {
   // removed by a stale authority answer (the dead-view incident:
   // indicator gone + streamed parts hidden until turn end).
   const foldSaysViewedBusy = foldViewedSession?.status === SessionStatus.BUSY;
-  useEffect(() => {
-    const stuckToolPresent = (() => {
-      const h = history ?? lastHistoryRef.current;
-      if (!h || h.length === 0) return false;
-      const lastAssistant = [...h].reverse().find((m) => m.role === "assistant");
-      if (!lastAssistant) return false;
-      return lastAssistant.parts.some(
-        (p) =>
-          p.type === "tool_use" &&
-          p.toolState === "running" &&
-          (p.text?.startsWith("question") || p.text?.startsWith("permission")),
-      );
-    })();
-    if (history) lastHistoryRef.current = history;
-    const strongEvidenceHold =
-      !!workspaceId &&
-      !!sessionId &&
-      stuckToolPresent &&
-      !hasAutoAbortedRef.current &&
-      pendingPromptCount === 0 &&
-      foldViewedSession?.status === SessionStatus.BUSY &&
-      (foldViewedSession?.pendingInputs.length ?? 0) === 0 &&
-      lastContractSnapshotAtRef.current > sessionMountedAtRef.current;
-    if (!strongEvidenceHold) {
-      abortDwellStartRef.current = null;
-      return;
-    }
-    if (abortDwellStartRef.current === null) {
-      abortDwellStartRef.current = Date.now();
-    }
-
-    // All evidence holds — dwell briefly so a question registering in the
-    // projection between the snapshot cut and its fold publication (which
-    // would arrive as an INPUT_REQUEST and break the evidence, clearing
-    // the anchor) cannot be killed.
-    const remaining = Math.max(0, AUTO_ABORT_DWELL_MS - (Date.now() - abortDwellStartRef.current));
-    const timer = setTimeout(() => {
-      if (hasAutoAbortedRef.current) return;
-      if (abortDwellStartRef.current === null) return;
-      // A user send during the dwell resets the abort anchor (doSendNow)
-      // — this session is actively in use, not stuck.
-      hasAutoAbortedRef.current = true;
-      workspacesApi.abortSession(workspaceId!, sessionId!)
-        .then(() => { setSessionWasInterrupted(true); reconcileOnIdle(); })
-        .catch(() => { setSessionWasInterrupted(true); reconcileOnIdle(); });
-    }, remaining);
-    return () => clearTimeout(timer);
-  }, [workspaceId, sessionId, history, pendingPromptCount, foldViewedSession, reconcileOnIdle]);
   const hasAutoRenamedRef = useRef(false);
   useEffect(() => {
     if (!sessionTitle || !workspaceName || !workspaceId || hasAutoRenamedRef.current) return;
@@ -1354,14 +1267,6 @@ export function ChatPage() {
   const phaseLabel = status?.phase ? status.phase.toLowerCase() : "loading";
 
   const handleSend = (text: string, files: string[]) => {
-    // A send is active use — drop the abort anchor outright (review round 5
-    // recommendation). Applied on BOTH paths (direct and queued): with the
-    // contract-fold gate below, a send during a fold-BUSY dwell enqueues
-    // (the healthy busy-session path) — the queued send is still active
-    // user engagement, and the stuck-session abort must not fire under it.
-    // If stuck evidence genuinely re-establishes later, it re-anchors and
-    // re-dwells from scratch; no zero-dwell carryover.
-    abortDwellStartRef.current = null;
     // If busy OR there are still messages waiting in the queue, hold the
     // new message in the queue too. Without the queue-length check, a
     // direct send races ahead of the drain goroutine when the session
@@ -1590,17 +1495,15 @@ export function ChatPage() {
         <AgentRestartBanner restart={agentRestarted ?? status?.supervisor?.lastAgentRestart} />
       )}
 
-      {isReady && sessionWasInterrupted && (
-        <div className="flex items-center gap-2 border-b border-yellow-200 bg-yellow-50 px-4 py-2 text-xs text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">
-          <span>⚠ Session was interrupted while waiting for your input. You can continue in this session or start a new one.</span>
-          <button
-            className="ml-auto shrink-0 underline hover:no-underline"
-            onClick={() => setSessionWasInterrupted(false)}
-          >
+      {isReady && stopNotice && (
+        <div data-testid="stop-stale-notice" className="flex items-center gap-2 border-b border-muted px-4 py-2 text-xs text-muted-foreground">
+          <span>{stopNotice}</span>
+          <button className="ml-auto shrink-0 underline hover:no-underline" onClick={() => setStopNotice(null)}>
             Dismiss
           </button>
         </div>
       )}
+
 
       {isReady && agentDied && (
         <div role="alert" className="flex items-center gap-2 border-b border-yellow-200 bg-yellow-50 px-4 py-2 text-xs text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">
@@ -1756,7 +1659,19 @@ export function ChatPage() {
             onSend={handleSend}
             onAbort={() => {
               if (workspaceId && sessionId) {
-                workspacesApi.abortSession(workspaceId, sessionId);
+                // Design 0081 §3A: the stop carries the turn this view
+                // shows in flight; the server stops only THAT turn and
+                // refuses (409) when it already ended — a stale view can
+                // never stop the next turn.
+                const precondition = foldSaysViewedBusy && foldViewedSession
+                  ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+                  : undefined;
+                setStopNotice(null);
+                Promise.resolve(workspacesApi.abortSession(workspaceId, sessionId, precondition)).catch((err: unknown) => {
+                  if (err instanceof ApiClientError && err.status === 409) {
+                    setStopNotice("That turn had already finished, so nothing was stopped. Press Stop again to stop the current turn.");
+                  }
+                });
               }
               void queue.clearAll();
             }}

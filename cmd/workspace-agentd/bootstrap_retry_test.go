@@ -9,11 +9,15 @@ package main
 // degrade (never-block-boot holds).
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,4 +150,55 @@ func TestRunBootstrapCommand_LastGoodBatchSkipsRetry(t *testing.T) {
 	data, err := os.ReadFile(outPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"manifestHash":"h"`, "last-good batch preserved byte-for-byte")
+}
+
+// TestRunBootstrapCommand_FailureLineReportsActualAttempts pins the
+// failure line's attempt count to the pulls actually made. The sidecar
+// restart path (prior batch on disk) makes ONE pull; the line used to
+// print the constant bootstrapFetchAttempts ("after 3 attempts"), which
+// reads as a retry loop to anyone checking that a restart does not hammer
+// the API (kind K11, an operator reading the sidecar log).
+func TestRunBootstrapCommand_FailureLineReportsActualAttempts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		name      string
+		prior     string
+		wantCount string
+		wantKeep  bool
+	}{
+		{name: "restart with last-good batch", prior: "[]", wantCount: "after 1 attempt(s)", wantKeep: true},
+		{name: "first boot", prior: "", wantCount: fmt.Sprintf("after %d attempt(s)", bootstrapFetchAttempts), wantKeep: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			outPath := filepath.Join(dir, "secrets.json")
+			tokenPath := writeBootstrapToken(t, dir)
+			if tc.prior != "" {
+				require.NoError(t, os.WriteFile(outPath, []byte(tc.prior), 0o600))
+			}
+			var stderr bytes.Buffer
+			code := runBootstrapCommand([]string{
+				"--workspace-id", "ws-attempts",
+				"--api-url", srv.URL,
+				"--token-file", tokenPath,
+				"--out", outPath,
+			}, io.Discard, &stderr)
+			require.Equal(t, 0, code)
+
+			var failLines []string
+			for _, l := range strings.Split(stderr.String(), "\n") {
+				if strings.HasPrefix(l, "bootstrap: fetch failed after ") {
+					failLines = append(failLines, l)
+				}
+			}
+			require.Len(t, failLines, 1, "exactly one outcome line; stderr:\n%s", stderr.String())
+			assert.Contains(t, failLines[0], tc.wantCount)
+			assert.Equal(t, tc.wantKeep, strings.Contains(failLines[0], "keeping last-good batch"))
+		})
+	}
 }

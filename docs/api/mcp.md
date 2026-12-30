@@ -145,6 +145,15 @@ openai_compatible
 
 `slug` is the per-owner unique identity: lowercase alphanumeric and hyphens, 1–64 chars, no leading/trailing hyphen. It becomes the `agent-config.json` provider key.
 
+### Harnesses
+
+The instance's harness offer: which coding-agent harnesses the new-workspace picker offers. Both tools exist on BOTH MCP surfaces with the same names, descriptions, and auth rules: this platform server (your API key, the public routes) and the in-workspace agent registry (agentd's `/v1/mcp`, the pod's service-account identity over `/internal/v1/harnesses*` — the platform resolves the workspace's OWNER and applies that user's role).
+
+| Tool | Required args | Description |
+|------|---------------|-------------|
+| `harness_list` | _(none)_ | Any authenticated user. Every harness in the platform registry with `enabled` (offered for new workspaces and not-yet-bound ones) and `locked` (always on, not removable — `opencode`) flags, plus the effective `enabled` list (the same value workspace reads carry as `harnessOptions`). When the instance's `harness.enabled` setting cannot be read the list is the opencode-only fallback: `fallback: true`, `fallbackReason`, and a `note` saying any other configured harness is hidden until the read recovers. Backed by `GET /api/v1/harnesses`. |
+| `harness_enabled_set` | `harnesses` | Platform-admin only (a non-admin gets a 403 — on this server the admin settings route's hidden-route 404 is reported as that 403). Takes the FULL desired list of harness ids, not a delta; `opencode` is always kept even if omitted; unknown ids are rejected with an error naming the valid ones and nothing is written. Writes through the generic admin settings API (`PUT /api/v1/admin/settings/harness.enabled`; the agentd twin uses `PUT /internal/v1/harnesses/enabled`, which applies the same settings-service validation) and returns the effective catalog. Workspaces that are already bound keep their harness for life (bind-once); only new binds see the change. |
+
 ### Workflows (Epic 64)
 
 | Tool | Required args | Description |

@@ -88,7 +88,7 @@ describe("CreateSecretForm – mount_path handling", () => {
     await user.type(screen.getByPlaceholderText("my-api-key"), "my-cert");
 
     // Fill required Value textarea
-    const valueArea = screen.getByPlaceholderText(/sk-/i);
+    const valueArea = screen.getByPlaceholderText(/secret value/i);
     await user.type(valueArea, "CERTIFICATE_CONTENTS");
 
     // Fill the mount_path field (the relative portion only, e.g. "cert.pem")
@@ -113,7 +113,7 @@ describe("CreateSecretForm – mount_path handling", () => {
     await selectSecretType(user, "secret-file");
 
     await user.type(screen.getByPlaceholderText("my-api-key"), "my-cert");
-    const valueArea = screen.getByPlaceholderText(/sk-/i);
+    const valueArea = screen.getByPlaceholderText(/secret value/i);
     await user.type(valueArea, "cert-data");
 
     // Simulate the user somehow typing an absolute path into the relative input.
@@ -137,7 +137,7 @@ describe("CreateSecretForm – mount_path handling", () => {
     await selectSecretType(user, "secret-file");
 
     await user.type(screen.getByPlaceholderText("my-api-key"), "traversal-test");
-    const valueArea = screen.getByPlaceholderText(/sk-/i);
+    const valueArea = screen.getByPlaceholderText(/secret value/i);
     await user.type(valueArea, "data");
 
     // The onChange handler calls `.replace(/\.\.\//g, "")` to strip "../"
@@ -211,7 +211,8 @@ describe("SecretsTab – legacy api-key type rendering", () => {
     const bannerAnchor = screen.getByText(/secrets are deprecated/i);
     const banner = bannerAnchor.closest("p");
     expect(banner?.textContent).toContain("api-key");
-    expect(banner?.textContent).toContain("llm-provider");
+    expect(banner?.textContent).toContain("Provider Keys");
+    expect(banner?.textContent).not.toContain("llm-provider");
     expect(banner?.textContent).toContain("env-secret");
     expect(banner?.textContent).toContain("December 19, 2026");
   });
@@ -253,8 +254,35 @@ describe("SecretsTab – legacy api-key type rendering", () => {
     // api-key should not appear in the dropdown
     expect(options.some((o) => o.toLowerCase().includes("api key") || o.toLowerCase().includes("api-key"))).toBe(false);
     // Standard types should be present
-    expect(options.some((o) => o.toLowerCase().includes("llm provider"))).toBe(true);
     expect(options.some((o) => o.toLowerCase().includes("ssh key"))).toBe(true);
+    expect(options.some((o) => o.toLowerCase().includes("environment"))).toBe(true);
+  });
+
+  // F20: llm-provider user secrets are dropped before injection
+  // (pkg/secrets/injection.go) — provider keys live on the Provider Keys tab.
+  it("does not offer the dead LLM Providers type, and points to Provider Keys instead", async () => {
+    listMock.mockResolvedValue({ secrets: [] });
+    render(<SecretsTab />);
+    await waitFor(() => expect(screen.queryByText("Loading secrets...")).not.toBeInTheDocument());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "+ New Secret" }));
+
+    const [typeSelect] = screen.getAllByRole("combobox");
+    const values = Array.from(typeSelect!.querySelectorAll("option")).map((o) => o.getAttribute("value"));
+    expect(values).not.toContain("llm-provider");
+    expect((typeSelect as HTMLSelectElement).value).toBe("env-secret");
+    expect(screen.getByRole("link", { name: /Provider Keys/ })).toHaveAttribute("href", "/settings/provider-keys");
+  });
+
+  it("still lists existing llm-provider secrets so they can be deleted", async () => {
+    listMock.mockResolvedValue({
+      secrets: [{
+        id: "llm-1", name: "old-openai", type: "llm-provider", metadata: {},
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      }],
+    });
+    render(<SecretsTab />);
+    await waitFor(() => expect(screen.getByText("old-openai")).toBeInTheDocument());
   });
 });
 
@@ -344,8 +372,11 @@ describe("CreateSecretForm – ssh-key value normalization (#1793)", () => {
     await user.click(screen.getByRole("button", { name: "Create Secret" }));
     await waitFor(() => expect(createMock).toHaveBeenCalled(), { timeout: 10000 });
 
-    const callArg = createMock.mock.calls[0]![0] as { type: string; value: string };
+    const callArg = createMock.mock.calls[0]![0] as { type: string; value: string; metadata?: Record<string, string> };
     expect(callArg.type).toBe("ssh-key");
+    // The key-type select displays ed25519 by default; the submitted
+    // metadata must carry it (the backend 400s without key_type).
+    expect(callArg.metadata?.key_type).toBe("ed25519");
     expect(callArg.value).toBe("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----");
   });
 

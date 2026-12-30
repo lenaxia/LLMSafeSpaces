@@ -3,7 +3,7 @@
 # the numbers are mirrored (with the rationale) in spec/tla/README.md.
 #
 # Columns (whitespace-separated):
-#   model         the MC_*.cfg stem AND the TLC module name (MC_<Model>.cfg ↔ <Model>.tla)
+#   model         the MC_*.cfg stem AND (by default) the TLC module name (MC_<Model>.cfg ↔ <Model>.tla)
 #   distinct      CURRENT distinct-state count from a clean TLC run. The lane FAILS if the
 #                 run's count differs from this — any change to a model's state space must
 #                 update this row and the README table in the same PR (docs drift is red).
@@ -15,9 +15,24 @@
 #                 generated count on liveness-checking models). Mass-pruning means the
 #                 StateConstraint is masking the state space instead of bounding it — the
 #                 exploration would be silently incomplete. ~2× the current prune count.
+#   module        OPTIONAL: the TLC module the cfg checks, when several configs check one
+#                 module (ImageBuildLifecycle: Poll/Push provider shapes × safety/liveness).
+#                 Omitted = the MC_<Model> convention.
 #
-# model                     distinct  max_distinct  max_prunes
-MC_SprintBoard              56263     74000         58000
+# Expected-violation configs (NEG_*.cfg) are NOT rows here: see spec/tla/negatives.tsv.
+#
+# model                     distinct  max_distinct  max_prunes  [module]
+MC_SprintBoard              474765    620000        660000
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
-MC_FailureAccounting        304       400         500
+MC_FailureAccounting        4156      5400        500
+MC_SessionTurnLifecycle     213824    280000        1000
+MC_TurnLifecycle            141689    185000        1000
+MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecycle
+MC_ImageBuildLifecycle_Push      1088218   1420000       100   ImageBuildLifecycle
+MC_ImageBuildLifecycleLive_Poll  1264      1700          100   ImageBuildLifecycle
+MC_ImageBuildLifecycleLive_Push  5944      7800          100   ImageBuildLifecycle
+MC_WorkspaceLifecycle       2021      2700          100
+MC_SessionIndexReconcile    369044    480000        100
+MC_HarnessOffer            241       320           100
+MC_PresenceOrdinal         1934      2600          100

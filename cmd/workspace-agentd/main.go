@@ -178,6 +178,10 @@ func main() {
 	defer stop()
 	bgCtx, bgCancel := context.WithCancel(rootCtx)
 	var bgWg sync.WaitGroup
+	// The PVC-backed Go build cache's size bound (gocache_trim.go).
+	// Single-container mode carries GOCACHE; the sidecar does not, so
+	// there this returns at once (the supervisor runs it instead).
+	go runGoCacheTrimmer(bgCtx)
 
 	// #1747 round 3: the resource-pressure reporter — samples this
 	// pod's CPU/memory/disk (static thresholds + hysteresis) and pushes
@@ -201,7 +205,9 @@ func main() {
 	// and every later seam construction (the process latch) converges
 	// on it. Without this, the dual-stack arms take V1 routes against
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
-	go pinServerGenerationWhenKnown(bgCtx, client, log)
+	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
+	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
@@ -291,6 +297,11 @@ func main() {
 	// (below) shares the SAME budget ledger and kill-switch — a boot
 	// replay is a resume in the ONE-bounded contract's books.
 	turnResumeSup := newTurnResumeSupervisor(client)
+	if stateAuthority != nil {
+		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
+		// input is resumed by the answer, never by the blind auto-resume.
+		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
 	}
@@ -315,6 +326,13 @@ func main() {
 	startedAt := time.Now()
 	gr := newGateRecorder(startedAt, agentdGateDurationSeconds, log)
 	proc := startManagedProcess(bgCtx, supervise, sseTracker, stateAuthority, servingHealthCache, restartLog)
+
+	// #2534 follow-up: remove any stale {"type":"key","key":""}
+	// credential opencode's PVC-backed store kept across the restart
+	// (boot_credential_sweep.go). Async and bounded — it waits for the
+	// 2.x latch and the credential routes itself; the boot replay below
+	// waits for it briefly so the first LLM call sees the clean store.
+	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 	if stateAuthority != nil {
 		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
 		// US-69.12 + #1311: the convergence watchdog — store-evidence
@@ -380,6 +398,7 @@ func main() {
 	// #1732-A2 seam. Async off the boot path, bounded (the harness wait
 	// gives up loudly); the shared supervisor keeps the budget ledger
 	// common with the runtime classification.
+	waitBootCredentialSweep(bgCtx, bootCredentialSweepDone, bootCredentialSweepReplayWait)
 	startBootTurnReplay(bgCtx, client, bootPendingTurnHint, bootHasPendingTurn, turnResumeSup)
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired
@@ -452,6 +471,8 @@ func main() {
 	// wires the control-socket forwarder instead, see
 	// supervise_opencode.go).
 	deps.fsAudit = newFsAuditEngine()
+	// tsk-rainy-gondola-exhales: in-process opencode storage engine.
+	deps.ocStorage = localOpencodeStorage()
 
 	// US-72.4 (design 0058 §4.5/§4.8): relay-only liveness over the
 	// batch's token-emitted providers. The monitor scans the durable
@@ -639,6 +660,9 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 		return nil
 	}
 	proc := &managedProcess{}
+	// tsk-rainy-gondola-exhales: the OFFLINE storage window between
+	// children (see supervise_opencode.go's preSpawn twin).
+	proc.preSpawn = opencodeStoragePreSpawn
 	// #1760: single-container crash attribution rides the supervisor
 	// loop's crash classification (reason crash/oom, empty verdict —
 	// same decision point the restart-reason marker writes). The

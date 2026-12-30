@@ -251,3 +251,34 @@ func TestUserService_Set_DBWriteError(t *testing.T) {
 		t.Error("expected error when DB write fails")
 	}
 }
+
+// The notifyOn* toggles had no reader anywhere (F20): they are removed from
+// the schema, and a row stored before the removal must not resurface in
+// GET /users/me/settings as if it were still a setting.
+func TestUserSettings_DeadNotifyKeysRemoved(t *testing.T) {
+	for _, def := range UserSettings() {
+		if def.Key == "notifyOnSessionComplete" || def.Key == "notifyOnWorkspaceReady" {
+			t.Errorf("%s has no consumer and must not be offered as a setting", def.Key)
+		}
+	}
+}
+
+func TestUserService_GetAll_DropsStoredKeysNotInSchema(t *testing.T) {
+	store := newMockUserStore()
+	store.data["u1"] = map[string]json.RawMessage{
+		"notifyOnSessionComplete": json.RawMessage(`false`),
+		"theme":                   json.RawMessage(`"dark"`),
+	}
+	svc := newTestUserService(store)
+
+	all, err := svc.GetAll(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("GetAll: %v", err)
+	}
+	if _, ok := all["notifyOnSessionComplete"]; ok {
+		t.Error("an orphaned stored key must not be returned")
+	}
+	if all["theme"] != "dark" {
+		t.Errorf("schema keys still round-trip, got theme=%v", all["theme"])
+	}
+}

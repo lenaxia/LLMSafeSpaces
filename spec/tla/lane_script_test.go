@@ -14,7 +14,7 @@ package tla_test
 // the loud outcomes, so a regression like capturing the rc inside a
 // negated `if` (always 0 — failure mode 1 dead) lands as red, not silently.
 //
-// The stub never touches the network or a JVM: the jar path/sha are a
+// The stub never touches a JVM: the jar path/sha are a
 // temp dummy + its real digest (the lane's pin check passes), and `java`
 // is resolved from a stub dir prepended to PATH.
 
@@ -41,7 +41,36 @@ const (
 // is the process exit (12 violation / 124 wall-clock / 151 config); the
 // clean line is emitted unless STUB_CLEAN=0; mode=garbage emits output the
 // lane cannot parse at all.
+//
+// A run whose -config is a NEG_*.cfg (an expected-violation config) plays
+// STUB_NEG_MODE instead: violate (default: report STUB_NEG_PROPERTY, exit
+// 12), pass (a clean run: the counterexample regression is lost), other
+// (violate a different property), configerr (rc 151, no violation line).
+// The module argument is recorded in $TLA_OUT_DIR/modules.log so the
+// models.tsv module column can be pinned.
 const stubJava = `#!/usr/bin/env bash
+cfg=""; prev=""
+for a in "$@"; do [ "$prev" = "-config" ] && cfg="$a"; prev="$a"; done
+echo "${cfg} ${@: -1}" >> "${TLA_OUT_DIR}/modules.log"
+case "$cfg" in
+  NEG_*)
+    case "${STUB_NEG_MODE:-violate}" in
+      violate)
+        echo "Error: Invariant ${STUB_NEG_PROPERTY:-Pinned} is violated."
+        echo "Error: The behavior up to this point is:"
+        exit 12 ;;
+      other)
+        echo "Error: Temporal property SomethingElse was violated."
+        exit 13 ;;
+      configerr)
+        echo "Error: config parse error"
+        exit 151 ;;
+      pass)
+        echo "100 states generated, 100 distinct states found, 0 states left on queue."
+        echo "Model checking completed. No error has been found."
+        exit 0 ;;
+    esac ;;
+esac
 mode="${STUB_JAVA_MODE:-clean}"
 case "$mode" in
   violation)
@@ -465,5 +494,293 @@ func TestLane_EntryPointsAgree(t *testing.T) {
 	}
 	if !strings.Contains(mk, "tla:") {
 		t.Fatal("the Makefile must have a `tla:` target")
+	}
+}
+
+// TestLane_JarShaMismatchFails — the checker pin: a jar whose digest is not
+// the pinned sha256 must kill the lane before any model runs. The lane has no
+// network fallback, so a mismatch is never "repaired" by re-fetching a
+// mutable release asset.
+func TestLane_JarShaMismatchFails(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	t.Setenv("TLA2TOOLS_SHA256", strings.Repeat("0", 64))
+	code, out := runLane(t, root)
+	if code == 0 {
+		t.Fatalf("a jar failing its sha256 pin must fail the lane:\n%s", out)
+	}
+	for _, want := range []string{"failed its sha256 pin", "refusing to run an unpinned checker"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("pin-mismatch output must contain %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "--- MC_X") {
+		t.Fatalf("no model may run under an unpinned checker:\n%s", out)
+	}
+}
+
+// TestLane_MissingJarFails — a missing jar is a loud lane error naming the
+// vendored location, not a download.
+func TestLane_MissingJarFails(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	if err := os.Remove(filepath.Join(root, "tla2tools.jar")); err != nil {
+		t.Fatalf("remove dummy jar: %v", err)
+	}
+	code, out := runLane(t, root)
+	if code == 0 {
+		t.Fatalf("a missing jar must fail the lane:\n%s", out)
+	}
+	if !strings.Contains(out, "tla2tools.jar not found") || !strings.Contains(out, "never downloads it") {
+		t.Fatalf("missing-jar output must name the vendored jar and say there is no download:\n%s", out)
+	}
+}
+
+// TestVendoredJar_MatchesPin — the committed checker IS the pinned checker:
+// the vendored jar's real sha256 equals the script's default TLA2TOOLS_SHA256,
+// and the script contains no download path (the v1.8.0 GitHub release asset
+// is mutable — "immutable": false — and was replaced on 2026-12-27, which is
+// why the jar is vendored; see README "The checker jar").
+func TestVendoredJar_MatchesPin(t *testing.T) {
+	script, err := os.ReadFile(laneScript)
+	if err != nil {
+		t.Fatalf("read lane script: %v", err)
+	}
+	s := string(script)
+	const key = `TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-`
+	i := strings.Index(s, key)
+	if i < 0 {
+		t.Fatalf("lane script must set a default TLA2TOOLS_SHA256 pin")
+	}
+	pin := s[i+len(key):]
+	pin = pin[:strings.Index(pin, "}")]
+	if len(pin) != 64 {
+		t.Fatalf("default pin %q is not a sha256 hex digest", pin)
+	}
+	jar, err := os.ReadFile(filepath.Join("vendor", "tla2tools-v1.8.0.jar"))
+	if err != nil {
+		t.Fatalf("read vendored jar: %v", err)
+	}
+	sum := sha256.Sum256(jar)
+	if got := hex.EncodeToString(sum[:]); got != pin {
+		t.Fatalf("vendored jar sha256 %s != script pin %s — re-vendor and re-pin in the same PR", got, pin)
+	}
+	if !strings.Contains(s, `vendor/tla2tools-${TLA2TOOLS_VERSION}.jar`) {
+		t.Fatal("the lane's default jar path must be the vendored spec/tla/vendor/tla2tools-<version>.jar")
+	}
+	for _, banned := range []string{"curl ", "wget ", "releases/download"} {
+		if strings.Contains(s, banned) {
+			t.Fatalf("lane script must not download the checker (found %q): the release asset is mutable", banned)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("vendor", "LICENSE-tla2tools")); err != nil {
+		t.Fatalf("the vendored jar must ship with its MIT license: %v", err)
+	}
+}
+
+// ── module column + counterexample regressions (NEG_*.cfg, negatives.tsv) ──
+
+const negCfg = "CONSTRAINT\nStateConstraint\nINVARIANT\nTypeOK\nPinned\n"
+
+// addNegative writes NEG_<name>.cfg and the negatives.tsv table into the tree.
+func addNegative(t *testing.T, root, name, cfg, table string) {
+	t.Helper()
+	if name != "" {
+		if err := os.WriteFile(filepath.Join(root, "NEG_"+name+".cfg"), []byte(cfg), 0o644); err != nil {
+			t.Fatalf("write NEG cfg: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "negatives.tsv"), []byte(table), 0o644); err != nil {
+		t.Fatalf("write negatives.tsv: %v", err)
+	}
+}
+
+// TestLane_ModuleColumnSelectsModule — several configs may check ONE module
+// (ImageBuildLifecycle: Poll/Push × safety/liveness): the optional 5th
+// models.tsv column names it, TLC is run against it, and a row naming a
+// module that does not exist dies before any check runs.
+func TestLane_ModuleColumnSelectsModule(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\tShared\n", boundedCfg)
+	if err := os.WriteFile(filepath.Join(root, "Shared.tla"), []byte("---- MODULE Shared ----\n====\n"), 0o644); err != nil {
+		t.Fatalf("write Shared.tla: %v", err)
+	}
+	code, out := runLane(t, root)
+	if code != 0 {
+		t.Fatalf("a row with a module column must run and pass (exit 0), got %d:\n%s", code, out)
+	}
+	mods, err := os.ReadFile(filepath.Join(root, "out", "modules.log"))
+	if err != nil || !strings.Contains(string(mods), "MC_X.cfg Shared") {
+		t.Fatalf("TLC must be run with -config MC_X.cfg against module Shared, got %q (%v)", mods, err)
+	}
+
+	t.Run("missing_module_dies", func(t *testing.T) {
+		root := buildFakeTree(t, "MC_X\t100\t400\t1000\tNoSuch\n", boundedCfg)
+		code, out := runLane(t, root)
+		if code != 1 || !strings.Contains(out, "has no matching module NoSuch.tla") {
+			t.Fatalf("a module column naming no module must die loudly (exit 1), got %d:\n%s", code, out)
+		}
+	})
+	t.Run("extra_column_dies", func(t *testing.T) {
+		root := buildFakeTree(t, "MC_X\t100\t400\t1000\tX\tjunk\n", boundedCfg)
+		code, out := runLane(t, root)
+		if code != 1 || !strings.Contains(out, "too many columns") {
+			t.Fatalf("a row with a 6th column must die loudly (exit 1), got %d:\n%s", code, out)
+		}
+	})
+}
+
+// TestLane_NegativeViolatingPinnedPropertyPasses — the counterexample
+// regression's happy path: the NEG config fails, with exactly the pinned
+// property, so the lane passes.
+func TestLane_NegativeViolatingPinnedPropertyPasses(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	addNegative(t, root, "Gate", negCfg, "NEG_Gate\tX\tPinned\n")
+	code, out := runLane(t, root)
+	if code != 0 {
+		t.Fatalf("a NEG config violating its pinned property must pass the lane (exit 0), got %d:\n%s", code, out)
+	}
+	for _, want := range []string{"1 counterexample regression(s)", "PASS (expected violation of Pinned)", "LANE PASS"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output must contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestLane_NegativeFailureModes — failure mode 7: a NEG config that passes
+// (the removed defense is no longer load-bearing), that fails on ANOTHER
+// property, or that errors out (rc 151, no violation) reddens the lane.
+func TestLane_NegativeFailureModes(t *testing.T) {
+	for mode, want := range map[string]string{
+		"pass":      "COUNTEREXAMPLE REGRESSION LOST: NEG_Gate no longer violates Pinned",
+		"other":     "wrong violation: NEG_Gate must fail with exactly Pinned",
+		"configerr": "TLC exited rc=151",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+			addNegative(t, root, "Gate", negCfg, "NEG_Gate\tX\tPinned\n")
+			t.Setenv("STUB_NEG_MODE", mode)
+			code, out := runLane(t, root)
+			if code != 1 {
+				t.Fatalf("NEG mode %q must fail the lane (exit 1), got %d:\n%s", mode, code, out)
+			}
+			if !strings.Contains(out, want) || strings.Contains(out, "LANE PASS") {
+				t.Fatalf("NEG mode %q output must contain %q and no LANE PASS:\n%s", mode, want, out)
+			}
+		})
+	}
+	t.Run("pinned_name_is_exact", func(t *testing.T) {
+		// "Pinned" must not match a violation of "PinnedToo" (substring).
+		root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+		addNegative(t, root, "Gate", negCfg, "NEG_Gate\tX\tPinned\n")
+		t.Setenv("STUB_NEG_PROPERTY", "XPinned")
+		code, out := runLane(t, root)
+		if code != 1 || !strings.Contains(out, "wrong violation") {
+			t.Fatalf("a violation of another property whose name contains the pinned one must fail (exit 1), got %d:\n%s", code, out)
+		}
+	})
+}
+
+// TestNegativesTSV_ClosedSetDies — the expected-violation set is closed like
+// models.tsv: an unpinned NEG cfg, a stale row, a row whose cfg does not
+// check the pinned property, an unbounded NEG cfg, and a malformed row all
+// die before any check runs.
+func TestNegativesTSV_ClosedSetDies(t *testing.T) {
+	cases := map[string]struct {
+		name, cfg, table, want string
+	}{
+		"cfg_without_row":     {"Gate", negCfg, "# empty\n", "NEG_Gate.cfg has no negatives.tsv row"},
+		"stale_row":           {"", "", "NEG_Gone\tX\tPinned\n", "negatives.tsv row 'NEG_Gone' has no NEG_Gone.cfg"},
+		"property_not_listed": {"Gate", "CONSTRAINT\nStateConstraint\nINVARIANT\nTypeOK\n", "NEG_Gate\tX\tPinned\n", "pins Pinned, but NEG_Gate.cfg does not check it"},
+		"unbounded":           {"Gate", "INVARIANT\nTypeOK\nPinned\n", "NEG_Gate\tX\tPinned\n", "NEG_Gate.cfg declares no CONSTRAINT"},
+		"missing_module":      {"Gate", negCfg, "NEG_Gate\tNoSuch\tPinned\n", "has no module NoSuch.tla"},
+		"two_columns":         {"Gate", negCfg, "NEG_Gate\tX\n", "expected exactly 3 columns"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+			addNegative(t, root, c.name, c.cfg, c.table)
+			code, out := runLane(t, root)
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Fatalf("%s must die loudly with %q (exit 1), got %d:\n%s", name, c.want, code, out)
+			}
+		})
+	}
+}
+
+// TestNegativesTSV_RealTablePinsDocumentedProperties — static pin on the
+// committed table: every row's cfg exists and checks its pinned property,
+// and README.md documents each NEG config next to the property it pins.
+func TestNegativesTSV_RealTablePinsDocumentedProperties(t *testing.T) {
+	raw, err := os.ReadFile("negatives.tsv")
+	if err != nil {
+		t.Fatalf("read negatives.tsv: %v", err)
+	}
+	readme, err := os.ReadFile(laneReadme)
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	rows := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("negatives.tsv row must be config module property: %q", line)
+		}
+		rows++
+		cfg, err := os.ReadFile(f[0] + ".cfg")
+		if err != nil {
+			t.Fatalf("negatives.tsv row %s: %v", f[0], err)
+		}
+		listed := false
+		for _, l := range strings.Split(string(cfg), "\n") {
+			if strings.TrimSpace(l) == f[2] {
+				listed = true
+			}
+		}
+		if !listed {
+			t.Fatalf("%s.cfg must check the property it pins (%s)", f[0], f[2])
+		}
+		if !strings.Contains(string(readme), "`"+f[0]+"` | `"+f[2]+"`") {
+			t.Fatalf("README.md must document %s next to its pinned property %s (table row \"`%s` | `%s`\")", f[0], f[2], f[0], f[2])
+		}
+	}
+	if rows == 0 {
+		t.Fatal("negatives.tsv must pin at least one counterexample regression")
+	}
+}
+
+// TestImageBuildLifecycle_ProofsAssumeAFaultyProvider — design §7.1 / S0's
+// criterion: every lane config of ImageBuildLifecycle (the proofs, not the
+// counterexamples) runs with FaultyProvider = TRUE, the core's defenses on,
+// and checks every §7.2 property between its safety and liveness runs.
+func TestImageBuildLifecycle_ProofsAssumeAFaultyProvider(t *testing.T) {
+	safety := []string{"NoWorkspaceOnUnsucceeded", "PublishedIsMultiArch", "PublishAtMostOnce",
+		"PublishOnlyOnSuccess", "CancelledNeverPublishes", "StrictOneRun", "TerminalAbsorbing"}
+	liveness := []string{"EveryBuildTerminates", "BackendRunsEnd"}
+	for cfgName, props := range map[string][]string{
+		"MC_ImageBuildLifecycle_Poll":     safety,
+		"MC_ImageBuildLifecycle_Push":     safety,
+		"MC_ImageBuildLifecycleLive_Poll": append(append([]string{}, safety...), liveness...),
+		"MC_ImageBuildLifecycleLive_Push": append(append([]string{}, safety...), liveness...),
+	} {
+		raw, err := os.ReadFile(cfgName + ".cfg")
+		if err != nil {
+			t.Fatalf("read %s.cfg: %v", cfgName, err)
+		}
+		lines := map[string]bool{}
+		for _, l := range strings.Split(string(raw), "\n") {
+			lines[strings.Join(strings.Fields(l), " ")] = true
+		}
+		for _, want := range []string{"FaultyProvider = TRUE", "VerifyGate = TRUE", "Guarded = TRUE", "Deadline = TRUE"} {
+			if !lines[want] {
+				t.Fatalf("%s.cfg must set %q — the proofs must not assume an honest provider or a missing defense", cfgName, want)
+			}
+		}
+		for _, p := range props {
+			if !lines[p] {
+				t.Fatalf("%s.cfg must check %s (design §7.2)", cfgName, p)
+			}
+		}
 	}
 }

@@ -1,0 +1,36 @@
+# spec/tla/negatives.tsv — counterexample regressions (expected-violation configs).
+# Machine-enforced by spec/tla/run-tlc-lane.sh, failure mode 7.
+#
+# Each NEG_*.cfg removes ONE defense of a model and must keep FAILING with the
+# property named here: TLC exits 12/13 and reports exactly one violation, of this
+# property. The lane is RED if a NEG config passes (the defense is no longer
+# load-bearing in the model — or the model drifted under it), fails on another
+# property, or errors out. The set is closed: every NEG_*.cfg needs a row, every
+# row a live cfg + module, and the cfg must itself check the pinned property.
+#
+# Columns (whitespace-separated): config  module  violated_property
+#
+# config                  module               violated_property
+NEG_NoVerifyGate          ImageBuildLifecycle  PublishedIsMultiArch
+NEG_Unguarded             ImageBuildLifecycle  TerminalAbsorbing
+NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
+NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
+NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
+NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
+NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
+NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
+NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
+NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_NoRecoveryCap             WorkspaceLifecycle   RecoveryBounded
+NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
+NEG_SuspendDeletesPVC         WorkspaceLifecycle   SuspendPreservesPVC
+NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
+NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
+NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError

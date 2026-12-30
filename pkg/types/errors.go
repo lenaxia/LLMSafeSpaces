@@ -12,4 +12,9 @@ var (
 	ErrPermissionDenied = errors.New("permission denied")
 	ErrInvalidInput     = errors.New("invalid input")
 	ErrAlreadyExists    = errors.New("resource already exists")
+
+	// ErrSessionTombstoned reports a session_index write refused because
+	// the session carries a durable tombstone (session_tombstones): the
+	// session was deleted, and no late writer may re-mint its row.
+	ErrSessionTombstoned = errors.New("session deleted (tombstoned)")
 )

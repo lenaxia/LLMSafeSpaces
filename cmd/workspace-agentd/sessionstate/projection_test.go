@@ -158,12 +158,23 @@ func TestProjection_QuestionPermissionLifecycle(t *testing.T) {
 		t.Fatalf("resolution did not clear the pending input: %v", got)
 	}
 
-	// Store still holds q-reseed → reseed clears the live pair, restores store truth.
+	// Store still holds q-reseed; the harness RESOLVED q1 (forgotten) and
+	// LOST pm1 in the restart → the reseed restores store truth AND, per
+	// design 0081 §3C (PendingInputNotLost), re-surfaces the lost pm1 as
+	// recovered — never the resolved q1.
 	if err := a.Reseed(context.Background(), sessionstate.ReseedReasonGenerationChange); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.State().Sessions["s1"].PendingInputs; len(got) != 1 || got[0].GetId() != "q-reseed" {
-		t.Fatalf("reseed must replace the pending set with store truth: %v", got)
+	got := a.State().Sessions["s1"].PendingInputs
+	ids := map[string]*abiv1.InputRequest{}
+	for _, in := range got {
+		ids[in.GetId()] = in
+	}
+	if len(got) != 2 || ids["q-reseed"] == nil || ids["pm1"] == nil {
+		t.Fatalf("reseed must restore store truth plus the recovered lost ask (q-reseed, pm1), never the resolved q1: %v", got)
+	}
+	if _, marked := ids["pm1"].GetMetadata()[sessionstate.RecoveredMetadataKey]; !marked {
+		t.Fatalf("the lost ask must be marked recovered: %v", ids["pm1"])
 	}
 }
 

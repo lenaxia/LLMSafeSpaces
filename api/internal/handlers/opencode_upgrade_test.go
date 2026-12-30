@@ -32,9 +32,11 @@ import (
 type mockSessionIndex struct {
 	mu            sync.Mutex
 	titles        map[string]string // key: "workspaceID/sessionID"
+	parents       map[string]string // key: "workspaceID/sessionID" → parent (UpsertParent recording)
 	contextUsed   map[string]*int64 // key: "workspaceID/sessionID"
 	deletedTree   map[string]bool   // key: "workspaceID/sessionID" (DeleteSession recording)
-	markedDeleted map[string]bool   // key: "workspaceID/sessionID" (#1882 durable death mark)
+	markedDeleted map[string]bool   // key: "workspaceID/sessionID" (S4 durable tombstone)
+	cleanCalls    int               // S4: CleanTombstoned invocations (the pass's hard-clean)
 	failDelete    bool              // DeleteSession returns an error when set
 	failList      bool              // ListByWorkspace returns an error when set
 	rebuiltCounts map[string]int    // key: "workspaceID/sessionID" (#1481 count rebuilds)
@@ -46,6 +48,7 @@ type mockSessionIndex struct {
 	failRebuild   map[string]bool   // key: "workspaceID/sessionID" → RebuildMessageCount errors when set (#1880 r2 persist-error pin)
 	mint          bool              // model production: mint a new phrase for an unknown session
 	mintSeq       int
+	dropOnDelete  bool // DeleteSession also removes the row from rows (the DB's tree delete; convergence tests)
 }
 
 func (m *mockSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
@@ -100,11 +103,30 @@ func (m *mockSessionIndex) seedRowCounted(workspaceID, sessionID string, count i
 	m.rows[workspaceID] = append(m.rows[workspaceID], types.SessionListItem{ID: sessionID, Title: sessionID, MessageCount: count})
 }
 func (m *mockSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
-func (m *mockSessionIndex) MarkSessionDeleted(_ context.Context, workspaceID, sessionID string) error {
+func (m *mockSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	m.mu.Lock()
+	m.markedDeleted[workspaceID+"/"+sessionID] = true
+	m.mu.Unlock()
+	return m.DeleteSession(ctx, workspaceID, sessionID)
+}
+
+// CleanTombstoned models the S4 hard-clean: every row of the workspace
+// that carries a tombstone (markedDeleted) is removed, history or not.
+func (m *mockSessionIndex) CleanTombstoned(_ context.Context, workspaceID string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.markedDeleted[workspaceID+"/"+sessionID] = true
-	return nil
+	m.cleanCalls++
+	kept := m.rows[workspaceID][:0]
+	var n int64
+	for _, r := range m.rows[workspaceID] {
+		if m.markedDeleted[workspaceID+"/"+r.ID] {
+			n++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.rows[workspaceID] = kept
+	return n, nil
 }
 func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, sessionID string) error {
 	m.mu.Lock()
@@ -113,6 +135,15 @@ func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, session
 		return assert.AnError
 	}
 	m.deletedTree[workspaceID+"/"+sessionID] = true
+	if m.dropOnDelete {
+		kept := m.rows[workspaceID][:0]
+		for _, row := range m.rows[workspaceID] {
+			if row.ID != sessionID && row.InternalID != sessionID {
+				kept = append(kept, row)
+			}
+		}
+		m.rows[workspaceID] = kept
+	}
 	return nil
 }
 func (m *mockSessionIndex) RebuildMessageCount(_ context.Context, workspaceID, sessionID string, count int) error {
@@ -128,7 +159,15 @@ func (m *mockSessionIndex) RebuildMessageCount(_ context.Context, workspaceID, s
 	return nil
 }
 
-func (m *mockSessionIndex) UpsertParent(_ context.Context, _, _, _ string) error { return nil }
+func (m *mockSessionIndex) UpsertParent(_ context.Context, workspaceID, sessionID, parentID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.parents == nil {
+		m.parents = map[string]string{}
+	}
+	m.parents[workspaceID+"/"+sessionID] = parentID
+	return nil
+}
 func (m *mockSessionIndex) UpsertContextUsed(_ context.Context, workspaceID, sessionID string, contextUsed int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -175,16 +214,29 @@ func newBridgeIndexHandler(t *testing.T) (*ProxyHandler, *mockSessionIndex) {
 func TestBridgeSessionTitle_Persists(t *testing.T) {
 	h, si := newBridgeIndexHandler(t)
 
-	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_123", "Hello World")
+	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_123", "Hello World", "")
 
 	assert.Equal(t, "Hello World", si.titles["ws-1/ses_123"])
+}
+
+// tsk-spurious-wagon-types: a subagent child's session record carries
+// its parent — the bridge writes the session index's parent link (the
+// sidebar's nesting key) live, with or without a title.
+func TestBridgeSessionTitle_PersistsParent(t *testing.T) {
+	h, si := newBridgeIndexHandler(t)
+
+	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_child", "Audit settings-like dialogs", "ses_parent")
+	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_child2", "", "ses_parent")
+
+	assert.Equal(t, "Audit settings-like dialogs", si.titles["ws-1/ses_child"])
+	assert.Equal(t, map[string]string{"ws-1/ses_child": "ses_parent", "ws-1/ses_child2": "ses_parent"}, si.parents)
 }
 
 func TestBridgeSessionTitle_EmptyTitleOrSession_Skipped(t *testing.T) {
 	h, si := newBridgeIndexHandler(t)
 
-	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_123", "")
-	(&usageBridge{h: h}).SessionTitle("ws-1", "", "Orphan")
+	(&usageBridge{h: h}).SessionTitle("ws-1", "ses_123", "", "")
+	(&usageBridge{h: h}).SessionTitle("ws-1", "", "Orphan", "")
 
 	assert.Empty(t, si.titles)
 }
@@ -236,7 +288,7 @@ func TestBridge_NilSessionIndex_NoPanic(t *testing.T) {
 	t.Cleanup(stubUsageStream())
 
 	assert.NotPanics(t, func() {
-		(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s", "t")
+		(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s", "t", "")
 		(&usageBridge{h: env.handler}).ContextUsed("ws-1", "s", 10)
 	})
 }
