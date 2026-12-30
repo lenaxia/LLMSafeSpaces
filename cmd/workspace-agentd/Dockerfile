@@ -17,8 +17,9 @@
 # so the kubelet image-volume pull is cheap on the resume path. The
 # binary is static (CGO_ENABLED=0).
 #
-# The binary embeds the #1812 gate-script patterns doc (go:embed of
-# cmd/workspace-agentd/gate_script_patterns.md, owner ruling 2026-10-29)
+# The binary embeds the platform docs (go:embed of
+# cmd/workspace-agentd/embedded_docs/ — the docs/automation/ tree, owner
+# rulings 2026-10-29 / 2026-12-29)
 # and materializes it to /sandbox-runtime/docs/ at boot — docs ride the
 # binary, so the image's file count stays binary + CA bundle.
 #

@@ -263,7 +263,7 @@ var boardCreateStoryTool = mcp.NewTool("board_create_story",
 		"prerequisite edges in the same write (#1747). Worked story patterns (six use-case charters, "+
 		"lifecycles, plan shapes incl. the optional prelim story that gates implementation stories and "+
 		"patches them from its findings, the shared process discipline) live at "+
-		"/sandbox-runtime/docs/sprint-board-patterns/ — grep '^Description:' there for the catalog."),
+		"/sandbox-runtime/docs/sprint-board/ — grep '^Description:' there for the catalog."),
 	mcp.WithString("epic_id", mcp.Required(), mcp.Description("Epic short id, phrase form (epc-meek-gondola-waits; legacy epc-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("title", mcp.Required(), mcp.Description("Story title")),
 	mcp.WithString("description", mcp.Required(), mcp.Description("REQUIRED at create (#1849): markdown; seeds the fresh worker's charter (R9)")),
@@ -533,7 +533,7 @@ var boardImportPlanTool = mcp.NewTool("board_import_plan",
 		"(graph, warnings, initial ready set) is the user's plan-approval moment. Stories address each other "+
 		"by payload key; edges live within the workspace. Worked story patterns (an epic+plan with a "+
 		"dependency edge among them — and the optional prelim story that gates implementation stories "+
-		"and patches them from its findings) live at /sandbox-runtime/docs/sprint-board-patterns/ — "+
+		"and patches them from its findings) live at /sandbox-runtime/docs/sprint-board/ — "+
 		"grep '^Description:' there for the catalog."),
 	mcp.WithString("project_id", mcp.Required(), mcp.Description("Project short id, phrase form (prj-amber-lantern-ambles; legacy prj-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("epic_title", mcp.Required(), mcp.Description("The created epic's title")),

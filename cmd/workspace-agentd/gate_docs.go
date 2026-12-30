@@ -3,159 +3,270 @@
 
 package main
 
-// gate_docs.go — the pod-side worked-patterns docs (the #1812 gate-script
-// doc, 2026-10-29 owner ruling, tsk-arctic-wardrobe-verifies; plus the
-// 2026-10-30 owner ruling's two example DIRECTORIES — Sprint Board story
-// patterns and workflow DAG patterns, tsk-rested-shanty-feels).
+// gate_docs.go — the pod-side platform docs (the #1812 gate-script doc,
+// 2026-10-29 owner ruling; the Sprint Board and workflow pattern
+// directories, 2026-10-30 owner ruling; the topic-folder layout with a
+// version-stamped README index, 2026-12-29 owner decisions).
 //
-// The canonical sources live under docs/automation/ — gate-script-patterns.md,
-// sprint-board-patterns/, workflow-patterns/ — the source of truth. This
-// file embeds byte-identical copies (gate_script_patterns.md,
-// sprint_board_patterns/, workflow_patterns/ — drift-pinned equal by
-// gate_docs_test.go and pattern_docs_test.go — `go:embed` cannot reach
-// outside the package dir) so the agentd BINARY — one release unit, already
-// in every pod, carrying the MCP tools whose descriptions point at the
-// docs — ships them without image-layout coupling. The init-fs boot phase
-// materializes the embedded bytes under $runtimeDir/docs/ (idempotent
-// copies), the stable pod paths the tool descriptions name. Boot-time copy
-// on purpose: init-fs runs before any app container, so the docs are
-// present before the first agent session — no sync mechanism racing pod
-// start.
+// The canonical sources live under docs/automation/ — the source of
+// truth: a README.md index plus one topic folder per subject
+// (sprint-board/, workflows/, triggers/, ci/), each with its own
+// README.md. This package embeds a byte-identical mirror of that tree
+// (embedded_docs/ — drift-pinned equal by gate_docs_test.go; `go:embed`
+// cannot reach outside the package dir) so the agentd BINARY — one
+// release unit, already in every pod, carrying the MCP tools whose
+// descriptions point at the docs — ships them versioned with those
+// tools. The init-fs boot phase materializes the tree under
+// $runtimeDir/docs/ (idempotent copies), the stable pod paths the tool
+// descriptions name, and stamps the binary's version into README.md.
+// Boot-time copy on purpose: init-fs runs before any app container, so
+// the docs are present before the first agent session.
 
 import (
 	"bytes"
-	// embed: the //go:embed directives below consume it — embed.FS for
-	// the pattern directories, and the byte-slice target keeps the
-	// directive itself legal per the embed package contract.
+	// embed: the //go:embed directive below consumes it.
 	"embed"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
-//go:embed gate_script_patterns.md
-var gateScriptPatternsDoc []byte
-
-// The two pattern directories (2026-10-30 owner ruling): one file per
-// example, each self-indexing with the canonical greppable header. The
-// directory embed keeps adding an example doc-only — no Go change, no
-// new release ceremony beyond the image rebuild every release already is.
+// The whole docs tree, one embed: adding a doc or a topic folder is a
+// doc-only change (copy it into both trees; the drift pin keeps them
+// equal).
 //
-//go:embed sprint_board_patterns/*.md
-var sprintBoardPatternsFS embed.FS
+//go:embed embedded_docs
+var platformDocsFS embed.FS
 
-//go:embed workflow_patterns/*.md
-var workflowPatternsFS embed.FS
+const (
+	// platformDocsRoot is the tree's root inside platformDocsFS.
+	platformDocsRoot = "embedded_docs"
+	// platformDocsIndex is the top-level index, materialized as
+	// /sandbox-runtime/docs/README.md.
+	platformDocsIndex = "README.md"
+	// platformVersionToken is replaced in the index with this binary's
+	// build version at materialization: the index states which platform
+	// release its docs match.
+	platformVersionToken = "@@PLATFORM_VERSION@@"
+	// platformDocsPodDir is the pod path the tree materializes to (the
+	// path tool descriptions and the trigger_create first-create note
+	// name).
+	platformDocsPodDir = "/sandbox-runtime/docs"
+)
 
-// gateScriptPatternsDocName is the stable pod-side filename (the path
-// the trigger_create descriptions point at:
-// /sandbox-runtime/docs/gate-script-patterns.md).
-const gateScriptPatternsDocName = "gate-script-patterns.md"
+// legacyDocRedirects maps each pre-topic-folder pod path to its new
+// home (relative to $runtimeDir/docs). init-fs keeps them as symlinks
+// for one release so scripts and saved workflows that name the old
+// paths keep resolving; drop this map in the release after.
+var legacyDocRedirects = map[string]string{
+	"gate-script-patterns.md": "triggers/gate-script-patterns.md",
+	"sprint-board-patterns":   "sprint-board",
+	"workflow-patterns":       "workflows",
+}
+
+// renderPlatformDoc returns the bytes a doc materializes as: the index
+// carries the build version in place of platformVersionToken; every
+// other doc is the embedded bytes verbatim.
+func renderPlatformDoc(rel string, data []byte, buildVersion string) []byte {
+	if rel != platformDocsIndex {
+		return data
+	}
+	if strings.TrimSpace(buildVersion) == "" {
+		buildVersion = "unknown"
+	}
+	return bytes.ReplaceAll(data, []byte(platformVersionToken), []byte(buildVersion))
+}
 
 // writeDocAtomic writes data to dst (inside dstDir) via temp + rename,
-// 0644 — public documentation, zero secrets. label names the step family
-// in wrapped errors (gate-docs / pattern-docs) so the single-file and
-// directory paths share ONE write mechanism with distinguishable errors.
-func writeDocAtomic(dstDir, dst, label string, data []byte) error {
-	tmp, err := os.CreateTemp(dstDir, "."+label+"-*")
+// 0644 — public documentation, zero secrets.
+func writeDocAtomic(dstDir, dst string, data []byte) error {
+	tmp, err := os.CreateTemp(dstDir, ".platform-docs-*")
 	if err != nil {
-		return fmt.Errorf("%s temp in %s: %w", label, dstDir, err)
+		return fmt.Errorf("platform-docs temp in %s: %w", dstDir, err)
 	}
 	tmpName := tmp.Name()
+	//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
 	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("%s write: %w", label, err)
+		return fmt.Errorf("platform-docs write: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("%s close: %w", label, err)
+		return fmt.Errorf("platform-docs close: %w", err)
 	}
 	//nolint:gosec // G306: 0644 — public documentation, zero secrets (CreateTemp starts 0600)
 	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return fmt.Errorf("%s chmod: %w", label, err)
+		return fmt.Errorf("platform-docs chmod: %w", err)
 	}
+	//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
 	if err := os.Rename(tmpName, dst); err != nil {
-		return fmt.Errorf("%s rename to %s: %w", label, dst, err)
+		return fmt.Errorf("platform-docs rename to %s: %w", dst, err)
 	}
 	return nil
 }
 
-// ensureGateScriptPatternsDoc materializes the embedded gate-script
-// patterns doc into dstDir/gate-script-patterns.md. Idempotent: an
-// identical existing file is left untouched (no rewrite, stable mtime);
-// a stale or absent file is (re)written atomically (temp + rename), so
-// an agentd upgrade replaces an older doc on the next boot. Advisory
-// content — the caller owns the failure posture (init-fs logs loudly
-// and never blocks boot on it).
-func ensureGateScriptPatternsDoc(dstDir string) error {
-	// 0750: dir traversable by the pod's group (gid 1000), no world
-	// write — the same posture the runtime dir's other children carry.
-	if err := os.MkdirAll(dstDir, 0o750); err != nil {
-		return fmt.Errorf("gate-docs dir %s: %w", dstDir, err)
+// embeddedPlatformDocs lists the embedded tree: directory (slash path
+// relative to the root, "" = root) → file name → bytes.
+func embeddedPlatformDocs() (map[string]map[string][]byte, error) {
+	out := map[string]map[string][]byte{}
+	err := fs.WalkDir(platformDocsFS, platformDocsRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, platformDocsRoot), "/")
+		if d.IsDir() {
+			if out[rel] == nil {
+				out[rel] = map[string][]byte{}
+			}
+			return nil
+		}
+		b, err := platformDocsFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dir := path.Dir(rel)
+		if dir == "." {
+			dir = ""
+		}
+		if out[dir] == nil {
+			out[dir] = map[string][]byte{}
+		}
+		out[dir][path.Base(rel)] = b
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("platform-docs embed read: %w", err)
 	}
-	dst := filepath.Join(dstDir, gateScriptPatternsDocName)
-	if cur, err := os.ReadFile(dst); err == nil && bytes.Equal(cur, gateScriptPatternsDoc) {
-		return nil // already current — idempotent no-op
+	if len(out[""]) == 0 {
+		return nil, errors.New("platform-docs embed: the tree carries no index (README.md)")
 	}
-	return writeDocAtomic(dstDir, dst, "gate-docs", gateScriptPatternsDoc)
+	return out, nil
 }
 
-// ensureEmbeddedPatternDir materializes an embedded pattern directory
-// (one file per example) into dstDir so the pod path MIRRORS the embedded
-// set exactly: identical files untouched (stable mtimes), stale or absent
-// files (re)written atomically, and files no longer in the embedded set
-// REMOVED — an agentd upgrade that drops an example replaces the
-// directory on the next boot, leaving no orphan a tool description's
-// grep catalog could still find. srcDir is the directory's path inside
-// fsys (e.g. "sprint_board_patterns"). Advisory content — the caller
-// owns the failure posture (init-fs logs loudly, never blocks boot).
-func ensureEmbeddedPatternDir(fsys embed.FS, srcDir, dstDir string) error {
-	entries, err := fsys.ReadDir(srcDir)
+// ensurePlatformDocs materializes the embedded docs tree into dstDir so
+// the pod tree MIRRORS the embedded one: identical files untouched
+// (stable mtimes), stale or absent files (re)written atomically, files
+// no longer embedded REMOVED from the folders the tree owns (an agentd
+// upgrade that drops a doc leaves no orphan a grep could still find),
+// and the legacy-path redirects (re)pointed. buildVersion is stamped
+// into the index. Every folder is attempted even when another fails —
+// one blocked file never costs the rest of the tree — and the failures
+// come back joined. Advisory content: the caller owns the failure
+// posture (init-fs logs loudly and never blocks boot on it).
+func ensurePlatformDocs(dstDir, buildVersion string) error {
+	tree, err := embeddedPlatformDocs()
 	if err != nil {
-		return fmt.Errorf("pattern-docs embed read %s: %w", srcDir, err)
-	}
-	want := map[string][]byte{}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		b, err := fsys.ReadFile(filepath.Join(srcDir, e.Name()))
-		if err != nil {
-			return fmt.Errorf("pattern-docs embed read %s/%s: %w", srcDir, e.Name(), err)
-		}
-		want[e.Name()] = b
-	}
-	if len(want) == 0 {
-		return fmt.Errorf("pattern-docs embed %s: no .md files matched (the //go:embed pattern must match at least one example)", srcDir)
+		return err
 	}
 	// 0750: dir traversable by the pod's group (gid 1000), no world
 	// write — the same posture the runtime dir's other children carry.
+	//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
 	if err := os.MkdirAll(dstDir, 0o750); err != nil {
-		return fmt.Errorf("pattern-docs dir %s: %w", dstDir, err)
+		return fmt.Errorf("platform-docs dir %s: %w", dstDir, err)
 	}
-	for name, data := range want {
-		dst := filepath.Join(dstDir, name)
+	dirs := make([]string, 0, len(tree))
+	for d := range tree {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs) // parents before children
+	var errs []error
+	for _, rel := range dirs {
+		if err := mirrorPlatformDocsDir(dstDir, rel, tree[rel], buildVersion); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, old := range sortedKeys(legacyDocRedirects) {
+		if err := ensureLegacyDocRedirect(dstDir, old, legacyDocRedirects[old]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// mirrorPlatformDocsDir mirrors one embedded folder (rel, "" = root)
+// into dstDir/rel.
+func mirrorPlatformDocsDir(dstDir, rel string, files map[string][]byte, buildVersion string) error {
+	dir := filepath.Join(dstDir, filepath.FromSlash(rel))
+	if rel != "" {
+		// A symlink where a topic folder belongs is replaced, never
+		// followed (a write through it would land wherever it points).
+		//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
+		if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
+			if err := os.Remove(dir); err != nil {
+				return fmt.Errorf("platform-docs replace link %s: %w", dir, err)
+			}
+		}
+		//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("platform-docs dir %s: %w", dir, err)
+		}
+	}
+	var errs []error
+	for _, name := range sortedKeys(files) {
+		relFile := path.Join(rel, name)
+		data := renderPlatformDoc(relFile, files[name], buildVersion)
+		dst := filepath.Join(dir, name)
+		//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
 		if cur, err := os.ReadFile(dst); err == nil && bytes.Equal(cur, data) {
 			continue // already current — idempotent no-op
 		}
-		if err := writeDocAtomic(dstDir, dst, "pattern-docs", data); err != nil {
-			return err
+		if err := writeDocAtomic(dir, dst, data); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	existing, err := os.ReadDir(dstDir)
+	existing, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("pattern-docs dir read %s: %w", dstDir, err)
+		return errors.Join(append(errs, fmt.Errorf("platform-docs dir read %s: %w", dir, err))...)
 	}
 	for _, e := range existing {
-		if e.IsDir() {
-			continue // never touch subdirectories an operator may own
+		// Only stale regular files go: subdirectories (topic folders, or
+		// anything an operator owns) and symlinks (the legacy redirects)
+		// are left alone.
+		if !e.Type().IsRegular() {
+			continue
 		}
-		if _, ok := want[e.Name()]; !ok {
-			if err := os.Remove(filepath.Join(dstDir, e.Name())); err != nil {
-				return fmt.Errorf("pattern-docs remove stale %s: %w", e.Name(), err)
-			}
+		if _, ok := files[e.Name()]; ok || rel == "" {
+			// The root is shared with the legacy redirects (which replace
+			// their own old files) — nothing else there is ours to remove.
+			continue
+		}
+		//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			errs = append(errs, fmt.Errorf("platform-docs remove stale %s: %w", e.Name(), err))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// ensureLegacyDocRedirect points dstDir/old at target (relative) with a
+// symlink. An older release's real file or directory at the old path
+// is replaced.
+func ensureLegacyDocRedirect(dstDir, old, target string) error {
+	link := filepath.Join(dstDir, old)
+	if cur, err := os.Readlink(link); err == nil && cur == target {
+		return nil
+	}
+	//nolint:gosec // G703: paths are the init-fs runtime dir joined with names from the embedded tree (package constants), never user input
+	if err := os.RemoveAll(link); err != nil {
+		return fmt.Errorf("platform-docs legacy %s: %w", old, err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		return fmt.Errorf("platform-docs legacy %s: %w", old, err)
+	}
 	return nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

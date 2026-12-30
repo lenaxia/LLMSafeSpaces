@@ -110,24 +110,42 @@ in `trigger_fires`, and it counts toward `autoDisableAfter`. That is the
 platform invariant. Your POLICY on expected failures is a choice; make it
 by catching and returning a verdict yourself:
 
-- **Quiet (`proceed=false`)** — the common poller case: a transient fetch
-  failure, a timeout, a rate-limit 403. The next interval retries
-  naturally; no LLM call, no noise, no failed-fire accounting.
+- **Quiet (`proceed=false`)** — the common poller case: a transient
+  EXTERNAL failure — a fetch error, a timeout, a rate-limit 403, a 5xx.
+  The next interval retries naturally; no LLM call, no noise, no
+  failed-fire accounting.
 - **Fail-open (`proceed=true`)** — "if I can't verify, wake someone": for
   gates whose whole value is catching a problem, silence is the failure
   mode. Route the wake-up through `vars` (pattern 5) so the LLM leg says
   WHAT could not be verified.
 
-Wrap the handler body in one catch-all; a comment states the choice:
+**Catch the external failure, not your own bug.** Quiet is for errors
+the outside world causes and the next fire can outlive. A bug in the
+handler's own code — a `KeyError` on a field you mistyped, a `TypeError`,
+a `NameError` — is not transient: every fire will hit it. Let it raise.
+The fire shows `failed` with the traceback in `trigger_fires`, the
+failures count toward auto-disable, and a broken trigger stops itself
+instead of skipping silently forever. A bare `except Exception` that
+returns `proceed=false` hides exactly those bugs.
+
+Catch the narrow transient classes around the external call; a comment
+states the choice:
 
 ```python
+import urllib.error
+
 def handler(input):
     try:
-        return observe_and_decide(input)
-    except Exception as e:
-        # quiet poller: transient errors skip this fire; the schedule is the retry
+        observation = fetch_external(input)       # the only part the outside world can break
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        # quiet poller: transient external errors skip this fire; the schedule is the retry
         return {"proceed": False, "vars": {"skipped_error": str(e)}}
+    return decide(observation)                    # a bug here raises -> failed fire -> auto-disable
 ```
+
+(`urllib.error.HTTPError` is a `URLError`, so a 403/5xx lands in the quiet
+branch too; if a specific status means something else for your gate,
+check `e.code` there.)
 
 ## Pattern 5 — Self-contained action prompts
 
@@ -142,10 +160,10 @@ where you still have the data; never ask the LLM leg to re-derive or
 
 Composes all five patterns: polls a PR's review state anonymously,
 dedups on the observed signature, relays once when the verdict lands,
-quiet on everything transient.
+quiet on transient fetch errors, loud on its own bugs.
 
 ```python
-import json, os, urllib.request
+import json, os, urllib.error, urllib.request
 
 REVIEWS = "https://api.github.com/repos/OWNER/REPO/pulls/1985/reviews"
 PR_URL  = "https://github.com/OWNER/REPO/pull/1985"
@@ -158,38 +176,43 @@ def handler(input):
         # no CDN-stale pinning; one call per fire.
         with urllib.request.urlopen(REVIEWS, timeout=10) as r:
             reviews = json.load(r)
-
-        if not reviews:
-            return {"proceed": False, "vars": {}}
-        last = reviews[-1]                                   # chronological truth
-        state = str(last.get("state", "")).lower()           # pattern 1: NORMALIZE
-        submitted = str(last.get("submitted_at", ""))
-
-        sig = state + "@" + submitted                        # pattern 3: signature
-        if observed_previously(MARKER, sig):
-            return {"proceed": False, "vars": {}}            # unchanged — quiet
-        mark_observed(MARKER, sig)                           # at-most-once per change
-
-        if state != "approved":                              # a change, not THE change
-            return {"proceed": False, "vars": {}}
-
-        # pattern 5: the LLM leg is a fresh context — carry EVERYTHING.
-        message = (
-            "The PR-review watcher fired: " + PR_URL +
-            " got an APPROVED review at " + submitted + ". " +
-            "Send a message to session " + RELAY_TO + " with exactly this text: " +
-            "'PR " + PR_URL + " is APPROVED — report APPROVED, the head SHA, " +
-            "and the PR number to the orchestrator.'"
-        )
-        return {"proceed": True, "vars": {
-            "message": message, "relay_to": RELAY_TO, "pr": PR_URL,
-        }}
-    except Exception as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         # pattern 4: quiet poller — transient fetch errors skip this fire;
         # the schedule is the retry. (Choose fail-open here instead if a
         # SILENT watcher is the worse failure mode for your use case.)
+        # Everything below runs OUTSIDE the catch: a bug in this handler
+        # raises, fails the fire, and counts toward auto-disable.
         return {"proceed": False, "vars": {"skipped_error": str(e)}}
+
+    if not reviews:
+        return {"proceed": False, "vars": {}}
+    last = reviews[-1]                                   # chronological truth
+    state = str(last.get("state", "")).lower()           # pattern 1: NORMALIZE
+    submitted = str(last.get("submitted_at", ""))
+
+    sig = state + "@" + submitted                        # pattern 3: signature
+    if observed_previously(MARKER, sig):
+        return {"proceed": False, "vars": {}}            # unchanged — quiet
+    mark_observed(MARKER, sig)                           # at-most-once per change
+
+    if state != "approved":                              # a change, not THE change
+        return {"proceed": False, "vars": {}}
+
+    # pattern 5: the LLM leg is a fresh context — carry EVERYTHING.
+    message = (
+        "The PR-review watcher fired: " + PR_URL +
+        " got an APPROVED review at " + submitted + ". " +
+        "Send a message to session " + RELAY_TO + " with exactly this text: " +
+        "'PR " + PR_URL + " is APPROVED — report APPROVED, the head SHA, " +
+        "and the PR number to the orchestrator.'"
+    )
+    return {"proceed": True, "vars": {
+        "message": message, "relay_to": RELAY_TO, "pr": PR_URL,
+    }}
 ```
 
 Cadence: one request per fire; `*/15` cron = 4 calls/h — comfortably
 inside the ~40/h budget rule (pattern 1, rule 3).
+
+Next: `operational-triggers.md` (this folder) — run length, what
+survives a pod restart, paths, and self-deletion.

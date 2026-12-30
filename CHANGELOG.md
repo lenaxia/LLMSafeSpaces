@@ -52,6 +52,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Platform docs index, organized by topic, version-matched**
+  (tsk-tidal-windmill-greets). `docs/automation/` is now topic folders
+  (`sprint-board/`, `workflows/`, `triggers/`, `ci/`), each with a README
+  (purpose, when to read, files in order), under a top-level `README.md`
+  index. The pod copy at `/sandbox-runtime/docs/README.md` is stamped with
+  the agentd version and says these docs match this workspace's platform
+  version. They ship inside the agentd binary, never from the web. Tool
+  descriptions point at the new paths. The old pod paths
+  (`gate-script-patterns.md`, `sprint-board-patterns/`,
+  `workflow-patterns/`) stay as symlinks for one release. A workspace's
+  first `trigger_create` response carries a `note` pointing at the index;
+  later creates are unchanged and creation is never blocked. The default
+  platform prompt points at the index. The trigger docs now separate
+  transient external errors (quiet) from handler bugs (let them fail so
+  they count toward auto-disable) and add an operational-triggers page.
+
+- **The platform docs topics are agent skills in both harnesses**
+  (tsk-feral-canal-covers). Each docs topic folder also ships as a skill
+  named `platform-<topic>`. Its `SKILL.md` carries a name and description
+  taken from the topic README's first lines, then the README itself, and
+  the topic's files sit beside it. agentd derives the skills from the same
+  embedded docs bytes, so they always match the platform version, and
+  init-fs writes them to `/sandbox-runtime/skills/` next to the docs.
+  opencode (the config's `skills` list) and pi (`settings.json` `skills`)
+  are both pointed at that directory, so each lists the topics in its
+  system prompt and loads one on demand. A drift test keeps skills equal
+  to docs. The findings for opencode 2.5.1 and pi 1.10.0 are in
+  `docs/architecture/agent-skills.md`.
+
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
   integration suite, including the CAS race pins
   (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,

@@ -134,6 +134,8 @@ func newPiConfigWriter(agentDir string, opts ...pi.ConfigWriterOption) *pi.Confi
 		}
 		opts = append(opts, pi.WithConfigStore(store))
 	}
+	// Every pi render lists the platform skills (platform_skills.go).
+	opts = append(opts, pi.WithPlatformSkillPaths(platformSkillsPodDir))
 	w := pi.NewConfigWriter(agentDir, opts...)
 	ensureConfigDelivery(w, agentDir)
 	return w
