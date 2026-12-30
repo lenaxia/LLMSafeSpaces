@@ -13,6 +13,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
+| `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
 
 Run them:
 
@@ -28,6 +29,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionInde
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -73,6 +75,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
+  | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -235,7 +238,14 @@ the whole chain:
   `DeadLease`. The hold is pinned by the PG integration tests
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
-  TLC can check the hold.
+  TLC can check the hold. The hold's release by the wake's dead-subscriber
+  verdict (`pkg/board/dead_subscriber.go`: a provable wake 404 or
+  session-index miss clears `wait_on`, so the next sweep reaps) is unmodeled
+  for the same reason; it is pinned by
+  `TestDropDeadSubscriber_ReleasesEventWaitThenChainCheckReaps` and
+  `TestIntegrationBoardWakeDeadSubscriberReleasesEventWait`. Once `sessGone`
+  is split, that release is a transition from "session index live, process
+  gone" that disables the hold.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will
@@ -1380,8 +1390,8 @@ worker the run takes about 2.5 minutes.
 | `DeleteEffectsPartial` | a tombstone committed but a row survives it. Since S4, `TombstoneSessionTree` (`api/internal/services/database/database.go`) writes the tombstones and removes the rows in one statement, so this is the writer that raced the commit; the row is hidden (`ListSessionIndex` and `CountTopLevelSessions` exclude tombstoned ids) and the pass hard-cleans it. Pre-S4 it was the tail whose DB writes failed while the caller was told done |
 | `DeleteEffectsFault` | S4: the tail's tombstone statement fails. `PropagateSessionDeleted` returns the error, so `HardDeleteSession` fails and the REST / pod delete answers 502 (`TestProxy_DeleteSession_TombstoneFaultIsNotDone`); nothing is marked done. Enabled only under `Tombstone` (without a commit point the unfixed tail swallows its errors) |
 | `OperatorPurge` | **does not exist today.** It is the fix's purge of a surfaced kept row |
-| `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). Today its only trigger is the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`). The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
-| `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of `runSessionIndexReconciliation`): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
+| `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). At HEAD `fec864f71` its only trigger was the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`); S2 adds the background tick and the creation gate's pass (`proxy_session_index_tick.go`), all running `runSessionIndexPass` under the workspace's pass lock. The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
+| `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of the pass body `reconcileSessionIndexLocked`, so every trigger runs it): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
 | `EndPass` | the pass returns (`:478-479`) |
 
 ### Knobs ↔ code (TRUE = the fixed protocol)
@@ -1390,7 +1400,7 @@ worker the run takes about 2.5 minutes.
 |---|---|---|
 | `Probe` | TRUE since #1850 (`proxy_session_index.go:386`) | keep it |
 | `ProbeDefinitive` | **TRUE since S1.** Before it, `SessionGetV2` on a non-ses id → 400 `InvalidRequestError` → `classifyV2Error` left it untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`). Now the sessionID-param 400 (`isForeignSessionIDRejection`, `client_245.go`) classifies as `ErrSessionNotFound`; transport failures and 5xx stay indeterminate | done |
-| `Background` | **FALSE**: the pass runs only from the sidebar (`router.go:1585`); quota denials (`api/internal/handlers/proxy.go:725-739`) never run it | a per-workspace background tick |
+| `Background` | **TRUE since S2.** Before it, the pass ran only from the sidebar (`router.go:1585`) and quota denials never ran it. Now `sessionIndexTicker` (`api/internal/handlers/proxy_session_index_tick.go`, launched by `ProxyHandler.Start`) offers every Active workspace a pass each 30 s under the same cross-replica `ClaimReconcileTurn`, and `EnforceMaxActiveSessionsOnCreate` runs one bounded (5 s) synchronous pass at the top-level cap before refusing (`gateReconcile`). Both are more `StartPass` triggers of the same pass, serialized by the pass lock (`AcquireReconcilePass`) | done |
 | `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
 | `ForeignDeleteOK` | **TRUE since S1**: `SessionDeleteV2` treats the sessionID-param 400 as the idempotent miss, so `HardDeleteSession` runs its effects and the REST DELETE answers 204 | done |
 | `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
@@ -1481,6 +1491,49 @@ constraint prunes nothing.
 | **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
 | **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
 | **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
+
+## PresenceOrdinal.tla — timestamp ordinals that never stall, a boot window that ends
+
+The formal leg of tsk-windy-magnet-pearls (owner report 2026-12-29: a
+workspace showed "recovering from a fault … (1 remaining)" for a day). The
+boot re-derivation recounted a session's WHOLE history under a 2000-message
+page budget; an unproven count kept the row `unknown` until agentd
+restarted, and the API's banner read that one row as a permanent fault.
+
+The fixed protocol (`cmd/workspace-agentd/sessionstate/presence_ordinal.go`):
+`reaction_seq`/`turn_seq` are timestamp-based, Lamport-style — every update,
+each live event AND the boot derivation, is `new = max(prev + 1, ts)`. The
+boot derivation reads only the store's newest page (≤10 messages, metadata
+only) and lifts the durable high-water mark (`presence-ordinals.json`, the
+last PUBLISHED pair). A failed tail read keeps the row unknown, retried with
+backoff; after the bound it degrades to the fold's store-attested state.
+
+The model: one session, one ordinal (both ordinals follow the same rule),
+synchronous publication (`pub` is both the consumers' value and the durable
+mark), timestamps drawn freely from `0..MaxTs` (skew both ways, same-ms
+ties, `0` = no clock / an empty session), reverts that lower the store's
+newest timestamp, and agentd crashes that lose the in-memory ordinal. The
+constants `Rule` / `FloorOnBoot` / `IdleOnError` select the code under check.
+
+| Property | The production discipline it pins |
+|---|---|
+| `PublishedNeverDecreases` (action) | A published ordinal never decreases — across skew, reverts and restarts. The board's reaction rung compares the live value against a stamp-time anchor. |
+| `ActivityAlwaysAdvances` (action) | Every live activity event strictly increases the published ordinal, whatever its timestamp. |
+| `NoIdleOnReadError` | An idle publication after a boot is backed by a successful tail read or by the expired failure bound — never by a failed read inside the window. |
+| `BootWindowBounded` (liveness, WF on the re-derivation) | A running agentd's unknown row always leaves the boot window. Never a permanent unknown. |
+
+**State space:** `MaxTs = 3`, `MaxEvents = 3`, `MaxBoots = 2`, `Bound = 2`.
+**1,934 distinct / 2,600 max_distinct / 100 max_prunes.** The constraint
+prunes nothing (every action is bounded by the constants; `Done` is the
+explicit end-of-run stutter).
+
+**The counterexample regressions** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
+| `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
+| `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
 
 ## Scope notes
 
