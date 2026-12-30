@@ -24,6 +24,14 @@ package board
 // (stage.go), the nudge-failure reclaim (reconciler.go) — named here so
 // the census is what a future clone starts from.
 //
+// THE ANSWERED GATE (2026-12-29, tsk-salted-hurdle-covers —
+// verdict_refusal.go): the three arms that can take an in_review
+// reviewer claim (the phantom reap, the persona lapse, the resume reap)
+// compose a SECOND gate beside this one — a claim that already answered
+// with a recorded-but-refused verdict counts nothing (formal leg:
+// FailureAccounting.tla's AnsweredNeverStrikes, born-red
+// NEG_AnsweredStrike).
+//
 //	failure_count   = failure_count + (CASE WHEN <gate> THEN 1 ELSE 0 END)
 //	last_failure_at = now()
 //	cooldown_until  = (CASE WHEN <gate> THEN now()+backoff ELSE cooldown_until END)

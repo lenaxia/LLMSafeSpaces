@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,6 +60,8 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
 		// Audit L4: TestIntegration_OrphanedRunningRunIsRecovered lives here.
 		{"workflow reconciler (L4 orphan sweep)", []string{"api/internal/workflows/engine.go"}, "true"},
+		// S9 / gap 8: the keyrewrap CAS suite runs in this lane.
+		{"keyrewrap service", []string{"api/internal/services/keyrewrap/service.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
 		{"empty diff runs", nil, "true"},
@@ -152,6 +155,18 @@ func TestSecretsIntegrationWorkflow_WiresGateAndMCPSuite(t *testing.T) {
 	}
 	if !strings.Contains(s, "-v -run '^TestMCPStoreIntegrationSuite$'") {
 		t.Error("no verbose, named MCPStoreIntegrationSuite step")
+	}
+	// S9 / gap 8: the keyrewrap CAS race pins ran in no lane.
+	// The step must stay -tags=integration (the pins are build-tagged) and
+	// -v (the evidence is each pin's PASS line by name).
+	if !regexp.MustCompile(`go test [^\n]*-tags=integration \\\n\s*-count=1 -v \\\n\s*\./api/internal/services/keyrewrap/\.\.\.`).MatchString(s) {
+		t.Error("no verbose -tags=integration step runs the keyrewrap suite (CAS race pins)")
+	}
+	// Same for the rotate-kek step: the L2 pin
+	// TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost must be
+	// visible by name.
+	if !regexp.MustCompile(`go test [^\n]*-tags=integration \\\n\s*-count=1 -v \\\n\s*\./cmd/rotate-kek/\.\.\.`).MatchString(s) {
+		t.Error("no verbose -tags=integration step runs the rotate-kek suite (L2 pin)")
 	}
 	if !strings.Contains(s, "-skip '^TestMCPStoreIntegrationSuite$'") {
 		t.Error("the pkg/secrets package run must skip the MCP suite (it runs in its own step)")

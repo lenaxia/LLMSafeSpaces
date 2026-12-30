@@ -201,8 +201,12 @@ type NodeExecResponse struct {
 // the proxy handler layer; wired into the Scheduler and Reconciler.
 // Nil ⇒ propagation skipped (unwired/embedded engines keep the
 // pre-#1882 behavior).
+//
+// S4: the error is the durable-tombstone commit point. On error the
+// platform-side delete is NOT done: the carrier origin mark is kept so
+// the #1901 reap bypass can still converge the lingering row.
 type SessionDeletePropagator interface {
-	PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string)
+	PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) error
 }
 
 // SessionOriginStore is the #1915 narrow origin-mark seam the
@@ -904,7 +908,10 @@ func (r *Reconciler) propagateDeletedSession(ctx context.Context, logger Logger,
 		}
 	}
 	logger.Info("workflow: propagating ephemeral carrier delete", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
-	r.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, resp.DeletedSessionID)
+	if err := r.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, resp.DeletedSessionID); err != nil {
+		logger.Error(err, "workflow: ephemeral carrier delete effects failed; carrier mark kept for the reconcile reap", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
+		return
+	}
 	if r.Store != nil {
 		if err := r.Store.DeleteSessionOrigin(ctx, resp.DeletedSessionID); err != nil {
 			logger.Error(err, "workflow: failed to clean ephemeral carrier origin mark", "workspaceID", workspaceID, "sessionId", resp.DeletedSessionID)
@@ -1086,6 +1093,13 @@ type Scheduler struct {
 	// deleted-broadcast tail the user-route delete performs. Nil ⇒
 	// deletes stay pod-side only (the pre-#1882 ghost-row behavior).
 	SessionDelete SessionDeletePropagator
+	// RetainPreserved enforces the preserved-routine retention cap
+	// (S8 / inventory-A G2) after a fire preserves a session: the
+	// workspace's oldest preserved routine sessions past the cap are
+	// hard-deleted (keepSessionID — the session just preserved — is
+	// never a candidate). Runs detached and best-effort. Nil ⇒ no
+	// on-preserve prune (the periodic sweep still converges).
+	RetainPreserved func(ctx context.Context, workspaceID, podIP, keepSessionID string)
 	// TargetAuthz is the routine fire-time ownership backstop (same
 	// predicate and nil semantics as Reconciler.TargetAuthz): a stored
 	// routine naming a workspace its owner may not target records a
@@ -1584,7 +1598,7 @@ func (s *Scheduler) executeRoutine(ctx context.Context, logger Logger, trigger *
 		// an operator wants to inspect, so it gets the same origin +
 		// index treatment as a delivered fire's session.
 		if agentResp.SessionID != "" {
-			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, trigger, fireID, agentResp.SessionID)
+			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, podIP, trigger, fireID, agentResp.SessionID)
 		}
 	} else {
 		resultStatus = "delivered"
@@ -1609,7 +1623,7 @@ func (s *Scheduler) executeRoutine(ctx context.Context, logger Logger, trigger *
 		// when the session still exists (not deleted by PreserveOnFailure
 		// success or PreserveNever ephemeral cleanup).
 		if sessionID != "" && !sessionDeleted {
-			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, trigger, fireID, sessionID)
+			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, podIP, trigger, fireID, sessionID)
 		}
 	}
 
@@ -1672,7 +1686,10 @@ func (s *Scheduler) propagateCarrierDelete(ctx context.Context, logger Logger, w
 		// below still run; only the reconcile self-heal degrades.
 		logger.Error(err, "routine: failed to mark ephemeral carrier origin", "sessionId", deletedSessionID, "triggerId", trigger.ID)
 	}
-	s.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, deletedSessionID)
+	if err := s.SessionDelete.PropagateSessionDeleted(ctx, workspaceID, deletedSessionID); err != nil {
+		logger.Error(err, "routine: ephemeral carrier delete effects failed; carrier mark kept for the reconcile reap", "sessionId", deletedSessionID, "triggerId", trigger.ID)
+		return
+	}
 	if err := s.Store.DeleteSessionOrigin(ctx, deletedSessionID); err != nil {
 		logger.Error(err, "routine: failed to clean ephemeral carrier origin mark", "sessionId", deletedSessionID, "triggerId", trigger.ID)
 	}
@@ -1684,7 +1701,10 @@ func (s *Scheduler) propagateCarrierDelete(ctx context.Context, logger Logger, w
 // session_index row (platform list discoverability, #1452) for a
 // routine session that exists after its fire — delivered or failed.
 // Both writes are best-effort: the fire's outcome is already decided.
-func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Logger, workspaceID string, trigger *wf.TriggerRow, fireID, sessionID string) {
+// The preserved set then rides its own retention cap (S8): the
+// RetainPreserved hook prunes the workspace's oldest preserved routine
+// sessions past the cap, off the fire's goroutine.
+func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Logger, workspaceID, podIP string, trigger *wf.TriggerRow, fireID, sessionID string) {
 	if err := s.Store.RecordSessionOrigin(ctx, &wf.SessionOriginRow{
 		SessionID:   sessionID,
 		WorkspaceID: workspaceID,
@@ -1698,6 +1718,16 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 		logger.Error(err, "routine: failed to record session origin", "sessionId", sessionID, "triggerId", trigger.ID)
 	}
 	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, trigger.Name)
+	if s.RetainPreserved != nil {
+		retain := s.RetainPreserved
+		// Detached: the prune must not be canceled with the fire's
+		// context; bounded so a wedged pod cannot pin the goroutine.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		go func() {
+			defer cancel()
+			retain(rctx, workspaceID, podIP, sessionID)
+		}()
+	}
 }
 
 // indexPreservedSession writes a preserved routine session into the
@@ -1969,7 +1999,10 @@ func DeleteSessionAuthorized(ctx context.Context, logger Logger, origins Session
 	}
 	if prop != nil {
 		//nolint:contextcheck // teardown must survive a dying fire context
-		prop.PropagateSessionDeleted(context.Background(), workspaceID, sessionID)
+		if err := prop.PropagateSessionDeleted(context.Background(), workspaceID, sessionID); err != nil {
+			logger.Error(err, "session delete: delete effects failed; carrier mark kept for the reconcile reap", "sessionId", sessionID, "purpose", purpose)
+			return true
+		}
 	}
 	if origins != nil {
 		if err := origins.DeleteSessionOrigin(ctx, sessionID); err != nil {

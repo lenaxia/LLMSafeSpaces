@@ -1511,6 +1511,150 @@ func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID stri
 	return isWorker, err
 }
 
+// RoutineSessionRow is one candidate of the preserved-routine retention
+// projection (root-cause S8 / inventory-A G2): a routine fire's session
+// that SURVIVED its fire (origin='routine', kind='session' — the
+// #1901 preserved fate). Carries the raw signals so the retainer can
+// re-apply the predicate itself (the #1966 misclassification guard).
+type RoutineSessionRow struct {
+	SessionID string
+	// OriginRoutine: the mark reads origin='routine' AND kind='session'.
+	OriginRoutine bool
+	// Parented: a parent link — a child is never a routine's own
+	// session (the children ride the worker retention); refused.
+	Parented bool
+	Archived bool
+	// TriggerID is the mark's trigger (nil when the trigger was deleted
+	// — ON DELETE SET NULL). Informational: the cap is per workspace.
+	TriggerID *string
+	// LastActivity drives oldest-first eviction order.
+	LastActivity time.Time
+	// UpdatedAt drives the grace floor.
+	UpdatedAt time.Time
+}
+
+// routineSessionPredicate is the ONE SQL definition of "a preserved
+// routine session" the listing, the re-verification and the quota count
+// share (the display matches the enforcement).
+const routineSessionPredicate = `si.deleted_at IS NULL
+		  AND si.archived = false
+		  AND so.origin = 'routine'
+		  AND so.kind = 'session'
+		  AND COALESCE(si.parent_session_id, '') = ''`
+
+// ListRoutineSessions returns the workspace's LIVE preserved routine
+// sessions, oldest activity first (S8 retention projection). Archived
+// rows are excluded (the user's deliberate retirement — the #1966 r2
+// rule the worker retention follows).
+func (s *Store) ListRoutineSessions(ctx context.Context, workspaceID string) ([]RoutineSessionRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT si.session_id,
+		       (so.origin = 'routine' AND so.kind = 'session') AS origin_routine,
+		       COALESCE(si.parent_session_id, '') <> '' AS parented,
+		       si.archived,
+		       so.trigger_id::text,
+		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
+		       si.updated_at
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND `+routineSessionPredicate+`
+		ORDER BY COALESCE(si.last_message_at, si.created_at) ASC, si.session_id ASC
+	`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutineSessionRow
+	for rows.Next() {
+		var r RoutineSessionRow
+		if err := rows.Scan(&r.SessionID, &r.OriginRoutine, &r.Parented, &r.Archived, &r.TriggerID, &r.LastActivity, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// IsRoutineSession is the routine retainer's independent verification
+// leg: a fresh single-row read of the same predicate, taken immediately
+// before the hard delete (a mark that flipped or vanished, an archive,
+// or a parent link refuses the eviction).
+func (s *Store) IsRoutineSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_index si
+			JOIN session_origins so
+			       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+			WHERE si.workspace_id = $1
+			  AND si.session_id = $2
+			  AND `+routineSessionPredicate+`
+		)
+	`, workspaceID, sessionID).Scan(&ok)
+	return ok, err
+}
+
+// ListRoutineSessionWorkspaces returns every workspace holding at least
+// one preserved routine session — the routine retention sweep's
+// population (routines run in workspaces with no board claim, so the
+// worker sweep's claim-active listing would miss them).
+func (s *Store) ListRoutineSessionWorkspaces(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT si.workspace_id
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE `+routineSessionPredicate+`
+		ORDER BY si.workspace_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ws string
+		if err := rows.Scan(&ws); err != nil {
+			return nil, err
+		}
+		out = append(out, ws)
+	}
+	return out, rows.Err()
+}
+
+// SessionClassCounts is the quota surface's per-class census (S8,
+// criterion 3: the strip shows each cap's count). Each count uses the
+// SAME predicate as the cap that bounds it.
+type SessionClassCounts struct {
+	// RetainedWorkers: the #1966 worker-retention projection
+	// (ListWorkerSessions' predicate) — bounded by WorkerSessionCap.
+	RetainedWorkers int
+	// PreservedRoutines: the routine-retention projection
+	// (ListRoutineSessions' predicate) — bounded by RoutineSessionCap.
+	PreservedRoutines int
+}
+
+// CountSessionClasses returns the workspace's per-class session counts
+// for the quota surface.
+func (s *Store) CountSessionClasses(ctx context.Context, workspaceID string) (SessionClassCounts, error) {
+	var c SessionClassCounts
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE si.archived = false
+		                     AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')),
+		  count(*) FILTER (WHERE COALESCE(so.origin, '') = 'routine' AND COALESCE(so.kind, '') = 'session'
+		                     AND si.archived = false AND COALESCE(si.parent_session_id, '') = '')
+		FROM session_index si
+		LEFT JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND si.deleted_at IS NULL
+	`, workspaceID).Scan(&c.RetainedWorkers, &c.PreservedRoutines)
+	return c, err
+}
+
 // ListCarrierOriginMarks returns the workspace's CARRIER-class origin
 // marks (#1901 item a): the session ids the platform itself deleted
 // (kind='carrier') — the ONLY class the reap bypass admits. Preserved
