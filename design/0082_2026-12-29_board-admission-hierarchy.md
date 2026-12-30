@@ -1,6 +1,6 @@
 # Board admission: one controller over a quota hierarchy (owner → workspace → project → epic), weighted fair share
 
-**Status:** design, reviewed (2026-12-29; four review rounds, responses in §13). **Owner decision
+**Status:** design, reviewed (2026-12-29; four review rounds, responses in §13; the owner simplification of 2026-12-30, fail verdicts re-queue to backlog, is §13.7). **Owner decision
 2026-12-30:** questions 1-4 and 7-9 DECIDED as proposed. Questions 5 (spend), 6 (cap sizing) and
 10 (per-handoff agent cap) are removed together with their scope (§12, §13.6).
 No implementation in this PR. Proposed by the cluster-side reviewer at the owner's request for
@@ -9,7 +9,9 @@ No implementation in this PR. Proposed by the cluster-side reviewer at the owner
 for 40+ min in a new 1-slot project at 0/1 slots, held by the per-user claim cap. The same cap
 starved `tsk-valued-echo-blooms` in workspace aacdc929 (1 of 5 project slots used).
 **Related:**
-- board story `tsk-salted-hurdle-covers` (exempt the verdict bounce from the slot gate);
+- board story `tsk-salted-hurdle-covers` (exempt the verdict bounce from the slot gate, #2720);
+  superseded by `tsk-torrid-pulley-types` (owner decision 2026-12-30: a fail verdict re-queues the
+  story to backlog instead of bouncing it; §13.7);
 - #2636 (`f1d5c8a5f`, the 2026-12-28 census fix, prior art);
 - #2625 (OPEN, the session quota's own "flat count" fix, on its own path, §1.7);
 - `lenaxia/llmsafespaces-ops-prod` #46/#47 (live user cap 8 → 12, 2026-12-29);
@@ -57,6 +59,11 @@ revision; main has not moved).**
 - **Two hidden bypasses.** Today a parked story can take its seat back with no cap check, when
   its question is answered or when the worker retracts its own wait. Both now go through the
   controller (§1.5, §4.2).
+- **A failed review re-queues the story** (your decision, 2026-12-30). A reviewer's fail verdict,
+  and a PR closed without merging, put the story back in the backlog, ahead of never-started
+  stories in its project. It then starts like any other story, through every cap, so no
+  special "continuation" seats or overshoot are needed for it. A story stops after 5 failed
+  review rounds and waits for a human (§13.7).
 - **The caps stay settings.** The per-owner claim cap stays an operator setting at its live
   value (12), next to the existing workspace, project and instance caps. The controller enforces
   whatever is configured; it does not derive caps. Caps based on spend or CI are out of scope
@@ -174,8 +181,18 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
      waits on the advisory lock. PostgreSQL resolves this with SQLSTATE 40P01, aborting one side.
    - So the `slots.go:142-147` claim that "advisory holders never BLOCK on rows" is false for the
      eviction.
+   - **Since the owner simplification (§13.7)** the fail verdict and the drift re-entry no longer
+     call `storyClaimGateTx`: they re-queue to backlog and take no advisory lock. The manager
+     bounce (a drag or a token-less `board_move_stage`) and the pending exit still do, so the
+     cycle remains for them; §4.6's `SKIP LOCKED` rule still closes it.
 
 ### 1.4 The verdict bounce (same family)
+
+> **Superseded by the owner simplification (2026-12-30, `tsk-torrid-pulley-types`, §13.7).** A
+> fail verdict now ends the reviewer's claim and re-queues the story **to backlog**
+> (`pkg/board/requeue.go`). It mints nothing, so there is no gate to refuse it and nothing to
+> exempt; #2720's slot-gate exemption is removed. The next claim is an ordinary backlog claim
+> (M1/M2) through every gate. The bullets below record the state at `5d1fa57aa`/`cdc88597e`.
 
 - A reviewer's fail verdict (in_review → in_progress, `pkg/board/stage.go:494-557`) mints a story
   claim through `storyClaimGateTx` (`stage.go:529-537`).
@@ -186,7 +203,9 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 - The owner cap already exempts it (`service.go:1931-1934`: "A bounce continues a story that was
   already admitted"). The slot gate does not, so the two caps disagree about the same mint.
 - **CODE:** there is no bounce-count or review-round cap anywhere in `pkg/board`, so nothing
-  bounds how many times one story can come back this way (§4.2).
+  bounds how many times one story can come back this way (§4.2). *(Closed by §13.7: a per-story
+  review-round cap, `EngineConfig.ReviewRoundCap`, default 5; the round that reaches it lands
+  the story `failed` with `pending_origin='escalated'`, "review-round cap reached".)*
 
 ### 1.5 A paused in_progress row keeps its seat and its lease (VERIFIED)
 
@@ -368,8 +387,8 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 | M1 | `claimOnce` (drive, every re-arm wave) | `engine.go:644-661` | fleet + project (`engine.go:39-70`), spawn admission (`:542`), suspension (`:552`), owner/instance (`:555`) | `admitted` |
 | M2 | `TaskStart` (manual) | `engine.go:369` | owner/instance pre-flight, unlocked (`:220`); fleet + project under lock (`:252-265`) | `admitted`; `reserve` from the human surface at cap |
 | M3 | `exitPendingReclaim` (pending_input human exit → in_progress) | `stage.go:1149-1182` | spawn admission (`stage.go:678`), project gate (`:686`); owner cap **not** consulted (`service.go:1931`) | `admitted` (re-admission); `reserve` from the human surface at cap |
-| M4 | `bounceTx` (fail verdict, in_review → in_progress) | `stage.go:1117-1146` | project gate, refused loudly (`stage.go:529-537`) | `continuation` (§4.2 bounds); the dead-implementer fallback (`stage.go:538-553`) is `admitted` |
-| M5 | `rc2Drift` re-entry (in_review → in_progress, reconciler) | `reconciler.go:2985-3000` | project gate, skip this sweep | `continuation` (§4.2 bounds) |
+| M4 | *(removed, §13.7)* fail verdict: was `bounceTx` (in_review → in_progress) | none: `verdictRequeueTx` (`requeue.go:88`) ends the reviewer claim and re-queues to backlog, minting nothing | n/a (nothing to gate) | **not a mint site.** The next claim is M1/M2, `admitted`; implementer affinity is a preference, never a wait |
+| M5 | *(removed, §13.7)* `rc2Drift` closed-unmerged re-entry: was in_review → in_progress | none: `requeueStoryTx` (`reconciler.go:3005`) re-queues to backlog the same way | n/a | **not a mint site.** As M4 |
 | M6 | **new:** resume of a paused claimed row | `ResumeTask`/project/epic resume (`pause.go:86`, `:131`) | none today (the lease just continues) | `admitted` (re-admission); denied ⇒ queued, session kept (§4.7) |
 | M7 | **new:** pending-coupling resume (worker-origin ask resolved; §1.5 row 8) | `reconciler.go:2649-2652` | **none**: re-arms the lease and re-occupies the seat a park freed | `continuation`, accounted, never refused (§4.2) |
 | M8 | **new:** worker retraction of its own flag (§1.5 row 9) | `stage.go:636-643` (case `:606`, eligibility `:212-230`) | **none** | `admitted` (re-admission), count caps only; denied ⇒ queued, with a non-retryable "end your turn" and the pause-mode abort (§4.2) |
@@ -385,7 +404,11 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
     count in the census, and are not routed through `Admit`.
   - They do get the effective-pause and `queued` terms (§4.7), so none can extend a paused or
     queued row's seat.
-- The `slots.go:113-140` enforcement list (sites 1-5) matches M1-M5. **M7 and M8 are not on
+- The `slots.go:113-140` enforcement list (sites 1-5) matched M1-M5. **Since §13.7** sites 4-5
+  are no longer fail-verdict or drift mints: site 4 is only the **manager-surface bounce** (a drag
+  or a token-less `board_move_stage` in_review → in_progress, `stage.go:498`), which stays gated
+  and refuses loudly to its live caller; under this design it is an `admitted` mint (a
+  re-admission, like M3). Site 5 mints nothing. **M7 and M8 are not on
   it:** they were never recognised as mint sites, because they re-occupy a seat without minting
   a token. They are seat acquisitions all the same (§1.5).
 - Reviewer mints count only toward the workspace fleet (`slots.go:24-35`, `:137-140`), and that
@@ -400,6 +423,8 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 - the phantom reap (`slots.go:73-84`);
 - the quota eviction (`quota_evict.go:96-104`);
 - adoption force-clear (design 0078 C2);
+- the requeue (fail verdict, drift re-entry; §13.7): it ends the reviewer's claim (a fleet seat)
+  and makes a story ready, so it pokes the drive (`requeue.go`, `pokeProjects`);
 - **new:** pause (§4.7).
 
 Today 13 call sites feed `pokeDrive(projectID)` (`engine.go:1113-1121`; list in §1.2). The drive
@@ -427,7 +452,8 @@ instance          capacity C_I  = GlobalClaimCap (64), the existing global cap (
    │              spawn admission, suspension
       └─ project  capacity C_P  = worker_slots (unchanged)
          └─ epic  existing DRR (deficit < quantum, min vft): unchanged
-            └─ story  FIFO (engine.go:92): unchanged, except queued resumes first (§4.7)
+            └─ story  FIFO (engine.go:92), except queued resumes first (§4.7) and re-queued
+                      stories ahead of never-started ones (§13.7; an ordering key, not a priority)
 ```
 
 - **Key.** The owner is `projects.user_id`, the board owner (R7), never `workspaces.org_id`
@@ -441,7 +467,7 @@ instance          capacity C_I  = GlobalClaimCap (64), the existing global cap (
   - Story-seat fair share divides `C_O` among workspaces. The fleet cap bounds the workspace's
     total pods, not its story share.
 - **Physical gates** (spawn admission, suspension, project cooldown) are eligibility terms. They
-  bind every class, including continuations (§4.2).
+  bind every class that spawns or delivers (M7, the one continuation, does neither; §4.2).
 - **The epic level reuses the existing DRR unchanged** (`DRRQuantum`, `board.go:237-239`;
   counters `engine.go:680-684`; rollovers `engine.go:733-760`).
   - Epic DRR measures **throughput** (claims served), which is right for ordering sibling epics
@@ -464,8 +490,8 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
 
 | Class | Minted by | Gated by count caps? | Gated by physical gates? | Counts toward `in_use`? |
 |---|---|---|---|---|
-| `admitted` | M1, M2, M3, M6, M8, M4's fresh-spawn fallback | yes | yes | yes |
-| `continuation` | M4 (bounce to the live implementer), M5, M7 (coupling resume) | **no**, within the rule 4 bound (M7: accounting-only, below) | yes for M4/M5; n/a for M7 (it spawns and delivers nothing) | yes |
+| `admitted` | M1, M2, M3, M6, M8, the manager bounce (§3); a re-queued story's next claim is an ordinary M1/M2 | yes | yes | yes |
+| `continuation` | M7 (coupling resume) **only** (§13.7: M4/M5 left the class) | **no** (accounting-only, below) | n/a (it spawns and delivers nothing) | yes |
 | `reserve` | M2 and M3 when a human acted, with the owner level full (§4.5) | against the reserve only | yes | yes |
 | `queued` | M6 or M8 when re-admission is denied (§4.7) | n/a: holds **no** seat | n/a | **no** |
 
@@ -476,19 +502,57 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
   `UPDATE … WHERE stage='in_progress' … claim_token …` that lacks the effective-pause and
   `queued` terms (§4.7). S2 ships it.
 
-**Continuations: why, and the bounds.**
+**The requeue (formerly M4/M5; owner simplification 2026-12-30, §13.7).**
+
+A reviewer's fail verdict and RC2's closed-unmerged drift re-entry no longer return the story to
+in_progress. Both **re-queue it to backlog** (`pkg/board/requeue.go`, `requeueStoryTx`):
+
+- **Nothing is minted.** The reviewer's claim ends in the verdict's own transaction (the drift
+  arm deposes it). So there is no gate to refuse, nothing to exempt, and no overshoot. #2720's
+  slot-gate exemption is removed. A refused verdict still costs no strike, and the verdict tool
+  still tells the reviewer why a transition was refused (`verdict_refusal.go`).
+- **The next claim is an ordinary backlog claim** (M1 through the drive, or M2), class
+  `admitted`, through every count cap and physical gate: project slots, owner and instance caps,
+  the fleet (with the 12-21 eviction), spawn admission, suspension. It goes through `Admit` like
+  any backlog story and gets **no reserve unless a human acts** (a human `task_start`, §4.5).
+- **Ordering, not priority.** `candidateSQL` (`engine.go:91-101`) orders the project's ready set
+  by `(requeued_at IS NULL), COALESCE(requeued_at, created_at), id`: re-queued stories first,
+  FIFO among them, then never-started stories in creation order. It is an ordering key inside
+  one project's candidate selection, set only by the engine. It is **not** a priority field, and
+  #1747 / §12 item 7 stand. Cross-project fair share (`pick`, §4.4.2) is unchanged; a requeue
+  never moves a project ahead of another.
+- **The loop is bounded by a per-story review-round cap** (`EngineConfig.ReviewRoundCap`, helm
+  `board.reviewRoundCap`, default 5). Each requeue increments `tasks.review_rounds`. The fail
+  verdict (or drift re-entry) that reaches the cap lands the story `failed` with
+  `pending_origin='escalated'` and an `escalate` event saying "review-round cap reached",
+  instead of re-queuing. `rearm` resets the count. The cap is also why the ordering cannot
+  starve never-started stories (`spec/tla/RequeueFairness.tla` checks both directions).
+- **Accounting.** A requeue is not a failure: `failure_count` and the #1813 overlay are
+  untouched. Its next claim consumes **no attempt** (`claim_incremented_attempts=false`), so a
+  review round is attempts-neutral, as the bounce was. The review-round cap, not the attempts
+  cap, bounds review loops.
+- **Implementer affinity is a preference, never a wait.** The row keeps `implementer_session`.
+  The next claim resumes that session (stamped in the mint and re-dispatched with the verdict
+  chain, latest fail findings first) unless it is provably gone: death mark, archive marker,
+  tombstone (the #1966 retainer's reap) or the live-truth seam reporting it gone. Otherwise, or
+  if the re-dispatch fails, the claim spawns fresh, the normal path. This **replaces the
+  dead-implementer fallback** (`stage.go:538-553` at `cdc88597e`), which is deleted: a fresh
+  spawn is no longer a special case.
+- **The implementer is idle before its seat is handed on.** If the implementer's turn is still
+  running when the fail verdict lands (positive mid-turn evidence), the verdict applies the
+  pause-mode abort (abort, then HALT; on pi the drained steering is not re-queued) before the
+  row moves to backlog, so no worker runs unseated.
+
+**Continuations: M7 only.**
 
 *Why ungated.*
-- The story was admitted when its implementer claim was minted. It gave up only the
-  implementer's seat at review entry (`slots.go:28-31`). Gating the return loops reviewers into
-  strikes (§1.4).
-- **M7 (the coupling resume) is a continuation for a different reason.** It mirrors a harness
+- **M7 (the coupling resume) is the one continuation.** It mirrors a harness
   fact: a human answered the worker's question, and the worker's turn proceeds **whatever the
   board decides**. Refusing it would not stop the worker; it would only make the board stop
   counting a running worker, the same undercount as a paused-but-running worker (§4.7). So M7 is
   **accounted, never refused**:
   - it takes the seat back in the census;
-  - it is exempt from rule 4's wait (it cannot wait);
+  - it never waits (it cannot);
   - **its bound is per claim, not concurrent (should-fix 1).**
     - `AskEpisodeCap` (default **3**, `AskEpisodeCapDefault`, `presence.go:103`; config
       `board.go:70-78`) counts ask-resolution cycles **per session** and resets with each new
@@ -500,64 +564,49 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
   - **The real concurrent overshoot is P:** the number of coupling parks that are answered while
     their level is at cap. P is unbounded by count but **human-paced**, since each one is a human
     answering a question.
-  - **Worst cases**, with the rule 4 bounds:
-    - owner `C_O + reserve + 2 + P` (live: 12 + 1 + 2 + P = **15 + P**);
-    - instance `C_I + 2 + P`.
-
-    The project and fleet levels absorb M7 the same way. At the fleet, the sweep eviction
-    removes the surplus (should-fix 3).
   - **Made visible:** gauge `llmsafespaces_board_coupling_parks{owner}` (parks that would come
     back as M7) and counter `continuation_overshoot_total{level}`.
 
   The alternative, coupling parks keeping their seat (amending `slots.go:36-42` ruling (a) for
   worker-origin asks), is owner decision 9.
 
-*The rules:*
-1. **Continuations bypass count caps only.** M4 and M5 deliver a turn or spawn, so they never
-   bypass the physical gates: spawn admission (`admission.go:62`), suspension, project cooldown,
-   and, for M5, a full workspace fleet (should-fix 3; M4 is fleet-neutral).
-   When a physical gate blocks, the verdict still commits; the row stays in_review with the
-   reviewer's claim ended, marked `continuation_pending_at`. The drive mints pending
-   continuations ahead of new admissions once the gate opens, and the reviewer gets no strike.
-2. **The dead-implementer fallback is `admitted`.** When the implementer is provably gone
-   (`stage.go:538-553`), the bounce falls back to a **fresh spawn**: new work, so it passes the
-   controller. If denied, the row is marked `continuation_pending_at` and waits like any
-   admission.
-3. **At most one continuation per story per admission** (M4, M5). `tasks.continuation_credit` is
-   set by every `admitted`/`reserve` mint and consumed by the first continuation. A second bounce
-   is gated as `admitted`. pkg/board has no bounce or round cap (§1.4).
-4. **The aggregate bound, per level.** A continuation (M4, M5) that would cross its level's bound
-   waits as in rule 1:
+*The bounds.* With M4/M5 gone there is no continuation that waits, so the former rules 1-3
+(physical gates for continuations, `continuation_pending_at`, the dead-implementer fallback, one
+`continuation_credit` per admission) are deleted. What remains of rule 4 is the bound per level:
 
-| Level | Bound on `in_use` (all classes) | Why |
+4. **The aggregate bound, per level.** Every admission gates on `in_use < cap` over all classes
+   (§4.4.4), so the only seats above a cap are the reserve and M7:
+
+| Level | Worst case of `in_use` (all classes) | Why |
 |---|---|---|
-| project | `2 · worker_slots` | the project dial is small (often 1-2), so 2× is the smallest bound that lets one bounce land in a full project |
-| owner | `C_O + reserve + 2` | 2× would turn 12 into 24 and defeat the owner cap |
-| instance | `C_I + 2` | the existing global cap |
-| workspace fleet | **no slack: continuations count hard** | the fleet is a physical cap. A continuation that fills it triggers the 12-21 eviction like any mint (§4.7), and the sweep's surplus eviction counts it (MF-D) |
+| project | `worker_slots` (M7's P reported separately) | no class mints past the dial; the former `2 · worker_slots` existed only to let a bounce land in a full project |
+| owner | `C_O + reserve + P` (live: 12 + 1 + P = **13 + P**) | the reserve is the human seat (§4.5); P is M7 |
+| instance | `C_I + P` | the existing global cap |
+| workspace fleet | **no slack** | the fleet is a physical cap. Every mint at a full fleet triggers the 12-21 eviction (§4.7), and the sweep's surplus eviction counts M7 (MF-D) |
 
    - **The reserve counts inside the owner bound:** it is the `reserve` term.
-   - Admissions gate on `in_use < cap` over all classes (§4.4.4), so every seat above `cap(L)` is a
-     continuation or the reserve, and overshoot only drains.
-   - M7 is exempt from the wait (above) but counts in `in_use`, so each level's worst case is
-     its bound **+ P** (above). A coupling resume above a bound is recorded
-     (`continuation_overshoot_total{level}`), and nothing new is admitted there until it drains.
-   - **The fleet is a physical gate for M5 too (should-fix 3).** A drift re-entry into a full
-     fleet waits as `continuation_pending` (rule 1).
-   - M4 is fleet-neutral (it ends the reviewer's claim as it starts the implementer's).
+   - Overshoot only drains: nothing new is admitted at a level until `in_use < cap` again.
+   - M7 counts in `in_use`. A coupling resume above a cap is recorded
+     (`continuation_overshoot_total{level}`).
    - **M7 at a full fleet** takes the seat anyway (it cannot wait). `rcQuotaEvictions` then
      evicts the oldest seat-holding worker on its next pass, about one sweep (30 s) later, per the
      12-21 ruling. That worker is usually unrelated to the parked story. This is stated, not
      avoided.
 
-*The health invariant.* It moves from `in_use ≤ worker_slots` (`slotGateCondition`,
-`slots.go:210-224`) to:
+*Why M5, M7 and M8 are not simpler too.* M5 is gone (it re-queues). M7 cannot become a requeue:
+the worker's turn is already running when the human answers, so the board can only account for
+it (re-queuing would leave a running worker unseated). M8 is unchanged: it is already a
+re-admission, and its denial already queues the row with the session kept; the requeue does not
+apply because the worker is mid-turn on a live claim.
+
+*The health invariant.* It stays `in_use ≤ worker_slots` (`slotGateCondition`, `slots.go`; the
+#2720 `verdict_bounces` allowance is removed with the exemption), stated as:
 
 - `admitted_in_use ≤ worker_slots`, where admitted_in_use counts the `admitted` and `reserve`
   classes, plus
-- `in_use ≤ 2 · worker_slots`, except for M7 overshoot, which is reported separately.
+- `in_use ≤ worker_slots`, except for M7 overshoot, which is reported separately.
 
-`continuation_in_use` is reported next to them.
+`continuation_in_use` (M7 only) is reported next to them.
 
 **Re-admissions: M3, M6 and M8.**
 
@@ -603,8 +652,8 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claim_admission text
 -- NULL reads as 'admitted' everywhere (old binaries, missed writers — the safe direction).
 -- Set at every mint and park exit (M1-M8), cleared wherever claim_token is cleared; the
 -- claim_token-writer lint (§4.2) enforces the pairing.
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS continuation_credit boolean NOT NULL DEFAULT false;
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS continuation_pending_at timestamptz;
+-- (§13.7: no continuation_credit / continuation_pending_at — M7, the one continuation, never
+-- waits and needs no credit. The requeue's requeued_at / review_rounds ship in 000074.)
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admission_queued_at timestamptz;  -- FIFO key of the queued state
 ALTER TABLE tasks ADD CONSTRAINT tasks_admission_queued_ck
   CHECK ((claim_admission = 'queued') = (admission_queued_at IS NOT NULL));      -- one representation
@@ -620,9 +669,7 @@ CREATE TABLE IF NOT EXISTS board_admission_last (
 ```
 
 - **Backfill:** none. Existing live claims read `NULL` = `admitted`, which is exactly what
-  today's census counts. `continuation_credit` defaults to `false`, so an in_review row that
-  existed before the migration bounces as a gated admission once. That is the conservative
-  direction, and S2's PG suite pins it.
+  today's census counts.
 - **Down-migration:** drops the columns and the table. Old binaries ignore them.
 
 **Deferred migrations.** S4b: `tasks.priority_class`. S5b: `board_admission_limits` (scope_kind,
@@ -634,8 +681,8 @@ cut.
 
 - One owner-scoped query per decision. Grouped per (workspace, project), it returns:
   - `in_use` and `admitted_in_use` by class;
-  - `ready`: the `candidateSQL` predicate as a count, plus queued resumes and pending
-    continuations;
+  - `ready`: the `candidateSQL` predicate as a count (re-queued stories included), plus queued
+    resumes;
   - `fleet_in_use`.
 - **One occupancy predicate, `seatHeldWhere`:** today's `slotOccupancyWhere` **AND NOT
   effectively paused AND `claim_admission IS DISTINCT FROM 'queued'`**. Every consumer uses it:
@@ -723,8 +770,9 @@ When `capacity(n) < |A|`, the rule is **round-robin over the floor**:
 that stays eligible is admitted within K − 1 **pick-driven** handoffs at that parent.
 
 - Bypass mints do not go through `pick` and can take seats in between: M2 human, M3, M6, agent
-  `task_start` into under-share targets (MF-1), M8, and continuations (M4/M5, and M7). This is
-  the same set as §8.1's budget B.
+  `task_start` into under-share targets (MF-1), M8, and M7 (the one continuation). This is
+  the same set as §8.1's budget B. A re-queued story's claim is not a bypass: it is an ordinary
+  `pick`-driven (or `task_start`) backlog claim (§13.7).
 - So the bound holds in pick-driven handoffs, and the wall-clock bound needs a bounded bypass rate.
   §8.1 models the bypass budget explicitly.
 
@@ -747,7 +795,6 @@ Admit(tx, owner, class, origin, target):      # target = project (M1 via pick; o
      return Allow(continuation)
   for lvl in levels(target):
      if K.in_use(lvl) ≥ cap(lvl):              # ALL classes: overshoot drains
-        if class = continuation ∧ K.in_use(lvl) < bound(lvl): continue   # §4.2 rule 4
         if class = reserve ∧ lvl = owner ∧ K.reserve_in_use(owner) < reserve(owner): continue
         return Deny(lvl, holders(lvl))
   if not physical_ok_recheck(target.workspace): # the chosen workspace only, cached sample (§4.6)
@@ -828,12 +875,12 @@ claimInProject(tx, p, K):                # engine.go; takes a project id and the
                         # — NO new token, attempts unchanged; RESUME to q.assignee_session
                         #   post-commit, or the fresh-spawn fallback (counted admitted) if gone
      return granted
-  c ← candidateSQL(p)   # unchanged backlog FIFO (engine.go:83-93)
+  c ← candidateSQL(p)   # backlog FIFO, re-queued rows first (requeued_at key, engine.go:91-101; §13.7)
   if c = ∅: return project_empty
   if c.attempts ≥ AttemptsCap: escalation / salvage-depose arm, unchanged; return escalated
   if K.fleet_in_use(p.workspace) ≥ WorkerCap:
      evictOldestSeatHolder(tx, p.workspace)    # 12-21 ruling; SKIP LOCKED; fleet seatHeldWhere
-  grant(c, claim_admission='admitted', continuation_credit=true); DRR counters
+  grant(c, claim_admission='admitted'); DRR counters   # a re-queued c: no attempt, affinity (§4.2)
 ```
 
 - **Order (MF-E).** Today claimOnce evicts **first** (`engine.go:492`), then picks the candidate
@@ -996,8 +1043,9 @@ unboundedly:
 
 - M3, M6 and M8 hold their task row first, then take owner → workspace. This is safe because no
   advisory holder now blocks on a row.
-- M4, M5 and M7 take no admission lock. They read the census without it and accept the bounded
-  transient overshoot (§4.2).
+- M7 takes no admission lock. It reads the census without it and accepts the bounded transient
+  overshoot (§4.2). The requeue (fail verdict, drift re-entry) mints nothing and takes no
+  admission lock either; its next claim is an ordinary admission under the owner lock.
 - The sweep's surplus eviction (`rcQuotaEvictions`) takes the workspace lock per eviction
   (today it takes none: `quota_evict.go:187-196` opens a transaction and calls
   `evictQuotaSurplusOnce`, whose contract says the caller holds it, `quota_evict.go:56-60`).
@@ -1132,7 +1180,7 @@ unboundedly:
   hard-deleted it (`api/internal/app/board_worker_retention.go:4-30`: oldest worker sessions past
   the per-workspace cap, with a 1 h grace floor).
   - The admission falls back to a **fresh spawn**, counted as `admitted`: fresh token, the
-    `spawnAfter` path, as the bounce's dead-implementer fallback does.
+    `spawnAfter` path, as a re-queued story's claim does when its implementer is gone (§4.2).
   - Condition (2) of decision 8 (§12) makes the retainer skip sessions any claim row references,
     so this fallback is the belt, not the plan.
 
@@ -1140,8 +1188,9 @@ unboundedly:
 (`slots.go:27-35`), and are gated by spawn admission (`persona.go:368`). They count in the fleet
 census.
 
-**Verdict bounce and drift re-entry.** Continuations within §4.2's rules. This subsumes
-`tsk-salted-hurdle-covers`.
+**Verdict bounce and drift re-entry.** Both re-queue the story to backlog (§4.2 "The requeue",
+§13.7). They mint nothing; the next claim is an ordinary `admitted` backlog claim. This
+supersedes `tsk-salted-hurdle-covers`' slot-gate exemption.
 
 **The quota eviction: the owner's ruling preserved, on the single census.**
 
@@ -1153,8 +1202,7 @@ census.
 | Site | At a full fleet |
 |---|---|
 | M3, M6, M8 | `Admit` runs the **inline** eviction (workspace lock, SKIP LOCKED victim) immediately before their own write, so they never overshoot (§4.4.4) |
-| M5 | waits as `continuation_pending` (the fleet is one of rule 1's physical gates) |
-| M4 | fleet-neutral |
+| Requeue (fail verdict, drift re-entry) | ends the reviewer's claim (frees a fleet seat) and mints nothing; the re-queued story's next claim evicts like any drive mint |
 | M7 | takes the seat anyway; `rcQuotaEvictions` evicts the oldest seat-holder about 30 s later (stated in §4.2) |
 | Human `task_start` | **refuses**, as today (`engine.go:252-265`). Intended: a human can choose what to stop |
 
@@ -1174,8 +1222,7 @@ census.
   - Continuations count **hard** at the fleet level: §4.2 rule 4 gives the fleet no slack. So the
     surplus the sweep sees is a real physical overage, and evicting it oldest-first is exactly the
     12-21 ruling.
-  - A bounce is fleet-neutral: it ends the reviewer's claim and starts the implementer's. Fleet
-    overage from continuations comes only from M5 and M7.
+  - Fleet overage from continuations comes only from M7 (the requeue mints nothing).
 - **What the 25 counts** (decided, §12 item 8): seat-holding claims only, on three conditions:
   1. the victim predicate above (MF-C);
   2. the #1966 retainer skips sessions referenced by any claim row (parked, paused, queued);
@@ -1203,8 +1250,9 @@ floor. They still appear in `waiting_reasons` (§4.8).
 - New codes:
   - `project_slots` (missing today, §1.6);
   - `fair_share` (names the next recipient);
-  - `admission_queued` (a denied resume);
-  - `continuation_pending` (a bounce held by a physical gate or its level's §4.2 bound).
+  - `admission_queued` (a denied resume).
+  - (No `continuation_pending`: §13.7. A re-queued story waits as any backlog story does, under
+    the existing codes.)
 
 **Holder naming:**
 
@@ -1279,7 +1327,7 @@ derive them.
 2. **Many workspaces with no ready work.** No demand, so no floor. Held seats count but earn no
    claim on freed seats.
 3. **A cap edit below current in-flight.** No preemption. The level drains, and `waiting_reasons`
-   says so. Continuations still land within the per-level bounds (§4.2 rule 4). The quota eviction is unaffected
+   says so. M7 still lands (accounted, §4.2 rule 4). The quota eviction is unaffected
    (it is the fleet's, not the owner's).
 4. **A workspace deleted mid-claim.**
    - `DeleteWorkspace` touches no board rows (design 0078 C2).
@@ -1315,12 +1363,12 @@ per-pod env, so the 2 replicas read the same value.
 | Value | Meaning |
 |---|---|
 | `legacy` | **Decision-equivalent** to main: every admit/deny/evict decision is the one main would make. Not byte-identical (below) |
-| `flat` | The controller with flat caps: one census, the owner lock, the eviction after admission on the single census, M4/M5/M7 as bounded continuations, M3/M8 as re-admissions. **Not** today's behaviour, by design |
+| `flat` | The controller with flat caps: one census, the owner lock, the eviction after admission on the single census, M7 as the one accounted continuation, M3/M8 as re-admissions. **Not** today's behaviour, by design |
 | `hierarchical` | `flat` + fair share, floors, round-robin and the human reserve (S3, S4a) |
 
 **What changes even under `legacy`:**
 
-- the `claim_admission` (and `continuation_credit`) writes at every mint (inert under `legacy`);
+- the `claim_admission` writes at every mint (inert under `legacy`);
 - the claim_token-writer lint (build-time);
 - the per-decision setting read (one cached read);
 - the S2b pause changes, which are **not** policy-gated because they fix a verified bug (§1.5):
@@ -1338,9 +1386,10 @@ per-pod env, so the 2 replicas read the same value.
 
 **Rollback caveats** (from `flat`/`hierarchical` back to `legacy`):
 
-1. **Continuation overshoot.** Continuation rows may exceed `worker_slots`. `legacy` uses today's
-   `slotGateCondition` (`slots.go:210-224`), which flags them until they drain. The health panel
-   shows the class (`continuation`), so a rollback reads as drain, not regression.
+1. **Continuation overshoot.** M7 rows may exceed `worker_slots`. `legacy` uses today's
+   `slotGateCondition` (`slots.go`), which flags them until they drain. The health panel
+   shows the class (`continuation`), so a rollback reads as drain, not regression. (The requeue
+   is not policy-gated: it shipped before S2, §13.7.)
 2. **Queued rows.** `legacy`'s RC1 victim scan has no `queued` term **only if S2b is also rolled
    back**. S2b's terms are not policy-gated, so under `legacy` with S2b, queued rows stay parked.
    - If S2b itself is reverted, RC1 reclaims queued rows on lease lapse: the claim is cleared, the
@@ -1359,7 +1408,7 @@ per-pod env, so the 2 replicas read the same value.
 - Code and chart defaults stay `UserClaimCap = 8` (`board.go:400`, `helm/values.yaml:2252`).
 - The **live** value is 12 (ops-prod #46/#47). It stays an operator setting: the controller
   enforces the configured value and never derives or changes it (owner decision, 2026-12-30).
-  With §4.2 rule 4's owner bound, the live worst case is 15 + P.
+  With §4.2 rule 4's owner bound, the live worst case is 13 + P (12 + the 1-seat reserve + P).
 - **Parity claims** in S2's acceptance (decision-equivalence with `legacy`) are measured at the
   live 12 on a census corpus recorded from the live board. The incident replay (§8.2.1) uses 8.
 
@@ -1387,7 +1436,9 @@ down-migration drops them.
   - `Mint(a)` writes, guarded by holding the owner lock between the two;
   - `Release(seat)` per seat;
   - `Park`/`Unpark`, for pending_input;
-  - `Bounce`, `DriftReentry`;
+  - `Requeue` (the fail verdict and the drift re-entry, §13.7): in_review → backlog, the
+    reviewer's fleet seat released, the story ready again; it mints nothing, so its next
+    admission is an ordinary `Drive`/`HumanTaskStart` admission;
   - `Pause`/`Resume` with `Queue`;
   - `Evict`;
   - `EventWaitHold` (renews a lapsed victim with an active event-wait; skips a scan-time-paused
@@ -1411,8 +1462,9 @@ down-migration drops them.
   - human-initiated: M2 human, M3, M6;
   - **agent `task_start` into a target under its share** (MF-1);
   - M8;
-  - continuations: M4/M5, bounded by one credit per admission; **M7, counted in B** (should-fix
-    1), since its per-claim `AskEpisodeCap` does not bound it concurrently.
+  - **M7, counted in B** (should-fix 1), since its per-claim `AskEpisodeCap` does not bound it
+    concurrently. (M4/M5 were in B as one-credit continuations; §13.7 removed them: a requeue is
+    not an admission at all, and its next claim is pick-driven.)
 
   The model bounds these by `B` between two pick-driven admissions.
 - **Re-check of the MG liveness argument after MF-1. It still holds, conditionally, and the
@@ -1422,7 +1474,8 @@ down-migration drops them.
     its share.
     - An admission at `s[c] − 1` legitimately takes c **to** its share; `unfair()` denies only at
       `in_use ≥ s[c]`, and §8.2.22 expects this.
-    - Only continuations, M7, M8 and the human sites can push past a share, and they are all in B.
+    - Only M7 (the one continuation), M8 and the human sites can push past a share, and they are
+      all in B.
   - **Conditional (liveness):** `EventuallyAdmitted` holds if the number of bypass admissions
     between consecutive pick-driven handoffs is finite.
   - **Why the condition is needed.** Before MF-1, agent `task_start` had a code bound: it could
@@ -1443,18 +1496,19 @@ down-migration drops them.
 **Safety.**
 
 - `AdmittedWithinCaps`: per level, `admitted_in_use ≤ cap`;
-- `InUseWithinBound`: the per-level bounds of §4.2 rule 4, for M4/M5;
+- `InUseWithinBound`: `in_use ≤ cap` per level, except the reserve (owner) and M7 (§4.2 rule 4,
+  simplified by §13.7);
 - `ReserveBounded`;
-- `NoOverShareWhileSiblingBelow` (MF-1): for every admission that is not a continuation (M4, M5,
-  M7), not M8, and not a human site (M2 human, M3, M6), `in_use'(c) > s[c]` never holds while
+- `NoOverShareWhileSiblingBelow` (MF-1): for every admission that is not M7 (the one
+  continuation), not M8, and not a human site (M2 human, M3, M6), `in_use'(c) > s[c]` never holds while
   an eligible sibling d has `in_use(d) < s[d]` (taking c **to** its share is allowed);
 - `NoPreemption`: a seat leaves only by `Release`, `Pause`, `Park` or `Evict`, and `Evict` only
   when the fleet census is at cap and only on a seat-holding victim;
 - `QueuedHoldsNoSeat`;
 - `PausedHoldsNoSeat`, which is the property the pinned pause race breaks under today's occupancy
   predicate (a renewal at the sweep instant, then `Pause`);
-- `PausedNeverRenewed`: no renewal action is enabled on an effectively paused row;
-- `OneContinuationPerAdmission`.
+- `PausedNeverRenewed`: no renewal action is enabled on an effectively paused row.
+- (`OneContinuationPerAdmission` is deleted with `continuation_credit`, §13.7.)
 
 **Action property.** `ReserveAdmitsAtCap`: `[][ HumanTaskStart(s) ∧ OwnerFull ∧ ReserveFree ∧
 ProjectHasSlot(s) ⇒ Admitted'(s) ]_vars`.
@@ -1464,7 +1518,11 @@ ProjectHasSlot(s) ⇒ Admitted'(s) ]_vars`.
 - `EventuallyAdmitted`: `∀ s : (□◇Eligible(s)) ⇒ ◇Admitted(s)`, **checked directly** as a TLC
   `PROPERTY`. The first revision's `Ready ~> (Admitted ∨ ¬Eligible)` is dropped: a single
   `Unready` flicker satisfies it.
-- `BounceEventuallyLands`.
+- (`BounceEventuallyLands` is deleted, §13.7: a re-queued story is an ordinary eligible backlog
+  story, so `EventuallyAdmitted` covers it. Its within-project ordering in both directions, a
+  re-queued story is re-picked and a never-started one is not starved, is already checked by
+  `SprintBoard.tla` and `RequeueFairness.tla` with the born-red `NEG_RequeueNeverRepicked` and
+  `NEG_RequeueUncapped`.)
 - `QueuedEventuallyAdmitted`: `∀ s : (□◇Eligible(s) ∧ Queued(s)) ⇒ ◇Admitted(s)`.
 - The K − 1 bound of §4.4.3 is checked as a bounded-handoff invariant over pick-driven admissions,
   given `B`.
@@ -1476,7 +1534,6 @@ ProjectHasSlot(s) ⇒ Admitted'(s) ]_vars`.
 |---|---|---|---|
 | `NEG_OwnerLockOff` | the owner lock; `Census` and `Mint` interleave freely | `AdmittedWithinCaps` | two `Census` steps of different workspaces at `cap − 1`, then two `Mint`s: `admitted_in_use = cap + 1` |
 | `NEG_FlatCaps` | `pick`; workspaces drive in a fixed order, W1 first; W1 has **endless** ready work (recycling) | `EventuallyAdmitted` | a lasso: W1 releases and re-admits forever while W2's story stays eligible |
-| `NEG_BounceGated` | M4 passes the count gate | `BounceEventuallyLands` | a lasso with the project full of admitted work, the bounce refused on every attempt |
 | `NEG_FloorsNoRoundRobin` | §4.4.3's round-robin (pick by id) | `EventuallyAdmitted` | capacity < active children; the lowest-id zero-holding child wins every handoff |
 | `NEG_NoReserve` | the reserve | `ReserveAdmitsAtCap` (an action property: safety-class) | one step: owner full, a human `TaskStart` with its project slot free, no admission |
 | `NEG_ParkExitUngated` | M8 bypasses `Admit` (today's retraction) | `AdmittedWithinCaps` | owner at cap; a row parks, another is admitted into the freed seat, the parked row retracts: `admitted_in_use = cap + 1` |
@@ -1495,16 +1552,19 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 4. **Eviction ordering:** fleet full and owner at cap. The drive neither evicts nor mints. Red on
    main (§1.3.4 a).
 5. **Eviction census:** 20 live + 5 parked claims. No eviction. Red on main (§1.3.4 b).
-6. **Eviction deadlock:** a bounce holds an in_review row that is the oldest eviction victim, while
-   a drive evicts. No 40P01, and the drive skips to the next victim. Red on main (§1.3.5).
+6. **Eviction deadlock:** a manager bounce (or a pending exit) holds an in_review row that is the
+   oldest eviction victim, while a drive evicts. No 40P01, and the drive skips to the next
+   victim. Red on main (§1.3.5).
 7. **Floor:** a zero-holding project with ready work is admitted within K − 1 pick-driven handoffs
    when oversubscribed.
 8. **Reserve:** at owner cap, a human `task_start` mints `reserve`; a worker-surface `task_start`
    is refused; a second human one is refused; `worker_slots` still binds; the reserve converts to
    `admitted` once `in_use − 1 < C_O`.
-9. **Bounce in a full project:** it lands as `continuation`. A second bounce of the same story is
-   gated. A bounce under spawn deferral is marked `continuation_pending` and lands when admission
-   reopens. Health reports `admitted_in_use ≤ slots` and `in_use ≤ 2·slots`.
+9. *(Removed, §13.7: the bounce-in-a-full-project test existed only for the M4 continuation. Its
+   replacement, a fail verdict at the project cap landing in backlog with no overshoot and no
+   strike, then picked first when a seat frees and resuming the implementer, ships with
+   `tsk-torrid-pulley-types` in `pkg/board/requeue_integration_test.go`. The number is kept so
+   later references still point at the same tests.)*
 10. **Pause = suspend:** the seat frees at pause; the turn is aborted and the session survives; no
     renewal writer touches the row (one case per §1.5 writer); a resume when full queues the row
     with its session kept; ResumeProject on a full project queues all but the admitted ones and
@@ -1537,7 +1597,7 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
     freeze, and a paused row's resolved ask does not re-arm its lease. Red on main.
 17. **Eviction victim and sweep** (MF-C/D): with paused, queued and lapsed rows present, the
     dispatch and sweep evictions pick only seat-holding victims; the sweep's surplus counts
-    continuations. Red on main.
+    M7 continuations. Red on main.
 18. **Escalation never commits an eviction** (MF-E): fleet full, the candidate at the attempts
     cap. No eviction is committed. Red on main.
 19. **Queued state:** a stage write on a queued row is refused; a queued row whose session was
@@ -1555,7 +1615,7 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
     project at its share while an eligible sibling is below is refused `fair_share`, naming the
     sibling.
 23. **Fleet outside the drive** (should-fix 3): at a full fleet, M3, M6 and M8 evict inline and
-    never overshoot; M5 waits `continuation_pending`; M7 overshoots and the next
+    never overshoot; M7 overshoots and the next
     `rcQuotaEvictions` pass removes exactly the surplus; human `task_start` refuses.
 24. **`freezeLeaseSQL` split** (should-fix 4): a project-paused in_progress row is not renewed by
     the suspension freeze; an in_review reviewer claim in a suspended workspace still is
@@ -1624,20 +1684,19 @@ useful, can be cut; **[DEFER]** = no real need identified.
   - `claimInProject` in the order Admit → candidate → escalation → evict → grant, with
     `SKIP LOCKED` victims on the fleet `seatHeldWhere`, the single-census trigger, and
     `rcQuotaEvictions` on the same census under the workspace lock;
-  - `claim_admission` (+ lint), `continuation_credit`, `continuation_pending_at`;
-  - M4/M5 continuations under §4.2's rules and per-level bounds (subsumes
-    `tsk-salted-hurdle-covers`);
+  - `claim_admission` (+ lint);
+  - (no M4/M5 continuation work: the requeue already shipped, §13.7);
   - M7 (coupling resume) as an accounted continuation, and M8 (retraction) as a re-admission
     with count caps only, denied ⇒ queued with a non-retryable "end your turn" and the
     pause-mode abort; the queued representation and the `queuedSQL`/`regrant` path (§4.2,
     §4.4.4);
   - agent-surface `task_start` through the **narrow** fairness belt (`unfair()`, §4.4.4, MF-1);
-  - the inline fleet eviction for M3/M6/M8; the fleet as a physical gate for M5;
+  - the inline fleet eviction for M3/M6/M8;
   - M3 respecting the owner level;
   - empty-project exclusion;
   - the `board.admissionPolicy` setting (`legacy` default, `flat`).
 - *AC:*
-  - §8.2.2-6, 9, 11, 12, 14, 15, 17, 18, 22, 23 red → green;
+  - §8.2.2-6, 11, 12, 14, 15, 17, 18, 22, 23 red → green;
   - all existing slot-gate and fleet suites pass under `legacy` unchanged (decision-equivalent);
   - `TestKill_SourceLevelOwnershipPins` holds;
   - decision parity with `legacy` at the live cap 12 on a recorded corpus, except the listed
@@ -1693,7 +1752,7 @@ need]**
 **S6: The TLA+ `BoardAdmission` model and negatives. [FOLLOW-UP, recommended alongside S3]**
 
 - *Scope:* §8.1.
-- *AC:* `MC_BoardAdmission` passes; all seven NEGs fail on their named property with the pinned
+- *AC:* `MC_BoardAdmission` passes; all six NEGs fail on their named property with the pinned
   trace shape; `models.tsv`, `negatives.tsv` and the README are updated.
 
 **Not a story [DEFER]:** exact instance admission and cross-owner fair share.
@@ -1734,14 +1793,26 @@ earlier cross-reference (§13) still points at the same item.
        follows", so the story keeps its place instead of losing its session.
    - Detecting a human answer behind an agent-surface M8 would need the answer path to record
      its answerer (an `answered_by` on the ask). Whether that is feasible is **UNCONFIRMED**.
-4. **Continuations. DECIDED (owner, 2026-12-30): confirm** that:
-   - M4/M5 obey the physical gates, including a full fleet for M5;
-   - the fresh-spawn fallback counts as `admitted`;
-   - the per-level bounds are as in §4.2 rule 4 (2× at project only; +reserve+2 at owner; +2 at
-     instance; none at the fleet).
+   - *Re-queued stories* (§13.7): a story a fail verdict or a drift re-entry put back in the
+     backlog goes through `Admit` like any backlog story. It gets **no reserve unless a human
+     acts** (a human `task_start` on it). The worker-declared-wait gap above is **unchanged** by
+     the requeue.
+4. **Continuations. DECIDED (owner, 2026-12-30), then SIMPLIFIED by the owner the same day
+   (§13.7).** The fail-verdict bounce (M4) and the drift re-entry (M5) are no longer
+   continuations: both re-queue the story to backlog, and its next claim is an ordinary
+   `admitted` claim through every gate. **M7 is the only continuation.** The per-level bounds
+   (§4.2 rule 4) simplify to:
+   - project: `worker_slots` (no 2×);
+   - owner: `C_O + reserve + P` (no +2; live 13 + P);
+   - instance: `C_I + P` (no +2);
+   - fleet: no slack.
+
+   The original confirmations (M4/M5 obey the physical gates, the fresh-spawn fallback counts as
+   `admitted`, the 2× / +2 bounds) are moot: there is nothing left for them to apply to; a
+   fresh spawn is now simply the normal path of a re-queued story's claim.
 
    **M7 is unbounded by count, but human-paced:** each M7 is a human answering a question, so
-   every level's worst case is its bound + P (§4.2).
+   every level's worst case is its cap + P (§4.2).
 5. *(Removed by the owner, 2026-12-30: spend/token-budget cap.)*
 6. *(Removed by the owner, 2026-12-30: bottleneck-derived cap sizing. The per-owner claim cap stays
    an operator setting at its live value, 12; §7.)*
@@ -1921,3 +1992,36 @@ covers rows citing:
 | Q10 removed | §12 item 10 and the §8.1 "optional tightening" bullet are deleted; the §8.1 liveness condition (bypasses finite) is kept |
 | What was kept | §5 is a short "Out of scope / possible future work" note (spend- or CI-based caps only if demonstrated; tokens, not dollars; the 712-run / 95-open CI measurement) |
 | What was simplified | the hierarchy is instance (existing global cap) → owner (configured claim cap) → workspace → project → epic; the M7 worst cases are owner 15 + P and instance `C_I` + 2 + P; G6 is removed; the summary, §9 and §10 are updated |
+
+### 13.7 Owner simplification: a fail verdict re-queues to backlog (2026-12-30, `tsk-torrid-pulley-types`)
+
+**Owner:** "why doesn't it go back to the backlog? It'd be picked up almost immediately again
+since it has no blockers, and we can even prioritize requeued stories. That would simplify that
+whole case away." The cluster-side review's six required additions were adopted with it. The
+change ships in the same PR as this edit; the S2 story rebases onto it.
+
+| Change | Where applied |
+|---|---|
+| A fail verdict ends the reviewer's claim and moves the story in_review → **backlog** (`requeue.go`, `verdictRequeueTx`); the latest fail findings lead the next worker's charter (`RenderVerdictChain`) | §1.4 (superseded note); §3 M4 row; §4.2 "The requeue"; §4.7 |
+| RC2's closed-unmerged re-entry re-queues the same way (same key, cap, affinity) | §3 M5 row; §4.2; §4.7 fleet table |
+| #2720's slot-gate exemption removed; no-strike for refused verdicts and the refusal reporting kept | §1.4; §3 (`slots.go` enforcement list); §4.2 health invariant (`verdict_bounces` allowance gone) |
+| Requeue ordering is a within-project key in `candidateSQL`, `(requeued_at IS NULL), COALESCE(requeued_at, created_at), id`; not a priority field (#1747, §12 item 7 stand); `pick` unchanged | §4.1 tree; §4.2; §4.4.4 `claimInProject` |
+| Per-story review-round cap (`ReviewRoundCap`, default 5); at the cap the story lands `failed`, `pending_origin='escalated'`, "review-round cap reached" | §1.4; §4.2 |
+| A requeue is not a failure (no `failure_count`); its next claim consumes no attempt; the review-round cap bounds review loops | §4.2 "Accounting" |
+| Affinity: resume `implementer_session` unless provably gone, otherwise a fresh spawn (`admitted`); never a wait. The dead-implementer fallback (`stage.go:538-553`) is deleted | §4.2; §4.7 queued-state fallback wording |
+| A running implementer turn gets the pause-mode abort (abort, then HALT) before the row moves | §4.2 |
+| A requeued story goes through `Admit` like any backlog story, with no reserve unless a human acts; Q3's worker-declared-wait gap unchanged | §4.2; §12 item 3 |
+| **M4 and M5 leave the continuation class; M7 is the only continuation** | §3; §4.2 class table and rules; §4.4.3 bypass list; §4.4.4; §4.6 lock order; §4.7; §7; §12 item 4 |
+| Bounds simplify: project = `worker_slots` (no 2×), owner = `C_O + reserve + P` (no +2; live 13 + P), instance = `C_I + P` | §4.2 rule 4; §7 cap value; §12 item 4 |
+| Deleted with M4/M5: rules 1-3 of §4.2, `continuation_credit`, `continuation_pending_at`, the `continuation_pending` waiting code | §4.2; §4.3; §4.8 |
+| §8.1: `Bounce`/`DriftReentry` → `Requeue`; M4/M5 out of budget B; `OneContinuationPerAdmission`, `BounceEventuallyLands` and `NEG_BounceGated` deleted (six NEGs remain) | §8.1; §11 S6 |
+| §8.2: test 9 removed (number kept; its replacement ships with this change); tests 6, 17, 23 reworded | §8.2; §11 S2 AC |
+| TLA+: `SprintBoard.tla`'s fail transition is in_review → backlog (`FailRequeue`, `RoundCapTerminus`), with `RequeuePriority`, `RequeuedEventuallyRepicked` and born-red `NEG_RequeueNeverRepicked`; `RequeueFairness.tla` checks both directions (a re-queued story is re-picked; a never-started one is not starved), born-red `NEG_RequeueUncapped` | §8.1 liveness note; `spec/tla/README.md` |
+
+**Why M7 and M8 do not simplify too.** M7 cannot be a requeue: when a human answers the
+worker's question, the worker's turn is already running, so the board can only account for it.
+M8 is already a re-admission whose denial queues the row with its session kept. Neither changes.
+
+Earlier rows in §13.1-13.6 that cite M4/M5 continuations, `continuation_credit`,
+`continuation_pending`, `NEG_BounceGated`, the 2× project bound or the 15 + P owner worst case
+are kept as the review record.

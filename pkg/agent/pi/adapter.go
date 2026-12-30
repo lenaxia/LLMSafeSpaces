@@ -494,6 +494,17 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 		}
 		return aerr
 	}
+	if agent.IsPauseAbort(ctx) {
+		// The pause-mode abort (design 0082 §4.7 MF-F): the worker is
+		// losing its seat, so the drained input must NOT run as a new
+		// turn. Nothing durable can hold it adapter-side; it is dropped,
+		// loudly (the board delivers the next turn itself).
+		if len(drained) > 0 {
+			a.logger.Warn("pi pause-mode abort: drained queue dropped (not re-queued)",
+				zap.String("session_id", sessionID), zap.Int("dropped", len(drained)))
+		}
+		return nil
+	}
 	a.requeue(ctx, c, drained)
 	return nil
 }

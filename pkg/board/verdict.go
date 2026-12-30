@@ -16,10 +16,11 @@ import (
 // payload persisted as an ordered per-task record (a board_events
 // action) plus a guarded transition through the EXISTING stage machine
 // — approve → done still passes the Done guard (ALL criteria met +
-// evidence URL), fail → in_progress rides the bounce (fresh claim
-// minted, attempts UNCHANGED — a bounce is an iteration inside the
-// verdict chain, never a failure-ledger entry; the amended #1832
-// semantics). Forge adapters (PR reviews, etc.) map INTO this core;
+// evidence URL), fail → backlog: the reviewer's claim ends and the story
+// re-queues ahead of never-started backlog (requeue.go; owner decision
+// 2026-12-30). No strike and no attempt — a review round is an iteration
+// inside the verdict chain, never a failure-ledger entry (the amended
+// #1832 semantics); the per-story review-round cap bounds the loop. Forge adapters (PR reviews, etc.) map INTO this core;
 // they never re-implement it.
 
 // VerdictKind is the verdict core's two-value outcome.
@@ -74,7 +75,7 @@ type Verdict struct {
 	Timestamp   time.Time `json:"timestamp"`
 	TaskStage   string    `json:"taskStage"`  // the stage the task was in when the verdict landed
 	Applied     bool      `json:"applied"`    // did the guarded transition succeed
-	Transition  string    `json:"transition"` // "" | done | in_progress | refused:<code>
+	Transition  string    `json:"transition"` // "" | done | backlog | failed | refused:<code> (in_progress on pre-requeue records)
 	// RefusalReason / NextStep (applied=false only — tsk-salted-hurdle-
 	// covers): the guard's own detail and the reviewer-facing instruction
 	// (what to do now), so a refused transition is never mistaken for an
@@ -127,10 +128,12 @@ func ValidateVerdict(in VerdictInput, criteria []AcceptanceCriterion) error {
 // refusal plainly. A refused verdict never costs a strike: the record's
 // claimRef marks the reviewer claim as ANSWERED and every reaper arm
 // ends it without a failure increment (verdict_refusal.go). A fail
-// verdict rides the bounce — slot-gate EXEMPT (the 2026-12-29 ruling,
-// stage.go): fresh claim minted for the recorded
-// assignee, attempts UNCHANGED (a bounce is an iteration inside the
-// chain, never a failure-ledger entry — the amended #1832 semantics).
+// verdict re-queues the story to backlog (requeue.go): the reviewer's
+// claim ends, nothing is minted (so no gate and no exemption — #2720's
+// slot-gate exemption is gone), and the next claim passes the normal
+// gates, picked ahead of never-started backlog and resuming the previous
+// implementer when alive. At the review-round cap the story fails for a
+// human instead (Transition "failed").
 func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortIDOrID string, in VerdictInput, requestID string) (*Task, *Verdict, error) {
 	ref := pick(taskID, shortIDOrID)
 	t, err := s.resolveTaskForActor(ctx, actor, ref)
@@ -166,7 +169,15 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		EvidenceURL: in.EvidenceURL, TaskStage: t.Stage}
 	target := StageDone
 	if in.Verdict == VerdictFail {
-		target = StageInProgress
+		target = StageBacklog
+		// The implementer must be idle before its seat is handed on: a
+		// still-running turn is stopped (pause-mode abort, then HALT)
+		// BEFORE the row moves (requeue.go). Pre-transaction: no network
+		// I/O under the row lock; a later refusal only costs an abort of
+		// a worker whose claim had already ended at review entry.
+		if t.Stage == StageInReview && !t.PendingInput {
+			s.haltRunningImplementer(ctx, t)
+		}
 	}
 
 	var pendingNudge nudge
@@ -184,9 +195,14 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		return out
 	}
 	outcome, dup, err := (&eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "review_verdict", itemKind: "task", itemID: t.ID, actor: actor}).run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		// verdictBounce=true: a fail verdict's bounce is slot-gate exempt
-		// (the 2026-12-29 ruling, stage.go's bounce arm).
-		res, n, txErr := s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil, true)
+		var res moveStageResult
+		var n nudge
+		var txErr error
+		if in.Verdict == VerdictFail {
+			res, n, txErr = s.verdictRequeueTx(ctx, tx, actor, t.ID, in.EvidenceURL)
+		} else {
+			res, n, txErr = s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil)
+		}
 		pendingNudge = n
 		if txErr != nil {
 			var guard *GuardError
@@ -215,9 +231,9 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 			return nil, txErr // db-class failures roll back — no phantom verdicts
 		}
 		v.Applied = true
-		v.Transition = target
+		v.Transition = res.ResultingStage // backlog, or failed at the review-round cap
 		pendingNudge = n
-		return buildOutcome(true, target, res.ResultingStage), nil
+		return buildOutcome(true, v.Transition, res.ResultingStage), nil
 	})
 	if err != nil {
 		return nil, nil, err
@@ -272,15 +288,22 @@ func unmetCriteria(t *Task) []int {
 
 // RenderVerdictChain renders the charter/message-shared iteration
 // history block: every prior verdict + its findings. The fresh-spawn
-// charter (app/board_spawner.go) and the #1959 bounce re-dispatch
-// message (bounceRedispatchText) render the SAME block — the original
+// charter (app/board_spawner.go) and the #1959 re-dispatch message
+// (bounceRedispatchText) render the SAME block — the previous
 // implementer sees byte-equivalent findings whether it is re-dispatched
-// or replaced.
+// or replaced. When the latest APPLIED verdict is a fail (the reason the
+// story was re-queued, requeue.go), its findings lead the block so the
+// next worker sees what to fix first.
 func RenderVerdictChain(verdicts []Verdict) string {
 	if len(verdicts) == 0 {
 		return ""
 	}
 	var b strings.Builder
+	if last := latestAppliedVerdict(verdicts); last != nil && last.Verdict == VerdictFail {
+		fmt.Fprintf(&b, "LATEST REVIEW FAILED (reviewer %s) — the story was re-queued for these findings; fix them first:\n", last.Reviewer)
+		renderFindings(&b, last.Findings, "  ")
+		b.WriteString("\n")
+	}
 	b.WriteString("PRIOR REVIEW VERDICTS (address every outstanding finding):\n")
 	for _, v := range verdicts {
 		fmt.Fprintf(&b, "  - %s by %s", v.Verdict, v.Reviewer)
@@ -288,16 +311,31 @@ func RenderVerdictChain(verdicts []Verdict) string {
 			fmt.Fprintf(&b, " (transition refused: %s)", v.Transition)
 		}
 		fmt.Fprintln(&b)
-		for _, f := range v.Findings {
-			crit := ""
-			if f.CriterionIndex != nil {
-				crit = fmt.Sprintf(" [criterion %d]", *f.CriterionIndex)
-			}
-			fmt.Fprintf(&b, "      %s: %s%s\n", f.Severity, f.Pointer, crit)
-		}
+		renderFindings(&b, v.Findings, "      ")
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+// latestAppliedVerdict is the chain's last verdict whose transition
+// applied (nil when none did).
+func latestAppliedVerdict(verdicts []Verdict) *Verdict {
+	for i := len(verdicts) - 1; i >= 0; i-- {
+		if verdicts[i].Applied {
+			return &verdicts[i]
+		}
+	}
+	return nil
+}
+
+func renderFindings(b *strings.Builder, findings []VerdictFinding, indent string) {
+	for _, f := range findings {
+		crit := ""
+		if f.CriterionIndex != nil {
+			crit = fmt.Sprintf(" [criterion %d]", *f.CriterionIndex)
+		}
+		fmt.Fprintf(b, "%s%s: %s%s\n", indent, f.Severity, f.Pointer, crit)
+	}
 }
 
 // TaskVerdicts renders the task's ordered verdict chain (the record

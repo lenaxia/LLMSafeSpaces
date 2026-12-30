@@ -3674,8 +3674,11 @@ func quietWakeThresholdOf(seconds int) time.Duration {
 
 func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 	return board.EngineConfig{
-		AttemptsCap:   cfg.Board.AttemptsCap,
-		LeaseDuration: time.Duration(cfg.Board.LeaseSeconds) * time.Second,
+		AttemptsCap: cfg.Board.AttemptsCap,
+		// tsk-torrid-pulley-types: the per-story review-round cap (<=0
+		// falls back to the engine default, 5).
+		ReviewRoundCap: cfg.Board.ReviewRoundCap,
+		LeaseDuration:  time.Duration(cfg.Board.LeaseSeconds) * time.Second,
 		// #2043 two-clock split: the progress clock's staleness
 		// bound; <=0 falls back to the engine's 90m default.
 		HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,

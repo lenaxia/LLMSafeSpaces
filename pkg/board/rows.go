@@ -266,7 +266,17 @@ type Task struct {
 	LastProgressAt   *time.Time `json:"last_progress_at,omitempty"`
 	Attempts         int        `json:"attempts"`
 	ClaimIncremented bool       `json:"claim_incremented_attempts"`
-	CooldownUntil    *time.Time `json:"cooldown_until,omitempty"`
+	// RequeuedAt is set while the row sits in backlog after a fail
+	// verdict (or RC2's closed-unmerged re-entry) re-queued it
+	// (requeue.go): dispatch picks such rows ahead of never-started
+	// backlog in the same project, FIFO by this key. Cleared by the
+	// next claim mint.
+	RequeuedAt *time.Time `json:"requeuedAt,omitempty"`
+	// ReviewRounds counts the story's fail-verdict review rounds; at
+	// EngineConfig.ReviewRoundCap the story fails (needs a human)
+	// instead of re-queuing. rearm resets it.
+	ReviewRounds  int        `json:"reviewRounds"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
 	// Typed wait (claim-wait lifecycle, migration 000060): waitOn is
 	// the wait TYPE — 'user' (dress on the 000050 pending_input flag;
 	// byte-identical semantics) or 'event' (the new worker-anchored
@@ -466,22 +476,19 @@ type HealthReclaim struct {
 // accounting reads OVER the project's worker_slots (the slot-gate ruling's
 // typed violation row).
 type HealthSlotViolation struct {
-	ProjectID      string `json:"project_id"`
-	ShortID        string `json:"short_id"`
-	InUse          int    `json:"in_use"`
-	WorkerSlots    int    `json:"worker_slots"`
-	VerdictBounces int    `json:"verdict_bounces"`
+	ProjectID   string `json:"project_id"`
+	ShortID     string `json:"short_id"`
+	InUse       int    `json:"in_use"`
+	WorkerSlots int    `json:"worker_slots"`
 }
 
 // HealthSlotGate is the slot gate's typed board_health condition (the
 // 2026-12-13 slot-gate ruling): ok:true with an empty violations list
-// is the only healthy shape. The GATED claims exceeding worker_slots
-// (in_use - verdict_bounces > worker_slots) is impossible by
-// construction (the gate binds at every gated claim-mint site,
-// slots.go; the fail-verdict bounce is the one exempt mint — the
-// 2026-12-29 ruling), so a non-empty violations list is a LOUD
-// regression — the accounting drifted from the gate — never a silent
-// drift the panel shrugs off.
+// is the only healthy shape. in_use > worker_slots is impossible by
+// construction (the gate binds at every claim-mint site, slots.go; no
+// mint is exempt — the fail verdict re-queues to backlog), so a
+// non-empty violations list is a LOUD regression — the accounting
+// drifted from the gate — never a silent drift the panel shrugs off.
 type HealthSlotGate struct {
 	OK         bool                  `json:"ok"`
 	Violations []HealthSlotViolation `json:"violations"`
@@ -494,11 +501,6 @@ type HealthProjectSlots struct {
 	ShortID     string `json:"short_id"`
 	WorkerSlots int    `json:"worker_slots"`
 	InUse       int    `json:"in_use"`
-	// VerdictBounces is the subset of in_use minted by an applied
-	// fail-verdict bounce — the slot-gate-EXEMPT claims (the 2026-12-29
-	// ruling, slots.go). in_use may exceed worker_slots by at most this
-	// many; the gated claims (in_use - verdict_bounces) never do.
-	VerdictBounces int `json:"verdict_bounces"`
 }
 
 // HealthWait is one waiting claimed row on the health panel's `waiting`
