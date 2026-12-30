@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Sidecar-mode workspaces lost the restart reason after every refresh**
+  (tsk-dawning-oregano-reprints). `/sandbox-runtime` is a tmpfs that dies
+  with the pod, and the surviving copy (`platform/last-restart-reason.json`)
+  is mounted only in the agentd sidecar, so after a `refresh_workspace` the
+  workspace container had no `/sandbox-runtime/last-restart-reason.json`.
+  - At sidecar boot, agentd now copies the PVC copy (if present) to
+    `/sandbox-runtime/last-restart-reason.json`: same bytes, mode 0640 (or
+    the per-uid `.uid<N>` file if the main path is owned by the other uid),
+    and the same modification time. It logs one info line with the reason
+    and timestamp. A newer marker already in `/sandbox-runtime` (the
+    sidecar restarted inside a live pod) is left as it is. Single-container
+    mode is unchanged.
+  - Every restart-marker write, on both the pod-local and PVC copies, now
+    logs `restart-reason marker written` (info) or
+    `restart-reason marker write failed` (warn). A failed best-effort PVC
+    write is no longer silent.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed

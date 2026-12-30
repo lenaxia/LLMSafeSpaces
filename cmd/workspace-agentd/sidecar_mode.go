@@ -143,6 +143,12 @@ func runSidecarCommand(_ []string) int {
 		return 1
 	}
 
+	// tsk-dawning-oregano-reprints: /sandbox-runtime (tmpfs, init-fs
+	// materialized) died with the previous pod; re-materialize the
+	// restart-reason marker from its PVC twin before the workspace
+	// container (gated on this sidecar's startup probe) can read it.
+	restoreRestartMarkerAtSidecarBoot(log.Core())
+
 	// Credential boot phase (step-1 migration): bootstrap+materialize
 	// run HERE, before ensureBootAgentConfig and the muxes — the #857
 	// stamp-before-read guarantee rides this sidecar's startup probe.
