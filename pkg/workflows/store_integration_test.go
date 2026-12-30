@@ -694,6 +694,41 @@ func (s *StoreIntegrationSuite) TestUpdateTrigger_ReEnableResetsFailures() {
 	assert.True(s.T(), got2.Enabled)
 }
 
+// TestTriggerDisabledReason_PersistsAndClearsOnReEnable pins migration
+// 000075: a platform disable records its reason, the breaker records
+// consecutive_failures, and re-enabling clears it.
+func (s *StoreIntegrationSuite) TestTriggerDisabledReason_PersistsAndClearsOnReEnable() {
+	ctx := context.Background()
+	triggerID := uuid.New().String()
+	now := time.Now()
+	require.NoError(s.T(), s.store.CreateTrigger(ctx, &TriggerRow{
+		ID: triggerID, OwnerType: "user", OwnerID: "u1",
+		Name: "reason-trigger", Enabled: true, SourceType: "cron",
+		SourceConfig: json.RawMessage(`{}`), AutoDisableAfter: 10,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	got, err := s.store.GetTrigger(ctx, "user", "u1", triggerID)
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), "", got.DisabledReason)
+
+	require.NoError(s.T(), s.store.DisableTriggerWithReason(ctx, triggerID, DisabledReasonDestinationNotFound))
+	got, err = s.store.GetTriggerByID(ctx, triggerID)
+	require.NoError(s.T(), err)
+	assert.False(s.T(), got.Enabled)
+	assert.Equal(s.T(), DisabledReasonDestinationNotFound, got.DisabledReason)
+
+	enabledTrue := true
+	updated, err := s.store.UpdateTrigger(ctx, "user", "u1", triggerID, &TriggerUpdate{Enabled: &enabledTrue})
+	require.NoError(s.T(), err)
+	assert.True(s.T(), updated.Enabled)
+	assert.Equal(s.T(), "", updated.DisabledReason, "re-enabling must clear disabled_reason")
+
+	require.NoError(s.T(), s.store.DisableTrigger(ctx, triggerID))
+	got, err = s.store.GetTrigger(ctx, "user", "u1", triggerID)
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), DisabledReasonConsecutiveFailures, got.DisabledReason)
+}
+
 // TestUpdateTrigger_EnableStaysTrue_DoesNotReset verifies that updating an
 // already-enabled trigger does NOT reset the failure counter. The CASE clause
 // only fires on the enabled=false→true transition.

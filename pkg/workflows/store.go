@@ -117,7 +117,18 @@ type TriggerRow struct {
 	NextFireAt          *time.Time
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
+	// DisabledReason says why the PLATFORM disabled the trigger
+	// (migration 000075): one of the DisabledReason* constants. "" when
+	// enabled or owner-disabled; re-enabling clears it.
+	DisabledReason string
 }
+
+// Platform disable reasons (triggers.disabled_reason).
+const (
+	DisabledReasonConsecutiveFailures = "consecutive_failures"
+	DisabledReasonDestinationNotFound = "destination_not_found"
+	DisabledReasonWorkspaceNotFound   = "workspace_not_found"
+)
 
 // WebhookRow is the DB row shape for webhooks. SecretCipher is the encrypted
 // HMAC secret (crypto envelope); callers must decrypt before verifying signatures.
@@ -393,7 +404,8 @@ const triggerSelectColumns = `id, owner_type, owner_id, name, description, enabl
 	workspace_id, workflow_id, input, input_from, prompt, agent, script_path, script_args, script_env,
 	script_language, script_handler,
 	memory_mode, memory_max_runs, capture_mode, preserve_session,
-	consecutive_failures, auto_disable_after, last_fired_at, next_fire_at, created_at, updated_at`
+	consecutive_failures, auto_disable_after, last_fired_at, next_fire_at, created_at, updated_at,
+	COALESCE(disabled_reason, '') AS disabled_reason`
 
 func (s *Store) CreateTrigger(ctx context.Context, row *TriggerRow) error {
 	_, err := s.pool.Exec(ctx, `
@@ -472,6 +484,10 @@ func (s *Store) UpdateTrigger(ctx context.Context, ownerType, ownerID, triggerID
 		        WHEN COALESCE($6, enabled) = true AND enabled = false THEN 0
 		        ELSE consecutive_failures
 		    END,
+		    disabled_reason = CASE
+		        WHEN COALESCE($6, enabled) = true THEN NULL
+		        ELSE disabled_reason
+		    END,
 		    source_config = CASE WHEN $7::jsonb IS NOT NULL THEN $7 ELSE source_config END,
 		    workspace_id = CASE WHEN $8::text IS NULL THEN workspace_id ELSE NULLIF($8, '')::uuid END,
 		    workflow_id = CASE WHEN $9::text IS NULL THEN workflow_id ELSE NULLIF($9, '')::uuid END,
@@ -512,7 +528,7 @@ func (s *Store) UpdateTrigger(ctx context.Context, ownerType, ownerID, triggerID
 		&row.ScriptLanguage, &row.ScriptHandler,
 		&row.MemoryMode, &row.MemoryMaxRuns, &row.CaptureMode, &row.PreserveSession,
 		&row.ConsecutiveFailures, &row.AutoDisableAfter, &row.LastFiredAt, &row.NextFireAt,
-		&row.CreatedAt, &row.UpdatedAt,
+		&row.CreatedAt, &row.UpdatedAt, &row.DisabledReason,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -993,9 +1009,18 @@ func (s *Store) ResetTriggerFailures(ctx context.Context, triggerID string) erro
 	return err
 }
 
-// DisableTrigger sets enabled=false (called when the circuit breaker trips).
+// DisableTrigger sets enabled=false (called when the circuit breaker
+// trips), recording disabled_reason=consecutive_failures.
 func (s *Store) DisableTrigger(ctx context.Context, triggerID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE triggers SET enabled = false, updated_at = now() WHERE id = $1`, triggerID)
+	return s.DisableTriggerWithReason(ctx, triggerID, DisabledReasonConsecutiveFailures)
+}
+
+// DisableTriggerWithReason sets enabled=false and records why the
+// platform disabled it (shown to the owner; cleared on re-enable).
+func (s *Store) DisableTriggerWithReason(ctx context.Context, triggerID, reason string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE triggers SET enabled = false, disabled_reason = NULLIF($2, ''), updated_at = now() WHERE id = $1`,
+		triggerID, reason)
 	return err
 }
 
@@ -1144,7 +1169,7 @@ func scanTriggerRow(row pgx.Row) (*TriggerRow, error) {
 		&r.ScriptLanguage, &r.ScriptHandler,
 		&r.MemoryMode, &r.MemoryMaxRuns, &r.CaptureMode, &r.PreserveSession,
 		&r.ConsecutiveFailures, &r.AutoDisableAfter, &r.LastFiredAt, &r.NextFireAt,
-		&r.CreatedAt, &r.UpdatedAt,
+		&r.CreatedAt, &r.UpdatedAt, &r.DisabledReason,
 	)
 	if err != nil {
 		return nil, err

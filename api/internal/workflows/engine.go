@@ -116,6 +116,10 @@ type SchedulerStore interface {
 	IncrementTriggerFailures(ctx context.Context, triggerID string) (int, error)
 	ResetTriggerFailures(ctx context.Context, triggerID string) error
 	DisableTrigger(ctx context.Context, triggerID string) error
+	// DisableTriggerWithReason disarms a trigger that can never succeed
+	// (a gate send's permanent destination failure, a gone workspace),
+	// recording the disabledReason the owner sees.
+	DisableTriggerWithReason(ctx context.Context, triggerID, reason string) error
 	RecordSessionOrigin(ctx context.Context, row *wf.SessionOriginRow) error
 	// DeleteSessionOrigin removes a session's origin row (#1882: the
 	// ephemeral carrier's mark is written before the delete effects and
@@ -1009,6 +1013,13 @@ type Scheduler struct {
 	// Settings supplies workflows.workspaceActivationTimeoutSec, read
 	// per routine fire. Nil → 120s.
 	Settings EngineSettings
+	// GateSessions/GateMessenger deliver a gate script's send
+	// (engine_gate_send.go). Nil ⇒ every send fails temporarily
+	// (gate_send_unavailable). GateProbe is the index-lag backstop for a
+	// raw session id with no index row; nil ⇒ such a ref is temporary.
+	GateSessions  GateSessionDirectory
+	GateMessenger GateMessenger
+	GateProbe     GateSessionProber
 }
 
 // SessionIndexWriter is the session-index surface the routine path
@@ -1254,7 +1265,8 @@ func (s *Scheduler) fireRoutineTarget(ctx context.Context, logger Logger, trigge
 // the target_workspace_forbidden reason and the standard failure
 // accounting (auto-disable engages); the workspace is never activated.
 // A missing workspace fails the fire closed too
-// (target_workspace_not_found — routines have no on_missing recovery);
+// (target_workspace_not_found — routines have no on_missing recovery)
+// and disables the trigger (disabledReason workspace_not_found);
 // an infrastructure fault fails the fire closed.
 func (s *Scheduler) authorizeRoutineTarget(ctx context.Context, logger Logger, trigger *wf.TriggerRow, fireID, workspaceID string) bool {
 	if s.TargetAuthz == nil {
@@ -1271,6 +1283,14 @@ func (s *Scheduler) authorizeRoutineTarget(ctx context.Context, logger Logger, t
 		// never execute, so fail closed with an explicit reason.
 		logger.Error(err, "routine refused: target workspace not found", "triggerId", trigger.ID, "fireId", fireID)
 		payload, _ = json.Marshal(map[string]string{"reason": TargetWorkspaceNotFoundReason, "hint": "the trigger's workspace no longer exists; retarget or delete the trigger"})
+		_ = s.Store.UpdateTriggerFireResult(ctx, fireID, payload, "failed")
+		s.accountTriggerFailure(ctx, trigger)
+		// Permanent: the workspace never comes back, so the trigger is
+		// disarmed at once with the reason the owner sees.
+		if derr := s.Store.DisableTriggerWithReason(ctx, trigger.ID, wf.DisabledReasonWorkspaceNotFound); derr != nil {
+			logger.Error(derr, "routine: failed to disable trigger whose workspace is gone", "triggerId", trigger.ID)
+		}
+		return false
 	case isTargetForbidden(err):
 		logger.Error(err, "routine refused: target workspace not accessible to the trigger owner", "triggerId", trigger.ID, "fireId", fireID)
 		payload, _ = json.Marshal(map[string]string{"reason": TargetWorkspaceForbiddenReason, "hint": "the trigger's owner has no access to its workspace; retarget or delete the trigger"})

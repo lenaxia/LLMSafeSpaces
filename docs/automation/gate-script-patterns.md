@@ -138,9 +138,59 @@ destination, the exact URLs/SHAs. Build the whole message in the handler
 where you still have the data; never ask the LLM leg to re-derive or
 "look up" what the gate already observed.
 
+## Pattern 6 — Direct send: message a session with no LLM leg
+
+When the gate already holds the exact text and the exact destination (a
+relay, a notification), skip the LLM leg entirely and let the platform
+deliver it:
+
+```python
+return {"proceed": False, "send": {"to": "crimson-canyon-relays",
+                                   "message": "PR 1985 is APPROVED (head abc123)."}}
+```
+
+The platform posts `message` straight into the target session, like
+`send_message`: the target processes it as its next turn, and a busy target
+queues it. The trigger itself never runs an LLM turn. The delivered text
+starts with a provenance line (`lsp:agent-message-v1`, `fromSession`
+`trigger:<id>`, mode `trigger`) and a line naming the trigger.
+
+Rules:
+
+- `send` is only valid with `"proceed": false`. With `proceed: true` it is
+  a return-schema violation, so the fire fails closed. A gate either fires
+  the prompt or sends, never both.
+- `to` is a session id or short name (phrase) **in the trigger's own
+  workspace**, or `"role:orchestrator"` (the workspace's orchestrator
+  session, resolved at delivery). No other `role:` exists. A trigger can
+  never reach another workspace.
+- `message` is a non-empty string, at most 100 KiB.
+
+Outcomes, in `trigger_fires`:
+
+| Fire | `result.reason` | Trigger |
+|---|---|---|
+| `delivered`, actionResult `{gate: {proceed: false}, send: {to, sessionId, outcome: "delivered"}}` | — | unchanged; failures reset |
+| `failed` | `destination_not_found`: the session was deleted, or the ref never named a session | **disabled at once**, `disabledReason` = the reason |
+| `failed` | `workspace_not_found`: the trigger's workspace is gone | **disabled at once** |
+| `failed` | `orchestrator_pending`: `role:orchestrator` while the orchestrator is unset, being provisioned or being healed | stays enabled; the next fire retries |
+| `failed` | `destination_unresolved`: a lookup or harness probe could not decide | stays enabled |
+| `failed` | `delivery_failed`: the pod was unreachable or the post failed | stays enabled |
+
+A suspended workspace or a failed activation fails the fire before the gate
+runs and leaves the trigger enabled. Temporary failures still count toward
+`autoDisableAfter` like any failed fire. `role:orchestrator` never disables
+a trigger: the role outlives any one session.
+
+`trigger_list` shows `disabledReason` on a trigger the platform disabled:
+`destination_not_found`, `workspace_not_found`, or `consecutive_failures`
+(the auto-disable breaker). Fix the cause (retarget the `send.to`), then
+re-enable with `trigger_update`; re-enabling clears the reason.
+
 ## The canonical worked example — a PR-review watcher
 
-Composes all five patterns: polls a PR's review state anonymously,
+Composes patterns 1–5 (pattern 6 is the simpler alternative when the
+relay text is fixed: return `send` instead of opening the LLM leg): polls a PR's review state anonymously,
 dedups on the observed signature, relays once when the verdict lands,
 quiet on everything transient.
 

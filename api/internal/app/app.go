@@ -897,6 +897,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// PR #2644 finding: the routine fire-time ownership backstop
 			// (cron + webhook drain both converge on executeRoutine).
 			TargetAuthz: svc.Workspace.(*workspace.Service),
+			// tsk-junior-henna-wounds: a gate script's direct send —
+			// resolved in the trigger's workspace (session index,
+			// tombstones, the orchestrator pointer) and delivered over
+			// the board's V1 platform→session path.
+			GateSessions:  &triggerGateDirectory{store: &orchestrator.Store{DB: dbSvc.DB}},
+			GateMessenger: &triggerGateMessenger{sender: newBoardResolvingSender(agentAdapter, boardPhraseLookupFor(secretsPool))},
+			GateProbe:     triggerGateProber(agentAdapter),
 		}
 		// PR #2650: never build the engine with the fire-time
 		// workspace-target ownership backstop unwired — a stored

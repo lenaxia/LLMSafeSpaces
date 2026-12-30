@@ -136,6 +136,17 @@ describe("TriggersPage", () => {
     });
   });
 
+  it("shows the platform disabledReason in the badge and the detail banner", async () => {
+    const gone: Trigger = { ...WEBHOOK_TRIGGER, id: "trig-gone", consecutiveFailures: 1, disabledReason: "destination_not_found" };
+    mockList.mockResolvedValue([gone]);
+    renderPage("/triggers/trig-gone");
+    await waitFor(() => {
+      expect(screen.getByText("disabled: destination not found")).toBeInTheDocument();
+      expect(screen.getByText("Disabled: destination not found")).toBeInTheDocument();
+      expect(screen.getByText(/was deleted or never existed/)).toBeInTheDocument();
+    });
+  });
+
   it("shows consecutive failures count", async () => {
     mockList.mockResolvedValue([WEBHOOK_TRIGGER]);
     renderPage();

@@ -16,6 +16,9 @@ package workflows
 //   - proceed=true fires the prompt with each vars entry substituted
 //     jinja-style ({{key}}) and ALL entries appended as a trailing
 //     metadata block;
+//   - proceed=false with send {to, message} delivers message straight
+//     into the target session (send_message semantics) — still no LLM
+//     call of the trigger's own;
 //   - ANY script failure (transport error, agentd error envelope,
 //     unparseable output, return-schema violation) is fail-closed: the
 //     fire fails, the error lands in the fire audit, no LLM call.
@@ -69,6 +72,31 @@ func ValidateTriggerScript(s *TriggerScript) error {
 	return nil
 }
 
+// MaxGateSendMessageBytes caps a gate's send.message (100 KiB — the
+// size class of a REST session send).
+const MaxGateSendMessageBytes = 100 * 1024
+
+// GateSend is a gate's direct message: the platform delivers Message to
+// the session To names (a session id, a short name, or
+// role:orchestrator — resolved in the trigger's own workspace) with no
+// LLM turn of the trigger's own.
+type GateSend struct {
+	To      string `json:"to"`
+	Message string `json:"message"`
+}
+
+// GateRoleOrchestrator is the send.to target naming the workspace's
+// orchestrator session (resolved at delivery).
+const GateRoleOrchestrator = "role:orchestrator"
+
+// GateResult is a parsed gate return.
+type GateResult struct {
+	Proceed bool
+	Vars    map[string]string
+	// Send is non-nil only with Proceed=false.
+	Send *GateSend
+}
+
 // ParseGateScriptOutput validates a gate handler's returned JSON
 // against the {proceed: bool, vars: {str: str}} schema. Every violation
 // returns an error naming the field, the expected shape, and the rule
@@ -77,6 +105,56 @@ func ValidateTriggerScript(s *TriggerScript) error {
 // or JSON-null vars is treated as "no vars" (proceed-only returns are
 // legal — vars is optional in practice even though proceed is not).
 func ParseGateScriptOutput(raw []byte) (proceed bool, vars map[string]string, err error) {
+	res, err := ParseGateScriptResult(raw)
+	if err != nil {
+		return false, nil, err
+	}
+	return res.Proceed, res.Vars, nil
+}
+
+// ParseGateScriptResult is ParseGateScriptOutput plus the optional send
+// object: {"proceed": false, "send": {"to": <str>, "message": <str>}}.
+// send is only valid with proceed=false (a gate either opens the prompt
+// or messages a session directly, never both); send with proceed=true
+// is a schema violation, so the fire fails closed.
+func ParseGateScriptResult(raw []byte) (GateResult, error) {
+	proceed, vars, err := parseGateProceedVars(raw)
+	if err != nil {
+		return GateResult{}, err
+	}
+	res := GateResult{Proceed: proceed, Vars: vars}
+	var decoded map[string]any
+	_ = json.Unmarshal(raw, &decoded) // already validated as an object
+	rawSend, hasSend := decoded["send"]
+	if !hasSend || rawSend == nil {
+		return res, nil
+	}
+	if proceed {
+		return GateResult{}, errors.New(`gate script output "send" is only valid with "proceed": false (send messages a session directly instead of firing the prompt; return proceed=false to send, or drop send to fire the prompt)`)
+	}
+	sendObj, isMap := rawSend.(map[string]any)
+	if !isMap {
+		return GateResult{}, errors.New(`gate script output field "send" must be an object {"to": <session id | short name | "role:orchestrator">, "message": <str>}`)
+	}
+	to, _ := sendObj["to"].(string)
+	if strings.TrimSpace(to) == "" {
+		return GateResult{}, errors.New(`gate script output "send.to" must be a non-empty string: a session id or short name in the trigger's workspace, or "role:orchestrator"`)
+	}
+	if strings.HasPrefix(strings.TrimSpace(to), "role:") && strings.TrimSpace(to) != GateRoleOrchestrator {
+		return GateResult{}, fmt.Errorf(`gate script output "send.to" %q names an unknown role (the only role target is %q)`, to, GateRoleOrchestrator)
+	}
+	msg, _ := sendObj["message"].(string)
+	if strings.TrimSpace(msg) == "" {
+		return GateResult{}, errors.New(`gate script output "send.message" must be a non-empty string (the text delivered to the target session)`)
+	}
+	if len(msg) > MaxGateSendMessageBytes {
+		return GateResult{}, fmt.Errorf(`gate script output "send.message" exceeds the %s cap`, humanBytesCap(MaxGateSendMessageBytes))
+	}
+	res.Send = &GateSend{To: strings.TrimSpace(to), Message: msg}
+	return res, nil
+}
+
+func parseGateProceedVars(raw []byte) (proceed bool, vars map[string]string, err error) {
 	var probe any
 	if uerr := json.Unmarshal(raw, &probe); uerr != nil {
 		return false, nil, fmt.Errorf("gate script output is not valid JSON (the handler must return {\"proceed\": <bool>, \"vars\": {<str>: <str>}}): %w", uerr)

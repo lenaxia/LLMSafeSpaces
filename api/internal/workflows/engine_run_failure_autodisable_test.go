@@ -68,6 +68,10 @@ func (m *mockStore) DisableTrigger(_ context.Context, triggerID string) error {
 	return nil
 }
 
+func (m *mockStore) DisableTriggerWithReason(ctx context.Context, triggerID, _ string) error {
+	return m.DisableTrigger(ctx, triggerID)
+}
+
 // --- 1. the table: every run-failure error class disarms at threshold ---
 
 type failRunRow struct {

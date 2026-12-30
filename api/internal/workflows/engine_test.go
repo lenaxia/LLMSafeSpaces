@@ -650,6 +650,8 @@ type mockSchedulerStore struct {
 	// survive for the #1901 reap net to admit).
 	failOriginDeletes bool
 	overridePending   []*wf.TriggerFireRow
+	// disabledReasons captures DisableTriggerWithReason writes.
+	disabledReasons map[string]string
 }
 
 func newMockSchedulerStore() *mockSchedulerStore {
@@ -817,6 +819,17 @@ func (m *mockSchedulerStore) IncrementTriggerFailures(_ context.Context, trigger
 
 func (m *mockSchedulerStore) DisableTrigger(_ context.Context, triggerID string) error {
 	m.disabled[triggerID] = true
+	return nil
+}
+
+func (m *mockSchedulerStore) DisableTriggerWithReason(_ context.Context, triggerID, reason string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.disabled[triggerID] = true
+	if m.disabledReasons == nil {
+		m.disabledReasons = make(map[string]string)
+	}
+	m.disabledReasons[triggerID] = reason
 	return nil
 }
 

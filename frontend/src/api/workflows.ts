@@ -99,6 +99,13 @@ export interface Trigger {
   nextFireAt?: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Why the PLATFORM disabled the trigger: "destination_not_found" /
+   * "workspace_not_found" (a gate send's destination is permanently gone)
+   * or "consecutive_failures" (the auto-disable breaker). Absent when
+   * enabled or owner-disabled; re-enabling clears it.
+   */
+  disabledReason?: string;
 }
 
 export interface TriggerFire {

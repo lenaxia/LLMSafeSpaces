@@ -88,7 +88,9 @@ export function TriggersPage() {
                   <span className="truncate text-sm font-medium">{trig.name}</span>
                 </div>
                 {!trig.enabled && (
-                  <Badge variant="destructive" className="text-[10px]">disabled</Badge>
+                  <Badge variant="destructive" className="text-[10px]" title={disabledReasonText(trig.disabledReason)}>
+                    {trig.disabledReason ? `disabled: ${disabledReasonLabel(trig.disabledReason)}` : "disabled"}
+                  </Badge>
                 )}
               </div>
               {trig.sourceType === "cron" && trig.enabled && trig.nextFireAt && (
@@ -177,6 +179,25 @@ export function TriggersPage() {
       {confirmDialog}
     </div>
   );
+}
+
+// Trigger.disabledReason: why the platform disabled a trigger.
+function disabledReasonLabel(reason?: string): string {
+  switch (reason) {
+    case "destination_not_found": return "destination not found";
+    case "workspace_not_found": return "workspace not found";
+    case "consecutive_failures": return "too many failures";
+    default: return reason ?? "";
+  }
+}
+
+function disabledReasonText(reason?: string): string | undefined {
+  switch (reason) {
+    case "destination_not_found": return "The session the gate script sends to was deleted or never existed.";
+    case "workspace_not_found": return "The trigger's workspace no longer exists.";
+    case "consecutive_failures": return "Auto-disabled after consecutive failed fires.";
+    default: return reason || undefined;
+  }
 }
 
 function parseScriptEnvText(text: string): Record<string, string> | undefined {
@@ -672,7 +693,11 @@ function TriggerEditor({ trigger, workflows, onUpdate, onDelete, onRunWorkflow }
   const targetWorkflowId = trigger.workflowId || "";
   const targetWorkflow = workflows.find((w) => w.id === targetWorkflowId);
   const targetWorkspace = (workspaces?.items || []).find((ws) => ws.id === trigger.workspaceId);
-  const isAutoDisabled = trigger.consecutiveFailures >= trigger.autoDisableAfter && !trigger.enabled;
+  const isAutoDisabled = !trigger.enabled && (
+    trigger.disabledReason === "consecutive_failures" ||
+    (!trigger.disabledReason && trigger.consecutiveFailures >= trigger.autoDisableAfter)
+  );
+  const isDestinationDisabled = !trigger.enabled && !!trigger.disabledReason && trigger.disabledReason !== "consecutive_failures";
   const isCron = trigger.sourceType === "cron";
 
   const cronConfig = rawMode
@@ -751,6 +776,16 @@ function TriggerEditor({ trigger, workflows, onUpdate, onDelete, onRunWorkflow }
           <div className="text-sm">
             <span className="font-medium text-yellow-500">Auto-disabled</span> after {trigger.consecutiveFailures} consecutive failures.
             Fix the workflow and re-enable to resume.
+          </div>
+        </div>
+      )}
+
+      {isDestinationDisabled && (
+        <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+          <div className="text-sm">
+            <span className="font-medium text-destructive">Disabled: {disabledReasonLabel(trigger.disabledReason)}</span>.{" "}
+            {disabledReasonText(trigger.disabledReason)} Fix the gate script&apos;s send target and re-enable to resume.
           </div>
         </div>
       )}

@@ -125,6 +125,57 @@ func TestParseGateScriptOutput_VarsOverSizeCap(t *testing.T) {
 	}
 }
 
+// --- ParseGateScriptResult: send (tsk-junior-henna-wounds) ---
+
+func TestParseGateScriptResult_SendValid(t *testing.T) {
+	res, err := ParseGateScriptResult(json.RawMessage(`{"proceed":false,"send":{"to":" role:orchestrator ","message":"build red"}}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Proceed || res.Send == nil || res.Send.To != GateRoleOrchestrator || res.Send.Message != "build red" {
+		t.Fatalf("expected a trimmed send to role:orchestrator, got %+v", res)
+	}
+}
+
+func TestParseGateScriptResult_NoSend(t *testing.T) {
+	for _, raw := range []string{`{"proceed":false}`, `{"proceed":false,"send":null}`, `{"proceed":true,"vars":{"a":"b"}}`} {
+		res, err := ParseGateScriptResult(json.RawMessage(raw))
+		if err != nil || res.Send != nil {
+			t.Fatalf("%s: expected no send and no error, got %+v / %v", raw, res, err)
+		}
+	}
+}
+
+func TestParseGateScriptResult_SendInvalid(t *testing.T) {
+	cases := map[string]string{
+		`{"proceed":false,"send":{"message":"hi"}}`:                  "send.to",
+		`{"proceed":false,"send":{"to":"","message":"hi"}}`:          "send.to",
+		`{"proceed":false,"send":{"to":7,"message":"hi"}}`:           "send.to",
+		`{"proceed":false,"send":{"to":"ses_1"}}`:                    "send.message",
+		`{"proceed":false,"send":{"to":"ses_1","message":"  "}}`:     "send.message",
+		`{"proceed":false,"send":"ses_1"}`:                           `"send" must be an object`,
+		`{"proceed":false,"send":{"to":"role:boss","message":"hi"}}`: "unknown role",
+		`{"proceed":true,"send":{"to":"ses_1","message":"hi"}}`:      `only valid with "proceed": false`,
+	}
+	for raw, want := range cases {
+		if _, err := ParseGateScriptResult(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected error containing %q, got %v", raw, want, err)
+		}
+	}
+	// The legacy two-value parser enforces the same send contract.
+	if _, _, err := ParseGateScriptOutput(json.RawMessage(`{"proceed":true,"send":{"to":"a","message":"b"}}`)); err == nil {
+		t.Error("ParseGateScriptOutput must reject send with proceed=true")
+	}
+}
+
+func TestParseGateScriptResult_SendOverSizeCap(t *testing.T) {
+	big := strings.Repeat("x", MaxGateSendMessageBytes+1)
+	_, err := ParseGateScriptResult(json.RawMessage(`{"proceed":false,"send":{"to":"ses_1","message":"` + big + `"}}`))
+	if err == nil || !strings.Contains(err.Error(), "100 KiB") {
+		t.Fatalf("expected size-cap error, got %v", err)
+	}
+}
+
 // --- SubstitutePromptVars (#1812) ---
 
 func TestSubstitutePromptVars_LiteralTokens(t *testing.T) {
