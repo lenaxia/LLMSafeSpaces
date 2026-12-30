@@ -22,6 +22,11 @@ NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_RequeueNeverRepicked  SprintBoard          RequeuedEventuallyRepicked
+NEG_NoRecoveryCap             WorkspaceLifecycle   RecoveryBounded
+NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
+NEG_SuspendDeletesPVC         WorkspaceLifecycle   SuspendPreservesPVC
+NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
+NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
 NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
