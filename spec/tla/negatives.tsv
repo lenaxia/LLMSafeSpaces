@@ -21,5 +21,8 @@ NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
 NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
