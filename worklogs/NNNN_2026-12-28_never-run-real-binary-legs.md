@@ -20,6 +20,26 @@ Give the real-opencode `//go:build integration` tests that no workflow `go test 
 
 - The V1-wire step uses `-skip` for `TestLoopbackL2_BusyMessageDeliversAtBoundary` and `TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts`. On 1.18.35 both fail with "turn one never completed", 2 of 2 attempts (run 52328153011, jobs 161882811921 and 161957548131), while the other 7 L2 tests pass. They passed on 1.18.10 and 1.18.15. A real-binary behaviour finding is not something a coverage PR should hide or "fix" in the test, so it is tracked in #2679 and the S6 guard (#2668) allowlists the two tests with that reference.
 
+## Follow-up: the `TestIntegration1732_RollClassifiedLossAutoResumes` 25m hang (tsk-slick-moonlight-mows)
+Both CI attempts (run 52459836742) hung in this row until the 25m package timeout. The `Failed to drain Session … stream ended without finish_reason` lines just before it come from the 2.x `TestIntegrationV2_*` rows, which passed: that is the 2.x binary's expected classification of a severed stream. The #1732 rows run on the 1.18.35 floor.
+
+**Root cause: the test rig, not the product.** Reproduced locally on 1.18.35 (arm64) with a wire tap:
+- The cut turn ends `finish: "unknown"` after the binary's one internal retry, and the supervisor fires its single re-prompt about 40ms later. That is the #1732 contract holding.
+- V1's `POST /session/:id/message` answers only when the session loop goes idle. The re-prompt joins the same loop, so the user's POST returns after the resumed turn, not after the cut one.
+- The rig called that POST synchronously (`turn_resume_1732_integration_test.go:176`, the old `prompt("say something")` with `http.Client{Timeout: 0}` at :167) and healed the provider only after it returned (:181-183). The resume was cut forever and the POST never answered. That is a deadlock inside the test. Its own timing comment ("healed the moment the FIRST cut is served") described a contract the code never implemented.
+
+**Fix (test only):**
+- The mock heals on the first request that carries `TurnResumeText`: the roll is over by the time the supervisor re-prompts.
+- The user's send runs in the background and is awaited at the end.
+- Every HTTP call in both #1732 rows rides a 2-minute `test1732Budget` context.
+- The abort row's handler now records request bodies. Its "never auto-resumes" assertion read `mock.requests()`, which nothing populated, so that check could not fail.
+- The CI step's package timeout drops from 1500s to 600s.
+
+**Evidence (local, 1.18.35):**
+- Both rows PASS (5.9s and 6.8s).
+- Mutation, supervisor unwired: the row goes red in 40s ("never auto-resumed").
+- Mutation, heal removed: the row goes red in 41s, not 25m.
+
 ## Blockers
 None for this PR. #2679 tracks the 1.18.35 boundary-delivery failure.
 

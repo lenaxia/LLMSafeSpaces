@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The #1732 roll-classified-loss integration row
+  (`TestIntegration1732_RollClassifiedLossAutoResumes`, now run on every PR
+  by the origin-plugin-pin job) no longer deadlocks against the 1.18.35
+  floor. The rig blocked on V1's synchronous message POST, which answers
+  only after the supervisor's resumed turn, and healed the cut provider
+  only after that POST returned. The resume was cut forever and CI hung for
+  25 minutes. The mock now heals on the resume's own request, and both
+  #1732 rows run under a 2-minute per-test budget. The abort row's
+  "never auto-resumes" assertion now reads the request bodies it checks.
+  This was a test-only defect; the auto-resume itself behaved correctly on
+  both the V1 floor and the 2.x pin.
+
 ## [0.44.81] - 2026-12-29
 
 ### Fixed

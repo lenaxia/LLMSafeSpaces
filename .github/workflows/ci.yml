@@ -968,7 +968,7 @@ jobs:
       - name: "Run the V1-wire loopback L2 + endpoint-shape + #1732 auto-resume legs (real opencode, frozen V1 floor)"
         run: |
           OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestLoopbackL2_|TestOpencode_' -skip 'TestLoopbackL2_BusyMessageDeliversAtBoundary|TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts' ./pkg/agent/opencode/
-          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegration1732_' ./cmd/workspace-agentd/
+          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestIntegration1732_' ./cmd/workspace-agentd/
 
       # The opencode `mcp list` e2e for the platform's MCP config shapes
       # (HTTP, SSE, local stdio) rides the V1 floor too. At the 2.x pin
