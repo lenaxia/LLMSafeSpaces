@@ -20,6 +20,7 @@
 #                 Omitted = the MC_<Model> convention.
 #
 # Expected-violation configs (NEG_*.cfg) are NOT rows here: see spec/tla/negatives.tsv.
+# Per-config wall-clock budgets (default 600 s) are NOT a column here: see spec/tla/timeouts.tsv.
 #
 # model                     distinct  max_distinct  max_prunes  [module]
 MC_SprintBoard              474765    620000        660000

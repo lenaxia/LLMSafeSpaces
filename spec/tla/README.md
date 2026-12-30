@@ -106,6 +106,62 @@ machine-checked in CI:
   `CONSTRAINT`, and the pinned property listed in the cfg). `Buggy_*.cfg`
   files stay outside the lane (hand-run, one invariant at a time).
 
+### Per-model budgets and workers
+
+Every TLC run is wrapped in `timeout <budget>`. A run that exceeds its budget
+exits 124 and fails the lane (`WALL-CLOCK BUDGET EXCEEDED: <config> ran past
+its N s budget`). The budget is a wall-clock guard only. The state-space
+checks (`distinct`, `max_distinct`, `max_prunes`) are the same under any
+budget.
+
+- **Default: 600 s** (`TLA_MODEL_TIMEOUT_SECS`). A config without a row in
+  `spec/tla/timeouts.tsv` runs under it.
+- **Per-config override:** a `timeouts.tsv` row (`config timeout_secs`) sets
+  one config's budget, for `MC_*.cfg` and `NEG_*.cfg` alike. The env var only
+  changes the default; a row always wins. The table is validated before any
+  model runs: positive integers, two columns, no duplicates, no rows for
+  configs that do not exist. The current overrides:
+
+  | Config | Budget | Why |
+  |---|---|---|
+  | `MC_SprintBoard` | 1800 s | The largest model, and it is still growing: 474,765 distinct took 343 s on one CI worker; #2689 took it to 633,005 (536 s); #2716's reap split takes it past 1,000,000 |
+
+- **The CI job's `timeout-minutes` (60)** covers the largest budget plus the
+  rest of the lane (about 7 min on the 4-core runner). Otherwise a model
+  inside its budget could be killed by the job timeout, which has no
+  per-model message. `TestTimeoutsTSV_JobTimeoutCoversLargestBudget` pins
+  `timeout-minutes × 60 ≥ largest budget + 600`. Raise the job timeout in the
+  same PR as a budget.
+
+**Workers.** `MC_*.cfg` runs pass `-workers $TLA_WORKERS` (default `auto`,
+one TLC worker per core; the GitHub runner has 4). `NEG_*.cfg` runs always
+use `-workers 1`. TLC stops at the first violation it reaches, and a NEG
+config checks several properties. With N workers, which violating state is
+reached first is a race, so "exactly the pinned property" could flip between
+runs. The NEG runs are short anyway (the longest is about 45 s).
+
+Multiple workers keep the lane's exact pins exact. Distinct and generated
+counts are properties of the explored graph, not of the thread schedule.
+Verified 2026-12-30, `-workers 1` against `-workers 4`, same jar, same configs:
+
+| Config | `-workers 1` | `-workers 4` |
+|---|---|---|
+| `MC_SprintBoard` (main) | 474,765 distinct / 3,106,510 generated | identical |
+| `MC_SprintBoard` (#2716 resolved WIP, the procGone/sessDeleted split) | 1,081,143 distinct / 7,554,769 generated, 1,215 s (partly sharing the pod's 4 cores) | identical, 431 s on an idle 4-core pod |
+| all other 12 `MC_*.cfg` (incl. the liveness configs) | the `models.tsv` counts | identical (full lane: LANE PASS) |
+
+One number is not exact under N workers: the `StateConstraint` coverage
+counters (`fires:evals`, the prune check's input). Under N workers they
+depend on the thread schedule and move by a few hundredths of a percent, in
+either direction (single-worker runs reproduce CI's numbers exactly). In the
+verification above, SprintBoard's prune count read 329,100 with 1 worker and
+328,956 with 4 (−144, −0.04%), and #2716's WIP read 680,526 and 680,433;
+SessionPropagation read 73,109 and 73,106;
+every other model's prune count was unchanged. The prune check is an upper
+bound with about 2× headroom (SprintBoard's allowance is 660,000), not a
+pin, so a deviation that size cannot change its verdict. To reproduce the
+exact single-worker coverage numbers, run with `TLA_WORKERS=1`.
+
 
 ### The checker jar (vendored, immutable)
 
@@ -1173,7 +1229,7 @@ one module both proves the design and reproduces the bugs it removes.
 **`FaultyProvider = TRUE` in every lane config**: the proofs do not assume an
 honest provider (pinned by `TestImageBuildLifecycle_ProofsAssumeAFaultyProvider`).
 
-### What the lane checks (TLC-complete, tla2tools v1.8.0, 1 worker)
+### What the lane checks (TLC-complete, tla2tools v1.8.0)
 
 | Config | Shape | Builds | Checks | Distinct | `max_distinct` | Prunes |
 |---|---|---|---|---|---|---|
@@ -1211,9 +1267,9 @@ save request finishes its dispatch. Callbacks get **no** fairness and may be
 lost forever.
 
 **The Push safety trim (`MaxCrashes = 0`).** With `MaxCrashes = 1` the Push
-safety config is 3,013,762 distinct (~3.3 min on 1 worker locally; the lane
-runs TLC single-worker under a 600 s per-model guard, and CI runners are
-slower). With 0 it is 1,088,218 (~75 s). Nothing is lost: a crash's only
+safety config is 3,013,762 distinct (~3.3 min on 1 worker locally; when the
+trim was made the lane ran TLC single-worker under a 600 s per-model guard,
+and CI runners are slower — see "Per-model budgets and workers"). With 0 it is 1,088,218 (~75 s). Nothing is lost: a crash's only
 effect on the core is to abandon uncommitted dispatches, which `Abandon`
 already reaches build by build (with `stop = FALSE`), and callbacks persist
 across it (`Deliver` needs `up`; `msgs` is untouched). The crash
