@@ -138,4 +138,4 @@ The gitleaks and repolint pre-commit hooks passed on every commit.
 ## Files Modified
 
 - `design/0082_2026-12-29_board-admission-hierarchy.md` (new)
-- `worklogs/NNNN_2026-12-29_board-admission-hierarchy-design.md` (new; this file)
+- `worklogs/1582_2026-12-29_board-admission-hierarchy-design.md` (new; this file)
