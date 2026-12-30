@@ -65,7 +65,11 @@ package board
 // held while its assignee session still exists in the session index —
 // an event-waiter has no running process by design, live or after a pod
 // refresh, and the event wake resumes it by prompting the session — and
-// reaped once that session is gone. The
+// reaped once that session is gone. When the index row outlives the
+// harness session, the wake's provably-dead verdict (a session_index
+// miss or a harness not-found) clears the wait (dead_subscriber.go,
+// wait_cleared {cleared: subscriber_dead}) so the chain check reaps the
+// claim on its next sweep instead of this bound ending it. The
 // wait's exits are unchanged: any worker-anchored advance clears it
 // (stage.go), and the next lapse after a clear takes the ordinary
 // ladder.
