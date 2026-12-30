@@ -1910,6 +1910,27 @@ monitoring:
     agentdPodMonitor:
       enabled: true
 
+  # VictoriaMetrics-native scrape of the API /metrics (design 0082 S1):
+  # a VMServiceScrape (operator.victoriametrics.com/v1beta1) for clusters
+  # whose vmagent runs without the monitoring.coreos.com CRDs, where the
+  # ServiceMonitor above cannot be applied or converted. INDEPENDENT of
+  # monitoring.enabled. Mutually exclusive with the API ServiceMonitor
+  # (the chart fails the render when both are on: a double scrape).
+  # Without one of the two, no llmsafespaces_board_* metric (or any other
+  # API metric) reaches the TSDB.
+  vmServiceScrape:
+    api:
+      enabled: false
+      # Namespace for the VMServiceScrape. Defaults to the release namespace.
+      namespace: ""
+      interval: 30s
+      scrapeTimeout: 10s
+      # Additional labels (e.g. to match a vmagent serviceScrapeSelector).
+      labels: {}
+      # Same contract as serviceMonitors.api.bearerTokenSecret
+      # ({name, key}) when LLMSAFESPACES_METRICS_TOKEN is set.
+      bearerTokenSecret: {}
+
 # ============================================================================
 # Turnstile — Cloudflare CAPTCHA for /register (US-63.x).
 # ============================================================================

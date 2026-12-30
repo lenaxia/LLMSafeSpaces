@@ -353,6 +353,7 @@ type modelBatch struct {
 	decoded      bool               // the project-level decode happened
 	epicModels   map[string]*string // epicID → the epic's own override (presence = resolved; nil value = resolved-empty or failed)
 	epicStatuses map[string]string  // epicID → epics.status for the waiting-gate read ("" = read failed)
+	waiting      *waitingCensus     // the waiting_reasons capacity reads (lazy, once per key per call)
 }
 
 // epicStatus reads one epic's status ONCE per call (a list's distinct

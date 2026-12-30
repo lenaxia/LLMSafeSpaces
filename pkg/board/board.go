@@ -382,6 +382,11 @@ type EngineConfig struct {
 	// keys on the wait_declared audit row's timestamp. Default 24h
 	// (EventWaitMaxDefault); <=0 clamps to the default at use.
 	EventWaitMax time.Duration
+	// ReadyStarvedAfter is N in llmsafespaces_board_ready_starved_stories
+	// (design 0082 §4.8): a ready story waiting longer than this while
+	// its own project has free slots counts as starved. Read-only
+	// observability; <=0 clamps to DefaultReadyStarvedAfter (15m).
+	ReadyStarvedAfter time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747

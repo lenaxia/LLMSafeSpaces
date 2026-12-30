@@ -870,3 +870,46 @@ tests:
             exp_annotations:
               summary: "Fail-closed relay batches (zero LLM credentials delivered)"
               description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector."
+
+  # ── Design 0082 S1: LLMSafeSpacesBoardReadyStoryStarved ──────────────
+  # The 2026-12-29 incident replay. The input series below IS the PG
+  # replay's output: pkg/board TestPin_0082S1_IncidentReplay_StarvationAlert
+  # drives the incident's state through real sweeps minute by minute,
+  # samples llmsafespaces_board_ready_starved_stories, and asserts its
+  # series equals the values on the line marked `0082-incident-replay`
+  # (keep the marker and the values in step). The story became ready at
+  # 0m; the gauge turns 1 at N = 15m; the alert fires at N + 5m = 20m.
+  # Two replicas report the same census: one alert (max by workspace).
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_ready_starved_stories{job="test-release-llmsafespaces-api",workspace="ws-incident",instance="a"}'
+        values: '0x14 1x9' # 0082-incident-replay
+      - series: 'llmsafespaces_board_ready_starved_stories{job="test-release-llmsafespaces-api",workspace="ws-incident",instance="b"}'
+        values: '0x14 1x9'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LLMSafeSpacesBoardReadyStoryStarved
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: LLMSafeSpacesBoardReadyStoryStarved
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LLMSafeSpacesBoardReadyStoryStarved
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: board
+              workspace: ws-incident
+            exp_annotations:
+              summary: "Board stories ready but starved while their project has free slots"
+              description: '1 ready board story(ies) targeting workspace ws-incident have waited longer than 15m while their own project has free worker slots: a cap outside the project (the per-owner or per-instance claim cap, the workspace fleet, the memory guard) is holding the seat. The story''s waiting_reasons (board_read / GET .../tasks/:id) name every blocking gate and who holds the seats; llmsafespaces_board_claims_in_flight breaks the live claims down by owner, workspace and project.'
+
+  # No starved story: must NOT fire.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_ready_starved_stories{job="test-release-llmsafespaces-api",workspace="ws-ok"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LLMSafeSpacesBoardReadyStoryStarved
+        exp_alerts: []

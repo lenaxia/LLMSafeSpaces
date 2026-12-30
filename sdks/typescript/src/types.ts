@@ -674,6 +674,10 @@ export interface BoardTask {
   waiting_on?: string;
   /** The numbers or state behind waiting_on (2026-12-28). */
   waiting_detail?: string;
+  /** Design 0082 §4.8: EVERY gate blocking a ready-shaped backlog row,
+   * holders named ("owner at 12/12: 091fa3f6 ×11, aacdc929 ×1 (…)");
+   * waiting_on keeps its single first-match value. */
+  waiting_reasons?: { code: string; detail?: string }[];
   backpressure?: string;
   pending_origin?: string | null;
   /** 000052: the live lease-nudge sentinel's id — set while a nudge
