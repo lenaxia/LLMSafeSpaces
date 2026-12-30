@@ -300,6 +300,16 @@ type V2Message struct {
 	Cost    float64           `json:"cost,omitempty"`
 	Tokens  *V2Tokens         `json:"tokens,omitempty"`
 
+	// Error is the assistant message's own failure record, when the
+	// harness wrote one (live-probed 2026-12-27 on 2.5.1:
+	// {"type":"aborted","message":"Step interrupted"} on an aborted step,
+	// {"type":"provider.auth","message":"Missing auth credential: value"}
+	// on a provider failure). translateV2Message maps it onto the
+	// contract error, so an aborted step reads as an abort and a provider
+	// failure carries its verbatim reason instead of the canonical
+	// zero-part one.
+	Error *V2MessageError `json:"error,omitempty"`
+
 	// idle items carry the turn-end outcome ("succeeded" | "failed" |
 	// "interrupted"); compaction items carry their own type field.
 	Outcome string `json:"outcome,omitempty"`
@@ -312,6 +322,16 @@ type V2Message struct {
 	Reason  string `json:"reason,omitempty"`
 	Summary string `json:"summary,omitempty"`
 }
+
+// V2MessageError is a V2 assistant message's failure record.
+type V2MessageError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// V2ErrorTypeAborted is the V2 store's error type for an interrupted
+// (aborted) step — a user or client abort, never a provider failure.
+const V2ErrorTypeAborted = "aborted"
 
 // V2ModelInMessage is the model attribution on a V2 assistant message.
 type V2ModelInMessage struct {
@@ -372,6 +392,12 @@ type V2ToolState struct {
 		Text string `json:"text"`
 	} `json:"content,omitempty"`
 	Structured json.RawMessage `json:"structured,omitempty"`
+	// Error is the failed tool's own record (live-probed 2026-12-27 on
+	// 2.5.1: {"type":"tool.execution","message":"…Command interrupted by
+	// the user…"} / {"type":"aborted","message":"Tool execution
+	// interrupted"}); carried onto session.ToolState.Error (design 0081
+	// §3B field-loss audit — it was dropped).
+	Error *V2MessageError `json:"error,omitempty"`
 	// Time is the state-level time anchor. NO pinned V2 wire emits it
 	// (both pins place time at the part level); it stays readable so
 	// a future wire that nests it still maps — with the part-level

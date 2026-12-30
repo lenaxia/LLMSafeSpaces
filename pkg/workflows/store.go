@@ -715,9 +715,10 @@ func (s *Store) ClaimQueuedRuns(ctx context.Context, limit int) ([]*WorkflowRunR
 	return scanWorkflowRunRows(rows)
 }
 
-// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped — run
-// IDs are unguessable UUIDs and the caller has already authorized via the
-// workflow's owner scope.
+// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped:
+// callers serving a user request MUST authorize the run's workflow owner
+// before returning or mutating it (handlers.WorkflowsHandler.authorizeRun
+// for /me/runs/:runId). A run id is not a credential.
 func (s *Store) GetWorkflowRun(ctx context.Context, runID string) (*WorkflowRunRow, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
@@ -998,6 +999,11 @@ func (s *Store) DisableTrigger(ctx context.Context, triggerID string) error {
 	return err
 }
 
+// tickNotFiredResult is the action_result of the skipped row
+// ClaimDueCronTriggers writes for a previous tick that was claimed but never
+// recorded a fire (audit L3).
+var tickNotFiredResult = json.RawMessage(`{"reason":"tick_not_fired","hint":"the scheduler claimed this tick but recorded no fire (the replica stopped or a store call failed before the fire was written); the tick was not run"}`)
+
 // ClaimDueCronTriggers atomically claims due cron triggers and advances each
 // trigger's last_fired_at and next_fire_at within the same transaction. This
 // prevents sibling API replicas from claiming the same trigger concurrently:
@@ -1030,6 +1036,42 @@ func (s *Store) ClaimDueCronTriggers(ctx context.Context, now time.Time, limit i
 	rows.Close()
 	if err != nil {
 		return nil, err
+	}
+
+	// Account for the PREVIOUS tick before advancing past it (audit L3).
+	// The advance commits here, but the scheduler records the tick's fire
+	// row afterwards, in separate statements — a replica that stops in
+	// between, or a fire path that returns without a row (a transient
+	// GetWorkflow error), leaves a claimed tick with no trace. Every
+	// scheduler fire row for a tick has fired_at = its claim time
+	// (last_fired_at), or — a missed-tick skip — fired_at = its scheduled
+	// time (computed after the prior claim) with completed_at = the claim
+	// time, so the trigger's newest row by fired_at always covers a fired
+	// tick. A previous tick whose newest row ends before last_fired_at
+	// was never recorded: log it as skipped (the epic-64 edge case 12
+	// policy for ticks the platform did not fire), in this transaction.
+	if len(triggers) > 0 {
+		ids := make([]string, len(triggers))
+		for i, t := range triggers {
+			ids[i] = t.ID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO trigger_fires (trigger_id, source_type, action_type, action_result, status, fired_at, completed_at)
+			SELECT t.id, 'cron',
+			       CASE WHEN t.workflow_id IS NOT NULL THEN 'run_workflow' ELSE 'routine' END,
+			       $2::jsonb, 'skipped', t.last_fired_at, $3
+			FROM triggers t
+			WHERE t.id = ANY($1::uuid[])
+			  AND t.last_fired_at IS NOT NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM (
+			          SELECT f.fired_at, f.completed_at FROM trigger_fires f
+			          WHERE f.trigger_id = t.id ORDER BY f.fired_at DESC LIMIT 1
+			      ) latest
+			      WHERE COALESCE(latest.completed_at, latest.fired_at) >= t.last_fired_at)
+		`, ids, tickNotFiredResult, now); err != nil {
+			return nil, fmt.Errorf("account unfired cron ticks: %w", err)
+		}
 	}
 
 	for _, t := range triggers {
@@ -1430,6 +1472,150 @@ func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID stri
 		)
 	`, workspaceID, sessionID).Scan(&isWorker)
 	return isWorker, err
+}
+
+// RoutineSessionRow is one candidate of the preserved-routine retention
+// projection (root-cause S8 / inventory-A G2): a routine fire's session
+// that SURVIVED its fire (origin='routine', kind='session' — the
+// #1901 preserved fate). Carries the raw signals so the retainer can
+// re-apply the predicate itself (the #1966 misclassification guard).
+type RoutineSessionRow struct {
+	SessionID string
+	// OriginRoutine: the mark reads origin='routine' AND kind='session'.
+	OriginRoutine bool
+	// Parented: a parent link — a child is never a routine's own
+	// session (the children ride the worker retention); refused.
+	Parented bool
+	Archived bool
+	// TriggerID is the mark's trigger (nil when the trigger was deleted
+	// — ON DELETE SET NULL). Informational: the cap is per workspace.
+	TriggerID *string
+	// LastActivity drives oldest-first eviction order.
+	LastActivity time.Time
+	// UpdatedAt drives the grace floor.
+	UpdatedAt time.Time
+}
+
+// routineSessionPredicate is the ONE SQL definition of "a preserved
+// routine session" the listing, the re-verification and the quota count
+// share (the display matches the enforcement).
+const routineSessionPredicate = `si.deleted_at IS NULL
+		  AND si.archived = false
+		  AND so.origin = 'routine'
+		  AND so.kind = 'session'
+		  AND COALESCE(si.parent_session_id, '') = ''`
+
+// ListRoutineSessions returns the workspace's LIVE preserved routine
+// sessions, oldest activity first (S8 retention projection). Archived
+// rows are excluded (the user's deliberate retirement — the #1966 r2
+// rule the worker retention follows).
+func (s *Store) ListRoutineSessions(ctx context.Context, workspaceID string) ([]RoutineSessionRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT si.session_id,
+		       (so.origin = 'routine' AND so.kind = 'session') AS origin_routine,
+		       COALESCE(si.parent_session_id, '') <> '' AS parented,
+		       si.archived,
+		       so.trigger_id::text,
+		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
+		       si.updated_at
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND `+routineSessionPredicate+`
+		ORDER BY COALESCE(si.last_message_at, si.created_at) ASC, si.session_id ASC
+	`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutineSessionRow
+	for rows.Next() {
+		var r RoutineSessionRow
+		if err := rows.Scan(&r.SessionID, &r.OriginRoutine, &r.Parented, &r.Archived, &r.TriggerID, &r.LastActivity, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// IsRoutineSession is the routine retainer's independent verification
+// leg: a fresh single-row read of the same predicate, taken immediately
+// before the hard delete (a mark that flipped or vanished, an archive,
+// or a parent link refuses the eviction).
+func (s *Store) IsRoutineSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_index si
+			JOIN session_origins so
+			       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+			WHERE si.workspace_id = $1
+			  AND si.session_id = $2
+			  AND `+routineSessionPredicate+`
+		)
+	`, workspaceID, sessionID).Scan(&ok)
+	return ok, err
+}
+
+// ListRoutineSessionWorkspaces returns every workspace holding at least
+// one preserved routine session — the routine retention sweep's
+// population (routines run in workspaces with no board claim, so the
+// worker sweep's claim-active listing would miss them).
+func (s *Store) ListRoutineSessionWorkspaces(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT si.workspace_id
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE `+routineSessionPredicate+`
+		ORDER BY si.workspace_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ws string
+		if err := rows.Scan(&ws); err != nil {
+			return nil, err
+		}
+		out = append(out, ws)
+	}
+	return out, rows.Err()
+}
+
+// SessionClassCounts is the quota surface's per-class census (S8,
+// criterion 3: the strip shows each cap's count). Each count uses the
+// SAME predicate as the cap that bounds it.
+type SessionClassCounts struct {
+	// RetainedWorkers: the #1966 worker-retention projection
+	// (ListWorkerSessions' predicate) — bounded by WorkerSessionCap.
+	RetainedWorkers int
+	// PreservedRoutines: the routine-retention projection
+	// (ListRoutineSessions' predicate) — bounded by RoutineSessionCap.
+	PreservedRoutines int
+}
+
+// CountSessionClasses returns the workspace's per-class session counts
+// for the quota surface.
+func (s *Store) CountSessionClasses(ctx context.Context, workspaceID string) (SessionClassCounts, error) {
+	var c SessionClassCounts
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE si.archived = false
+		                     AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')),
+		  count(*) FILTER (WHERE COALESCE(so.origin, '') = 'routine' AND COALESCE(so.kind, '') = 'session'
+		                     AND si.archived = false AND COALESCE(si.parent_session_id, '') = '')
+		FROM session_index si
+		LEFT JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND si.deleted_at IS NULL
+	`, workspaceID).Scan(&c.RetainedWorkers, &c.PreservedRoutines)
+	return c, err
 }
 
 // ListCarrierOriginMarks returns the workspace's CARRIER-class origin

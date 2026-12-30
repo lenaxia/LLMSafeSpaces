@@ -517,9 +517,10 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
             const groups: Record<string, Extension[]> = {
               "Language Packs": catalog.extensions.filter((e) => e.type === "mise"),
               "System Packages": catalog.extensions.filter((e) => e.type === "apt"),
+              "Tools": catalog.extensions.filter((e) => e.type === "npm"),
               "Files": catalog.extensions.filter((e) => e.type === "file"),
             };
-            const groupOrder = ["Language Packs", "System Packages", "Files"];
+            const groupOrder = ["Language Packs", "System Packages", "Tools", "Files"];
             return groupOrder
               .filter((g) => (groups[g] || []).length > 0)
               .map((groupName) => (
@@ -530,8 +531,9 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
                       <label key={ext.id} className="flex items-center gap-2 text-sm cursor-pointer">
                         <input type="checkbox" checked={selected.has(ext.id)} onChange={() => toggleExtension(ext.id)} />
                         <span className="font-mono">{ext.id}</span>
+                        {/* npm values are whole lockfiles: show the type only, the description names the package. */}
                         <span className="text-xs text-muted-foreground">
-                          ({ext.type}: {ext.value.length > 50 ? ext.value.slice(0, 50) + "\u2026" : ext.value})
+                          ({ext.type === "npm" ? "npm" : `${ext.type}: ${ext.value.length > 50 ? ext.value.slice(0, 50) + "\u2026" : ext.value}`})
                         </span>
                         {ext.description && <span className="text-xs text-muted-foreground">— {ext.description}</span>}
                       </label>

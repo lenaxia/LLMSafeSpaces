@@ -623,6 +623,7 @@ func TestPin_RR_ReceiptResumeText_Kept(t *testing.T) {
 
 	hint := PendingTurnHint{SessionID: "ses_cut", InstructionID: "msg_0007"}
 	supervisor := newTurnResumeSupervisor(harnessClient)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	require.NoError(t, runBootTurnReplay(context.Background(), harnessClient, hint, true, supervisor))
 	assert.Equal(t, 1, harness.fireCount("ses_cut"),
 		"the receipt's re-drive promise is backed by a replay that actually fires")

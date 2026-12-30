@@ -35,7 +35,7 @@ func envValue(envs []corev1.EnvVar, name string) (string, bool) {
 
 func TestPodBuilder_ToolParallelismCappedToCPULimit(t *testing.T) {
 	ws := newWorkspaceForPodBuilder(t)
-	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "2"}
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "2", CPULimit: "4.0"}
 	r := reconcilerFor(t)
 
 	pod, err := r.buildPod(context.Background(), ws)
@@ -44,7 +44,7 @@ func TestPodBuilder_ToolParallelismCappedToCPULimit(t *testing.T) {
 	env := pod.Spec.Containers[0].Env
 	gomax, ok := envValue(env, "GOMAXPROCS")
 	require.True(t, ok, "GOMAXPROCS must be present on the workspace container")
-	assert.Equal(t, "8", gomax, "2 CPU request → 4× burst limit → 8-core cap")
+	assert.Equal(t, "4", gomax, "explicit 4-core maximum → 4-core cap")
 
 	if v, present := envValue(env, "ESBUILD_WORKER_THREADS"); present {
 		t.Fatalf("ESBUILD_WORKER_THREADS must not be set (placebo, no numeric semantics); got %q", v)
@@ -52,7 +52,7 @@ func TestPodBuilder_ToolParallelismCappedToCPULimit(t *testing.T) {
 }
 
 // TestPodBuilder_ToolParallelism_Default: the default shape (no
-// Resources → 500m request → 2-core burst limit) caps at 2. Lookup is
+// Resources → 500m request, limit == request) caps at 1. Lookup is
 // by name with presence assertions — a loop that happens to find
 // nothing must fail, not pass vacuously (review round 1: the old
 // default-path test could not fail).
@@ -65,7 +65,7 @@ func TestPodBuilder_ToolParallelism_Default(t *testing.T) {
 
 	gomax, ok := envValue(pod.Spec.Containers[0].Env, "GOMAXPROCS")
 	require.True(t, ok, "GOMAXPROCS must be present even on default-shaped workspaces")
-	assert.Equal(t, "2", gomax, "500m request bursts to a 2-core limit")
+	assert.Equal(t, "1", gomax, "500m request, no stated maximum → 500m limit → 1")
 }
 
 // TestToolParallelismEnv_GuardPaths: ceil-conversion boundaries and the
@@ -113,12 +113,12 @@ func TestToolParallelismEnv_GuardPaths(t *testing.T) {
 // building and persisting). Default shape and custom shape.
 func TestE2E_Reconcile_PodSpec_ToolParallelismCapped(t *testing.T) {
 	ws := makeWorkspace("ws-d7-caps", "default", v1.WorkspacePhasePending)
-	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "2"}
+	ws.Spec.Resources = &v1.ResourceRequirements{CPU: "2", CPULimit: "8.0"}
 	const apiURL = "http://test-api.e2e:8080"
 	_, pod := reconcileToCreatingPod(t, ws, apiURL)
 
 	gomax, ok := envValue(pod.Spec.Containers[0].Env, "GOMAXPROCS")
-	require.True(t, ok, "persisted pod must carry GOMAXPROCS (2-CPU workspace)")
+	require.True(t, ok, "persisted pod must carry GOMAXPROCS (8-core maximum)")
 	assert.Equal(t, "8", gomax)
 	_, present := envValue(pod.Spec.Containers[0].Env, "ESBUILD_WORKER_THREADS")
 	assert.False(t, present, "persisted pod must not carry the placebo esbuild var")
@@ -131,13 +131,13 @@ func TestE2E_Reconcile_PodSpec_ToolParallelismDefaultShape(t *testing.T) {
 
 	gomax, ok := envValue(pod.Spec.Containers[0].Env, "GOMAXPROCS")
 	require.True(t, ok, "persisted default-shape pod must carry GOMAXPROCS")
-	assert.Equal(t, "2", gomax, "500m default request bursts to a 2-core limit")
+	assert.Equal(t, "1", gomax, "500m default request, limit == request → 1")
 }
 
 // TestE2E_Reconcile_PodSpec_ToolParallelismExplicitLimit (review round 3
-// on #897, the unhappy-path level): an explicit cpuLimit overrides the
-// 4× burst default, and an unparseable cpuLimit degrades to the burst
-// default rather than panicking — both must be visible on the PERSISTED
+// on #897, the unhappy-path level): an explicit cpuLimit is the cap,
+// and an unparseable cpuLimit degrades to limit == request rather than
+// panicking — both must be visible on the PERSISTED
 // pod, not just buildPod output.
 func TestE2E_Reconcile_PodSpec_ToolParallelismExplicitLimit(t *testing.T) {
 	ws := makeWorkspace("ws-d7-explicit", "default", v1.WorkspacePhasePending)
@@ -147,7 +147,7 @@ func TestE2E_Reconcile_PodSpec_ToolParallelismExplicitLimit(t *testing.T) {
 
 	gomax, ok := envValue(pod.Spec.Containers[0].Env, "GOMAXPROCS")
 	require.True(t, ok, "persisted pod must carry GOMAXPROCS (explicit limit)")
-	assert.Equal(t, "3", gomax, "explicit cpuLimit=3 caps pools at 3, not the 4× burst default (8)")
+	assert.Equal(t, "3", gomax, "explicit cpuLimit=3 caps pools at 3")
 }
 
 func TestE2E_Reconcile_PodSpec_ToolParallelismInvalidLimitDegrades(t *testing.T) {
@@ -161,5 +161,5 @@ func TestE2E_Reconcile_PodSpec_ToolParallelismInvalidLimitDegrades(t *testing.T)
 
 	gomax, ok := envValue(pod.Spec.Containers[0].Env, "GOMAXPROCS")
 	require.True(t, ok, "persisted pod must carry GOMAXPROCS even with an unparseable explicit limit")
-	assert.Equal(t, "8", gomax, "unparseable cpuLimit falls back to the 4× burst default (2 → 8)")
+	assert.Equal(t, "2", gomax, "unparseable cpuLimit is no stated maximum: limit == request (2)")
 }

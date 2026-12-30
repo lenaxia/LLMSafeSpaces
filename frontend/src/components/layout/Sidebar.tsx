@@ -14,8 +14,10 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
+import { BackpressureIndicator, useWorkspaceBackpressure } from "../board/Backpressure";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
+import { SessionQuotaStrip } from "../session/SessionQuotaStrip";
 import { KebabMenu } from "../ui/KebabMenu";
 import type { KebabMenuItem } from "../ui/KebabMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -45,11 +47,23 @@ import type { SessionListItem, WorkspaceListItem } from "../../api/types";
 import { sessionDisplayTitle } from "../../lib/names";
 import { formatRelativeTime } from "../../lib/time";
 import { useNow } from "../../hooks/useNow";
+import { useIsMobile } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { buildSessionTree, ancestorChain } from "../../lib/sessionTree";
 import type { SessionTreeNode } from "../../lib/sessionTree";
 import { isWorkerSession, sortByRecentActivity } from "../../lib/sessionWorker";
 import { useUserSetting } from "../../hooks/useUserSettings";
+
+// Workspace lifecycle kebab actions (suspend/resume/refresh compute/delete) alert on
+// failure — the same feedback contract as the session kebab siblings —
+// carrying the API's reason (e.g. a 403 workspace-access denial) so a
+// refused action never looks like a silent no-op.
+function alertWorkspaceActionFailed(action: "suspend" | "resume" | "refresh compute for" | "delete") {
+  return (err: unknown) => {
+    const reason = err instanceof ApiClientError && err.body?.error ? `: ${err.body.error}` : ".";
+    try { window.alert(`Failed to ${action} workspace${reason}`); } catch { /* blocked */ }
+  };
+}
 
 interface Props {
   onNavigate?: () => void;
@@ -57,6 +71,7 @@ interface Props {
 
 export function Sidebar({ onNavigate }: Props) {
   const { logout, user } = useAuth();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -99,6 +114,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
       queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
     },
+    onError: alertWorkspaceActionFailed("resume"),
   });
 
   const suspendMutation = useMutation({
@@ -107,6 +123,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("suspend"),
   });
 
   const refreshComputeMutation = useMutation({
@@ -115,6 +132,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("refresh compute for"),
   });
 
   // First-session picker wiring (bind-once, 2026-11-16): the optional
@@ -173,6 +191,7 @@ export function Sidebar({ onNavigate }: Props) {
         navigate("/chat");
       }
     },
+    onError: alertWorkspaceActionFailed("delete"),
   });
 
   const renameSessionMutation = useMutation({
@@ -220,7 +239,17 @@ export function Sidebar({ onNavigate }: Props) {
   };
 
   return (
-    <aside className="flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96" style={{ width: "16rem" }} aria-label="Navigation">
+    // Mobile: fill the 90vw SidebarDrawer (no desktop resize handle or
+    // 16rem/max-w-96 clamp). Desktop: unchanged resizable 16rem column.
+    <aside
+      className={
+        isMobile
+          ? "flex h-full w-full flex-col border-r border-border bg-card overflow-auto"
+          : "flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96"
+      }
+      style={isMobile ? undefined : { width: "16rem" }}
+      aria-label="Navigation"
+    >
       <div className="flex items-center justify-between border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
         <h1 className="text-sm font-semibold">Safe Space</h1>
         <NewWorkspaceSplitButton
@@ -452,6 +481,9 @@ function WorkspaceGroup({
   const isActive = workspace.phase === "Active";
   const busyCount = useWorkspaceBusyCount(workspace.id);
   const hung = useWorkspaceHung(workspace.id);
+  // 2026-12-27: the board backpressure state per target workspace (one
+  // shared react-query cache — the board page's projects key).
+  const backpressure = useWorkspaceBackpressure();
 
   // Bind-once harness state (owner ruling 2026-11-16): an unbound
   // workspace has never had a session (the API binds BEFORE creating
@@ -580,6 +612,10 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
+            {/* 2026-12-27: the workspace-level backpressure marker —
+             * visible outside the board (the board projects' debounced
+             * pressure state, folded per target workspace). */}
+            <BackpressureIndicator pressure={backpressure.get(workspace.id)} className="ml-1" />
             {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (
@@ -1026,6 +1062,10 @@ function WorkspaceSessionList({
       {isLoading && (
         <div className="px-2 py-1 text-xs text-muted-foreground">Loading...</div>
       )}
+
+      {/* S8: the session caps + live counts (the owner's "CLEARLY
+       * DISPLAYED" ruling — GET /session-quota). */}
+      {!isLoading && <SessionQuotaStrip workspaceId={workspaceId} sessionCount={liveSessions.length} />}
 
       {!isLoading && (!mergedSessions || mergedSessions.length === 0) && (
         <div className="px-2 py-1">

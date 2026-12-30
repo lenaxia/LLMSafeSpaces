@@ -42,6 +42,12 @@
 //   - recover: LRANGE (no pop), dedupe against main by ID, then DEL
 //   - recover status: staged entries requeue as VERIFYING — the outcome
 //     of the interrupted send is unknown, same as a timeout
+//
+// The orderings also hold when a step FAILS rather than the process
+// crashing (audit L6): the remove step runs only after its copy step
+// succeeded — no staging copy, no stage-out; a failed restore keeps the
+// staged copy; a failed requeue keeps staging. Pinned by
+// outbox_step_failure_test.go.
 package outbox
 
 import (
@@ -159,6 +165,14 @@ var (
 		Name: "llmsafespaces_outbox_oldest_nonterminal_age_seconds",
 		Help: "Age of the oldest pending/verifying entry across all sessions. Sustained growth without drains = delivery wedged.",
 	})
+	// outboxStepFailures counts two-step moves abandoned because the COPY
+	// step failed (audit L6) — the entry was kept where it was instead of
+	// being removed. restore/recover failures leave an entry in staging
+	// until the next boot's Recover: a non-zero rate is an operator signal.
+	outboxStepFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsafespaces_outbox_step_failures_total",
+		Help: "Outbox moves abandoned because the copy step failed (stage_out: entry stays pending; restore/recover: entry stays staged until the next boot's Recover).",
+	}, []string{"step"})
 )
 
 // metricsEveryNTicks bounds the Redis chatter of gauge refresh (one
@@ -745,8 +759,16 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 	// by ID. Pre-delivery staging rides the driver ctx: cancellation here
 	// simply means the entry was never staged out; the next worker picks
 	// it up.
+	//
+	// The ordering only protects if each step is CHECKED (audit L6): a
+	// failed staging write followed by a successful LREM would leave the
+	// entry in neither list for the whole send — a crash then is loss.
+	// No staging copy, no stage-out: the entry stays pending in main.
 	staged := mustMarshal(e)
-	s.client.RPush(ctx, dKey(ws, ses), staged)
+	if err := s.client.RPush(ctx, dKey(ws, ses), staged).Err(); err != nil {
+		outboxStepFailures.WithLabelValues("stage_out").Inc()
+		return false
+	}
 	s.client.LRem(ctx, qk, 1, vals[idx])
 
 	e.LastAttemptAt = now
@@ -915,16 +937,29 @@ func (s *Service) verifyOne(ctx context.Context, ws, ses, qk string, vals []stri
 // restoreStaged reinserts the (updated) entry into the main list at its
 // position and removes it from staging — the failure/ambiguous restore
 // ordering that duplicates rather than loses on a crash between steps.
+//
+// A failed reinsert keeps the staged copy (audit L6): removing it anyway
+// would drop the entry from both lists with no crash at all. The staged
+// entry stays visible to List and Recover requeues it (as verifying).
 func (s *Service) restoreStaged(ctx context.Context, qk, dk string, idx int, staged []byte, e Entry) {
 	updated := string(mustMarshal(e))
 	cur, _ := s.client.LRange(ctx, qk, 0, -1).Result()
+	var err error
 	switch {
 	case len(cur) == 0 || idx >= len(cur):
-		s.client.RPush(ctx, qk, updated)
+		err = s.client.RPush(ctx, qk, updated).Err()
 	case idx == 0:
-		s.client.LPush(ctx, qk, updated)
+		err = s.client.LPush(ctx, qk, updated).Err()
 	default:
-		s.client.LInsert(ctx, qk, "BEFORE", cur[idx], updated)
+		var n int64
+		n, err = s.client.LInsert(ctx, qk, "BEFORE", cur[idx], updated).Result()
+		if err == nil && n <= 0 {
+			err = errors.New("outbox restore: pivot not found, entry not reinserted")
+		}
+	}
+	if err != nil {
+		outboxStepFailures.WithLabelValues("restore").Inc()
+		return
 	}
 	s.client.LRem(ctx, dk, 1, staged)
 }
@@ -1004,6 +1039,7 @@ func (s *Service) recoverSessionLocked(ctx context.Context, ws, ses, dk string) 
 		}
 	}
 	n := 0
+	requeueFailed := false
 	for _, v := range staged {
 		var e Entry
 		if json.Unmarshal([]byte(v), &e) != nil {
@@ -1014,10 +1050,19 @@ func (s *Service) recoverSessionLocked(ctx context.Context, ws, ses, dk string) 
 		}
 		e.Status = StatusVerifying
 		e.NextAttemptAt = time.Time{}
-		s.client.LPush(ctx, qKey(ws, ses), string(mustMarshal(e)))
+		if err := s.client.LPush(ctx, qKey(ws, ses), string(mustMarshal(e))).Err(); err != nil {
+			outboxStepFailures.WithLabelValues("recover").Inc()
+			requeueFailed = true
+			continue
+		}
 		n++
 	}
-	s.client.Del(ctx, dk)
+	// Only drop staging once every entry is back in main (audit L6): a
+	// failed requeue followed by the DEL would lose it. Kept staging is
+	// re-read next pass, and the ID dedupe skips the ones already requeued.
+	if !requeueFailed {
+		s.client.Del(ctx, dk)
+	}
 	return n
 }
 

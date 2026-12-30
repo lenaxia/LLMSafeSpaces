@@ -101,6 +101,6 @@ func TestUsageBridge_WriteLegsSurviveDemotion(t *testing.T) {
 
 	assert.NotPanics(t, func() {
 		b.ContextUsedWithInternal("ws-dem", "ses-dem", "int-dem", 42)
-		b.SessionTitle("ws-dem", "ses-dem", "t")
+		b.SessionTitle("ws-dem", "ses-dem", "t", "")
 	})
 }

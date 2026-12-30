@@ -196,7 +196,16 @@ spec:
     metadata:
       labels:
         app: echo-1455
+        # Ride the relay-router egress allow (networkPolicy.
+        # allowRelayRouterEgress, set by the nightly install): sandbox
+        # egress blocks RFC1918 by design and podSelector rules match
+        # the post-DNAT endpoint pod, so an in-cluster upstream must
+        # carry the FULL relay-router selector (name+instance+component
+        # — the us-70 mock-llm shape). name alone matched nothing, and
+        # the workspace's dial timed out (#2597, probe 52152397089).
         app.kubernetes.io/name: llmsafespaces
+        app.kubernetes.io/instance: llmsafespaces
+        app.kubernetes.io/component: relay-router
     spec:
       containers:
         - name: serve
@@ -257,6 +266,9 @@ else
     r2_body=$(printf '%s' "${run_row}" | jq -r '.output | if type == "string" then . else (.body // tostring) end')
     if [[ "${r2_body}" != *"sekret-1455-e2e"* ]]; then
         note_fail "R2a: {{secrets.*}} did NOT resolve — echoed body lacks the bound value: ${r2_body:0:300}"
+        # base64: the Actions log masker rewrote the echoed auth header to
+        # "***" in probe 52320186377, hiding what the upstream received.
+        warn "R2a diag: echoed body (base64) $(printf '%s' "${r2_body}" | base64 -w0 | head -c 600)"
     else
         ok "R2a: http-node {{secrets.*}} resolved from the materialized secrets-env coordinate"
         if [[ "${r2_body}" == *"{{secrets.WT1455_ABSENT_VAR}}"* ]]; then

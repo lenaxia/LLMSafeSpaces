@@ -213,12 +213,16 @@ type BoardConfig struct {
 	// role — DefaultWrapUpReviewerPersona). Always present on the
 	// wire; empty means "default" (only reachable through storage
 	// drift — set-time validation never stores an empty reference).
-	// NOT a stage persona: it does not key off
-	// personaEligibleStages and renders no StagePersonasSet-style
-	// set-ness flag (a bare-string key with a non-empty default has
-	// no opt-out semantics to preserve — un-setting is key ABSENCE,
-	// the REPLACE discipline).
+	// NOT a stage persona: it does not key off personaEligibleStages,
+	// and un-setting is key ABSENCE (the REPLACE discipline).
 	WrapUpReviewer string `json:"wrapUpReviewer"`
+	// WrapUpReviewerSet reports whether wrapUpReviewer was stored at
+	// ANY merged tier. The REST user-tier read renders only this
+	// effective map, so a REPLACE-tier client (the Board defaults
+	// panel, which has no wrapUpReviewer control) carries the value
+	// back ONLY when set — sending the code default would materialize
+	// it; omitting a stored one would delete it.
+	WrapUpReviewerSet bool `json:"wrapUpReviewerSet"`
 	// StagePersonasSet reports whether an explicit stagePersonas key
 	// was set at ANY merged tier (even an empty {} — the opt-out).
 	// It governs the legacy-composition fallthrough: an explicit key
@@ -382,6 +386,7 @@ func MergeBoardConfig(base BoardConfig, o *BoardConfigOverride) BoardConfig {
 	}
 	if o.WrapUpReviewer != nil {
 		out.WrapUpReviewer = *o.WrapUpReviewer
+		out.WrapUpReviewerSet = true
 	}
 	if o.Model != nil {
 		v := *o.Model
@@ -856,7 +861,13 @@ func (s *Service) validatePersonaRoleRefs(ctx context.Context, userID string, in
 // non-role persona shape is drift, full stop: no decode, no
 // migration, the 500-class StorageDriftError names it).
 func (s *Service) userBoardConfigOverride(ctx context.Context, userID string) (*BoardConfigOverride, error) {
-	raw, err := s.store.loadBoardConfigDefaults(ctx, s.q(), userID)
+	return s.userBoardConfigOverrideQ(ctx, s.q(), userID)
+}
+
+// userBoardConfigOverrideQ is userBoardConfigOverride over an explicit
+// Queryer (txQ{tx} inside a held board-pool transaction — #2535 class).
+func (s *Service) userBoardConfigOverrideQ(ctx context.Context, q Queryer, userID string) (*BoardConfigOverride, error) {
+	raw, err := s.store.loadBoardConfigDefaults(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -923,7 +934,13 @@ func (s *Service) SetUserBoardConfig(ctx context.Context, actor Actor, in *Board
 // (fail-closed on drift, the user-tier read's discipline). The
 // effectiveConfig seam and both config reads share it.
 func (s *Service) decodeProjectOverrides(ctx context.Context, projectID string) (*BoardConfigOverride, error) {
-	raw, err := s.store.loadBoardProjectConfigOverrides(ctx, s.q(), projectID)
+	return s.decodeProjectOverridesQ(ctx, s.q(), projectID)
+}
+
+// decodeProjectOverridesQ is decodeProjectOverrides over an explicit
+// Queryer (txQ{tx} inside a held board-pool transaction — #2535 class).
+func (s *Service) decodeProjectOverridesQ(ctx context.Context, q Queryer, projectID string) (*BoardConfigOverride, error) {
+	raw, err := s.store.loadBoardProjectConfigOverrides(ctx, q, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,7 +1134,7 @@ func (s *Service) SetProjectBoardConfig(ctx context.Context, actor Actor, projec
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {

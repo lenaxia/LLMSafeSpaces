@@ -279,10 +279,44 @@ describe("Sidebar — workspace refresh compute", () => {
     expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
   });
 
-  it("sidebar has resize-x class for resizability", async () => {
-    renderSidebar();
-    const aside = await screen.findByLabelText("Navigation");
-    expect(aside.className).toContain("resize-x");
+  function mockDesktop(isDesktop: boolean) {
+    return vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: query.includes("min-width") ? isDesktop : false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList);
+  }
+
+  it("desktop: sidebar is the unchanged resizable 16rem column", async () => {
+    const spy = mockDesktop(true);
+    try {
+      renderSidebar();
+      const aside = await screen.findByLabelText("Navigation");
+      expect(aside.className).toContain("resize-x");
+      expect(aside.className).toContain("max-w-96");
+      expect(aside.style.width).toBe("16rem");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("mobile: sidebar fills the 90vw drawer (no 16rem width / max-w-96 clamp)", async () => {
+    const spy = mockDesktop(false);
+    try {
+      renderSidebar();
+      const aside = await screen.findByLabelText("Navigation");
+      expect(aside.className).toContain("w-full");
+      expect(aside.className).not.toContain("max-w-96");
+      expect(aside.className).not.toContain("resize-x");
+      expect(aside.style.width).toBe("");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("sidebar has overflow-x-hidden to prevent horizontal scroll", async () => {

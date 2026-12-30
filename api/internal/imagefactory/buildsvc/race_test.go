@@ -1,0 +1,298 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package buildsvc_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
+)
+
+// Acceptance (design §8 S2): a push and a poll observation racing on one
+// build produce exactly one transition and one known_failure row. This is
+// the TLA+ model's Deliver ∥ PollStatus interleaving (TerminalAbsorbing,
+// PublishAtMostOnce; NEG_Unguarded is the counterexample this prevents).
+//
+// rendezvous forces the worst interleaving: both observers have read the
+// row while it was still 'dispatched' and both reach the guarded
+// transition before either commits. Without it the second observer would
+// usually see a terminal row and short-circuit, which proves nothing.
+type rendezvous struct {
+	buildsvc.ReconcileStore
+	arrive   chan struct{}
+	gate     chan struct{}
+	once     sync.Once
+	noWait   bool // counter only: no rendezvous
+	mu       sync.Mutex
+	arrivals int
+	wins     int // guarded transitions that committed (returned nil)
+	losses   int // guarded transitions that lost (ErrBuildNotOpen)
+}
+
+func newRendezvous(st buildsvc.ReconcileStore) *rendezvous {
+	return &rendezvous{ReconcileStore: st, arrive: make(chan struct{}, 2), gate: make(chan struct{})}
+}
+
+// newCounter wraps st to count guarded-transition wins and losses only.
+func newCounter(st buildsvc.ReconcileStore) *rendezvous {
+	return &rendezvous{ReconcileStore: st, noWait: true}
+}
+
+// wait blocks until both observers have arrived (or 5s pass, which fails
+// the "both observed" assertion rather than hanging). Only the first two
+// arrivals — the two observers' contended guarded writes — take part and
+// are counted; a later write by a winner (the verify gate's own
+// transition after MarkBuildVerifyPending) passes through. It reports
+// whether this call is one of the contended two.
+func (r *rendezvous) wait() bool {
+	r.mu.Lock()
+	r.arrivals++
+	n := r.arrivals
+	r.mu.Unlock()
+	if n > 2 {
+		return false
+	}
+	if r.noWait {
+		return true
+	}
+	r.arrive <- struct{}{}
+	r.once.Do(func() {
+		go func() {
+			timeout := time.After(5 * time.Second)
+			for i := 0; i < 2; i++ {
+				select {
+				case <-r.arrive:
+				case <-timeout:
+					close(r.gate)
+					return
+				}
+			}
+			close(r.gate)
+		}()
+	})
+	<-r.gate
+	return true
+}
+
+func (r *rendezvous) record(err error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case err == nil:
+		r.wins++
+	case errors.Is(err, imagefactory.ErrBuildNotOpen):
+		r.losses++
+	}
+	return err
+}
+
+// MarkBuildVerifyPending is where a success observation contends since
+// story S3b (the model's Observe(succeeded) → verifying). Only its winner
+// goes on to TransitionBuildSucceeded, which therefore passes through
+// uncounted: counting both would score one observation twice.
+func (r *rendezvous) MarkBuildVerifyPending(ctx context.Context, id string, at, next time.Time) error {
+	contended := r.wait()
+	err := r.ReconcileStore.MarkBuildVerifyPending(ctx, id, at, next)
+	if contended {
+		return r.record(err)
+	}
+	return err
+}
+
+func (r *rendezvous) TransitionBuildFailed(ctx context.Context, a, b string, kf imagefactory.KnownFailure) error {
+	contended := r.wait()
+	err := r.ReconcileStore.TransitionBuildFailed(ctx, a, b, kf)
+	if contended {
+		return r.record(err)
+	}
+	return err
+}
+
+func (r *rendezvous) TransitionBuildFailedClass(ctx context.Context, a, b, c, d, e string) error {
+	contended := r.wait()
+	err := r.ReconcileStore.TransitionBuildFailedClass(ctx, a, b, c, d, e)
+	if contended {
+		return r.record(err)
+	}
+	return err
+}
+
+func (r *rendezvous) counts() (wins, losses int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.wins, r.losses
+}
+
+// raceObservers runs the push callback and one reconciler tick
+// concurrently on build b through rendezvous store rv, and asserts both
+// observers really observed the open build.
+func raceObservers(t *testing.T, h *harness, rv *rendezvous, b imagefactory.Build, req *http.Request) {
+	t.Helper()
+	svc := buildsvc.New(buildsvc.Options{Provider: h.p, Builds: rv, Explainer: h.explain, Reviewer: h.reviewer, Now: h.clock.Now})
+	rec := svc.NewReconciler(rv)
+	verify0, status0 := h.p.verify.Load(), h.p.status.Load()
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() { defer wg.Done(); <-start; errs[0] = svc.OnCallback(context.Background(), b.ID, req) }()
+	go func() { defer wg.Done(); <-start; errs[1] = rec.Tick(context.Background()) }()
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("%s: observer %d: %v", b.Hash, i, err)
+		}
+	}
+	if h.p.verify.Load()-verify0 != 1 || h.p.status.Load()-status0 != 1 {
+		t.Fatalf("%s: both observers must have observed the open build: VerifyCallback=%d Status=%d",
+			b.Hash, h.p.verify.Load()-verify0, h.p.status.Load()-status0)
+	}
+	if wins, losses := rv.counts(); wins != 1 || losses != 1 {
+		t.Fatalf("%s: guarded transitions won=%d lost=%d, want exactly 1/1", b.Hash, wins, losses)
+	}
+}
+
+// raceOnce dispatches one build through a dual (push + poll) provider,
+// scripts the backend, and runs the push callback and a reconciler tick
+// concurrently through a rendezvous store. callback, when non-nil,
+// replaces the backend's own callback request (contradictory reports).
+func raceOnce(t *testing.T, hash string, script func(h *harness, b imagefactory.Build), callback func(b imagefactory.Build) *http.Request) (*harness, imagefactory.Build) {
+	t.Helper()
+	h := dualHarness(t)
+	b := h.start(t, hash)
+	script(h, b)
+	h.clock.Advance(20 * time.Second) // the poll is due
+	req := h.backend.Callback(b.ID, b.CallbackToken)
+	if callback != nil {
+		req = callback(b)
+	}
+	raceObservers(t, h, newRendezvous(h.store), b, req)
+	return h, b
+}
+
+func TestRace_PushAndPollFailureOneTransitionOneKnownFailure(t *testing.T) {
+	t.Parallel()
+	for i := 0; i < 50; i++ {
+		hash := fmt.Sprintf("s-race-fail-%d", i)
+		h, b := raceOnce(t, hash, func(h *harness, b imagefactory.Build) {
+			h.backend.Fail(b.ID, provider.ClassBuild, "E: Unable to locate package ffmpegx")
+		}, nil)
+		got := h.store.build(b.ID)
+		if got.Status != imagefactory.BuildFailed || got.FailureClass != "build" {
+			t.Fatalf("%s: build = %q/%q", hash, got.Status, got.FailureClass)
+		}
+		if n := h.store.transitions[b.ID]; n != 1 {
+			t.Fatalf("%s: transitions = %d, want exactly 1", hash, n)
+		}
+		if h.store.kfInserts != 1 || len(h.store.knownFailures) != 1 {
+			t.Fatalf("%s: known_failure writes = %d rows = %d, want exactly 1/1", hash, h.store.kfInserts, len(h.store.knownFailures))
+		}
+		if h.reviewer.count() != 1 {
+			t.Fatalf("%s: review flags = %d, want 1 (only the winner flags)", hash, h.reviewer.count())
+		}
+	}
+}
+
+func TestRace_PushAndPollSuccessOneTransition(t *testing.T) {
+	t.Parallel()
+	for i := 0; i < 50; i++ {
+		hash := fmt.Sprintf("s-race-ok-%d", i)
+		h, b := raceOnce(t, hash, func(h *harness, b imagefactory.Build) {
+			h.backend.Complete(b.ID, "sha256:race")
+		}, nil)
+		got := h.store.build(b.ID)
+		if got.Status != imagefactory.BuildSucceeded || h.store.transitions[b.ID] != 1 || h.store.kfInserts != 0 {
+			t.Fatalf("%s: status=%q transitions=%d kf=%d, want succeeded/1/0", hash, got.Status, h.store.transitions[b.ID], h.store.kfInserts)
+		}
+	}
+}
+
+// Contradictory observers: the push says succeeded while the poll says
+// failed. Exactly one wins, and the row is self-consistent — never a
+// published image with a known_failure row, or a failed build with an
+// image_ref.
+func TestRace_ContradictoryObservationsOneConsistentOutcome(t *testing.T) {
+	t.Parallel()
+	for i := 0; i < 50; i++ {
+		hash := fmt.Sprintf("s-race-mixed-%d", i)
+		h, b := raceOnce(t, hash, func(h *harness, b imagefactory.Build) {
+			h.backend.Fail(b.ID, provider.ClassBuild, "poll says failed")
+		}, func(b imagefactory.Build) *http.Request {
+			return fakeCallback(t, b, provider.PhaseSucceeded, "sha256:push-says-ok")
+		})
+		got := h.store.build(b.ID)
+		if h.store.transitions[b.ID] != 1 {
+			t.Fatalf("%s: transitions = %d, want 1", hash, h.store.transitions[b.ID])
+		}
+		switch got.Status {
+		case imagefactory.BuildSucceeded:
+			if h.store.kfInserts != 0 || got.ImageRef == "" {
+				t.Fatalf("%s: succeeded with kf=%d ref=%q", hash, h.store.kfInserts, got.ImageRef)
+			}
+		case imagefactory.BuildFailed:
+			// The poll's class-'build' failure won (one known_failure
+			// row), or the push's success won the verify mark and the
+			// gate found no image in the registry (failed/infra, no
+			// known_failure row: the backend never pushed one).
+			wantKF := map[string]int{"build": 1, "infra": 0}
+			if n, ok := wantKF[got.FailureClass]; !ok || h.store.kfInserts != n || got.ImageRef != "" {
+				t.Fatalf("%s: failed/%s with kf=%d ref=%q", hash, got.FailureClass, h.store.kfInserts, got.ImageRef)
+			}
+		default:
+			t.Fatalf("%s: status %q", hash, got.Status)
+		}
+	}
+}
+
+// fakeCallback builds the fake backend's wire-format callback by hand.
+func fakeCallback(t *testing.T, b imagefactory.Build, phase provider.Phase, digest string) *http.Request {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"buildId": b.ID, "status": phase, "digest": digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://api.fake.invalid/internal/image-factory/builds/"+b.ID+"/callback", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+b.CallbackToken)
+	return req
+}
+
+// Unforced: many concurrent observers (several callbacks, several
+// replicas' ticks) on one build, no rendezvous — run under -race.
+func TestRace_ManyObserversUnforced(t *testing.T) {
+	t.Parallel()
+	h := dualHarness(t)
+	b := h.start(t, "s-race-many")
+	h.backend.Fail(b.ID, provider.ClassBuild, "boom")
+	h.clock.Advance(20 * time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = h.svc.OnCallback(context.Background(), b.ID, h.backend.Callback(b.ID, b.CallbackToken))
+		}()
+		go func() {
+			defer wg.Done()
+			_ = h.rec.Tick(context.Background())
+		}()
+	}
+	wg.Wait()
+	if h.store.transitions[b.ID] != 1 || h.store.kfInserts != 1 || h.reviewer.count() != 1 {
+		t.Fatalf("transitions=%d kf=%d flags=%d, want 1/1/1", h.store.transitions[b.ID], h.store.kfInserts, h.reviewer.count())
+	}
+}

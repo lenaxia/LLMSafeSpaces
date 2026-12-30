@@ -121,7 +121,9 @@ func cpuRateFromUsage(curUsage int64, now time.Time, limitMicrosPerSec int64) (f
 func TestBoardPressure_MemAvailNeverNegative(t *testing.T) {
 	st := &boardPressureState{}
 	orig := boardMemorySource
-	defer func() { boardMemorySource = orig }()
+	origRecl := boardReclaimableSource
+	defer func() { boardMemorySource = orig; boardReclaimableSource = origRecl }()
+	boardReclaimableSource = func() int64 { return 0 } // no page cache: the raw over-commit window
 	// 4 GiB limit, 5 GiB current: the charge-then-reclaim window.
 	boardMemorySource = func() *agentd.MemoryUsage {
 		return &agentd.MemoryUsage{TotalBytes: 4 << 30, UsedBytes: 5 << 30}

@@ -34,7 +34,7 @@ func boardPendingServer(t *testing.T, status int, body string, hits *int) *httpt
 func TestCachedBoardPending_FetchesAndCaches(t *testing.T) {
 	var hits int
 	srv := boardPendingServer(t, http.StatusOK,
-		`{"total":6,"backlog":4,"inProgress":1,"inReview":0,"failed":1,"pendingInput":0,"projects":2}`, &hits)
+		`{"total":6,"backlog":4,"inProgress":1,"reviewClaims":1,"pendingInput":0,"projects":2}`, &hits)
 	c := NewCachedBoardPendingClient(srv.URL, "tok", 30*time.Second, nil)
 
 	counts, ok := c.GetBoardPendingWork(context.Background(), "ws-1")
@@ -43,7 +43,7 @@ func TestCachedBoardPending_FetchesAndCaches(t *testing.T) {
 	require.Equal(t, 6, counts.Total)
 	require.Equal(t, 4, counts.Backlog)
 	require.Equal(t, 1, counts.InProgress)
-	require.Equal(t, 1, counts.Failed)
+	require.Equal(t, 1, counts.ReviewClaims)
 	require.Equal(t, 2, counts.Projects)
 
 	counts2, ok := c.GetBoardPendingWork(context.Background(), "ws-1")

@@ -5,15 +5,26 @@ package imagefactory
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 //go:embed catalog.seed.yaml
 var seedFile []byte
+
+// seedContent holds factory content too large or too structured to inline
+// in catalog.seed.yaml — today the npm lockfiles referenced by a type=npm
+// entry's valueFile. Kept as real files so `npm` itself can regenerate them
+// (bump procedure: npm/README.md).
+//
+//go:embed npm
+var seedContent embed.FS
 
 // SeedCatalogData is the parsed structure of catalog.seed.yaml.
 type SeedCatalogData struct {
@@ -25,12 +36,17 @@ type SeedCatalogData struct {
 // SeedExtensionEntry is one extension in the seed file. The YAML uses
 // camelCase for fileSpec (matching the JSON tag on FileSpec).
 type SeedExtensionEntry struct {
-	ID             string        `json:"id" yaml:"id"`
-	Type           ExtensionType `json:"type" yaml:"type"`
-	Value          string        `json:"value" yaml:"value"`
-	FileSpec       *FileSpec     `json:"fileSpec,omitempty" yaml:"fileSpec,omitempty"`
-	SupportedBases []string      `json:"supportedBases" yaml:"supportedBases"`
-	Description    string        `json:"description,omitempty" yaml:"description,omitempty"`
+	ID    string        `json:"id" yaml:"id"`
+	Type  ExtensionType `json:"type" yaml:"type"`
+	Value string        `json:"value" yaml:"value"`
+	// ValueFile, when set, supplies Value from a file in the embedded
+	// factory content (seedContent), e.g. "npm/mcp-remote-0.19.0/package-lock.json".
+	// Exactly one of Value / ValueFile. Resolved by LoadSeed, so every
+	// consumer (and the DB row) sees a plain Value.
+	ValueFile      string    `json:"valueFile,omitempty" yaml:"valueFile,omitempty"`
+	FileSpec       *FileSpec `json:"fileSpec,omitempty" yaml:"fileSpec,omitempty"`
+	SupportedBases []string  `json:"supportedBases" yaml:"supportedBases"`
+	Description    string    `json:"description,omitempty" yaml:"description,omitempty"`
 }
 
 // ToExtension converts a seed entry to a domain Extension.
@@ -59,7 +75,10 @@ type SeedCatalogStore interface {
 
 // LoadSeed parses catalog.seed.yaml (embedded via go:embed). If an env
 // var CATALOG_SEED_PATH is set, loads from that file instead (operator
-// override). Returns the parsed seed data.
+// override). valueFile references always resolve against the EMBEDDED
+// factory content, also under an override. Every extension is validated
+// (ValidateResolved) so a malformed entry fails boot, not a build.
+// Returns the parsed seed data.
 func LoadSeed() (SeedCatalogData, error) {
 	data := seedFile
 	if path := os.Getenv("CATALOG_SEED_PATH"); path != "" {
@@ -70,9 +89,38 @@ func LoadSeed() (SeedCatalogData, error) {
 		}
 		data = raw
 	}
+	return parseSeed(data, seedContent)
+}
+
+// parseSeed parses + resolves + validates seed YAML against a content FS.
+func parseSeed(data []byte, content fs.FS) (SeedCatalogData, error) {
 	var seed SeedCatalogData
 	if err := yaml.Unmarshal(data, &seed); err != nil {
 		return SeedCatalogData{}, fmt.Errorf("load seed: parse yaml: %w", err)
+	}
+	for i := range seed.Extensions {
+		e := &seed.Extensions[i]
+		if e.ValueFile != "" {
+			if e.Value != "" {
+				return SeedCatalogData{}, fmt.Errorf("load seed: extension %s: value and valueFile are mutually exclusive", e.ID)
+			}
+			clean := path.Clean(e.ValueFile)
+			if clean != e.ValueFile || strings.HasPrefix(clean, "/") || containsTraversal(clean) || !fs.ValidPath(clean) {
+				return SeedCatalogData{}, fmt.Errorf("load seed: extension %s: valueFile %q must be a clean relative path", e.ID, e.ValueFile)
+			}
+			raw, err := fs.ReadFile(content, clean)
+			if err != nil {
+				return SeedCatalogData{}, fmt.Errorf("load seed: extension %s: valueFile: %w", e.ID, err)
+			}
+			e.Value = string(raw)
+			e.ValueFile = ""
+		}
+		if err := ValidateSelection(Selection{e.ID}); err != nil {
+			return SeedCatalogData{}, fmt.Errorf("load seed: extension %s: %w", e.ID, err)
+		}
+		if err := ValidateResolved(ResolvedValues{e.ID: {Type: e.Type, Value: e.Value, FileSpec: e.FileSpec}}); err != nil {
+			return SeedCatalogData{}, fmt.Errorf("load seed: extension %s: %w", e.ID, err)
+		}
 	}
 	return seed, nil
 }

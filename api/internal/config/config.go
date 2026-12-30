@@ -103,10 +103,11 @@ type Config struct {
 		// the auth.registrationEnabled INSTANCE setting (runtime,
 		// admin-toggleable, default true), enforced by
 		// server.registrationGateMiddleware and advertised by /auth/config.
-		LockoutEnabled  bool          `mapstructure:"lockoutEnabled"`
-		LockoutAttempts int           `mapstructure:"lockoutAttempts"`
-		LockoutDuration time.Duration `mapstructure:"lockoutDuration"`
-		APIKeyDEKTTL    time.Duration `mapstructure:"apiKeyDEKTTL"`
+		// NOTE: the lockoutEnabled/lockoutAttempts/lockoutDuration fields
+		// and their LLMSAFESPACES_AUTH_LOCKOUT* env reads were removed
+		// (settings audit S6, F15): the auth.lockout* instance settings
+		// always won, so the static values never applied.
+		APIKeyDEKTTL time.Duration `mapstructure:"apiKeyDEKTTL"`
 	} `mapstructure:"auth"`
 
 	Security struct {
@@ -130,13 +131,12 @@ type Config struct {
 		Encoding    string `mapstructure:"encoding"`
 	} `mapstructure:"logging"`
 
-	RateLimiting struct {
-		Enabled       bool          `mapstructure:"enabled"`
-		DefaultLimit  int           `mapstructure:"defaultLimit"`
-		DefaultWindow time.Duration `mapstructure:"defaultWindow"`
-		BurstSize     int           `mapstructure:"burstSize"`
-		Strategy      string        `mapstructure:"strategy"`
-	} `mapstructure:"rateLimiting"`
+	// NOTE: the rateLimiting config block (api.config.rateLimiting Helm
+	// values, LLMSAFESPACES_RATELIMITING_* env) was removed (settings audit
+	// S6, F15): the rateLimiting.* instance settings always won, so Helm
+	// `enabled: false` could never disable the limiter. The settings are
+	// the single source; middleware.DefaultRateLimitConfig (= the schema
+	// defaults) covers a settings outage.
 
 	Proxy struct {
 	} `mapstructure:"proxy"`
@@ -254,9 +254,22 @@ type Config struct {
 	//
 	// Wired via: values.yaml `workspace.defaultStorageClass` → API
 	// ConfigMap `workspace.defaultStorageClass` → this field → app.go
-	// SetHelmOverrides → workspace service Create path.
+	// configureStorageClassPolicy (SetHelmOverrides) → workspace service
+	// Create path, where a differing request-body storageClass is a 422
+	// (settings audit S5).
+	//
+	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
+	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
+	// maximum CPU/memory. Sourced from the SAME Helm values the
+	// controller's validating webhook reads (webhooks.maxWorkspace
+	// {CPUMillicores,MemoryMi} → API ConfigMap workspace.max*), defaulting
+	// to the controller flags' defaults (16000 / 65536) when unset, so the
+	// API rejects create/resize/settings saves above the caps with a clear
+	// 4xx instead of an opaque webhook denial. 0 = uncapped.
 	Workspace struct {
 		DefaultStorageClass string `mapstructure:"defaultStorageClass"`
+		MaxCPUMillicores    int64  `mapstructure:"maxCPUMillicores"`
+		MaxMemoryMi         int64  `mapstructure:"maxMemoryMi"`
 	} `mapstructure:"workspace"`
 
 	// Canary is the epic-71 / 0c production canary (#1312, metrics-only):
@@ -446,6 +459,14 @@ type Config struct {
 		QuotaMaxWorkerSessions int `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap       int `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs int `mapstructure:"workerSessionGraceSeconds"`
+		// RoutineSessionCap / RoutineSessionGraceSecs (S8, the
+		// session anti-entropy root cause's G2): the preserved-routine
+		// retention cap per workspace (oldest preserved routine
+		// sessions hard-deleted past it) and its grace floor. These
+		// sessions ride this cap, not the top-level quota. <=0 falls
+		// back to the defaults (25 / 3600s) at the retainer.
+		RoutineSessionCap       int `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs int `mapstructure:"routineSessionGraceSeconds"`
 		// LeaseEventbus arms the API-side nudge-ladder publisher (design
 		// 0072 S4): the ladder's decisions (nudge/renewal/wedge/reclaim)
 		// publish onto the per-workspace event stream, where agentd's
@@ -481,16 +502,30 @@ type Config struct {
 		} `mapstructure:"eventbus"`
 	} `mapstructure:"board"`
 
-	// ImageFactory holds the image-factory config (design/0046).
-	// When GHDispatcher.APIToken is empty, image builds are disabled
-	// (POST /configs returns 503). When LLMExplainer.BaseURL is empty,
-	// the failure explainer uses a fallback string.
+	// ImageFactory holds the image-factory config (design/0046; provider
+	// seam: image-factory design §3.6).
+	//
+	// Provider selects the build provider by its registered name
+	// ("github-runner", "codebuild-ecr", …) and Providers holds each
+	// provider's own config subtree; a provider decodes ONLY its own
+	// (imageFactory.providers.<name>), so adding a provider never touches
+	// this struct. An explicit but unregistered or invalid Provider fails
+	// boot. Provider secrets are NOT config: each provider reads its
+	// declared env vars itself (provider.Meta.SecretEnv).
+	//
+	// Legacy keys (Provider unset): ImageRepo, CallbackURL and
+	// GHDispatcher configure "github-runner" exactly as before; without
+	// its GitHub App credentials (env LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) image builds are disabled (POST /configs returns
+	// 503). CallbackURL is also the core's callback base URL for any push
+	// provider. When LLMExplainer.BaseURL is empty, the failure explainer
+	// uses a fallback string.
 	ImageFactory struct {
-		ImageRepo    string `mapstructure:"imageRepo"`
-		CallbackURL  string `mapstructure:"callbackURL"`
+		Provider     string                    `mapstructure:"provider"`
+		Providers    map[string]map[string]any `mapstructure:"providers"`
+		ImageRepo    string                    `mapstructure:"imageRepo"`
+		CallbackURL  string                    `mapstructure:"callbackURL"`
 		GHDispatcher struct {
-			AppID      string `mapstructure:"appId"`
-			PrivateKey string `mapstructure:"privateKey"`
 			Owner      string `mapstructure:"owner"`
 			Repo       string `mapstructure:"repo"`
 			WorkflowID string `mapstructure:"workflowId"`
@@ -625,6 +660,11 @@ func Load(path string) (*Config, error) {
 	// M2: the fallback mode env (chart default migration).
 	_ = v.BindEnv("relayOnlyKeyDelivery.fallbackMode", "LLMSAFESPACES_RELAYONLYKEYDELIVERY_FALLBACK_MODE")
 	v.SetDefault("relayOnlyKeyDelivery.fallbackMode", "migration")
+
+	// Explicit workspace limits: mirror the controller's
+	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
+	v.SetDefault("workspace.maxCPUMillicores", 16000)
+	v.SetDefault("workspace.maxMemoryMi", 65536)
 
 	// Board (design 0067, ruling R6): platform-deploy knobs, chart → env.
 	v.SetDefault("board.enabled", true)
@@ -797,12 +837,9 @@ func validateCanary(config *Config) error {
 // from applyEnvOverrides to keep cyclomatic complexity under the linter
 // threshold.
 func applyImageFactoryEnvOverrides(config *Config) {
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_ID"); v != "" {
-		config.ImageFactory.GHDispatcher.AppID = v
-	}
-	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY"); v != "" {
-		config.ImageFactory.GHDispatcher.PrivateKey = v
-	}
+	// The GitHub App credentials (LLMSAFESPACES_IMAGE_FACTORY_APP_ID /
+	// _APP_PRIVATE_KEY) are no longer config: the github-runner provider
+	// reads them itself (image-factory design §3.7).
 	if v := os.Getenv("LLMSAFESPACES_IMAGE_FACTORY_LLM_KEY"); v != "" {
 		config.ImageFactory.LLMExplainer.APIKey = v
 	}
@@ -822,19 +859,6 @@ func applyImageFactoryEnvOverrides(config *Config) {
 		}
 	}
 
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTENABLED"); v == "true" {
-		config.Auth.LockoutEnabled = true
-	}
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.Auth.LockoutAttempts = n
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTDURATION"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Auth.LockoutDuration = d
-		}
-	}
 	if v := os.Getenv("LLMSAFESPACES_AUTH_REMEMBEREDURATION"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			config.Auth.RememberMeDuration = d
@@ -858,25 +882,6 @@ func applyImageFactoryEnvOverrides(config *Config) {
 	}
 	if v := os.Getenv("LLMSAFESPACES_SECURITY_SKIPMASTERKEYWARNING"); v == "true" {
 		config.Security.SkipMasterKeyWarning = true
-	}
-
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_ENABLED"); v == "true" {
-		config.RateLimiting.Enabled = true
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.RateLimiting.DefaultLimit = n
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.RateLimiting.DefaultWindow = d
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_BURSTSIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.RateLimiting.BurstSize = n
-		}
 	}
 
 	if v := os.Getenv("LLMSAFESPACES_BILLING_SECRETKEY"); v != "" {
@@ -1169,6 +1174,12 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS"); ok {
 		config.Board.WorkerSessionGraceSecs = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONCAP"); ok {
+		config.Board.RoutineSessionCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONGRACESECONDS"); ok {
+		config.Board.RoutineSessionGraceSecs = n
 	}
 	// Design 0072 S4: the API-side nudge-ladder event publisher. String
 	// knobs (an addr is a URL-or-host:port spelling, not an int); the

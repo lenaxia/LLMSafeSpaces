@@ -1,6 +1,7 @@
 import { RouterProvider } from "react-router-dom";
 import { AuthProvider } from "./providers/AuthProvider";
 import { ThemeProvider } from "./providers/ThemeProvider";
+import { UserSettingsSync } from "./providers/UserSettingsSync";
 import { ToastProvider } from "./providers/ToastProvider";
 import { QueryClientProvider } from "./providers/QueryClientProvider";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
@@ -28,6 +29,7 @@ export function App() {
         <ToastProvider>
           <QueryClientProvider>
             <AuthProvider>
+              <UserSettingsSync />
               {/* TooltipProvider must wrap the entire app so Radix tooltips
                   rendered inside portals can find the provider context. */}
               <TooltipProvider delayDuration={300}>

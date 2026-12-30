@@ -7,6 +7,7 @@ import { Select } from "../ui/Select";
 import { TagInput } from "../ui/TagInput";
 import { normalizeSettingValue } from "../../lib/settingsNormalize";
 import { imageFactoryApi } from "../../api/imageFactory";
+import { ResourcePackingSummary, RESOURCE_KEYS } from "./ResourcePackingSummary";
 
 interface SettingsFormProps {
   schema: SettingDef[];
@@ -17,6 +18,13 @@ interface SettingsFormProps {
 
 export function SettingsForm({ schema, values, onSave, disabled }: SettingsFormProps) {
   const categories = [...new Set(schema.map((s) => s.category))];
+  const byKey = new Map(schema.map((s) => [s.key, s]));
+  const effective = (key: string) => values[key] ?? byKey.get(key)?.default;
+  // Explicit workspace limits: the packing-ratio summary renders under the
+  // category holding the guaranteed/maximum resource pair.
+  const resourceCategory = Object.values(RESOURCE_KEYS).every((k) => byKey.has(k))
+    ? byKey.get(RESOURCE_KEYS.memory)?.category
+    : undefined;
 
   return (
     <div className="space-y-8">
@@ -37,6 +45,7 @@ export function SettingsForm({ schema, values, onSave, disabled }: SettingsFormP
                   disabled={disabled}
                 />
               ))}
+            {category === resourceCategory && <ResourcePackingSummary value={effective} />}
           </div>
         </section>
       ))}
@@ -79,11 +88,22 @@ function SettingRow({ def, value, onSave, disabled }: SettingRowProps) {
               Managed by Helm
             </span>
           )}
+          {def.requiresRestart && (
+            <span className="inline-flex items-center rounded-md bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400" title="Read once when the API starts: a saved change takes effect after an API restart.">
+              Restart required
+            </span>
+          )}
         </div>
         <p className="text-xs text-muted-foreground mt-0.5">{def.description}</p>
       </div>
       <div className="shrink-0">
-        <SettingControl def={def} value={value} onChange={handleChange} disabled={disabled || saving || isReadOnly} />
+        {isReadOnly && def.type === "string" && (value === "" || value == null) ? (
+          // A Helm projection with no value (email.* with Helm email unset):
+          // say so instead of rendering an empty, disabled field.
+          <span className="text-xs text-muted-foreground italic">Not configured</span>
+        ) : (
+          <SettingControl def={def} value={value} onChange={handleChange} disabled={disabled || saving || isReadOnly} />
+        )}
       </div>
     </div>
   );

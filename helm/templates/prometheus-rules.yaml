@@ -518,6 +518,35 @@ spec:
               path), then re-bind wedged workspaces (local/crd-skew-rebind.sh).
               Runbook: docs/operator/upgrading.md — CRD skew recovery.
 
+        # Harness enabled-set read fallback (tsk-torrid-sapling-kicks):
+        # the API could not read the harness.enabled instance setting
+        # and served the opencode-only fallback — every configured
+        # non-default harness (pi) is HIDDEN from new-workspace pickers
+        # while it ticks. Before this counter the degrade was one log
+        # line. Warning tier; increase() over a 5m window held for 10m:
+        # the window is SHORTER than `for`, so a single settings-cache
+        # blip (e.g. one DB failover) leaves the expression true for at
+        # most ~5m and can never fire — only a fallback that keeps
+        # recurring for 10m pages. No absent() arm (a healthy instance
+        # never ticks it). The admin UI's Harnesses control and the harness_list MCP tools show the
+        # same condition inline (catalog fallback flag).
+        - alert: LLMSafeSpacesHarnessEnabledReadFallback
+          expr: |
+            sum(increase(llmsafespaces_harness_enabled_read_fallback_total{job=~"{{ $apiJob }}"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Harness enabled-set unreadable — new-workspace pickers offer opencode only"
+            description: >-
+              {{ `{{ $value }}` }} harness enabled-set read(s) in the last 15m failed to read
+              the harness.enabled instance setting and served the opencode-only fallback.
+              Any harness an admin enabled (e.g. pi) is not offered for new workspaces until
+              the settings read recovers. Check the API's database connectivity and the
+              "harness enabled-set read failed" API log line; GET /api/v1/harnesses reports
+              fallback=true with the read error while this persists.
+
     - name: llmsafespaces.controller
       rules:
         # #863: page-on-any. The counter increments once per failure

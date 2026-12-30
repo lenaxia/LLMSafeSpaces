@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"go.uber.org/zap"
 )
@@ -64,21 +66,78 @@ type awsCredentialsResolver interface {
 	ResolveOnce(ctx context.Context) error
 }
 
-// awsSDKCredentialsResolver is the production awsCredentialsResolver:
-// the real AWS SDK default credential-provider chain, loaded fresh on
-// every call (no caching here -- the SDK's own provider already
-// caches and refreshes; this type exists to make ResolveOnce a thin,
-// mockable seam, not to add a second cache layer on top of it).
-type awsSDKCredentialsResolver struct{}
+// awsSDKCredentialsResolver is the production awsCredentialsResolver: the
+// real AWS SDK default credential-provider chain.
+//
+// The chain is resolved ONCE, lazily, on the first ResolveOnce call, and the
+// resulting *aws.CredentialsCache is reused by every later call on this
+// value -- not reloaded from awsconfig.LoadDefaultConfig per call. This
+// matters: LoadDefaultConfig builds a brand-new aws.Config (and therefore a
+// brand-new, cold CredentialsCache with nothing in its atomic.Value yet) on
+// every invocation, so calling it fresh per ResolveOnce silently defeats the
+// SDK's own credential caching -- every check pays full
+// AssumeRoleWithWebIdentity/STS latency, never a cheap cache hit, however
+// often it is called. Confirmed as a real contributor to the #2499-class
+// runtime race: a tear-heavy session calling runtimeCredentialsLikelyReady
+// many times in a short window hammers STS fresh every time instead of
+// hitting a warm cache.
+//
+// Resolving once and caching the *aws.CredentialsCache is safe to share
+// across the boot gate (waitForCredentialsVerified) and the runtime gate
+// (runtimeCredentialsLikelyReady): both want the identical chain for the
+// identical pod/role, and aws.CredentialsCache itself is the SDK's
+// documented thread-safe, self-refreshing wrapper (singleflight'd Retrieve,
+// expiry-aware) -- reusing one across goroutines is exactly its contract,
+// not a new assumption this change introduces.
+type awsSDKCredentialsResolver struct {
+	once  sync.Once
+	cache *aws.CredentialsCache
+	// loadErr is sticky: a failure to even CONSTRUCT the default config
+	// (as opposed to a failure to retrieve credentials from an
+	// already-constructed one) is rare and not transient in the way an
+	// unresolved credential chain is -- retrying LoadDefaultConfig itself
+	// every call would reintroduce the exact per-call rebuild this type
+	// exists to avoid. ResolveOnce surfaces it on every call until the
+	// process restarts, which is the existing behavior's failure mode
+	// anyway (a process that can't even build the default config is not
+	// going to construct a different one on retry).
+	loadErr error
+}
 
-func (awsSDKCredentialsResolver) ResolveOnce(ctx context.Context) error {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
-	if err != nil {
-		return err
+func (r *awsSDKCredentialsResolver) ResolveOnce(ctx context.Context) error {
+	r.once.Do(func() {
+		cfg, err := awsconfig.LoadDefaultConfig(ctx)
+		if err != nil {
+			r.loadErr = err
+			return
+		}
+		// cfg.Credentials is already a CredentialsProvider (commonly
+		// itself an *aws.CredentialsCache from the config loader's own
+		// wrapping); wrapping it again here makes this type's caching
+		// behavior explicit and independent of the config loader's own
+		// wrapping choices, which are an implementation detail this
+		// package should not rely on.
+		r.cache = aws.NewCredentialsCache(cfg.Credentials)
+	})
+	if r.loadErr != nil {
+		return r.loadErr
 	}
-	_, err = cfg.Credentials.Retrieve(ctx)
+	_, err := r.cache.Retrieve(ctx)
 	return err
 }
+
+// defaultAWSCredentialsResolver is the process-wide shared instance
+// every nil-resolver call site (waitForCredentialsVerified,
+// runtimeCredentialsLikelyReady) falls back to. It MUST be shared,
+// not constructed fresh per call: awsSDKCredentialsResolver's whole
+// point is a credential chain resolved once and cached across calls,
+// so a fresh instance per call would silently reintroduce the exact
+// cold-cache-every-call problem it exists to fix. One pod runs one
+// IRSA role for its whole lifetime, so one resolver, shared by both
+// the boot gate and the runtime gate (and pi's twin in
+// turn_resume_pi.go), is correct -- they all want the same answer to
+// "has this pod's credential chain resolved", not independent ones.
+var defaultAWSCredentialsResolver = &awsSDKCredentialsResolver{}
 
 // waitForCredentialsVerified blocks until the AWS SDK's default
 // credential chain resolves successfully, the gate fires (via gr, if
@@ -97,7 +156,7 @@ func waitForCredentialsVerified(ctx context.Context, resolver awsCredentialsReso
 		return
 	}
 	if resolver == nil {
-		resolver = awsSDKCredentialsResolver{}
+		resolver = defaultAWSCredentialsResolver
 	}
 	deadline, cancel := context.WithTimeout(ctx, credentialReadinessTimeout)
 	defer cancel()
@@ -142,8 +201,149 @@ func credentialReadinessGetenv(key string) string {
 // resume fires. Deliberately much shorter than credentialReadinessTimeout:
 // this runs synchronously on the SSE tracker's read loop (turn_resume.go's
 // Observe), which must stay responsive to other events, not block for a
-// boot-style multi-attempt retry loop.
+// boot-style multi-attempt retry loop. (This bounds ONE check; the
+// caller, awaitRuntimeCredentialReadinessBounded below, now retries
+// this check in a bounded loop up to runtimeCredentialReadinessBudget
+// -- see that function's own doc for the retry contract this var does
+// NOT describe by itself.)
 var runtimeCredentialCheckTimeout = 750 * time.Millisecond
+
+// runtimeCredentialReadinessBudgetEnv and runtimeCredentialReadinessRetryEnv
+// are the operational levers for awaitRuntimeCredentialReadiness's bounded
+// retry loop (below), parsed as Go durations (e.g. "8s", "500ms") -- the
+// same override pattern AGENTD_CREDENTIAL_READINESS_GATE already
+// establishes for this package: an immediate per-pod lever that needs no
+// code change, independent of (and compatible with) the retry-loop shape
+// itself. An unset or unparseable value falls back to the var default
+// below; a malformed value logs once (if log != nil) rather than silently
+// using the fallback unexplained.
+const (
+	runtimeCredentialReadinessBudgetEnv = "AGENTD_RUNTIME_CREDENTIAL_READINESS_BUDGET"
+	runtimeCredentialReadinessRetryEnv  = "AGENTD_RUNTIME_CREDENTIAL_READINESS_RETRY_DELAY"
+)
+
+// runtimeCredentialReadinessBudget is awaitRuntimeCredentialReadiness's
+// TOTAL bound on how long it will retry runtimeCredentialsLikelyReady
+// before giving up and firing the resume regardless (never drops the
+// resume outright -- see awaitRuntimeCredentialReadiness's own doc).
+//
+// 8s, not credentialReadinessTimeout's 5s and nowhere near the old
+// 750ms-check + 1s-sleep + 750ms-recheck (~1.75s total): a cold
+// awsSDKCredentialsResolver resolving AssumeRoleWithWebIdentity via IRSA
+// for the first time (or after the credential_readiness.go caching fix's
+// cache having gone cold -- credential expiry, a transient STS blip) can
+// plausibly take longer than 1.75s under load, and this path's own
+// "confirmed live" failure shows 1.75s was not enough. 8s is still an
+// order of magnitude below ResumeCooldown (10m) and the prompt's own 30s
+// budget (resumeWithIDCtx), so a slow-but-eventually-successful chain
+// resolution still lands well inside the resume's existing deadlines --
+// it does not meaningfully change when the user sees the resumed turn
+// land, only whether it lands WITH working credentials.
+var runtimeCredentialReadinessBudget = 8 * time.Second
+
+// runtimeCredentialReadinessRetryDelay separates resolution attempts
+// within runtimeCredentialReadinessBudget. Short relative to the budget
+// (so a chain that resolves early returns early, not after waiting out a
+// single long sleep) but not so short it turns a persistently-failing
+// chain into a busy-loop of STS calls for the whole budget.
+var runtimeCredentialReadinessRetryDelay = 500 * time.Millisecond
+
+// runtimeCredentialReadinessEnvDuration parses env var key as a
+// time.Duration, falling back to fallback on an unset or unparseable
+// value. A parse failure logs once (if log != nil) naming the bad value,
+// so a typo'd env var is loud rather than silently ignored.
+func runtimeCredentialReadinessEnvDuration(getenv func(string) string, key string, fallback time.Duration) time.Duration {
+	raw := getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		if log != nil {
+			log.Warn("runtime credential readiness: env override is not a valid duration — using the built-in default",
+				zap.String("env", key), zap.String("value", raw), zap.Error(err))
+		}
+		return fallback
+	}
+	return d
+}
+
+// awaitRuntimeCredentialReadinessBounded is the credential gate shared by
+// both the opencode (turn_resume.go) and pi (turn_resume_pi.go) runtime
+// resume paths: retry runtimeCredentialsLikelyReady, spaced by
+// runtimeCredentialReadinessRetryDelay (or its env override), until it
+// reports ready or runtimeCredentialReadinessBudget (or its env override)
+// elapses -- then return regardless of the outcome. This NEVER drops the
+// caller's resume: a real interrupted turn must still get its one bounded
+// re-prompt even if the credential chain stays down for the whole budget
+// (the resume's own admission-timeout/wedge-suspect machinery further
+// down the call chain is the backstop for a resume that still fails
+// after this gate).
+//
+// Closer in shape to the boot gate's own multi-attempt retry loop
+// (waitForCredentialsVerified) than to this function's predecessor (one
+// check, one fixed sleep, one recheck, fire regardless) -- the real
+// difference from the boot gate is the budget, not the mechanism: this
+// still respects the documented constraint that the runtime path must
+// not stall its caller indefinitely (ctx cancellation still returns
+// promptly; the budget is bounded and orders of magnitude below
+// ResumeCooldown), it simply gives the credential chain more realistic
+// time to resolve than a single ~1.75s window did.
+//
+// ctx is the caller's own context when it has one (pi's resume path);
+// opencode's runtime path has none to thread (Observe is event-driven
+// off the tracker's read loop) and passes context.Background()
+// explicitly at its call site, the same documented shape
+// runtimeCredentialsLikelyReady's own ctx parameter already carries.
+func awaitRuntimeCredentialReadinessBounded(ctx context.Context, resolver awsCredentialsResolver, getenv func(string) string, logPrefix string) {
+	if getenv == nil {
+		getenv = credentialReadinessGetenv
+	}
+	budget := runtimeCredentialReadinessEnvDuration(getenv, runtimeCredentialReadinessBudgetEnv, runtimeCredentialReadinessBudget)
+	retryDelay := runtimeCredentialReadinessEnvDuration(getenv, runtimeCredentialReadinessRetryEnv, runtimeCredentialReadinessRetryDelay)
+
+	deadline, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	attempt := 0
+	for {
+		attempt++
+		if runtimeCredentialsLikelyReady(ctx, resolver, getenv) {
+			if attempt > 1 && log != nil {
+				log.Info(logPrefix+": credential chain became ready during the bounded wait — firing the resume",
+					zap.Int("attempts", attempt))
+			}
+			return
+		}
+		select {
+		case <-deadline.Done():
+			// deadline.Done fires on EITHER the budget elapsing OR the
+			// caller's own ctx being canceled (deadline is a child of
+			// ctx) -- these are different outcomes and only the first
+			// one is honestly described as "firing anyway". pi's
+			// resume(ctx, sessionID) passes its own scan-budget ctx
+			// here; when THAT is what canceled, pi's caller does not
+			// fire the resume at all (the scan pass's own budget
+			// expired, and the resume is dropped by design, not fired)
+			// -- logging "firing anyway" in that case misreports the
+			// outcome on every scan-budget expiry (review finding,
+			// PR #2533 round 0).
+			if ctx.Err() != nil {
+				if log != nil {
+					log.Warn(logPrefix+": the caller's own ctx was canceled during the bounded wait — returning without a verdict (the caller decides whether anything still fires)",
+						zap.Int("attempts", attempt))
+				}
+				return
+			}
+			if log != nil {
+				log.Warn(logPrefix+": credential chain still not ready after the bounded wait — firing anyway (never drop a real interrupted turn's resume; the resume's own backstop machinery covers a resume that still fails)",
+					zap.Int("attempts", attempt), zap.Duration("budget", budget))
+			}
+			return
+		case <-time.After(retryDelay):
+		}
+	}
+}
 
 // runtimeCredentialsLikelyReady reports whether the AWS SDK's default
 // credential chain resolves right now, for the LIVE (post-boot) turn
@@ -168,11 +368,21 @@ var runtimeCredentialCheckTimeout = 750 * time.Millisecond
 // long-lived pod's credentials can expire, rotate, or the STS
 // endpoint can have a transient blip well after boot, so this
 // re-checks live rather than caching waitForCredentialsVerified's
-// outcome. It is also deliberately NOT a multi-attempt retry loop like
-// the boot gate: Observe's caller (the SSE tracker's own read loop)
-// must not be stalled waiting out a credential-chain retry budget, so
-// this takes exactly one bounded attempt and reports true/false
-// immediately.
+// outcome. This FUNCTION is deliberately NOT a multi-attempt retry
+// loop like the boot gate: it takes exactly one bounded attempt and
+// reports true/false immediately, so Observe's read loop is never
+// stalled by a single call to runtimeCredentialsLikelyReady.
+//
+// Its CALLER, however, now is a bounded retry loop:
+// awaitRuntimeCredentialReadinessBounded (below) calls this function
+// repeatedly, up to runtimeCredentialReadinessBudget (8s default), on
+// the SSE read loop -- the ~1.75s fixed-sleep-then-fire shape this
+// repository shipped first (a189e2737/#2517) was confirmed live to be
+// too short, and the read loop tolerating up to 8s of occasional
+// credential-chain retry is the accepted tradeoff (still two orders of
+// magnitude below ResumeCooldown's 10 minutes, and ctx cancellation
+// still returns promptly). This function's own one-shot contract is
+// unchanged; only the caller's use of it changed.
 //
 // Disabled by AGENTD_CREDENTIAL_READINESS_GATE=0 (the same switch
 // waitForCredentialsVerified honors), in which case this always
@@ -191,7 +401,7 @@ func runtimeCredentialsLikelyReady(ctx context.Context, resolver awsCredentialsR
 		return true
 	}
 	if resolver == nil {
-		resolver = awsSDKCredentialsResolver{}
+		resolver = defaultAWSCredentialsResolver
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, runtimeCredentialCheckTimeout)
 	defer cancel()

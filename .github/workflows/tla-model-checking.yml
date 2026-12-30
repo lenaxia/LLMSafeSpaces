@@ -12,9 +12,10 @@ name: TLA model checking
 # breach fails loudly (spec/tla/run-tlc-lane.sh parses TLC's output — TLC 1.8.0
 # exits 0 on some config errors, so exit codes alone are not sufficient).
 #
-# The checker is supply-chain pinned: tla2tools v1.8.0 downloaded from the
-# tlaplus release and verified against a committed sha256 before use — a
-# repainted release asset cannot inject a checker.
+# The checker is supply-chain pinned: tla2tools v1.8.0 is VENDORED in
+# spec/tla/vendor/ (the upstream release asset is mutable and was replaced on
+# 2026-12-27) and verified against a committed sha256 before use; the lane
+# never downloads it (spec/tla/README.md, "The checker jar").
 #
 # State-space bounds: every MC_*.cfg must declare a CONSTRAINT that bounds its
 # exploration; spec/tla/models.tsv pins the current distinct-state counts and
@@ -60,7 +61,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # The lane script owns everything: jar download + sha256 pin, all
+      # The lane script owns everything: vendored-jar sha256 pin, all
       # MC_*.cfg runs, bounds enforcement (models.tsv), loud failures. The
       # same script is the local entry point (`make tla`), so CI checks
       # exactly what a developer can check.

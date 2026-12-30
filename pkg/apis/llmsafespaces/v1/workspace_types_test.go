@@ -204,3 +204,32 @@ func TestWorkspaceDeepCopy_NewFields(t *testing.T) {
 	copy.Spec.PodSecurityContext.RunAsUser = 9999
 	assert.Equal(t, int64(1000), ws.Spec.PodSecurityContext.RunAsUser)
 }
+
+// TestWorkspaceAutoSuspend_EnabledFalseIsSerialized pins settings audit F2
+// at the unit tier: an explicit Enabled=false must reach the wire. With
+// `omitempty` it was dropped, and the CRD's structural `enabled: default:
+// true` restored it on the apiserver — the admin's "off" never took effect
+// (the real-apiserver pins: controller/internal/workspace and
+// api/internal/services/workspace autosuspend_envtest_test.go).
+func TestWorkspaceAutoSuspend_EnabledFalseIsSerialized(t *testing.T) {
+	cases := []struct {
+		name string
+		in   WorkspaceAutoSuspend
+		want string
+	}{
+		{"disabled", WorkspaceAutoSuspend{Enabled: false, IdleTimeoutSeconds: 3600}, `{"enabled":false,"idleTimeoutSeconds":3600}`},
+		{"enabled", WorkspaceAutoSuspend{Enabled: true, IdleTimeoutSeconds: 60}, `{"enabled":true,"idleTimeoutSeconds":60}`},
+		{"zero value still says false explicitly", WorkspaceAutoSuspend{}, `{"enabled":false}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := json.Marshal(tc.in)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, string(b))
+
+			var back WorkspaceAutoSuspend
+			require.NoError(t, json.Unmarshal(b, &back))
+			assert.Equal(t, tc.in, back, "round-trip preserves Enabled")
+		})
+	}
+}

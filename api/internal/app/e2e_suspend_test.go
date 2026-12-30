@@ -246,8 +246,11 @@ func (d *recordingDB) DeleteSessionIndex(context.Context, string) error { return
 func (d *recordingDB) DeleteSessionTree(context.Context, string, string) error {
 	return nil
 }
-func (d *recordingDB) MarkSessionIndexDeleted(context.Context, string, string) error {
-	return nil
+func (d *recordingDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (d *recordingDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
 }
 func (d *recordingDB) UpsertSessionMessage(context.Context, string, string, time.Time) error {
 	return nil

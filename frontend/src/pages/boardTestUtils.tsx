@@ -79,7 +79,6 @@ vi.mock("../api/board", () => ({
     updateProject: (id: string, input: unknown) => mockUpdateProject(id, input),
     adoptProject: (id: string, targetWorkspaceId: string) => mockAdoptProject(id, targetWorkspaceId),
   },
-  BOARD_REVIEW_COLUMNS: ["off", "manual", "auto"],
   newBoardRequestId: () => "req-test",
 }));
 

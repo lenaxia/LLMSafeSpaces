@@ -112,7 +112,7 @@ while [ "$(curl -s -H "Authorization: Bearer $TOKEN" \
 done
 ```
 
-Per-user workspace quotas are enforced at create time when `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` is set (returns `429` with `{"error":"workspace quota exceeded","limit":N}`).
+Per-user workspace quotas are enforced at create time when the instance setting `workspace.maxWorkspacesPerUser` is positive (returns `429` with `{"error":"workspace quota exceeded","limit":N}`). It counts every non-deleted workspace the user owns, is read per request (an admin change applies to the next create), and defaults to `0` (unlimited).
 
 ---
 
@@ -233,6 +233,12 @@ The encrypted at rest secret store. Secrets are encrypted with a per-user DEK (A
 | `POST` | `/secrets/:id/reveal` | Decrypt and reveal the secret value |
 | `GET` | `/secrets/:id/bindings` | Get the secret's workspace bindings |
 
+#### Audit log
+
+`GET /secrets/audit` returns the caller's newest 100 entries, newest first, wrapped as `{"entries": [...]}`. It accepts optional `secretId`, `action` and `workspaceId` query filters.
+
+The audit log is **eventually consistent**. Audit writes are queued and persisted by a background writer, so they do not block the request that triggered them. An entry for an operation that just returned (for example a `create`) may not appear in the log for a short time. Clients that need to see a specific entry should poll with a bounded deadline.
+
 ### Workspace bindings
 
 Binding a secret to a workspace makes it available to that workspace's pod. Bindings are managed per-workspace.
@@ -341,6 +347,18 @@ Instance (admin) and user settings, each with a schema endpoint. Admin routes re
 | `PUT` | `/users/me/settings/:key` | Update a user setting |
 
 Settings are declarative: each key has a schema-defined type, default, and tier (e.g. Helm-managed read-only, admin-mutable, user-mutable). Helm-managed overrides are promoted to read-only and return `409` on PUT.
+
+### Harnesses
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/harnesses` | Any authenticated user. The harness catalog: every registry harness with `enabled` / `locked` flags, `buildable` / `unbuildableReason` (the controller's verdict, published in the `llmsafespaces-controller-harnesses` ConfigMap), `withheld` (listed in `harness.enabled` but not offered because it is unbuildable), the effective `enabled` list, and `fallback` / `fallbackReason` when the setting read failed (opencode-only degrade) |
+
+The enabled set is the instance setting `harness.enabled`, written by a platform admin with `PUT /admin/settings/harness.enabled` and body `{"value": ["opencode", "pi"]}` — the FULL list. Values must be registry harness ids: an unknown id is a `400` whose `error` names every rejected value and every valid one, plus a machine-readable `validValues` array; nothing is stored. `opencode` is always kept (the stored and echoed value is the effective list, in registry order). Workspaces that are already bound keep their harness (bind-once); only new binds — new workspaces and ones not yet bound — see the change. The platform-admin console's Settings page has a Harnesses control for this.
+
+The default is `["opencode", "pi"]`. If nothing was stored, both harnesses are enabled. Stored values are kept as set. The one exception is the old `["opencode"]` default, seeded at first boot and never edited since, which is upgraded to the new default.
+
+A listed harness is offered only when the controller can build it (its overlay image is configured and, for `pi`, the agentd sidecar topology is on). The controller publishes that verdict at startup in the `llmsafespaces-controller-harnesses` ConfigMap in the workspace namespace (the controller→API channel #2660 added; no other channel carried controller config to the API). Creating a workspace with, binding, or enabling an unbuildable harness is refused at request time with `422` and code `workspace_harness_unbuildable`; the message names the missing prerequisite. If the verdicts cannot be read, the API fails open, and the controller's `PodBuildFailed` condition reports the refusal instead.
 
 ---
 
@@ -461,7 +479,8 @@ Platform-wide admin operations behind `AuthMiddleware` + `AdminGuard`.
 | `POST` | `/admin/users/:id/suspend` | Suspend a user |
 | `POST` | `/admin/users/:id/unsuspend` | Unsuspend a user |
 | `GET` | `/admin/audit` | Cross-org audit view |
-| `GET` | `/admin/workspaces/:workspaceId/sessions/:sessionId/force-abort` | Force-abort a stuck session |
+| `POST` | `/admin/workspaces/:workspaceId/sessions/:sessionId/force-abort` | Force-abort a stuck session |
+| `POST` | `/admin/workspaces/apply-defaults` | Re-stamp current auto-suspend / TTL / CPU / memory (guaranteed + maximum) defaults onto every non-terminal workspace (CPU/memory apply at next pod start; no restart; per-workspace resized resources kept) |
 | `GET/PUT` | `/admin/prompt` | Platform-wide system prompt |
 | `GET/POST` | `/admin/agent-roles[/:id]` | Platform agent roles |
 | `POST` | `/admin/email/test` | Admin email test-send |

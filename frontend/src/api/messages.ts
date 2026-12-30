@@ -1,4 +1,5 @@
 import { api, getRaw } from "./client";
+import { EMPTY_COMPLETION_CODE } from "../lib/turnOutcome";
 import { fileNoticeText } from "./fileNotices";
 import type { Message, SendMessageRequest } from "./types";
 
@@ -39,7 +40,8 @@ export interface ContractMessage {
   }>;
   model?: { id?: string; provider?: string };
   // The turn-failure envelope (pkg/session.Message.Error on the wire):
-  // code "provider_error" | "aborted" + the verbatim reason.
+  // code: one of the closed outcome vocabulary (lib/turnOutcome.ts,
+  // design 0081 §3B) + the verbatim reason.
   // #2385 context: contract_gen.go marshals it as `error` by design; the
   // part union is capped at 5 forever (design 0049 §4.1 rule 1), so
   // errors ride THIS field, never a part. It was typed out of existence
@@ -216,7 +218,7 @@ export function transformHistory(raw: ContractMessage[]): Message[] {
         id: m.id,
         role: m.type as "user" | "assistant",
         parts,
-        ...(envelope || zeroPart ? { error: envelope ?? { code: "provider_error", message: ZERO_PART_TURN_REASON } } : {}),
+        ...(envelope || zeroPart ? { error: envelope ?? { code: EMPTY_COMPLETION_CODE, message: ZERO_PART_TURN_REASON } } : {}),
         createdAt: m.createdAt || undefined,
         modelID: m.model?.id ?? undefined,
       };

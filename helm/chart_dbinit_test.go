@@ -31,6 +31,7 @@ package chart_test
 // hook-ordered, runs idempotent SQL, and is absent by default.
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -299,6 +300,9 @@ func helmTemplateRaw(t *testing.T, valuesPath string) ([]byte, error) {
 	t.Helper()
 	args := []string{"template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion, "-f", valuesPath}
+	if raw, rerr := os.ReadFile(valuesPath); rerr == nil {
+		args = append(args, originArgsUnless(string(raw))...)
+	}
 	cmd := exec.Command("helm", args...)
 	out, err := cmd.CombinedOutput()
 	return out, err
