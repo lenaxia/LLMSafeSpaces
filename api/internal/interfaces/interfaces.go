@@ -87,8 +87,9 @@ type DatabaseService interface {
 	CheckResourceOwnership(ctx context.Context, userID, resourceType, resourceID string) (bool, error)
 	ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 	// CountTopLevelSessions is the top-level quota's count source:
-	// every non-deleted TOP-LEVEL index row (parent_session_id IS NULL
-	// — the children/workers ride their own caps) — active AND
+	// every non-deleted TOP-LEVEL index row of the user's own sessions
+	// (parent_session_id IS NULL and no worker/routine/workflow origin
+	// mark — those classes ride their own caps, S8) — active AND
 	// archived counted, the user's explicit delete excluded. Same WHERE
 	// shape as ListSessionIndex minus the payload.
 	CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error)
@@ -267,8 +268,9 @@ type SessionIndexService interface {
 	IsArchived(ctx context.Context, workspaceID, sessionID string) (bool, error)
 	// CountTopLevelSessions is the top-level quota's count source (the
 	// owner's 2026-12-21 ruling): the workspace's TOP-LEVEL session
-	// rows (parent_session_id IS NULL — the children/workers ride their
-	// own caps) — active AND archived counted (the archive is a state,
+	// rows (parent_session_id IS NULL and no worker/routine/workflow
+	// origin mark — the children, workers and routines ride their own
+	// caps, S8) — active AND archived counted (the archive is a state,
 	// not a deletion; archiving never frees capacity), user-deleted
 	// excluded (the delete is the explicit "gone"). The creation gate
 	// refuses at 75; freeing room means deleting sessions.

@@ -34,6 +34,44 @@ export function SessionQuotaStrip({ workspaceId, sessionCount }: { workspaceId: 
   if (isError || !data) return null;
 
   const state = data.degraded ? "degraded" : data.creationDisabled ? "full" : "ok";
+  // One entry per cap (S8 criterion 3). The top-level cap counts only the
+  // user's own sessions; board workers and preserved routine sessions ride
+  // their own retention caps, shown beside it. A class the server does not
+  // report is left out; an unreadable count shows the cap alone.
+  const caps: { key: string; label: string; count?: number; max: number; hint: string }[] = [
+    {
+      key: "sessions",
+      label: "Sessions",
+      count: data.topLevelSessions,
+      max: data.maxTopLevelSessions,
+      hint: "Your own top-level sessions (archived included). Creation stops at the cap.",
+    },
+    {
+      key: "workers",
+      label: "Workers",
+      count: data.workerSessions,
+      max: data.maxWorkerSessions,
+      hint: "Board workers running now. The oldest is evicted past the cap.",
+    },
+  ];
+  if (data.maxRetainedWorkerSessions !== undefined) {
+    caps.push({
+      key: "kept-workers",
+      label: "Kept workers",
+      count: data.retainedWorkerSessions,
+      max: data.maxRetainedWorkerSessions,
+      hint: "Worker sessions kept for review. The oldest are deleted past the cap; they never count against Sessions.",
+    });
+  }
+  if (data.maxRoutineSessions !== undefined) {
+    caps.push({
+      key: "routines",
+      label: "Routine sessions",
+      count: data.routineSessions,
+      max: data.maxRoutineSessions,
+      hint: "Sessions kept by routines. The oldest are deleted past the cap; they never count against Sessions.",
+    });
+  }
   return (
     <div
       className={cn(
@@ -46,12 +84,23 @@ export function SessionQuotaStrip({ workspaceId, sessionCount }: { workspaceId: 
     >
       {data.degraded ? (
         <span>
-          Sessions max {data.maxTopLevelSessions} · Workers max {data.maxWorkerSessions} (counts unavailable)
+          {caps
+            .map((cap) =>
+              cap.key === "sessions" || cap.key === "workers" || cap.count === undefined
+                ? `${cap.label} max ${cap.max}`
+                : `${cap.label} ${cap.count}/${cap.max}`,
+            )
+            .join(" · ")}{" "}
+          (counts unavailable)
         </span>
       ) : (
         <span>
-          Sessions {data.topLevelSessions}/{data.maxTopLevelSessions} · Workers {data.workerSessions}/
-          {data.maxWorkerSessions}
+          {caps.map((cap, i) => (
+            <span key={cap.key} data-testid={`session-quota-${cap.key}`} title={cap.hint}>
+              {i > 0 && " · "}
+              {cap.label} {cap.count ?? "?"}/{cap.max}
+            </span>
+          ))}
         </span>
       )}
       {data.creationDisabled && data.reason && (

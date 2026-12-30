@@ -291,52 +291,6 @@ func (r opencodeStoreReader) fetchPermissionList(ctx context.Context) ([]*agent.
 	return fetchList(ctx, r.client, "/permission", unwrapBareItemList, (&opencode.Dialect{}).ParsePermissionListItem)
 }
 
-// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
-// §3.4, lane 1): the DURABLE harness event table's own counts for one
-// session — TOOL-part events (the #2130 reaction class: every persisted
-// tool call rides a typed part in its message) and assistant messages
-// (the turn-boundary proxy: one completed assistant message per turn).
-// The boot re-derivation anchors reaction_seq/turn_seq on these counts
-// so ordinals stay valid across agentd restarts — never a process
-// counter.
-//
-// Bounded by the CountMessages discipline (500/page × 40 pages); a
-// page-budget exhaustion is an UNPROVEN count (error) — the caller
-// keeps the row in the boot rule's unknown window, never a floor. Item
-// decode is lenient (unknown part shapes count as non-tool — the
-// count's failure direction is false-low, which suppresses reaction to
-// the heartbeat floor: the safe direction, §5).
-//
-// #2238: the pages walk the construction-pinned generation arm — V1's
-// X-Next-Cursor pages byte-identically, or the 2.x body-cursored typed
-// union (assistant items carry their parts in content[]; one assistant
-// item per turn, tool content parts per call — the same counts the V1
-// walk derives, from the 2.x store's own shape).
-func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
-	cursor := ""
-	for page := 0; page < messageEvidencePageBudget; page++ {
-		items, next, ferr := r.fetchMessageEvidencePage(ctx, sessionID, cursor)
-		if ferr != nil {
-			return 0, 0, ferr
-		}
-		for _, m := range items {
-			if m.Kind == "assistant" {
-				assistantMessages++
-			}
-			for _, p := range m.Parts {
-				if p == "tool" {
-					toolParts++
-				}
-			}
-		}
-		if next == "" {
-			return toolParts, assistantMessages, nil
-		}
-		cursor = next
-	}
-	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
-}
-
 // messageEvidenceItem is one message row in the evidence walk's
 // generation-neutral shape: the store id, the item's kind word (V1's
 // info.role / the 2.x top-level type — "assistant", "user", …), the
