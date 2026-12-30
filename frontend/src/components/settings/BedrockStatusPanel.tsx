@@ -72,10 +72,10 @@ export function BedrockStatusPanel() {
           />
           {status.enabled !== status.credentialSeeded && (
             <p className="rounded-md bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-400">
-              Enabled and seeded disagree — this is expected for a short
-              window after toggling the setting below, until the
-              platform's next reconciliation. Refresh in a moment if
-              this persists.
+              Enabled and seeded disagree — the Bedrock credential is
+              seeded or removed only when the API starts, so a changed
+              setting takes effect after the next API restart (roll the
+              API Deployment).
             </p>
           )}
           <StatusRow label="Region" value={status.region || "—"} />

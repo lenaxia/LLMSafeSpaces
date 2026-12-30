@@ -233,7 +233,7 @@ export interface SupervisorStatus {
 
 /** One recorded agent restart by the supervisor (watchdog/crash/oom). */
 export interface AgentRestartEvent {
-  /** health_watchdog | health_watchdog_unknown_episode | crash | oom */
+  /** health_watchdog | health_watchdog_unknown_episode | crash | oom | container_restart */
   reason: string;
   /** hung | starved | flat | respawn | unknown; empty when uncorroborated */
   verdict?: string;

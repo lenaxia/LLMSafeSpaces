@@ -603,3 +603,30 @@ func TestInMemoryStore_BootEpochMemory(t *testing.T) {
 	_, ok = s.GetLastObservedUptime(ctx, "ws-2")
 	assert.False(t, ok)
 }
+
+// S2: the in-memory reconcile-pass lock mirrors the Redis contract.
+func TestInMemoryStore_AcquireReconcilePass(t *testing.T) {
+	s := NewInMemoryStore()
+	ctx := context.Background()
+
+	release, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok)
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "a held lock refuses a second pass")
+	_, ok = s.AcquireReconcilePass(ctx, "ws-2", time.Minute)
+	assert.True(t, ok, "the lock is per workspace")
+	release()
+	release() // idempotent
+
+	stale, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Millisecond)
+	require.True(t, ok)
+	time.Sleep(5 * time.Millisecond)
+	fresh, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok, "an expired lock is free")
+	stale()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "the stale holder's release left the new holder's lock in place")
+	fresh()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.True(t, ok)
+}

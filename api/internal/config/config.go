@@ -103,10 +103,11 @@ type Config struct {
 		// the auth.registrationEnabled INSTANCE setting (runtime,
 		// admin-toggleable, default true), enforced by
 		// server.registrationGateMiddleware and advertised by /auth/config.
-		LockoutEnabled  bool          `mapstructure:"lockoutEnabled"`
-		LockoutAttempts int           `mapstructure:"lockoutAttempts"`
-		LockoutDuration time.Duration `mapstructure:"lockoutDuration"`
-		APIKeyDEKTTL    time.Duration `mapstructure:"apiKeyDEKTTL"`
+		// NOTE: the lockoutEnabled/lockoutAttempts/lockoutDuration fields
+		// and their LLMSAFESPACES_AUTH_LOCKOUT* env reads were removed
+		// (settings audit S6, F15): the auth.lockout* instance settings
+		// always won, so the static values never applied.
+		APIKeyDEKTTL time.Duration `mapstructure:"apiKeyDEKTTL"`
 	} `mapstructure:"auth"`
 
 	Security struct {
@@ -130,13 +131,12 @@ type Config struct {
 		Encoding    string `mapstructure:"encoding"`
 	} `mapstructure:"logging"`
 
-	RateLimiting struct {
-		Enabled       bool          `mapstructure:"enabled"`
-		DefaultLimit  int           `mapstructure:"defaultLimit"`
-		DefaultWindow time.Duration `mapstructure:"defaultWindow"`
-		BurstSize     int           `mapstructure:"burstSize"`
-		Strategy      string        `mapstructure:"strategy"`
-	} `mapstructure:"rateLimiting"`
+	// NOTE: the rateLimiting config block (api.config.rateLimiting Helm
+	// values, LLMSAFESPACES_RATELIMITING_* env) was removed (settings audit
+	// S6, F15): the rateLimiting.* instance settings always won, so Helm
+	// `enabled: false` could never disable the limiter. The settings are
+	// the single source; middleware.DefaultRateLimitConfig (= the schema
+	// defaults) covers a settings outage.
 
 	Proxy struct {
 	} `mapstructure:"proxy"`
@@ -459,6 +459,14 @@ type Config struct {
 		QuotaMaxWorkerSessions int `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap       int `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs int `mapstructure:"workerSessionGraceSeconds"`
+		// RoutineSessionCap / RoutineSessionGraceSecs (S8, the
+		// session anti-entropy root cause's G2): the preserved-routine
+		// retention cap per workspace (oldest preserved routine
+		// sessions hard-deleted past it) and its grace floor. These
+		// sessions ride this cap, not the top-level quota. <=0 falls
+		// back to the defaults (25 / 3600s) at the retainer.
+		RoutineSessionCap       int `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs int `mapstructure:"routineSessionGraceSeconds"`
 		// LeaseEventbus arms the API-side nudge-ladder publisher (design
 		// 0072 S4): the ladder's decisions (nudge/renewal/wedge/reclaim)
 		// publish onto the per-workspace event stream, where agentd's
@@ -851,19 +859,6 @@ func applyImageFactoryEnvOverrides(config *Config) {
 		}
 	}
 
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTENABLED"); v == "true" {
-		config.Auth.LockoutEnabled = true
-	}
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.Auth.LockoutAttempts = n
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_AUTH_LOCKOUTDURATION"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Auth.LockoutDuration = d
-		}
-	}
 	if v := os.Getenv("LLMSAFESPACES_AUTH_REMEMBEREDURATION"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			config.Auth.RememberMeDuration = d
@@ -887,25 +882,6 @@ func applyImageFactoryEnvOverrides(config *Config) {
 	}
 	if v := os.Getenv("LLMSAFESPACES_SECURITY_SKIPMASTERKEYWARNING"); v == "true" {
 		config.Security.SkipMasterKeyWarning = true
-	}
-
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_ENABLED"); v == "true" {
-		config.RateLimiting.Enabled = true
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.RateLimiting.DefaultLimit = n
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.RateLimiting.DefaultWindow = d
-		}
-	}
-	if v := os.Getenv("LLMSAFESPACES_RATELIMITING_BURSTSIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			config.RateLimiting.BurstSize = n
-		}
 	}
 
 	if v := os.Getenv("LLMSAFESPACES_BILLING_SECRETKEY"); v != "" {
@@ -1198,6 +1174,12 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS"); ok {
 		config.Board.WorkerSessionGraceSecs = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONCAP"); ok {
+		config.Board.RoutineSessionCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONGRACESECONDS"); ok {
+		config.Board.RoutineSessionGraceSecs = n
 	}
 	// Design 0072 S4: the API-side nudge-ladder event publisher. String
 	// knobs (an addr is a URL-or-host:port spelling, not an int); the
