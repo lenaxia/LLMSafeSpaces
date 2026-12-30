@@ -112,8 +112,9 @@ const (
 var ErrPresenceBatchTooLarge = errors.New("board: presence publication batch exceeds cap")
 
 // ErrPresenceWireDrift marks a wire-vocabulary refusal — the CALLER's
-// payload is out of contract (the 400 class; UpsertPresence wraps every
-// validatePresenceRow refusal in it). Everything else the store returns
+// payload is out of contract (the 400 class: a publication whose rows
+// are ALL refused, or UpsertPresence's single-error view of any
+// refusal). Everything else the store returns
 // is a platform failure (the 500 class the publisher loop retries next
 // tick): the endpoint must never misreport a DB outage as agent drift.
 var ErrPresenceWireDrift = errors.New("board: presence wire drift")
@@ -212,9 +213,10 @@ type PresenceStore struct {
 // NewPresenceStore constructs the store over the shared board pool.
 func NewPresenceStore(pool *pgxpool.Pool) *PresenceStore { return &PresenceStore{pool: pool} }
 
-// validatePresenceRow enforces the wire vocabulary at the writer
-// (future drift fails the whole publication loudly — never a silent
-// half-landing).
+// validatePresenceRow enforces the wire vocabulary at the writer, ONE
+// row at a time: a drifted row is refused loudly (named in the
+// publication's per-row errors), never silently half-landed — and never
+// allowed to take its valid siblings down with it (UpsertPresenceRows).
 func validatePresenceRow(r PresenceRowIn) error {
 	if r.SessionID == "" || len(r.SessionID) > presenceSessionIDMaxLen {
 		return errors.New("board: presence row sessionId missing or oversized")
@@ -243,37 +245,87 @@ func validatePresenceRow(r PresenceRowIn) error {
 	return nil
 }
 
-// UpsertPresence lands one publication: the session rows (idempotent
+// PresenceRowError is one refused row of a publication: its position in
+// the posted batch, its session id (as posted — possibly empty), and the
+// wire-drift refusal text.
+type PresenceRowError struct {
+	Index     int    `json:"index"`
+	SessionID string `json:"sessionId"`
+	Error     string `json:"error"`
+}
+
+// PresenceUpsertResult reports a publication's per-row outcome: how many
+// rows landed and which were refused (wire drift, row by row).
+type PresenceUpsertResult struct {
+	Applied  int
+	Rejected []PresenceRowError
+}
+
+// UpsertPresence is UpsertPresenceRows for callers that want one error:
+// the valid rows land exactly as UpsertPresenceRows lands them, and any
+// refused row surfaces as an ErrPresenceWireDrift-classed error naming
+// the first refusal.
+func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) error {
+	res, err := s.UpsertPresenceRows(ctx, workspaceID, rows, channel)
+	if err != nil {
+		return err
+	}
+	if len(res.Rejected) > 0 {
+		return fmt.Errorf("%w: row %d: %s", ErrPresenceWireDrift, res.Rejected[0].Index, res.Rejected[0].Error)
+	}
+	return nil
+}
+
+// UpsertPresenceRows lands one publication: the session rows (idempotent
 // upsert keyed on session_id — loss never regresses, §3.6) plus the
 // channel heartbeat. published_at is stamped HERE (write time, one
 // clock domain); a row the publisher no longer sends simply goes
 // stale by this clock. The workspace binding is structural (the
 // endpoint's resolved workspace — a pod can never write another
 // tenant's presence).
-func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) error {
+//
+// Rows validate INDIVIDUALLY (the 2026-12-30 aacdc929 restart: one
+// boot-derived mid_turn row without turnStartedAt refused its whole
+// 50-row chunk for ~2 minutes, blacking out the workspace's presence
+// and feeding a post-restart reap of a live worker). The valid rows and
+// the beat land; each refused row is reported in Rejected. A
+// publication whose rows are ALL refused writes nothing and returns
+// ErrPresenceWireDrift (with Rejected filled). The batch cap stays a
+// whole-publication refusal (the wire contract's bound, not a row fact).
+func (s *PresenceStore) UpsertPresenceRows(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) (PresenceUpsertResult, error) {
+	var res PresenceUpsertResult
 	if s == nil || s.pool == nil {
-		return errors.New("board: presence store unwired")
+		return res, errors.New("board: presence store unwired")
 	}
 	if workspaceID == "" {
-		return errors.New("board: presence publication requires workspaceID")
+		return res, errors.New("board: presence publication requires workspaceID")
 	}
 	if len(rows) > agentd.PresencePublicationMaxBatch {
-		return ErrPresenceBatchTooLarge
+		return res, ErrPresenceBatchTooLarge
 	}
 	now := time.Now().UTC()
-	for _, r := range rows {
+	valid := make([]PresenceRowIn, 0, len(rows))
+	for i, r := range rows {
 		if err := validatePresenceRow(r); err != nil {
-			// The refusal keeps its text and gains the wire-drift
-			// class — the endpoint's 400/500 map keys on it.
-			return fmt.Errorf("%w: %s", ErrPresenceWireDrift, err)
+			res.Rejected = append(res.Rejected, PresenceRowError{
+				Index: i, SessionID: truncStr(r.SessionID, presenceSessionIDMaxLen), Error: err.Error(),
+			})
+			continue
 		}
+		valid = append(valid, r)
+	}
+	if len(rows) > 0 && len(valid) == 0 {
+		// Every row drifted: the caller's payload is out of contract as
+		// a whole — the 400 class, nothing written.
+		return res, fmt.Errorf("%w: all %d rows refused (first: row %d: %s)",
+			ErrPresenceWireDrift, len(rows), res.Rejected[0].Index, res.Rejected[0].Error)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return res, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, r := range rows {
+	for _, r := range valid {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO session_presence
 				(session_id, workspace_id, state, state_since, turn_started_at, last_frame_at,
@@ -294,7 +346,7 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 			r.SessionID, workspaceID, r.State, r.StateSince.UTC(), nullableTime(r.TurnStartedAt),
 			nullableTime(r.LastFrameAt), r.ReactionSeq, r.TurnSeq, r.AskEpisodes, r.Harness,
 			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now); err != nil {
-			return err
+			return PresenceUpsertResult{}, err
 		}
 	}
 	instance := truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen)
@@ -305,10 +357,14 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 			last_beat_at = EXCLUDED.last_beat_at,
 			agentd_instance = EXCLUDED.agentd_instance,
 			sessions_published = EXCLUDED.sessions_published`,
-		workspaceID, now, instance, len(rows)); err != nil {
-		return err
+		workspaceID, now, instance, len(valid)); err != nil {
+		return PresenceUpsertResult{}, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return PresenceUpsertResult{}, err
+	}
+	res.Applied = len(valid)
+	return res, nil
 }
 
 func nullableTime(t *time.Time) any {

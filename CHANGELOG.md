@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A workspace lost all presence for ~2 minutes after an agentd restart**
+  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
+  re-derivation published a `suspended_ask` row with no `turnStartedAt`
+  (a reseeded ask has no busy-mark), the board writer refused it, and one
+  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
+  now sends the interrupted turn's start read from the harness store tail
+  (the open turn's user prompt); with no clock at all the row publishes
+  the boot rule's `unknown`. The presence endpoint now validates rows
+  individually: the valid rows and the beat land, refused rows come back
+  per row in `rejected` (index, session, error), and only a publication
+  whose rows are all refused is a 400.
+
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
   `in_progress`, so an idle reviewer on an `in_review` claim could not say

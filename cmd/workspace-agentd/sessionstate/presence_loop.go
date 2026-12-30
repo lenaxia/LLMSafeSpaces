@@ -370,6 +370,9 @@ func (a *Authority) applyTailLocked(sid string, rec *sessionRecord, tail Presenc
 	if o.hasTurn {
 		rec.turnSeq = lamportOrdinal(rec.turnSeq, o.turn)
 	}
+	if tail.Open {
+		rec.storeTurnStart = tail.openTurnStart()
+	}
 	if tail.Open && len(rec.pending) == 0 {
 		owned := rec.busy || rec.status == abiv1.SessionStatus_SESSION_STATUS_BUSY || rec.seedLiveBusy
 		switch {

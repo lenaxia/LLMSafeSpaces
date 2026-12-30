@@ -233,6 +233,9 @@ func (a *Authority) accountPresenceLocked(sid string, rec *sessionRecord) {
 	rec.presenceAskOpenLast = askOpen
 
 	next := derivePresenceState(rec)
+	if next == PresenceStateIdle {
+		rec.storeTurnStart = time.Time{}
+	}
 	if next != rec.PresenceState {
 		rec.PresenceState = next
 		rec.PresenceStateSince = a.PresenceStateSinceLocked(rec, now)
@@ -390,8 +393,22 @@ func (a *Authority) presenceRowLocked(sid string, rec *sessionRecord, now time.T
 	}
 	switch state {
 	case PresenceStateMidTurn, PresenceStateSuspendedAsk:
-		if !rec.busySince.IsZero() {
-			t := rec.busySince
+		// The turn's clock: the fold's own busy-mark, else the store's
+		// open-turn start the boot re-derivation read. With neither, the
+		// row publishes the boot rule's unknown — the writer refuses a
+		// mid_turn/suspended_ask row without turnStartedAt, and the
+		// 2026-12-30 aacdc929 restart showed one such row is a refused
+		// publication (never publish a row the store cannot accept).
+		var t time.Time
+		switch {
+		case !rec.busySince.IsZero():
+			t = rec.busySince
+		case !rec.storeTurnStart.IsZero():
+			t = rec.storeTurnStart
+		}
+		if t.IsZero() {
+			row.State = PresenceStateUnknown
+		} else {
 			row.TurnStartedAt = &t
 		}
 	}
