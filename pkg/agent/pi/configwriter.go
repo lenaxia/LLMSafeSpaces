@@ -938,7 +938,7 @@ func (w *ConfigWriter) renderLocked() error {
 	// Flat mode only: the farm's writes land in the store's OWN target
 	// dir (created by the store with 0750); the harness dir itself is
 	// never a write coordinate when the farm is armed.
-	if err := os.MkdirAll(w.dir, 0o755); err != nil {
+	if err := os.MkdirAll(w.dir, 0o755); err != nil { //nolint:gosec // G301 above; G703: w.dir is the constructor-fixed harness dir, never request-derived
 		return fmt.Errorf("mkdir %s: %w", w.dir, err)
 	}
 
@@ -1079,6 +1079,12 @@ func hashReceipt(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// landedReadFile is ConfigLandedWhereRead's per-file read (a seam: the
+// unprivileged protected_symlinks emulation pin refuses reads through a
+// harness link the way the kernel refuses the uid-2000 sidecar; the
+// root-gated pin proves the real kernel rule).
+var landedReadFile = os.ReadFile
+
 // renderManifestDoc is the on-disk manifest shape (renderManifestFile).
 type renderManifestDoc struct {
 	Files map[string]string `json:"files"`
@@ -1108,7 +1114,7 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 	defer w.mu.Unlock()
 
 	state := agent.ConfigLandedState{Location: w.dir}
-	data, err := os.ReadFile(w.manifestPath())
+	data, err := os.ReadFile(w.manifestPath()) //nolint:gosec // G703: the store's own internal manifest coordinate (fixed name under the store-owned dir)
 	if err != nil {
 		state.Reason = "render manifest absent — no completed render to certify"
 		return state
@@ -1122,14 +1128,25 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 		if receipt == receiptUnmanaged {
 			continue // pi-owned file: the render never wrote it; not ours to certify
 		}
-		path := filepath.Join(w.dir, name)
+		// Never read through the harness link (tsk-scenic-factory-loses):
+		// the uid-2000 sidecar is refused the follow by
+		// fs.protected_symlinks (uid-1000 link, world-writable sticky
+		// /pi-agent), which read every file "torn" while each target
+		// matched its receipt. "Where read" is the link's shape (Lstat,
+		// never followed) plus the target's bytes.
+		path := w.store.ReadPath(name)
+		intact, present := w.store.LinkIntact(name)
 		if receipt == receiptAbsent {
-			if _, statErr := os.Stat(path); statErr == nil {
+			if _, statErr := os.Lstat(path); statErr == nil || (present && !intact) { //nolint:gosec // G703: name is a key of our own render manifest under the store-owned target dir
 				state.Torn = append(state.Torn, name)
 			}
 			continue
 		}
-		onDisk, readErr := os.ReadFile(path)
+		if !intact {
+			state.Torn = append(state.Torn, name)
+			continue
+		}
+		onDisk, readErr := landedReadFile(path)
 		if readErr != nil || hashReceipt(onDisk) != receipt {
 			state.Torn = append(state.Torn, name)
 		}
@@ -1642,7 +1659,7 @@ func (w *ConfigWriter) applyFile(name string, data []byte, action fileAction, pe
 }
 
 func removeIfExists(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) { //nolint:gosec // G703: callers pass render-manifest coordinates under the writer's own dirs
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil

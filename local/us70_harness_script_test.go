@@ -1717,19 +1717,21 @@ kc() { printf '%s\n' '` + tc.kcOut + `'; return ` + strconv.Itoa(tc.kcExit) + `;
 // (the row was born unsatisfiable in 75a3f802: the mock always replied
 // the canned marker, so the llmsafespaces_ grep could never match —
 // invisible because AC-1b died earlier in every run since). The echo
-// block is EXTRACTED from the serve.py embedded in the delivery script
-// (r5: an inline Go/python duplicate stays green while the script
+// block is EXTRACTED from the serve.py embedded in the shared
+// deploy_mock_llm helper (lib/us70-common.sh — moved there from the
+// delivery script by the 2026-12-25 nightly triage so the faults
+// suite's F6 row shares the live catalog) (r5: an inline Go/python duplicate stays green while the script
 // drifts — the exact anti-pattern this PR's r1→r2 history outlawed) and
 // EXECUTED against the three discriminating request shapes; the
 // MOCK-TURN-OK marker must stay first (AC-1d greps it as a substring).
 func TestUS70MockLLM_ToolEchoPins(t *testing.T) {
-	src := mustRead(t, us70DeliveryScript)
+	src := mustRead(t, "lib/us70-common.sh")
 	// The echo block inside do_POST: from the marker assignment through
 	// the except-pass that bounds it. Executed verbatim (dedented).
 	block := regexp.MustCompile("(?s)[ ]+marker = \"MOCK-TURN-OK\".*?\n[ ]+except Exception:\n[ ]+pass\n").
 		FindString(src)
 	if block == "" {
-		t.Fatalf("mock serve.py echo block not found in %s — the tools-echo contract is AC-1e's grep target", us70DeliveryScript)
+		t.Fatalf("mock serve.py echo block not found in lib/us70-common.sh (deploy_mock_llm) — the tools-echo contract is AC-1e's grep target")
 	}
 	// Dedent by the COMMON leading-whitespace prefix only (the block's
 	// internal try/for nesting must survive).
