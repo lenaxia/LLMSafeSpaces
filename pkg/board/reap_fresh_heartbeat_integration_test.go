@@ -158,6 +158,15 @@ func (s *BoardSuite) TestPin_ClaimReaped_TypedAnswer() {
 	s.Require().NoError(err)
 	require.Equal(s.T(), 1, res.ResumeReaps, "the no-evidence claim is reaped")
 
+	// The reclaim payload is written to board_events and broadcast on the
+	// SSE stream: it carries the token's fingerprint, never the bearer token.
+	var payload string
+	s.Require().NoError(s.pool.QueryRow(ctx, `
+		SELECT payload::text FROM board_events
+		WHERE item_id=$1 AND action='reclaim' ORDER BY created_at DESC LIMIT 1`, c.TaskID).Scan(&payload))
+	require.Contains(s.T(), payload, `"claim_token_sha256"`, "the reap stamps the token fingerprint")
+	require.NotContains(s.T(), payload, c.ClaimToken, "the raw claim token never lands in the event payload")
+
 	worker := s.agent("sess-"+c.Task.ShortID, c.ClaimToken)
 	assertReaped := func(when string) {
 		_, err := s.svc.MoveStage(ctx, worker, "", c.Task.ShortID, board.StageInReview,
