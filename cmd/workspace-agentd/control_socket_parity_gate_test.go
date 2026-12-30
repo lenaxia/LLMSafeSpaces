@@ -103,17 +103,22 @@ var parityGateLedger = map[string]map[string]string{
 //   - restart / spawn_env: empty params → the guard-level bad_request
 //     answers (the proc is never touched).
 var gateSafeParams = map[string]map[string]any{
-	"hello":          {},
-	"status":         {},
-	"restart":        {},
-	"spawn_env":      {},
-	"refresh_files":  {},
-	"metrics":        {},
-	"vitals":         {},
-	"upload_apply":   {},
-	"disk_recover":   {"dry_run": true, "target_ratio": 1.0},
-	"script_exec":    {},
-	"fs_audit":       {"root": "parity-gate-nonexistent-root"},
+	"hello":         {},
+	"status":        {},
+	"restart":       {},
+	"spawn_env":     {},
+	"refresh_files": {},
+	"metrics":       {},
+	"vitals":        {},
+	"upload_apply":  {},
+	"disk_recover":  {"dry_run": true, "target_ratio": 1.0},
+	"script_exec":   {},
+	"fs_audit":      {"root": "parity-gate-nonexistent-root"},
+	// storage_report / storage_gc (tsk-rainy-gondola-exhales): TestMain
+	// points the process engine at a nonexistent scratch data dir, and
+	// the gc drive skips every step besides — nothing real is touched.
+	"storage_report": {},
+	"storage_gc":     {"trigger": "parity_gate", "skip_db": true, "skip_outputs": true},
 	"harness_status": {},
 	// agent_config_quarantine (2026-12-13): a nonexistent path is the
 	// safe drive — the supervisor answers with the typed lstat refusal
@@ -186,6 +191,7 @@ func gateDispatchMethods(t *testing.T) []string {
 		"hello", "status", "restart", "spawn_env", "refresh_files",
 		"metrics", "vitals", "upload_apply", "disk_recover",
 		"script_exec", "fs_audit", "harness_status",
+		"storage_report", "storage_gc",
 	} {
 		if !slices.Contains(methods, want) {
 			t.Fatalf("parity gate: dispatched method %q not extracted — protocol v1's method set is frozen; if this removal is deliberate, bump the protocol and update the gate", want)
@@ -400,6 +406,7 @@ func TestControlSocketParityEngineFieldsWired(t *testing.T) {
 		{"diskRecover", func(s *controlSocketServer) bool { return s.diskRecover != nil }},
 		{"scriptExec", func(s *controlSocketServer) bool { return s.scriptExec != nil }},
 		{"fsAudit", func(s *controlSocketServer) bool { return s.fsAudit != nil }},
+		{"ocStorage", func(s *controlSocketServer) bool { return s.ocStorage != nil }},
 		{"metricsSource", func(s *controlSocketServer) bool { return s.metricsSource != nil }},
 		{"legacyScrubSnapshot", func(s *controlSocketServer) bool { return s.legacyScrubSnapshot != nil }},
 	}

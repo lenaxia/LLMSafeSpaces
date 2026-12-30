@@ -20,6 +20,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,12 +214,43 @@ type controlSocketServer struct {
 	// supervisor (same RW-PVC-view finding as diskRecover). Nil answers
 	// internal — never a silent no-op.
 	fsAudit fsAuditEngine
+	// ocStorage (tsk-rainy-gondola-exhales) runs the opencode data-dir
+	// report/GC in the uid-1000 supervisor (the RW view of the 0600
+	// db and snapshot repos). Nil answers internal — never a silent
+	// no-op.
+	ocStorage opencodeStorageEngine
 	// harnessStatus (S5, capability-typed like vitals): the non-opencode
 	// harness driver's parity snapshot — supervise-pi's state aggregator
 	// over the JSONL-RPC children. Served to the sidecar's poller
 	// (harness_driver.go); absent on supervise-opencode (its statusz
 	// derivation is the inline HTTP+SSE path).
 	harnessStatus harnessStatusSource
+
+	// bootID is this supervisor process's per-boot identity (#2596),
+	// served as the status method's supervisor_boot_id. Empty omits it
+	// (bare test constructions; the wire shape of an older supervisor).
+	bootID string
+}
+
+// supervisorBootID identifies THIS supervisor process for its whole
+// life (#2596). The supervisor dies with the workspace container (an
+// OOM kill under kubelet's memory.oom.group takes the whole container),
+// and the new supervisor's restart epoch starts at 0 again while its
+// deterministic early spawn can reproduce the old child PID: the
+// (child PID, epoch) pair the sidecar used to detect generation
+// boundaries could not see that restart. A fresh random id per process
+// start can. Random, not a clock: two boots inside one clock tick must
+// still differ.
+var supervisorBootID = newSupervisorBootID()
+
+func newSupervisorBootID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on Linux; the clock fallback keeps
+		// the id non-empty (still distinct across container restarts).
+		return fmt.Sprintf("t%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func newControlSocketServer(addr string, proc supervisedProcIface) (*controlSocketServer, error) {
@@ -226,7 +259,7 @@ func newControlSocketServer(addr string, proc supervisedProcIface) (*controlSock
 	if err != nil {
 		return nil, fmt.Errorf("control socket listen %s: %w", addr, err)
 	}
-	return &controlSocketServer{ln: ln, proc: proc}, nil
+	return &controlSocketServer{ln: ln, proc: proc, bootID: supervisorBootID}, nil
 }
 
 // addr returns the concrete listener address (":0" resolves).
@@ -342,6 +375,10 @@ func (s *controlSocketServer) handleConn(conn net.Conn) {
 		writeJSON(conn, s.scriptExecControlMethod(connCtx, conn, req, req.Params))
 	case "fs_audit":
 		writeJSON(conn, s.fsAuditControlMethod(connCtx, conn, req))
+	case "storage_report":
+		writeJSON(conn, s.storageReportControlMethod(connCtx, conn, req))
+	case "storage_gc":
+		writeJSON(conn, s.storageGCControlMethod(connCtx, conn, req))
 	case "harness_status":
 		writeJSON(conn, s.harnessStatusMethod(req.ID))
 	case "agent_config_quarantine":
@@ -387,6 +424,11 @@ func (s *controlSocketServer) status(id *int64) controlResponse {
 		"spawn_env_reason":   spawn.Reason,
 		"files_rev":          spawn.FilesRev,
 		"spawn_files_reason": spawn.FilesReason,
+	}
+	// #2596: additive (A.1) — an older sidecar ignores it, an older
+	// supervisor omits it and the sidecar falls back to (pid, epoch).
+	if s.bootID != "" {
+		result["supervisor_boot_id"] = s.bootID
 	}
 	// #1776: crash-attribution fields ride the same additive-JSON
 	// forward-compat rule as every status field (A.1): present when the

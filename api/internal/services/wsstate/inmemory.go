@@ -77,6 +77,16 @@ type InMemoryStore struct {
 	// expired entry is an unclaimed window.
 	reconcileTurn   map[string]time.Time
 	reconcileTurnMu sync.Mutex
+
+	// reconcilePass: workspace ID -> the pass lock's holder and expiry
+	// (S2). Guarded by reconcileTurnMu.
+	reconcilePass    map[string]reconcilePassHold
+	reconcilePassSeq uint64
+}
+
+type reconcilePassHold struct {
+	seq uint64
+	exp time.Time
 }
 
 // NewInMemoryStore returns a Store backed by process-local maps. The
@@ -389,6 +399,31 @@ func (s *InMemoryStore) ClaimReconcileTurn(_ context.Context, workspaceID string
 	}
 	s.reconcileTurn[workspaceID] = now.Add(cadence)
 	return true
+}
+
+func (s *InMemoryStore) AcquireReconcilePass(_ context.Context, workspaceID string, ttl time.Duration) (func(), bool) {
+	s.reconcileTurnMu.Lock()
+	defer s.reconcileTurnMu.Unlock()
+	now := time.Now()
+	if s.reconcilePass == nil {
+		s.reconcilePass = map[string]reconcilePassHold{}
+	}
+	if hold, ok := s.reconcilePass[workspaceID]; ok && now.Before(hold.exp) {
+		return func() {}, false
+	}
+	s.reconcilePassSeq++
+	seq := s.reconcilePassSeq
+	s.reconcilePass[workspaceID] = reconcilePassHold{seq: seq, exp: now.Add(ttl)}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.reconcileTurnMu.Lock()
+			defer s.reconcileTurnMu.Unlock()
+			if hold, ok := s.reconcilePass[workspaceID]; ok && hold.seq == seq {
+				delete(s.reconcilePass, workspaceID)
+			}
+		})
+	}, true
 }
 
 func (s *InMemoryStore) SetReconcileMisses(_ context.Context, workspaceID string, misses map[string]int) {

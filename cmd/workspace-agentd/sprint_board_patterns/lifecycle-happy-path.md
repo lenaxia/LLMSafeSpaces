@@ -56,6 +56,13 @@ board_record_verdict {claimToken: "<the reviewer's>", verdict: "approve",
 APPROVE requires the story's evidence URL and ALL criteria met — the Done
 guard applies regardless. An APPROVED verdict settles the story to done.
 
+Always read the response's `verdict.applied`. `applied=false` means the
+verdict was RECORDED but the transition was REFUSED — the story did NOT
+move; the response's `notice` and `verdict.nextStep` say why and what to do
+(unmet criteria: check off the ones you verified via `board_update_story
+{storyId, claimToken, setCriteriaMet: {index, met: true}}`, then record
+approve again — or record fail). A refused verdict costs the story no strike.
+
 ## 6. Done
 
 The story reads `done` with every criterion met and the evidence attached.
