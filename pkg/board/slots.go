@@ -229,9 +229,27 @@ func (s *Service) storyClaimGateTx(ctx context.Context, tx pgx.Tx, projectID str
 // slot rows: ok:true with an empty violations list is the only healthy
 // shape (the gate makes in_use > worker_slots impossible; a violation
 // is a loud regression, never a silent drift).
+//
+// Under the flat admission policy (design 0082 §4.2) continuations may
+// land above the dial within their bound, so the invariant is
+// admitted_in_use ≤ worker_slots and in_use ≤ 2·worker_slots.
 func slotGateCondition(slots []HealthProjectSlots) *HealthSlotGate {
+	return slotGateConditionFor(slots, false)
+}
+
+func slotGateConditionFor(slots []HealthProjectSlots, flat bool) *HealthSlotGate {
 	g := &HealthSlotGate{OK: true, Violations: []HealthSlotViolation{}}
 	for _, ps := range slots {
+		if flat {
+			if ps.AdmittedInUse > ps.WorkerSlots || ps.InUse > 2*ps.WorkerSlots {
+				g.OK = false
+				g.Violations = append(g.Violations, HealthSlotViolation{
+					ProjectID: ps.ProjectID, ShortID: ps.ShortID, InUse: ps.InUse,
+					WorkerSlots: ps.WorkerSlots, AdmittedInUse: ps.AdmittedInUse,
+				})
+			}
+			continue
+		}
 		if ps.InUse-ps.VerdictBounces > ps.WorkerSlots {
 			g.OK = false
 			g.Violations = append(g.Violations, HealthSlotViolation{

@@ -98,6 +98,8 @@ var (
 // untouched seed of the PREVIOUS default (see SupersededDefaults).
 var (
 	KeyHarnessEnabled = register(Key{"harness.enabled", "harness", []string{"opencode", "pi"}})
+	// Design 0082 S2: the board admission controller's policy flag.
+	KeyBoardAdmissionPolicy = register(Key{"board.admissionPolicy", "board", "legacy"})
 )
 
 // Workflow settings (Epic 64)

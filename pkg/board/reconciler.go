@@ -1366,7 +1366,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 					pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 				busy_renews=0, no_advance_renews=0,
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 					claim_incremented_attempts=false, claim_persona=NULL,
 					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, v.id)
@@ -1433,7 +1433,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var failuresAfter int32
 		err := tx.QueryRow(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 				wait_on=NULL, wait_reason=NULL,
@@ -2078,7 +2078,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			// Config removed mid-flight: converge to today's unclaimed
 			// in_review shape (no accounting, no transition).
 			tag, err := tx.Exec(ctx, `
-				UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, claim_persona=NULL,
+				UPDATE tasks SET claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_persona=NULL,
 					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL
 				WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()`, v.id)
 			if err != nil {
@@ -2160,7 +2160,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
-			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
+			UPDATE tasks SET claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$3")+`,
 				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
@@ -2330,7 +2330,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		token := uuidNew()
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET `+personaClaimSQL+`
-			WHERE id=$1 AND stage='in_review' AND claim_token IS NULL AND NOT paused
+			WHERE id=$1 AND stage='in_review' AND claim_token IS NULL AND NOT paused AND continuation_pending_at IS NULL
 			  AND (cooldown_until IS NULL OR cooldown_until < now())`,
 			v.id, token, s.cfg.LeaseDuration.Seconds(), persona.Label())
 		if err != nil {
@@ -2364,6 +2364,10 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	if s.spawner == nil {
 		return 0, nil // no spawn seam installed: the drive is inert (no lease churn)
+	}
+	if s.flatAdmission(ctx) {
+		// design 0082 §4.4.5: the backstop iterates OWNERS (admitctl.go).
+		return s.dispatchDriveFlat(ctx)
 	}
 	// #2265 M2 (§4.1): the WORKSPACE fleet count ($1) is the drive's
 	// workspace candidacy — now in the SLOT GATE's occupancy arithmetic
@@ -2660,12 +2664,22 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL,
 				wait_on=NULL, wait_reason=NULL,
+				claim_admission='continuation', admission_queued_at=NULL,
 				lease_expires_at=now()+make_interval(secs=>$2::float8), updated_at=now()
 			WHERE id=$1 AND pending_input AND pending_origin='worker' AND wait_reason LIKE $3`,
 			r.id, s.cfg.LeaseDuration.Seconds(), pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return staged, resumed, askLoop, err
+		}
+		if tag.RowsAffected() > 0 && s.flatAdmission(ctx) {
+			// design 0082 §4.2: M7 is an accounted continuation — never
+			// refused (the harness turn proceeds whatever the board
+			// decides); a landing above a level's bound is counted.
+			if err := s.recordCouplingResumeTx(ctx, tx, r.project); err != nil {
+				_ = tx.Rollback(ctx)
+				return staged, resumed, askLoop, err
+			}
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:resume:"+r.id, "resume",
@@ -2855,7 +2869,7 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				}
 				tag, err := tx.Exec(ctx, `
 					UPDATE tasks SET stage='done', stage_entered_at=now(),
-						claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
+						claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
 						failure_count=0, last_attempt_failed=false, last_failure_at=NULL,
 						-- a stage move resolves the flag with the move
 						-- (updateStageTx's rule): a drift_review-parked row
@@ -3001,16 +3015,43 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				// mint. Blocked ⇒ skip this sweep — the row stays in_review
 				// tokenless and the next sweep converges (the persona re-arm's
 				// own shape). Decision logged, never silent.
-				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
-				if gerr != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, gerr
-				}
-				if blocked {
-					_ = tx.Rollback(ctx)
-					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
-						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
-					continue
+				// design 0082 §4.2: the re-entry is M5 — a continuation
+				// when the story holds its credit. Under the flat policy it
+				// passes Admit (bounds + physical gates, a full fleet
+				// included); a held re-entry is marked continuation_pending
+				// and retried here every sweep.
+				var reentryClass string
+				if s.flatAdmission(ctx) {
+					allow, cls, aerr := s.driftAdmitTx(ctx, tx, t.ID, t.ProjectID)
+					if aerr != nil {
+						_ = tx.Rollback(ctx)
+						return done, review, reentry, aerr
+					}
+					if !allow {
+						if err := tx.Commit(ctx); err != nil {
+							return done, review, reentry, err
+						}
+						continue
+					}
+					reentryClass = cls
+				} else {
+					blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
+					if gerr != nil {
+						_ = tx.Rollback(ctx)
+						return done, review, reentry, gerr
+					}
+					if blocked {
+						_ = tx.Rollback(ctx)
+						slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
+							"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
+						continue
+					}
+					credit, cerr := continuationCreditTx(ctx, tx, t.ID)
+					if cerr != nil {
+						_ = tx.Rollback(ctx)
+						return done, review, reentry, cerr
+					}
+					reentryClass = continuationClass(credit)
 				}
 				newToken = uuidNew()
 				// S8 review round 3 (the capture-point guard, the
@@ -3039,6 +3080,8 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				tag, err := tx.Exec(ctx, `
 					UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
 						claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
+						claim_admission='`+reentryClass+`', continuation_credit=`+boolSQL(reentryClass == ClaimAdmitted)+`,
+						continuation_pending_at=NULL, admission_queued_at=NULL,
 						last_progress_at=now(), assignee_session=NULL,
 						claim_incremented_attempts=false, claim_persona=NULL,
 						-- The re-entry lands a NEW lease episode: resolve the
@@ -3628,7 +3671,7 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+			claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 			claim_incremented_attempts=false, claim_persona=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 			wait_on=NULL, wait_reason=NULL,

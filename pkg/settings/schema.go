@@ -135,7 +135,12 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // (Seed's SupersededDefaults upgrade). Schema response content changed;
 // admin UI schema caches must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 24
+// Bumped to 25 (2026-12-30, design 0082 S2): added board.admissionPolicy
+// (TypeEnum legacy|flat, default legacy) — the board admission
+// controller's per-decision policy flag. New key; admin UI schema cache
+// must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 25
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -321,6 +326,13 @@ func InstanceSettings() []SettingDef {
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
 		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode", "pi"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled; pi is enabled by default. An enabled harness is offered only if this deployment's controller can build it (pi needs the agentd sidecar topology and its overlay image). Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
+		// Design 0082 S2: the board admission controller's policy, read
+		// per admission decision (never a per-pod env, so both API
+		// replicas decide under the same value). legacy = today's four
+		// flat caps checked at each mint site; flat = one controller
+		// (owner lock, single census, bounded continuations, gated
+		// re-admissions).
+		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a fail-verdict bounce lands as a bounded continuation, and a worker resuming its own wait is re-admitted (queued when a cap binds). Read on every decision; takes effect immediately on both API replicas."},
 	}
 }
 

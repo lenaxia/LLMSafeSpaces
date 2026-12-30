@@ -217,7 +217,13 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		v.Applied = true
 		v.Transition = target
 		pendingNudge = n
-		return buildOutcome(true, target, res.ResultingStage), nil
+		out := buildOutcome(true, target, res.ResultingStage)
+		if res.ContinuationPending {
+			// design 0082 §4.2 rule 1: the verdict landed; a gate holds the
+			// bounce and the drive lands it — the reviewer is done.
+			out["continuation_pending"] = true
+		}
+		return out, nil
 	})
 	if err != nil {
 		return nil, nil, err

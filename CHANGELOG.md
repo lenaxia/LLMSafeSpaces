@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Board admission controller, behind `board.admissionPolicy` (design 0082
+  S2).** A new instance setting picks how the board decides whether a story
+  may start. `legacy` (the default) keeps today's decisions. `flat` makes
+  one decision point for every claim:
+  - the owner's claim cap is checked under one per-owner lock, so two
+    workspaces (or a manual `task_start` and the drive) can no longer both
+    take the last seat;
+  - a full workspace fleet evicts only after the claim is admitted, counts
+    only seat-holding workers, and never blocks on a busy row;
+  - a fail-verdict bounce lands as a bounded continuation even in a full
+    project; when a gate holds it, the verdict still counts and the drive
+    lands the bounce later;
+  - a worker answering its own wait is re-admitted; if a cap is full the
+    row is queued with its session kept and resumed when a seat frees;
+  - an orchestrator's `task_start` is refused only when it would take a
+    seat from a workspace or project below its fair share.
+
+  Mints now record their seat class (`tasks.claim_admission`, migration
+  000074). The setting is read on every decision, so both API replicas
+  switch together.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed

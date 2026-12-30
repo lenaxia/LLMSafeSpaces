@@ -15342,6 +15342,12 @@ components:
           type: integer
         in_use:
           type: integer
+        admitted_in_use:
+          type: integer
+          description: Seats held by admitted claims. Present only under the flat admission policy (design 0082 §4.2).
+        continuation_in_use:
+          type: integer
+          description: Seats held by continuations (a bounce or re-entry of an admitted story). Present only under the flat admission policy.
     BoardRequestId:
       type: string
       format: uuid

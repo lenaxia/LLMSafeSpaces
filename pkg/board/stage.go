@@ -41,6 +41,13 @@ type moveStageResult struct {
 	RequestedTo    string `json:"requested_to"`
 	ResultingStage string `json:"resulting_stage"`
 	Reclaimed      bool   `json:"reclaimed"`
+	// ContinuationPending: the bounce's verdict committed but a gate holds
+	// the continuation (design 0082 §4.2 rule 1, flat policy only).
+	ContinuationPending bool `json:"continuation_pending,omitempty"`
+	// postCommitErr is returned to the caller AFTER the transaction
+	// commits (the M8 denial: the row is durably queued and the worker is
+	// told to end its turn).
+	postCommitErr error
 }
 
 // MoveStage is the server-arbitrated stage machine write: a drag that
@@ -68,14 +75,30 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if toStage == StageInReview {
 		entryPersona = s.stagePersona(ctx, p, StageInReview)
 	}
+	if s.flatAdmission(ctx) {
+		// design 0082 §4.6: an HTTP admission (M3, M8, a gated bounce)
+		// holds its per-replica semaphore slot for the whole transaction.
+		var release func()
+		ctx, release = withAdmissionScope(ctx)
+		defer release()
+		admits := (t.PendingInput && (toStage == StageInProgress || toStage == t.Stage)) ||
+			(t.Stage == StageInReview && toStage == StageInProgress)
+		if admits {
+			if err := s.reserveAdmissionSlot(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "move_stage", itemKind: "task", itemID: t.ID, actor: actor}
 	var pendingNudge nudge
+	var postCommitErr error
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
 		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona, false)
 		pendingNudge = n
 		if err != nil {
 			return nil, err
 		}
+		postCommitErr = res.postCommitErr
 		return structMap(res), nil
 	})
 	if err != nil {
@@ -84,6 +107,9 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// Deliveries fire only AFTER commit (r1-C5): a token handed out for a
 	// mint that rolled back would strand a worker holding a dead claim.
 	pendingNudge.fire(ctx, s)
+	if postCommitErr != nil && dup == nil {
+		return nil, postCommitErr
+	}
 	// Event-driven drive: a →done transition may unblock dependents (the
 	// reverse-edge cascade); a requeue re-enters the ready set once its
 	// cooldown expires (the sweep observes the expiry).
@@ -101,10 +127,17 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 }
 
 func structMap(r moveStageResult) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"task_id": r.TaskID, "from_stage": r.FromStage, "requested_to": r.RequestedTo,
 		"resulting_stage": r.ResultingStage, "reclaimed": r.Reclaimed,
 	}
+	if r.ContinuationPending {
+		m["continuation_pending"] = true
+	}
+	if r.postCommitErr != nil {
+		m["admission_queued"] = true
+	}
+	return m
 }
 
 // --- The pending_input usability seam (tsk-smooth-myriad-remembers) ---
@@ -406,7 +439,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			// then the persona mint layers the reviewer-class claim on
 			// top — one transaction, claim-before-spawn.
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-				`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
+				`claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
 				 implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
 			if err == nil {
 				var token string
@@ -428,7 +461,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			}
 		} else {
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-				`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
+				`claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
 				 implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
 		}
 
@@ -437,7 +470,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			return res, nudge{}, err
 		}
 		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
+			`claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
 		if err == nil {
 			// M1 (#2265): the terminal write ends this claim — the row's
 			// session identities become archive candidates (census at
@@ -523,6 +556,23 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
+		if s.flatAdmission(ctx) {
+			// design 0082 §4.2 (flat): the bounce is M4 — a continuation
+			// under the per-level bounds, or a gated admission without
+			// credit / for a dead implementer. A verdict whose bounce a
+			// gate holds still commits: the reviewer's claim ends (no
+			// strike) and the row is held continuation_pending for the
+			// drive to land.
+			var origImp string
+			resulting, postNudge, origImp, err = s.bounceFlatTx(ctx, tx, actor, cur, verdictBounce)
+			if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
+				s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
+			}
+			if err == nil && resulting == StageInReview {
+				res.ContinuationPending = true
+			}
+			break
+		}
 		// SLOT GATE (slots.go) — RULING 2026-12-29 (tsk-salted-hurdle-covers):
 		// a reviewer's FAIL-VERDICT bounce is the CONTINUATION of an
 		// already-admitted story, not a new admission, and is EXEMPT from
@@ -582,7 +632,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			return res, nudge{}, err
 		}
 		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
+			`claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
 		if err == nil {
 			// M1: the review ENDED and the work ended — both sessions
 			// (the reviewer's assignee stamp + the captured implementer)
@@ -649,6 +699,22 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// claim token (NULL for the review park) — the authority was
 		// arbitrated in the policy block; the predicate is the
 		// server-arbitration against a raced row.
+		if s.flatAdmission(ctx) && cur.ClaimToken != "" && from == StageInProgress {
+			// design 0082 §4.2 (flat): the retraction re-occupies the seat
+			// its park released — M8, a re-admission through the count
+			// caps only. Denied ⇒ the row is QUEUED (still parked, token
+			// and session kept), the in-flight turn is aborted, and the
+			// worker is told — non-retryably — to end its turn; the drive
+			// regrants it ahead of the backlog and delivers RESUME.
+			queued, qerr := s.retractOrQueueTx(ctx, tx, cur, &postNudge, &res)
+			if qerr != nil {
+				return res, nudge{}, qerr
+			}
+			if queued {
+				resulting = from
+				break
+			}
+		}
 		var parkToken *string
 		if cur.ClaimToken != "" {
 			parkToken = &cur.ClaimToken
@@ -657,6 +723,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		err := tx.QueryRow(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL, updated_at=now(),
+				claim_admission=CASE WHEN claim_token IS NOT NULL THEN 'admitted' ELSE claim_admission END, admission_queued_at=NULL,
 				lease_expires_at=CASE WHEN claim_token IS NOT NULL THEN now()+make_interval(secs=>$4::float8) ELSE lease_expires_at END,
 				last_progress_at=CASE WHEN claim_token IS NOT NULL THEN now() ELSE last_progress_at END
 			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token IS NOT DISTINCT FROM $3
@@ -695,6 +762,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// never a re-claim minted into exhaustion, and the deferral is
 		// logged, never silent).
 		reclaimDeferred := false
+		var admitN nudge // the flat admission's inline eviction (carried onto postNudge)
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
 			reclaimDeferred = s.admissionDeferredForProject(ctx, tx, cur.ProjectID, cur.ID)
 			if !reclaimDeferred {
@@ -704,19 +772,32 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 				// human exit lands), the row parks ready, and the drive
 				// re-claims when a slot frees. Never a mint over a full
 				// project; the decision is logged, never silent.
-				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
-				if gerr != nil {
-					return res, nudge{}, gerr
-				}
-				if blocked {
-					slog.WarnContext(ctx, "board: pending resume re-claim deferred — slot gate (the row parks ready; the drive re-claims when a slot frees)",
-						"task_id", cur.ID, "project_id", cur.ProjectID, "workspace_id", gateWS)
-					reclaimDeferred = true
+				if s.flatAdmission(ctx) {
+					// design 0082 (flat): M3 is a re-admission through
+					// every count cap — now including the owner level — and
+					// the physical gates; a full fleet evicts inline.
+					ok, aerr := s.pendingExitAdmitTx(ctx, tx, cur, &admitN)
+					if aerr != nil {
+						return res, nudge{}, aerr
+					}
+					reclaimDeferred = !ok
+				} else {
+					blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+					if gerr != nil {
+						return res, nudge{}, gerr
+					}
+					if blocked {
+						slog.WarnContext(ctx, "board: pending resume re-claim deferred — slot gate (the row parks ready; the drive re-claims when a slot frees)",
+							"task_id", cur.ID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+						reclaimDeferred = true
+					}
 				}
 			}
 		}
 		if toStage == StageInProgress && cur.AssigneeSession != "" && !reclaimDeferred {
 			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)
+			postNudge.events = append(admitN.events, postNudge.events...)
+			postNudge.evicted = append(postNudge.evicted, admitN.evicted...)
 		} else {
 			// §7: a wrap-up row un-parked to backlog ABORTS the wrap-up
 			// cycle — the epic's in-flight pointer clears in the same
@@ -730,7 +811,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 				}
 			}
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog,
-				`claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
+				`claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
 				 claim_incremented_attempts=false, attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
 		}
 
@@ -751,7 +832,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_input=false, pending_origin=NULL,
 				wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL,
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
 				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
 			WHERE id=$1 AND stage=$2`, taskID, from)
@@ -807,11 +888,23 @@ type nudge struct {
 	// of side effect: it must observe the durable terminal state,
 	// never a rolled-back one.
 	archives []sessionArchive
+	// evicted carries an inline fleet eviction (design 0082 §4.4.4: M3/M8
+	// at a full fleet) to its post-commit counter, WARN and archive.
+	evicted []quotaEviction
+	// abortOnly aborts the assignee's in-flight turn post-commit without a
+	// spawn (the M8 denial: the row is queued, its session kept).
+	abortOnly string
 }
 
 func (n nudge) fire(ctx context.Context, s *Service) {
 	for _, evt := range n.events {
 		s.publishCommitted(evt)
+	}
+	for _, v := range n.evicted {
+		s.afterEviction(ctx, v)
+	}
+	if n.abortOnly != "" && s.aborter != nil {
+		_ = s.aborter(ctx, n.taskID, n.abortOnly)
 	}
 	for _, pid := range n.pokeProjects {
 		s.pokeDrive(pid)
@@ -1135,7 +1228,20 @@ func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string)
 // post-commit) or the fresh-spawn arm (no identity). implementer=""
 // mints assignee_session=NULL for the fallback's fresh worker, whose
 // guarded spawn-stamp then records the fresh identity.
+//
+// The seat class follows design 0082 §4.2 rules 2-3: a continuation
+// spends the story's credit; without one (or for the dead-implementer
+// fallback, implementer="") the bounce is an admission and mints a fresh
+// credit. bounceTxClass takes the class an Admit decision already chose.
 func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer string, actor Actor) (string, nudge, error) {
+	credit, err := continuationCreditTx(ctx, tx, taskID)
+	if err != nil {
+		return "", nudge{}, err
+	}
+	return s.bounceTxClass(ctx, tx, taskID, implementer, actor, continuationClass(credit && implementer != ""))
+}
+
+func (s *Service) bounceTxClass(ctx context.Context, tx pgx.Tx, taskID, implementer string, actor Actor, class string) (string, nudge, error) {
 	token := uuidNew()
 	var assignee *string // nil = the fresh-worker fallback's unstamped shape
 	if implementer != "" {
@@ -1145,10 +1251,11 @@ func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer s
 		UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
+			claim_admission=$5, continuation_credit=($5 = 'admitted'), continuation_pending_at=NULL, admission_queued_at=NULL,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
 		WHERE id=$1 AND stage='in_review' AND NOT paused`,
-		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
+		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee, class)
 	if err != nil {
 		return "", nudge{}, err
 	}
@@ -1180,6 +1287,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
+			claim_admission='admitted', continuation_credit=true, continuation_pending_at=NULL, admission_queued_at=NULL,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
 		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())
@@ -1490,7 +1598,7 @@ func (s *Service) ReportThrottle(ctx context.Context, actor Actor, taskID, short
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 				cooldown_until=now()+make_interval(secs=>$2::float8),
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 				attempts = attempts - CASE WHEN claim_incremented_attempts THEN 1 ELSE 0 END

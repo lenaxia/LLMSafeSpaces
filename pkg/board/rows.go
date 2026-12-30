@@ -471,6 +471,10 @@ type HealthSlotViolation struct {
 	InUse          int    `json:"in_use"`
 	WorkerSlots    int    `json:"worker_slots"`
 	VerdictBounces int    `json:"verdict_bounces"`
+	// AdmittedInUse is set under the flat admission policy only (design
+	// 0082 §4.2: the invariant is admitted_in_use ≤ worker_slots and
+	// in_use ≤ 2·worker_slots).
+	AdmittedInUse int `json:"admitted_in_use,omitempty"`
 }
 
 // HealthSlotGate is the slot gate's typed board_health condition (the
@@ -499,6 +503,21 @@ type HealthProjectSlots struct {
 	// ruling, slots.go). in_use may exceed worker_slots by at most this
 	// many; the gated claims (in_use - verdict_bounces) never do.
 	VerdictBounces int `json:"verdict_bounces"`
+	// AdmittedInUse / ContinuationInUse split in_use by seat class under
+	// the flat admission policy (design 0082 §4.2); omitted under legacy.
+	AdmittedInUse     int `json:"admitted_in_use,omitempty"`
+	ContinuationInUse int `json:"continuation_in_use,omitempty"`
+}
+
+func (ps *HealthProjectSlots) setAdmissionClasses(flat bool, admitted int) {
+	if !flat {
+		return
+	}
+	ps.AdmittedInUse = admitted
+	ps.ContinuationInUse = ps.InUse - admitted
+	if ps.ContinuationInUse < 0 {
+		ps.ContinuationInUse = 0
+	}
 }
 
 // HealthWait is one waiting claimed row on the health panel's `waiting`
