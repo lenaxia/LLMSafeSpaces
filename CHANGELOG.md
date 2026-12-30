@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.83] - 2026-12-30
+
 ### Fixed
 
 - **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
