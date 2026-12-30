@@ -38,7 +38,11 @@
  *           SuspendVeto — the board-state veto: the heuristic's suspend
  *           never fires with pending non-terminal rows (external/user
  *           suspends legitimately carry pending work and are NOT the
- *           heuristic's subject).
+ *           heuristic's subject). SCOPE (2026-12-29, #2718): production
+ *           also gates the heuristic on an agent-activity hold and a
+ *           BoardClaimsHeld deferral. These are additional preconditions,
+ *           so SuspendVeto holds by monotonicity. The model keeps the
+ *           ~PendingRows gate alone; see README.md "The suspend veto".
  *
  *   IC-SG4  the dispatch-vs-done race: a worker minted 2m36s after done
  *           settled (#2339's stage predicates at EVERY claim-mint write).

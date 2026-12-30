@@ -212,6 +212,24 @@ the whole chain:
   REACHABLE with a backlog (the veto'd heuristic can no longer produce a
   suspend-with-backlog state, so a wedged board escapes only through a
   deliberate suspend/resume cycle — exactly the production shape).
+  **Scope note (2026-12-29, tsk-visioned-toybox-restricts, #2718):**
+  production's heuristic now has two more gating inputs that the model does
+  not carry. (1) An agent-activity hold: a session frame or live-claim
+  heartbeat younger than the idle timeout means the workspace is not idle.
+  (2) A `BoardClaimsHeld` deferral: live claims or declared waits on paused
+  rows (`controller/internal/workspace/idle_suspend_veto.go`,
+  `pkg/board/idle_activity.go`). Both only STRENGTHEN `SuspendIdle`'s
+  precondition (production fires on `~PendingRows /\ ~recentActivity /\
+  ~claimsHeld`), so the heuristic's reachable suspends are a subset of the
+  modeled ones and `SuspendVeto` is preserved by monotonicity. The model
+  keeps the weaker `~PendingRows` gate on purpose: it is the
+  veto the invariant needs, and M3's born-red mutation (deleting it) still
+  removes the gate production relies on. The inputs are environment facts
+  (agent activity, pause state), not engine transitions, so modeling them
+  would add nondeterministic booleans and no new interleaving. The
+  max-age expiry (`--idle-suspend-max-deferral`) predates this note and
+  stays out of scope: it bounds the deferral by wall-clock time, which the
+  model's `now` abstraction does not measure against the heuristic.
 - **The resume-time lease reconcile (IC-SG2) — the model IDEALIZES the
   sweep-cadence reap.** `Resume` reaps every lease whose holder session is
   gone BEFORE the dispatch resumes: the reap and the unsuspend are ONE atomic
