@@ -29,6 +29,7 @@ NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
 NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
 NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
 NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
