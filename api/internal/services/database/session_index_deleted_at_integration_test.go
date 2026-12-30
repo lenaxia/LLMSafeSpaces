@@ -5,12 +5,11 @@
 
 package database
 
-// #1882: the durable death mark's SEMANTICS against real Postgres —
-// the sqlmock pins assert the SQL text, this suite asserts the
-// recursive-tree stamp (session + descendants), the write-free
-// idempotent second call, and the ListSessionIndex death filter the
-// sidebar's read path depends on (round-1 review's missing-test
-// finding 1: no durable execution of the CTE existed).
+// #1882 / S4: the delete marks' SEMANTICS against real Postgres — the
+// sqlmock pins assert the SQL text, this suite asserts the S4 recursive
+// tombstone (session + descendants, rows removed, idempotent re-delete)
+// and the ListSessionIndex death filter the sidebar's read path still
+// depends on for pre-S4 death-marked rows.
 
 import (
 	"context"
@@ -47,56 +46,13 @@ func seedDeletedAtTree(t *testing.T, h *testharness.Harness) {
 	require.NoError(t, err, "link grandchild")
 }
 
-// TestIntegration_MarkSessionIndexDeleted_StampsDescendantTree: the
-// death mark covers the session AND its recursive descendants — a
-// soft-deleted parent must not leave orphan children rendering.
-func TestIntegration_MarkSessionIndexDeleted_StampsDescendantTree(t *testing.T) {
-	h := testharness.New(t)
-	defer h.Close()
-	seedDeletedAtTree(t, h)
-	pool := h.Pool()
-	ctx := h.NewContext()
-
-	svc := &Service{DB: h.SQLDB()}
-	require.NoError(t, svc.MarkSessionIndexDeleted(ctx, "int-ws-delmark", "ses_ghost_parent"))
-
-	var marked, live int
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM session_index WHERE workspace_id = $1 AND deleted_at IS NOT NULL`,
-		"int-ws-delmark").Scan(&marked))
-	assert.Equal(t, 3, marked, "parent + child + grandchild stamped (DeleteSessionTree shape)")
-
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM session_index WHERE workspace_id = $1 AND session_id = 'ses_live' AND deleted_at IS NULL`,
-		"int-ws-delmark").Scan(&live))
-	assert.Equal(t, 1, live, "the unrelated live row is untouched")
-}
-
-// TestIntegration_MarkSessionIndexDeleted_IdempotentSecondCall: the
-// `deleted_at IS NULL` guard makes re-marking write-free (rows already
-// stamped keep their original mark; no churn on repeated effects).
-func TestIntegration_MarkSessionIndexDeleted_IdempotentSecondCall(t *testing.T) {
-	h := testharness.New(t)
-	defer h.Close()
-	seedDeletedAtTree(t, h)
-	pool := h.Pool()
-	ctx := h.NewContext()
-
-	svc := &Service{DB: h.SQLDB()}
-	require.NoError(t, svc.MarkSessionIndexDeleted(ctx, "int-ws-delmark", "ses_ghost_parent"))
-
-	var first sql.NullTime
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT deleted_at FROM session_index WHERE workspace_id = $1 AND session_id = 'ses_ghost_parent'`,
-		"int-ws-delmark").Scan(&first))
-
-	require.NoError(t, svc.MarkSessionIndexDeleted(ctx, "int-ws-delmark", "ses_ghost_parent"))
-
-	var second sql.NullTime
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT deleted_at FROM session_index WHERE workspace_id = $1 AND session_id = 'ses_ghost_parent'`,
-		"int-ws-delmark").Scan(&second))
-	assert.Equal(t, first.Time, second.Time, "the second mark is a no-op (the original stamp survives)")
+// stampDeathMark writes a pre-S4 #1882 death mark directly (the method
+// that wrote it is gone; rows marked before S4 can still linger).
+func stampDeathMark(t *testing.T, h *testharness.Harness, ws, sessionID string) {
+	t.Helper()
+	_, err := h.Pool().Exec(context.Background(),
+		`UPDATE session_index SET deleted_at = NOW() WHERE workspace_id = $1 AND session_id = $2`, ws, sessionID)
+	require.NoError(t, err)
 }
 
 // TestIntegration_ListSessionIndex_FiltersDeathMarkedRows: the
@@ -108,11 +64,52 @@ func TestIntegration_ListSessionIndex_FiltersDeathMarkedRows(t *testing.T) {
 	seedDeletedAtTree(t, h)
 	ctx := h.NewContext()
 
-	svc := &Service{DB: h.SQLDB()}
-	require.NoError(t, svc.MarkSessionIndexDeleted(ctx, "int-ws-delmark", "ses_ghost_parent"))
+	for _, id := range []string{"ses_ghost_parent", "ses_ghost_child", "ses_ghost_grandchild"} {
+		stampDeathMark(t, h, "int-ws-delmark", id)
+	}
 
+	svc := &Service{DB: h.SQLDB()}
 	items, err := svc.ListSessionIndex(ctx, "int-ws-delmark")
 	require.NoError(t, err)
 	require.Len(t, items, 1, "only the live row renders — the lingering death-marked tree is filtered")
 	assert.Equal(t, "ses_live", items[0].InternalID)
+}
+
+// TestIntegration_TombstoneSessionTree_TombstonesAndRemovesTree: the S4
+// commit point tombstones the session AND its recursive descendants and
+// removes their rows; the unrelated live row is untouched. A second call
+// is idempotent (the original tombstone time survives).
+func TestIntegration_TombstoneSessionTree_TombstonesAndRemovesTree(t *testing.T) {
+	h := testharness.New(t)
+	defer h.Close()
+	seedDeletedAtTree(t, h)
+	pool := h.Pool()
+	ctx := h.NewContext()
+	_, _ = pool.Exec(ctx, "DELETE FROM session_tombstones WHERE workspace_id = $1", "int-ws-delmark")
+
+	svc := &Service{DB: h.SQLDB()}
+	ids, err := svc.TombstoneSessionTree(ctx, "int-ws-delmark", "ses_ghost_parent")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ses_ghost_parent", "ses_ghost_child", "ses_ghost_grandchild"}, ids)
+
+	var rows, tombs int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM session_index WHERE workspace_id = $1`, "int-ws-delmark").Scan(&rows))
+	assert.Equal(t, 1, rows, "only the live row remains")
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM session_tombstones WHERE workspace_id = $1`, "int-ws-delmark").Scan(&tombs))
+	assert.Equal(t, 3, tombs, "parent + child + grandchild tombstoned")
+
+	var first sql.NullTime
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT deleted_at FROM session_tombstones WHERE workspace_id = $1 AND session_id = 'ses_ghost_parent'`,
+		"int-ws-delmark").Scan(&first))
+	ids, err = svc.TombstoneSessionTree(ctx, "int-ws-delmark", "ses_ghost_parent")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ses_ghost_parent"}, ids, "a re-delete tombstones the (rowless) root only")
+	var second sql.NullTime
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT deleted_at FROM session_tombstones WHERE workspace_id = $1 AND session_id = 'ses_ghost_parent'`,
+		"int-ws-delmark").Scan(&second))
+	assert.Equal(t, first.Time, second.Time, "the second delete is a no-op on the tombstone")
 }

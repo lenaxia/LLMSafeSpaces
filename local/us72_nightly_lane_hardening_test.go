@@ -99,6 +99,9 @@ const cancelGuard = "!cancel" + "led()"
 const (
 	installOK  = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' }}"
 	shapeChain = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' }}"
+	// The controller Secret-RBAC can-i matrix (tsk-inky-finch-masks)
+	// asserts the SHAPED release, so it arms on the shape step too.
+	caniChain  = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' }}"
 	drillChain = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' }}"
 	// The design-0061 migration scripts arm on the drill's OWN success
 	// too (the flipped end state is their precondition — drillChain
@@ -127,8 +130,10 @@ var armedSteps = []struct {
 		"Run secret-delivery e2e rows (Epic 70 US-70.1 AC-1/2/13/17 + chaos)", "us70-suite", installOK},
 	{"Build + load the llm-relay router image (US-72.5 drill)",
 		"Build + load the llm-relay router image (US-72.5 drill)", "router-build", installOK},
-	{"Put the release into the drill's valid shape (relay on, namespaced scope)",
-		"Put the release into the drill's valid shape (relay on, namespaced scope)", "drill-shape", shapeChain},
+	{"Put the release into the drill's valid shape (relay on, cluster scope)",
+		"Put the release into the drill's valid shape (relay on, cluster scope)", "drill-shape", shapeChain},
+	{"Controller Secret RBAC can-i matrix (relay-only, cluster scope)",
+		"Controller Secret RBAC can-i matrix (relay-only, cluster scope)", "cani-matrix", caniChain},
 	{"Run the relay-only flip + rollback drill (US-72.5, owner's",
 		"Run the relay-only flip + rollback drill (US-72.5, owner's #1534 script)", "relay-drill", drillChain},
 	{"Run the rogue-agent sweep (US-72.6,",
@@ -307,25 +312,27 @@ func TestUS72LaneHardening_Scenarios(t *testing.T) {
 	t.Run("failed us70: build+shape run, drill+sweep skip", func(t *testing.T) {
 		ran := run(t, map[string]string{"helm-install": "success", "us70-suite": "failure"})
 		require.True(t, ran["Build + load the llm-relay router image (US-72.5 drill)"], "the image build has no us70 dependency")
-		require.True(t, ran["Put the release into the drill's valid shape (relay on, namespaced scope)"], "the shape step has no us70 dependency")
+		require.True(t, ran["Put the release into the drill's valid shape (relay on, cluster scope)"], "the shape step has no us70 dependency")
 		require.False(t, ran["Run the relay-only flip + rollback drill (US-72.5, owner's"], "the drill needs mock-llm (us70) — skipping beats a poisoned run")
 		require.False(t, ran["Run the rogue-agent sweep (US-72.6,"], "the sweep rides the drill's end state")
 	})
 	t.Run("failed shape: drill+sweep skip", func(t *testing.T) {
 		ran := run(t, map[string]string{"helm-install": "success", "us70-suite": "success", "drill-shape": "failure"})
+		require.False(t, ran["Controller Secret RBAC can-i matrix (relay-only, cluster scope)"], "the can-i matrix asserts the shaped release — a flag-off release keeps the legacy cluster Secret grant")
 		require.False(t, ran["Run the relay-only flip + rollback drill (US-72.5, owner's"], "the drill against an un-shaped (flag-off, cluster-scope) release fails structurally")
 		require.False(t, ran["Run the rogue-agent sweep (US-72.6,"], "the sweep needs the shaped release")
 	})
 	t.Run("failed router build: shape/drill/sweep skip (r1 — no ImagePullBackOff burn)", func(t *testing.T) {
 		ran := run(t, map[string]string{"helm-install": "success", "router-build": "failure"})
 		require.True(t, ran["Run secret-delivery e2e rows (Epic 70 US-70.1 AC-1/2/13/17 + chaos)"], "us70 has no router-build dependency")
-		require.False(t, ran["Put the release into the drill's valid shape (relay on, namespaced scope)"],
+		require.False(t, ran["Put the release into the drill's valid shape (relay on, cluster scope)"],
 			"the shape step DEPLOYS the build's image — on a fresh per-run cluster a missing build means guaranteed ImagePullBackOff; it must SKIP, not burn helm --wait's 10m and record an infrastructure-failure row")
 		require.False(t, ran["Run the relay-only flip + rollback drill (US-72.5, owner's"], "the drill needs the shaped release")
 		require.False(t, ran["Run the rogue-agent sweep (US-72.6,"], "the sweep rides the drill")
 	})
 	t.Run("failed drill: sweep skips (flag state unknown)", func(t *testing.T) {
 		ran := run(t, map[string]string{"helm-install": "success", "us70-suite": "success", "drill-shape": "success", "relay-drill": "failure"})
+		require.True(t, ran["Controller Secret RBAC can-i matrix (relay-only, cluster scope)"], "the can-i matrix does not depend on the drill")
 		require.False(t, ran["Run the rogue-agent sweep (US-72.6,"],
 			"a drill dead mid-rollback leaves the release flag-off — sweeping it reads the raw canary as a K1 violation (false epic-criterion failure)")
 	})

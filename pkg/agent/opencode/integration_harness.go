@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -97,6 +98,10 @@ type opencodeServer struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	t       *testing.T
+	// stop terminates the child (idempotent; also registered as the
+	// boot's cleanup) — Stop's backing, so a leg can restart the binary
+	// onto the same data dir mid-test (a pod restart onto the same PVC).
+	stop func()
 }
 
 // waitForPortFree blocks until 127.0.0.1:port binds cleanly (nothing
@@ -171,14 +176,37 @@ const legacyIntegrationConfig = `{
 // provider so sends complete offline).
 func startOpencodeServerWithConfig(t *testing.T, port int, configJSON string) *opencodeServer {
 	t.Helper()
-	return startOpencodeServerWithOptions(t, port, configJSON, serverBootOptions{})
+	return startOpencodeServerBoot(t, IntegrationBoot{Port: port, Config: configJSON})
 }
 
-// serverBootOptions are the optional boot inputs a few pins need: extra
-// child env (e.g. HTTPS_PROXY, layered over the fixed overrides, which
-// it may not replace) and a pre-boot auth.json for the synthetic
-// XDG_DATA_HOME (the production pre-boot auth-store write,
-// writeStagedProvidersToAuthStoreW).
+// IntegrationBoot is the option form of StartIntegrationServer.
+type IntegrationBoot struct {
+	// Port: 0 claims a free port (see startOpencodeServerBoot).
+	Port int
+	// Config is the agent config JSON.
+	Config string
+	// DataDir, when set, is the child's XDG_DATA_HOME (created if
+	// absent) instead of a fresh per-boot tempdir. Two uses: a restart
+	// onto the SAME data dir (opencode 2.x keeps its credential table in
+	// <data>/opencode/opencode.db — the pod's PVC), and a leg that must
+	// know the data dir before boot (rules rendered against it).
+	DataDir string
+	// WorkDir, when set, is the child's working directory — the
+	// directory its sessions resolve as the project — instead of the
+	// boot's config tempdir. A leg that mirrors the pod layout (the data
+	// dir INSIDE the project, /workspace + /workspace/.local) sets both.
+	WorkDir string
+	// ExtraEnv is extra child env (e.g. HTTPS_PROXY), layered over the
+	// fixed overrides, which it may not replace.
+	ExtraEnv map[string]string
+	// AuthJSON, when set, is written as a pre-boot auth.json into the
+	// child's data dir (the production pre-boot auth-store write,
+	// writeStagedProvidersToAuthStoreW).
+	AuthJSON string
+}
+
+// serverBootOptions are the optional boot inputs a few pins need (see
+// IntegrationBoot.ExtraEnv / AuthJSON).
 type serverBootOptions struct {
 	extraEnv map[string]string
 	authJSON string
@@ -186,6 +214,26 @@ type serverBootOptions struct {
 
 func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, bo serverBootOptions) *opencodeServer {
 	t.Helper()
+	return startOpencodeServerBoot(t, IntegrationBoot{Port: port, Config: configJSON, ExtraEnv: bo.extraEnv, AuthJSON: bo.authJSON})
+}
+
+// StartIntegrationServerWith boots the real binary per b (the
+// tag-gated export of the option form).
+func StartIntegrationServerWith(t *testing.T, b IntegrationBoot) *opencodeServer {
+	t.Helper()
+	return startOpencodeServerBoot(t, b)
+}
+
+// IntegrationDataDir is the child's XDG_DATA_HOME (opencode's own data
+// dir is IntegrationDataDir()/opencode).
+func (s *opencodeServer) IntegrationDataDir() string { return s.dataDir }
+
+// Stop terminates the child now (idempotent with the boot's cleanup).
+func (s *opencodeServer) Stop() { s.stop() }
+
+func startOpencodeServerBoot(t *testing.T, b IntegrationBoot) *opencodeServer {
+	t.Helper()
+	port, configJSON := b.Port, b.Config
 
 	// Port ownership (r5): port 0 = claim a FREE port (bind :0, read
 	// it, close, immediately launch the child). A FIXED port can be
@@ -207,10 +255,13 @@ func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, b
 
 	configDir := t.TempDir()
 	dataDir := filepath.Join(configDir, "data")
+	if b.DataDir != "" {
+		dataDir = b.DataDir
+	}
 	require.NoError(t, os.MkdirAll(dataDir, 0o755)) //nolint:gosec // G301 tempdir, tag-gated //nolint:gosec // G301 test-harness pattern (tag-gated)
-	if bo.authJSON != "" {
-		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "opencode"), 0o755))                                    //nolint:gosec // G301 tempdir, tag-gated
-		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "opencode", "auth.json"), []byte(bo.authJSON), 0o600)) //nolint:gosec // G306 tempdir, tag-gated
+	if b.AuthJSON != "" {
+		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "opencode"), 0o755))                                   //nolint:gosec // G301 tempdir, tag-gated
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "opencode", "auth.json"), []byte(b.AuthJSON), 0o600)) //nolint:gosec // G306 tempdir, tag-gated
 	}
 
 	agentConfigPath := filepath.Join(configDir, "agent-config.json")
@@ -254,12 +305,12 @@ func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, b
 		if _, overridden := childOverrides[k]; overridden {
 			continue
 		}
-		if _, extra := bo.extraEnv[k]; extra {
+		if _, extra := b.ExtraEnv[k]; extra {
 			continue
 		}
 		env = append(env, kv)
 	}
-	for k, v := range bo.extraEnv {
+	for k, v := range b.ExtraEnv {
 		if _, fixed := childOverrides[k]; fixed {
 			continue
 		}
@@ -270,6 +321,9 @@ func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, b
 	}
 	cmd.Env = env
 	cmd.Dir = configDir
+	if b.WorkDir != "" {
+		cmd.Dir = b.WorkDir
+	}
 	// Session-detached, mirroring how agentd's supervisor actually
 	// spawns opencode and how every live-validated manual boot ran: the
 	// pinned binary's outbound fetches misbehave when it remains in the
@@ -320,21 +374,27 @@ func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, b
 		}
 	})
 
-	t.Cleanup(func() {
-		if cmd.Process != nil {
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			if cmd.Process == nil {
+				return
+			}
 			_ = cmd.Process.Signal(os.Interrupt)
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
 			select {
 			case err := <-done:
 				if err != nil && !errors.Is(err, os.ErrProcessDone) {
-					t.Logf("opencode harness: process exited with error during cleanup: %v", err)
+					t.Logf("opencode harness: process exited with error during stop: %v", err)
 				}
 			case <-time.After(5 * time.Second):
 				_ = cmd.Process.Kill()
+				<-done
 			}
-		}
-	})
+		})
+	}
+	t.Cleanup(stop)
 
 	srv := &opencodeServer{
 		baseURL: fmt.Sprintf("http://127.0.0.1:%d", port),
@@ -342,6 +402,7 @@ func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, b
 		ctx:     ctx,
 		cancel:  cancel,
 		t:       t,
+		stop:    stop,
 	}
 
 	srv.waitForHealthy(30 * time.Second)

@@ -38,9 +38,11 @@ const (
 	ErrCodeAborted = "aborted"
 	// ErrCodeAbortedSystem marks a turn the PLATFORM cut (a harness or
 	// pod restart, an env/credential reload, a drain) — never the
-	// user's stop. Stamped only by agentd, which alone knows who
-	// interrupted (design 0081 §3B); a harness translation never
-	// infers it.
+	// user's stop. Stamped by agentd, which knows who interrupted
+	// (design 0081 §3B), and by the read-time interrupted-turn repair
+	// (AttachInterruptedTurn, #2596), which proves the cut from the
+	// harness's LIVE registry: an open turn no running process owns.
+	// A harness translation never infers it from the wire vocabulary.
 	ErrCodeAbortedSystem = "aborted_system"
 	// ErrCodeInterruptedAwaitingInput marks a turn that ended while a
 	// question or permission it asked was still unanswered (a restart
@@ -188,4 +190,47 @@ func AttachPartialTurnFailure(m Message, verbatim string) Message {
 	}
 	m.Error = &Error{Code: ProviderFailureCode("", reason), Message: reason}
 	return m
+}
+
+// InterruptedTurnReason is the canonical ABORTED_SYSTEM reason for a
+// turn whose agent process died under it (#2596): the workspace
+// container was OOM-killed or the harness crashed or was restarted
+// mid-turn. The harness never wrote a turn end, so without this marker
+// the turn silently vanished (no assistant reply, no error) and the
+// session read busy forever.
+const InterruptedTurnReason = "the agent restarted while this turn was running (for example after running out of memory), so the turn was interrupted before it finished"
+
+// AttachInterruptedTurn ends an OPEN turn that no live process owns
+// with the ABORTED_SYSTEM outcome (#2596). msgs is a chronological
+// transcript whose tail is that turn. Pure: it returns the transcript
+// to serve.
+//
+//   - A trailing assistant message with no error, or with only the
+//     empty_completion heuristic, gains Error{aborted_system,
+//     InterruptedTurnReason}. Its partial content is kept.
+//   - A trailing assistant message that already carries a typed error
+//     (provider_error, aborted, ...) keeps it: the harness's own
+//     record is more specific.
+//   - Otherwise (the harness died before it wrote any assistant
+//     record, the J3 shape) one assistant message carrying only the
+//     error is appended. Its id derives from the newest message's id
+//     ("<id>_interrupted"), so repeated reads serve the same id.
+func AttachInterruptedTurn(msgs []Message) []Message {
+	if len(msgs) == 0 {
+		return msgs
+	}
+	last := &msgs[len(msgs)-1]
+	if last.Type == MessageAssistant {
+		if last.Error == nil || last.Error.Code == ErrCodeEmptyCompletion {
+			last.Error = &Error{Code: ErrCodeAbortedSystem, Message: InterruptedTurnReason}
+		}
+		return msgs
+	}
+	return append(msgs, Message{
+		ID:        last.ID + "_interrupted",
+		SessionID: last.SessionID,
+		Type:      MessageAssistant,
+		CreatedAt: last.CreatedAt,
+		Error:     &Error{Code: ErrCodeAbortedSystem, Message: InterruptedTurnReason},
+	})
 }

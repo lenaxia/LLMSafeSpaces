@@ -785,19 +785,17 @@ jobs:
             -f cmd/relay-router/Dockerfile -t llmsafespaces/relay-router:$IMAGE_TAG .
           kind load docker-image llmsafespaces/relay-router:$IMAGE_TAG --name $CLUSTER_NAME
 
-      - name: Put the release into the drill's valid shape (relay on, namespaced scope)
+      - name: Put the release into the drill's valid shape (relay on, cluster scope)
         # The owner's drill (#1534, local/us-72-relay-only-flip-drill.sh)
-        # flips ONLY relayOnlyKeyDelivery.enabled — but the nightly
-        # installs with rbac.scope=cluster, and the chart refuses
-        # relay-on + cluster scope at render (the §4.3 no-read guard;
-        # the runbook's "Known interactions" remedy for cluster-scope
-        # installs is pinning the flag off, which the install step above
-        # now does). This pre-step moves the release into the valid
-        # drill posture — relay ON + namespaced scope + the local router
-        # image — WITHOUT touching the script: its R1 flip(true) is then
-        # an idempotent re-set under --reuse-values, R3/R4 cycle within
-        # namespaced scope, and it ends flipped (the runbook's target
-        # posture; the kind teardown below disposes of the cluster).
+        # flips ONLY relayOnlyKeyDelivery.enabled. The nightly installs
+        # with rbac.scope=cluster (the production posture, #469); since
+        # tsk-inky-finch-masks the chart renders relay-on + cluster scope
+        # with the controller's Secret access NAMESPACED (no Secrets in
+        # the cluster grant, --secret-namespaces confines the informer —
+        # design 0058 §4.3). This pre-step flips relay ON and points the
+        # router at the local image, keeping the install's cluster scope
+        # (--reuse-values), so the drill, sweep and migration rows below
+        # run in the production posture.
         #
         # #1541: ARMED (install-success + the router image build — the
         # shape step DEPLOYS that image, and on a fresh per-run cluster
@@ -811,12 +809,29 @@ jobs:
           helm --kube-context kind-$CLUSTER_NAME upgrade --install llmsafespaces helm \
             -n $NS --reuse-values \
             --set relayOnlyKeyDelivery.enabled=true \
-            --set rbac.scope=namespace \
             --set controller.inferenceRelay.router.image.repository=llmsafespaces/relay-router \
             --set controller.inferenceRelay.router.image.tag=$IMAGE_TAG \
             --wait --timeout 10m
           kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=10m
           kubectl -n llm-relay rollout status deployment/llm-relay-router --timeout=10m
+
+      - name: Controller Secret RBAC can-i matrix (relay-only, cluster scope)
+        # tsk-inky-finch-masks: kubectl auth can-i --as the controller SA
+        # on the live cluster-scope release — no Secret get/list/watch
+        # outside the workspace namespace + the name-scoped llm-relay set,
+        # the #469 cluster-wide non-Secret reads kept, and the controller
+        # logged its confined Secret cache with no Secret forbidden.
+        #
+        # #1541: ARMED on the shape chain (the matrix asserts the SHAPED
+        # release; an un-shaped flag-off release keeps the legacy
+        # cluster Secret grant and would fail every DENY row for
+        # infrastructure reasons). The drill does not gate on it.
+        id: cani-matrix
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' }}
+        env:
+          CTX: kind-${{ env.CLUSTER_NAME }}
+          NS: ${{ env.NS }}
+        run: bash local/relay-only-cluster-scope-cani.sh
 
       - name: Run the relay-only flip + rollback drill (US-72.5, owner's #1534 script)
         # The drill depends on the mock-llm Service the us-70 suite step
@@ -845,7 +860,7 @@ jobs:
         # /proc/*/environ for a planted canary's bytes; R2 is the
         # positive control (the sweep must FIND a planted legacy key
         # before the zero-assertion can pass). Rides the drill's
-        # flipped-ON end state (relay on, namespaced scope, router up,
+        # flipped-ON end state (relay on, cluster scope, router up,
         # mock-llm present) — hence ordered after it and before the
         # failure dump. The sweep script lands with its own vehicle
         # (#1537, the US-72.6 scrub+sweep PR); until that merges this
@@ -886,7 +901,7 @@ jobs:
         # + router image) — an un-shaped or drill-failed release leaves
         # the flag state unknown and the rows would fail for
         # infrastructure reasons, poisoning the incident-closure record.
-        # Rides the sweep's end state (relay ON, namespaced scope).
+        # Rides the sweep's end state (relay ON, cluster scope).
         id: m2-fallback
         if: ${{ !cancelled() && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}
         env:
