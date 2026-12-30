@@ -229,7 +229,7 @@ func TestRunWatchdogNoSilentProbeSwallows(t *testing.T) {
 
 // TestRunWatchdogTriggerSurfacePinned holds the sweep's trigger
 // surface and detection threshold — the two 2026-10-29-window upgrades
-// (docs/automation/ci-event-delivery.md). (a) The issue_comment
+// (docs/automation/ci/ci-event-delivery.md). (a) The issue_comment
 // trigger is the out-of-band redundancy: during the 19:28–21:25Z
 // synchronize-drop window, issue_comment events DELIVERED while
 // synchronize was lost — losing this trigger returns detection to the

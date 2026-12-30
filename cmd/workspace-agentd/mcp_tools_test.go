@@ -3153,6 +3153,134 @@ func TestMCPAutomation_RotateWebhookSecret(t *testing.T) {
 	assert.Equal(t, "/internal/v1/automation/triggers/11111111-1111-1111-1111-111111111111/rotate-secret", rec.path)
 }
 
+// newTriggerStoreAPI fakes the automation API's trigger + workflow
+// collection: POST /triggers appends (201, the created trigger — or the
+// webhook wrapper), GET /triggers lists, GET /workflows lists.
+// listStatus overrides the list reply status (a list failure).
+type fakeTriggerStore struct {
+	triggers   []map[string]any
+	workflows  []map[string]any
+	listStatus int
+	lists      int
+}
+
+func newTriggerStoreAPI(t *testing.T, store *fakeTriggerStore) *httptest.Server {
+	t.Helper()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/automation/triggers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tr := map[string]any{"id": fmt.Sprintf("t-%d", len(store.triggers)+1), "name": body["name"], "prompt": body["prompt"]}
+			if ws, _ := body["workspaceID"].(string); ws != "" && body["workflowId"] == nil {
+				tr["workspaceId"] = ws
+			}
+			if wf, _ := body["workflowId"].(string); wf != "" {
+				tr["workflowId"] = wf
+			}
+			store.triggers = append(store.triggers, tr)
+			w.WriteHeader(http.StatusCreated)
+			if body["sourceType"] == "webhook" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"trigger": tr, "webhookUrl": "/api/v1/hooks/" + tr["id"].(string)})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(tr)
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/automation/triggers":
+			store.lists++
+			if store.listStatus != 0 {
+				w.WriteHeader(store.listStatus)
+				_, _ = w.Write([]byte(`{"error":"boom"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"triggers": store.triggers})
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/automation/workflows":
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflows": store.workflows})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(api.Close)
+	return api
+}
+
+func createTriggerForTest(t *testing.T, trigger map[string]any) map[string]any {
+	t.Helper()
+	out, err := mcpAutomation(context.Background(), mcpTestPassword, "trigger_create", map[string]any{"trigger": trigger})
+	require.NoError(t, err, "creation is never blocked")
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &resp), "the response stays JSON: %s", out)
+	return resp
+}
+
+// TestMCPAutomation_TriggerCreate_FirstTriggerDocsNote (owner decision
+// 2026-12-29): the workspace's FIRST trigger — the only one after the
+// create — gets the docs-index note; the second create does not; both
+// creates succeed.
+func TestMCPAutomation_TriggerCreate_FirstTriggerDocsNote(t *testing.T) {
+	store := &fakeTriggerStore{}
+	setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+
+	first := createTriggerForTest(t, map[string]any{"name": "one", "prompt": "a < b & c"})
+	assert.Equal(t, "t-1", first["id"], "the created trigger passes through")
+	assert.Equal(t, "a < b & c", first["prompt"])
+	assert.Equal(t, firstTriggerDocsNote, first["note"], "the first trigger carries the note")
+	assert.Contains(t, first["note"], "/sandbox-runtime/docs/README.md")
+	assert.Contains(t, first["note"], "Please read these docs, and verify that your trigger aligns with best practices unless you know better")
+
+	second := createTriggerForTest(t, map[string]any{"name": "two", "prompt": "p"})
+	assert.Equal(t, "t-2", second["id"])
+	assert.NotContains(t, second, "note", "later creates are unchanged")
+	assert.Len(t, store.triggers, 2, "both creates landed")
+}
+
+func TestMCPAutomation_TriggerCreate_DocsNoteCountsOnlyThisWorkspace(t *testing.T) {
+	t.Run("other workspaces' triggers do not count", func(t *testing.T) {
+		store := &fakeTriggerStore{triggers: []map[string]any{
+			{"id": "x-1", "workspaceId": "ws-other"},
+			{"id": "x-2", "workflowId": "wf-other"},
+		}, workflows: []map[string]any{{"id": "wf-other", "targetWorkspaceId": "ws-other"}}}
+		setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+		resp := createTriggerForTest(t, map[string]any{"name": "mine", "prompt": "p"})
+		assert.Equal(t, firstTriggerDocsNote, resp["note"])
+	})
+
+	t.Run("a workflow trigger targeting this workspace counts", func(t *testing.T) {
+		store := &fakeTriggerStore{triggers: []map[string]any{
+			{"id": "x-1", "workflowId": "wf-mine"},
+		}, workflows: []map[string]any{{"id": "wf-mine", "targetWorkspaceId": "ws-1"}}}
+		setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+		resp := createTriggerForTest(t, map[string]any{"name": "second", "prompt": "p"})
+		assert.NotContains(t, resp, "note")
+	})
+
+	t.Run("webhook create wrapper", func(t *testing.T) {
+		store := &fakeTriggerStore{}
+		setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+		resp := createTriggerForTest(t, map[string]any{"name": "hook", "sourceType": "webhook", "prompt": "p"})
+		assert.Equal(t, firstTriggerDocsNote, resp["note"])
+		assert.Contains(t, resp, "webhookUrl", "the wrapper passes through")
+		assert.Contains(t, resp, "trigger")
+	})
+}
+
+// TestMCPAutomation_TriggerCreate_DocsNoteNeverBlocks: a failed count
+// (the list call errors) leaves the successful create response
+// unchanged — the note is advisory, creation never fails on it.
+func TestMCPAutomation_TriggerCreate_DocsNoteNeverBlocks(t *testing.T) {
+	store := &fakeTriggerStore{listStatus: http.StatusInternalServerError}
+	setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+	resp := createTriggerForTest(t, map[string]any{"name": "one", "prompt": "p"})
+	assert.Equal(t, "t-1", resp["id"])
+	assert.NotContains(t, resp, "note")
+	assert.Equal(t, 1, store.lists, "the count was attempted")
+
+	// Other automation tools never pay the extra list call.
+	store.lists = 0
+	_, err := mcpAutomation(context.Background(), mcpTestPassword, "workflow_create", map[string]any{"workflow": map[string]any{"name": "wf"}})
+	require.Error(t, err, "the fake has no workflow create route")
+	assert.Equal(t, 0, store.lists)
+}
+
 func TestMCPAutomation_UnknownTool(t *testing.T) {
 	api, _ := newAutomationAPI(t, 200, `{}`)
 	setupRenameWorkspaceEnv(t, api)

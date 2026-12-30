@@ -2688,7 +2688,120 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 	if res.Body == "" {
 		return fmt.Sprintf(`{"status":%d}`, res.Status), nil
 	}
+	if name == "trigger_create" {
+		return withFirstTriggerDocsNote(ctx, client, saToken, workspaceID, res.Body), nil
+	}
 	return res.Body, nil
+}
+
+// firstTriggerDocsNote rides trigger_create's successful response when
+// the new trigger is the workspace's only one (owner decision
+// 2026-12-29): a pointer at the platform docs index, never a gate.
+var firstTriggerDocsNote = "Please read these docs, and verify that your trigger aligns with best practices unless you know better: " +
+	platformDocsPodDir + "/" + platformDocsIndex
+
+// withFirstTriggerDocsNote adds firstTriggerDocsNote as a top-level
+// "note" field to a successful trigger_create response when, after the
+// create, the new trigger is this workspace's ONLY trigger. Stateless:
+// it lists the owner's triggers and counts the ones attributed to this
+// workspace (a routine's workspaceId, or a workflow trigger whose
+// workflow targets this workspace). Purely advisory: any lookup or
+// parse failure returns the create response unchanged — the create
+// already succeeded and is never blocked or failed here.
+func withFirstTriggerDocsNote(ctx context.Context, client *opencode.Client, saToken, workspaceID, created string) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal([]byte(created), &top) != nil {
+		return created
+	}
+	var entry struct {
+		ID string `json:"id"`
+	}
+	// Webhook creates wrap the trigger: {trigger: {...}, webhookUrl}.
+	if raw, ok := top["trigger"]; ok {
+		_ = json.Unmarshal(raw, &entry)
+	} else if raw, ok := top["id"]; ok {
+		_ = json.Unmarshal(raw, &entry.ID)
+	}
+	if entry.ID == "" {
+		return created
+	}
+	if !isOnlyWorkspaceTrigger(ctx, client, saToken, workspaceID, entry.ID) {
+		return created
+	}
+	note, err := json.Marshal(firstTriggerDocsNote)
+	if err != nil {
+		return created
+	}
+	top["note"] = note
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false) // the platform's bytes stay as sent (prompts carry < > &)
+	if enc.Encode(top) != nil {
+		return created
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// isOnlyWorkspaceTrigger reports whether createdID is the only trigger
+// attributed to workspaceID. Any failure answers false (no note).
+func isOnlyWorkspaceTrigger(ctx context.Context, client *opencode.Client, saToken, workspaceID, createdID string) bool {
+	res, err := client.TriggerList(ctx, saToken, workspaceID)
+	if err != nil || res == nil {
+		return false
+	}
+	var list struct {
+		Triggers *[]struct {
+			ID          string `json:"id"`
+			WorkspaceID string `json:"workspaceId"`
+			WorkflowID  string `json:"workflowId"`
+		} `json:"triggers"`
+	}
+	if json.Unmarshal([]byte(res.Body), &list) != nil || list.Triggers == nil {
+		return false
+	}
+	var workflowTargets map[string]string // workflow id → targetWorkspaceId, loaded on demand
+	for _, tr := range *list.Triggers {
+		if tr.ID == createdID {
+			continue
+		}
+		mine := tr.WorkspaceID == workspaceID
+		if !mine && tr.WorkspaceID == "" && tr.WorkflowID != "" {
+			if workflowTargets == nil {
+				var ok bool
+				if workflowTargets, ok = listWorkflowTargets(ctx, client, saToken, workspaceID); !ok {
+					return false
+				}
+			}
+			mine = workflowTargets[tr.WorkflowID] == workspaceID
+		}
+		if mine {
+			return false
+		}
+	}
+	return true
+}
+
+// listWorkflowTargets maps the owner's workflows to their target
+// workspaces.
+func listWorkflowTargets(ctx context.Context, client *opencode.Client, saToken, workspaceID string) (map[string]string, bool) {
+	res, err := client.WorkflowList(ctx, saToken, workspaceID)
+	if err != nil || res == nil {
+		return nil, false
+	}
+	var list struct {
+		Workflows *[]struct {
+			ID                string `json:"id"`
+			TargetWorkspaceID string `json:"targetWorkspaceId"`
+		} `json:"workflows"`
+	}
+	if json.Unmarshal([]byte(res.Body), &list) != nil || list.Workflows == nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(*list.Workflows))
+	for _, w := range *list.Workflows {
+		out[w.ID] = w.TargetWorkspaceID
+	}
+	return out, true
 }
 
 // passThroughBody marshals the caller's object argument (nested under

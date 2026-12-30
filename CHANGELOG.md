@@ -26,6 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Platform docs index, organized by topic, version-matched**
+  (tsk-tidal-windmill-greets). `docs/automation/` is now topic folders
+  (`sprint-board/`, `workflows/`, `triggers/`, `ci/`), each with a README
+  (purpose, when to read, files in order), under a top-level `README.md`
+  index. The pod copy at `/sandbox-runtime/docs/README.md` is stamped with
+  the agentd version and says these docs match this workspace's platform
+  version. They ship inside the agentd binary, never from the web. Tool
+  descriptions point at the new paths. The old pod paths
+  (`gate-script-patterns.md`, `sprint-board-patterns/`,
+  `workflow-patterns/`) stay as symlinks for one release. A workspace's
+  first `trigger_create` response carries a `note` pointing at the index;
+  later creates are unchanged and creation is never blocked. The default
+  platform prompt points at the index. The trigger docs now separate
+  transient external errors (quiet) from handler bugs (let them fail so
+  they count toward auto-disable) and add an operational-triggers page.
+
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
   integration suite, including the CAS race pins
   (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,

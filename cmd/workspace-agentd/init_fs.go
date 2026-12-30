@@ -49,6 +49,7 @@ import (
 	"path/filepath"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
+	"github.com/lenaxia/llmsafespaces/pkg/version"
 )
 
 const initFSExitOperational = 1
@@ -371,33 +372,18 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 		}
 	}
 
-	// 7. Gate-script patterns doc (2026-10-29 owner ruling): the
-	// canonical #1812 worked patterns, embedded in this binary,
-	// materialized to the pod-shared tmpfs at
-	// $runtimeDir/docs/gate-script-patterns.md — the stable pod path
-	// trigger_create's description points agents at. Best-effort by
-	// design (advisory content, the bytes live in the binary): a failed
-	// copy logs loudly but never blocks boot — unlike the credentials
-	// above, a missing doc degrades to the tool description alone.
-	if err := ensureGateScriptPatternsDoc(filepath.Join(*runtimeDir, "docs")); err != nil {
-		_, _ = fmt.Fprintf(stderr, "init-fs: gate-docs copy failed (non-fatal): %v\n", err)
-	}
-
-	// 8. Worked-pattern example directories (2026-10-30 owner ruling):
-	// the Sprint Board story patterns and the workflow DAG patterns —
-	// one file per example, embedded in this binary, materialized to
-	// $runtimeDir/docs/sprint-board-patterns/ and .../workflow-patterns/
-	// — the stable pod paths the board_create_task/board_import_plan and
-	// workflow_create descriptions point agents at. Same best-effort
-	// posture as the gate doc above: a failed copy logs loudly but never
-	// blocks boot.
-	if err := ensureEmbeddedPatternDir(sprintBoardPatternsFS, "sprint_board_patterns",
-		filepath.Join(*runtimeDir, "docs", "sprint-board-patterns")); err != nil {
-		_, _ = fmt.Fprintf(stderr, "init-fs: sprint-pattern-docs copy failed (non-fatal): %v\n", err)
-	}
-	if err := ensureEmbeddedPatternDir(workflowPatternsFS, "workflow_patterns",
-		filepath.Join(*runtimeDir, "docs", "workflow-patterns")); err != nil {
-		_, _ = fmt.Fprintf(stderr, "init-fs: workflow-pattern-docs copy failed (non-fatal): %v\n", err)
+	// 7. Platform docs (owner rulings 2026-10-29, 2026-10-30,
+	// 2026-12-29): the docs tree embedded in this binary — the README.md
+	// index plus the topic folders (sprint-board/, workflows/, triggers/,
+	// ci/) — materialized to the pod-shared tmpfs at $runtimeDir/docs/,
+	// the stable pod paths the MCP tool descriptions point agents at.
+	// The index is stamped with this binary's version, so the docs state
+	// the release they match. Best-effort by design (advisory content,
+	// the bytes live in the binary): a failed copy logs loudly but never
+	// blocks boot — unlike the credentials above, a missing doc degrades
+	// to the tool descriptions alone.
+	if err := ensurePlatformDocs(filepath.Join(*runtimeDir, "docs"), version.String()); err != nil {
+		_, _ = fmt.Fprintf(stderr, "init-fs: platform-docs copy failed (non-fatal): %v\n", err)
 	}
 
 	_, _ = fmt.Fprintln(stderr, "init-fs: ok")

@@ -24,7 +24,7 @@ nodes:
 
         REPO = "/workspace/LLMSafeSpaces"
         STATE = "/workspace/patterns-drift/state.txt"
-        DIRS = [("sprint-board-patterns", "board"), ("workflow-patterns", "workflow")]
+        DIRS = [("sprint-board", "board"), ("workflows", "workflow")]
         # Precedence: a pinned pre-merge copy wins, then the pod-served
         # set, then the repo checkout's sources of truth.
         ROOTS = [

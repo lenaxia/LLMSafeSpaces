@@ -1263,7 +1263,7 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 			// contained prompts) moved OUT of the description (prompt bloat)
 			// into the pod-side doc materialized by init-fs; this pointer
 			// REPLACED the trivial worked example, net-smaller.
-			"/sandbox-runtime/docs/gate-script-patterns.md", // the doc pointer — worked patterns live there
+			"/sandbox-runtime/docs/triggers/gate-script-patterns.md", // the doc pointer — worked patterns live there
 		} {
 			assert.Contains(t, d, want)
 		}
@@ -1274,7 +1274,7 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 		// schema text is agent-visible contract (PR #1379 class) and
 		// must not regress silently.
 		require.Contains(t, schemaDescs, "trigger_create/trigger")
-		assert.Contains(t, schemaDescs["trigger_create/trigger"], "/sandbox-runtime/docs/gate-script-patterns.md")
+		assert.Contains(t, schemaDescs["trigger_create/trigger"], "/sandbox-runtime/docs/triggers/gate-script-patterns.md")
 		// The input-mapping fields keep the camelCase DTO spelling —
 		// snake_case is silently dropped (the workflowId lesson).
 		assert.NotContains(t, d, "input_from")
@@ -1361,7 +1361,7 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 		// 2026-10-30 owner ruling — the worked DAG patterns moved into the
 		// pod-side doc directory materialized by init-fs; this pointer is
 		// drift-pinned so it cannot regress silently (#1415/0059 class).
-		assert.Contains(t, d, "/sandbox-runtime/docs/workflow-patterns/", "the worked-DAG-patterns doc pointer must stay")
+		assert.Contains(t, d, "/sandbox-runtime/docs/workflows/", "the worked-DAG-patterns doc pointer must stay")
 		assert.Contains(t, d, "grep '^Description:'", "the catalog is grepped, never hand-maintained")
 	})
 
@@ -1373,10 +1373,10 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 	t.Run("board pattern-doc pointers", func(t *testing.T) {
 		d, ok := descs["board_create_story"]
 		require.True(t, ok, "board_create_story in tools/list")
-		assert.Contains(t, d, "/sandbox-runtime/docs/sprint-board-patterns/", "board_create_story must point at the worked story patterns")
+		assert.Contains(t, d, "/sandbox-runtime/docs/sprint-board/", "board_create_story must point at the worked story patterns")
 		p, ok := descs["board_import_plan"]
 		require.True(t, ok, "board_import_plan in tools/list")
-		assert.Contains(t, p, "/sandbox-runtime/docs/sprint-board-patterns/", "board_import_plan must point at the worked story patterns")
+		assert.Contains(t, p, "/sandbox-runtime/docs/sprint-board/", "board_import_plan must point at the worked story patterns")
 		for _, desc := range []string{d, p} {
 			assert.Contains(t, desc, "grep '^Description:'", "the catalog is grepped, never hand-maintained")
 		}

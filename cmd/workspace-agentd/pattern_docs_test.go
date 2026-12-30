@@ -6,8 +6,8 @@ package main
 // pattern_docs_test.go — pins for the worked-pattern example directories
 // (2026-10-30 owner ruling, tsk-rested-shanty-feels): the Sprint Board
 // story patterns and the workflow DAG patterns, one file per example,
-// embedded via //go:embed <dir>/*.md and materialized by init-fs under
-// $runtimeDir/docs/.
+// embedded with the whole docs tree (embedded_docs/) and materialized by
+// init-fs under $runtimeDir/docs/.
 //
 //   - FORMAT PINS: every embedded file carries the canonical greppable
 //     header — `# <title>` / `<!-- pattern: slug=…; doc=…; use-case=…;
@@ -19,22 +19,18 @@ package main
 //     envelope/body/mapped; manual) with ≥5 canonical DAGs.
 //   - CONTENT PINS: the canonical sections each doc exists to carry —
 //     a rewrite cannot silently drop one (the gate-doc pin pattern).
-//   - DRIFT PINS: the embedded copies are byte-identical, file for
-//     file, to the sources of truth under docs/automation/ — the sets
-//     match exactly (no source-only file, no embed-only file).
+//   - DRIFT PINS: the whole docs tree (these folders included) is
+//     drift-pinned byte-identical to docs/automation/ in gate_docs_test.go,
+//     which also pins the materialization (ensurePlatformDocs).
 //   - INFRA-NEUTRALITY PINS: the vendor blocklist scan over BOTH
 //     directories (the board help-drawer's binding rule: artifacts and
 //     verification outcomes, never tooling or vendors) plus the Sprint
 //     Board vocabulary pin (never "task board", the wire-term note
 //     stated once).
-//   - MATERIALIZATION: ensureEmbeddedPatternDir mirrors the embedded
-//     set into the destination (identical files untouched, stale files
-//     replaced, files dropped from the image removed).
 
 import (
 	"embed"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -51,15 +47,20 @@ import (
 // and the doc= value every header in it must carry.
 type patternDocSet struct {
 	fsys     embed.FS
-	embedded string // e.g. "sprint_board_patterns"
-	source   string // e.g. "../../docs/automation/sprint-board-patterns" (tests run with CWD = package dir)
+	embedded string // e.g. "embedded_docs/sprint-board"
+	source   string // e.g. "../../docs/automation/sprint-board" (tests run with CWD = package dir)
 	docKind  string // "board" | "workflow"
 }
 
 var patternDocSets = []patternDocSet{
-	{sprintBoardPatternsFS, "sprint_board_patterns", filepath.Join("..", "..", "docs", "automation", "sprint-board-patterns"), "board"},
-	{workflowPatternsFS, "workflow_patterns", filepath.Join("..", "..", "docs", "automation", "workflow-patterns"), "workflow"},
+	{platformDocsFS, platformDocsRoot + "/sprint-board", filepath.Join("..", "..", "docs", "automation", "sprint-board"), "board"},
+	{platformDocsFS, platformDocsRoot + "/workflows", filepath.Join("..", "..", "docs", "automation", "workflows"), "workflow"},
 }
+
+// folderReadme is each topic folder's README (owner decision
+// 2026-12-29): purpose, when to read, files in order. It is the one
+// file in a pattern folder that carries no pattern header.
+const folderReadme = "README.md"
 
 var (
 	validUseCases = map[string]bool{
@@ -143,6 +144,7 @@ func parsePatternHeader(t *testing.T, name, content string) patternHeader {
 func readPatternDir(t *testing.T, set patternDocSet) map[string]patternHeader {
 	t.Helper()
 	out := map[string]patternHeader{}
+	sawReadme := false
 	err := fs.WalkDir(set.fsys, set.embedded, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -156,17 +158,20 @@ func readPatternDir(t *testing.T, set patternDocSet) map[string]patternHeader {
 			return err
 		}
 		name := filepath.Base(path)
+		if name == folderReadme {
+			sawReadme = true
+			return nil // the folder README: no pattern header (gate_docs_test pins its content)
+		}
 		// NO generated INDEX: the catalog is grepped from the example
-		// files themselves — a hand-maintained or generated index file
-		// rots and is refused outright.
+		// headers; the folder README is the one hand-written guide.
 		lower := strings.ToLower(name)
 		assert.NotContains(t, lower, "index", "no INDEX file — grep is the catalog: %s", name)
-		assert.NotContains(t, lower, "readme", "no README file — the headers self-index: %s", name)
 		out[name] = parsePatternHeader(t, name, string(b))
 		return nil
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, out, "%s must embed at least one example", set.embedded)
+	assert.True(t, sawReadme, "%s must carry its folder README.md", set.embedded)
 	return out
 }
 
@@ -292,7 +297,7 @@ func TestPatternDocs_ContentPins_WorkflowCatalog(t *testing.T) {
 		"compact JSON",                 // composite rendering stated
 		"IMMEDIATE upstream",           // the input-is-the-previous-output trap
 		// Gate-script cross-reference: the pod-side doc path, verbatim.
-		"/sandbox-runtime/docs/gate-script-patterns.md",
+		"/sandbox-runtime/docs/triggers/gate-script-patterns.md",
 		// Idempotency/dedup for re-fires.
 		"at-least-once", // the delivery contract
 		"signature",     // the marker-file signature idiom
@@ -348,138 +353,7 @@ func TestPatternDocs_InfraNeutral_VendorBlocklist(t *testing.T) {
 	}
 }
 
-// TestPatternDocs_DriftPins_SourceOfTruth: every embedded file is
-// byte-identical to its source under docs/automation/, and the file
-// SETS match exactly — go:embed cannot reach outside the package dir,
-// so the embed is a checked-in copy; this pin makes silent divergence
-// (either direction, including an added file only one side) impossible.
-func TestPatternDocs_DriftPins_SourceOfTruth(t *testing.T) {
-	for _, set := range patternDocSets {
-		embedded := readEmbeddedNames(t, set)
-		srcEntries, err := os.ReadDir(set.source)
-		require.NoError(t, err, "%s (the source of truth) must exist", set.source)
-		source := map[string]bool{}
-		for _, e := range srcEntries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-				continue
-			}
-			source[e.Name()] = true
-		}
-		assert.ElementsMatch(t, keysOf(source), keysOf(embedded),
-			"%s: the embedded file set must equal the source set", set.embedded)
-		for name := range source {
-			want, err := os.ReadFile(filepath.Join(set.source, name))
-			require.NoError(t, err)
-			got, err := set.fsys.ReadFile(filepath.Join(set.embedded, name))
-			require.NoError(t, err)
-			assert.Equal(t, string(want), string(got),
-				"%s has drifted — re-copy docs/automation/… to cmd/workspace-agentd/%s", name, set.embedded)
-		}
-	}
-}
-
-// TestEnsureEmbeddedPatternDir_MirrorsTheEmbeddedSet: materialization is
-// idempotent AND mirrors — absent files land (0644), identical files are
-// untouched (stable mtime), a stale file is replaced, and a file dropped
-// from the image is REMOVED (no orphan stays grep-findable at the pod
-// path a tool description names).
-func TestEnsureEmbeddedPatternDir_MirrorsTheEmbeddedSet(t *testing.T) {
-	dir := t.TempDir()
-	set := patternDocSets[0] // the board dir — any embedded set proves the mechanism
-
-	require.NoError(t, ensureEmbeddedPatternDir(set.fsys, set.embedded, dir))
-	names := readEmbeddedNames(t, set)
-	require.NotEmpty(t, names)
-	mtimes := map[string]int64{}
-	for name := range names {
-		path := filepath.Join(dir, name)
-		got, err := os.ReadFile(path)
-		require.NoError(t, err, "%s must materialize", name)
-		want, err := set.fsys.ReadFile(filepath.Join(set.embedded, name))
-		require.NoError(t, err)
-		assert.Equal(t, string(want), string(got))
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "%s: public documentation", name)
-		mtimes[name] = info.ModTime().UnixNano()
-	}
-
-	// Identical re-run: no rewrite (stable mtimes).
-	require.NoError(t, ensureEmbeddedPatternDir(set.fsys, set.embedded, dir))
-	for name, mtime := range mtimes {
-		info, err := os.Stat(filepath.Join(dir, name))
-		require.NoError(t, err)
-		assert.Equal(t, mtime, info.ModTime().UnixNano(), "%s must not be rewritten", name)
-	}
-
-	// Stale content replaced; an orphan (dropped from the image) removed.
-	var anyName string
-	for name := range names {
-		anyName = name
-		break
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, anyName), []byte("# an older release's example\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "orphaned-example.md"), []byte("# gone from the image\n"), 0o644))
-	require.NoError(t, ensureEmbeddedPatternDir(set.fsys, set.embedded, dir))
-	want, err := set.fsys.ReadFile(filepath.Join(set.embedded, anyName))
-	require.NoError(t, err)
-	got, err := os.ReadFile(filepath.Join(dir, anyName))
-	require.NoError(t, err)
-	assert.Equal(t, string(want), string(got), "stale example must be replaced by the embedded bytes")
-	_, err = os.Stat(filepath.Join(dir, "orphaned-example.md"))
-	assert.ErrorIs(t, err, os.ErrNotExist, "a file dropped from the image must be removed from the pod dir")
-}
-
-// TestEnsureEmbeddedPatternDir_ErrorPaths: the unhappy legs surface
-// wrapped errors carrying the step's identity and strand no temp files.
-func TestEnsureEmbeddedPatternDir_ErrorPaths(t *testing.T) {
-	set := patternDocSets[0]
-
-	t.Run("dst dir path is an existing file", func(t *testing.T) {
-		parent := t.TempDir()
-		blocker := filepath.Join(parent, "docs")
-		require.NoError(t, os.WriteFile(blocker, []byte("a file where the dir belongs"), 0o644))
-		err := ensureEmbeddedPatternDir(set.fsys, set.embedded, blocker)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "pattern-docs dir")
-	})
-
-	t.Run("dst file path is an existing directory", func(t *testing.T) {
-		dir := t.TempDir()
-		var anyName string
-		for name := range readEmbeddedNames(t, set) {
-			anyName = name
-			break
-		}
-		require.NoError(t, os.MkdirAll(filepath.Join(dir, anyName), 0o755))
-		err := ensureEmbeddedPatternDir(set.fsys, set.embedded, dir)
-		require.Error(t, err, "rename of the temp file onto a directory must surface an error")
-		assert.Contains(t, err.Error(), "pattern-docs rename")
-		entries, readErr := os.ReadDir(dir)
-		require.NoError(t, readErr)
-		for _, e := range entries {
-			assert.False(t, strings.HasPrefix(e.Name(), ".pattern-docs-"), "no temp strays: %s", e.Name())
-		}
-	})
-}
-
 // --- helpers ---
-
-func readEmbeddedNames(t *testing.T, set patternDocSet) map[string]bool {
-	t.Helper()
-	out := map[string]bool{}
-	err := fs.WalkDir(set.fsys, set.embedded, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			out[filepath.Base(path)] = true
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	return out
-}
 
 func concatEmbeddedDir(t *testing.T, set patternDocSet) string {
 	t.Helper()
@@ -501,14 +375,6 @@ func concatEmbeddedDir(t *testing.T, set patternDocSet) string {
 	})
 	require.NoError(t, err)
 	return b.String()
-}
-
-func keysOf(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }
 
 // --- FENCE CONVENTION (second owner ruling, 2026-10-30) ---
@@ -554,12 +420,19 @@ func TestPatternDocs_ToolNameRegistryPin(t *testing.T) {
 	require.NotEmpty(t, live, "the tool catalogs must resolve")
 
 	referenced := map[string][]string{} // tool → example files referencing it
+	// The two catalogs, the triggers folder, and the top-level index —
+	// every doc that teaches the tool surface (ci/ documents CI vendor
+	// event names, not platform tools).
+	roots := []string{platformDocsRoot + "/triggers", platformDocsRoot + "/" + platformDocsIndex}
 	for _, set := range patternDocSets {
-		err := fs.WalkDir(set.fsys, set.embedded, func(path string, d fs.DirEntry, err error) error {
+		roots = append(roots, set.embedded)
+	}
+	for _, root := range roots {
+		err := fs.WalkDir(platformDocsFS, root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			content, err := set.fsys.ReadFile(path)
+			content, err := platformDocsFS.ReadFile(path)
 			if err != nil {
 				return err
 			}
