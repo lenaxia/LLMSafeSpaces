@@ -279,6 +279,7 @@ jobs:
             --set "controller.piDelivery.binarySHA256Arm64=${{ env.PI_BINARY_SHA }}" \
             --set controller.agentdSidecar.enabled=true \
             --set networkPolicy.allowRelayRouterEgress=true \
+            --set webhooks.tenantQuota.maxMemoryMiPerTenant=32768 \
             --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 5m
 
