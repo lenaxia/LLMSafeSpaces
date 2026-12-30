@@ -251,11 +251,51 @@ func (s *Store) ReadPath(name string) string {
 	return s.HarnessPath(name)
 }
 
-// HarnessPath is the READ coordinate for a managed file: where the
-// harness (and the landed-where-read checks) look. In farm mode this
-// is the link; reads traverse it to the target.
+// HarnessPath is the harness's READ coordinate for a managed file. In
+// farm mode this is the link; only the harness uid (the link's owner)
+// may traverse it — platform-side readers use ReadPath + LinkIntact.
 func (s *Store) HarnessPath(name string) string {
 	return filepath.Join(s.harnessDir, name)
+}
+
+// LinkIntact reports whether the harness's read of name resolves to
+// our target, WITHOUT following the link (tsk-scenic-factory-loses).
+// fs.protected_symlinks refuses the uid-2000 sidecar a follow of the
+// uid-1000 supervisor's link in the world-writable sticky harness dir
+// (EACCES), so a platform-side "landed where read" check must never
+// read through it: it verifies the link shape (Lstat + Readlink) and
+// reads the bytes from ReadPath. Intact = a symlink whose literal
+// target is Target(name) and — in deferred mode — not owned by this
+// process (our own link is the one the harness cannot follow; the
+// supervisor recreates it as its own). Flat mode: the harness path is
+// the file itself, always "intact". present reports whether ANY entry
+// sits at the harness path (an absent link reads ENOENT for the
+// harness — the absent-receipt shape is consistent with it).
+func (s *Store) LinkIntact(name string) (intact, present bool) {
+	if s.targetDir == "" {
+		return true, true
+	}
+	link := s.HarnessPath(name)
+	info, err := os.Lstat(link)
+	if err != nil {
+		return false, !os.IsNotExist(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return false, true
+	}
+	existing, err := os.Readlink(link)
+	if err != nil || existing != s.Target(name) {
+		return false, true
+	}
+	s.mu.Lock()
+	deferred := s.deferLinks
+	s.mu.Unlock()
+	if deferred {
+		if owner, ok := entryOwner(link); ok && owner == currentUID() {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // Ensure establishes the link farm: for every managed name, the

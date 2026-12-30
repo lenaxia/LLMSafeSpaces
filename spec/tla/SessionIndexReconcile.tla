@@ -181,17 +181,30 @@ DeleteEffects(s) ==
     /\ doneDel' = doneDel \cup {s}
     /\ UNCHANGED <<h, vis, hist, fresh, surfaced, viewing, phase, snap, todo, budget, env, reaped>>
 
-\* Step 2, partial failure (a DB fault on the row delete). Fixed: the
-\* durable tombstone is the commit point — it landed, the row lingers
-\* hidden and uncounted, the reconciler finishes it. Unfixed: nothing
-\* durable landed but the caller is still told DONE (today the tail's
-\* errors are logged and HardDeleteSession returns nil).
+\* Step 2, partial: the tombstone committed but a row survives it. Fixed
+\* (S4): TombstoneSessionTree writes the tombstone and removes the rows
+\* in one statement, so this is the writer that raced the commit (its
+\* gate read ran before the tombstone was visible); the row lingers
+\* hidden and uncounted and the reconciler hard-cleans it. Unfixed:
+\* nothing durable landed but the caller is still told DONE (pre-S4 the
+\* tail's errors were logged and HardDeleteSession returned nil).
 DeleteEffectsPartial(s) ==
     /\ EnvOK /\ del[s] = "harnessDone" /\ Spend
     /\ del' = [del EXCEPT ![s] = "none"]
     /\ tomb' = [tomb EXCEPT ![s] = Tombstone]
     /\ doneDel' = doneDel \cup {s}
     /\ UNCHANGED <<h, vis, row, hist, fresh, surfaced, miss, viewing, phase, snap, todo, budget, reaped>>
+
+\* Step 2, fault (S4 criterion 2): the tail's DB write did not commit —
+\* nothing durable landed, the row is untouched, and the caller is told
+\* FAILED, not done (HardDeleteSession returns the error; the harness
+\* delete is idempotent, so a retry re-enters DeleteRequest). Without a
+\* durable tombstone there is no commit point to fail on: the unfixed
+\* tail swallows its errors, which is DeleteEffectsPartial's done.
+DeleteEffectsFault(s) ==
+    /\ Tombstone /\ EnvOK /\ del[s] = "harnessDone" /\ Spend
+    /\ del' = [del EXCEPT ![s] = "none"]
+    /\ UNCHANGED <<h, vis, row, hist, fresh, tomb, surfaced, miss, viewing, phase, snap, todo, budget, reaped, doneDel>>
 
 OperatorPurge(s) ==       \* the kept-for-operator purge (a user act: no fairness)
     /\ surfaced[s] /\ row[s] /\ ~Live(s)
@@ -214,8 +227,9 @@ StartPass ==
     /\ UNCHANGED <<h, vis, row, hist, fresh, tomb, surfaced, miss, viewing, del, env, reaped, doneDel>>
 
 \* A row the guard admits for deletion: count-zero past the grace, or
-\* tombstoned (fixed only: today deleted_at rows are filtered out of the
-\* pass's ListByWorkspace and never reached).
+\* tombstoned (fixed only: pre-S4 deleted_at rows were filtered out of the
+\* pass's ListByWorkspace and never reached; S4's hard-clean branch in
+\* Process now removes a tombstoned row before this class is consulted).
 ReapClass(s) == (~hist[s] /\ ~fresh[s]) \/ (Tombstone /\ tomb[s])
 KeepClass(s) == hist[s] /\ ~(Tombstone /\ tomb[s])
 
@@ -233,6 +247,11 @@ Process(s) ==
     /\ UNCHANGED <<h, vis, hist, fresh, viewing, phase, snap, del, env, doneDel>>
     /\ IF ~row[s] THEN                                    \* deleted meanwhile
             UNCHANGED <<row, tomb, surfaced, miss, budget, reaped>>
+       ELSE IF Tombstone /\ tomb[s] THEN                  \* S4 hard-clean: a tombstone is
+            /\ row' = [row EXCEPT ![s] = FALSE]                \* a definitive "gone" (TombNeverLive):
+            /\ miss' = [miss EXCEPT ![s] = 0]                  \* no list, threshold, probe or
+            /\ reaped' = reaped \cup {s}                      \* history guard
+            /\ UNCHANGED <<tomb, surfaced, budget>>
        ELSE IF s \in snap THEN                             \* listed: present
             /\ miss' = [miss EXCEPT ![s] = 0]
             /\ UNCHANGED <<row, tomb, surfaced, budget, reaped>>
@@ -283,7 +302,8 @@ Env ==
     \/ \E s \in S :
          \/ HarnessCreate(s) \/ CreateNew(s) \/ HarnessDelete(s) \/ ToggleVis(s)
          \/ MessageEvent(s) \/ ArbitraryMint(s)
-         \/ DeleteRequest(s) \/ DeleteEffectsPartial(s) \/ OperatorPurge(s)
+         \/ DeleteRequest(s) \/ DeleteEffectsPartial(s) \/ DeleteEffectsFault(s)
+         \/ OperatorPurge(s)
 
 Next == Env \/ Reconcile \/ \E s \in S : GraceLapse(s) \/ DeleteEffects(s)
 
@@ -300,6 +320,11 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* SAFETY: the reconciler never deletes the index row of a live session.
 \* (Harness ids are never reused, so a live reaped id stays visible here.)
 NoLiveReap == \A s \in reaped : ~Live(s)
+
+\* SAFETY: a tombstoned id is never a live session (harness ids are never
+\* reused, and a tombstone lands only after the harness side is gone) —
+\* what lets the pass hard-clean a tombstoned row without a probe.
+TombNeverLive == \A s \in S : tomb[s] => ~Live(s)
 
 \* LIVENESS: no ghost survives — every row is backed by a live session or
 \* is a history-bearing un-tombstoned row (the operator's call).
