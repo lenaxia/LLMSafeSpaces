@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A worker that had just answered its lease nudge was reaped as a stale
+  lease, and its next stage write read "backlog→in_review is not
+  enumerated"** (tsk-solvent-sunrise-verifies). After a workspace restart
+  the worker's heartbeat extended its lease, and 7s later the stale-lease
+  chain reconcile reaped the claim for "no live-process evidence"; the
+  story was re-dispatched as duplicate work although its PR was CI-green.
+  A heartbeat inside the reap window now counts as live-process evidence:
+  the scan skips the claim, and the reap's write re-checks under the row
+  lock that the token, the lease, and the heartbeat clock are the ones the
+  scan acted on. A worker whose claim was reaped now gets a 409
+  `claim_reaped` on its next stage write or heartbeat, naming when and why
+  and telling it to stop (the story was re-queued). New TLA+ model
+  `StaleLeaseReap.tla` with the counterexample regression
+  `NEG_ReapAfterHeartbeat`.
+
 ### Added
 
 - Real-binary IRSA credential-delivery leg

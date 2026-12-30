@@ -138,6 +138,7 @@ type resumeVictim struct {
 	failures                    int32
 	shortID, assignee           string
 	ws                          string
+	token                       string
 	mintAgeSecs                 float64
 }
 
@@ -180,7 +181,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
 			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''),
-			COALESCE(p.target_workspace_id::text,''), t.stage,
+			COALESCE(p.target_workspace_id::text,''), t.stage, t.claim_token,
 			EXTRACT(EPOCH FROM (now() - COALESCE(t.last_progress_at, t.stage_entered_at))),
 			EXISTS (
 				SELECT 1 FROM session_presence sp
@@ -206,6 +207,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- NO ARMED SENTINEL: a nudged episode is the ladder's — the
 		  -- quiet arms own its verdict (no second writer).
 		  AND t.nudge_id IS NULL
+		  -- A FRESH HEARTBEAT IS LIVE-PROCESS EVIDENCE (tsk-solvent-sunrise-
+		  -- verifies, the 2026-12-30 restart incident): a nudge answered
+		  -- with board_heartbeat clears the sentinel and extends the lease —
+		  -- the worker just proved it is alive and holds the token. Inside
+		  -- this arm's own window (the grace) the claim is never read as
+		  -- "no live-process evidence"; the guarded write re-checks it
+		  -- under the row lock for a heartbeat landing after this scan.
+		  AND (t.last_heartbeat_at IS NULL OR t.last_heartbeat_at < now() - make_interval(secs=>$1::float8))
 		  -- AN ACTIVE EVENT-WAIT HOLDS THE CLAIM (2026-12-29 P0): a worker
 		  -- that declared board_wait{waitOn:event} (ci_green / pr_merged)
 		  -- ends its turn and goes idle BY DESIGN (wait.go, event_wait_hold.go);
@@ -241,7 +250,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		var v resumeVictim
 		var working bool
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee,
-			&v.ws, &v.stage, &v.mintAgeSecs, &working); err != nil {
+			&v.ws, &v.stage, &v.token, &v.mintAgeSecs, &working); err != nil {
 			rows.Close()
 			return 0, resumed, err
 		}
@@ -323,7 +332,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		// stage move, re-claim, or identity change between scan and
 		// write yields 0 rows — converged by them. The scan-only
 		// predicates (the grace, the live-evidence consults) are the
-		// sweep's own milliseconds window.
+		// sweep's own milliseconds window — EXCEPT the heartbeat: the
+		// write also re-checks, under the row lock it takes, that the
+		// claim is the SAME evidence snapshot the scan and the live
+		// consult acted on (the token, the lease the scan read) and that
+		// no heartbeat landed inside the window since. A nudge response
+		// between the scan and this write (tsk-solvent-sunrise-verifies:
+		// heartbeat 200 extended:true, then reaped 7s later) extends the
+		// lease and stamps last_heartbeat_at — either refuses the reap.
 		// tsk-salted-hurdle-covers: a reviewer claim that ALREADY
 		// ANSWERED (a recorded-but-refused verdict under this claim) ends
 		// WITHOUT a strike — the reviewer idled because its job was done.
@@ -342,8 +358,11 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 				cooldown_until=now()+make_interval(secs=>$3::float8)
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
-			  AND claim_token IS NOT NULL AND assignee_session=$2
+			  AND claim_token=$5 AND assignee_session=$2
 			  AND lease_expires_at >= now()
+			  AND COALESCE(lease_expires_at::text, 'null') = $6
+			  AND nudge_id IS NULL
+			  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - make_interval(secs=>$7::float8))
 			  AND (wait_on IS DISTINCT FROM 'event'
 			       OR NOT EXISTS (SELECT 1 FROM session_index si
 			                      JOIN projects p ON p.id = tasks.project_id
@@ -351,7 +370,8 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			                        AND si.deleted_at IS NULL
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered,
+			v.token, v.episode, grace.Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -368,12 +388,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:resume:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":              reason,
-				"assignee":            v.assignee,
-				"mint_age_seconds":    int64(v.mintAge().Seconds()),
-				"failure_count":       failuresAfter,
-				"verdict_answered":    answered,
-				"last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
+				"reason":           reason,
+				"assignee":         v.assignee,
+				"mint_age_seconds": int64(v.mintAge().Seconds()),
+				"failure_count":    failuresAfter,
+				"verdict_answered": answered,
+				// the reaped worker's typed answer keys on it (claim_reaped.go)
+				claimTokenFingerprintKey: claimTokenFingerprint(v.token),
+				"last_attempt_failed":    !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err

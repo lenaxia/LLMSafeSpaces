@@ -786,6 +786,7 @@ const (
 	GuardStage            = "stage_transition"     // not an enumerated transition
 	GuardDone             = "done_guard"           // criteria unmet or evidence missing
 	GuardClaimToken       = "claim_token"          // missing/mismatched token on an in-flight write
+	GuardClaimReaped      = "claim_reaped"         // the caller's token was reaped by the platform (claim_reaped.go)
 	GuardManagerSurface   = "manager_surface_only" // pending_input exits are human exits
 	GuardWorkspaceBinding = "workspace_binding"    // caller-workspace != project target (403)
 	GuardEpicState        = "epic_state"           // epic lifecycle refuses the action
