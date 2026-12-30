@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -136,7 +137,7 @@ func (s *Service) projectPause(ctx context.Context, actor Actor, projectID, shor
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -296,18 +297,25 @@ func (s *Service) inFlightUnder(ctx context.Context, predicate, id string) []inF
 // surface the informational note.
 func (s *Service) ReportResourcePressure(ctx context.Context, workspaceID string, sample PressureSample) error {
 	sample.At = time.Now().UTC()
-	s.pressureMu.Lock()
-	s.pressure[workspaceID] = sample
-	s.pressureMu.Unlock()
+	h := s.pressureHub()
+	h.mu.Lock()
+	h.samples[workspaceID] = sample
+	h.mu.Unlock()
+	// 2026-12-27: the debounced board backpressure state folds the
+	// fresh sample's guard verdict in at push time (the reconciler's
+	// sweep re-evaluates between pushes, so a silent reporter clears).
+	raw, _, reasons := sampleAdmissionVerdict(&sample)
+	s.observePressure(ctx, workspaceID, raw, reasons, sample.At)
 	return nil
 }
 
 // ActivePressure returns the workspace's live sample (nil when absent
 // or stale past the TTL — silence heals).
 func (s *Service) ActivePressure(workspaceID string) *PressureSample {
-	s.pressureMu.RLock()
-	sample, ok := s.pressure[workspaceID]
-	s.pressureMu.RUnlock()
+	h := s.pressureHub()
+	h.mu.RLock()
+	sample, ok := h.samples[workspaceID]
+	h.mu.RUnlock()
 	if !ok || time.Since(sample.At) > s.cfg.PressureSampleTTL {
 		return nil
 	}
@@ -332,26 +340,107 @@ func (c ConcurrencyCounts) GlobalAtCap(cap int) bool { return c.GlobalInFlight >
 
 // ConcurrencyState is the derived backpressure answer for one project's
 // owner: whether the per-user or per-instance concurrent-claim cap is
-// saturated (informational — never an error at the claim path).
+// saturated (informational — never an error at the claim path). The
+// counts ride along so the read edge can name them.
 type ConcurrencyState struct {
 	UserAtCap   bool
 	GlobalAtCap bool
+	Counts      ConcurrencyCounts
 }
 
+// concurrencyFor is the read-edge twin of the claim choke point's cap
+// check: the SAME census (claimCapCensusSQL, service.go — live claims
+// only) against the same caps.
 func (s *Service) concurrencyFor(ctx context.Context, p *Project) ConcurrencyState {
-	var user, global int
-	if err := s.q().QueryRow(ctx, `
-		SELECT
-		  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
-		   WHERE ti.stage='in_progress' AND pi.user_id = $1),
-		  (SELECT count(*) FROM tasks WHERE stage='in_progress')`, p.UserID).Scan(&user, &global); err != nil {
+	c, err := claimCapCensus(ctx, s.q(), p.UserID)
+	if err != nil {
 		// r2 explicit-error fix: an unreadable census renders NO note (a
 		// lying waiting_on is worse than none) — logged, never silent.
 		slog.WarnContext(ctx, "board: concurrency census failed (waiting_on suppressed)",
 			"error", err.Error())
 		return ConcurrencyState{}
 	}
-	return ConcurrencyState{UserAtCap: user >= s.cfg.UserClaimCap, GlobalAtCap: global >= s.cfg.GlobalClaimCap}
+	return ConcurrencyState{
+		UserAtCap:   c.UserAtCap(s.cfg.UserClaimCap),
+		GlobalAtCap: c.GlobalAtCap(s.cfg.GlobalClaimCap),
+		Counts:      c,
+	}
+}
+
+// concurrencyWaiting renders a saturated cap as the read edge's
+// (waiting_on, waiting_detail) pair; ("", "") when neither cap is
+// saturated. The user cap is named first: it is the per-owner wall a
+// board owner can act on.
+func concurrencyWaiting(cs ConcurrencyState, userCap, globalCap int) (string, string) {
+	switch {
+	case cs.UserAtCap:
+		return "concurrency_limit", fmt.Sprintf(
+			"per-user claim cap: %d live claims of cap %d (counted across all the owner's workspaces)",
+			cs.Counts.UserInFlight, userCap)
+	case cs.GlobalAtCap:
+		return "concurrency_limit", fmt.Sprintf(
+			"per-instance claim cap: %d live claims of cap %d",
+			cs.Counts.GlobalInFlight, globalCap)
+	}
+	return "", ""
+}
+
+// Waiting-gate codes (Task.WaitingOn) for a backlog row the claim
+// predicates exclude structurally (2026-12-28).
+const (
+	WaitingProjectInactive = "project_inactive"
+	WaitingProjectPaused   = "project_paused"
+	WaitingEpicDraft       = "epic_draft"
+	WaitingEpicPaused      = "epic_paused"
+	WaitingEpicInactive    = "epic_inactive"
+	WaitingCooldown        = "cooldown"
+	WaitingSlotCooldown    = "slot_cooldown"
+)
+
+// taskWaitingGate mirrors the claim predicates' STRUCTURAL arms
+// (eligibleProjectsSQL + candidateSQL, engine.go) for one row and
+// answers, in the order a board owner would act on them:
+//
+//   - eligible=false, code="": the row is not a ready story at all
+//     (not backlog, blocked, paused, pending_input, a wrap-up row) —
+//     its own badges explain it; no waiting note.
+//   - eligible=false, code set: the row is ready but a project, epic,
+//     or cooldown gate keeps it out of the claimable set. The caps are
+//     never consulted for it: pre-fix such rows read concurrency_limit,
+//     which hid the real reason (draft and paused epics in aacdc929).
+//   - eligible=true: claimable now; only the caps, the fleet, and
+//     admission can hold it (the caller consults those).
+//
+// epicStatus "" means the epic read failed; the epic arm is skipped
+// (degraded, never a fabricated reason). Pre-fix the ready predicate
+// also had its cooldown comparison inverted (a row still IN cooldown
+// read as ready); the cooldown arm here is the corrected form.
+func taskWaitingGate(t *Task, p *Project, epicStatus string, now time.Time) (eligible bool, code, detail string) {
+	if t.Stage != StageBacklog || t.IsBlocked || t.Paused || t.PendingInput || t.Kind == TaskKindWrapup {
+		return false, "", ""
+	}
+	switch {
+	case p.Status != ProjectActive:
+		return false, WaitingProjectInactive, "the project is " + p.Status + " — only active projects are claimed"
+	case p.Paused:
+		return false, WaitingProjectPaused, "the project is paused — resume it to resume claims"
+	}
+	switch epicStatus {
+	case "", EpicActive:
+	case EpicDraft:
+		return false, WaitingEpicDraft, "the epic is a draft — activate it (or task_start the story) to claim"
+	case EpicPaused:
+		return false, WaitingEpicPaused, "the epic is paused — resume it to resume claims"
+	default:
+		return false, WaitingEpicInactive, "the epic is " + epicStatus + " — only active epics are claimed"
+	}
+	if t.CooldownUntil != nil && t.CooldownUntil.After(now) {
+		return false, WaitingCooldown, "retry backoff until " + t.CooldownUntil.UTC().Format(time.RFC3339)
+	}
+	if p.SlotCooldownUntil != nil && p.SlotCooldownUntil.After(now) {
+		return false, WaitingSlotCooldown, "the project's slots are throttled until " + p.SlotCooldownUntil.UTC().Format(time.RFC3339)
+	}
+	return true, "", ""
 }
 
 // decorateTask attaches the derived informational fields (waiting_on,
@@ -379,17 +468,43 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 			return nil
 		}
 	}
-	if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
-		if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
-			t.WaitingOn = "concurrency_limit"
+	if b == nil {
+		b = s.modelBatchFor(p)
+	}
+	t.WaitingOn, t.WaitingDetail = "", ""
+	epicStatus := ""
+	if t.Stage == StageBacklog {
+		epicStatus = b.epicStatus(ctx, s, t.EpicID)
+	}
+	ready, code, detail := taskWaitingGate(t, p, epicStatus, time.Now())
+	if code != "" {
+		t.WaitingOn, t.WaitingDetail = code, detail
+	}
+	if ready {
+		if capCode, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
+			t.WaitingOn, t.WaitingDetail = capCode, capDetail
 		} else if s.workspaceFleetAtCap(ctx, p.TargetWorkspaceID) {
 			// #2265 M2: the workspace fleet cap — the row is ready, the
 			// workspace is full (the worker_cap note's class).
 			t.WaitingOn = "worker_cap"
 		}
 	}
-	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
+	s.decorateTaskPressure(t, p.TargetWorkspaceID, ready)
+	// #2307 §7.1: the read-edge model render — the resolved chain
+	// ({model, source}) + the live-catalog stale advisory, re-derived
+	// here where the project row is already at hand (p resolved above;
+	// the batch carries the per-call shared inputs — a list passes its
+	// shared batch, a single read builds one fresh).
+	s.decorateTaskModel(ctx, t, b)
+	return p
+}
+
+// decorateTaskPressure is decorateTask's backpressure arm (factored out
+// DB-free so the hermetic pins drive the exact read path): the live
+// sample's note + waiting_on, then the debounced state's arm for a
+// ready row the sample did not explain.
+func (s *Service) decorateTaskPressure(t *Task, workspaceID string, ready bool) {
+	if sample := s.ActivePressure(workspaceID); sample != nil {
 		// #2265 M3: the memory guard's waiting note — the row is ready,
 		// the workspace is below the spawn-admission floor. The note
 		// carries the numbers (the same string the mint site logs).
@@ -399,23 +514,46 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 				note += "; "
 			}
 			note += sample.SpawnAdmissionReason()
-			if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
-				(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
+			if ready {
 				t.WaitingOn = "memory_guard"
 			}
+		} else if sample.Pressured() && ready {
+			// 2026-12-27: the #1747 pressure latch defers admission too
+			// (admissionDeferred folds it) — the ready row says so
+			// instead of reading as an unexplained idle board.
+			t.WaitingOn = "backpressure"
 		}
 		t.Backpressure = note
 	}
-	// #2307 §7.1: the read-edge model render — the resolved chain
-	// ({model, source}) + the live-catalog stale advisory, re-derived
-	// here where the project row is already at hand (p resolved above;
-	// the batch carries the per-call shared inputs — a list passes its
-	// shared batch, a single read builds one fresh).
-	if b == nil {
-		b = s.modelBatchFor(p)
+	if workspaceID == "" {
+		return
 	}
-	s.decorateTaskModel(ctx, t, b)
-	return p
+	snap := s.pressureState().snapshot(workspaceID)
+	if snap.active && ready && t.WaitingOn == "" {
+		// The debounced state gates admission (admissionDeferred folds
+		// it). The note follows the LIVE verdict (review
+		// bp-clearing-note-truth): "clearing" only when the guard's raw
+		// verdict reads open (the clear dwell). A raw-TRUE verdict here
+		// means the guard is still deferring without a live sample to
+		// explain it (the sample TTL'd; the CRD stale-sample backstop
+		// holds the verdict) — the note must not claim it is clearing.
+		t.WaitingOn = "backpressure"
+		if t.Backpressure == "" {
+			since := snap.since.UTC().Format(time.RFC3339)
+			if !snap.raw {
+				t.Backpressure = "backpressure clearing (active since " + since + ")"
+			} else {
+				state := "guard deferring"
+				if s.ActivePressure(workspaceID) == nil {
+					state += ", sample stale"
+				}
+				t.Backpressure = "backpressure active (" + state + "; active since " + since + ")"
+				if len(snap.reasons) > 0 {
+					t.Backpressure += ": " + strings.Join(snap.reasons, "; ")
+				}
+			}
+		}
+	}
 }
 
 // workspaceFleetAtCap answers the M2 read-side question for one target
@@ -482,6 +620,9 @@ func (s *Service) decorateProject(ctx context.Context, p *Project) {
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		p.Backpressure = sample.Summary()
 	}
+	// 2026-12-27: the board-level pressure state (debounced) rides every
+	// project read — board_list's project row, the UI's banner source.
+	p.Pressure = s.BoardPressureFor(p.TargetWorkspaceID)
 	// The underived signature: a target present, both provenance fields
 	// still zero-valued. Any derived state (name rendered, or the
 	// impossible-per-FK hard-missing row's orphaned=true) skips — the
@@ -517,7 +658,7 @@ func (s *Service) taskProjectForActor(ctx context.Context, actor Actor, taskID, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {

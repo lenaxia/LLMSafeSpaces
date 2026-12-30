@@ -9,7 +9,7 @@ BINARY_NAME=llmsafespaces
 BINARY_UNIX=$(BINARY_NAME)_unix
 
 # Build targets
-.PHONY: all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
+.PHONY: txacquire-lint all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
         helm-lint helm-template helm-template-debug helm-install-dry-run helm-package helm-render \
         helm-chart-test helm-deploy \
         openapi-validate \
@@ -18,7 +18,7 @@ BINARY_UNIX=$(BINARY_NAME)_unix
         relay-bin \
         abi-generate abi-lint abi-breaking abi-check abi-codegen-tools \
         check tools-install \
-        gitleaks govulncheck trivy-fs trivy-config security-scan \
+        gitleaks gitleaks-tree gitleaks-history govulncheck trivy-fs trivy-config security-scan \
         migration-roundtrip migration-fk-cascade migration-idempotent migration-data-cleanup migration-safety migration-safety-docker \
         test-full cover-floor mutation \
         demo demo-teardown \
@@ -146,6 +146,9 @@ helm-package:
 # render — synthetic digests are injected so bundled-defaults rendering
 # stays a syntax check, NOT a pin check (chart tests own the
 # mandatory-pin gate).
+# S8: the frontend is enabled by default and refuses an empty
+# api.config.security.allowedOrigins, so a synthetic origin is injected
+# the same way (the chart tests own that gate too).
 # Output is discarded; we only care about the exit code. Pre-commit
 # and CI use this; for debugging use helm-template or
 # helm-template-debug to see the rendered manifests.
@@ -158,6 +161,7 @@ helm-render:
 		--set controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@$(SYNTHETIC_AGENTD_DIGEST) \
 		--set controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@$(SYNTHETIC_OPENCODE_DIGEST) \
 		--set controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@$(SYNTHETIC_PI_DIGEST) \
+		--set 'api.config.security.allowedOrigins[0]=https://render.invalid' \
 		>/dev/null
 
 # helm-chart-test: run the Go-based chart rendering tests (chart_test.go).
@@ -288,6 +292,14 @@ tla:
 # The plain `repolint` target builds THEN runs checks, so it returns
 # non-zero on a worklog collision — making it useless as a build step
 # inside the very hook that resolves the collision.
+# txacquire-lint: the #2535 double-acquire analyzer (pkg/lint/txacquire)
+# — flags a pgxpool acquire (pool.Query/QueryRow/Exec/Begin/…) reachable
+# while a pgx.Tx begun from a pool is live. Production code only
+# (-test=false): tests open concurrent transactions on purpose. Run by
+# the Lint job in .github/workflows/ci.yml.
+txacquire-lint:
+	$(GOCMD) run ./cmd/txacquirelint -test=false ./...
+
 repolint-build:
 	$(GOBUILD) -o bin/repolint ./cmd/repolint
 
@@ -516,8 +528,12 @@ recover-stash:
 # Security scanners (Epic 19, PR B)
 # ---------------------------------------------------------------------------
 # Three complementary scanners:
-#   gitleaks    -- secrets in working tree (test fixtures allow-listed
-#                  via .gitleaks.toml)
+#   gitleaks    -- secrets in STAGED changes only (the pre-commit gate;
+#                  seconds). Test fixtures allow-listed via .gitleaks.toml.
+#   gitleaks-tree    -- secrets in the working tree (--no-git; the PR gate)
+#   gitleaks-history -- full commit-graph scan (~5-8 min; the scheduled
+#                  + push-to-main CI job). Never run per-commit: history
+#                  is immutable, so a commit can't fix what it reports.
 #   govulncheck -- Go vulnerability database; only fails on CALLED vulns
 #   trivy fs    -- multi-language CVEs (npm, pip, mvn, go.mod, ...)
 #   trivy config-- K8s manifest + Dockerfile misconfig
@@ -525,6 +541,18 @@ recover-stash:
 # Run individually for fast feedback or all of them via `security-scan`.
 
 gitleaks:
+	@which gitleaks >/dev/null 2>&1 || { \
+		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
+		exit 1; }
+	gitleaks protect --staged --redact -c .gitleaks.toml --no-banner
+
+gitleaks-tree:
+	@which gitleaks >/dev/null 2>&1 || { \
+		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
+		exit 1; }
+	gitleaks detect --redact --no-git -c .gitleaks.toml --no-banner
+
+gitleaks-history:
 	@which gitleaks >/dev/null 2>&1 || { \
 		echo "gitleaks not installed; install from https://github.com/gitleaks/gitleaks"; \
 		exit 1; }
@@ -559,7 +587,7 @@ trivy-config:
 # security-scan: run all four scanners. Mirrors the CI security-scan
 # workflow exactly. Slow (~30s); use the individual targets for tighter
 # loops.
-security-scan: gitleaks govulncheck trivy-fs trivy-config
+security-scan: gitleaks-tree govulncheck trivy-fs trivy-config
 	@echo ""
 	@echo "All security scanners passed."
 
@@ -748,6 +776,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness|TestV2TurnResume'
 	@echo "-- B7 boot-readiness leg (2026-12-24): the credential-resolution gate + the SSE-connect gate that close the boot-replay race the bounded re-arm's own decision couldn't prevent (confirmed live: a correctly-decided re-drive still failed on opencode's unresolved credential chain and a not-yet-subscribed event stream)"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_CredReady_|TestPin_SSEConnected_'
+	@echo "-- B7 runtime credential gate (2026-12-25): the SAME credential race recurring post-boot, for the entire pod lifetime, via the live event-driven auto-resume path (Observe) the #2499 boot gate never covered -- confirmed live on a real v0.44.74 pod ~6 minutes after a clean boot"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_RuntimeCredReady_|TestPin_AwaitRuntimeCredentialReadiness_|TestPin_RuntimeGate_|TestPin_ResumeWithID_|TestPin_PiResume_|TestPin_OpencodeResume_UsesTheSameReusableGateHarness'
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"

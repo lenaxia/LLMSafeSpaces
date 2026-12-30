@@ -53,16 +53,19 @@ import (
 // starved first and the gate opened) — first consults the CRD memory
 // probe (crdMemoryDeferred) before opening. A fresh sample always wins
 // (the probe is the stale-sample backstop, never a second opinion).
+//
+// 2026-12-27: the DEBOUNCED board backpressure state (pressure_state.go)
+// also defers while active — through its clear dwell — so "claims are
+// gated" on the banner is true for the whole announced episode (the
+// TLA+ model's NoMintUnderPressure). The raw consult is unchanged and
+// shared with the state (rawAdmissionDeferred → sampleAdmissionVerdict).
 func (s *Service) admissionDeferred(ctx context.Context, workspaceID string) (bool, string) {
-	sample := s.ActivePressure(workspaceID)
-	if sample == nil {
-		return s.crdMemoryDeferred(ctx, workspaceID)
+	if deferred, reason, _ := s.rawAdmissionDeferred(ctx, workspaceID); deferred {
+		return true, reason
 	}
-	if sample.Pressured() {
-		return true, "pod under resource pressure (" + sample.Summary() + ")"
-	}
-	if sample.SpawnDefer {
-		return true, sample.SpawnAdmissionReason()
+	if active, since := s.pressureActive(workspaceID); active {
+		return true, "board backpressure clearing (active since " + since.UTC().Format(time.RFC3339) +
+			"; the guard reads open — admission reopens after the clear dwell)"
 	}
 	return false, ""
 }

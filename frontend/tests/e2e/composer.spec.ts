@@ -381,4 +381,75 @@ test.describe("Load earlier messages + scroll anchoring (real browser)", () => {
     }, [await older.elementHandle(), await anchor.elementHandle()]);
     expect(orderCorrect).toBe(true);
   });
+
+  test("button is shown only at the top of the loaded history, never while scrolled away", async ({ page }) => {
+    // Visibility contract (the "Load earlier" bar is no longer sticky): the
+    // bar appears only when the reader is at the top of the loaded history
+    // AND older pages exist. jsdom fires no scroll event on programmatic
+    // scrollTop writes and its ResizeObserver is a no-op mock, so this is
+    // the only place the real scroll-event / layout path is observed.
+    const filler = "lorem ipsum dolor sit amet ".repeat(40);
+    const page_ = (prefix: string, minuteBase: number): MockMessage[] =>
+      Array.from({ length: 12 }, (_, i) => ({
+        id: `${prefix}-${i}`,
+        role: i % 2 ? "assistant" : "user",
+        text: `${prefix.toUpperCase()}-${i} ${filler}`,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, minuteBase + i)).toISOString(),
+      }));
+    let calls = 0;
+    await page.route(`${API}/workspaces/${WS_ID}/sessions/${SES_ID}/message*`, async (route: Route) => {
+      calls++;
+      const isOlder = route.request().url().includes("before=");
+      // Page 2 still carries a cursor: older history remains after the load,
+      // so the bar's visibility after the load is decided by scroll position alone.
+      const body = isOlder ? contractShape(page_("old", 0)) : contractShape(page_("new", 30));
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Next-Cursor": isOlder ? "old-0" : "new-0",
+      };
+      await route.fulfill({ status: 200, headers, body: JSON.stringify(body) });
+    });
+
+    await gotoChat(page);
+    await expect(page.getByText(/^NEW-11 /)).toHaveCount(1);
+
+    const log = page.getByRole("log", { name: "Chat messages" });
+    const loadButton = page.getByRole("button", { name: "Load earlier messages" });
+    const scrollTop = () => log.evaluate((el) => el.scrollTop);
+    const scrollTo = (y: number | "middle") =>
+      log.evaluate((el, target) => {
+        el.scrollTop = target === "middle" ? (el.scrollHeight - el.clientHeight) / 2 : target;
+      }, y);
+
+    // The history is long enough to scroll; on mount it snaps to the bottom.
+    await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(400);
+    await expect.poll(scrollTop).toBeGreaterThan(8);
+    // Older history exists but the reader is not at the top → hidden.
+    await expect(loadButton).toHaveCount(0);
+
+    // Scroll to the top → shown.
+    await scrollTo(0);
+    await expect(loadButton).toBeVisible();
+
+    // Scroll away (mid-list) → hidden again; back to top → shown.
+    await scrollTo("middle");
+    await expect(loadButton).toHaveCount(0);
+    await scrollTo(0);
+    await expect(loadButton).toBeVisible();
+
+    await loadButton.click();
+    await expect(page.getByText(/^OLD-0 /)).toHaveCount(1, { timeout: 5_000 });
+    expect(calls).toBe(2);
+
+    // The prepend re-anchors the reader on the message they were reading
+    // (no jump), which leaves the viewport away from the new top → hidden,
+    // even though yet older history exists.
+    await expect(page.getByText(/^NEW-0 /)).toBeInViewport();
+    await expect.poll(scrollTop).toBeGreaterThan(8);
+    await expect(loadButton).toHaveCount(0);
+
+    // Scrolling up to the new top offers the next page.
+    await scrollTo(0);
+    await expect(loadButton).toBeVisible();
+  });
 });

@@ -33,6 +33,9 @@ import (
 // Normalize cannot fail — rejection is Validate's job. Returning
 // (value) without an error keeps the call sites simple.
 func Normalize(def SettingDef, value any) any {
+	if def.Type == TypeStrings {
+		return normalizeVocabularyStrings(def, value)
+	}
 	if def.Type != TypeString {
 		return value
 	}
@@ -41,13 +44,13 @@ func Normalize(def SettingDef, value any) any {
 		return value
 	}
 	switch def.Key {
-	case "workspace.defaultResources.memory":
+	case "workspace.defaultResources.memory", "workspace.defaultResources.memoryLimit":
 		return normalizeMemory(s)
 	case "workspace.defaultStorageSize":
 		// Storage uses Gi/Mi only (no Ki) per the schema pattern, but
 		// the input shapes we want to fix up are the same.
 		return normalizeMemory(s)
-	case "workspace.defaultResources.cpu":
+	case "workspace.defaultResources.cpu", "workspace.defaultResources.cpuLimit":
 		return normalizeCPU(s)
 	case "workspace.defaultImage":
 		return strings.TrimSpace(s)
@@ -116,4 +119,60 @@ func normalizeCPU(s string) string {
 		return s
 	}
 	return m[1] + "m"
+}
+
+// normalizeVocabularyStrings canonicalizes a TypeStrings value that has
+// a vocabulary (def.Enum non-empty — harness.enabled): trims each
+// element, unions def.Locked in, de-duplicates, and orders known values
+// by the vocabulary's canonical order. Unknown elements are KEPT
+// (appended in input order) so Validate rejects them by name — Normalize
+// never silently drops input. Free-form lists and non-list shapes pass
+// through untouched (Validate reports a wrong shape).
+func normalizeVocabularyStrings(def SettingDef, value any) any {
+	if len(def.Enum) == 0 {
+		return value
+	}
+	var items []string
+	switch v := value.(type) {
+	case []string:
+		items = v
+	case []any:
+		for _, it := range v {
+			s, ok := it.(string)
+			if !ok {
+				return value // Validate names the bad element
+			}
+			items = append(items, s)
+		}
+	default:
+		return value
+	}
+	present := make(map[string]bool, len(items)+len(def.Locked))
+	for _, l := range def.Locked {
+		present[l] = true
+	}
+	var unknown []string
+	seenUnknown := map[string]bool{}
+	known := make(map[string]bool, len(def.Enum))
+	for _, e := range def.Enum {
+		known[e] = true
+	}
+	for _, it := range items {
+		it = strings.TrimSpace(it)
+		if known[it] {
+			present[it] = true
+			continue
+		}
+		if !seenUnknown[it] {
+			seenUnknown[it] = true
+			unknown = append(unknown, it)
+		}
+	}
+	out := make([]string, 0, len(present)+len(unknown))
+	for _, e := range def.Enum {
+		if present[e] {
+			out = append(out, e)
+		}
+	}
+	return append(out, unknown...)
 }

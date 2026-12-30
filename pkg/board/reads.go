@@ -738,6 +738,7 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	if err := s.healthActiveLeases(ctx, userID, h); err != nil {
 		return nil, err
@@ -757,6 +758,9 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	if err := s.healthWaiting(ctx, &userID, nil, h); err != nil {
 		return nil, err
 	}
+	if err := s.healthVerdictLoops(ctx, &userID, nil, h); err != nil {
+		return nil, err
+	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
@@ -767,6 +771,8 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	s.healthDefaultModel(ctx, h)
+	s.healthBackpressure(ctx, h, `SELECT DISTINCT target_workspace_id::text FROM projects
+		WHERE user_id=$1 AND status <> 'archived' AND target_workspace_id IS NOT NULL`, userID)
 	if err := s.healthProjectSlots(ctx, userID, h); err != nil {
 		return nil, err
 	}
@@ -1289,7 +1295,8 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	// count; reviewer claims are fleet members, not slot members.
 	rows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`)
 		FROM projects p WHERE p.user_id = $1 AND p.status = 'active'
 		ORDER BY p.created_at`, userID)
 	if err != nil {
@@ -1298,7 +1305,7 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	defer rows.Close()
 	for rows.Next() {
 		var ps HealthProjectSlots
-		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse); err != nil {
+		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &ps.VerdictBounces); err != nil {
 			return err
 		}
 		h.ProjectSlots = append(h.ProjectSlots, ps)
@@ -1369,6 +1376,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.title, t.project_id, coalesce(t.assignee_session, ''), t.lease_expires_at
@@ -1493,7 +1501,8 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 
 	srows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`)
 		FROM projects p WHERE p.target_workspace_id = $1::uuid AND p.status = 'active'
 		ORDER BY p.created_at`, workspaceID)
 	if err != nil {
@@ -1501,7 +1510,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	}
 	for srows.Next() {
 		var ps HealthProjectSlots
-		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse); err != nil {
+		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &ps.VerdictBounces); err != nil {
 			srows.Close()
 			return nil, err
 		}
@@ -1522,6 +1531,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	if err := s.healthWaiting(ctx, nil, &workspaceID, h); err != nil {
 		return nil, err
 	}
+	if err := s.healthVerdictLoops(ctx, nil, &workspaceID, h); err != nil {
+		return nil, err
+	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
@@ -1532,5 +1544,6 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	s.healthDefaultModel(ctx, h)
+	h.Backpressure = healthBackpressureOf([]*BoardPressure{s.BoardPressureFor(workspaceID)})
 	return h, nil
 }

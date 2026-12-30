@@ -798,9 +798,14 @@ func (h *PodAutomationHandler) BoardManagerListTasks(c *gin.Context) {
 	if stage == "" && failed == "" {
 		ready = readySetFromTasks(tasks)
 	}
+	// 2026-12-27: the board-level backpressure state rides the list at
+	// the top level too (the project row carries the same pointer) — a
+	// manager reading "why are 12 stories ready and nothing claims"
+	// finds the answer on the read it already makes.
 	c.JSON(http.StatusOK, gin.H{
 		"project_id": p.ShortID,
 		"project":    p,
+		"pressure":   p.Pressure,
 		"tasks":      tasks,
 		"ready_set":  ready,
 		"count":      len(tasks),

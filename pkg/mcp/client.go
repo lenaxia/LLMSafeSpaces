@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,6 +103,20 @@ type APIClient interface {
 	// construction.
 	GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error)
 	SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error
+
+	// ListHarnesses and SetEnabledHarnesses back the harness_list /
+	// harness_enabled_set tools (tsk-torrid-sapling-kicks).
+	// ListHarnesses reads GET /api/v1/harnesses (any authenticated
+	// caller): every registry harness with enabled/locked flags and the
+	// read-failure fallback flag. SetEnabledHarnesses writes the FULL
+	// enabled list through the existing generic admin settings PUT
+	// (PUT /api/v1/admin/settings/harness.enabled — no second write
+	// path; the server's schema validation rejects unknown ids with a
+	// 400 naming the valid ones). The admin settings surface answers a
+	// non-admin with 404 (AdminGuard hides it); that is reported as
+	// ErrPlatformAdminRequired (a 403-class error), never as "not found".
+	ListHarnesses(ctx context.Context) (*HarnessCatalogResp, error)
+	SetEnabledHarnesses(ctx context.Context, enabled []string) error
 
 	// Model management
 	ListModels(ctx context.Context, workspaceID string) (json.RawMessage, error)
@@ -280,6 +295,14 @@ type BedrockStatusResp struct {
 	ModelAllowlist   []string `json:"modelAllowlist"`
 	Slug             string   `json:"slug,omitempty"`
 }
+
+// HarnessCatalogResp is the harness catalog GET /api/v1/harnesses
+// answers — the API's own pkg/types shape (no mirror to drift).
+type HarnessCatalogResp = types.HarnessCatalog
+
+// ErrPlatformAdminRequired is returned when an admin-only write is
+// refused because the caller is not a platform admin.
+var ErrPlatformAdminRequired = errors.New("API error 403: forbidden — this action requires the platform admin role")
 
 // BedrockCandidateModelsResp mirrors
 // api/internal/handlers.BedrockCandidateModelsResponse — same
@@ -1073,6 +1096,33 @@ func (c *HTTPClient) SetOrgBedrockModels(ctx context.Context, orgID string, mode
 		modelIDs = []string{}
 	}
 	return c.doJSON(ctx, http.MethodPut, "/api/v1/orgs/"+orgID+"/policies/allowed_models", modelIDs, nil)
+}
+
+// ListHarnesses reads the harness catalog (any authenticated caller).
+func (c *HTTPClient) ListHarnesses(ctx context.Context) (*HarnessCatalogResp, error) {
+	var resp HarnessCatalogResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/harnesses", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// SetEnabledHarnesses writes the full enabled list via the generic
+// admin settings PUT. See the APIClient doc comment for the 404 → 403
+// mapping (AdminGuard's hidden-route posture).
+func (c *HTTPClient) SetEnabledHarnesses(ctx context.Context, enabled []string) error {
+	if enabled == nil {
+		enabled = []string{}
+	}
+	status, _, err := c.doRequestRaw(ctx, http.MethodPut, "/api/v1/admin/settings/harness.enabled",
+		map[string]any{"value": enabled})
+	if err != nil {
+		if status == http.StatusNotFound || status == http.StatusForbidden {
+			return ErrPlatformAdminRequired
+		}
+		return err
+	}
+	return nil
 }
 
 // --- Model management ---

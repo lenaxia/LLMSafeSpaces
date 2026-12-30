@@ -149,14 +149,7 @@ helm upgrade llmsafespaces ./helm -n llmsafespaces
 
 ### Production-safe CRD management
 
-For production safety, manage CRDs out-of-band:
-
-```yaml
-crds:
-  install: false   # do not install CRDs from the chart
-```
-
-Then apply CRDs via your own GitOps pipeline (`kubectl apply -f crds/`) before upgrading the chart. This decouples CRD evolution (which can have storage-version migrations) from chart upgrades.
+For production safety, manage CRDs out-of-band: install the chart with `helm install --skip-crds` (there is no `crds.install` value), then apply CRDs via your own GitOps pipeline (`kubectl apply -f crds/`) before upgrading the chart. This decouples CRD evolution (which can have storage-version migrations) from chart upgrades.
 
 ### Verify CRD versions
 

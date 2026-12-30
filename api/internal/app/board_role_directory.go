@@ -168,6 +168,46 @@ func seedBuiltinWrapUpReviewerRole(ctx context.Context, store boardRoleStore) er
 	return err
 }
 
+// seedBuiltinOrchestratorRole seeds the built-in `orchestrator`
+// platform agent role — the multi-stream manager charter
+// (board.OrchestratorRoleSystemPrompt) as its system prompt, so any
+// workspace can select it as its workspace role (the only delivery
+// path that reaches both opencode and pi sessions) or reference it by
+// slug from stagePersonas. The config also carries the description so
+// the pod's materialized agent-roles.json projects it. Idempotent beside
+// the reviewer seeds: an existing PLATFORM-scope role with the slug
+// makes the seed a no-op (create-only — an owner-edited row is never
+// overwritten; an org-scoped namesake does not suppress the seed).
+func seedBuiltinOrchestratorRole(ctx context.Context, store boardRoleStore) error {
+	roles, err := store.ListAgentRoles(ctx, "platform", "")
+	if err != nil {
+		return err
+	}
+	for _, r := range roles {
+		if r != nil && r.Slug == board.OrchestratorRoleSlug {
+			return nil // already present — the seed is idempotent
+		}
+	}
+	system := board.OrchestratorRoleSystemPrompt
+	desc := board.OrchestratorRoleDescription
+	configJSON, err := types.MarshalRoleConfig(&types.RoleConfig{
+		Version:     types.RoleConfigVersion,
+		System:      &system,
+		Description: &desc,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = store.CreateAgentRole(ctx, &types.AgentRole{
+		Scope:       "platform",
+		Name:        board.OrchestratorRoleName,
+		Slug:        board.OrchestratorRoleSlug,
+		Description: board.OrchestratorRoleDescription,
+		IsDefault:   false,
+	}, configJSON)
+	return err
+}
+
 // seedBuiltinBoardRoles seeds the shipped stage-persona vocabulary
 // (2026-11-13 owner ask): the six board.BuiltinBoardRoles —
 // implementer/reviewer pairs for coding, data analysis, and writing —

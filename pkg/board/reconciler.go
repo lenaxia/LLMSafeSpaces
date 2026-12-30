@@ -193,6 +193,13 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		}
 	}
 
+	// --- 2026-12-27: the board backpressure state ----------------------
+	// BEFORE RC1: re-evaluate every tracked workspace's spawn-admission
+	// verdict (a reporter that went silent reads open — the debounced
+	// state clears and the hold releases) so RC1's hold reads this
+	// sweep's state, and a transition's events fire at sweep cadence.
+	s.SweepPressure(ctx)
+
 	// --- RC1: lease reclaims -------------------------------------------
 	if err := s.failAt(ctx, fpRC1Pre); err != nil {
 		return res, err
@@ -589,6 +596,17 @@ type victim struct {
 	// stamp is the column's only writer and the claim mint's slot reset
 	// makes stale anchors unreachable.
 	nudgeReactionSeq *int64
+	// The typed event-wait (event_wait_hold.go, 2026-12-27): eventWait
+	// is wait_on='event' at scan time; waitSince is the wait_declared
+	// audit row's timestamp (nil when it aged out); waitExpired is the
+	// SERVER-SIDE bound verdict (age >= EventWaitMax, or no declaration
+	// row) in the scan's now() clock domain; waitCondition is the
+	// declared condition's canonical text (the audit prose).
+	eventWait     bool
+	waitReason    string
+	waitCondition string
+	waitSince     *time.Time
+	waitExpired   bool
 }
 
 // outboundNudge is one ladder-nudge decision awaiting its post-commit
@@ -657,20 +675,25 @@ type ladderPass struct {
 	// the row under and the wait_reason prose board_health renders.
 	escalateOrigin map[string]string
 	escalateReason map[string]string
+	// activityEvidence carries a session_active deferral's WHY (the
+	// 2026-12-27 wedge veto — session_activity.go): the signal that
+	// proved the session was executing, written to the defer audit row.
+	activityEvidence map[string]string
 	// outbound is the post-commit nudge queue (#2129).
 	outbound []outboundNudge
 }
 
 func newLadderPass(n int) *ladderPass {
 	return &ladderPass{
-		decisions:       make(map[string]ladderDecision, n),
-		wedgeEvidence:   make(map[string]string, n),
-		renewSource:     make(map[string]string, n),
-		reclaimReason:   make(map[string]string, n),
-		busyOnlyRenew:   make(map[string]bool, n),
-		hbNoMotionRenew: make(map[string]bool, n),
-		escalateOrigin:  make(map[string]string, n),
-		escalateReason:  make(map[string]string, n),
+		decisions:        make(map[string]ladderDecision, n),
+		wedgeEvidence:    make(map[string]string, n),
+		renewSource:      make(map[string]string, n),
+		reclaimReason:    make(map[string]string, n),
+		busyOnlyRenew:    make(map[string]bool, n),
+		hbNoMotionRenew:  make(map[string]bool, n),
+		escalateOrigin:   make(map[string]string, n),
+		escalateReason:   make(map[string]string, n),
+		activityEvidence: make(map[string]string, n),
 	}
 }
 
@@ -819,15 +842,36 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			(t.lease_expires_at IS NOT NULL
 				AND t.nudge_id IS NULL
 				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8)),
-			t.nudge_reaction_seq
+			t.nudge_reaction_seq,
+			-- 2026-12-27 (event_wait_hold.go): the typed event-wait's
+			-- facts. The declaration's own audit row (wait_declared,
+			-- minted in the SAME transaction as the wait_on write) is
+			-- the wait's clock; expiry is judged here, in this
+			-- transaction's now() clock domain. A missing declaration
+			-- row (aged out of board_events) is EXPIRED: an unmeasurable
+			-- wait is never an unbounded one.
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$3::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
 		JOIN epics e ON e.id = t.epic_id
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
 		WHERE t.stage='in_progress' AND NOT t.pending_input
 		  AND (t.lease_expires_at IS NULL OR t.lease_expires_at < now())
 		FOR UPDATE OF t SKIP LOCKED`,
 		s.cfg.HeartbeatLapseThreshold.Seconds(),
-		s.cfg.dueMarkObservationLagOrDefault().Seconds())
+		s.cfg.dueMarkObservationLagOrDefault().Seconds(),
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -836,7 +880,8 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var v victim
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.assignee, &v.nudgeID, &v.shortID,
 			&v.nudgedAt, &v.lastHeartbeat, &v.busyRenews, &v.lastProgress, &v.progressLapsed,
-			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq); err != nil {
+			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -913,7 +958,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// the ladder honestly. Positive evidence only — an unreadable
 	// channel consult freezes nothing.
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
-	if staleCh := s.stalePresenceChannels(ctx, victims); len(staleCh) > 0 {
+	// #2535 fix: txQ{tx} rides this transaction's own connection
+	// instead of acquiring a second one from the same board pool
+	// while this Begin() (above) already holds a connection.
+	if staleCh := s.stalePresenceChannelsQ(ctx, txQ{tx}, victims); len(staleCh) > 0 {
 		for i := len(victims) - 1; i >= 0; i-- {
 			ch := staleCh[victims[i].ws]
 			if ch == nil {
@@ -958,6 +1006,35 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 
+	// --- the backpressure hold (pressure_hold.go, 2026-12-27) ----------
+	// A victim whose workspace is under DEBOUNCED backpressure is
+	// renewed in place and never reaches the ladder (starvation is not
+	// a wedge); every other victim's heartbeat-lapse verdict excludes
+	// the pressured time from its progress clock's age.
+	victims, holdPending, holdOut, holdApplied, err := s.applyPressureHold(ctx, tx, victims, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, holdPending...)
+	freezeOut = append(freezeOut, holdOut...)
+	applied += holdApplied
+
+	// --- the event-wait hold (event_wait_hold.go, 2026-12-27) ----------
+	// A victim carrying an ACTIVE typed event-wait (board_wait
+	// {waitOn:'event'}, younger than EventWaitMax) is renewed in place
+	// and never reaches the ladder: a worker that declared what it is
+	// waiting on is neither lapsed, nudged, wedged, nor escalated
+	// stuck_turn. Past the bound the wait escalates the owner question
+	// (wait expired, claim HELD). Runs AFTER the backpressure hold: a
+	// pressured victim is held there first and never gets here.
+	victims, ewPending, ewOut, ewApplied, err := s.applyEventWaitHold(ctx, tx, victims)
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, ewPending...)
+	freezeOut = append(freezeOut, ewOut...)
+	applied += ewApplied
+
 	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
 	// Per workspace: the flag AND a fresh presence channel decide which
 	// graph a victim takes. v3 victims NEVER consult the exhaust legs
@@ -967,7 +1044,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// quiet arms at all: a stale channel froze the row above, and a
 	// fresh channel with no rows falls to the v2 arms + the busy belt
 	// (never the 2026-10-29 mid-tool false-wedge).
-	v3Active, v3Rows, v2Victims := s.ladderV3Partition(ctx, victims)
+	// #2535 fix: txQ{tx} rides this transaction's own connection
+	// instead of a second acquire from the same board pool this
+	// Begin() already holds a connection on.
+	v3Active, v3Rows, v2Victims := s.ladderV3PartitionQ(ctx, txQ{tx}, victims)
 
 	// --- the seamless-lease ladder (000050) ------------------------------
 	// Observe FIRST; the wall-clock reclaim below is the fallback for
@@ -1026,10 +1106,14 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				row = &r
 			}
 			s.decideVictimV3(ctx, p, v, row)
+			// The 2026-12-27 session-activity veto: a wedge verdict on
+			// an executing session never lands (session_activity.go).
+			s.vetoWedgeOnSessionActivity(ctx, p, v, row)
 			continue
 		}
 		o, ok := observations[v.assignee]
-		s.decideVictimV2(ctx, p, v, o, ok && o.Observed)
+		s.decideVictimV2(ctx, txQ{tx}, p, v, o, ok && o.Observed)
+		s.vetoWedgeOnSessionActivity(ctx, p, v, nil)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -1201,7 +1285,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			derr := s.renewalWriteRetry(ctx, tx, renewalOpDefer, fpRC1DeferWrite,
 				func(ctx context.Context, sp pgx.Tx) error {
 					var err error
-					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id], p.activityEvidence[v.id])
 					return err
 				})
 			if derr != nil {
@@ -1468,7 +1552,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 // contract, exactly the evolve ruling's pin-survival row. v3 victims
 // never reach this arm (the coverage partition routes them to
 // decideVictimV3).
-func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
+func (s *Service) decideVictimV2(ctx context.Context, q Queryer, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
 	// The heartbeat-orbit budget at cap (#2044, the third #2040
 	// orbit channel): K consecutive motionless heartbeat responses
 	// (the handler's response arm only COUNTS them — re-declaring a
@@ -1606,7 +1690,7 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 	var rowVeto bool
 	var vetoRow *PresenceRow
 	if o.Busy {
-		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, v)
+		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, q, v)
 		if rowVeto {
 			s.alertPresenceInconsistent(ctx, v, vetoRow)
 		}
@@ -1884,6 +1968,9 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	// reviewer spawn would auto-RESUME the workspace through the
 	// activator).
 	frozen := s.suspendSnapshot(ctx)
+	// 2026-12-27: the backpressure hold applies to reviewer claims too
+	// (the reviewer is a worker on the same starved pod).
+	pressureHeld := s.pressureHoldSnapshot(time.Now())
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
 			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind
@@ -1912,7 +1999,8 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	rows.Close()
 
 	for _, v := range lapses {
-		if frozen[v.ws] {
+		_, held := pressureHeld[v.ws]
+		if frozen[v.ws] || held {
 			// FREEZE: the reviewer's workspace is suspended — renew the
 			// persona lease in place, keep the claim, no accounting. The
 			// ordinary lapse/ladder runs when the workspace resumes.
@@ -1933,12 +2021,40 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				_ = tx.Rollback(ctx)
 				continue // raced a concurrent writer: converged by them
 			}
-			if err := tx.Commit(ctx); err != nil {
+			var pending []Event
+			if !frozen[v.ws] {
+				// The backpressure hold's audit row — the implementer
+				// arm's (applyPressureHold) one-row-per-lapse discipline,
+				// so a held reviewer is as visible as a held worker.
+				evt, err := recordEventTx(ctx, tx, v.project,
+					"reconciler:pressurehold:"+v.id+":"+v.episode,
+					ActionPressureHold, "task", v.id, Actor{Kind: ActorSystem, Surface: SurfaceReconciler},
+					map[string]any{
+						"task_id":      v.id,
+						"stage":        StageInReview,
+						"source":       RenewSourceBackpressure,
+						"workspace_id": v.ws,
+						"since":        pressureHeld[v.ws].UTC().Format(time.RFC3339),
+					})
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return out, err
+				}
+				if evt.ID != "" {
+					pending = append(pending, evt)
+				}
+			}
+			if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 				return out, err
+			}
+			source := RenewSourceSuspended
+			if !frozen[v.ws] {
+				source = RenewSourceBackpressure
+				leaseRenewalsBySource.WithLabelValues(RenewSourceBackpressure).Inc()
 			}
 			s.emitLease(ctx, LeaseEvent{
 				Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-				Assignee: v.assignee, Source: RenewSourceSuspended, FailureCount: v.failures,
+				Assignee: v.assignee, Source: source, FailureCount: v.failures,
 			})
 			out.applied++
 			continue
@@ -2034,16 +2150,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// accounting; a gate-suppressed same-episode requeue reports the
 		// real count, not a phantom +1). No row → raced a concurrent
 		// writer: converged by them.
+		// tsk-salted-hurdle-covers: an ANSWERED reviewer (a recorded-
+		// but-refused verdict under this claim) lapses WITHOUT a strike
+		// (verdict_refusal.go) — decided under the row lock.
+		answered, aerr := verdictAnsweredTx(ctx, tx, v.id)
+		if aerr != nil {
+			_ = tx.Rollback(ctx)
+			return out, aerr
+		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true,
-				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+answeredLastAttemptFailedSQL("$3")+`,
+				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
 				`+failureEpisodeCooldownSQL("$2")+`
 			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()
 			RETURNING failure_count`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -2054,7 +2178,8 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": StageInReview, "persona": persona.Label(),
-				"failure_count": failuresAfter, "last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"reason": reclaimReasonFor(answered, ReclaimReasonPersonaLapse), "verdict_answered": answered,
+				"failure_count": failuresAfter, "last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, err
@@ -2081,8 +2206,11 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// incident's finding was that this transition left no event.
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPersonaLapse, FailureCount: failuresAfter,
+			Assignee: v.assignee, Reason: reclaimReasonFor(answered, ReclaimReasonPersonaLapse), FailureCount: failuresAfter,
 		})
+		if answered {
+			verdictAnsweredReleases.Inc()
+		}
 		if ok {
 			s.abortDeposed(ctx, d)
 		}
@@ -3283,7 +3411,11 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 	var mu sync.Mutex
 	var events []LeaseEvent
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
+	// #2535 defense-in-depth: nudgeDeliveryConcurrencyOrDefault clamps
+	// to boardNudgeDeliveryConcurrency by default (unchanged behavior)
+	// but lets a deployment with a smaller board-pool MaxConns bound
+	// concurrent connection holds below it explicitly.
+	sem := make(chan struct{}, s.cfg.nudgeDeliveryConcurrencyOrDefault())
 	for _, pn := range outbound {
 		if ctx.Err() != nil {
 			// Canceled sweep: stop arming new sentinels — the remaining
@@ -3350,7 +3482,16 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 // stamp (stampLadderNudgeTx) and the quiet-threshold wake's stamp
 // (quiet_wake.go) — the anchor's one read, both sentinels' anchor.
 func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspaceID, shortID, assignee string) *int64 {
-	if !s.ladderV3Active(ctx, workspaceID) {
+	// #2535 fix: ladderV3ActiveQ with txQ{tx} rides THIS transaction's
+	// own connection instead of ladderV3Active's fresh board-pool
+	// acquire. The caller (stampLadderNudgeTx / stampQuietWakeTx) is
+	// already holding a connection from this same pool via its own
+	// Begin(); a second acquire from inside that held transaction is
+	// exactly the deadlock issue #2535 reported — N concurrent
+	// deliveries each hold slot 1 waiting on a slot 2 that no
+	// goroutine ever releases once N >= the pool's MaxConns, with no
+	// deadline on the acquire.
+	if !s.ladderV3ActiveQ(ctx, txQ{tx}, workspaceID) {
 		return nil
 	}
 	var a *int64
@@ -3390,7 +3531,18 @@ func boundedCause(err error) string {
 // first half. Returns false when the row moved (converged by the
 // superseding writer) or the write failed (fail-open: the victim
 // lapses to the next sweep — never a delivery without a slot).
+//
+// #2535 defense-in-depth: the whole stamp (acquire through commit)
+// runs under a bounded sub-context — nudgeAcquireTimeoutOrDefault,
+// default 15s — so board-pool exhaustion from ANY cause (not just the
+// double-acquire this issue's primary fix closes) fails loudly via the
+// WARN log lines below and lapses the row to the next sweep, instead
+// of hanging this goroutine (and therefore deliverLadderNudges'
+// wg.Wait(), and therefore the whole sweep) on an acquire with no
+// deadline of its own.
 func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.nudgeAcquireTimeoutOrDefault())
+	defer cancel()
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge stamp tx failed (row lapses to next sweep)",

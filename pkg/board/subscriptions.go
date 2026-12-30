@@ -75,6 +75,14 @@ const (
 	SubEventResumed     = "resumed"    // interference: another session resumed the watched entity
 	SubEventArchived    = "archived"   // interference: another session archived the watched entity
 	SubEventUnarchived  = "unarchived" // interference: another session unarchived the watched entity
+	// SubEventBackpressureStarted / SubEventBackpressureCleared: the
+	// board backpressure state's DEBOUNCED transitions on the watched
+	// project's target workspace (pressure_state.go, 2026-12-27) — the
+	// claims are gated / the gate reopened. Project watches only;
+	// local + filterable (an advisory, not an exception: nothing about
+	// a story failed, and the clear is announced too).
+	SubEventBackpressureStarted = "backpressure_started"
+	SubEventBackpressureCleared = "backpressure_cleared"
 )
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
@@ -113,7 +121,7 @@ func SubscriptionExceptionEvent(name string) bool {
 var subscriptionEventVocabulary = map[string][]string{
 	SubEntityTask:    {SubEventFailed, SubEventQuestion, SubEventDone, SubEventGenerationUnhealthy, SubEventSessionHung},
 	SubEntityEpic:    {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
-	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
+	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventBackpressureStarted, SubEventBackpressureCleared},
 }
 
 // SubscriptionEventVocabulary renders the closed vocabulary for one

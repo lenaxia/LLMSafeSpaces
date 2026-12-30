@@ -660,8 +660,6 @@ func TestScrubUploadTmpFiles_MissingDir(t *testing.T) {
 func TestUploadConfigFromEnv(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		t.Setenv("LLMSAFESPACES_UPLOADS_PATH", "")
-		t.Setenv("UPLOAD_MAX_BYTES", "")
-		t.Setenv("UPLOAD_TIMEOUT_MS", "")
 		cfg := uploadConfigFromEnv()
 		assert.Equal(t, agentd.UploadsPath, cfg.uploadsDir)
 		assert.Equal(t, int64(25<<20), cfg.maxBytes)
@@ -671,27 +669,19 @@ func TestUploadConfigFromEnv(t *testing.T) {
 		assert.NotNil(t, cfg.rename)
 	})
 
-	t.Run("overrides", func(t *testing.T) {
+	t.Run("uploads path override", func(t *testing.T) {
 		t.Setenv("LLMSAFESPACES_UPLOADS_PATH", "/custom/uploads")
+		cfg := uploadConfigFromEnv()
+		assert.Equal(t, "/custom/uploads", cfg.uploadsDir)
+	})
+
+	// S8: the cap and timeout are instance settings the API forwards per
+	// request (X-LLS-Upload-*); the UPLOAD_* env knobs are inert.
+	t.Run("UPLOAD_* env ignored", func(t *testing.T) {
 		t.Setenv("UPLOAD_MAX_BYTES", "4096")
 		t.Setenv("UPLOAD_TIMEOUT_MS", "2000")
 		cfg := uploadConfigFromEnv()
-		assert.Equal(t, "/custom/uploads", cfg.uploadsDir)
-		assert.Equal(t, int64(4096), cfg.maxBytes)
-		assert.Equal(t, 2*time.Second, cfg.bodyTimeout)
-	})
-
-	t.Run("invalid values fall back", func(t *testing.T) {
-		t.Setenv("UPLOAD_MAX_BYTES", "not-a-number")
-		t.Setenv("UPLOAD_TIMEOUT_MS", "-5")
-		cfg := uploadConfigFromEnv()
 		assert.Equal(t, int64(25<<20), cfg.maxBytes)
-		assert.Equal(t, 5*time.Minute, cfg.bodyTimeout)
-	})
-
-	t.Run("sub-second timeout floor", func(t *testing.T) {
-		t.Setenv("UPLOAD_TIMEOUT_MS", "500")
-		cfg := uploadConfigFromEnv()
 		assert.Equal(t, 5*time.Minute, cfg.bodyTimeout)
 	})
 }

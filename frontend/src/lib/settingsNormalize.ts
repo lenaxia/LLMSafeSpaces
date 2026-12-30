@@ -58,9 +58,11 @@ function normalizeCPU(value: string): string {
 export function normalizeSettingValue(key: string, value: string): string {
   switch (key) {
     case "workspace.defaultResources.memory":
+    case "workspace.defaultResources.memoryLimit":
     case "workspace.defaultStorageSize":
       return normalizeMemory(value);
     case "workspace.defaultResources.cpu":
+    case "workspace.defaultResources.cpuLimit":
       return normalizeCPU(value);
     case "workspace.defaultImage":
       // Image refs tolerate no whitespace; trim before the server's

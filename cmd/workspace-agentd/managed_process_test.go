@@ -440,3 +440,32 @@ func TestHealthProbeAfterRestart_BearerTokenMissingFails(t *testing.T) {
 	// not hang or panic.
 	require.NotPanics(t, func() { p.healthProbeAfterRestart() })
 }
+
+// TestManagedProcess_NoTempDirResidue is the managed-process-lane
+// residue pin requested on the #2064-leak fix review (the reviewer's
+// own measurement: a 6-test filtered run of this lane left 14 fresh
+// agentd-2064-advances-* dirs in real /tmp before the generic
+// isReExecHelperProcess fix in e2e_test.go). Mirrors
+// TestSupervisorSubprocess_NoTempDirResidue's shape: register this
+// test's own residue measurement as its FIRST t.Cleanup so it runs
+// LAST (t.Cleanup is LIFO), after start()/stop()'s own cleanup and
+// anything newTestManagedProcess registers, rather than racing them.
+func TestManagedProcess_NoTempDirResidue(t *testing.T) {
+	tmpDir := os.TempDir()
+	before := residueCount(t, tmpDir)
+	t.Cleanup(func() {
+		after := residueCount(t, tmpDir)
+		require.Equal(t, before, after,
+			"a managed-process spawn (GO_TEST_FAKE_OPENCODE re-exec) must leave zero "+
+				"agentd-2064-advances-* residue in TMPDIR once this test's own cleanups "+
+				"have run; before=%d after=%d", before, after)
+	})
+
+	withTestLogger(t)
+	port := freeTCPPort(t)
+	p := newTestManagedProcess(t, port, 0)
+	p.start()
+	t.Cleanup(p.stop)
+
+	requireFakeReachable(t, port, 2*time.Second)
+}

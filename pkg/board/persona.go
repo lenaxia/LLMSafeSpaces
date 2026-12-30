@@ -82,7 +82,9 @@ const DefaultReviewerRoleSystemPrompt = "Verify EACH acceptance criterion advers
 	"with your findings embedded. Never merge, never push. " +
 	"Recording criteria flags: as the reviewer persona you hold this row's claim — record each verified criterion with " +
 	"board_update_story {storyId, claimToken, setCriteriaMet:{index, met}} (#1946: your OWN claimed row only); " +
-	"with every criterion flagged and the evidence URL in hand, board_move_stage→done completes the review."
+	"with every criterion flagged and the evidence URL in hand, board_move_stage→done completes the review. " +
+	"Read the verdict response: applied=false means the transition was REFUSED and the task did NOT move — " +
+	"its notice/nextStep say why and what to do (unmet criteria: flag the verified ones, then approve again; or fail)."
 
 // DefaultReviewerPersona is the persona the LEGACY config composition
 // (reviewColumn=auto AND autoAssignReviewer=true, no explicit
@@ -150,7 +152,15 @@ var DefaultWrapUpReviewerPersona = PersonaConfig{RoleID: DefaultWrapUpReviewerRo
 // the vocabulary carries the role again). Config-read failures
 // (storage drift, directory outage) degrade the same way.
 func (s *Service) wrapUpReviewerForProject(ctx context.Context, p *Project) *PersonaConfig {
-	eff, err := s.effectiveConfigForProject(ctx, p)
+	return s.wrapUpReviewerForProjectQ(ctx, s.q(), p)
+}
+
+// wrapUpReviewerForProjectQ is wrapUpReviewerForProject over an
+// explicit Queryer — txQ{tx} from inside a held board-pool transaction
+// (mintWrapUpTx), never a second acquire from the same pool (#2535
+// class, pkg/lint/txacquire).
+func (s *Service) wrapUpReviewerForProjectQ(ctx context.Context, q Queryer, p *Project) *PersonaConfig {
+	eff, err := s.effectiveConfigForProjectQ(ctx, q, p)
 	if err != nil {
 		slog.WarnContext(ctx, "board: wrap-up reviewer config read failed — degrading to no persona (the re-arm heals it)",
 			"task_project", p.ShortID, "err", err.Error())
@@ -421,15 +431,22 @@ const personaRearmCandidatesSQL = `
 // effectiveConfigForProject merges the owner's user-level defaults
 // with the project's overrides (A1 semantics, read time).
 func (s *Service) effectiveConfigForProject(ctx context.Context, p *Project) (BoardConfig, error) {
+	return s.effectiveConfigForProjectQ(ctx, s.q(), p)
+}
+
+// effectiveConfigForProjectQ is effectiveConfigForProject over an
+// explicit Queryer (txQ{tx} inside a held board-pool transaction —
+// #2535 class).
+func (s *Service) effectiveConfigForProjectQ(ctx context.Context, q Queryer, p *Project) (BoardConfig, error) {
 	eff := DefaultBoardConfig()
 	if p.UserID != "" {
-		u, err := s.userBoardConfigOverride(ctx, p.UserID)
+		u, err := s.userBoardConfigOverrideQ(ctx, q, p.UserID)
 		if err != nil {
 			return eff, err
 		}
 		eff = MergeBoardConfig(eff, u)
 	}
-	ov, err := s.decodeProjectOverrides(ctx, p.ID)
+	ov, err := s.decodeProjectOverridesQ(ctx, q, p.ID)
 	if err != nil {
 		return eff, err
 	}

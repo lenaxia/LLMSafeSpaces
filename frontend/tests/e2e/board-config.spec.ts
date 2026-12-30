@@ -86,7 +86,9 @@ test("config surfaces render defaults + provenance, save globally, and overrides
   // board's trigger button shares the label, strict mode sees both).
   await expect(page.getByTestId("board-defaults-modal")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Board defaults" })).toBeVisible();
-  await expect(page.getByTestId("cfg-reviewColumn")).toContainText("manual");
+  // reviewColumn has no select (only "auto" is consumed); a stored
+  // non-auto value renders as a note and still round-trips on save.
+  await expect(page.getByTestId("cfg-reviewColumn-legacy")).toContainText("manual");
 
   // Row 2: full-config PUT on Save (slots edit only — the rest round-trips).
   const slotsInput = page.getByTestId("cfg-defaultWorkerSlots").locator("input");
@@ -105,7 +107,6 @@ test("config surfaces render defaults + provenance, save globally, and overrides
   await expect(page.getByTestId(`project-config-modal-${PROJECT_A}`)).toBeVisible();
 
   // Row 1b: provenance (override vs inherited) on the effective view.
-  await expect(page.getByTestId(`cfg-provenance-${PROJECT_A}-reviewColumn`)).toContainText("override");
   await expect(page.getByTestId(`cfg-provenance-${PROJECT_A}-autoAssignReviewer`)).toContainText("inherited");
   await expect(page.getByTestId(`cfg-effective-${PROJECT_A}`)).toContainText("effective: auto");
 
@@ -155,8 +156,8 @@ test("a refused save surfaces the error inline in whichever config surface sent 
   await page.getByTestId("board-defaults-close").click();
   await page.getByTestId(`project-config-${PROJECT_A}`).click();
   await expect(page.getByTestId(`project-config-modal-${PROJECT_A}`)).toBeVisible();
-  await page.getByTestId(`cfg-ov-${PROJECT_A}-reviewColumn`).click();
-  await page.getByRole("option", { name: "manual", exact: true }).click();
+  await page.getByTestId(`cfg-ov-${PROJECT_A}-autoAssignReviewer`).click();
+  await page.getByRole("option", { name: "On", exact: true }).click();
   await page.getByTestId(`cfg-save-${PROJECT_A}`).click();
   await expect(page.getByTestId(`cfg-error-${PROJECT_A}`)).toContainText("unknown config key");
   await expect(page.getByTestId(`project-config-modal-${PROJECT_A}`)).toBeVisible();

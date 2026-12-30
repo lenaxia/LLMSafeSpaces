@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -98,22 +97,21 @@ func v2Evaluate(rules []PermissionRuleV2, action, resource string) string {
 	return last.Effect
 }
 
-// preGrantRender is the PRE-#2464 render shape (external_directory +
-// shell rules only) — the exact bytes the writer shipped before the
-// grants, used to pin (a) the defect mechanism (the grantless shape
-// asks) and (b) the floor parity (the grants changed nothing else).
+// preGrantRender is the render WITHOUT the #2464 web grants (the
+// external_directory + shell planes only), used to pin (a) the defect
+// mechanism (the grantless shape asks) and (b) the floor parity (the
+// grants changed nothing else).
 func preGrantRender(extDir map[string]string) []PermissionRuleV2 {
-	keys := make([]string, 0, len(extDir))
-	for k := range extDir {
-		keys = append(keys, k)
+	grant := map[string]bool{}
+	for _, a := range webAccessGrantActionsV2 {
+		grant[a] = true
 	}
-	sort.Strings(keys)
-	rules := make([]PermissionRuleV2, 0, 2*len(keys))
-	for _, k := range keys {
-		rules = append(rules, PermissionRuleV2{Action: "external_directory", Resource: k, Effect: extDir[k]})
-	}
-	for _, k := range keys {
-		rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*" + k + "*", Effect: extDir[k]})
+	var rules []PermissionRuleV2
+	for _, r := range PermissionRulesV2(extDir) {
+		if grant[r.Action] {
+			continue
+		}
+		rules = append(rules, r)
 	}
 	return rules
 }

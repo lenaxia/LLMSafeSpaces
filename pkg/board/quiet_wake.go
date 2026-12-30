@@ -213,7 +213,11 @@ func (s *Service) dispatchQuietWakes(ctx context.Context, wakes []quietWakeCandi
 	var mu sync.Mutex
 	var events []LeaseEvent
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
+	// #2535 defense-in-depth: the same configured, pool-size-aware
+	// bound deliverLadderNudges uses (both legs share
+	// boardNudgeDeliveryConcurrency's rationale: concurrent
+	// connection holds against one board pool).
+	sem := make(chan struct{}, s.cfg.nudgeDeliveryConcurrencyOrDefault())
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	for _, c := range wakes {
 		wg.Add(1)
@@ -272,7 +276,12 @@ func (c quietWakeCandidate) victim() victim {
 // when the row moved (converged by the superseding writer) or the
 // write failed (fail-open: the victim lapses to the next sweep — never
 // a delivery without a slot).
+//
+// #2535 defense-in-depth: bounded under nudgeAcquireTimeoutOrDefault
+// like stampLadderNudgeTx — see that function's comment.
 func (s *Service) stampQuietWakeTx(ctx context.Context, pn outboundNudge, threshold time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.nudgeAcquireTimeoutOrDefault())
+	defer cancel()
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "board: quiet-wake stamp tx failed (row lapses to next sweep)",

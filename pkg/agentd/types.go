@@ -98,6 +98,28 @@ const (
 	UploadsPath = "/workspace/uploads"
 )
 
+// Upload limits forwarded API → agentd (S8, settings audit F22 / 05 §4
+// X11). The cap and stream timeout are the instance settings
+// uploads.maxBytes / uploads.timeoutMs; the API reads them per request
+// and sets these headers on the PUT /v1/files hop so agentd enforces the
+// SAME numbers (one source of truth — the old UPLOAD_MAX_BYTES /
+// UPLOAD_TIMEOUT_MS env pair could diverge between hops). agentd ignores
+// a missing, malformed, or out-of-range value and keeps its code
+// defaults (25 MiB / 5 min).
+const (
+	UploadMaxBytesHeader  = "X-LLS-Upload-Max-Bytes"
+	UploadTimeoutMsHeader = "X-LLS-Upload-Timeout-Ms"
+	// UploadMaxBytesCeiling / UploadTimeoutMsCeiling bound what agentd
+	// accepts from the headers; they equal the settings schema maxima
+	// (pkg/settings/schema.go uploads.*), so any value the admin can
+	// save is honored and nothing larger is.
+	UploadMaxBytesCeiling  = int64(1 << 30)
+	UploadTimeoutMsCeiling = int64(3600000)
+	// UploadTimeoutMsFloor is the smallest accepted timeout (1 s), the
+	// settings schema minimum.
+	UploadTimeoutMsFloor = int64(1000)
+)
+
 // Ports and network constants shared between agentd and the controller.
 const (
 	// AgentPort is the HARNESS port: opencode serve listens here on

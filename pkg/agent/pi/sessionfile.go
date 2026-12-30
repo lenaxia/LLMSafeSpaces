@@ -101,6 +101,36 @@ func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 	}
 }
 
+// scanFirstUserText is the bounded title read GetSession's fallback
+// rides (tsk-spurious-wagon-types review r0): the first user message's
+// text (80 runes, as firstUserText), stopping at that line. Unlike
+// scanSessionFile it keeps no entries, so a post-send title fetch costs
+// O(lines up to the first prompt) on a growing file, not a full scan.
+// It reads file order, not the active branch: the two agree unless the
+// session was re-branched above its opening prompt (a fallback title
+// names the session's opening ask either way). "" when none is found.
+func scanFirstUserText(r io.Reader) string {
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, err := readJSONLLine(br)
+		if len(line) > 0 {
+			var e struct {
+				Type    string          `json:"type"`
+				Message *piAgentMessage `json:"message"`
+			}
+			if jerr := json.Unmarshal(line, &e); jerr == nil && e.Type == "message" &&
+				e.Message != nil && e.Message.Role == "user" {
+				if text := e.Message.textContent(); text != "" {
+					return truncateRunes(text, 80)
+				}
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
+}
+
 // readJSONLLine reads one LF-terminated record, stripping an optional
 // preceding CR (json.md framing: split ONLY on LF — a bufio.Scanner
 // would also honor Unicode separators as boundaries and caps lines at

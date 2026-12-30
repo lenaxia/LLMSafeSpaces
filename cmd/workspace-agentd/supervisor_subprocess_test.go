@@ -656,3 +656,59 @@ func TestParseStatPPID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.Getppid(), ppid, "procPPID must return the test binary's real parent")
 }
+
+// TestSupervisorSubprocess_NoTempDirResidue is the residue pin from the
+// #2064-leak fix review: run a real supervisor-subprocess spawn (which
+// re-execs this test binary with GO_TEST_SUPERVISOR=1, TestMain's
+// board-advances dir creation now skipped) plus a pullEnvFor call (its
+// own t.Cleanup), then assert neither leaves a stray
+// agentd-2064-advances-* or spawn-pull-rt-* dir behind in TMPDIR, once
+// every t.Cleanup this test registered (and the ones
+// startSupervisorSubprocessEnv/pullEnvFor register on our behalf) has
+// actually run.
+//
+// t.Cleanup fires LIFO after the test function returns, so the
+// before/after comparison can't be two plain statements in the test
+// body -- "after" would be measured before pullEnvFor's own Cleanup
+// fires. Register this pin's own measurement as a t.Cleanup registered
+// FIRST (so it runs LAST, after every cleanup the helpers below
+// register) instead.
+//
+// The baseline ("before") legitimately includes the top-level test
+// PROCESS's own board-advances dir (TestMain, GO_TEST_SUPERVISOR unset
+// for this, the parent, process) -- that one dir is real, intended,
+// and is cleaned at the very end of this whole TestMain, not by this
+// test. The pin only needs the count to return to that same baseline,
+// not to zero.
+func TestSupervisorSubprocess_NoTempDirResidue(t *testing.T) {
+	tmpDir := os.TempDir()
+	before := residueCount(t, tmpDir)
+	t.Cleanup(func() {
+		after := residueCount(t, tmpDir)
+		require.Equal(t, before, after,
+			"a supervisor-subprocess spawn (+pullEnvFor) must leave zero agentd-2064-advances-* "+
+				"or spawn-pull-rt-* residue in TMPDIR once this test's own cleanups have run; "+
+				"before=%d after=%d", before, after)
+	})
+
+	port := freeTCPPort(t)
+	muxAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	sp := startSupervisorSubprocessEnv(t, pullEnvFor(t, muxAddr)...)
+	_ = sp
+}
+
+// residueCount counts agentd-2064-advances-* and spawn-pull-rt-*
+// entries directly under dir.
+func residueCount(t *testing.T, dir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "agentd-2064-advances-") || strings.HasPrefix(name, "spawn-pull-rt-") {
+			n++
+		}
+	}
+	return n
+}

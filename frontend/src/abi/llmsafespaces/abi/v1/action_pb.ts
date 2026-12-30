@@ -11,8 +11,8 @@
 // @generated from file llmsafespaces/abi/v1/action.proto (package llmsafespaces.abi.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message as Message$1, ModelRef, Session } from "./contract_pb";
 import { file_llmsafespaces_abi_v1_contract } from "./contract_pb";
 import type { Message } from "@bufbuild/protobuf";
@@ -21,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file llmsafespaces/abi/v1/action.proto.
  */
 export const file_llmsafespaces_abi_v1_action: GenFile = /*@__PURE__*/
-  fileDesc("CiFsbG1zYWZlc3BhY2VzL2FiaS92MS9hY3Rpb24ucHJvdG8SFGxsbXNhZmVzcGFjZXMuYWJpLnYxIugECg1BY3Rpb25SZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSOgoJaW50ZXJydXB0GAIgASgLMiUubGxtc2FmZXNwYWNlcy5hYmkudjEuSW50ZXJydXB0QWN0aW9uSAASPwoMc3dpdGNoX21vZGVsGAMgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoTW9kZWxBY3Rpb25IABI/Cgxzd2l0Y2hfYWdlbnQYBCABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hBZ2VudEFjdGlvbkgAEkIKD2Fuc3dlcl9xdWVzdGlvbhgFIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkFuc3dlcklucHV0QWN0aW9uSAASNgoHY29tcGFjdBgGIAEoCzIjLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNvbXBhY3RBY3Rpb25IABJDCg5jcmVhdGVfc2Vzc2lvbhgHIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNyZWF0ZVNlc3Npb25BY3Rpb25IABIwCgRzZW5kGAggASgLMiAubGxtc2FmZXNwYWNlcy5hYmkudjEuU2VuZEFjdGlvbkgAEkMKDmRlbGV0ZV9zZXNzaW9uGAkgASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuRGVsZXRlU2Vzc2lvbkFjdGlvbkgAEkMKDnJlbmFtZV9zZXNzaW9uGAogASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuUmVuYW1lU2Vzc2lvbkFjdGlvbkgAQggKBmFjdGlvbiIRCg9JbnRlcnJ1cHRBY3Rpb24iQgoRU3dpdGNoTW9kZWxBY3Rpb24SLQoFbW9kZWwYASABKAsyHi5sbG1zYWZlc3BhY2VzLmFiaS52MS5Nb2RlbFJlZiIlChFTd2l0Y2hBZ2VudEFjdGlvbhIQCghhZ2VudF9pZBgBIAEoCSKjAQoRQW5zd2VySW5wdXRBY3Rpb24SEAoIaW5wdXRfaWQYASABKAkSEgoKb3B0aW9uX2lkcxgCIAMoCRIYCgtjdXN0b21fdGV4dBgDIAEoCUgAiAEBEhIKBXJlcGx5GAQgASgJSAGIAQESFAoHbWVzc2FnZRgFIAEoCUgCiAEBQg4KDF9jdXN0b21fdGV4dEIICgZfcmVwbHlCCgoIX21lc3NhZ2UiDwoNQ29tcGFjdEFjdGlvbiIkChNDcmVhdGVTZXNzaW9uQWN0aW9uEg0KBXRpdGxlGAEgASgJIkkKClNlbmRBY3Rpb24SDAoEdGV4dBgBIAEoCRItCgVtb2RlbBgCIAEoCzIeLmxsbXNhZmVzcGFjZXMuYWJpLnYxLk1vZGVsUmVmIhUKE0RlbGV0ZVNlc3Npb25BY3Rpb24iJAoTUmVuYW1lU2Vzc2lvbkFjdGlvbhINCgV0aXRsZRgBIAEoCSKPBQoMQWN0aW9uUmVzdWx0EhIKCnNlc3Npb25faWQYASABKAkSOgoJaW50ZXJydXB0GAIgASgLMiUubGxtc2FmZXNwYWNlcy5hYmkudjEuSW50ZXJydXB0UmVzdWx0SAASPwoMc3dpdGNoX21vZGVsGAMgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoTW9kZWxSZXN1bHRIABI/Cgxzd2l0Y2hfYWdlbnQYBCABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hBZ2VudFJlc3VsdEgAEkIKD2Fuc3dlcl9xdWVzdGlvbhgFIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkFuc3dlcklucHV0UmVzdWx0SAASNgoHY29tcGFjdBgGIAEoCzIjLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNvbXBhY3RSZXN1bHRIABJDCg5jcmVhdGVfc2Vzc2lvbhgIIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNyZWF0ZVNlc3Npb25SZXN1bHRIABIwCgRzZW5kGAkgASgLMiAubGxtc2FmZXNwYWNlcy5hYmkudjEuU2VuZFJlc3VsdEgAEkMKDmRlbGV0ZV9zZXNzaW9uGAogASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuRGVsZXRlU2Vzc2lvblJlc3VsdEgAEkMKDnJlbmFtZV9zZXNzaW9uGAsgASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuUmVuYW1lU2Vzc2lvblJlc3VsdEgAEhcKCmVmZmVjdF9zZXEYByABKARIAYgBAUIICgZyZXN1bHRCDQoLX2VmZmVjdF9zZXEiEQoPSW50ZXJydXB0UmVzdWx0IkIKEVN3aXRjaE1vZGVsUmVzdWx0Ei0KBW1vZGVsGAEgASgLMh4ubGxtc2FmZXNwYWNlcy5hYmkudjEuTW9kZWxSZWYiJQoRU3dpdGNoQWdlbnRSZXN1bHQSEAoIYWdlbnRfaWQYASABKAkiJQoRQW5zd2VySW5wdXRSZXN1bHQSEAoIaW5wdXRfaWQYASABKAkiDwoNQ29tcGFjdFJlc3VsdCJFChNDcmVhdGVTZXNzaW9uUmVzdWx0Ei4KB3Nlc3Npb24YASABKAsyHS5sbG1zYWZlc3BhY2VzLmFiaS52MS5TZXNzaW9uIjwKClNlbmRSZXN1bHQSLgoHbWVzc2FnZRgBIAEoCzIdLmxsbXNhZmVzcGFjZXMuYWJpLnYxLk1lc3NhZ2UiFQoTRGVsZXRlU2Vzc2lvblJlc3VsdCIVChNSZW5hbWVTZXNzaW9uUmVzdWx0QjFaL2dpdGh1Yi5jb20vbGVuYXhpYS9sbG1zYWZlc3BhY2VzL3BrZy9hYmkvdjE7YWJpYgZwcm90bzM", [file_llmsafespaces_abi_v1_contract]);
+  fileDesc("CiFsbG1zYWZlc3BhY2VzL2FiaS92MS9hY3Rpb24ucHJvdG8SFGxsbXNhZmVzcGFjZXMuYWJpLnYxIugECg1BY3Rpb25SZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSOgoJaW50ZXJydXB0GAIgASgLMiUubGxtc2FmZXNwYWNlcy5hYmkudjEuSW50ZXJydXB0QWN0aW9uSAASPwoMc3dpdGNoX21vZGVsGAMgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoTW9kZWxBY3Rpb25IABI/Cgxzd2l0Y2hfYWdlbnQYBCABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hBZ2VudEFjdGlvbkgAEkIKD2Fuc3dlcl9xdWVzdGlvbhgFIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkFuc3dlcklucHV0QWN0aW9uSAASNgoHY29tcGFjdBgGIAEoCzIjLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNvbXBhY3RBY3Rpb25IABJDCg5jcmVhdGVfc2Vzc2lvbhgHIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNyZWF0ZVNlc3Npb25BY3Rpb25IABIwCgRzZW5kGAggASgLMiAubGxtc2FmZXNwYWNlcy5hYmkudjEuU2VuZEFjdGlvbkgAEkMKDmRlbGV0ZV9zZXNzaW9uGAkgASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuRGVsZXRlU2Vzc2lvbkFjdGlvbkgAEkMKDnJlbmFtZV9zZXNzaW9uGAogASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuUmVuYW1lU2Vzc2lvbkFjdGlvbkgAQggKBmFjdGlvbiKcAQoPSW50ZXJydXB0QWN0aW9uEjUKBnJlYXNvbhgBIAEoDjIlLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkludGVycnVwdFJlYXNvbhIYCgtpZl90dXJuX3NlcRgCIAEoA0gAiAEBEhgKC2lmX3JldmlzaW9uGAMgASgESAGIAQFCDgoMX2lmX3R1cm5fc2VxQg4KDF9pZl9yZXZpc2lvbiJCChFTd2l0Y2hNb2RlbEFjdGlvbhItCgVtb2RlbBgBIAEoCzIeLmxsbXNhZmVzcGFjZXMuYWJpLnYxLk1vZGVsUmVmIiUKEVN3aXRjaEFnZW50QWN0aW9uEhAKCGFnZW50X2lkGAEgASgJIqMBChFBbnN3ZXJJbnB1dEFjdGlvbhIQCghpbnB1dF9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJEhgKC2N1c3RvbV90ZXh0GAMgASgJSACIAQESEgoFcmVwbHkYBCABKAlIAYgBARIUCgdtZXNzYWdlGAUgASgJSAKIAQFCDgoMX2N1c3RvbV90ZXh0QggKBl9yZXBseUIKCghfbWVzc2FnZSIPCg1Db21wYWN0QWN0aW9uIiQKE0NyZWF0ZVNlc3Npb25BY3Rpb24SDQoFdGl0bGUYASABKAkiSQoKU2VuZEFjdGlvbhIMCgR0ZXh0GAEgASgJEi0KBW1vZGVsGAIgASgLMh4ubGxtc2FmZXNwYWNlcy5hYmkudjEuTW9kZWxSZWYiFQoTRGVsZXRlU2Vzc2lvbkFjdGlvbiIkChNSZW5hbWVTZXNzaW9uQWN0aW9uEg0KBXRpdGxlGAEgASgJIo8FCgxBY3Rpb25SZXN1bHQSEgoKc2Vzc2lvbl9pZBgBIAEoCRI6CglpbnRlcnJ1cHQYAiABKAsyJS5sbG1zYWZlc3BhY2VzLmFiaS52MS5JbnRlcnJ1cHRSZXN1bHRIABI/Cgxzd2l0Y2hfbW9kZWwYAyABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hNb2RlbFJlc3VsdEgAEj8KDHN3aXRjaF9hZ2VudBgEIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlN3aXRjaEFnZW50UmVzdWx0SAASQgoPYW5zd2VyX3F1ZXN0aW9uGAUgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuQW5zd2VySW5wdXRSZXN1bHRIABI2Cgdjb21wYWN0GAYgASgLMiMubGxtc2FmZXNwYWNlcy5hYmkudjEuQ29tcGFjdFJlc3VsdEgAEkMKDmNyZWF0ZV9zZXNzaW9uGAggASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuQ3JlYXRlU2Vzc2lvblJlc3VsdEgAEjAKBHNlbmQYCSABKAsyIC5sbG1zYWZlc3BhY2VzLmFiaS52MS5TZW5kUmVzdWx0SAASQwoOZGVsZXRlX3Nlc3Npb24YCiABKAsyKS5sbG1zYWZlc3BhY2VzLmFiaS52MS5EZWxldGVTZXNzaW9uUmVzdWx0SAASQwoOcmVuYW1lX3Nlc3Npb24YCyABKAsyKS5sbG1zYWZlc3BhY2VzLmFiaS52MS5SZW5hbWVTZXNzaW9uUmVzdWx0SAASFwoKZWZmZWN0X3NlcRgHIAEoBEgBiAEBQggKBnJlc3VsdEINCgtfZWZmZWN0X3NlcSIRCg9JbnRlcnJ1cHRSZXN1bHQiQgoRU3dpdGNoTW9kZWxSZXN1bHQSLQoFbW9kZWwYASABKAsyHi5sbG1zYWZlc3BhY2VzLmFiaS52MS5Nb2RlbFJlZiIlChFTd2l0Y2hBZ2VudFJlc3VsdBIQCghhZ2VudF9pZBgBIAEoCSIlChFBbnN3ZXJJbnB1dFJlc3VsdBIQCghpbnB1dF9pZBgBIAEoCSIPCg1Db21wYWN0UmVzdWx0IkUKE0NyZWF0ZVNlc3Npb25SZXN1bHQSLgoHc2Vzc2lvbhgBIAEoCzIdLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlNlc3Npb24iPAoKU2VuZFJlc3VsdBIuCgdtZXNzYWdlGAEgASgLMh0ubGxtc2FmZXNwYWNlcy5hYmkudjEuTWVzc2FnZSIVChNEZWxldGVTZXNzaW9uUmVzdWx0IhUKE1JlbmFtZVNlc3Npb25SZXN1bHQquAEKD0ludGVycnVwdFJlYXNvbhIgChxJTlRFUlJVUFRfUkVBU09OX1VOU1BFQ0lGSUVEEAASGQoVSU5URVJSVVBUX1JFQVNPTl9VU0VSEAESJwojSU5URVJSVVBUX1JFQVNPTl9TWVNURU1fU1RVQ0tfSU5QVVQQAhIjCh9JTlRFUlJVUFRfUkVBU09OX1NZU1RFTV9SRVNUQVJUEAMSGgoWSU5URVJSVVBUX1JFQVNPTl9BRE1JThAEQjFaL2dpdGh1Yi5jb20vbGVuYXhpYS9sbG1zYWZlc3BhY2VzL3BrZy9hYmkvdjE7YWJpYgZwcm90bzM", [file_llmsafespaces_abi_v1_contract]);
 
 /**
  * @generated from message llmsafespaces.abi.v1.ActionRequest
@@ -104,9 +104,38 @@ export const ActionRequestSchema: GenMessage<ActionRequest> = /*@__PURE__*/
  * mutates turn projection state only and NEVER entry states — admitted
  * rows survive an interrupt and drain after it.
  *
+ * Design 0081 §3A (server-authoritative abort): the authority checks the
+ * optional precondition ATOMICALLY with the interrupt and refuses it
+ * (FailedPrecondition, detail InterruptRefusal) when the requester's view
+ * is stale. An empty InterruptAction keeps the legacy unconditional
+ * semantics (reason UNSPECIFIED ≡ a user stop without a precondition).
+ *
  * @generated from message llmsafespaces.abi.v1.InterruptAction
  */
 export type InterruptAction = Message<"llmsafespaces.abi.v1.InterruptAction"> & {
+  /**
+   * @generated from field: llmsafespaces.abi.v1.InterruptReason reason = 1;
+   */
+  reason: InterruptReason;
+
+  /**
+   * if_turn_seq: the session turn the requester saw in flight
+   * (SessionSnapshot.turn_seq). The interrupt executes only while that
+   * SAME turn is in flight — a stop aimed at a turn that already ended
+   * never kills the next one.
+   *
+   * @generated from field: optional int64 if_turn_seq = 2;
+   */
+  ifTurnSeq?: bigint | undefined;
+
+  /**
+   * if_revision: the session revision the requester observed
+   * (SessionSnapshot.revision). Required for SYSTEM_STUCK_INPUT, which
+   * executes only when nothing touched the session since.
+   *
+   * @generated from field: optional uint64 if_revision = 3;
+   */
+  ifRevision?: bigint | undefined;
 };
 
 /**
@@ -515,4 +544,45 @@ export type RenameSessionResult = Message<"llmsafespaces.abi.v1.RenameSessionRes
  */
 export const RenameSessionResultSchema: GenMessage<RenameSessionResult> = /*@__PURE__*/
   messageDesc(file_llmsafespaces_abi_v1_action, 19);
+
+/**
+ * InterruptReason says who asked and why — recorded on the interrupt
+ * ledger so the turn's outcome is stamped aborted vs aborted_system.
+ *
+ * @generated from enum llmsafespaces.abi.v1.InterruptReason
+ */
+export enum InterruptReason {
+  /**
+   * @generated from enum value: INTERRUPT_REASON_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: INTERRUPT_REASON_USER = 1;
+   */
+  USER = 1,
+
+  /**
+   * agentd's own lost-input reaper only; refused from any client.
+   *
+   * @generated from enum value: INTERRUPT_REASON_SYSTEM_STUCK_INPUT = 2;
+   */
+  SYSTEM_STUCK_INPUT = 2,
+
+  /**
+   * @generated from enum value: INTERRUPT_REASON_SYSTEM_RESTART = 3;
+   */
+  SYSTEM_RESTART = 3,
+
+  /**
+   * @generated from enum value: INTERRUPT_REASON_ADMIN = 4;
+   */
+  ADMIN = 4,
+}
+
+/**
+ * Describes the enum llmsafespaces.abi.v1.InterruptReason.
+ */
+export const InterruptReasonSchema: GenEnum<InterruptReason> = /*@__PURE__*/
+  enumDesc(file_llmsafespaces_abi_v1_action, 0);
 

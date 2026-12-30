@@ -19,6 +19,10 @@ interface Props {
 }
 
 const SCROLL_THRESHOLD = 60;
+// "Load earlier messages" is offered only when the reader is at (or within
+// this many px of) the top of the loaded history. A list too short to
+// scroll counts as at-top.
+const TOP_THRESHOLD = 8;
 const CLOCK_SKEW_BUFFER_MS = 1000;
 
 const MemoizedBubble = memo(MessageBubble);
@@ -28,6 +32,12 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
+  // Whether the viewport is at the top of the loaded history. Gates the
+  // "Load earlier messages" affordance: it is shown only when the reader
+  // has scrolled all the way up AND older pages exist. Initial `true` is
+  // corrected in a layout effect before first paint (long histories snap
+  // to the bottom on mount → false).
+  const [atTop, setAtTop] = useState(true);
   const stickToBottom = useRef(true);
   // #1720 R4: our own programmatic scroll assignments fire `scroll`
   // events just like user scrolls do. This guard marks them so the
@@ -130,6 +140,35 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
     };
   }, [checkIfAtBottom, hasScrollContainer]);
 
+  // Recompute `atTop` from the live scroll geometry. Unlike
+  // checkIfAtBottom this deliberately does NOT skip programmatic scrolls:
+  // a snap-to-bottom or a prepend re-anchor moves the viewport away from
+  // the top and must hide the affordance just the same.
+  const updateAtTop = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const next = el.scrollHeight <= el.clientHeight || el.scrollTop <= TOP_THRESHOLD;
+    setAtTop((prev) => (prev === next ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.addEventListener("scroll", updateAtTop, { passive: true });
+    // Resize of the viewport or of the content (streaming growth, images,
+    // window resize) can turn a short list scrollable or vice versa.
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => updateAtTop());
+      ro.observe(el);
+      if (el.firstElementChild) ro.observe(el.firstElementChild);
+    }
+    return () => {
+      el.removeEventListener("scroll", updateAtTop);
+      ro?.disconnect();
+    };
+  }, [updateAtTop, hasScrollContainer]);
+
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) setProgrammaticScrollTop(el, el.scrollHeight);
@@ -196,6 +235,13 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length, hasTrailingPrompts]);
 
+  const hasStreamingBubble = streamingBubble != null;
+  // Content changes (and the history-availability flip) recompute `atTop`
+  // AFTER the snap/anchor effect above has settled scrollTop, before paint.
+  useLayoutEffect(() => {
+    updateAtTop();
+  }, [updateAtTop, messages.length, hasTrailingPrompts, hasOlderMessages, loadingOlder, hasScrollContainer, hasStreamingBubble]);
+
   useEffect(() => {
     // #1720 R2/R3: a stream starting continues an armed tail but NEVER
     // re-arms a disarmed one — the user's free scroll persists until
@@ -259,13 +305,20 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
       >
         <div className="flex flex-col gap-2 p-2">
           {hasOlderMessages && (
+            // Fixed-height slot, reserved whenever older history exists, so
+            // that showing/hiding the affordance never changes the content
+            // height. A height change at the top would shift the transcript
+            // under the reader (and, with browser scroll anchoring, could
+            // push scrollTop across TOP_THRESHOLD and flicker the bar). The
+            // slot is empty unless the reader is at the top (or a load the
+            // reader started is in flight — spinner state is unchanged).
             <div
               data-testid="load-earlier-anchor"
-              className="sticky top-0 z-10 flex justify-center py-3 bg-background/80 backdrop-blur-sm"
+              className="flex h-14 shrink-0 items-center justify-center"
             >
               {loadingOlder ? (
                 <Spinner size="sm" />
-              ) : (
+              ) : atTop ? (
                 <button
                   onClick={onLoadEarlier}
                   aria-label="Load earlier messages"
@@ -273,7 +326,7 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
                 >
                   Load earlier messages
                 </button>
-              )}
+              ) : null}
             </div>
           )}
 

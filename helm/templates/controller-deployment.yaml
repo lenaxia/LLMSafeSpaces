@@ -94,20 +94,24 @@ spec:
             {{- else if not (eq (.Values.rbac.scope | default "namespace") "cluster") }}
             - --watch-namespaces={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- end }}
+            {{- with include "llmsafespaces.controller.secretNamespaces" . }}
+            {{- /* rbac.scope=cluster + relay-only (design 0058 §4.3): the
+                   non-Secret informers stay cluster-wide (#469); the Secret
+                   informer is confined to the namespaces the namespaced
+                   Roles grant (see the helper). */}}
+            - --secret-namespaces={{ . }}
+            {{- end }}
             - --max-concurrent-reconciles={{ .Values.controller.maxConcurrentReconciles | default 4 }}
+            {{- /* 2026-12-27 57d76dfa: the controller publishes its harness
+                   buildability verdicts (ConfigMap
+                   llmsafespaces-controller-harnesses) in the workspace
+                   namespace, where the API reads them. */}}
+            - --workspace-namespace={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- if and .Values.controller.workspaceTerminationGraceSeconds (ne (int .Values.controller.workspaceTerminationGraceSeconds) 0) }}
             - --workspace-termination-grace-seconds={{ .Values.controller.workspaceTerminationGraceSeconds }}
             {{- end }}
-            {{- /* #2420 — the build-cache tmpfs ceiling dial. Empty (the
-                   default) wires NOTHING: the controller's built-in
-                   derived ceiling (8Gi) stands, zero behavior change for
-                   untouched installs. A set value must reach the
-                   controller argv — the documented lever is dead if the
-                   value never renders (the #2402 r1 silent-no-op-knob
-                   class, pinned by TestPin_BC_BuildCacheChartSurface).
-                */ -}}
-            {{- with .Values.controller.workspaceBuildCacheSizeLimit }}
-            - --workspace-build-cache-size-limit={{ . }}
+            {{- if .Values.controller.idleSuspendMaxDeferral }}
+            - --idle-suspend-max-deferral={{ .Values.controller.idleSuspendMaxDeferral }}
             {{- end }}
             {{- /* G2 — workspace admission allow-lists. The controller's
                    ValidatingWebhook reads these to gate Spec.Runtime
@@ -118,7 +122,19 @@ spec:
             {{- with .Values.webhooks.allowedImageRegistries }}
             - --allowed-image-registries={{ join "," . }}
             {{- end }}
-            {{- with .Values.webhooks.allowedStorageClassNames }}
+            {{- /* Settings audit S5 / F9: a Helm-pinned
+                   workspace.defaultStorageClass is cluster policy. When the
+                   allow-list is unset it defaults to the pin; an explicit
+                   list that omits the pin would deny every pinned create,
+                   so the render fails loud instead. */ -}}
+            {{- $allowedSC := .Values.webhooks.allowedStorageClassNames | default list }}
+            {{- $pinSC := .Values.workspace.defaultStorageClass | default "" }}
+            {{- if and $pinSC (not $allowedSC) }}
+            {{- $allowedSC = list $pinSC }}
+            {{- else if and $pinSC (not (has $pinSC $allowedSC)) }}
+            {{- fail (printf "webhooks.allowedStorageClassNames %v must include the pinned workspace.defaultStorageClass %q (or leave it unset to default to the pin)" $allowedSC $pinSC) }}
+            {{- end }}
+            {{- with $allowedSC }}
             - --allowed-storage-class-names={{ join "," . }}
             {{- end }}
             {{- if hasKey .Values.webhooks "maxWorkspaceStorageGi" }}
@@ -235,6 +251,17 @@ spec:
             {{- if .Values.controller.workspaceEventbusPasswordSecret }}
             {{- fail "controller.workspaceEventbusPasswordSecret requires controller.workspaceEventbusAddr" }}
             {{- end }}
+            {{- end }}
+            {{- /* S8 (settings audit F23, 05 §4 X9 / §6 #4): board.presenceV2
+                    is ONE switch with two halves. The API (engine half)
+                    reads LLMSAFESPACES_BOARD_PRESENCEV2 from its own env
+                    (api-deployment.yaml); this flag makes the controller
+                    inject the same env into every workspace pod's agentd
+                    (the emitter half). Rendered only when OFF — the
+                    controller default is ON, so default pod specs are
+                    unchanged. */}}
+            {{- if not (dig "presenceV2" true .Values.board) }}
+            - --board-presence-v2=false
             {{- end }}
             {{- /* #1332: the PUBLIC API origin for user-facing dev-preview
                     URLs (LLMSAFESPACE_API_PUBLIC_URL on workspace pods).

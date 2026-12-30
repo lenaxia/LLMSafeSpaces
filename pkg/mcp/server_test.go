@@ -110,6 +110,18 @@ func (m *MockAPIClient) GetBedrockStatus(ctx context.Context) (*BedrockStatusRes
 	return args.Get(0).(*BedrockStatusResp), args.Error(1)
 }
 
+func (m *MockAPIClient) ListHarnesses(ctx context.Context) (*HarnessCatalogResp, error) {
+	args := m.Called(ctx)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*HarnessCatalogResp), args.Error(1)
+}
+
+func (m *MockAPIClient) SetEnabledHarnesses(ctx context.Context, enabled []string) error {
+	return m.Called(ctx, enabled).Error(0)
+}
+
 func (m *MockAPIClient) GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error) {
 	args := m.Called(ctx, orgID)
 	if args.Get(0) == nil {
