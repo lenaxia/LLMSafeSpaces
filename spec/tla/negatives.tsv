@@ -22,5 +22,11 @@ NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_OrphanWithoutProbe        SessionIndexReconcile  NoLiveOrphaned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError

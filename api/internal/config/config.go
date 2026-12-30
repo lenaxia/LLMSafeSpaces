@@ -459,6 +459,14 @@ type Config struct {
 		QuotaMaxWorkerSessions int `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap       int `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs int `mapstructure:"workerSessionGraceSeconds"`
+		// RoutineSessionCap / RoutineSessionGraceSecs (S8, the
+		// session anti-entropy root cause's G2): the preserved-routine
+		// retention cap per workspace (oldest preserved routine
+		// sessions hard-deleted past it) and its grace floor. These
+		// sessions ride this cap, not the top-level quota. <=0 falls
+		// back to the defaults (25 / 3600s) at the retainer.
+		RoutineSessionCap       int `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs int `mapstructure:"routineSessionGraceSeconds"`
 		// LeaseEventbus arms the API-side nudge-ladder publisher (design
 		// 0072 S4): the ladder's decisions (nudge/renewal/wedge/reclaim)
 		// publish onto the per-workspace event stream, where agentd's
@@ -1166,6 +1174,12 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS"); ok {
 		config.Board.WorkerSessionGraceSecs = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONCAP"); ok {
+		config.Board.RoutineSessionCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_ROUTINESESSIONGRACESECONDS"); ok {
+		config.Board.RoutineSessionGraceSecs = n
 	}
 	// Design 0072 S4: the API-side nudge-ladder event publisher. String
 	// knobs (an addr is a URL-or-host:port spelling, not an int); the

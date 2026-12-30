@@ -53,6 +53,15 @@ export interface SessionQuota {
   topLevelSessions: number;
   maxWorkerSessions: number;
   workerSessions: number;
+  /**
+   * S8: the classes the top-level count EXCLUDES, each against its own
+   * retention cap. Absent when the server does not wire the class census;
+   * a count is absent (with `degraded`) when it could not be read.
+   */
+  maxRetainedWorkerSessions?: number;
+  retainedWorkerSessions?: number;
+  maxRoutineSessions?: number;
+  routineSessions?: number;
   creationDisabled: boolean;
   /** A count seam failed — the counts are unreadable (never a silent 0). */
   degraded?: boolean;

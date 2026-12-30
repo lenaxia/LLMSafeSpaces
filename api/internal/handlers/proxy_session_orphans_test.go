@@ -363,7 +363,11 @@ func TestS5_FullSnapshot_OnlyTheHistoryRowsAreOrphaned(t *testing.T) {
 	}
 	sort.Strings(hist)
 	assert.Equal(t, hist, orphanedIDs(t, h, "ws-1"))
-	assert.Equal(t, 8+55, quota(t, h, "ws-1"), "S5 excludes only the 11; the 55 hex rows converge under S1")
+	// With S1 the 55 hex rows are reaped (the by-ID probe's sessionID-param
+	// 400 is a definitive miss on a history-less row), so the quota counts
+	// only the 8 live sessions; S5 itself excludes only the 11.
+	assert.Equal(t, 8, quota(t, h, "ws-1"), "S5 excludes the 11; the 55 hex rows converge under S1 (reaped)")
+	assert.Len(t, idx.rowsOf(context.Background(), "ws-1"), 8+11, "the hex rows are reaped, never orphaned")
 }
 
 // Criterion 3: a live session the harness LIST omits (#1452) is never

@@ -111,7 +111,8 @@ const (
 	sweepChain = "${{ " + cancelGuard + " && steps.helm-install.outcome == 'success' && steps.us70-suite.outcome == 'success' && steps.router-build.outcome == 'success' && steps.drill-shape.outcome == 'success' && steps.relay-drill.outcome == 'success' }}"
 )
 
-// armedStep names the five #1541-armed steps and the exact condition
+// armedStep names the #1541-armed steps (and the later self-contained
+// additions) and the exact condition
 // each must carry (the arming ladder: build/shape/us70 need the
 // install; the drill adds its two prerequisites; the sweep adds the
 // drill itself — sweeping a flag-off release would read the raw canary
@@ -146,6 +147,12 @@ var armedSteps = []struct {
 		"Run the M2/M4 migration-fallback e2e (design 0061 §10, #1548 AC1/AC4)", "m2-fallback", drillDone},
 	{"Run the migration-recovery + exit-85 + posture e2e (design 0061 §10/§11, closes",
 		"Run the migration-recovery + exit-85 + posture e2e (design 0061 §10/§11, closes #1546/#1548)", "", m2Chain},
+	// Coverage audit S4 (gap 3): the five failure journeys are
+	// self-contained (own mock, own users, own workspaces). They are
+	// armed on install success alone, so an unrelated earlier-row red
+	// cannot hide the user-visible failure surfaces they pin.
+	{"Run S4 failure journeys (J1 admission refused, J2 workspace limit, J3 OOM mid-turn, J4 provider 5xx/timeout, J5 cross-user 403)",
+		"Run S4 failure journeys (J1 admission refused, J2 workspace limit, J3 OOM mid-turn, J4 provider 5xx/timeout, J5 cross-user 403)", "s4-journeys", installOK},
 }
 
 // Pin (a): every armed step carries its EXACT condition (string-exact —
@@ -179,7 +186,7 @@ func TestUS72LaneHardening_ArmedConditionsExact(t *testing.T) {
 	require.Equal(t, "helm-install", install.ID)
 }
 
-// Pin (b): the armed set is EXACTLY the five steps — no other step may
+// Pin (b): the armed set is EXACTLY the armedSteps set — no other step may
 // silently gain a cancel-guard arming (scope creep changes unrelated
 // lanes' skip semantics) and none of the five may lose theirs.
 func TestUS72LaneHardening_ArmedSetIsExact(t *testing.T) {
@@ -195,7 +202,7 @@ func TestUS72LaneHardening_ArmedSetIsExact(t *testing.T) {
 		}
 	}
 	require.Equal(t, want, got,
-		"exactly the five #1541-armed steps may carry the cancel-guard arming — extra armed steps change other lanes' failure semantics; missing ones re-hostage the epic-72 evidence lane")
+		"exactly the armedSteps set may carry the cancel-guard arming — extra armed steps change other lanes' failure semantics; missing ones re-hostage the epic-72 evidence lane")
 }
 
 // Pin (d): each armed step's parsed-name prefix must belong to the

@@ -303,9 +303,37 @@ func (h *ProxyHandler) ReconcileSessionIndex(ctx context.Context, workspaceID st
 // context.Background() bounded by a 15s timeout: the pass benefits
 // future requests, not this one, and must survive client disconnect.
 func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	h.runSessionIndexPass(context.Background(), workspaceID, reconcilePassTimeout)
+}
 
+// reconcilePassTimeout bounds a background (sidebar or tick) pass.
+const reconcilePassTimeout = 15 * time.Second
+
+// reconcilePassLockTTL bounds a crashed pass holder's lock: longer
+// than any pass's own deadline, so a live holder never loses it.
+const reconcilePassLockTTL = 2 * reconcileCadence
+
+// runSessionIndexPass runs ONE convergence pass under the workspace's
+// pass lock (S2: the cadence claim rate-limits the sidebar and the
+// tick; the lock is what keeps the creation gate's out-of-window pass
+// from racing them on the miss counters). Reports whether the pass ran
+// (false: another pass holds the lock).
+func (h *ProxyHandler) runSessionIndexPass(parent context.Context, workspaceID string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	release, ok := h.state().AcquireReconcilePass(ctx, workspaceID, reconcilePassLockTTL)
+	if !ok {
+		sessionindex.ReconcileOutcome("pass_skipped_in_flight")
+		return false
+	}
+	defer release()
+	h.reconcileSessionIndexLocked(ctx, workspaceID)
+	return true
+}
+
+// reconcileSessionIndexLocked is the pass body; the caller holds the
+// workspace's pass lock.
+func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspaceID string) {
 	// S4: hard-clean tombstoned rows first. A tombstone is a definitive
 	// "gone" (harness ids are never reused), so no probe is spent and the
 	// history guard does not apply: a writer that raced the delete's
@@ -637,15 +665,17 @@ func (h *ProxyHandler) rebuildMessageCounts(ctx context.Context, workspaceID str
 		h.logger.Warn("session reconcile: count rebuild cannot reach list-invisible count-zero rows (the #1452 gap; the listing serve-through owns its convergence)",
 			"workspaceID", workspaceID, "count", n, "sampleIDs", strings.Join(sample, ","))
 	}
-	if len(candidates) == 0 {
-		return
-	}
 	// #1880 direction 1 (r2): the pass-ran denominator — this pass's
 	// count leg executed with a live present-set. The issue's third
 	// skip class ("the pass not being scheduled for this workspace at
 	// all") was invisible: sidebar traffic with no count_pass_ran
-	// names it from metrics alone.
+	// names it from metrics alone. S2: counted BEFORE the
+	// no-candidates return, so a ghost-only workspace (no present row
+	// to walk) still records its pass — once per ticked pass.
 	sessionindex.ReconcileOutcome("count_pass_ran")
+	if len(candidates) == 0 {
+		return
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i].LastMessageAt, candidates[j].LastMessageAt
 		if a == nil {

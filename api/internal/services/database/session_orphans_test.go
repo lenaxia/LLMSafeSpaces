@@ -23,7 +23,7 @@ import (
 func TestCountTopLevelSessions_ExcludesOrphanedRows(t *testing.T) {
 	svc, mock, cleanup := setupMockDB(t)
 	defer cleanup()
-	mock.ExpectQuery(`parent_session_id IS NULL\s+AND deleted_at IS NULL\s+AND orphaned_at IS NULL`).
+	mock.ExpectQuery(`si.parent_session_id IS NULL\s+AND si.deleted_at IS NULL\s+AND si.orphaned_at IS NULL`).
 		WithArgs("ws-1").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(8))
 	n, err := svc.CountTopLevelSessions(context.Background(), "ws-1")
