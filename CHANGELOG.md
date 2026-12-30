@@ -84,6 +84,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session index, ghosts converge without the sidebar** (session anti-entropy
+  S2, tsk-ember-nutmeg-covers): the convergence pass used to run only from the
+  sidebar's `GET /sessions`, so a workspace nobody viewed never reaped its
+  ghosts and the top-level quota stayed full of them. The API now runs the
+  pass on a per-workspace 30 s background tick for every Active workspace,
+  under the same cross-replica cadence claim the sidebar uses. At the
+  top-level cap, `POST /sessions/new` first runs one bounded (5 s) synchronous
+  pass and recounts, so a cap that only ghosts fill no longer refuses. Every
+  trigger holds a per-workspace pass lock, so the miss counters keep a single
+  writer. The miss threshold and the by-ID probe are unchanged.
+  `count_pass_ran` is now recorded for every pass whose harness list
+  succeeded, including ghost-only workspaces, and the new outcomes
+  `pass_tick`, `pass_gate` and `pass_skipped_in_flight` name the trigger.
 - **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
   a reviewer's fail verdict on a project at `worker_slots` was refused by the
   bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
