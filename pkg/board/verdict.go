@@ -195,6 +195,14 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		return out
 	}
 	outcome, dup, err := (&eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "review_verdict", itemKind: "task", itemID: t.ID, actor: actor}).run(ctx, func(tx pgx.Tx) (map[string]any, error) {
+		// The pre-verdict row, locked (tsk-tonal-sitar-generates): a
+		// reviewer may hold an event-wait (ci_green on the PR under
+		// review), and the verdict is its answer — the wait must not
+		// outlive it on either outcome.
+		pre, perr := s.store.taskForUpdate(ctx, tx, t.ID)
+		if perr != nil {
+			return nil, perr
+		}
 		var res moveStageResult
 		var n nudge
 		var txErr error
@@ -207,6 +215,9 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		if txErr != nil {
 			var guard *GuardError
 			if errors.As(txErr, &guard) {
+				if cerr := clearVerdictWaitTx(ctx, tx, pre, actor, in.Verdict, false); cerr != nil {
+					return nil, cerr
+				}
 				// The refusal IS an outcome, not an error: the record
 				// persists, the task stays put, the chain shows why.
 				// tsk-salted-hurdle-covers: the record carries the reason
@@ -233,6 +244,9 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		v.Applied = true
 		v.Transition = res.ResultingStage // backlog, or failed at the review-round cap
 		pendingNudge = n
+		if cerr := clearVerdictWaitTx(ctx, tx, pre, actor, in.Verdict, true); cerr != nil {
+			return nil, cerr
+		}
 		return buildOutcome(true, v.Transition, res.ResultingStage), nil
 	})
 	if err != nil {
@@ -284,6 +298,31 @@ func unmetCriteria(t *Task) []int {
 		}
 	}
 	return out
+}
+
+// clearVerdictWaitTx ends a reviewer's event-wait at its verdict
+// (tsk-tonal-sitar-generates): the verdict IS the reviewer's answer to
+// whatever it waited on. An applied verdict's transition already
+// cleared the columns (updateStageTx / bounceTx); a REFUSED verdict
+// leaves the row in_review under the answered claim, so the wait is
+// cleared here — otherwise the event-wait hold would keep an answered
+// reviewer's claim alive up to EventWaitMax instead of letting the
+// reaper release it strike-free (verdict_refusal.go). Both outcomes
+// audit wait_cleared{cleared:verdict} for the broker's orphan trail.
+func clearVerdictWaitTx(ctx context.Context, tx pgx.Tx, pre *Task, actor Actor, verdict VerdictKind, applied bool) error {
+	if pre == nil || pre.WaitOn != WaitOnEvent {
+		return nil
+	}
+	if !applied {
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks SET wait_on=NULL, wait_reason=NULL, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND wait_on='event'`, pre.ID, pre.Stage); err != nil {
+			return err
+		}
+	}
+	_, err := recordEventTx(ctx, tx, pre.ProjectID, waitEventID(pre.ID, pre.ClaimToken, time.Now().UnixNano(), 0), "wait_cleared",
+		"task", pre.ID, actor, map[string]any{"task_id": pre.ID, "cleared": "verdict", "verdict": string(verdict), "applied": applied})
+	return err
 }
 
 // RenderVerdictChain renders the charter/message-shared iteration

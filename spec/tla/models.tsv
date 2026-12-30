@@ -22,8 +22,8 @@
 # Expected-violation configs (NEG_*.cfg) are NOT rows here: see spec/tla/negatives.tsv.
 #
 # model                     distinct  max_distinct  max_prunes  [module]
-MC_SprintBoard              480907    625000        660000
-MC_SprintBoardRequeue       82402     107000        65000   SprintBoard
+MC_SprintBoard              871579    1140000       930000
+MC_SprintBoardRequeue       106402    138000        84000   SprintBoard
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
 MC_FailureAccounting        4704      6100        500

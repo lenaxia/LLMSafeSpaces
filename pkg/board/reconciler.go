@@ -1973,24 +1973,36 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	pressureHeld := s.pressureHoldSnapshot(time.Now())
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
-			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind
+			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind,
+			-- tsk-tonal-sitar-generates: the reviewer's typed event-wait
+			-- (the rc1Reclaims scan's facts verbatim — the wait_declared
+			-- row is the clock, expiry judged in this now() domain, a
+			-- missing declaration is EXPIRED).
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$1::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
-		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`)
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
+		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`,
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return out, err
 	}
-	type lapseVictim struct {
-		id, project, episode string
-		failures             int32
-		shortID, assignee    string
-		ws                   string
-		kind                 string
-	}
-	var lapses []lapseVictim
+	var lapses []reviewLapseVictim
 	for rows.Next() {
-		var v lapseVictim
-		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind); err != nil {
+		var v reviewLapseVictim
+		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -2070,6 +2082,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				persona = s.stagePersona(ctx, p, StageInReview)
 			}
 		}
+		// tsk-tonal-sitar-generates: a reviewer's ACTIVE event-wait (it
+		// declared board_wait{waitOn:event} on the PR's CI) is held — the
+		// implementer arm's applyEventWaitHold twin, after the freeze and
+		// the backpressure hold (the same composition order). Past
+		// EventWaitMax the wait expires and the lapse below RELEASES the
+		// claim (reviewerWaitExpiredTx's audit rides its transaction).
+		// A removed persona config still converges below (the mechanism
+		// left — no wait holds a claim it no longer owns).
+		if persona != nil && v.eventWait && !v.waitExpired {
+			held, err := s.holdReviewerEventWait(ctx, v)
+			if err != nil {
+				return out, err
+			}
+			if held {
+				out.applied++
+			}
+			continue
+		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
 			return out, err
@@ -2097,6 +2127,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				return out, err
 			}
 			pending := []Event{evt}
+			wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+			if werr != nil {
+				_ = tx.Rollback(ctx)
+				return out, werr
+			}
+			pending = append(pending, wevts...)
 			// S8: the config-removal lapse ends the reviewer's claim too
 			// — the deposed persona session is aborted post-commit.
 			d, aevt, ok, derr := s.deposeTx(ctx, tx, v.project, v.id, v.episode, v.assignee,
@@ -2185,6 +2221,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			return out, err
 		}
 		pending := []Event{evt}
+		wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+		if werr != nil {
+			_ = tx.Rollback(ctx)
+			return out, werr
+		}
+		pending = append(pending, wevts...)
 		// S8: the persona lapse is the in_review twin of RC1's reclaim —
 		// the deposed reviewer session is aborted post-commit, its
 		// deposal audit-logged beside the lapse.
