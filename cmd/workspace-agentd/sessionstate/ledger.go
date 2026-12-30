@@ -15,6 +15,7 @@ import (
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 	"go.uber.org/zap"
 )
 
@@ -132,7 +133,7 @@ type deliveryLedger struct {
 }
 
 func openDeliveryLedger(path string) (*deliveryLedger, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
 		return nil, fmt.Errorf("sessionstate ledger: dir: %w", err)
 	}
 	l := &deliveryLedger{
@@ -152,7 +153,7 @@ func openDeliveryLedger(path string) (*deliveryLedger, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract (uid-isolated)
+	f, err := sharedmode.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND) // sharedmode rule: the other mode's uid must append after a flip
 	if err != nil {
 		return nil, fmt.Errorf("sessionstate ledger: open: %w", err)
 	}
@@ -594,7 +595,7 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	tmp := l.path + ".compact"
 	// O_APPEND: the handle outlives the swap — after the rename it
 	// becomes l.file (see below), and every later mutation must append.
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return err
 	}

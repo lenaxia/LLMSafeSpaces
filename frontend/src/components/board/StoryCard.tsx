@@ -9,7 +9,7 @@ import { KebabMenu, type KebabMenuItem } from "../ui/KebabMenu";
 import { Link2, Play, AlertTriangle, Info } from "lucide-react";
 import { cn } from "../../lib/utils";
 import type { BoardTask } from "../../api/board";
-import { STAGE_LABELS, PENDING_ORIGIN_LABELS, prAnchorOf, BOARD_GUARD_MESSAGES, type BoardStage } from "../../lib/boardRules";
+import { STAGE_LABELS, PENDING_ORIGIN_LABELS, prAnchorOf, BOARD_GUARD_MESSAGES, BOARD_WAITING_GATE_LABELS, type BoardStage } from "../../lib/boardRules";
 
 /**
  * The attempts-cap preview threshold — the R6 platform knob's DOCUMENTED
@@ -183,8 +183,22 @@ export function StoryCard({ task, projectTasks, pending, refused, dimmed, highli
           </Badge>
         )}
         {task.waiting_on === "concurrency_limit" && (
-          <Badge variant="muted" className="px-1.5 py-0 text-[10px]" title="Ready but the per-user/global concurrency cap is saturated (#1747)">
+          <Badge
+            variant="muted"
+            className="px-1.5 py-0 text-[10px]"
+            title={task.waiting_detail ?? "Ready but the per-user/global concurrency cap is saturated (#1747)"}
+          >
             waiting: concurrency
+          </Badge>
+        )}
+        {task.waiting_on && BOARD_WAITING_GATE_LABELS[task.waiting_on] && (
+          <Badge
+            variant="muted"
+            className="px-1.5 py-0 text-[10px]"
+            data-testid={`waiting-gate-badge-${task.short_id}`}
+            title={task.waiting_detail ?? BOARD_WAITING_GATE_LABELS[task.waiting_on]}
+          >
+            {BOARD_WAITING_GATE_LABELS[task.waiting_on]}
           </Badge>
         )}
         {/* 2026-12-27: the memory guard / backpressure deferral — the row
