@@ -1753,6 +1753,15 @@ earlier cross-reference (§13) still points at the same item.
    1. the eviction victim predicate is the fleet form of `seatHeldWhere` (MF-C);
    2. the #1966 retainer (`board_worker_retention.go:4-30`) skips sessions referenced by any claim
       row;
+      **Implemented (2026-12-30, tsk-thematic-cathedral-squeals):** the retainer never deletes a
+      session that a non-terminal task (stage not `done`/`failed`) names as `assignee_session`
+      or `implementer_session`, in raw-id or phrase form, whatever its age. The listing carries
+      the signal (`WorkerSessionRow.ClaimReferenced`) and the pre-delete re-verification
+      (`IsWorkerSession`) refuses it too. A shielded session still counts toward the cap. Pinned
+      by `TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession` (PG, 55 sessions
+      past a cap of 50). The same change makes the phantom reap and the chain check hold an
+      active declared event-wait even once its session is gone, bounded by EventWaitMax;
+
    3. a per-workspace `parked_sessions` gauge, plus an optional soft bound of 2 × WorkerCap claim
       rows on pi workspaces.
 9. **Coupling parks. DECIDED (owner, 2026-12-30): keep `slots.go` ruling (a): coupling parks release their seat.**

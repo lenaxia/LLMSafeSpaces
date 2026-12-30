@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A claim waiting on CI could be struck as a phantom after its session
+  was pruned** (tsk-thematic-cathedral-squeals). The worker-session
+  retainer (cap 50 per workspace, 1h grace) could hard-delete the session
+  of a reviewer or worker idling on a declared event-wait, and the
+  phantom reap then struck the live claim. The retainer now never deletes
+  a session that a non-terminal task names (design 0082 §12 Q8 condition
+  2). The phantom reap and the chain check both hold a claim whose
+  event-wait is active (declared, younger than EventWaitMax), even once
+  its session is gone. Past the bound they reap it as before.
+
 ### Added
 
 - Real-binary IRSA credential-delivery leg

@@ -78,6 +78,22 @@
  *           FailVerdictNeverRefused, SlotSanity (over the gated claims)
  *           and BounceOvershootBounded (born-red: NEG_VerdictBounceGated
  *           / NEG_RefusedVerdictStrike).
+ *
+ * The 2026-12-30 phantom-reap-of-a-waiter class:
+ *
+ *   IC-PW   a reviewer idled on CI (a declared event-wait) past the #1966
+ *           worker retainer's 1h grace; the retainer hard-deleted its
+ *           session (and the session_index row), and the phantom reap -
+ *           which had no event-wait consult - struck the LIVE claim. The
+ *           phantom reap now holds a claim whose event-wait is active
+ *           (bounded by EventWaitMax), like the resume reconcile
+ *           (pkg/board/phantom_reap.go, activeEventWaitSQL). Pinned by
+ *           NoPhantomReapWhileWaitingOnEvent and PhantomReapAfterBound
+ *           (born-red: NEG_PhantomReapsEventWaiter /
+ *           NEG_PhantomHoldUnbounded). The retainer's own fix (never
+ *           delete a session a live claim names) is below this model's
+ *           grain: sessGone is the environment's verdict, whatever
+ *           deleted the session.
  ***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -94,9 +110,13 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           BounceSlotExempt, \* the fail-verdict bounce skips the slot gate
                             \* (FALSE = the pre-fix gated bounce:
                             \* NEG_VerdictBounceGated)
-          RefusedVerdictNoStrike \* the reaper ends an ANSWERED reviewer
+          RefusedVerdictNoStrike, \* the reaper ends an ANSWERED reviewer
                             \* claim without a strike (FALSE = the pre-fix
                             \* reaper: NEG_RefusedVerdictStrike)
+          \* --- the 2026-12-30 phantom-reap-of-a-waiter class (IC-PW) ----
+          PhantomWaitHold   \* the phantom reap honours an active event-wait
+                            \* (FALSE = the pre-fix reap, no wait_on consult:
+                            \* NEG_PhantomReapsEventWaiter)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -805,6 +825,41 @@ WaitExpire(s) == /\ ~suspended
                  /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
                                  nextToken, slotInUse, sessGone, suspended, suspByHeuristic, working, failures, answered >>
 
+\* --- the 2026-12-30 machinery: the phantom reap (IC-PW) -------------------
+
+\* THE PHANTOM REAP (pkg/board/phantom_reap.go): a LIVE (unlapsed) claim
+\* whose holder session no longer resolves (sessGone - here the session
+\* the #1966 retainer deleted, or a refresh-killed ghost) is reaped with a
+\* #1813 strike; the row stays in_progress and re-enters the pool through
+\* Reclaim. It skips a frozen workspace and a parked row (pending_input).
+\* THE FIX: an ACTIVE event-wait holds the claim - Sheltered(s), the same
+\* bounded shelter the ladder's hold uses (EventWaitMax via the
+\* wait_declared row). Past the bound it reaps as before.
+\* SCOPE: the model's event-waits live on implementer claims only
+\* (DeclareEventWait); production's predicate is stage-agnostic and holds a
+\* reviewer's declared wait the same way (pinned by the PG test
+\* TestPhantomReap_ActiveEventWaitHoldsGoneSession_ThenBoundReaps). The
+\* reviewer's ghost reap is ReviewerReap above. The resume reconcile's twin
+\* leg (the same hold when the session is gone) is pinned by
+\* TestResumeReconcile_ActiveEventWaitHoldsGoneSession_ThenBoundReaps;
+\* the model's Resume is the suspend-edge reap (see its scope note).
+PhantomReap(s) == /\ ~suspended
+                  /\ stage[s] = "in_progress"
+                  /\ ~IsNoClaim(claim[s])
+                  /\ claim[s].role = "implementer"
+                  /\ claim[s].expiry \geq now
+                  /\ sessGone[s]
+                  /\ ~escalated[s]
+                  /\ ~(PhantomWaitHold /\ Sheltered(s))
+                  /\ claim'     = [claim EXCEPT ![s] = NoClaim]
+                  /\ slotInUse' = slotInUse - 1
+                  /\ sessGone'  = [sessGone EXCEPT ![s] = FALSE]
+                  /\ working'   = [working EXCEPT ![s] = FALSE]
+                  /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
+                  /\ failures'  = [failures EXCEPT ![s] = @ + 1]
+                  /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now,
+                                  nextToken, suspended, suspByHeuristic, escalated, answered >>
+
 \* The owner answers the question (keep going): the flag clears, the
 \* claim untouched - the row re-enters the ladder at its next lapse.
 OwnerResolve(s) == /\ escalated[s]
@@ -832,6 +887,7 @@ Next == \/ EngineClaim
         \/ \E s \in Story : Wedge(s)
         \/ \E s \in Story : ReviewerReap(s)
         \/ \E s \in Story : EventFires(s) \/ StuckTurn(s) \/ WaitExpire(s) \/ OwnerResolve(s)
+        \/ \E s \in Story : PhantomReap(s)
         \/ Tick
         \/ RefreshKill
         \/ SuspendIdle
@@ -1097,6 +1153,35 @@ ValidFailNeverCostsAStrike ==
 \* (born-red NEG_RefusedVerdictStrike).
 RefusedVerdictNeverCostsAStrike ==
     [][ \A s \in Story : answered[s] # "none" => failures'[s] \leq failures[s] ]_vars
+
+\* --- the 2026-12-30 invariants (the phantom-reap-of-a-waiter class, IC-PW) -
+
+\* IC-PW1 (the incident): while a claim's event-wait is ACTIVE and the
+\* engine is awake, nothing clears the claim except the worker's own
+\* forward write, and nothing strikes it - however gone its session is.
+\* (The suspend-edge Resume reap is excluded by the awake antecedent: see
+\* its scope note.) Dropping the phantom reap's wait consult reddens this
+\* (born-red NEG_PhantomReapsEventWaiter: claim, declare, the session
+\* deleted, the phantom reap strikes the waiting claim).
+NoPhantomReapWhileWaitingOnEvent ==
+    [][ \A s \in Story :
+          (WaitActive(s) /\ ~suspended /\ ~IsNoClaim(claim[s])) =>
+            /\ failures'[s] \leq failures[s]
+            /\ (IsNoClaim(claim'[s]) => stage'[s] = "in_review") ]_vars
+
+\* IC-PW2 (the bound): the hold is wait-scoped - a live implementer claim
+\* whose session is gone and whose wait is not active (expired, or never
+\* declared) stays phantom-reapable. An unbounded hold reddens this
+\* (born-red NEG_PhantomHoldUnbounded).
+PhantomReapAfterBound == \A s \in Story :
+    (/\ ~suspended
+     /\ stage[s] = "in_progress"
+     /\ ~IsNoClaim(claim[s])
+     /\ claim[s].role = "implementer"
+     /\ claim[s].expiry \geq now
+     /\ sessGone[s]
+     /\ ~escalated[s]
+     /\ ~WaitActive(s)) => ENABLED PhantomReap(s)
 
 -----------------------------------------------------------------------------
 

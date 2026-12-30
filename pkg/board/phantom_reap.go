@@ -89,6 +89,16 @@ import (
 //     record-only contract; the reap composes after it: the episode's
 //     evidence is recorded AND the blockage ends in the same sweep
 //     instead of a lease lifetime later.
+//   - An ACTIVE event-wait holds the claim (2026-12-30): a worker or
+//     reviewer that declared board_wait{waitOn:event} and idles on CI
+//     is not a ghost even when its session no longer resolves (the
+//     #1966 retainer hard-deleted it past its 1h grace, and the
+//     session_index row went with it). The hold is the resume
+//     reconcile's, bounded the same way: wait_on='event' with a
+//     wait_declared row younger than EventWaitMax (activeEventWaitSQL,
+//     event_wait_hold.go). Past the bound, or once the wake's
+//     dead-subscriber verdict clears the wait, the claim is reaped as
+//     before.
 
 // phantomVictim is one scanned phantom claim (the arm's own row shape —
 // the sibling arms' unlocked-scan + guarded-write discipline).
@@ -108,6 +118,7 @@ type phantomVictim struct {
 func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 	grace := s.cfg.phantomReapGraceOrDefault()
 	fresh := s.cfg.presenceFreshnessOrDefault().Seconds()
+	bound := s.cfg.eventWaitMaxOrDefault().Seconds()
 	frozen := s.suspendSnapshot(ctx)
 	// The mint-age grace rides the CLAIM-MINT clock: last_progress_at is
 	// written by every mint site (the engine grant, the manual start, the
@@ -144,8 +155,9 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			       OR sp.session_id IN (SELECT si2.session_id FROM session_index si2
 			                            WHERE si2.workspace_id = p.target_workspace_id::text
 			                              AND lower(si2.short_id) = lower(t.assignee_session)))
-			  AND sp.published_at > now() - make_interval(secs=>$2::float8))`,
-		grace.Seconds(), fresh)
+			  AND sp.published_at > now() - make_interval(secs=>$2::float8))
+		  AND NOT `+activeEventWaitSQL("t", "$3"),
+		grace.Seconds(), fresh, bound)
 	if err != nil {
 		return 0, err
 	}
@@ -184,7 +196,8 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		// are NOT re-checked in the write — the scan→write sub-window
 		// is the sweep's own milliseconds, and a vouch landing there is
 		// the same boundary race the grace already tolerates at its
-		// edge.
+		// edge. The event-wait hold IS re-checked: a wait declared in the
+		// scan→write window must not be struck.
 		// RETURNING failure_count: the event, the LeaseEvent, and the
 		// WARN report the ROW's own post-write count — the gate's CASE
 		// decided under this same row lock (the audit channel never
@@ -212,8 +225,9 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
+			  AND NOT `+activeEventWaitSQL("tasks", "$5")+`
 			RETURNING failure_count`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered, bound).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {

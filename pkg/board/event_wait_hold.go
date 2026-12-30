@@ -59,20 +59,31 @@ package board
 //
 // WHAT THE HOLD DOES NOT SHELTER. Paused and identity-less rows keep
 // their ladderLapseReason path (the pause's documented lapse
-// accounting). The phantom reap (phantom_reap.go) runs outside the
-// ladder and does not consult wait_on. The resume reconcile
-// (resume_reconcile.go) DOES (2026-12-29): an event-waiting claim is
-// held while its assignee session still exists in the session index —
-// an event-waiter has no running process by design, live or after a pod
-// refresh, and the event wake resumes it by prompting the session — and
-// reaped once that session is gone. When the index row outlives the
-// harness session, the wake's provably-dead verdict (a session_index
-// miss or a harness not-found) clears the wait (dead_subscriber.go,
-// wait_cleared {cleared: subscriber_dead}) so the chain check reaps the
-// claim on its next sweep instead of this bound ending it. The
-// wait's exits are unchanged: any worker-anchored advance clears it
-// (stage.go), and the next lapse after a clear takes the ordinary
-// ladder.
+// accounting). The two live-lease reapers outside the ladder consult
+// the wait themselves:
+//
+//   - the resume reconcile (resume_reconcile.go, 2026-12-29) holds an
+//     event-waiting claim while its assignee session still exists in
+//     the session index (an event-waiter has no running process by
+//     design, live or after a pod refresh, and the event wake resumes it
+//     by prompting the session);
+//   - both it and the phantom reap (phantom_reap.go, 2026-12-30) hold a
+//     claim whose event-wait is ACTIVE — declared, with its
+//     wait_declared row younger than EventWaitMax (activeEventWaitSQL) —
+//     even when the session no longer resolves. The 2026-12-30 chain: a
+//     reviewer idled on CI past the #1966 retainer's 1h grace, the
+//     retainer deleted its session and the session_index row with it,
+//     and the phantom reap struck the live claim.
+//
+// An event-waiter whose session is gone is therefore released by the
+// first of: the wake's provably-dead verdict when the awaited event
+// fires (a session_index miss or a harness not-found clears the wait —
+// dead_subscriber.go, wait_cleared {cleared: subscriber_dead}), or the
+// wait aging past EventWaitMax; the next sweep's reapers then take it.
+// An undeclared or unmeasurable wait (no wait_declared row) is never
+// active. The wait's exits are unchanged: any worker-anchored advance
+// clears it (stage.go), and the next lapse after a clear takes the
+// ordinary ladder.
 //
 // COMPOSITION WITH THE #2573 PRESSURE HOLD (pressure_hold.go). The
 // pressure hold runs first: a pressured victim is renewed there and
@@ -119,6 +130,22 @@ var eventWaitHolds = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: EventWaitHoldsMetricName,
 	Help: "Lease-due victims carrying a typed event-wait (board_wait waitOn=event), by outcome: held (inside EventWaitMax — renewed in place, never laddered: no lapse, no sentinel, no wedge, no stuck_turn) or expired (past EventWaitMax — escalated to the owner question, claim held).",
 }, []string{"outcome"})
+
+// activeEventWaitSQL is the live-lease reapers' event-wait predicate over
+// the tasks row reference task (an alias, or "tasks" inside an UPDATE):
+// the row carries a typed event-wait AND its declaration's audit row
+// (wait_declared, minted in the same transaction as the wait_on write)
+// is younger than the bound bound by the float8 seconds placeholder
+// boundParam — the ladder scan's clock and bound (reconciler.go), judged
+// in the caller's now(). A missing declaration row is never active (an
+// unmeasurable wait is never an unbounded one).
+func activeEventWaitSQL(task, boundParam string) string {
+	return `(` + task + `.wait_on IS NOT DISTINCT FROM 'event' AND EXISTS (
+			SELECT 1 FROM board_events be
+			WHERE be.project_id = ` + task + `.project_id AND be.item_kind = 'task'
+			  AND be.item_id = ` + task + `.id AND be.action = 'wait_declared'
+			  AND be.created_at > now() - make_interval(secs=>` + boundParam + `::float8)))`
+}
 
 func (c EngineConfig) eventWaitMaxOrDefault() time.Duration {
 	if c.EventWaitMax <= 0 {

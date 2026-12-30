@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 474,765 distinct | 17 safety invariants + 10 transition-safety properties + 1 liveness property; 4 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`) that must keep failing |
+| `SprintBoard.tla` | 586,223 distinct | 18 safety invariants + 11 transition-safety properties + 1 liveness property; 6 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_Phantom*.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -27,6 +27,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBui
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapsEventWaiter.cfg SprintBoard            # EXPECTED to fail (also NEG_PhantomHoldUnbounded)
 java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
@@ -65,7 +66,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 474,765 | 620,000 | 660,000 |
+  | `MC_SprintBoard` | 586,223 | 760,000 | 660,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -440,6 +441,38 @@ Born-red, lane-enforced (`negatives.tsv`): `NEG_EventWaitNoHold`
 (`EventWaitHold = FALSE`) violates `NoEscalationWhileWaitingOnEvent`;
 `NEG_EventWaitUnbounded` (`EventWaitBounded = FALSE`) violates
 `EventWaitExpiryEscalates` (traces in the NEG table below).
+
+### The 2026-12-30 phantom-reap-of-a-waiter extension (IC-PW, tsk-thematic-cathedral-squeals)
+
+The incident chain: a reviewer idled on CI (a declared event-wait) past the
+#1966 worker retainer's 1h grace; the retainer hard-deleted its session (the
+oldest past the 50-per-workspace cap) and the session_index row with it; the
+phantom reap, which had no event-wait consult, struck the live claim. The
+model adds the phantom reap as its own action (`PhantomReap`: a live,
+unlapsed implementer claim whose session is gone is cleared with a strike,
+outside the suspension freeze and the owner park) holding a claim whose wait
+is `Sheltered` (active, bounded by `MaxWait`), gated by `PhantomWaitHold`.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `NoPhantomReapWhileWaitingOnEvent` | transition property | **IC-PW1** (the incident): while the wait is ACTIVE and the engine is awake, the claim is never struck and never cleared except by the worker's own forward write, however gone its session is |
+| `PhantomReapAfterBound` | invariant | **IC-PW2**: a live implementer claim whose session is gone and whose wait is not active (expired or undeclared) stays phantom-reapable — the hold ends at the bound |
+
+Born-red, lane-enforced: `NEG_PhantomReapsEventWaiter` (`PhantomWaitHold =
+FALSE`) violates `NoPhantomReapWhileWaitingOnEvent`; `NEG_PhantomHoldUnbounded`
+(`EventWaitBounded = FALSE`) violates `PhantomReapAfterBound`.
+
+Scope: the model's event-waits live on implementer claims (production's
+predicate is stage-agnostic; the reviewer leg is pinned by the PG test
+`TestPhantomReap_ActiveEventWaitHoldsGoneSession_ThenBoundReaps`). The
+resume reconcile's twin hold (an active declared wait holds even once the
+session is gone) is pinned by
+`TestResumeReconcile_ActiveEventWaitHoldsGoneSession_ThenBoundReaps`; the
+model's `Resume` remains the suspend-edge reap (its scope note). The
+retainer's claim shield (design 0082 §12 Q8 condition 2) is below the
+model's grain: `sessGone` is the environment's verdict, whatever deleted the
+session; it is pinned by
+`TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession`.
 
 ### The 2026-12-29 refused-verdict extension (IC-RV, tsk-salted-hurdle-covers)
 
@@ -1271,6 +1304,8 @@ property it pins).
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
+| `NEG_PhantomReapsEventWaiter` | `NoPhantomReapWhileWaitingOnEvent` | SprintBoard: `PhantomWaitHold = FALSE` — the pre-2026-12-30 phantom reap (no `wait_on` consult) | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: the waiting claim is cleared with a strike | a worker idling on a declared event-wait is not a ghost (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
+| `NEG_PhantomHoldUnbounded` | `PhantomReapAfterBound` | SprintBoard: `EventWaitBounded = FALSE` — the shelter ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick (the wait expired) → RefreshKill: a ghost claim with an expired wait and no phantom reap enabled | without the bound a dead holder behind a stale declaration would hold its claim forever |
 | `NEG_VerdictBounceGated` | `ValidFailNeverCostsAStrike` | SprintBoard: `BounceSlotExempt = FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-2026-12-29 gated bounce and strike-charging reaper | story 1 to done → EngineClaim(2) → ToReview(2) → EngineClaim(3) (the one slot full) → ReviewerClaim(2) → **FailRefused(2)** (the gated bounce, recorded applied=false) → **ReviewerReap(2)**: failures 0 → 1, the row still in_review, no new work | a fail-verdict bounce continues an admitted story (the ruling, `stage.go`'s bounce arm); a refused verdict is never billed to the story (`verdict_refusal.go`; tsk-dual-snorkel-covers) |
 | `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the bounce exempt) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
 | `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |

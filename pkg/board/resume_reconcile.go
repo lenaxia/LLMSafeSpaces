@@ -224,14 +224,23 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- outlives the harness session, the wake's provably-dead verdict
 		  -- clears wait_on (dead_subscriber.go), and the row then takes this
 		  -- arm's ordinary path on the next sweep.
+		  --
+		  -- THE ACTIVE-WAIT HOLD (2026-12-30, the phantom reap's twin): a
+		  -- DECLARED event-wait younger than EventWaitMax holds the claim
+		  -- even once the session is gone (the #1966 retainer deleted it
+		  -- past its 1h grace while the holder idled on CI). The phantom
+		  -- reap holds the same row; without this leg the chain check would
+		  -- strike it in the same sweep. Released by the wake's dead-
+		  -- subscriber verdict when the event fires, or by the bound.
 		  AND (t.wait_on IS DISTINCT FROM 'event'
-		       OR NOT EXISTS (SELECT 1 FROM session_index si
-		                      WHERE si.workspace_id = p.target_workspace_id::text
-		                        AND si.deleted_at IS NULL
-		                        AND (si.session_id = t.assignee_session
-		                             OR lower(si.short_id) = lower(t.assignee_session))))
+		       OR (NOT EXISTS (SELECT 1 FROM session_index si
+		                       WHERE si.workspace_id = p.target_workspace_id::text
+		                         AND si.deleted_at IS NULL
+		                         AND (si.session_id = t.assignee_session
+		                              OR lower(si.short_id) = lower(t.assignee_session)))
+		           AND NOT `+activeEventWaitSQL("t", "$3")+`))
 		  AND p.target_workspace_id IS NOT NULL`,
-		grace.Seconds(), fresh)
+		grace.Seconds(), fresh, s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return 0, resumed, err
 	}
@@ -345,13 +354,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
 			  AND (wait_on IS DISTINCT FROM 'event'
-			       OR NOT EXISTS (SELECT 1 FROM session_index si
-			                      JOIN projects p ON p.id = tasks.project_id
-			                      WHERE si.workspace_id = p.target_workspace_id::text
-			                        AND si.deleted_at IS NULL
-			                        AND (si.session_id = tasks.assignee_session
-			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered)
+			       OR (NOT EXISTS (SELECT 1 FROM session_index si
+			                       JOIN projects p ON p.id = tasks.project_id
+			                       WHERE si.workspace_id = p.target_workspace_id::text
+			                         AND si.deleted_at IS NULL
+			                         AND (si.session_id = tasks.assignee_session
+			                              OR lower(si.short_id) = lower(tasks.assignee_session)))
+			           AND NOT `+activeEventWaitSQL("tasks", "$5")+`))`,
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered, s.cfg.eventWaitMaxOrDefault().Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
