@@ -173,6 +173,11 @@ type serverDeps struct {
 	// degradation line ("" = healthy/unprobed; the pi statusz handler
 	// appends it to Warnings).
 	stateAuthorityWarning func() string
+	// piAgentDirUsage is the pi statusz agent-dir capacity probe
+	// (tsk-gilded-harvest-notices; nil = the real statfs). The
+	// handler applies it to sidecarPiAgentDir() and appends the
+	// near-full line to Warnings.
+	piAgentDirUsage func(dir string) (used, total uint64, err error)
 }
 
 // sysMetricsSource is the statusz system-metrics seam: typed functions
