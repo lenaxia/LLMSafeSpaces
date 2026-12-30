@@ -154,6 +154,11 @@ func (d *fakeMatcherDB) DeleteSubscriberEdges(ctx context.Context, subscriber st
 	return n, nil
 }
 
+func (d *fakeMatcherDB) DropDeadSubscriber(ctx context.Context, _, subscriber string) (board.DeadSubscriberDrop, error) {
+	n, err := d.DeleteSubscriberEdges(ctx, subscriber)
+	return board.DeadSubscriberDrop{EdgesDropped: n}, err
+}
+
 func (d *fakeMatcherDB) SweepOrphanEdges(ctx context.Context) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
