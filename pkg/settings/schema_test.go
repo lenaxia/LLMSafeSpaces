@@ -209,6 +209,32 @@ func TestInstanceSettings_WorkflowTriggerKeys(t *testing.T) {
 // InstanceService.get rejects it and every POST /orgs/:id/triggers is a 500.
 // Shape mirrors triggers.maxPerUser / workflows.maxPerOrg: TypeInt, Min 0
 // (0 = unlimited), Category Triggers.
+// TestInstanceSetting_BoardOwnerReserve pins design 0082 S4a's setting:
+// one seat by default (owner decision §12 item 2), 0 disables, and the
+// policy enum carries `hierarchical` (the reserve's policy).
+func TestInstanceSetting_BoardOwnerReserve(t *testing.T) {
+	def, ok := InstanceSettingIndex()["board.ownerReserve"]
+	if !ok {
+		t.Fatal("board.ownerReserve missing from InstanceSettings()")
+	}
+	if def.Tier != 2 || def.Type != TypeInt || def.Category != "Board" {
+		t.Errorf("tier/type/category = %d/%v/%q, want 2/int/Board", def.Tier, def.Type, def.Category)
+	}
+	if def.Default != 1 || KeyBoardOwnerReserve.Default() != 1 {
+		t.Errorf("default = %v (key %v), want 1", def.Default, KeyBoardOwnerReserve.Default())
+	}
+	if err := Validate(def, 0); err != nil {
+		t.Errorf("0 (disabled) must validate: %v", err)
+	}
+	if err := Validate(def, -1); err == nil {
+		t.Error("-1 must be rejected")
+	}
+	pol := InstanceSettingIndex()["board.admissionPolicy"]
+	if !reflect.DeepEqual(pol.Enum, []string{"legacy", "flat", "hierarchical"}) || pol.Default != "legacy" {
+		t.Errorf("board.admissionPolicy enum/default = %v/%v, want [legacy flat hierarchical]/legacy", pol.Enum, pol.Default)
+	}
+}
+
 func TestInstanceSetting_TriggersMaxPerOrg(t *testing.T) {
 	def, ok := InstanceSettingIndex()["triggers.maxPerOrg"]
 	if !ok {

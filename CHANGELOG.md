@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Board admission controller, behind `board.admissionPolicy` (design 0082
+  S2).** A new instance setting picks how the board decides whether a story
+  may start. `legacy` (the default) keeps today's decisions. `flat` makes
+  one decision point for every claim:
+  - the owner's claim cap is checked under one per-owner lock, so two
+    workspaces (or a manual `task_start` and the drive) can no longer both
+    take the last seat;
+  - a full workspace fleet evicts only after the claim is admitted, counts
+    only seat-holding workers, and never blocks on a busy row;
+  - a worker whose question is answered resumes at once and is counted
+    (the one continuation); a resume above a cap is recorded;
+  - a worker answering its own wait is re-admitted; if a cap is full the
+    row is queued with its session kept and resumed when a seat frees;
+  - an orchestrator's `task_start` is refused only when it would take a
+    seat from a workspace or project below its fair share.
+
+  Mints now record their seat class (`tasks.claim_admission`, migration
+  000074). The setting is read on every decision, so both API replicas
+  switch together.
+
+- **One reserved board seat for stories you start yourself
+  (`board.ownerReserve`, design 0082 S4a).** Under the new
+  `board.admissionPolicy` value `hierarchical`, a story you start from the
+  UI/REST (`task_start`), or a parked story you resume from there, may take
+  a reserved seat when your per-owner claim cap is full, so a release
+  blocker you start by hand no longer waits 30-90 minutes for a worker to
+  finish. Workers and orchestrators acting for you never use it. The seat
+  counts against the cap and converts to an ordinary seat as soon as you
+  are back under it, which frees the reserve again (audited as
+  `reserve_converted`). It lifts only the per-owner cap: **the story's
+  project must still have a free `worker_slots` seat**, and the instance
+  cap, the workspace worker fleet and spawn admission still apply. When the
+  fleet is full and a worker must be evicted, reserve workers go last.
+  `board.ownerReserve` defaults to 1; 0 turns the reserve off.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed

@@ -135,7 +135,17 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // (Seed's SupersededDefaults upgrade). Schema response content changed;
 // admin UI schema caches must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 24
+// Bumped to 25 (2026-12-30, design 0082 S2): added board.admissionPolicy
+// (TypeEnum legacy|flat, default legacy) — the board admission
+// controller's per-decision policy flag. New key; admin UI schema cache
+// must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+// Bumped to 26 (2026-12-30, design 0082 S4a): board.admissionPolicy's
+// enum gained `hierarchical` (flat plus the human owner reserve), and
+// board.ownerReserve (TypeInt 0-8, default 1) sizes that reserve. New
+// key; admin UI schema cache must refresh. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 26
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -321,6 +331,17 @@ func InstanceSettings() []SettingDef {
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
 		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode", "pi"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled; pi is enabled by default. An enabled harness is offered only if this deployment's controller can build it (pi needs the agentd sidecar topology and its overlay image). Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
+		// Design 0082 S2: the board admission controller's policy, read
+		// per admission decision (never a per-pod env, so both API
+		// replicas decide under the same value). legacy = today's four
+		// flat caps checked at each mint site; flat = one controller
+		// (owner lock, single census, the accounted coupling resume,
+		// gated re-admissions).
+		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat", "hierarchical"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). hierarchical: flat plus the owner reserve (board.ownerReserve) — a story you start or resume yourself from the UI/REST may take a reserved seat when your per-owner claim cap is full. Fail-verdict bounces behave the same under every value. Read on every decision; takes effect immediately on both API replicas."},
+		// Design 0082 S4a: the owner reserve — seats above the per-owner
+		// claim cap that only a human's own task_start or pending exit
+		// (REST/UI surface) may take, under the hierarchical policy.
+		{Key: "board.ownerReserve", Tier: 2, Type: TypeInt, Default: 1, Min: intPtr(0), Max: intPtr(8), Category: "Board", Label: "Owner Reserve Seats", Description: "Under the hierarchical admission policy: how many seats above the per-owner claim cap a person may use when they start a story (task_start) or resume a parked one from the UI/REST while the cap is full. Workers acting for you never use it. A reserve seat counts against the cap and converts to an ordinary seat as soon as the owner is back under the cap, which frees the reserve again. It only lifts the per-owner cap: the story's project must still have a free worker_slots seat, and the instance cap, the workspace worker fleet and spawn admission still apply. 0 disables the reserve. Read on every decision."},
 	}
 }
 

@@ -2113,6 +2113,27 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}
 			}(workerRetainer, boardClaimWorkspaces(boardPool, proxyHandler.GetAllKnownPhases))
 			spawnOpts := []board.Option{
+				// Design 0082 S2: the admission policy is the instance
+				// setting board.admissionPolicy, read per decision (the
+				// settings service caches it), so both replicas decide
+				// under the same value. A read failure answers legacy.
+				board.WithAdmissionPolicySource(func(ctx context.Context) string {
+					v, err := instanceSettings.GetString(ctx, settings.KeyBoardAdmissionPolicy.Name())
+					if err != nil {
+						return string(board.AdmissionPolicyLegacy)
+					}
+					return v
+				}),
+				// Design 0082 S4a: the owner reserve's size, read per human
+				// admission (board.ownerReserve; a read failure answers the
+				// default, one seat).
+				board.WithOwnerReserveSource(func(ctx context.Context) int {
+					n, err := instanceSettings.GetInt(ctx, settings.KeyBoardOwnerReserve.Name())
+					if err != nil {
+						return board.DefaultOwnerReserve
+					}
+					return n
+				}),
 				board.WithLivenessSource(boardLivenessHub),
 				// #2470: the reconciler's index-gap sweep registers
 				// board-claimed sessions the index never saw (the

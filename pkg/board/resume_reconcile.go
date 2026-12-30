@@ -335,7 +335,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$4")+`, `+answeredFailureCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,

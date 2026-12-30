@@ -98,6 +98,10 @@ const candidateSQL = `
 // workspace IS its own. Returns a claim with a nil Task on an empty sweep
 // — a normal outcome, not an error condition.
 func (s *Service) ClaimNext(ctx context.Context, workerID, workspaceID string) (*Claim, error) {
+	if s.flatAdmission(ctx) {
+		// design 0082 S2: the flat policy's one decision point (admitctl.go).
+		return s.claimNextFlat(ctx, workerID, workspaceID)
+	}
 	for round := 0; round < 2; round++ {
 		claim, status, projectID, err := s.claimOnce(ctx, workerID, workspaceID)
 		if err != nil {
@@ -156,6 +160,19 @@ func (s *Service) ClaimNext(ctx context.Context, workerID, workspaceID string) (
 // worker identity or workspace exists on any surface — followed by the
 // same fresh spawn (R9).
 func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrID, requestID string) (*Claim, error) {
+	flat := s.flatAdmission(ctx)
+	if flat {
+		// design 0082 §4.6: the per-replica HTTP admission semaphore is
+		// taken FIRST — a third concurrent HTTP admission is a retryable
+		// 409 that never touches the board pool — and held until the
+		// request ends.
+		var release func()
+		ctx, release = withAdmissionScope(ctx)
+		defer release()
+		if err := s.reserveAdmissionSlot(ctx); err != nil {
+			return nil, err
+		}
+	}
 	t, err := s.store.resolveTask(ctx, s.q(), "", pick(taskID, shortIDOrID))
 	if err != nil {
 		return nil, err
@@ -217,7 +234,14 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if s.workspaceSuspended(ctx, p.TargetWorkspaceID) {
 		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is suspended — claims and dispatches resume when the workspace does (the freeze holds existing claims; no attempts burn)"}
 	}
-	if _, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capDetail != "" {
+	cs := s.concurrencyFor(ctx, p)
+	if flat && s.reserveFor(ctx, actor) > 0 {
+		// design 0082 S4a: a human's task_start may take the owner
+		// reserve at a full owner level — the owner cap is decided under
+		// the owner lock by Admit, not by this unlocked pre-flight.
+		cs.UserAtCap = false
+	}
+	if _, capDetail := concurrencyWaiting(cs, s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capDetail != "" {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (" + capDetail + ") — the task stays ready; retry when a claim completes"}
 	}
 	// The race-window fault seam (the slot-gate live pins): a pause
@@ -233,6 +257,18 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// design 0082 S2 (flat): the owner lock, then Admit under it — the
+	// owner/instance caps re-checked atomically with the mint (§1.3.2),
+	// and agent task_start through the narrow fairness belt. Lock order
+	// owner → workspace → rows.
+	class := ClaimAdmitted
+	var converted []Event
+	if flat {
+		if class, converted, err = s.taskStartAdmitTx(ctx, tx, actor, p, t.ID); err != nil {
+			return nil, err
+		}
+	}
 
 	// The manual lever joins the fleet arbitration's serialization
 	// scope (r0 #3): the same workspace advisory lock as claimOnce —
@@ -367,6 +403,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err := tx.QueryRow(ctx, `
 		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
 			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
+			claim_admission=$3, admission_queued_at=NULL,
 			lease_expires_at=now()+make_interval(secs=>$2::float8),
 			last_progress_at=now(), attempts=attempts+1,
 			claim_incremented_attempts=true,
@@ -381,7 +418,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
 		          t.lease_expires_at, t.attempts`,
-		t.ID, s.cfg.LeaseDuration.Seconds()).
+		t.ID, s.cfg.LeaseDuration.Seconds(), class).
 		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
@@ -409,12 +446,16 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if evtID == "" {
 		evtID = engineEventID("task_start", t.ID, attemptsDone)
 	}
+	startPayload := map[string]any{"task_id": t.ID, "attempts": attemptsDone}
+	if class == ClaimReserve {
+		startPayload["claim_admission"] = ClaimReserve
+	}
 	evt, err := recordEventTx(ctx, tx, p.ID, evtID, "task_start", "task", t.ID,
-		actor, map[string]any{"task_id": t.ID, "attempts": attemptsDone})
+		actor, startPayload)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+	if err := s.commitPublishing(ctx, tx, append(converted, evt)...); err != nil {
 		return nil, err
 	}
 	s.spawnAfter(ctx, &c)
@@ -442,6 +483,9 @@ func engineEventID(action, taskID string, attempts int) string {
 // released to mint together — the exact window the workspace advisory
 // lock makes atomic.
 const fpClaimPreMint = "claim.pre_mint"
+
+// fpClaimPostCensus is the owner-census-then-mint window (see claimOnce).
+const fpClaimPostCensus = "claim.post_census"
 
 // claimOnce runs one claim round in its own transaction: lock project →
 // lock candidate → grant (the ONLY attempts increment) or escalate
@@ -555,141 +599,36 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if counts.UserAtCap(s.cfg.UserClaimCap) || counts.GlobalAtCap(s.cfg.GlobalClaimCap) {
 		return nil, "capped", projectID, nil
 	}
-
-	sysActor := Actor{Kind: ActorSystem, Surface: "engine"}
+	// The owner-census window's fault seam (design 0082 §8.2.2): a racer
+	// parked here has read the owner census and passed the cap but not
+	// minted — two drives of one owner's workspaces both parked here is
+	// §1.3.1's overshoot, which the flat policy's owner lock closes.
+	if s.failpoint != nil {
+		if ferr := s.failpoint(fpClaimPostCensus); ferr != nil {
+			return nil, "", projectID, ferr
+		}
+	}
 
 	// The escalation check rides the same transaction: the (N+1)th claim
 	// attempt (pre-increment attempts >= N) grants nothing — the task
 	// lands pending_input/escalated instead (§4.4). No lease, no token,
 	// no spawn; attempts stay at N.
 	if attempts >= s.cfg.AttemptsCap {
-		// Salvage-prefer terminal (§5.2): before the failed terminal,
-		// consult the seam under the row lock — differing salvage facts
-		// depose-with-salvage (S5 pointer + rearm posture + backoff
-		// cooldown) instead of failing. Inert source / no signals /
-		// identical facts (the loop bound) ⇒ today's terminal below,
-		// byte-identical.
-		cur, err := s.store.taskForUpdate(ctx, tx, taskID)
+		claim, status, err := s.escalateAtCapTx(ctx, tx, projectID, taskID, attempts)
 		if err != nil {
 			return nil, "", "", err
 		}
-		deposed, deposeEvt, deposedSession, err := s.salvageDeposeAtCap(ctx, tx, projectID, cur, attempts)
-		if err != nil {
-			return nil, "", "", err
-		}
-		if deposed {
-			if err := s.commitPublishing(ctx, tx, deposeEvt); err != nil {
-				return nil, "", "", err
-			}
-			// The DEPOSED directive rides the existing depose sender
-			// seam (best-effort, post-commit; the exhaustion row is
-			// typically identity-less — the reclaims cleared it — so
-			// this fires only when a last implementer survives).
-			s.deliverDeposedDirective(ctx, projectID, taskID, cur.ShortID, deposedSession)
-			// The re-pooled row is claimable behind its cooldown: feed
-			// the dispatch drive.
-			s.pokeDrive(projectID)
-			return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", projectID, nil
-		}
-		// #1813 (r10): the escalation writes NO overlay. The invariant
-		// last_attempt_failed == (failure_count > 0) is owned by rc1's
-		// reclaims and the reset sites alone — a marker SET here is
-		// provably a no-op (it can never flip the invariant), and
-		// stamping last_failure_at would REPLACE the reclaim's real
-		// failure moment with the escalation one. The exhaustion signal
-		// is pending_origin='escalated' + attempts at cap (+ the
-		// exhausted=true audit event below). 000050: the STAGE is
-		// 'failed' — the failure terminus, never a pending_input
-		// costume.
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET stage='failed', stage_entered_at=now(),
-				pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL
-			WHERE id=$1 AND stage='backlog'`, taskID)
-		if err != nil {
-			return nil, "", "", err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil, "project_empty", projectID, nil // raced away: retry
-		}
-		if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageFailed, "", sysActor); err != nil {
-			return nil, "", "", err
-		}
-		evt, err := recordEventTx(ctx, tx, projectID, engineEventID("escalate", taskID, attempts), "escalate",
-			"task", taskID, sysActor,
-			map[string]any{"task_id": taskID, "attempts": attempts, "exhausted": true, "stage": StageBacklog})
-		if err != nil {
-			return nil, "", "", err
-		}
-		if err := s.commitPublishing(ctx, tx, evt); err != nil {
-			return nil, "", "", err
-		}
-		// #2265 M1: the exhaustion arm's post-commit drain — same as
-		// TaskStart's (the pre-update cur was locked above; the
-		// deposed-salvage arm re-pools instead, its session riding the
-		// DEPOSED directive).
-		s.archiveSessions(ctx, s.terminalArchiveCandidates(cur, ArchiveReasonExhausted))
-		return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", projectID, nil
+		return claim, status, projectID, nil
 	}
 
-	// The grant: one statement, one arbiter (D8-class). attempts has
-	// exactly ONE increment site on the claim path: here. The assignee is
-	// NULL at claim time — the fresh session's identity is minted at
-	// SPAWN (ruling R9 + design §4.4: "assignee_session is that fresh
-	// session's identity, minted at spawn"); the spawn stamps it and
-	// re-arms the lease from stamp time, so spawn latency never burns the
-	// worker's lease window (r1-C4).
-	var c Claim
-	var lease time.Time
-	var attemptsDone int
-	if err := tx.QueryRow(ctx, `
-		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
-			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-			lease_expires_at=now()+make_interval(secs=>$2::float8),
-			last_progress_at=now(), attempts=attempts+1,
-			claim_incremented_attempts=true,
-			-- the claim mint RESETS the lease-episode slots: a prior
-			-- episode's nudge/heartbeat evidence must never inherit into
-			-- the fresh claim (the review's stale-slot finding). The
-			-- typed wait clears with the mint too (migration 000060).
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-			wait_on=NULL, wait_reason=NULL
-		WHERE t.id=$1 AND t.stage='backlog'
-		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
-		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
-		          t.lease_expires_at, t.attempts`,
-		taskID, s.cfg.LeaseDuration.Seconds()).
-		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
-		if err == pgx.ErrNoRows {
-			// The claim-time stage re-check (the 2026-12-14 dispatch-race
-			// finding): a DONE/FAILED row never mints a worker, however
-			// fresh the queue entry. The candidate SELECT's FOR UPDATE
-			// row lock already serializes this window (structurally the
-			// predicate cannot miss in one transaction); the explicit
-			// stage predicate makes the invariant true BY PREDICATE, and
-			// a miss is the escalation arm's own raced-away shape: quiet
-			// retry, never an error, never a mint on a terminal row.
-			return nil, "project_empty", projectID, nil
-		}
-		return nil, "", "", err
-	}
-	c.LeaseExpiresAt = lease
-	c.Assignee = "" // stamped at spawn
-
-	// DRR: unit cost per claim keeps vft globally comparable (it is simply
-	// claims served); the deficit consumes the round allowance.
-	if _, err := tx.Exec(ctx, `
-		UPDATE epics SET vft = vft + 1, deficit = deficit + 1
-		WHERE id = (SELECT epic_id FROM tasks WHERE id=$1)`, taskID); err != nil {
-		return nil, "", "", err
-	}
-	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
-		return nil, "", "", err
-	}
-	evt, err := recordEventTx(ctx, tx, c.ProjectID, engineEventID("claim", taskID, attemptsDone), "claim",
-		"task", taskID, sysActor, map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone})
+	cp, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID)
 	if err != nil {
 		return nil, "", "", err
 	}
+	if cp == nil {
+		return nil, "project_empty", projectID, nil
+	}
+	c := *cp
 	// The tail publish is VARIADIC: the quota eviction's audit event (a
 	// sibling write in this same transaction — the eviction ran in the
 	// fleet-locked window above) rides the ONE commit, the eviction's
@@ -725,6 +664,265 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	s.spawnAfter(ctx, &c)
 	c.Task = s.mustTask(ctx, taskID)
 	return &c, "granted", c.ProjectID, nil
+}
+
+// escalateAtCapTx is the claim's exhaustion arm (pre-increment attempts
+// >= AttemptsCap): salvage-depose or the failed terminal. It COMMITS
+// the caller's transaction on both arms (status escalated), or returns
+// project_empty when the candidate raced away.
+func (s *Service) escalateAtCapTx(ctx context.Context, tx pgx.Tx, projectID, taskID string, attempts int) (*Claim, string, error) {
+	sysActor := Actor{Kind: ActorSystem, Surface: "engine"}
+	// Salvage-prefer terminal (§5.2): before the failed terminal,
+	// consult the seam under the row lock — differing salvage facts
+	// depose-with-salvage (S5 pointer + rearm posture + backoff
+	// cooldown) instead of failing. Inert source / no signals /
+	// identical facts (the loop bound) ⇒ today's terminal below,
+	// byte-identical.
+	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	deposed, deposeEvt, deposedSession, err := s.salvageDeposeAtCap(ctx, tx, projectID, cur, attempts)
+	if err != nil {
+		return nil, "", err
+	}
+	if deposed {
+		if err := s.commitPublishing(ctx, tx, deposeEvt); err != nil {
+			return nil, "", err
+		}
+		// The DEPOSED directive rides the existing depose sender
+		// seam (best-effort, post-commit; the exhaustion row is
+		// typically identity-less — the reclaims cleared it — so
+		// this fires only when a last implementer survives).
+		s.deliverDeposedDirective(ctx, projectID, taskID, cur.ShortID, deposedSession)
+		// The re-pooled row is claimable behind its cooldown: feed
+		// the dispatch drive.
+		s.pokeDrive(projectID)
+		return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", nil
+	}
+	// #1813 (r10): the escalation writes NO overlay. The invariant
+	// last_attempt_failed == (failure_count > 0) is owned by rc1's
+	// reclaims and the reset sites alone — a marker SET here is
+	// provably a no-op (it can never flip the invariant), and
+	// stamping last_failure_at would REPLACE the reclaim's real
+	// failure moment with the escalation one. The exhaustion signal
+	// is pending_origin='escalated' + attempts at cap (+ the
+	// exhausted=true audit event below). 000050: the STAGE is
+	// 'failed' — the failure terminus, never a pending_input
+	// costume.
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET stage='failed', stage_entered_at=now(),
+			pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL
+		WHERE id=$1 AND stage='backlog'`, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, "project_empty", nil // raced away: retry
+	}
+	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageFailed, "", sysActor); err != nil {
+		return nil, "", err
+	}
+	evt, err := recordEventTx(ctx, tx, projectID, engineEventID("escalate", taskID, attempts), "escalate",
+		"task", taskID, sysActor,
+		map[string]any{"task_id": taskID, "attempts": attempts, "exhausted": true, "stage": StageBacklog})
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+		return nil, "", err
+	}
+	// #2265 M1: the exhaustion arm's post-commit drain — same as
+	// TaskStart's (the pre-update cur was locked above; the
+	// deposed-salvage arm re-pools instead, its session riding the
+	// DEPOSED directive).
+	s.archiveSessions(ctx, s.terminalArchiveCandidates(cur, ArchiveReasonExhausted))
+	return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", nil
+}
+
+// grantCandidateTx mints the drive's claim on the locked candidate (the
+// ONE attempts increment on the claim path) and records its event. A
+// nil claim is the raced-away candidate (project_empty).
+func (s *Service) grantCandidateTx(ctx context.Context, tx pgx.Tx, taskID, workerID string) (*Claim, Event, error) {
+	sysActor := Actor{Kind: ActorSystem, Surface: "engine"}
+	// The grant: one statement, one arbiter (D8-class). attempts has
+	// exactly ONE increment site on the claim path: here. The assignee is
+	// NULL at claim time — the fresh session's identity is minted at
+	// SPAWN (ruling R9 + design §4.4: "assignee_session is that fresh
+	// session's identity, minted at spawn"); the spawn stamps it and
+	// re-arms the lease from stamp time, so spawn latency never burns the
+	// worker's lease window (r1-C4).
+	var c Claim
+	var lease time.Time
+	var attemptsDone int
+	if err := tx.QueryRow(ctx, `
+		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
+			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
+			claim_admission='admitted', admission_queued_at=NULL,
+			lease_expires_at=now()+make_interval(secs=>$2::float8),
+			last_progress_at=now(), attempts=attempts+1,
+			claim_incremented_attempts=true,
+			-- the claim mint RESETS the lease-episode slots: a prior
+			-- episode's nudge/heartbeat evidence must never inherit into
+			-- the fresh claim (the review's stale-slot finding). The
+			-- typed wait clears with the mint too (migration 000060).
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
+			wait_on=NULL, wait_reason=NULL
+		WHERE t.id=$1 AND t.stage='backlog'
+		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
+		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
+		          t.lease_expires_at, t.attempts`,
+		taskID, s.cfg.LeaseDuration.Seconds()).
+		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+		if err == pgx.ErrNoRows {
+			// The claim-time stage re-check (the 2026-12-14 dispatch-race
+			// finding): a DONE/FAILED row never mints a worker, however
+			// fresh the queue entry. The candidate SELECT's FOR UPDATE
+			// row lock already serializes this window (structurally the
+			// predicate cannot miss in one transaction); the explicit
+			// stage predicate makes the invariant true BY PREDICATE, and
+			// a miss is the escalation arm's own raced-away shape: quiet
+			// retry, never an error, never a mint on a terminal row.
+			return nil, Event{}, nil
+		}
+		return nil, Event{}, err
+	}
+	c.LeaseExpiresAt = lease
+	c.Assignee = "" // stamped at spawn
+
+	// DRR: unit cost per claim keeps vft globally comparable (it is simply
+	// claims served); the deficit consumes the round allowance.
+	if _, err := tx.Exec(ctx, `
+		UPDATE epics SET vft = vft + 1, deficit = deficit + 1
+		WHERE id = (SELECT epic_id FROM tasks WHERE id=$1)`, taskID); err != nil {
+		return nil, Event{}, err
+	}
+	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
+		return nil, Event{}, err
+	}
+	evt, err := recordEventTx(ctx, tx, c.ProjectID, engineEventID("claim", taskID, attemptsDone), "claim",
+		"task", taskID, sysActor, map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone})
+	if err != nil {
+		return nil, Event{}, err
+	}
+	return &c, evt, nil
+}
+
+// queuedSQL is design 0082 §4.4.4's queued-first read: the project's
+// oldest queued row (a denied re-admission keeping its token and
+// session), served ahead of the backlog FIFO.
+const queuedSQL = `
+	SELECT t.id, t.claim_token::text FROM tasks t
+	WHERE t.project_id = $1::uuid AND t.claim_admission = 'queued'
+	  AND t.claim_token IS NOT NULL AND NOT t.paused
+	ORDER BY t.admission_queued_at, t.id
+	LIMIT 1 FOR UPDATE OF t SKIP LOCKED`
+
+// regrantSQL is the queued row's admission: a GRANT, not a mint — no new
+// token, attempts unchanged; the park clears and the lease re-arms (the
+// drive delivers RESUME to the same session post-commit).
+const regrantSQL = `
+	UPDATE tasks SET claim_admission='admitted', admission_queued_at=NULL,
+		pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
+		nudge_id=NULL, nudged_at=NULL,
+		lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(), updated_at=now()
+	WHERE id=$1 AND claim_admission='queued' AND claim_token=$2::uuid
+	RETURNING COALESCE(short_id,''), project_id, epic_id`
+
+type projectClaimResult struct {
+	status  string // granted | regranted | escalated | project_empty | fleet_busy
+	claim   *Claim
+	events  []Event
+	evicted quotaEviction
+}
+
+// claimInProject is the flat drive's per-project mint (design 0082
+// §4.4.4), called only after Admit allowed it: workspace lock → queued
+// rows first → candidate → escalation (commits, never with an eviction)
+// → the 12-21 eviction on the single census (SKIP LOCKED victims) →
+// grant. It takes a project and its workspace, never an owner. granted
+// and regranted leave the commit to the caller (events carries the
+// eviction's and the mint's audit events, the eviction's first).
+func (s *Service) claimInProject(ctx context.Context, tx pgx.Tx, projectID, workspaceID, workerID string) (projectClaimResult, error) {
+	if err := s.workspaceFleetLock(ctx, tx, workspaceID); err != nil {
+		return projectClaimResult{}, err
+	}
+	var out projectClaimResult
+	evict := func() (bool, error) {
+		// The single census' fleet count, re-read under the workspace lock.
+		v, evt, busy, err := s.evictSeatHolderTx(ctx, tx, workspaceID)
+		if err != nil || busy {
+			return busy, err
+		}
+		if v.id != "" {
+			out.evicted = v
+			out.events = append(out.events, evt)
+		}
+		return false, nil
+	}
+
+	var qid, qtoken string
+	err := tx.QueryRow(ctx, queuedSQL, projectID).Scan(&qid, &qtoken)
+	switch {
+	case err == nil:
+		if busy, err := evict(); err != nil || busy {
+			if busy {
+				return projectClaimResult{status: "fleet_busy"}, nil
+			}
+			return projectClaimResult{}, err
+		}
+		c := &Claim{TaskID: qid, ClaimToken: qtoken, WorkspaceID: workspaceID}
+		if err := tx.QueryRow(ctx, regrantSQL, qid, qtoken, s.cfg.LeaseDuration.Seconds()).Scan(&c.ShortID, &c.ProjectID, &c.EpicID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return projectClaimResult{status: "project_empty"}, nil
+			}
+			return projectClaimResult{}, err
+		}
+		evt, err := recordEventTx(ctx, tx, projectID, "engine:admission_regrant:"+qid+":"+uuidNew(), "admission_regrant",
+			"task", qid, Actor{Kind: ActorSystem, Surface: "engine"},
+			map[string]any{"task_id": qid, "note": "the queued row was admitted — same token, same session; RESUME follows"})
+		if err != nil {
+			return projectClaimResult{}, err
+		}
+		out.events = append(out.events, evt)
+		out.status, out.claim = "regranted", c
+		return out, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return projectClaimResult{}, err
+	}
+
+	var taskID string
+	var attempts int
+	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return projectClaimResult{status: "project_empty"}, nil
+		}
+		return projectClaimResult{}, err
+	}
+	if attempts >= s.cfg.AttemptsCap {
+		// MF-E: the escalation commits with NO eviction in its tx.
+		c, status, err := s.escalateAtCapTx(ctx, tx, projectID, taskID, attempts)
+		if err != nil {
+			return projectClaimResult{}, err
+		}
+		return projectClaimResult{status: status, claim: c}, nil
+	}
+	if busy, err := evict(); err != nil || busy {
+		if busy {
+			return projectClaimResult{status: "fleet_busy"}, nil
+		}
+		return projectClaimResult{}, err
+	}
+	c, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID)
+	if err != nil {
+		return projectClaimResult{}, err
+	}
+	if c == nil {
+		return projectClaimResult{status: "project_empty"}, nil
+	}
+	out.events = append(out.events, evt)
+	out.status, out.claim = "granted", c
+	return out, nil
 }
 
 // resetDeficits rolls the DRR round over: one project (project-level
@@ -1079,6 +1277,11 @@ func (s *Service) projectWorkspace(ctx context.Context, projectID string) string
 // of the affected project; the reconciler sweep is the backstop). The
 // workspace binding is engine-side — from the project row (merged doc).
 func (s *Service) DriveProject(ctx context.Context, projectID string) (int, error) {
+	if s.flatAdmission(ctx) {
+		// design 0082 §4.4.5: the project maps to its owner and the
+		// owner-keyed drive hands the freed seat out (admitctl.go).
+		return s.driveProjectFlat(ctx, projectID)
+	}
 	ws := s.projectWorkspace(ctx, projectID)
 	if ws == "" {
 		return 0, nil

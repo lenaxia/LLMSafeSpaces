@@ -137,6 +137,13 @@ bytes, MIT — `vendor/LICENSE-tla2tools`). It is committed, not downloaded:
 
 ## SprintBoard.tla — the orchestration engine
 
+**Scope (design 0082 S2):** the model verifies the `legacy` admission policy (the default): the
+per-project slot gate and the fail-verdict bounce exemption. The `flat` policy
+(`pkg/board/admitctl.go`: the per-owner lock, the single census, the accounted coupling resume,
+queued re-admissions) is owner-scoped and outside this per-project model; the fail-verdict bounce
+and the drift re-entry keep the behavior modeled here under both policies. It is pinned by the PG suite (`pkg/board/admitctl_0082_integration_test.go`)
+until the owner-scoped `BoardAdmission` model of design 0082 §8.1 (story S6) lands.
+
 Models the engine as built: the stage machine (`backlog → in_progress →
 in_review → done`, with `failed` as the attempts-exhaustion terminus),
 claim-then-spawn with FIFO ready-set selection, claim tokens with leases and
