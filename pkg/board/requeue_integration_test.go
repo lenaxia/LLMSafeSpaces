@@ -316,3 +316,69 @@ func (s *BoardSuite) TestVerdictRequeue_RunningImplementerPauseAbortThenHalt() {
 	s.Require().True(s.failWith(r, idle, idleTok, "idle:1").Applied)
 	s.Require().Len(r.aborts.calls, 1, "an idle implementer is not aborted")
 }
+
+// claimEvents returns the payloads of the task's grant events (claim
+// and task_start), oldest first.
+func (s *BoardSuite) claimEvents(taskID string) []map[string]any {
+	rows, err := s.pool.Query(context.Background(),
+		`SELECT payload FROM board_events WHERE item_kind='task' AND item_id=$1 AND action IN ('claim','task_start') ORDER BY created_at, id`, taskID)
+	s.Require().NoError(err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var p map[string]any
+		s.Require().NoError(rows.Scan(&p))
+		out = append(out, p)
+	}
+	s.Require().NoError(rows.Err())
+	return out
+}
+
+// Review round 1 (PR #2730): a re-queued story whose attempts already
+// reached the cap is GRANTED by the drive — the attempts cap never ends a
+// review loop (the review-round cap does), the same as TaskStart — and
+// every re-queued claim's audit event lands (its id is discriminated by
+// the review round, so it never collides with the claim that set the
+// attempts value).
+func (s *BoardSuite) TestVerdictRequeue_AttemptsCapRequeuedClaimGranted() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 1)
+	e := s.seedEpic(p, board.EpicActive)
+	r := s.newRequeueRig(s.cfg)
+	s.setStagePersonas(r.svc, p, map[string]board.PersonaConfig{"in_review": reviewerCfg()})
+
+	a := s.seedTask(e, "attempts-at-cap", nil, false)
+	// Two attempts already burned: the next (implementer) claim takes the
+	// row TO the cap, so the re-queued claim mints the same attempts value.
+	_, err := s.pool.Exec(ctx, `UPDATE tasks SET attempts=$2 WHERE id=$1`, a.ID, s.cfg.AttemptsCap-1)
+	s.Require().NoError(err)
+	_, tok := s.rigToReview(r, ws, a)
+	s.Require().Equal(s.cfg.AttemptsCap, s.rawTask(a.ID).Attempts)
+	s.Require().True(s.failWith(r, a, tok, "round 1").Applied)
+
+	// The drive grants (it used to escalate at attempts >= cap).
+	c := r.claimNext(s, ws)
+	s.Require().Equal(a.ID, c.TaskID)
+	row := s.rawTask(a.ID)
+	s.Require().Equal(board.StageInProgress, row.Stage)
+	s.Require().Equal(s.cfg.AttemptsCap, row.Attempts, "the re-queued claim consumes no attempt")
+	s.Require().False(row.ClaimIncr)
+	evs := s.claimEvents(a.ID)
+	s.Require().Len(evs, 2, "the first claim AND the re-queued claim are both audited")
+	s.Require().Equal(true, evs[1]["requeued"])
+
+	// Round 2 through TaskStart: also granted, also audited.
+	_, err = r.svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", a.ShortID, board.StageInReview, "https://evidence.example/r2", "")
+	s.Require().NoError(err)
+	tok2, _ := s.claimPersona(a.ID)
+	s.Require().NotNil(tok2)
+	s.Require().True(s.failWith(r, a, *tok2, "round 2").Applied)
+	tc, err := r.svc.TaskStart(ctx, s.owner(), "", a.ShortID, "")
+	s.Require().NoError(err)
+	s.Require().False(tc.Escalated)
+	s.Require().Equal(s.cfg.AttemptsCap, s.rawTask(a.ID).Attempts)
+	evs = s.claimEvents(a.ID)
+	s.Require().Len(evs, 3)
+	s.Require().Equal(true, evs[2]["requeued"])
+}

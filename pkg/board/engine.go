@@ -125,7 +125,7 @@ const claimMintSQL = `
 		WHERE t.id=$1 AND t.stage='backlog'
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
-		          t.lease_expires_at, t.attempts`
+		          t.lease_expires_at, t.attempts, t.review_rounds`
 
 // ClaimNext is the dispatch-engine entry (worker surface; engine-internal
 // per ruling R9 — the dispatch path claims-then-spawns). Caller-workspace
@@ -405,10 +405,10 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	var c Claim
 	var lease time.Time
-	var attemptsDone int
+	var attemptsDone, roundsDone int
 	if err := tx.QueryRow(ctx, claimMintSQL,
 		t.ID, s.cfg.LeaseDuration.Seconds(), nilIfEmpty(affinity)).
-		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone, &roundsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
 			// finding): a DONE/FAILED row never mints a worker. The
@@ -433,7 +433,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	evtID := requestID
 	if evtID == "" {
-		evtID = engineEventID("task_start", t.ID, attemptsDone)
+		evtID = claimEventID("task_start", t.ID, attemptsDone, roundsDone, requeued)
 	}
 	evt, err := recordEventTx(ctx, tx, p.ID, evtID, "task_start", "task", t.ID,
 		actor, withClaimNote(map[string]any{"task_id": t.ID, "attempts": attemptsDone}, requeued, affinity))
@@ -455,10 +455,25 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	return &c, nil
 }
 
-// engineEventID builds a deterministic system event id (grant episodes are
-// unique by task+attempts; replays are inert by the (project_id, id) PK).
+// engineEventID builds a deterministic system event id (attempt-consuming
+// grant episodes are unique by task+attempts; a re-queued grant consumes
+// none — claimEventID adds the review round; replays are inert by the
+// (project_id, id) PK).
 func engineEventID(action, taskID string, attempts int) string {
 	return "engine:" + action + ":" + taskID + ":" + itoa(attempts)
+}
+
+// claimEventID is the grant event's id. A re-queued row's claim consumes
+// no attempt (requeue.go), so task+attempts no longer names the episode:
+// it would repeat the id of the claim that set that attempts value and
+// ON CONFLICT DO NOTHING would drop the event. The review round names a
+// re-queued claim's episode instead (each requeue increments it once).
+func claimEventID(action, taskID string, attempts, reviewRounds int, requeued bool) string {
+	id := engineEventID(action, taskID, attempts)
+	if requeued {
+		id += ":r" + itoa(reviewRounds)
+	}
+	return id
 }
 
 // fpClaimPreMint is the claim arbitration's fault seam (the kill-test
@@ -589,7 +604,10 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	// attempt (pre-increment attempts >= N) grants nothing — the task
 	// lands pending_input/escalated instead (§4.4). No lease, no token,
 	// no spawn; attempts stay at N.
-	if attempts >= s.cfg.AttemptsCap {
+	// A re-queued candidate is exempt, exactly as in TaskStart: its claim
+	// consumes no attempt, and the review-round cap (requeue.go) bounds
+	// its loop — the attempts cap must not end a review loop.
+	if !requeued && attempts >= s.cfg.AttemptsCap {
 		// Salvage-prefer terminal (§5.2): before the failed terminal,
 		// consult the seam under the row lock — differing salvage facts
 		// depose-with-salvage (S5 pointer + rearm posture + backoff
@@ -671,10 +689,10 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	}
 	var c Claim
 	var lease time.Time
-	var attemptsDone int
+	var attemptsDone, roundsDone int
 	if err := tx.QueryRow(ctx, claimMintSQL,
 		taskID, s.cfg.LeaseDuration.Seconds(), nilIfEmpty(affinity)).
-		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone, &roundsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
 			// finding): a DONE/FAILED row never mints a worker, however
@@ -701,7 +719,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
 		return nil, "", "", err
 	}
-	evt, err := recordEventTx(ctx, tx, c.ProjectID, engineEventID("claim", taskID, attemptsDone), "claim",
+	evt, err := recordEventTx(ctx, tx, c.ProjectID, claimEventID("claim", taskID, attemptsDone, roundsDone, requeued), "claim",
 		"task", taskID, sysActor, withClaimNote(map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone}, requeued, affinity))
 	if err != nil {
 		return nil, "", "", err

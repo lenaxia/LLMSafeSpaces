@@ -877,7 +877,8 @@ claimInProject(tx, p, K):                # engine.go; takes a project id and the
      return granted
   c ← candidateSQL(p)   # backlog FIFO, re-queued rows first (requeued_at key, engine.go:91-101; §13.7)
   if c = ∅: return project_empty
-  if c.attempts ≥ AttemptsCap: escalation / salvage-depose arm, unchanged; return escalated
+  if ¬c.requeued ∧ c.attempts ≥ AttemptsCap: escalation / salvage-depose arm; return escalated
+                        # a re-queued c is exempt: the review-round cap bounds it (§4.2)
   if K.fleet_in_use(p.workspace) ≥ WorkerCap:
      evictOldestSeatHolder(tx, p.workspace)    # 12-21 ruling; SKIP LOCKED; fleet seatHeldWhere
   grant(c, claim_admission='admitted'); DRR counters   # a re-queued c: no attempt, affinity (§4.2)
