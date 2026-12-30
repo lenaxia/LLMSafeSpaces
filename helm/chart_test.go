@@ -1064,8 +1064,12 @@ relayOnlyKeyDelivery:
 				// the controller may touch with the refresher off.
 				raw, err := yaml.Marshal(doc)
 				require.NoError(t, err)
+				// The harness-capabilities ConfigMap (2026-12-27
+				// 57d76dfa) is unconditional too: the controller
+				// publishes which harnesses it can build.
 				if strings.Contains(string(raw), "llmsafespaces-agentd-pins") ||
-					strings.Contains(string(raw), "llmsafespaces-opencode-pins") {
+					strings.Contains(string(raw), "llmsafespaces-opencode-pins") ||
+					strings.Contains(string(raw), "llmsafespaces-controller-harnesses") {
 					continue
 				}
 				require.NotContains(t, rv, "/configmaps",

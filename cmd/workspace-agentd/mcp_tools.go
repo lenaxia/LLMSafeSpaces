@@ -820,6 +820,9 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 		}
 		return "", fmt.Errorf("failed to delete session: %w", err)
 	}
+	// tsk-rainy-gondola-exhales: release the deleted session's snapshot
+	// data (the one session-delete hook; debounced, snapshot-only).
+	notifyOpencodeSessionDeleted()
 	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
 		"status":     "deleted",
@@ -1147,6 +1150,7 @@ func mcpDeleteSessionBulk(ctx context.Context, password string, refs []any, inje
 			continue
 		}
 		results = append(results, sessionBulkItem{Ref: ref, Status: sessionBulkDone})
+		notifyOpencodeSessionDeleted() // coalesces: one pass per burst
 	}
 	out, _ := json.Marshal(map[string]any{"results": results})
 	return string(out), nil

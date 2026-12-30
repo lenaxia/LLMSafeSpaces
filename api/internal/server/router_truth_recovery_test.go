@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -191,4 +192,68 @@ func TestWorkspaceSessionsList_TruthRecoveryProbeFailureIsLoud(t *testing.T) {
 	capture.mu.Unlock()
 	require.True(t, loud,
 		"born-red: deleting the router's slog.Warn leaves the probe's failure silent — the storm's own class")
+}
+
+// TestWorkspaceSessionsList_TruthRecoveryIsABoundedWindow — the
+// 2026-12-29 owner report (tsk-windy-magnet-pearls): workspace 091fa3f6
+// showed "recovering from a fault … (1 remaining)" for a DAY because
+// agentd re-published ONE >2000-message session as unknown every ~60s
+// and the probe counted any freshly-PUBLISHED unknown row. Recovery is a
+// re-derivation window, never a steady state (the #1686 principle):
+//
+//	long-lived  one unknown row re-published NOW whose unknown state
+//	            began an hour ago → Recovering false (born-RED against
+//	            the published_at-only probe: it served true forever).
+//	boot        a fresh boot backlog (unknown since a minute ago) →
+//	            Recovering true + the count; the long-lived row is NOT
+//	            in the count.
+//	expired     the backlog's window ends → Recovering false.
+func TestWorkspaceSessionsList_TruthRecoveryIsABoundedWindow(t *testing.T) {
+	h := testharness.New(t)
+	pool := h.Pool()
+	ctx := h.NewContext()
+	wsID := uuid.NewString()
+	_, err := pool.Exec(ctx, `INSERT INTO users (id, username, email, password_hash, active, role)
+		VALUES ($1, $1, $2, 'hash', true, 'user') ON CONFLICT (id) DO NOTHING`, "test-user", "test-user@example.com")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO workspaces (id, user_id, name, namespace, created_at, updated_at)
+		VALUES ($1::uuid, $2, $3, 'default', now(), now())`, wsID, "test-user", "ws-truthrec-window")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM session_presence WHERE workspace_id=$1::uuid`, wsID)
+	})
+	dbSvc := &database.Service{DB: h.SQLDB()}
+	router, _ := truthRecoveryRouter(t, wsID, dbSvc)
+
+	// LONG-LIVED: one unknown row, re-published just now, unknown for an hour.
+	stuck := uuid.NewString()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO session_presence (session_id, workspace_id, state, state_since, published_at)
+		VALUES ($1::uuid, $2::uuid, 'unknown', now() - interval '1 hour', now())`, stuck, wsID)
+	require.NoError(t, err)
+	rec := truthRecoveryGet(t, router, wsID)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", rec.Header().Get("X-Workspace-Truth-Recovering"),
+		"born-red: a single long-lived unknown row is that session's own syncing badge — never a permanent workspace fault banner")
+	require.Empty(t, rec.Header().Get("X-Workspace-Truth-Unknown-Fresh"))
+
+	// BOOT: a fresh re-derivation backlog (two rows unknown since a minute ago).
+	_, err = pool.Exec(ctx, `
+		INSERT INTO session_presence (session_id, workspace_id, state, state_since, published_at)
+		VALUES ($1::uuid, $3::uuid, 'unknown', now() - interval '1 minute', now()),
+		       ($2::uuid, $3::uuid, 'unknown', now() - interval '1 minute', now())`,
+		uuid.NewString(), uuid.NewString(), wsID)
+	require.NoError(t, err)
+	rec = truthRecoveryGet(t, router, wsID)
+	require.Equal(t, "true", rec.Header().Get("X-Workspace-Truth-Recovering"), "a fresh boot backlog IS recovery")
+	require.Equal(t, "2", rec.Header().Get("X-Workspace-Truth-Unknown-Fresh"),
+		"the count is the backlog inside its window — the long-lived row is not in it")
+
+	// EXPIRED: the backlog's window ends (unknown since past the window).
+	_, err = pool.Exec(ctx, `UPDATE session_presence SET state_since = now() - $2::interval
+		WHERE workspace_id=$1::uuid`, wsID, (truthRecoveryWindow + time.Minute).String())
+	require.NoError(t, err)
+	rec = truthRecoveryGet(t, router, wsID)
+	require.Equal(t, "false", rec.Header().Get("X-Workspace-Truth-Recovering"),
+		"past the bounded window the banner ends — never a permanent line (#1686)")
 }

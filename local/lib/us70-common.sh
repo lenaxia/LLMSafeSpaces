@@ -592,18 +592,194 @@ us70_resume_p95() {
 }
 # <<< resume-p95
 
+# >>> mock-llm (#1575 live catalog)
+# deploy_mock_llm — apply (idempotently) the in-cluster mock
+# OpenAI-compatible upstream at http://mock-llm.${NS}.svc/v1 and wait for
+# its rollout. It serves GET /v1/models — the live catalog the pod-side
+# model enricher fetches; under #1575 a custom-endpoint credential's
+# model is delivered iff that catalog vouches for it (no synthesis on
+# fetch failure) — and POST chat completions answering MOCK-TURN-OK.
+# Every registry_admits row binds its stub credential against it
+# (us-70-secret-delivery AC-1b/1c/1d, us-70-faults F6). The #1541
+# property holds: callers that need the Service (the epic-72 drill)
+# still get it from the step that calls this.
+deploy_mock_llm() {
+    kubectl --context "${CTX}" apply -f - >/dev/null <<'MOCK'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mock-llm-config
+  namespace: llmsafespaces
+data:
+  serve.py: |
+    import json, sys, datetime
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    # The live catalog the model enricher vouches against (#1575): GET
+    # {baseURL}/models must list every id an AC-1b/1c/1d credential
+    # allowlists (us-70-secret-delivery AC-1b/1c/1d and us-70-faults F6). The 2026-12-25 triage added this handler — the mock
+    # previously handled POST only, so the enricher's catalog fetch
+    # failed and the registry could never admit anything (the rows
+    # then depended on the pre-#1575 allowlist-synthesis that no longer
+    # exists).
+    MOCK_MODELS = ["mock-model-1", "stub-model-1", "late-model-1", "f6-model-1"]
+    def chunk(delta, finish=None):
+        return json.dumps({
+            "id": "chatcmpl-mock", "object": "chat.completion.chunk",
+            "created": 0, "model": "mock-model-1",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        })
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.rstrip("/").endswith("/models"):
+                body = json.dumps({"data": [{"id": m} for m in MOCK_MODELS]}).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"not found\n")
+        def do_POST(self):
+            n = int(self.headers.get("content-length", 0))
+            body = self.rfile.read(n)
+            print(f"MOCK-HIT {datetime.datetime.utcnow().isoformat()} {self.path} bytes={n}", flush=True)
+            # AC-1e's contract is "MCP tools visible to the model". They
+            # reach it on one of TWO surfaces, both echoed here (one per
+            # line) so the row discriminates every shape:
+            #   - native function definitions in the REQUEST's tools
+            #     array (1.x, or a 2.x server with codemode:false) ⇒
+            #     llmsafespaces_* lines;
+            #   - the opencode 2.x CODE MODE catalog (the 2.x default:
+            #     MCP tools are called inside the native `execute` tool,
+            #     listed in the system prompt as
+            #     "- llmsafespaces (N tools, none shown)") ⇒
+            #     "codemode:llmsafespaces(N)" lines. The row format is
+            #     pinned against the real binary by
+            #     TestMCPToolsReachModel_* (pkg/agent/opencode).
+            # No tools on either surface (the #1313 V2-steer regression)
+            # ⇒ marker only. The MOCK-TURN-OK marker stays first — AC-1d
+            # greps for it as a substring.
+            marker = "MOCK-TURN-OK"
+            try:
+                import re
+                parsed = json.loads(body)
+                names = []
+                for t in parsed.get("tools") or []:
+                    fn = t.get("function") or {}
+                    nm = fn.get("name") or t.get("name") or ""
+                    if nm:
+                        names.append(nm)
+                for m in parsed.get("messages") or []:
+                    if m.get("role") != "system":
+                        continue
+                    c = m.get("content")
+                    if isinstance(c, list):
+                        c = "\n".join(p.get("text") or "" for p in c if isinstance(p, dict))
+                    if not isinstance(c, str):
+                        continue
+                    for ns, n in re.findall(r"(?m)^- ([A-Za-z0-9_-]+) \((\d+) tools?\b", c):
+                        names.append("codemode:%s(%s)" % (ns, n))
+                if names:
+                    marker = marker + "\n" + "\n".join(sorted(set(names)))
+            except Exception:
+                pass
+            if b'"stream":true' in body or b'"stream": true' in body:
+                # SSE: the AI SDK defaults to streaming — reply with
+                # chat.completion.chunk frames.
+                # Each SSE event MUST be terminated with a blank line
+                # (data: <json>\n\n) — a single \n concatenates frames
+                # into one malformed multi-line event.
+                frames = "".join([
+                    "data: " + chunk({"role": "assistant", "content": ""}) + "\n\n",
+                    "data: " + chunk({"content": marker}) + "\n\n",
+                    "data: " + chunk({}, finish="stop") + "\n\n",
+                    "data: [DONE]\n\n",
+                ])
+                resp = frames.encode()
+                ctype = "text/event-stream"
+            else:
+                resp = json.dumps({
+                    "id": "chatcmpl-mock", "object": "chat.completion",
+                    "created": 0, "model": "mock-model-1",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": marker}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                }).encode()
+                ctype = "application/json"
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header("cache-control", "no-cache")
+            self.send_header("content-length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+        def log_message(self, *a):
+            pass
+    HTTPServer(("0.0.0.0", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: llmsafespaces
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mock-llm}}
+  template:
+    metadata:
+      labels:
+        app: mock-llm
+        # Ride the relay-router egress allow (rendered via
+        # networkPolicy.allowRelayRouterEgress): podSelector rules match
+        # the post-DNAT endpoint pod — the only mechanism that admits
+        # sandbox traffic to an in-cluster Service.
+        app.kubernetes.io/name: llmsafespaces
+        app.kubernetes.io/instance: llmsafespaces
+        app.kubernetes.io/component: relay-router
+    spec:
+      containers:
+        - name: serve
+          image: python:3.12-alpine
+          command: ["python", "/srv/serve.py"]
+          volumeMounts: [{name: cfg, mountPath: /srv}]
+      volumes:
+        - name: cfg
+          configMap: {name: mock-llm-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: llmsafespaces
+spec:
+  # Pinned inside the kind serviceSubnet (10.217/16): the helm install
+  # pre-grants exactly this /32 via networkPolicy.extraEgressCIDRs —
+  # the operator-carve-out for an in-cluster LLM endpoint (sandbox
+  # egress otherwise blocks all RFC1918 by design).
+  clusterIP: 10.217.200.200
+  selector: {app: mock-llm}
+  ports: [{port: 80, targetPort: 8080}]
+MOCK
+    kubectl --context "${CTX}" -n "${NS}" rollout status deployment/mock-llm --timeout=180s >/dev/null \
+        || die "deploy_mock_llm: mock-llm upstream failed to roll out (the shared pre-AC-1b / pre-F6 catalog stage)"
+}
+# <<< mock-llm
+
 # >>> registry-admission (#1300)
 # Helpers for the model-REGISTRY admission contract: GET /api/model is
 # model.available() — the list SessionRunnerModel.resolve searches. It is
 # NOT /config/providers (the config-service view that stayed green
 # throughout #1300 while every turn failed "Model unavailable").
-# create_stub_credential SLUG MODEL [BASEURL] — create a user provider
-# credential; baseURL defaults to an UNREACHABLE address so the
-# allowlist render is the model source (the production shape for
-# allowlisted credentials); the turn-level row passes a live mock
-# upstream. Echoes the credential id.
+# create_stub_credential SLUG MODEL BASEURL — create a user provider
+# credential allowlisting MODEL. BASEURL is REQUIRED and must serve a
+# live {BASEURL}/models catalog that lists MODEL (deploy_mock_llm's
+# http://mock-llm.${NS}.svc/v1): under the #1575 contract the enricher
+# delivers a custom-endpoint model only when the live catalog vouches
+# for it — an unreachable baseURL leaves the provider with NO models
+# and registry_admits can never pass (the pre-#1575 "allowlist render
+# is the model source" premise is gone). Echoes the credential id.
 create_stub_credential() {
-    local slug="$1" model="$2" baseurl="${3:-http://127.0.0.1:9/v1}" body code
+    local slug="$1" model="$2" baseurl="${3:?create_stub_credential: BASEURL required (a live /models catalog, e.g. http://mock-llm.\${NS}.svc/v1)}" body code
     body=$(mktemp)
     code=$(curl -sm 30 -o "${body}" -w '%{http_code}' -X POST \
         -H "Authorization: Bearer ${AUTH_TOKEN:?}" \

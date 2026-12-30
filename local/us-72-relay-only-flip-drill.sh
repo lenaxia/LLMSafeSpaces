@@ -121,10 +121,36 @@ condition() { # ws cond-type -> "True"/"False"/"None"
         || echo '[]') | jq -r --arg t "$2" '[.[] | select(.type == $t)][0].status // "None"'
 }
 
-cycle_pod() { # ws — bounded suspend/resume (the #1087-compliant 5s variant)
-    api POST "/api/v1/workspaces/$1/suspend" >/dev/null
-    sleep 5
-    api POST "/api/v1/workspaces/$1/activate" >/dev/null
+pod_uid_of() { # ws -> the live pod's uid ("" when none)
+    local pod; pod=$(pod_of "$1")
+    [[ -n "${pod}" ]] || { echo ""; return; }
+    kc get pod "${pod}" -o jsonpath='{.metadata.uid}' 2>/dev/null || echo ""
+}
+
+cycle_pod() { # ws — suspend/resume that PROVES a fresh pod (fresh batch)
+    # Pre-#2597 this was suspend → sleep 5 → activate, and the callers'
+    # wait_phase Active returned at once: the phase had never left
+    # Active (or the activate landed while the suspend was still in
+    # flight), so the R3 read hit the OLD pod's config — still the relay
+    # token — and failed "post-rollback apiKey is not the raw canary"
+    # (probe 52320186377). The row's premise is a fresh pod booting a
+    # fresh batch, so wait for the suspend to complete and for a NEW pod
+    # (controller pod names are spec-hash deterministic; the uid is the
+    # identity).
+    local ws="$1" old_uid uid i
+    old_uid=$(pod_uid_of "${ws}")
+    api POST "/api/v1/workspaces/${ws}/suspend" >/dev/null
+    wait_phase "${ws}" Suspended 180 || note_fail "cycle_pod: ${ws} never reached Suspended"
+    api POST "/api/v1/workspaces/${ws}/activate" >/dev/null
+    for ((i = 0; i < 300; i += 5)); do
+        uid=$(pod_uid_of "${ws}")
+        if [[ -n "${uid}" && "${uid}" != "${old_uid}" ]] \
+            && [[ "$(kc get workspace "${ws}" -o jsonpath='{.status.phase}' 2>/dev/null)" == "Active" ]]; then
+            return 0
+        fi
+        sleep 5
+    done
+    note_fail "cycle_pod: no fresh Active pod for ${ws} within 300s (old uid ${old_uid:-none}, now ${uid:-none})"
 }
 
 # The canary sweep (the US-72.6 leg): grep every uid-1000-readable path
@@ -253,7 +279,13 @@ flip false
 cycle_pod "${WS}"
 wait_phase "${WS}" Active 300 || note_fail "R3: workspace never Active post-rollback"
 
-apikey="$(config_apikey "${WS}")"
+# Bounded settle: the fresh pod's batch pull lands the config shortly
+# after Active; never a single read racing the render.
+for _ in $(seq 1 12); do
+    apikey="$(config_apikey "${WS}")"
+    [[ "${apikey}" == "${CANARY_KEY}" ]] && break
+    sleep 5
+done
 if [[ "${apikey}" == "${CANARY_KEY}" ]]; then
     ok "R3 PASS (positive control): the legacy batch carries the raw canary — rollback restores the raw-key path (and proves the sweep can find it)"
 else
