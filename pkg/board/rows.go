@@ -477,18 +477,22 @@ type HealthReclaim struct {
 // accounting reads OVER the project's worker_slots (the slot-gate ruling's
 // typed violation row).
 type HealthSlotViolation struct {
-	ProjectID   string `json:"project_id"`
-	ShortID     string `json:"short_id"`
-	InUse       int    `json:"in_use"`
-	WorkerSlots int    `json:"worker_slots"`
+	ProjectID      string `json:"project_id"`
+	ShortID        string `json:"short_id"`
+	InUse          int    `json:"in_use"`
+	WorkerSlots    int    `json:"worker_slots"`
+	VerdictBounces int    `json:"verdict_bounces"`
 }
 
 // HealthSlotGate is the slot gate's typed board_health condition (the
 // 2026-12-13 slot-gate ruling): ok:true with an empty violations list
-// is the only healthy shape. in_use > worker_slots is impossible by
-// construction (the gate binds at every claim-mint site, slots.go), so
-// a non-empty violations list is a LOUD regression — the accounting
-// drifted from the gate — never a silent drift the panel shrugs off.
+// is the only healthy shape. The GATED claims exceeding worker_slots
+// (in_use - verdict_bounces > worker_slots) is impossible by
+// construction (the gate binds at every gated claim-mint site,
+// slots.go; the fail-verdict bounce is the one exempt mint — the
+// 2026-12-29 ruling), so a non-empty violations list is a LOUD
+// regression — the accounting drifted from the gate — never a silent
+// drift the panel shrugs off.
 type HealthSlotGate struct {
 	OK         bool                  `json:"ok"`
 	Violations []HealthSlotViolation `json:"violations"`
@@ -501,6 +505,11 @@ type HealthProjectSlots struct {
 	ShortID     string `json:"short_id"`
 	WorkerSlots int    `json:"worker_slots"`
 	InUse       int    `json:"in_use"`
+	// VerdictBounces is the subset of in_use minted by an applied
+	// fail-verdict bounce — the slot-gate-EXEMPT claims (the 2026-12-29
+	// ruling, slots.go). in_use may exceed worker_slots by at most this
+	// many; the gated claims (in_use - verdict_bounces) never do.
+	VerdictBounces int `json:"verdict_bounces"`
 }
 
 // HealthWait is one waiting claimed row on the health panel's `waiting`
@@ -597,6 +606,13 @@ type Health struct {
 	// guard's reasons, and what is gated. Always present on both health
 	// perimeters (active=false with an empty list is the healthy shape).
 	Backpressure *HealthBackpressure `json:"backpressure,omitempty"`
+	// VerdictLoops is the refused-verdict loop signal (tsk-salted-hurdle-
+	// covers, verdict_refusal.go): every in_review story with >= 2
+	// refused verdict transitions (applied=false) since it entered review
+	// — a reviewer re-reaching a verdict the machine keeps refusing. The
+	// strike exemption makes such a loop strike-free; this line keeps it
+	// visible. Always present (empty is the healthy shape).
+	VerdictLoops []HealthVerdictLoop `json:"verdict_loops"`
 }
 
 // HealthBackpressure is the health panel's backpressure line.

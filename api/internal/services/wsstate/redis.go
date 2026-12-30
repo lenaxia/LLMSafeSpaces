@@ -5,6 +5,8 @@ package wsstate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -1065,6 +1067,56 @@ func (s *RedisStore) ClaimReconcileTurn(ctx context.Context, workspaceID string,
 
 func reconcileTurnKey(workspaceID string) string {
 	return fmt.Sprintf("ws:{%s}:reconcile-turn", workspaceID)
+}
+
+func reconcilePassKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:reconcile-pass", workspaceID)
+}
+
+// releaseReconcilePassScript deletes the pass lock only while it still
+// carries the releasing holder's token (an expired-and-retaken lock is
+// the new holder's).
+var releaseReconcilePassScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
+func (s *RedisStore) AcquireReconcilePass(ctx context.Context, workspaceID string, ttl time.Duration) (func(), bool) {
+	const op = "acquire_reconcile_pass"
+	start := time.Now()
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return func() {}, true
+	}
+	token := hex.EncodeToString(raw[:])
+	key := reconcilePassKey(workspaceID)
+	ok, err := s.client.SetNX(ctx, key, token, ttl).Result()
+	if err != nil {
+		// Fail OPEN, the ClaimReconcileTurn posture: the pass is
+		// idempotent and every reap is probe-confirmed.
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return func() {}, true
+	}
+	s.observeOp(op, "ok", start)
+	if !ok {
+		return func() {}, false
+	}
+	var once sync.Once
+	return func() { //nolint:contextcheck // the release is detached on purpose: it runs after the pass's own context may be done
+		once.Do(func() {
+			// Detached: the pass's own context may already be done.
+			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := releaseReconcilePassScript.Run(rctx, s.client, []string{key}, token).Err(); err != nil && err != redis.Nil {
+				s.recordError("release_reconcile_pass")
+			}
+		})
+	}, true
 }
 
 func (s *RedisStore) GetReconcileMisses(ctx context.Context, workspaceID string) map[string]int {

@@ -2159,16 +2159,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// accounting; a gate-suppressed same-episode requeue reports the
 		// real count, not a phantom +1). No row → raced a concurrent
 		// writer: converged by them.
+		// tsk-salted-hurdle-covers: an ANSWERED reviewer (a recorded-
+		// but-refused verdict under this claim) lapses WITHOUT a strike
+		// (verdict_refusal.go) — decided under the row lock.
+		answered, aerr := verdictAnsweredTx(ctx, tx, v.id)
+		if aerr != nil {
+			_ = tx.Rollback(ctx)
+			return out, aerr
+		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true,
-				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+answeredLastAttemptFailedSQL("$3")+`,
+				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
 				`+failureEpisodeCooldownSQL("$2")+`
 			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()
 			RETURNING failure_count`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -2179,7 +2187,8 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": StageInReview, "persona": persona.Label(),
-				"failure_count": failuresAfter, "last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"reason": reclaimReasonFor(answered, ReclaimReasonPersonaLapse), "verdict_answered": answered,
+				"failure_count": failuresAfter, "last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, err
@@ -2206,8 +2215,11 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// incident's finding was that this transition left no event.
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPersonaLapse, FailureCount: failuresAfter,
+			Assignee: v.assignee, Reason: reclaimReasonFor(answered, ReclaimReasonPersonaLapse), FailureCount: failuresAfter,
 		})
+		if answered {
+			verdictAnsweredReleases.Inc()
+		}
 		if ok {
 			s.abortDeposed(ctx, d)
 		}
