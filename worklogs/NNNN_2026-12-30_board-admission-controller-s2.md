@@ -38,8 +38,9 @@ level, the empty-project exclusion and the policy setting. Legacy stays decision
   whose terms are S2b's).
 - **Setting** `board.admissionPolicy` (schema v25, canary twins), wired in `app.go` for both the
   drive service and the reconciler service.
-- **Health panel**: under `flat` the slot-gate condition is `admitted_in_use ≤ worker_slots`, with
-  the M7 overshoot reported beside it (`admitted_in_use`/`continuation_in_use`, omitted under
+- **Health panel**: under `flat` the slot-gate condition is
+  `admitted_in_use − verdict_bounces ≤ worker_slots` (the fail-verdict bounce keeps #2720's
+  exemption under both policies), with the M7 overshoot reported beside it (`admitted_in_use`/`continuation_in_use`, omitted under
   legacy).
 
 ## Owner simplification (2026-12-30), applied in revision 2
@@ -54,7 +55,8 @@ verdict bounce and the drift re-entry are main's under both policies.
 
 ## Tests
 
-- `admitctl_0082_integration_test.go`: §8.2.2-6, 11, 12, 14, 15, 17, 18, 22, 23 and the M3 deny pin. Each was
+- `admitctl_0082_integration_test.go`: §8.2.2-6, 11, 12, 14, 15, 17, 18, 22, 23, the M3 deny pin and
+  `TestAdmit0082_FlatSlotGateHealth` (review round 2: the flat health shape). Each was
   checked red under `legacy` (= main's decisions) and green under `flat`, in both `TestBoardSuite`
   and `TestBoardSuiteConstrainedPool`.
 - `admitctl_parity_0082_integration_test.go`: decision parity at the live cap 12 on a corpus
@@ -75,7 +77,8 @@ verdict bounce and the drift re-entry are main's under both policies.
 - The drive's pick stays epic min-vft across the owner's projects (S3 adds fair share), so the
   fairness belt applies to agent `task_start` only.
 - M6 (resume re-admission) is S2b: the inline eviction in Admit covers its origin, but no resume
-  path calls it yet; §8.2.23 covers M3/M5/M7/M8 and human `task_start`.
+  path calls it yet; §8.2.23 covers M3/M7/M8 and human `task_start` (its M5 leg was removed in
+  revision 2).
 - The victim predicate excludes effectively paused rows (§8.2.17) although the census pause term
   is S2b's.
 - Migration numbered 000074 (gap-free on main today); open PRs #2709/#2717 also use 000074.
@@ -84,3 +87,12 @@ verdict bounce and the drift re-entry are main's under both policies.
 
 - Rebase onto #2720 when it merges: the legacy bounce keeps #2720's verdict exemption; the flat
   bounce keeps the continuation rules.
+
+## Review rounds
+
+- Round 0: verdict-channel admission scope (superseded by revision 2: the verdict bounce no longer
+  takes an admission), the lock-wait savepoint (kept for M3/M8), the M3 deny pin, the SprintBoard
+  scope note.
+- Round 2: the flat health pin above; the `board.admissionPolicy` admin description, the OpenAPI
+  `continuation_in_use` description and the seat-class comment's migration number corrected to
+  revision 2.
