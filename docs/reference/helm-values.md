@@ -84,14 +84,9 @@ Rendered into a ConfigMap. Sensitive fields (passwords, JWT secret) come from th
 !!! note "JWT iss/aud (v0.3.0)"
     JWTs now carry explicit `iss` and `aud` claims, minted from these values and validated on every parse. Pre-fix tokens carried only `sub/jti/exp/iat`, so any service sharing the same HMAC secret could mint accepted tokens. Pre-fix tokens are rejected after upgrade; rotation is fast (24h default lifetime).
 
-#### `api.config.rateLimiting`
+#### Rate limiting (no Helm value)
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `api.config.rateLimiting.enabled` | bool | `true` | Enable Redis-backed rate limiting. |
-| `api.config.rateLimiting.limits.default` | object | `{requests: 1000, window: 1h}` | Global default. |
-| `api.config.rateLimiting.limits.create_workspace` | object | `{requests: 100, window: 1h}` | Per-user workspace creation. |
-| `api.config.rateLimiting.limits.execute_code` | object | `{requests: 500, window: 1h}` | Code execution endpoint. |
+`api.config.rateLimiting` was removed (settings audit S6, F15): the `rateLimiting.*` instance settings always overrode it (`enabled: false` could not disable the limiter) and `limits` was never read. Configure the global limiter in `/admin/settings` → Rate Limiting; it is read per request. Under the default `token_bucket` strategy `rateLimiting.defaultLimit` is requests **per second per API replica**.
 
 #### `api.config.security`
 
@@ -417,6 +412,8 @@ The MCP server (stdio/SSE). Delegates auth to the API.
 | `email.baseUrl` | string | `""` | Public origin for email body links. Must match the frontend ingress host. |
 
 For SES, configure IRSA via `serviceAccount.api.annotations` (`eks.amazonaws.com/role-arn`). No static AWS credentials stored.
+
+These values are the only email configuration: the admin settings page shows them read-only (`email.*`, "Not configured" when empty) and refuses edits with `409`.
 
 ## `oidc` (per-org SSO plumbing — Epic 43)
 

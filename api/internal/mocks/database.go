@@ -227,8 +227,16 @@ func (m *MockDatabaseService) DeleteSessionTree(ctx context.Context, workspaceID
 	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
 
-func (m *MockDatabaseService) MarkSessionIndexDeleted(ctx context.Context, workspaceID, sessionID string) error {
-	return m.Called(ctx, workspaceID, sessionID).Error(0)
+func (m *MockDatabaseService) TombstoneSessionTree(ctx context.Context, workspaceID, sessionID string) ([]string, error) {
+	args := m.Called(ctx, workspaceID, sessionID)
+	ids, _ := args.Get(0).([]string)
+	return ids, args.Error(1)
+}
+
+func (m *MockDatabaseService) CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error) {
+	args := m.Called(ctx, workspaceID)
+	n, _ := args.Get(0).(int64)
+	return n, args.Error(1)
 }
 
 func (m *MockDatabaseService) UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error {
