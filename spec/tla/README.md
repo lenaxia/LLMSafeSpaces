@@ -1316,10 +1316,10 @@ worker the run takes about 2.5 minutes.
 | Knob | Today | The fix |
 |---|---|---|
 | `Probe` | TRUE since #1850 (`proxy_session_index.go:386`) | keep it |
-| `ProbeDefinitive` | **FALSE for non-ses ids.** `SessionGetV2` (`client_245.go:266`) → 400 `InvalidRequestError` → `classifyV2Error` (`:128-137`) is untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`) | classify "not a harness id" as definitively absent |
+| `ProbeDefinitive` | **TRUE since S1.** Before it, `SessionGetV2` on a non-ses id → 400 `InvalidRequestError` → `classifyV2Error` left it untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`). Now the sessionID-param 400 (`isForeignSessionIDRejection`, `client_245.go`) classifies as `ErrSessionNotFound`; transport failures and 5xx stay indeterminate | done |
 | `Background` | **FALSE**: the pass runs only from the sidebar (`router.go:1585`); quota denials (`api/internal/handlers/proxy.go:725-739`) never run it | a per-workspace background tick |
 | `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
-| `ForeignDeleteOK` | **FALSE** (the 400 fails the delete) | absent-or-invalid = idempotent success |
+| `ForeignDeleteOK` | **TRUE since S1**: `SessionDeleteV2` treats the sessionID-param 400 as the idempotent miss, so `HardDeleteSession` runs its effects and the REST DELETE answers 204 | done |
 | `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
 
 ### Properties

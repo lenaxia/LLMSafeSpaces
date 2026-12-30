@@ -60,6 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session index, ghost rows for ids opencode 2.x can never hold**
+  (session anti-entropy S1, tsk-glassy-geyser-reviews): opencode 2.5.1 answers
+  `GET`/`DELETE /api/session/<id>` for a non-`ses` id (the 32-hex pi-format
+  rows) with `400 InvalidRequestError … at ["sessionID"]` (kind `Params`), not
+  the tagged 404. `classifyV2Error` now classifies exactly that rejection as
+  `ErrSessionNotFound`, and `SessionDeleteV2` treats it as the idempotent
+  miss. The reconcile pass reaps such rows instead of deferring them forever,
+  and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
+  502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
   the row together with its `deleted_at` mark, and the only other death mark
