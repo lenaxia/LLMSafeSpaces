@@ -125,4 +125,4 @@ in `us72_nightly_lane_hardening_test.go`.
 - `local/us72_nightly_lane_hardening_test.go`
 - `.github/workflows/e2e-nightly.yml`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_s4-failure-journeys.md` (new)
+- `worklogs/1585_2026-12-27_s4-failure-journeys.md` (new)
