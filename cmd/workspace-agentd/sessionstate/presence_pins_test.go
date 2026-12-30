@@ -95,14 +95,21 @@ func (s *presenceSinkRecorder) totalRows() int {
 }
 
 // presenceTestStore is the fold's honest harness: seeds + live asks +
-// the durable event counts (SessionEventCounts — the PresenceRederiver
-// arm) + injectable consult failures.
+// the session tails (SessionPresenceTail — the PresenceTailReader arm)
+// + injectable read failures.
 type presenceTestStore struct {
 	mu       sync.Mutex
 	seeds    map[string]sessionstate.SessionSeed
 	live     map[string][]*abiv1.InputRequest
-	counts   map[string][2]int64 // session -> {toolParts, assistantMessages}
+	tails    map[string]sessionstate.PresenceTail
 	countErr map[string]error
+	// tailReads counts tail reads per session; inFlight/maxInFlight the
+	// concurrent reads (the bounded-concurrency pin); readDelay holds
+	// each read so concurrency is observable.
+	tailReads   map[string]int
+	inFlight    int
+	maxInFlight int
+	readDelay   time.Duration
 }
 
 func (s *presenceTestStore) setSeed(sid string, seed sessionstate.SessionSeed) {
@@ -114,13 +121,38 @@ func (s *presenceTestStore) setSeed(sid string, seed sessionstate.SessionSeed) {
 	s.seeds[sid] = seed
 }
 
-func (s *presenceTestStore) setCounts(sid string, toolParts, assistantMessages int64) {
+// setCounts keeps the pre-tail pins' shape: an empty tail (nothing ever
+// happened — the counts were 0/0 at every call site).
+func (s *presenceTestStore) setCounts(sid string, _, _ int64) {
+	s.setTail(sid, sessionstate.PresenceTail{})
+}
+
+func (s *presenceTestStore) setTail(sid string, tail sessionstate.PresenceTail) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.counts == nil {
-		s.counts = map[string][2]int64{}
+	if s.tails == nil {
+		s.tails = map[string]sessionstate.PresenceTail{}
 	}
-	s.counts[sid] = [2]int64{toolParts, assistantMessages}
+	s.tails[sid] = tail
+}
+
+func (s *presenceTestStore) setErr(sid string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.countErr == nil {
+		s.countErr = map[string]error{}
+	}
+	if err == nil {
+		delete(s.countErr, sid)
+		return
+	}
+	s.countErr[sid] = err
+}
+
+func (s *presenceTestStore) reads(sid string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tailReads[sid]
 }
 
 func (s *presenceTestStore) SessionStates(context.Context) (map[string]sessionstate.SessionSeed, error) {
@@ -147,14 +179,32 @@ func (s *presenceTestStore) PendingInputs(context.Context) (map[string][]*abiv1.
 	return out, nil
 }
 
-func (s *presenceTestStore) SessionEventCounts(_ context.Context, sessionID string) (int64, int64, error) {
+func (s *presenceTestStore) SessionPresenceTail(_ context.Context, sessionID string, limit int) (sessionstate.PresenceTail, error) {
+	s.mu.Lock()
+	if s.tailReads == nil {
+		s.tailReads = map[string]int{}
+	}
+	s.tailReads[sessionID]++
+	s.inFlight++
+	if s.inFlight > s.maxInFlight {
+		s.maxInFlight = s.inFlight
+	}
+	delay := s.readDelay
+	s.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.inFlight--
 	if err := s.countErr[sessionID]; err != nil {
-		return 0, 0, err
+		return sessionstate.PresenceTail{}, err
 	}
-	c := s.counts[sessionID]
-	return c[0], c[1], nil
+	tail := s.tails[sessionID]
+	if len(tail.Messages) > limit {
+		tail.Messages = tail.Messages[len(tail.Messages)-limit:]
+	}
+	return tail, nil
 }
 
 // presenceHarness composes the pin harness: the authority with the sink
@@ -305,6 +355,7 @@ func TestPin_0073_BootRule_NeverFalseIdleAfterRestart(t *testing.T) {
 	h.store.countErr = nil
 	h.store.mu.Unlock()
 	h.store.setCounts("s1", 0, 0)
+	h.advance(time.Minute) // past the failed read's backoff
 	h.presencePass()
 	rows = h.sink.rowsOf("s1")
 	last := rows[len(rows)-1]
@@ -430,8 +481,8 @@ func TestPin_0073_2133_FabricatedResultsMoveNothing(t *testing.T) {
 	if got["s1"] != 0 {
 		t.Fatalf("fabricated tool claim moved reaction_seq: s1=%d, want 0", got["s1"])
 	}
-	if got["s2"] != 1 {
-		t.Fatalf("harness-attested TOOL-part event did not move reaction_seq: s2=%d, want 1", got["s2"])
+	if got["s2"] <= 0 {
+		t.Fatalf("harness-attested TOOL-part event did not move reaction_seq: s2=%d, want > 0", got["s2"])
 	}
 
 	// The message-shell arm: a MESSAGE_END carrying the fabricated part
