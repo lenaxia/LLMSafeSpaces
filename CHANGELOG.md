@@ -7,8 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
+  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
+  model IDs. pi's models.json entry replaces pi's built-in catalog entry
+  and defaults an undeclared `contextWindow` to 128000. A platform table of
+  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
+  5.5 = 1M context / 128K output per the AWS model card, no request flag
+  needed) now fills name, limits and image input at the seed and at
+  agentd's provider seam. Credentials seeded earlier are fixed when agentd
+  rolls out.
+- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
+  The supervisor now links pi's npm package root onto the PVC home
+  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
+  the memory medium. A near-full agent dir is now reported as a statusz
+  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
+
 ### Added
 
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
 - **SprintBoard.tla models the chain check's event-wait hold** (#2699 follow-up,
   tsk-gusty-okra-drills). The single `sessGone` bit is split into `procGone`
   (the process is gone) and `sessDeleted` (the session is tombstoned). The
@@ -63,6 +88,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the delete reported done. The TLA+ model gains the pass's tombstone
   hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
   invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session quota counted platform-spawned sessions** (session anti-entropy S8,
+  tsk-vibrant-sweater-blooms, #2625): `CountTopLevelSessions` filtered only on
+  `parent_session_id`, so parent-less board workers (retained up to 50) and
+  every preserved routine session used up the user's 75-session quota and
+  locked them out of new chats. The count now also excludes any session with a
+  `session_origins` mark of `worker`, `routine` or `workflow` (on top of the S4
+  tombstone exclusion). Preserved routine sessions get their own retention cap,
+  enforced after each fire through the new `Scheduler.RetainPreserved` hook and
+  by the periodic sweep. A PG integration pin checks that 50 retained workers
+  plus 10 routine sessions leave only the user's own sessions counted.
+
 ## [0.44.82] - 2026-12-29
 
 ### Fixed
