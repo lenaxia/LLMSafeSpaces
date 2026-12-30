@@ -13,7 +13,7 @@ The real-binary legs of `ci.yml`'s `origin-plugin-pin` run once per PR on a 4-vC
 ## Work Completed
 
 - **`.github/workflows/flake-nightly.yml`** runs nightly at 03:41 UTC, on `workflow_dispatch` (inputs `count`, `quota_pct`), and on PRs that touch its own files.
-  - The matrix is 7 legs × 3 profiles. The legs are every Go `go test -tags=integration -run … ./pkg` step of `origin-plugin-pin`.
+  - The matrix is 9 legs × 3 profiles = 27 cells. The legs are every Go `go test -tags=integration -run … ./pkg` step of `origin-plugin-pin`.
   - LEG 5 (a shell contract script) and the #2480 Playwright cell are out of scope.
 - **`hack/flake-leg.sh`** runs the precompiled test binary (`go test -c`, built unthrottled) through `go tool test2json` with `-test.count=$COUNT` and `GOMAXPROCS=1`, in the package directory. Profiles:
   - `gomaxprocs1`: `GOMAXPROCS=1` alone.
@@ -54,14 +54,14 @@ With `-count=5` × 3 profiles, one night gives 15 executions per test, so any si
 
 ### PR runs gate on harness integrity only (orchestrator decision A)
 
-The first full 21-cell run of this PR (run 52182047509, head 955509653) found two suites that fail under `netlag`. Both are filed as #2621.
+The first full run of this PR (run 52182047509, head 955509653; 21 cells, at 7 legs before the `mcp-tools-reach-model` and `ocstorage-gc` legs landed) found two suites that fail under `netlag`. Both are filed as #2621.
 
 | Cell | Failed | Failure |
 |---|---|---|
 | `origin-e2e/netlag` | 61/65 | `require.NotEmpty(toolResults)` read once, right after `SessionSend` |
 | `origin-plugin/netlag` | 6/15 | stub `send_message` never called within 30s |
 
-The other 19 cells were green. Under "a red cell is the flake signal", the detector would have blocked its own landing on the flakes it exists to find. So `TEST_FAILURES_GATE` was added to `hack/flake-leg.sh`, and the workflow sets it to `0` on `pull_request` only.
+The other 19 of those 21 cells were green. Under "a red cell is the flake signal", the detector would have blocked its own landing on the flakes it exists to find. So `TEST_FAILURES_GATE` was added to `hack/flake-leg.sh`, and the workflow sets it to `0` on `pull_request` only.
 
 - **A harness-integrity failure always exits 2, under either gate.** It is recorded in `harness-error` in the cell's artifact. The cases are:
   - the cgroup move failed;
@@ -75,7 +75,7 @@ The other 19 cells were green. Under "a red cell is the flake signal", the detec
 
 - Go decides, bash gathers (the runwatchdog pattern). All counting lives in `pkg/flakereport`, and the scripts only run the binary and call `gh`.
 - A cell that tested nothing tallies as a failure of `(leg).<id>`: no stream, an empty stream, or no test verdict (review round 0). It never shows up as a zero.
-- `max-parallel: 6` keeps the 21 cells from taking every runner away from PR CI.
+- `max-parallel: 6` keeps the 27 cells from taking every runner away from PR CI.
 - Issues are filed for leaf tests only, deduplicated on the exact title, and never auto-closed.
 
 ## Blockers
@@ -99,7 +99,7 @@ None. Mode A of #2566 could not be reproduced by any profile without editing the
 - **Report and issue (AC2).** The report job of that run published `5/15 33.3% **yes**` for `TestIntegration1722_AbortedLongToolSettlesBusy`, and its `flaky.tsv` lists the test (DRY_RUN on a PR).
   - Running `hack/flake-issues.sh` live on that artifact opened #2606 (label `flaky-test`). A second run commented on #2606 instead of opening a duplicate.
   - #2606 was then closed as a demonstration.
-- **Control.** This PR's first full run (52182047509) executes all 21 cells with the fixed #1722 test: 19 green, plus the two #2621 cells above.
+- **Control.** This PR's first full run (52182047509) executed all 21 cells of the then 7-leg matrix with the fixed #1722 test: 19 green, plus the two #2621 cells above. The matrix is now 9 legs × 3 profiles = 27 cells.
 - `go test -run Flake ./tests/ghaworkflows/` also covers the gate.
   - `TestFlakeLeg_ReportOnlyGateStillCapturesFailures` checks that report-only exits 0, emits a warning, and keeps the fail verdict in the stream.
   - `TestFlakeLeg_DeadLegIsAHarnessFailureUnderEitherGate` checks three dead-leg shapes × both gates → exit 2.

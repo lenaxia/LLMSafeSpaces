@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # 24 cells: cap the fan-out so a run never takes the repository's
+      # 27 cells: cap the fan-out so a run never takes the repository's
       # whole runner allowance from PR CI.
       max-parallel: 6
       matrix:
@@ -92,6 +92,7 @@ jobs:
           - { id: origin-e2e, pkg: ./cmd/workspace-agentd/, run: TestOriginE2E, binary: pin, needs_2x: false }
           - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
           - { id: session-title, pkg: ./pkg/agent/opencode/, run: "TestV2SessionTitle_|TestV2SessionParent_", binary: pin, needs_2x: true }
+          - { id: ocstorage-gc, pkg: ./pkg/ocstorage/, run: TestIntegration_RealOpencodeStorageGC, binary: pin, needs_2x: true }
           - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
     steps:
       - uses: actions/checkout@v6
