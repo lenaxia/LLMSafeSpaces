@@ -51,6 +51,7 @@ type mockSessionIndex struct {
 	created       map[string]types.SessionBirth // key: "workspaceID/sessionID" → the registry Create's birth (ID1)
 	observedMiss  map[string]int                // key: "workspaceID/sessionID" → Observe calls on an unknown id (queued for the adopter)
 	reaped        map[string]bool               // key: "workspaceID/sessionID" (ID1: Reap — the tombstoning reap)
+	dropOnDelete  bool                          // DeleteSession also removes the row from rows (the DB's tree delete; convergence tests)
 }
 
 func (m *mockSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
@@ -137,6 +138,15 @@ func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, session
 		return assert.AnError
 	}
 	m.deletedTree[workspaceID+"/"+sessionID] = true
+	if m.dropOnDelete {
+		kept := m.rows[workspaceID][:0]
+		for _, row := range m.rows[workspaceID] {
+			if row.ID != sessionID && row.InternalID != sessionID {
+				kept = append(kept, row)
+			}
+		}
+		m.rows[workspaceID] = kept
+	}
 	return nil
 }
 func (m *mockSessionIndex) RebuildMessageCount(_ context.Context, workspaceID, sessionID string, count int) error {

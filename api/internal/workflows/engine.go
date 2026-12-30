@@ -993,6 +993,13 @@ type Scheduler struct {
 	// deleted-broadcast tail the user-route delete performs. Nil ⇒
 	// deletes stay pod-side only (the pre-#1882 ghost-row behavior).
 	SessionDelete SessionDeletePropagator
+	// RetainPreserved enforces the preserved-routine retention cap
+	// (S8 / inventory-A G2) after a fire preserves a session: the
+	// workspace's oldest preserved routine sessions past the cap are
+	// hard-deleted (keepSessionID — the session just preserved — is
+	// never a candidate). Runs detached and best-effort. Nil ⇒ no
+	// on-preserve prune (the periodic sweep still converges).
+	RetainPreserved func(ctx context.Context, workspaceID, podIP, keepSessionID string)
 	// TargetAuthz is the routine fire-time ownership backstop (same
 	// predicate and nil semantics as Reconciler.TargetAuthz): a stored
 	// routine naming a workspace its owner may not target records a
@@ -1491,7 +1498,7 @@ func (s *Scheduler) executeRoutine(ctx context.Context, logger Logger, trigger *
 		// an operator wants to inspect, so it gets the same origin +
 		// index treatment as a delivered fire's session.
 		if agentResp.SessionID != "" {
-			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, trigger, fireID, agentResp.SessionID)
+			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, podIP, trigger, fireID, agentResp.SessionID)
 		}
 	} else {
 		resultStatus = "delivered"
@@ -1516,7 +1523,7 @@ func (s *Scheduler) executeRoutine(ctx context.Context, logger Logger, trigger *
 		// when the session still exists (not deleted by PreserveOnFailure
 		// success or PreserveNever ephemeral cleanup).
 		if sessionID != "" && !sessionDeleted {
-			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, trigger, fireID, sessionID)
+			s.recordRoutineSessionArtifacts(ctx, logger, workspaceID, podIP, trigger, fireID, sessionID)
 		}
 	}
 
@@ -1594,7 +1601,10 @@ func (s *Scheduler) propagateCarrierDelete(ctx context.Context, logger Logger, w
 // session_index row (platform list discoverability, #1452) for a
 // routine session that exists after its fire — delivered or failed.
 // Both writes are best-effort: the fire's outcome is already decided.
-func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Logger, workspaceID string, trigger *wf.TriggerRow, fireID, sessionID string) {
+// The preserved set then rides its own retention cap (S8): the
+// RetainPreserved hook prunes the workspace's oldest preserved routine
+// sessions past the cap, off the fire's goroutine.
+func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Logger, workspaceID, podIP string, trigger *wf.TriggerRow, fireID, sessionID string) {
 	if err := s.Store.RecordSessionOrigin(ctx, &wf.SessionOriginRow{
 		SessionID:   sessionID,
 		WorkspaceID: workspaceID,
@@ -1608,6 +1618,16 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 		logger.Error(err, "routine: failed to record session origin", "sessionId", sessionID, "triggerId", trigger.ID)
 	}
 	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, fireID, trigger.Name)
+	if s.RetainPreserved != nil {
+		retain := s.RetainPreserved
+		// Detached: the prune must not be canceled with the fire's
+		// context; bounded so a wedged pod cannot pin the goroutine.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		go func() {
+			defer cancel()
+			retain(rctx, workspaceID, podIP, sessionID)
+		}()
+	}
 }
 
 // indexPreservedSession writes a preserved routine session into the

@@ -130,6 +130,14 @@ func boardCharterPrompt(c *board.Claim) string {
 		fmt.Fprintf(&b, "Deliver the '%s' agent role's outcome for stage %s per the role's charter — the task\n", c.Persona.Label(), stage)
 		b.WriteString("body is your working context, not an implementer loop to run. The claim token above\n")
 		b.WriteString("authorizes your in-flight writes for this task only.\n")
+		if stage == board.StageInReview {
+			// tsk-salted-hurdle-covers: the engine-side half of the refused-
+			// verdict teaching (the seeded role prompt is not re-seeded on
+			// existing installs; this trailer reaches every reviewer).
+			b.WriteString("A verdict response with applied=false means the transition was REFUSED — the task did NOT\n")
+			b.WriteString("move. Read its notice / verdict.nextStep and act on it (e.g. unmet criteria: flag the ones\n")
+			b.WriteString("you verified via setCriteriaMet with your claim token, then record the verdict again).\n")
+		}
 	} else {
 		b.WriteString("Work the task to completion: when the work is done, move the task to in_review with\n")
 		b.WriteString("evidence. The claim token above authorizes your in-flight writes for this task only.\n")

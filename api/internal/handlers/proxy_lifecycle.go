@@ -79,6 +79,9 @@ func (h *ProxyHandler) Start() error {
 		// #902 semantics live on in the state reconciler: gates that die
 		// (pod churn) heal on its tick; usage-gate Open is idempotent.
 		go h.stateReconciler(stateReconcileIntervalFromEnv())
+		// Session anti-entropy S2: the session-index convergence pass
+		// on its own tick, independent of the sidebar.
+		go h.sessionIndexTicker(sessionIndexTickInterval)
 
 		// D3 (#907): the outbox delivery worker — detached from any
 		// request context; survives client disconnects (the incident's

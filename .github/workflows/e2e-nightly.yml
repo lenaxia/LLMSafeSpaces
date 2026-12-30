@@ -239,6 +239,7 @@ jobs:
             --set "controller.piDelivery.binarySHA256Arm64=${{ env.PI_BINARY_SHA }}" \
             --set controller.agentdSidecar.enabled=true \
             --set networkPolicy.allowRelayRouterEgress=true \
+            --set webhooks.tenantQuota.maxMemoryMiPerTenant=32768 \
             --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 5m
 
@@ -394,6 +395,27 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
         run: bash local/test.sh
+
+      - name: Run S4 failure journeys (J1 admission refused, J2 workspace limit, J3 OOM mid-turn, J4 provider 5xx/timeout, J5 cross-user 403)
+        # Coverage audit S4 (gap 3): the five user-visible failure
+        # journeys, each asserting the error state the user sees, not an
+        # HTTP code alone. ARMED like the us70 step (!cancelled() +
+        # install-success): an unrelated earlier-row failure must not
+        # hide them. J1 relies on the install's
+        # webhooks.tenantQuota.maxMemoryMiPerTenant=32768 (the pod
+        # admission webhook it drives); no other suite comes near 32Gi
+        # of requests per tenant.
+        id: s4-journeys
+        if: ${{ !cancelled() && steps.helm-install.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
+          CTX: kind-${{ env.CLUSTER_NAME }}
+          NS: ${{ env.NS }}
+          PORTFWD_PORT: 18101
+          IMAGE_TAG: ${{ env.IMAGE_TAG }}
+          S4_TENANT_MEM_MI: 32768
+        run: bash local/s4-failure-journeys-e2e.sh
 
       - name: Run attachment e2e rows (Epic 68 E2/E10/E11)
         # Cluster-level upload rows: PVC persistence across
