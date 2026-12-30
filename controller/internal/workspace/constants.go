@@ -6,6 +6,8 @@ package workspace
 import (
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
@@ -73,6 +75,13 @@ const (
 	LabelWorkspace = "llmsafespaces.dev/workspace"
 	LabelRuntime   = "runtime"
 	LabelTenant    = "llmsafespaces.dev/tenant"
+	// LabelOwnerUser is spec.owner.UserID verbatim — the human owner of
+	// the workspace, never the org. It exists because LabelTenant is the
+	// OrgID on org-attributed workspaces, so it cannot select "all of one
+	// user's workspaces and none of their org members'" (the k8s MCP
+	// grant's selector). Derived ONLY from spec.owner (see
+	// ownerUserLabelValue); omitted when the ID is not a valid label value.
+	LabelOwnerUser = "llmsafespaces.dev/owner-user"
 
 	AppName            = "llmsafespaces"
 	ComponentWorkspace = "workspace"
@@ -115,3 +124,28 @@ func tenantID(owner v1.WorkspaceOwner) string {
 	}
 	return owner.UserID
 }
+
+// ownerUserLabelValue returns the LabelOwnerUser value for a workspace
+// owner, or "" when the label must be omitted.
+//
+// Unlike LabelTenant this deliberately does NOT go through
+// sanitizeLabelValue: sanitization is lossy (':' '/' '@' -> '_', keeps the
+// LAST 63 chars), so two distinct owner IDs could collide on one value —
+// and this label is an authorization selector (the k8s MCP grant). An ID
+// that is not already a valid label value (<=63 chars, alphanumeric ends,
+// [-_.A-Za-z0-9] between) is omitted, which fails CLOSED: the pod matches
+// no owner-user selector. Platform user IDs are 36-char UUIDs
+// (users.id varchar(36)), which always qualify.
+func ownerUserLabelValue(owner v1.WorkspaceOwner) string {
+	if owner.UserID == "" || len(validation.IsValidLabelValue(owner.UserID)) > 0 {
+		return ""
+	}
+	return owner.UserID
+}
+
+// ttlBoardDeferRequeue is how often a Suspended workspace whose TTL
+// deletion is deferred by pending board work (settings audit F11) re-asks
+// the board. The deletion is irreversible and the pod is already gone, so
+// there is no cost pressure to poll fast; five minutes bounds how long a
+// drained board waits before the deletion proceeds.
+const ttlBoardDeferRequeue = 5 * time.Minute

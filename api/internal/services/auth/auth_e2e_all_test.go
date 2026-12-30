@@ -367,10 +367,18 @@ func (m *apiKeyAwareDB) DeleteSessionIndex(context.Context, string) error { retu
 func (m *apiKeyAwareDB) DeleteSessionTree(context.Context, string, string) error {
 	return nil
 }
-func (m *apiKeyAwareDB) MarkSessionIndexDeleted(context.Context, string, string) error {
-	return nil
+func (m *apiKeyAwareDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
 }
-func (m *fullMockDB) MarkSessionIndexDeleted(context.Context, string, string) error { return nil }
+func (m *apiKeyAwareDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
+}
+func (m *fullMockDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (m *fullMockDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
+}
 
 func (m *fullMockDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil

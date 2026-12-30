@@ -13,12 +13,10 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -66,34 +64,16 @@ func validateWorkspaceTerminationGrace(grace int64) error {
 	return nil
 }
 
-// workspaceBuildCacheSizeLimitUsage (#2420) is the flag help, hoisted to
-// package scope purely for main()'s funlen bound (the #1507 precedent).
-const workspaceBuildCacheSizeLimitUsage = "Workspace pods' build-cache tmpfs CEILING override (#2420): the build-cache " +
-	"emptyDir is memory-backed tmpfs whose SizeLimit is DERIVED as min(memoryLimit/4, ceiling — ceiling default 8Gi), " +
-	"so the bound's enforcement is ENOSPC on the build (regenerable, recoverable in-turn) while the pod stays alive — " +
-	"never kubelet eviction, never cgroup OOM (tmpfs pages charge the container's memory cgroup, and the fraction " +
-	"keeps cache growth alone strictly below the OOM threshold). This knob overrides the CEILING only: it can LOWER " +
-	"the fleet-wide cache bound but never lift it past the fraction, so the #2420 invariant is not dialable away. " +
-	"Empty keeps the default 8Gi ceiling. Values must parse as a positive Kubernetes quantity — anything else " +
-	"refuses startup rather than silently falling back (the silent-no-op-knob class)."
+// idleSuspendMaxDeferralUsage (settings audit S3 / F5) is the flag help.
+const idleSuspendMaxDeferralUsage = "Ceiling on how long the automatic idle-suspend may stay deferred once the idle " +
+	"timeout has passed (busy agent session, pending board work, or an unavailable board answer). A deferral older " +
+	"than this suspends anyway; the board resumes the workspace when it next dispatches. Must be positive."
 
-// validateWorkspaceBuildCacheSizeLimit (#2420): the operator's cache
-// ceiling must be a parseable positive Kubernetes quantity, or startup
-// refuses. The pod-builder's buildCacheSizeLimitFor degrades gracefully
-// on unparseable values (direct-constructor callers, tests); at the
-// operator boundary the failure must be LOUD — a typo'd value that
-// silently kept the 8Gi default is the silent-no-op-knob class (the
-// #2265-M2 precedent).
-func validateWorkspaceBuildCacheSizeLimit(limit string) error {
-	if limit == "" {
-		return nil
-	}
-	q, err := resource.ParseQuantity(limit)
-	if err != nil {
-		return fmt.Errorf("--workspace-build-cache-size-limit=%q is not a valid Kubernetes quantity (e.g. 4Gi, 512Mi): %w", limit, err)
-	}
-	if q.Sign() <= 0 {
-		return fmt.Errorf("--workspace-build-cache-size-limit=%q must be a positive quantity — %q would disable the build cache outright", limit, limit)
+// validateIdleSuspendMaxDeferral refuses a non-positive ceiling: it would
+// remove the bound on idle-suspend deferrals.
+func validateIdleSuspendMaxDeferral(d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("--idle-suspend-max-deferral=%s must be positive", d)
 	}
 	return nil
 }
@@ -144,6 +124,12 @@ var errInvalidEventbusSecretRef = fmt.Errorf("malformed workspace eventbus secre
 type eventbusFlags struct {
 	addr           string
 	passwordSecret string
+	// boardPresenceV2 (S8, settings audit F23 / 05 §4 X9): the agentd
+	// half of the board.presenceV2 kill-switch. Default true; false makes
+	// the controller inject LLMSAFESPACES_BOARD_PRESENCEV2=false into
+	// every workspace pod's agentd process (the API reads the same env
+	// for the engine half — the chart sets both from one value).
+	boardPresenceV2 bool
 }
 
 func registerEventbusFlags() *eventbusFlags {
@@ -169,6 +155,11 @@ func registerEventbusFlagsInto(fs *flag.FlagSet) *eventbusFlags {
 			"(AGENTD_EVENTBUS_PASSWORD) so the password never appears in a pod spec. "+
 			"Required when --workspace-eventbus-addr is set and the Redis requires auth; the controller "+
 			"refuses to boot on a set address with a malformed secret reference (missing name/key).")
+	fs.BoolVar(&f.boardPresenceV2, "board-presence-v2", true,
+		"#2100 store-native board evidence transport, the AGENTD half (ungated turn-end emission). "+
+			"false injects LLMSAFESPACES_BOARD_PRESENCEV2=false into every workspace pod's agentd process "+
+			"(the kill-switch; pair it with the API's same-named env — Helm board.presenceV2 sets both). "+
+			"true (the default) injects nothing: agentd defaults ON.")
 	return &f
 }
 
@@ -228,6 +219,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var watchNamespaces string
+	var workspaceNamespace string
 	var allowedImageRegistries string
 	var allowedStorageClassNames string
 	var maxStorageGi int64
@@ -241,6 +233,10 @@ func main() {
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
 		"Comma-separated list of namespaces the controller should watch. "+
 			"Empty or '*' means watch all namespaces (default).")
+	flag.StringVar(&workspaceNamespace, "workspace-namespace", "",
+		"The workspace namespace (where the API reads). The controller publishes its "+
+			"harness buildability verdicts (ConfigMap llmsafespaces-controller-harnesses) "+
+			"there and in every watched namespace.")
 	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "",
 		"Comma-separated list of registry prefixes accepted as Workspace.spec.runtime "+
 			"image references (e.g. 'ghcr.io/lenaxia/,registry.k8s.io/'). Empty list "+
@@ -325,9 +321,8 @@ func main() {
 	var workspaceTerminationGrace int64
 	flag.Int64Var(&workspaceTerminationGrace, "workspace-termination-grace-seconds", 0,
 		workspaceTerminationGraceUsage)
-	var workspaceBuildCacheSizeLimit string
-	flag.StringVar(&workspaceBuildCacheSizeLimit, "workspace-build-cache-size-limit", "",
-		workspaceBuildCacheSizeLimitUsage)
+	var idleSuspendMaxDeferral time.Duration
+	flag.DurationVar(&idleSuspendMaxDeferral, "idle-suspend-max-deferral", 24*time.Hour, idleSuspendMaxDeferralUsage)
 	var maxWorkspacesPerTenant int
 	flag.IntVar(&maxWorkspacesPerTenant, "max-workspaces-per-tenant", 0,
 		"Maximum concurrent workspace pods per tenant (Epic 51 S51.2). "+
@@ -368,6 +363,7 @@ func main() {
 	// controller staging pass. Default OFF until the US-72.5 flip; off
 	// means zero behavior change (raw-key path, byte-identical batches).
 	relayFlags := registerRelayFlags()
+	secretNamespaces := registerSecretNamespacesFlag(flag.CommandLine)
 	flag.Parse()
 
 	// US-43.19 / D20: the shared secret authenticating controller→API internal
@@ -393,9 +389,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// #2420: an unparseable/non-positive cache ceiling refuses startup —
-	// the knob must never silently no-op to the 8Gi default.
-	if err := validateWorkspaceBuildCacheSizeLimit(workspaceBuildCacheSizeLimit); err != nil {
+	if err := validateIdleSuspendMaxDeferral(idleSuspendMaxDeferral); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -470,12 +464,9 @@ func main() {
 
 	// Restrict the cache (and thus the controllers) to a specific set of
 	// namespaces if --watch-namespaces is set. Empty or "*" means cluster-wide.
-	if nsMap := parseWatchNamespaces(watchNamespaces); nsMap != nil {
-		options.Cache = cache.Options{DefaultNamespaces: nsMap}
-		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
-	} else {
-		setupLog.Info("watching all namespaces")
-	}
+	// --secret-namespaces confines the Secret informer on its own (design
+	// 0058 §4.3 under rbac.scope=cluster).
+	options.Cache = mustCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
 
 	if enableLeaderElection {
 		leaseDuration := 15 * time.Second
@@ -574,10 +565,17 @@ func main() {
 		Image:             piImage,
 		BinarySHA256AMD64: piBinarySHA256AMD64,
 		BinarySHA256ARM64: piBinarySHA256ARM64,
-	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit); err != nil {
+	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, !eventbusFlags.boardPresenceV2, workspace.LegacyLimitsBackfillConfig{
+		Enabled:   true,
+		Namespace: controllerNamespace(),
+		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
+	}, idleSuspendMaxDeferral); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
+
+	// 2026-12-27 57d76dfa: publish which harnesses this controller can build.
+	addHarnessCapabilityPublisher(mgr, watchNamespaces, workspaceNamespace, opencodeImage, piImage, agentdSidecarEnabled)
 
 	// Set up InferenceRelay controller (feature-gated)
 	relayNamespace := os.Getenv("POD_NAMESPACE")
@@ -678,6 +676,37 @@ func (s *workspaceGaugeSeeder) Start(ctx context.Context) error {
 		logger.Info("seeded recovery gauges", "in_recovery", inRecovery)
 	}
 	return nil
+}
+
+// controllerNamespace is the controller's own namespace (POD_NAMESPACE,
+// the downward-API env the chart sets), defaulting like the relay and
+// free-models wiring.
+// addHarnessCapabilityPublisher publishes which harnesses this controller
+// can build, so the API never offers (or binds) one it cannot
+// (2026-12-27 57d76dfa). The verdicts come from the same check the pod
+// builder runs.
+func addHarnessCapabilityPublisher(mgr ctrl.Manager, watchNamespaces, workspaceNamespace, opencodeImage, piImage string, agentdSidecarEnabled bool) {
+	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Namespaces: workspace.HarnessCapabilityNamespaces(
+			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
+		Verdicts: (&workspace.WorkspaceReconciler{
+			OpencodeImage:        opencodeImage,
+			PiImage:              piImage,
+			AgentdSidecarEnabled: agentdSidecarEnabled,
+		}).HarnessBuildability(),
+	}); err != nil {
+		setupLog.Error(err, "unable to add harness capability publisher")
+		os.Exit(1)
+	}
+}
+
+func controllerNamespace() string {
+	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+		return ns
+	}
+	return "llmsafespaces"
 }
 
 // clampConcurrenctReconciles bounds -max-concurrent-reconciles to 1..64:

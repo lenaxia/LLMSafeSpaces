@@ -162,23 +162,82 @@ func NewClient(baseURL, password string, logger *zap.Logger, opts ...Option) *Cl
 }
 
 // PushCredentials writes each provider's API key to opencode's auth store
-// via PUT /auth/:providerID. This writes to auth.json but does NOT trigger
-// provider state refresh — call DisposeInstance or (future) RefreshProviders
-// afterward to pick up the new credentials.
+// via PUT /auth/:providerID (V1) or POST /api/credential (V2). This writes
+// to the live auth store but does NOT trigger provider state refresh —
+// call DisposeInstance or (future) RefreshProviders afterward to pick up
+// the new credentials.
+//
+// IRSA-backed providers (p.IsIRSABacked), and any provider with an empty
+// p.APIKey, are SKIPPED here — never PUT/POSTed to the auth store at all —
+// and instead have any EXISTING stored credential for their slug actively
+// REMOVED (best-effort DeleteCredentialV2; a 404 counts as success, a
+// delete failure on a provider that was never pushed to this path is
+// not fatal to the batch).
+//
+// This guard exists because setAuth/setAuthV2 (below) had no such check:
+// an IRSA-backed secrets.LLMProviderData structurally carries APIKey=""
+// (secrets.LLMProviderData.Validate rejects a non-empty one), and pushing
+// that verbatim creates a {"type":"key","key":""} credential in opencode's
+// auth store that PRE-EMPTS the SigV4/IRSA credential path on every later
+// request (model-resolver.ts's credential-to-settings mapping checks
+// credential.type=="key" before the Bedrock-specific sigv4-forcing branch) —
+// surfacing as "Missing auth credential: value" on real, fresh generation
+// requests. The boot-time file writer (secrets.go's
+// writeStagedProvidersToAuthStoreW) already had the equivalent
+// p.APIKey=="" skip; this runtime HTTP path did not, so a workspace that
+// booted clean could still break on its first post-boot secrets reload
+// that staged the IRSA provider. Guarded here, in the client, so every
+// caller (not just the one call site in applySecretsBatch) is covered.
 //
 // Returns nil if providers is empty (no-op).
-// Returns the first error encountered; subsequent providers are not attempted.
+// Returns the first PUSH error encountered; subsequent providers are not
+// attempted. A cleanup-delete failure for a skipped provider is logged
+// (if a logger is configured) but never returned — the push loop's own
+// error contract is unchanged, and a best-effort cleanup must not turn
+// into a reason to abort staging every OTHER provider in the batch.
 func (c *Client) PushCredentials(ctx context.Context, providers []secrets.LLMProviderData) error {
 	if len(providers) == 0 {
 		return nil
 	}
 
 	for _, p := range providers {
+		if p.IsIRSABacked || p.APIKey == "" {
+			c.cleanupIRSACredential(ctx, p)
+			continue
+		}
 		if err := c.setAuth(ctx, p); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// cleanupIRSACredential best-effort removes any existing stored
+// credential for p.Slug — the fix for an already-damaged pod: a prior
+// (pre-fix) push may have already written a {"type":"key","key":""}
+// credential for an IRSA-backed provider, and simply skipping future
+// pushes does not remove what is already there. Only meaningful on the
+// 2.x credential-store arm (DeleteCredentialV2); the V1 auth store has
+// no separate delete verb — setAuth's PUT is the only V1 write shape,
+// and a V1 pod never reaches this skip with a pre-existing bad entry
+// from THIS code path (the old V1 setAuth also pushed APIKey
+// unconditionally, so a V1 pod could carry the same damage, but no V1
+// delete endpoint exists to clean it up; the PUT-based store has no
+// verb for "remove this key" — an empty-body PUT is not inspected
+// upstream and this package does not invent one here). A delete failure
+// is logged, never fatal to the caller's batch.
+func (c *Client) cleanupIRSACredential(ctx context.Context, p secrets.LLMProviderData) {
+	if !c.isV2Server(ctx) {
+		return
+	}
+	if err := c.DeleteCredentialV2(ctx, p.Slug); err != nil {
+		if c.logger != nil {
+			c.logger.Warn("PushCredentials: cleanup delete of a stale IRSA/empty-key credential failed",
+				zap.String("slug", p.Slug),
+				zap.Bool("isIRSABacked", p.IsIRSABacked),
+				zap.Error(err))
+		}
+	}
 }
 
 // DisposeInstance triggers POST /instance/dispose, which invalidates all

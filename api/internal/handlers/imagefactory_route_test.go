@@ -42,7 +42,7 @@ func TestOrgConfigRoute_OrgAdmin_CanAccess(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 1}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	checker := &fakeOrgAdminChecker{admins: map[string]bool{"admin-1:org-1": true}}
 
@@ -89,7 +89,7 @@ func TestPlatformConfigRoute_PlatformAdmin_CanAccess(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 1}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("userID", "admin-1"); c.Set("userRole", "admin"); c.Next() })

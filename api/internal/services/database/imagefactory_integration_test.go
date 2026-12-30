@@ -153,6 +153,36 @@ func TestIntegration_IF_Extension_FileSpecRoundTrip(t *testing.T) {
 	assert.Equal(t, "0644", ext.FileSpec.Mode)
 }
 
+// Migration 000070: the type CHECK admits npm, and the seed's real
+// lockfile Value (several KB of JSON) round-trips byte-for-byte; an
+// unknown type is still refused by the constraint.
+func TestIntegration_IF_Extension_NpmTypeRoundTrip(t *testing.T) {
+	h := testharness.New(t)
+	svc := newIFService(h)
+	ctx := h.NewContext()
+
+	seed, err := imagefactory.LoadSeed()
+	require.NoError(t, err)
+	var npmExt imagefactory.Extension
+	for _, e := range seed.Extensions {
+		if e.ID == "mcp-remote-0.19.0" {
+			npmExt = e.ToExtension()
+		}
+	}
+	require.Equal(t, imagefactory.ExtensionTypeNpm, npmExt.Type)
+	require.NoError(t, svc.PublishExtension(ctx, npmExt))
+
+	got, err := svc.GetExtension(ctx, "mcp-remote-0.19.0")
+	require.NoError(t, err)
+	assert.Equal(t, imagefactory.ExtensionTypeNpm, got.Type)
+	assert.Equal(t, npmExt.Value, got.Value, "lockfile must round-trip byte-for-byte")
+
+	err = svc.PublishExtension(ctx, imagefactory.Extension{
+		ID: "integ-run", Type: "run", Value: "x", SupportedBases: []string{"bookworm"},
+	})
+	require.Error(t, err, "type CHECK must still refuse unknown types")
+}
+
 func TestIntegration_IF_Configs_FriendlyNameScopedUniqueness(t *testing.T) {
 	h := testharness.New(t)
 	svc := newIFService(h)

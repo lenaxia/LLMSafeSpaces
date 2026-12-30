@@ -588,16 +588,9 @@ func mcpCreateSession(ctx context.Context, password, prompt, title string, subsc
 	// owner) and returns the short id beside the harness id. On
 	// control-plane timeout the harness id alone is returned —
 	// degraded, self-heals at the proxy's first observation of the
-	// session.
-	shortID := ""
-	if platClient, saToken, workspaceID, perr := podPlatformClient(); perr == nil {
-		regCtx, regCancel := context.WithTimeout(ctx, 5*time.Second)
-		if sid, rerr := platClient.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID); rerr == nil && sid != "" {
-			shortID = sid
-			currentSessionShortIDs().put(sid, sessionID)
-		}
-		regCancel()
-	}
+	// session. (#2470: this is registerFreshSessionAtMint — the shared
+	// creation-path registration seam every creation surface now rides.)
+	shortID, _ := registerFreshSessionAtMint(ctx, sessionID)
 
 	// §5 create_session+subscribe: the CALLER watches the NEW session.
 	// The child is top-level by construction (create_session births
@@ -827,6 +820,9 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 		}
 		return "", fmt.Errorf("failed to delete session: %w", err)
 	}
+	// tsk-rainy-gondola-exhales: release the deleted session's snapshot
+	// data (the one session-delete hook; debounced, snapshot-only).
+	notifyOpencodeSessionDeleted()
 	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
 		"status":     "deleted",
@@ -1154,6 +1150,7 @@ func mcpDeleteSessionBulk(ctx context.Context, password string, refs []any, inje
 			continue
 		}
 		results = append(results, sessionBulkItem{Ref: ref, Status: sessionBulkDone})
+		notifyOpencodeSessionDeleted() // coalesces: one pass per burst
 	}
 	out, _ := json.Marshal(map[string]any{"results": results})
 	return string(out), nil

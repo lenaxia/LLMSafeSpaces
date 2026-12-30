@@ -184,6 +184,11 @@ if [[ "${hits}" =~ ^[0-9]+$ ]] && (( hits == 0 )); then
     ok "R1 PASS: K1 holds — the canary key is NOWHERE the agent can read"
 else
     note_fail "R1: canary found ${hits:-?} time(s) — K1 violated (the epic's exit criterion)"
+    # Diagnostics only (never gating): the credential-stage / restart
+    # lines that decide whether the token batch overwrote the fallback
+    # batch's auth store entry.
+    kubectl --context "${CTX}" -n "${NS}" logs "$(pod_of_ws)" --all-containers --prefix 2>/dev/null \
+        | grep -iE 'stage|auth store|fallback|restart|secrets reloaded|relay' | tail -60 || true
 fi
 
 # -----------------------------------------------------------------------------

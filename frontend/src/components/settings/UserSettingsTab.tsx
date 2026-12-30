@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 import { settingsApi, type SettingDef } from "../../api/settings";
 import { SettingsForm } from "./SettingsForm";
 import { Spinner } from "../ui/Spinner";
-import { useTheme } from "../../providers/ThemeProvider";
 import { useToast } from "../../providers/ToastProvider";
 import { useUserSettings } from "../../hooks/useUserSettings";
 
+/** Preferences tab. Saving writes the shared user-settings store (one PUT);
+ * ThemeProvider applies theme/fontSize/compactMode from that store, so no
+ * per-key side effects live here. */
 export function UserSettingsTab() {
   const [schema, setSchema] = useState<SettingDef[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { setTheme } = useTheme();
   const { toast } = useToast();
   const { settings: values, setSetting } = useUserSettings();
 
@@ -23,29 +24,10 @@ export function UserSettingsTab() {
 
   const handleSave = async (key: string, value: unknown) => {
     try {
-      // Update shared reactive store + persist to API
       await setSetting(key, value);
-      // Apply immediate side effects
-      applySideEffect(key, value);
     } catch (e: unknown) {
       toast(e instanceof Error ? e.message : "Failed to save setting", "error");
       throw e;
-    }
-  };
-
-  const applySideEffect = (key: string, value: unknown) => {
-    switch (key) {
-      case "theme":
-        setTheme(value as "light" | "dark" | "system");
-        break;
-      case "fontSize":
-        if (typeof value === "number") {
-          document.documentElement.style.fontSize = `${value}px`;
-        }
-        break;
-      case "compactMode":
-        document.documentElement.setAttribute("data-compact", String(!!value));
-        break;
     }
   };
 

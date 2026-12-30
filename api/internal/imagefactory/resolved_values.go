@@ -54,13 +54,21 @@ func ResolveSelection(sel Selection, exts map[string]Extension, baseName string)
 func ValidateResolved(rv ResolvedValues) error {
 	for id, v := range rv {
 		switch v.Type {
-		case ExtensionTypeApt, ExtensionTypeMise, ExtensionTypeFile:
+		case ExtensionTypeApt, ExtensionTypeMise, ExtensionTypeFile, ExtensionTypeNpm:
 			// ok
 		default:
 			return fmt.Errorf("resolved_values[%q]: unknown type %q", id, v.Type)
 		}
 		if strings.TrimSpace(v.Value) == "" {
 			return fmt.Errorf("resolved_values[%q]: empty value", id)
+		}
+		if v.Type == ExtensionTypeNpm {
+			if v.FileSpec != nil {
+				return fmt.Errorf("resolved_values[%q]: npm does not take a file_spec", id)
+			}
+			if _, err := validateNpmLock(v.Value); err != nil {
+				return fmt.Errorf("resolved_values[%q]: %w", id, err)
+			}
 		}
 		if v.Type == ExtensionTypeFile {
 			if v.FileSpec == nil {
@@ -71,7 +79,7 @@ func ValidateResolved(rv ResolvedValues) error {
 			}
 		}
 	}
-	return nil
+	return validateNpmSet(rv)
 }
 
 func validateFileSpec(fs *FileSpec) error {

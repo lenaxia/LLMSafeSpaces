@@ -256,6 +256,19 @@ type Store interface {
 	// writer, so N counts checks, never concurrent repetitions.
 	ClaimReconcileTurn(ctx context.Context, workspaceID string, cadence time.Duration) bool
 
+	// AcquireReconcilePass takes the workspace's reconcile-pass LOCK
+	// for the duration of one pass (session anti-entropy S2): the
+	// cadence claim above is a rate limit, this is the mutual
+	// exclusion. Every pass trigger (the sidebar, the background tick,
+	// the creation gate's synchronous pass) holds it while the miss
+	// counters are read-modify-written, so the creation gate — which
+	// runs outside the cadence window — never races a ticked pass.
+	// Returns (release, true) when acquired; release is idempotent and
+	// only frees this holder's lock (a lock that expired and was
+	// re-taken is never released by the old holder). ttl bounds a
+	// crashed holder. Redis errors fail OPEN like ClaimReconcileTurn.
+	AcquireReconcilePass(ctx context.Context, workspaceID string, ttl time.Duration) (release func(), ok bool)
+
 	// --- Bulk invalidation ---
 
 	// InvalidateAll clears the workspace state that becomes stale on a

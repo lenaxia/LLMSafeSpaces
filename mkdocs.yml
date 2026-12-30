@@ -108,6 +108,7 @@ nav:
       - Installation: operator/installation.md
       - Configuration: operator/configuration.md
       - Storage: operator/storage.md
+      - Workspace Sizing (CPU/Memory): operator/workspace-sizing.md
       - Networking: operator/networking.md
       - Security Hardening: operator/security.md
       - Runtime Environments: operator/runtime-environments.md

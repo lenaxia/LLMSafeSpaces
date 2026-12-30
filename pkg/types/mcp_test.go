@@ -102,9 +102,13 @@ func TestOrgPolicyValues_MaxMcpServers_Default(t *testing.T) {
 	if got := (&OrgPolicyValues{MaxMcpServersPerWorkspace: &five}).MaxMcpServers(); got != 5 {
 		t.Errorf("set quota = %d, want 5", got)
 	}
+	zero := 0
+	if got := (&OrgPolicyValues{MaxMcpServersPerWorkspace: &zero}).MaxMcpServers(); got != -1 {
+		t.Errorf("a stored 0 means unlimited (-1), got %d", got)
+	}
 	neg := -1
-	if got := (&OrgPolicyValues{MaxMcpServersPerWorkspace: &neg}).MaxMcpServers(); got != 0 {
-		t.Errorf("negative quota should clamp to 0, got %d", got)
+	if got := (&OrgPolicyValues{MaxMcpServersPerWorkspace: &neg}).MaxMcpServers(); got != -1 {
+		t.Errorf("a negative quota means unlimited (-1), got %d", got)
 	}
 }
 

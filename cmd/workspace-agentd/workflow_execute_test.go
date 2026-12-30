@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	agentdsecrets "github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 )
 
 // authedReq builds a request carrying the agentd Basic-auth header, the
@@ -620,7 +622,7 @@ func TestCreateOpencodeSession_FailureModesCarryCode(t *testing.T) {
 			defer stub.Close()
 			withStubAgentAddr(t, stub.URL)
 
-			id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+			id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword, "")
 			if id != "" {
 				t.Fatalf("failed create must return no session ID, got %q", id)
 			}
@@ -641,7 +643,7 @@ func TestCreateOpencodeSession_SuccessReturnsID(t *testing.T) {
 	defer stub.Close()
 	withStubAgentAddr(t, stub.URL)
 
-	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword, "")
 	if id != "ses_created_1" {
 		t.Fatalf("expected parsed session ID, got %q", id)
 	}
@@ -737,7 +739,13 @@ func TestWorkflowExecuteHandler_AgentNodeMessageLeg404StaysSessionNotFound(t *te
 func TestLoadSecretsEnv_HonorsOverridePath(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/secrets-env"
-	content := "# comment line\nTOKEN=sekret-1455\nEMPTY=\n# another\nPAIR=a=b\n"
+	// The REAL on-disk format: the file's only writer is
+	// secrets.FormatEnvLine (`export NAME='value'`). The pre-#2597 form
+	// of this test wrote bare NAME=value lines no producer emits, so it
+	// stayed green while every real file parsed to "export NAME" keys.
+	content := agentdsecrets.FormatEnvLine("TOKEN", "sekret-1455") +
+		agentdsecrets.FormatEnvLine("EMPTY", "") +
+		agentdsecrets.FormatEnvLine("PAIR", "a=b")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write secrets file: %v", err)
 	}
@@ -753,8 +761,40 @@ func TestLoadSecretsEnv_HonorsOverridePath(t *testing.T) {
 	if m["PAIR"] != "a=b" {
 		t.Errorf("value may contain '=', got %q", m["PAIR"])
 	}
-	if _, ok := m["comment"]; ok {
-		t.Error("comment lines must not parse as entries")
+	if v, ok := m["EMPTY"]; !ok || v != "" {
+		t.Errorf("an empty value is an entry, got %q (present=%v)", v, ok)
+	}
+}
+
+// #2597: an http node's {{secrets.NAME}} header resolves from the
+// FormatEnvLine-written file end to end — quote/newline-bearing values
+// included (the single-quote escape and a multi-line PEM-like value).
+func TestHTTPNodeSecretRef_ResolvesFromFormatEnvLineFile_2597(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/secrets-env"
+	content := agentdsecrets.FormatEnvLine("WT1455_PROBE_TOKEN", "sekret-1455-e2e") +
+		agentdsecrets.FormatEnvLine("QUOTED", "it's") +
+		agentdsecrets.FormatEnvLine("MULTI", "line1\nline2")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LLMSAFESPACES_SECRETS_ENV_PATH", path)
+
+	m, err := loadSecretsEnv()
+	if err != nil {
+		t.Fatalf("loadSecretsEnv: %v", err)
+	}
+	if got := resolveSecretRef("Bearer {{secrets.WT1455_PROBE_TOKEN}}", m); got != "Bearer sekret-1455-e2e" {
+		t.Errorf("header must resolve, got %q", got)
+	}
+	if got := resolveSecretRef("{{secrets.QUOTED}}", m); got != "it's" {
+		t.Errorf("single-quote escape must round-trip, got %q", got)
+	}
+	if got := resolveSecretRef("{{secrets.MULTI}}", m); got != "line1\nline2" {
+		t.Errorf("multi-line value must round-trip, got %q", got)
+	}
+	if got := resolveSecretRef("{{secrets.ABSENT}}", m); got != "{{secrets.ABSENT}}" {
+		t.Errorf("an unbound ref stays literal, got %q", got)
 	}
 }
 
@@ -773,7 +813,10 @@ func TestWorkflowExecute_HTTPNodeSecretsResolveFromOverridePath(t *testing.T) {
 
 	dir := t.TempDir()
 	path := dir + "/secrets-env"
-	if err := os.WriteFile(path, []byte("WT1455_PROBE_TOKEN_ZQX=sekret-1455\n"), 0o600); err != nil {
+	// The real writer's format (secrets.FormatEnvLine) — the bare
+	// NAME=value fixture this used pre-#2597 is a format no producer
+	// emits, which is how the never-resolving parser stayed green.
+	if err := os.WriteFile(path, []byte(agentdsecrets.FormatEnvLine("WT1455_PROBE_TOKEN_ZQX", "sekret-1455")), 0o600); err != nil {
 		t.Fatalf("write secrets file: %v", err)
 	}
 	t.Setenv("LLMSAFESPACES_SECRETS_ENV_PATH", path)

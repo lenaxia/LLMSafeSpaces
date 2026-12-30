@@ -160,12 +160,13 @@ const (
 
 // RunErrorCode is the machine-readable failure categorization on workflow_runs
 // (and workflow_node_runs.error_code). Bounded by the migration's CHECK constraint.
-// (RunErrorCodeTimedOut and RunErrorCodeOutputOversize were REMOVED — ledger
-// item 7b, the 2026-12-12 sweep: neither had an emitting path. Node timeouts
-// surface as node_failed with agentd's per-node timeout detail; script outputs
-// are uncapped by design. The DB CHECK constraint keeps the historical values
-// storable — a deliberate superset, since tightening it churns production
-// tables for zero semantic gain.)
+// (RunErrorCodeOutputOversize was REMOVED — ledger item 7b, the 2026-12-12
+// sweep: no emitting path; node outputs are uncapped by design.
+// RunErrorCodeTimedOut, removed by the same sweep, is back with an emitting
+// path: settings audit S6 wired workflows.maxRunDurationSec, and a run that
+// outlives it ends status timed_out / code timed_out. Node timeouts still
+// surface as node_failed with agentd's per-node timeout detail. The DB CHECK
+// constraint has always allowed both values.)
 const (
 	RunErrorCodeNodeFailed           = "node_failed"
 	RunErrorCodeWorkspaceUnavailable = "workspace_unavailable"
@@ -178,6 +179,7 @@ const (
 	RunErrorCodeScriptFailed         = "script_failed"
 	RunErrorCodeScriptOutputInvalid  = "script_output_invalid"
 	RunErrorCodeAPIRestart           = "api_restart"
+	RunErrorCodeTimedOut             = "timed_out"
 )
 
 // workflowNameRe bounds workflow/trigger names — readable, no shell-special chars.
@@ -356,15 +358,15 @@ func TerminalTriggerFireStatus(s string) bool {
 
 // ValidRunErrorCode reports whether c is a member of the platform's minting
 // vocabulary for workflow_runs.error_code. The DB CHECK constraint (migration
-// 000016) is a historical superset — timed_out and output_oversize remain
-// storable but are never minted (ledger 7b: no emitting path).
+// 000016) is a historical superset — output_oversize remains storable but is
+// never minted (ledger 7b: no emitting path).
 func ValidRunErrorCode(c string) bool {
 	switch c {
 	case RunErrorCodeNodeFailed, RunErrorCodeWorkspaceUnavailable, RunErrorCodeCanceled,
 		RunErrorCodeValidationError, RunErrorCodeSchemaMismatch,
 		RunErrorCodeAgentNotFound, RunErrorCodeSessionNotFound,
 		RunErrorCodeSecretNotFound, RunErrorCodeScriptFailed, RunErrorCodeScriptOutputInvalid,
-		RunErrorCodeAPIRestart:
+		RunErrorCodeAPIRestart, RunErrorCodeTimedOut:
 		return true
 	}
 	return false

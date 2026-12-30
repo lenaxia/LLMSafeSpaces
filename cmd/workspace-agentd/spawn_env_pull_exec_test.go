@@ -51,8 +51,11 @@ func startPullMux(t *testing.T, secretsEnvPath string) string {
 	return srv.Listener.Addr().String()
 }
 
-func pullEnvFor(addr string) []string {
-	dir, _ := os.MkdirTemp("", "spawn-pull-rt-*")
+func pullEnvFor(t *testing.T, addr string) []string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "spawn-pull-rt-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return []string{
 		"LLMSAFESPACES_SPAWN_ENV_PULL_ADDR=" + addr,
 		"OPENCODE_SERVER_PASSWORD=" + execPullPassword,
@@ -74,7 +77,7 @@ func TestSupervisorSubprocess_SpawnPull_FirstSpawnEnvAndRev(t *testing.T) {
 		"export PULL_PROBE='first-spawn-value'\n")
 	muxAddr := startPullMux(t, secretsEnv)
 
-	sp := startSupervisorSubprocessEnv(t, pullEnvFor(muxAddr)...)
+	sp := startSupervisorSubprocessEnv(t, pullEnvFor(t, muxAddr)...)
 	cc := newControlClient(sp.addr)
 
 	var firstPID int
@@ -103,7 +106,7 @@ func TestSupervisorSubprocess_SpawnPull_FirstSpawnEnvAndRev(t *testing.T) {
 // is loud and machine-readable in status.
 func TestSupervisorSubprocess_SpawnPull_DeadMuxLoudNeverBlocks(t *testing.T) {
 	boot := time.Now()
-	sp := startSupervisorSubprocessEnv(t, pullEnvFor("127.0.0.1:1")...)
+	sp := startSupervisorSubprocessEnv(t, pullEnvFor(t, "127.0.0.1:1")...)
 	cc := newControlClient(sp.addr)
 
 	var firstPID int
@@ -138,7 +141,7 @@ func TestSupervisorSubprocess_SpawnPull_RecoveryAndLastGood(t *testing.T) {
 	secretsEnv := writeSecretsEnv(t, dir, "export PULL_PROBE='v1'\n")
 	muxAddr := startPullMux(t, secretsEnv)
 
-	sp := startSupervisorSubprocessEnv(t, pullEnvFor(muxAddr)...)
+	sp := startSupervisorSubprocessEnv(t, pullEnvFor(t, muxAddr)...)
 	cc := newControlClient(sp.addr)
 
 	var firstPID int
@@ -233,7 +236,7 @@ func TestSupervisorSubprocess_SpawnPull_RevocationIsAbsence(t *testing.T) {
 	secretsEnv := writeSecretsEnv(t, dir, "export REVOKED_PROBE='present'\n")
 	muxAddr := startPullMux(t, secretsEnv)
 
-	sp := startSupervisorSubprocessEnv(t, pullEnvFor(muxAddr)...)
+	sp := startSupervisorSubprocessEnv(t, pullEnvFor(t, muxAddr)...)
 	cc := newControlClient(sp.addr)
 
 	var firstPID int

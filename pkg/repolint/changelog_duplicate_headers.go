@@ -47,8 +47,7 @@ var versionHeader = regexp.MustCompile(`^## \[([^\]]+)\]`)
 // test (the duplication lives in docs) and ships corrupted release
 // notes to main. Scoped to CHANGELOG.md deliberately — worklogs and
 // design docs legitimately QUOTE the incident's stacked headers inside
-// fenced blocks (the documentation of this rule does exactly that), and
-// the COORDINATE ledger carries no version headings at all.
+// fenced blocks (the documentation of this rule does exactly that).
 func ChangelogDuplicateHeadersCheck(root string) (ChangelogDuplicateHeadersReport, error) {
 	data, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
 	if err != nil {

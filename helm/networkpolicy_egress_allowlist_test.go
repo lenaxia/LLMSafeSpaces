@@ -361,11 +361,12 @@ func helmTemplateErr(t *testing.T, valuesYAML string) error {
 	valuesPath := filepath.Join(dir, "values.yaml")
 	require.NoError(t, writeFile(valuesPath, valuesYAML))
 
-	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
+	args := []string{"template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion, "-f", valuesPath,
-		"--set", "controller.agentdDelivery.image="+testAgentdPin,
-		"--set", "controller.opencodeDelivery.image="+testOpencodePin,
-		"--set", "controller.piDelivery.image="+testPiPin)
+		"--set", "controller.agentdDelivery.image=" + testAgentdPin,
+		"--set", "controller.opencodeDelivery.image=" + testOpencodePin,
+		"--set", "controller.piDelivery.image=" + testPiPin}
+	cmd := exec.Command("helm", append(args, originArgsUnless(valuesYAML)...)...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

@@ -361,3 +361,34 @@ func (s *BoardSuite) TestPin_PhraseFormResolvedClaimIsNotAGap() {
 	s.Require().Equal(0, res.PhantomReaps,
 		"the resolving claim survives the phantom verdict (the reap answers the phrase form)")
 }
+
+// TestPin_IndexSweepNeverRemintsTombstoned — session anti-entropy S4
+// criterion 1, the board-sweep leg: a claim whose session was DELETED
+// (the delete tail removed the row and wrote the durable tombstone) is
+// not a repairable gap, however late the sweep runs — the registrar is
+// never called and no row comes back. The claim stays the phantom
+// reap's jurisdiction. Born-red: without the tombstone exclusion the
+// gap predicate matched (no row in either form) and the sweep re-minted
+// the deleted session's row (inventory-A G3, the resurrection vector).
+func (s *BoardSuite) TestPin_IndexSweepNeverRemintsTombstoned() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+	_, err := s.pool.Exec(context.Background(),
+		`INSERT INTO session_tombstones (workspace_id, session_id, deleted_at)
+		 VALUES ($1, $2, now() - interval '31 minutes')`, ws, assignee)
+	s.Require().NoError(err)
+	defer func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM session_tombstones WHERE workspace_id=$1`, ws)
+	}()
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(0, res.SessionIndexRepairs, "a tombstoned session is never re-registered")
+	s.Require().Empty(reg.registeredCalls(), "the registrar is never called for a deleted session")
+	s.Require().Empty(s.indexPhraseFor(ws, assignee), "no index row came back")
+	s.Require().GreaterOrEqual(res.PhantomReaps, 1, "the dead claim is the phantom reap's verdict")
+}

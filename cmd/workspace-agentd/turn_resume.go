@@ -63,6 +63,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // TurnResumeText is the single re-prompt sent on roll-classified loss.
@@ -134,6 +135,23 @@ type turnResumeSupervisor struct {
 	watch *admissionWatch
 	// now is the clock seam (tests).
 	now func() time.Time
+	// credResolver is awaitRuntimeCredentialReadiness's AWS credential
+	// check seam; nil uses the real AWS SDK chain
+	// (runtimeCredentialsLikelyReady's own default). Injectable for
+	// tests (fakeCredentialResolver).
+	credResolver awsCredentialsResolver
+	// credGetenv is awaitRuntimeCredentialReadiness's env-lookup seam
+	// (the AGENTD_CREDENTIAL_READINESS_GATE=0 disable switch);
+	// defaults to credentialReadinessGetenv (the real os.Getenv
+	// binding) when nil. Injectable for tests.
+	credGetenv func(string) string
+	// awaitingInput (TurnLifecycle.tla A1/G1, design 0081 §3C) reports
+	// whether the session holds an unresolved durable ask: such a turn
+	// ended INTERRUPTED_AWAITING_INPUT and is resumed by the user's
+	// ANSWER (the recovered-answer resume) — a blind auto-resume here
+	// would resume the same turn twice, the first time without the
+	// answer. Nil = no durable asks wired (the pre-0081 behavior).
+	awaitingInput func(sessionID string) bool
 
 	mu    sync.Mutex
 	state map[string]*turnResumeSession
@@ -154,6 +172,10 @@ type turnResumeSession struct {
 	// message identity on the turn-end event and no inbox id to pass
 	// anyway).
 	lastInterruptedMsgID string
+	// lastStepErrType / lastStepErrMsg are the turn's last step.failed
+	// error record (cleared by a clean step end): the eligibility rule's
+	// fallback when the execution verdict carries no error of its own.
+	lastStepErrType, lastStepErrMsg string
 	// lastResumeAt stamps fired resumes; resumes[] is the rolling-hour
 	// budget ledger.
 	lastResumeAt time.Time
@@ -289,9 +311,17 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 			if isAbortSignatureError(te.ErrorType, te.ErrorMsg) {
 				s.markError(te.SessionID)
 			}
+			s.mu.Lock()
+			st := s.stateFor(te.SessionID)
+			st.lastStepErrType, st.lastStepErrMsg = te.ErrorType, te.ErrorMsg
+			s.mu.Unlock()
 			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
 		}
+		s.mu.Lock()
+		clean := s.stateFor(te.SessionID)
+		clean.lastStepErrType, clean.lastStepErrMsg = "", ""
+		s.mu.Unlock()
 		if te.Finish != wire.TurnFinishUnknown {
 			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
@@ -335,8 +365,17 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 			st := s.stateFor(ex.SessionID)
 			st.lastInterruptedAt = s.now()
 			now := s.now()
-			eligible := s.eligibleLocked(st, now)
+			errType, errMsg := ex.ErrorType, ex.ErrorMsg
+			if errType == "" && errMsg == "" {
+				errType, errMsg = st.lastStepErrType, st.lastStepErrMsg
+			}
+			eligible := failureResumeEligible(errType, errMsg) && s.eligibleLocked(st, now)
 			s.mu.Unlock()
+			if !failureResumeEligible(errType, errMsg) {
+				log.Info("turn auto-resume skipped: the turn failed with a provider error, not a platform infrastructure loss — replaying it would fail the same way",
+					zap.String("session", ex.SessionID), zap.String("errorType", errType),
+					zap.Bool("policyRefusal", session.IsProviderPolicyRefusal(errType, errMsg)))
+			}
 			if eligible {
 				s.resume(ex.SessionID)
 			}
@@ -411,6 +450,20 @@ func isAbortSignatureError(errorType, errorMsg string) bool {
 	return strings.Contains(strings.ToLower(errorType+errorMsg), "abort")
 }
 
+// failureResumeEligible is the explicit auto-resume eligibility rule for a
+// turn that ended FAILED (design 0081 §3B): a failure with no error record
+// keeps the #1732 infra-loss reading; a failure WITH one resumes only when
+// that error is a platform-infrastructure loss (the severed-stream class,
+// an ABORTED_SYSTEM cause). Every other provider error — a policy refusal
+// above all (2026-12-27 aacdc929: Bedrock cyber_policy, replayed into the
+// same refusal) — is PROVIDER_ERROR and is never replayed.
+func failureResumeEligible(errType, errMsg string) bool {
+	if errType == "" && errMsg == "" {
+		return true
+	}
+	return session.IsAutoResumeEligibleFailure(errType, errMsg)
+}
+
 // eligibleLocked applies the full gate stack. Caller holds s.mu.
 func (s *turnResumeSupervisor) eligibleLocked(st *turnResumeSession, now time.Time) bool {
 	// Abort classification: a session.error within the recency window
@@ -457,6 +510,25 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 	s.resumeWithID(sessionID, s.resumeIDFor(sessionID))
 }
 
+// awaitRuntimeCredentialReadiness is resumeWithID's credential gate:
+// retries runtimeCredentialsLikelyReady (via the shared
+// awaitRuntimeCredentialReadinessBounded helper, credential_readiness.go)
+// up to runtimeCredentialReadinessBudget (default 8s, env-overridable)
+// before firing the resume regardless of the outcome -- never drops the
+// resume itself, since a real interrupted turn must still get its one
+// bounded re-prompt even if the credential chain stays down (the
+// existing admission-timeout/wedge-suspect machinery further down
+// resumeWithIDCtx is the backstop for a resume that still fails after
+// this gate).
+func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
+	getenv := s.credGetenv
+	if getenv == nil {
+		getenv = credentialReadinessGetenv
+	}
+	//nolint:contextcheck // resumeWithID has no caller ctx to thread (Observe is event-driven off the tracker's read loop, the same shape resumeWithIDCtx's own nolint documents) -- context.Background() here is explicit and deliberate, not a fabricated substitute for a real one
+	awaitRuntimeCredentialReadinessBounded(context.Background(), s.credResolver, getenv, "turn auto-resume")
+}
+
 // resumeWithID is resume's explicit-id form: the runtime classification
 // path passes resumeIDFor(sessionID) (the ledger's interrupted-turn
 // message id); the #2420 boot-time replay passes the instruction-derived
@@ -465,7 +537,33 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 // verbatim: the fixed audit text, the gate stack (error clock, takeover,
 // cooldown, hourly cap), the ledger stamped only on success, the R4
 // admission-canary feeding.
+//
+// Confirmed live (2026-12-25, a real v0.44.74 pod, ~6 minutes after a
+// clean boot where the #2499 boot-time credential gate had already
+// passed): this runtime path fired the exact same "AI.Error.Authentication:
+// Missing auth credential: value" failure the #2499 boot gate exists to
+// close, because this path -- Observe's live, event-driven classifier,
+// which runs for the ENTIRE lifetime of the agentd process, not just at
+// boot -- had no credential-readiness check of its own. #2499's gate
+// only covers the ONE-TIME boot replay; a long-lived pod's turn can be
+// interrupted and auto-resumed (a browser reconnect mid-generation, a
+// roll-classified "lane torn" event) at any later point, and that fire
+// was completely unprotected. runtimeCredentialsLikelyReady (new,
+// credential_readiness.go) closes this with ONE fast, bounded,
+// non-retried check per call; awaitRuntimeCredentialReadiness (above)
+// is what RETRIES that check in a bounded loop (up to
+// runtimeCredentialReadinessBudget, default 8s) before firing
+// regardless -- the original shipped shape here was a single fixed
+// grace delay (~1.75s total), confirmed live to still be too short;
+// the bounded retry loop is the fix, not a change to
+// runtimeCredentialsLikelyReady's own one-shot contract. Never drops
+// the resume outright on a failed check -- that would silently lose a
+// real interrupted turn -- it retries within the bound and fires
+// regardless afterward (same "never block indefinitely" philosophy as
+// the boot gate, with a shorter budget appropriate to running on the
+// SSE read loop).
 func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
+	s.awaitRuntimeCredentialReadiness()
 	//nolint:contextcheck // the runtime classification path has NO caller ctx to thread (Observe is event-driven off the tracker's read loop — the same shape the #1732 resume() landed with); the boot pass threads its real ctx through resumeWithIDCtx
 	s.resumeWithIDCtx(context.Background(), sessionID, resumeID)
 }
@@ -475,6 +573,11 @@ func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
 // rides it; the runtime path's event-driven shape keeps resumeWithID).
 func (s *turnResumeSupervisor) resumeWithIDCtx(ctx context.Context, sessionID, resumeID string) {
 	if s == nil || s.prompt == nil {
+		return
+	}
+	if s.awaitingInput != nil && s.awaitingInput(sessionID) {
+		log.Info("turn auto-resume skipped: the turn ended awaiting the user's input — the answer resumes it (TurnLifecycle A1)",
+			zap.String("sessionID", sessionID))
 		return
 	}
 	promptCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

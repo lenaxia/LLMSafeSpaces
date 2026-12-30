@@ -1046,10 +1046,12 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 	require.True(t, present["ea_"+sid], "the assistant entry id is presence-true")
 	require.False(t, present["eu_missing"], "an absent id is presence-false (definitive — the file is the store)")
 
-	tools, assistants, err := r.SessionEventCounts(context.Background(), sid)
+	tail, err := r.SessionPresenceTail(context.Background(), sid, sessionstate.PresenceTailLimit)
 	require.NoError(t, err)
-	require.EqualValues(t, 0, tools, "no tool parts in the plain transcript")
-	require.EqualValues(t, 1, assistants, "one assistant message in the transcript")
+	require.Len(t, tail.Messages, 2, "the plain transcript's user + assistant entries ride the tail")
+	require.Equal(t, "assistant", tail.Messages[1].Kind, "chronological: the reply is the newest")
+	require.Empty(t, tail.Messages[1].Tools, "no tool parts in the plain transcript")
+	require.False(t, tail.Open, "the reply closed the turn")
 
 	pending, err := r.PendingInputs(context.Background())
 	require.NoError(t, err)
@@ -1060,7 +1062,7 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 // 2026-12-19 rev-2 real-LLM verification): the store reader's
 // transcript reads ride the PERSISTED FILE (Adapter.GetHistoryFromFile)
 // — never the attach-on-demand GetHistory. Pre-fix, MessagePresence and
-// SessionEventCounts attached children at evidence time and competed
+// SessionEventCounts (now SessionPresenceTail) attached children at evidence time and competed
 // with the delivery fleet for the C1 cap slots: under saturation the
 // attach refused, the read failed, and the [Am. 12] health gate closed
 // the whole ABI surface exactly when the fleet was hottest (b7/
@@ -1085,8 +1087,8 @@ func TestPiStoreReaderEvidenceReadsNeverAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present["eu_"+sid], "the presence read answers from the file")
 
-	_, _, err = r.SessionEventCounts(context.Background(), sid)
-	require.NoError(t, err, "the counts read answers from the file")
+	_, err = r.SessionPresenceTail(context.Background(), sid, sessionstate.PresenceTailLimit)
+	require.NoError(t, err, "the tail read answers from the file")
 
 	capture.mu.Lock()
 	wire := append([]string(nil), capture.paths...)

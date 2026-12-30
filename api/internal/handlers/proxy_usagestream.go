@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -370,11 +371,11 @@ func (b *usageBridge) InputResolvedWithInternal(workspaceID, sessionID, internal
 	}
 }
 
-func (b *usageBridge) SessionTitle(workspaceID, sessionID, title string) {
+func (b *usageBridge) SessionTitle(workspaceID, sessionID, title, parentID string) {
 	if b.h.sessionIndex == nil || sessionID == "" || b.h.isSessionDeleted(workspaceID, sessionID) {
 		return
 	}
-	b.h.persistSessionMeta(context.Background(), workspaceID, sessionID, title, "")
+	b.h.persistSessionMeta(context.Background(), workspaceID, sessionID, title, parentID)
 }
 
 func (b *usageBridge) ContextUsed(workspaceID, sessionID string, used int64) {
@@ -419,7 +420,7 @@ func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID
 	defer cancel()
 	// Design 0066 registration seam (context-usage row-creating path).
 	b.h.sessionIndex.Register(ctx, workspaceID, rowID, "")
-	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil {
+	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
 		b.h.logger.Warn("usagestream: context-usage upsert failed", "error", err, "workspaceID", workspaceID, "sessionID", sessionID)
 	}
 }
@@ -570,19 +571,18 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 	}
 }
 
-// translateSessionIDToPhraseNoMint is the READ-ONLY twin of
+// translateSessionIDToKnownPhrase is the READ-ONLY twin of
 // translateSessionIDToPhrase for the LIFECYCLE CLEAR path (the delete tail).
-// #1817 piece 3 (r2 finding 4): the delete tail runs AFTER DeleteSession has
-// removed the row, so calling the minting translateSessionIDToPhrase here
-// would Register(workspace, harness) → EnsureSessionRegistered → INSERT a
-// ghost row for a session that was just deleted, and the `deleted` clear
-// would carry a freshly-minted phrase the frontend does not recognize.
-// ResolveShortID is LRU-only (no mint): it returns the phrase the session
-// was ALREADY known under (the LRU survives DeleteSession), and the clear
-// matches the busy flip's phrase key. When unknown (cold/evicted LRU) it
-// returns "" and the clear passes the harness id through — never worse:
+// #1817 piece 3 (r2 finding 4): the delete tail runs after the row is gone,
+// so calling the minting translateSessionIDToPhrase here would
+// Register(workspace, harness) for a session that was just deleted, and the
+// `deleted` clear would carry a freshly-minted phrase the frontend does not
+// recognize. The S4 delete tail captures the phrase BEFORE the tombstone
+// evicts the register LRU and passes it as known; an empty known phrase
+// falls back to ResolveShortID, which is LRU-only (no mint). When neither
+// knows the phrase the clear passes the harness id through — never worse:
 // the frontend removes the session by identity either way.
-func (h *ProxyHandler) translateSessionIDToPhraseNoMint(workspaceID string, evt *apitypes.WorkspaceSSEEvent) {
+func (h *ProxyHandler) translateSessionIDToKnownPhrase(workspaceID string, evt *apitypes.WorkspaceSSEEvent, known string) {
 	harnessID := evt.SessionID
 	if h.sessionIndex == nil || harnessID == "" {
 		return
@@ -593,7 +593,10 @@ func (h *ProxyHandler) translateSessionIDToPhraseNoMint(workspaceID string, evt 
 		setInternalSessionID(evt, internalID)
 		return
 	}
-	phrase := h.sessionIndex.ResolveShortID(workspaceID, harnessID)
+	phrase := known
+	if phrase == "" {
+		phrase = h.sessionIndex.ResolveShortID(workspaceID, harnessID)
+	}
 	if phrase == "" || phrase == harnessID {
 		markDeprecatedSessionID(evt)
 		return

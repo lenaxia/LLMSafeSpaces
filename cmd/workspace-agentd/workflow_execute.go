@@ -595,7 +595,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	sessionID := data.SessionID
 	if sessionID == "" {
 		var failCode, failDetail string
-		sessionID, failCode, failDetail = createOpencodeSession(ctx, password)
+		sessionID, failCode, failDetail = createOpencodeSession(ctx, password, data.Title)
 		if sessionID == "" {
 			// #1457: a FAILED CREATE is never a missing session — a
 			// transient opencode 5xx here must stay distinguishable
@@ -970,17 +970,21 @@ func loadSecretsEnv() (map[string]string, error) {
 	if err != nil {
 		return map[string]string{}, err
 	}
-	result := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			continue
-		}
-		result[line[:idx]] = line[idx+1:]
+	// #2597: the file's ONLY writer is secrets.FormatEnvLine —
+	// `export NAME='value'` records, values single-quote-escaped and
+	// possibly multi-line. The pre-fix parser split on newlines and on
+	// the first '=', so every key came out as "export NAME" with a
+	// still-quoted value and NO {{secrets.*}} ref could ever resolve
+	// (nightly probe 52340665920: the echo upstream received the
+	// literal "Bearer {{secrets.WT1455_PROBE_TOKEN}}"). Decode with the
+	// same grammar the spawn-env consumer uses.
+	entries, err := scanShellquoteExports(string(data))
+	if err != nil {
+		return map[string]string{}, fmt.Errorf("secrets-env %s: %w", secretsEnvPathFromEnv(), err)
+	}
+	result := make(map[string]string, len(entries))
+	for _, e := range entries {
+		result[e.name] = e.value
 	}
 	return result, nil
 }
@@ -1199,8 +1203,13 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 // ErrorCode=="" there — a phantom delivered fire). Only the message
 // leg's gone verdict reports session_not_found — a session that
 // existed at create and vanished before/during the turn.
-func createOpencodeSession(ctx context.Context, password string) (sessionID, failCode, failDetail string) {
-	id, err := seamClientWithPassword(password).SessionCreate(ctx, "")
+//
+// title names the created session (the board worker's "<short id>
+// <story title>", tsk-spurious-wagon-types); "" creates untitled — the
+// seam omits the key so the harness auto-titles after the first
+// exchange.
+func createOpencodeSession(ctx context.Context, password, title string) (sessionID, failCode, failDetail string) {
+	id, err := seamClientWithPassword(password).SessionCreate(ctx, title)
 	if err != nil {
 		var se *agent.HTTPStatusError
 		if errors.As(err, &se) {
@@ -1213,6 +1222,16 @@ func createOpencodeSession(ctx context.Context, password string) (sessionID, fai
 	// as ErrorCode=="" at the engine (the #1457 collapse).
 	if id == "" {
 		return "", "session_create_failed", "cannot parse created session: empty id"
+	}
+	// #2470 user-session variant: register AT THE MINT — the dispatch
+	// seam that just minted the harness session asks the control plane
+	// to register it before the id leaves the pod (the #2474 spawner
+	// fix's shape; idempotent with the engine's own API-side
+	// EnsureSessionRegistered). Best-effort: a degraded mint never fails
+	// the dispatch — the warm arms converge the phrase later.
+	if _, ok := registerFreshSessionAtMint(ctx, id); !ok {
+		slog.Warn("workflow dispatch: create-session mint registration degraded (session still created)",
+			"session", id)
 	}
 	return id, "", ""
 }
@@ -1236,5 +1255,6 @@ func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool
 		return false
 	}
 	currentSessionShortIDs().forget(sessionID)
+	notifyOpencodeSessionDeleted()
 	return true
 }

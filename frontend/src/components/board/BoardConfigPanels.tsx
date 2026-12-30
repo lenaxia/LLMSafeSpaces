@@ -7,7 +7,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Settings2, X } from "lucide-react";
 import {
   boardApi,
-  BOARD_REVIEW_COLUMNS,
   type BoardConfig,
   type BoardPersonaConfig,
   type BoardProject,
@@ -30,8 +29,11 @@ import {
 // the board itself."). Two panels:
 //
 //   - BoardDefaultsDialog — the user-tier board-wide defaults
-//     (reviewColumn, autoAssignReviewer, defaultWorkerSlots, stage
-//     personas), opened from the board header;
+//     (autoAssignReviewer, defaultWorkerSlots, stage personas), opened
+//     from the board header. reviewColumn has no control: only "auto"
+//     has a consumer (the reviewer composition), so a stored non-auto
+//     value renders as a note with a reset, and every stored key the
+//     panels have no control for rides back on save (REPLACE);
 //   - ProjectConfigTrigger — the per-project gear on every swimlane
 //     header (active lanes AND the archived drawer): worker slots
 //     (the project PATCH) + the project-tier config overrides +
@@ -481,6 +483,9 @@ export function BoardDefaultsDialog(props: { open: boolean; onOpenChange: (open:
         reviewColumn: body.g.reviewColumn,
         autoAssignReviewer: body.g.autoAssignReviewer,
         defaultWorkerSlots: body.g.defaultWorkerSlots,
+        // No control for wrapUpReviewer (MCP/API-set): carry it back
+        // only when stored, by the same set-ness rule as stagePersonas.
+        ...(body.g.wrapUpReviewerSet && body.g.wrapUpReviewer ? { wrapUpReviewer: body.g.wrapUpReviewer } : {}),
         // The user PUT is REPLACE-semantics (absent key = revert to
         // the code default). Carry a stagePersonas key ONLY when it is
         // EXPLICIT — either stored (the set-ness rule: sending {} when
@@ -526,16 +531,6 @@ export function BoardDefaultsDialog(props: { open: boolean; onOpenChange: (open:
             <>
               <div className="flex flex-wrap items-center gap-6">
                 <label className="flex items-center gap-2 text-sm">
-                  Review column
-                  <span data-testid="cfg-reviewColumn">
-                    <Select
-                      value={g?.reviewColumn ?? "auto"}
-                      onValueChange={(v) => setGlobal({ ...(g as BoardConfig), reviewColumn: v })}
-                      options={[...BOARD_REVIEW_COLUMNS]}
-                    />
-                  </span>
-                </label>
-                <label className="flex items-center gap-2 text-sm">
                   Auto-assign reviewer
                   <span data-testid="cfg-autoAssignReviewer">
                     <Select
@@ -556,6 +551,19 @@ export function BoardDefaultsDialog(props: { open: boolean; onOpenChange: (open:
                   </span>
                 </label>
               </div>
+              {g && g.reviewColumn !== "auto" && (
+                <p className="text-xs text-muted-foreground" data-testid="cfg-reviewColumn-legacy">
+                  Review column is stored as “{g.reviewColumn}”, so the reviewer is never auto-assigned.{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    data-testid="cfg-reviewColumn-reset"
+                    onClick={() => setGlobal({ ...g, reviewColumn: "auto" })}
+                  >
+                    Reset to auto
+                  </button>
+                </p>
+              )}
               {slotsInvalid && (
                 <p className="text-sm text-destructive" data-testid="cfg-invalid-slots">
                   defaultWorkerSlots must be an integer ≥ 1 (the server rejects anything else).
@@ -608,7 +616,7 @@ export function ProjectConfigTrigger(props: { project: BoardProject }) {
         className="h-6 px-2 text-[11px]"
         onClick={() => setOpen(true)}
         data-testid={`project-config-${props.project.short_id}`}
-        title={`${props.project.name} configuration — worker slots, review column, stage personas`}
+        title={`${props.project.name} configuration — worker slots, reviewer, stage personas`}
       >
         <Settings2 className="h-3.5 w-3.5" aria-hidden />
         Configure
@@ -655,6 +663,8 @@ export function ProjectConfigDialog(props: {
   const pc = projCfg.data;
   const storedPersonas = pc?.overrides.stagePersonas;
   const storedPersonasDraft = personaDraftOf(storedPersonas, storedPersonas !== undefined);
+  // reviewColumn has no control (only "auto" is consumed): a stored
+  // override rides back untouched unless the legacy note clears it.
   const dReview = reviewColumn ?? pc?.overrides.reviewColumn ?? "";
   const dAuto = autoAssign ?? (pc?.overrides.autoAssignReviewer === undefined ? "" : pc.overrides.autoAssignReviewer ? "on" : "off");
   const dPersonas = personas ?? storedPersonasDraft;
@@ -679,10 +689,14 @@ export function ProjectConfigDialog(props: {
   // the outgoing map drops every entry with no role reference
   // (unpicked rows and legacy stored shapes — owner ruling
   // 2026-10-29 round 2).
+  // wrapUpReviewer and model have no control here (MCP/API-set): the
+  // stored overrides ride back verbatim so a save never deletes them.
   const body: ProjectBoardConfigOverrideInput = {
     ...(dReview !== "" ? { reviewColumn: dReview } : {}),
     ...(dAuto !== "" ? { autoAssignReviewer: dAuto === "on" } : {}),
     ...(dPersonas.explicit ? { stagePersonas: persistablePersonaMap(dPersonas.map) } : {}),
+    ...(pc?.overrides.wrapUpReviewer !== undefined ? { wrapUpReviewer: pc.overrides.wrapUpReviewer } : {}),
+    ...(pc?.overrides.model !== undefined ? { model: pc.overrides.model } : {}),
   };
 
   const save = useMutation({
@@ -751,17 +765,6 @@ export function ProjectConfigDialog(props: {
                   </span>
                 </label>
                 <label className="flex items-center gap-2">
-                  Review column
-                  <span data-testid={`cfg-ov-${props.project.short_id}-reviewColumn`}>
-                    <Select
-                      value={dReview === "" ? "Inherit" : dReview}
-                      onValueChange={(v) => setReviewColumn(v === "Inherit" ? "" : v)}
-                      options={["Inherit", ...BOARD_REVIEW_COLUMNS]}
-                    />
-                  </span>
-                  {prov("reviewColumn", pc?.overrides.reviewColumn !== undefined)}
-                </label>
-                <label className="flex items-center gap-2">
                   Auto-assign reviewer
                   <span data-testid={`cfg-ov-${props.project.short_id}-autoAssignReviewer`}>
                     <Select
@@ -773,10 +776,23 @@ export function ProjectConfigDialog(props: {
                   {prov("autoAssignReviewer", pc?.overrides.autoAssignReviewer !== undefined)}
                 </label>
               </div>
+              {dReview !== "" && dReview !== "auto" && (
+                <p className="text-xs text-muted-foreground" data-testid={`cfg-ov-${props.project.short_id}-reviewColumn-legacy`}>
+                  This project overrides the review column to “{dReview}”, so its reviewer is never auto-assigned.{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    data-testid={`cfg-ov-${props.project.short_id}-reviewColumn-clear`}
+                    onClick={() => setReviewColumn("")}
+                  >
+                    Clear override
+                  </button>
+                </p>
+              )}
               {pc && (
                 <p className="text-xs text-muted-foreground" data-testid={`cfg-effective-${props.project.short_id}`}>
                   effective: {pc.effective.reviewColumn} · {pc.effective.autoAssignReviewer ? "on" : "off"} · slots{" "}
-                  {pc.effective.defaultWorkerSlots}
+                  {props.project.worker_slots}
                 </p>
               )}
               <PersonaEditor

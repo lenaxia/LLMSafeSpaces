@@ -58,9 +58,10 @@ type WorkspaceReconciler struct {
 
 	// BoardPendingClient, when non-nil, is consulted by the AUTOMATIC
 	// idle-suspend before it fires (tsk-fuzzy-whistle-recants; 2026-12-15
-	// b7e9c337): pending non-terminal board rows VETO the suspend (the idle
-	// timer defers while work is pending) and the deferral is loud
-	// (log + IdleSuspendDeferred condition + event, carrying the counts).
+	// b7e9c337): pending board work (pkg/board/pending_counts.go) defers
+	// the suspend, bounded by IdleSuspendMaxDeferral, and the deferral is
+	// loud (log + IdleSuspendDeferred condition + event, carrying the
+	// counts).
 	// The explicit owner suspend (Spec.Suspend) is honored BEFORE this
 	// consult — the veto guards the automatic path only. The client is nil
 	// when --api-service-url is unset (inert seam: pre-fix semantics). A
@@ -68,6 +69,14 @@ type WorkspaceReconciler struct {
 	// with pending work burns claims; a kept-alive idle pod costs one
 	// reconcile cycle.
 	BoardPendingClient BoardPendingClient
+
+	// IdleSuspendMaxDeferral bounds how long the automatic idle-suspend
+	// may stay deferred (busy session, pending board work, or an
+	// unavailable board answer) once the idle timeout has passed
+	// (settings audit S3 / F5). The deferral start is the
+	// IdleSuspendDeferred condition's LastTransitionTime. 0 =
+	// defaultIdleSuspendMaxDeferral (--idle-suspend-max-deferral).
+	IdleSuspendMaxDeferral time.Duration
 
 	// WorkspaceTerminationGraceSeconds (#1507) bounds every workspace
 	// pod's graceful termination: on pod deletion kubelet SIGTERMs
@@ -81,18 +90,16 @@ type WorkspaceReconciler struct {
 	// controller.workspaceTerminationGraceSeconds.
 	WorkspaceTerminationGraceSeconds int64
 
-	// BuildCacheSizeLimit (#2420) overrides the CEILING of the derived
-	// build-cache tmpfs bound. The bound itself is min
-	// (memoryLimit/4, ceiling — ceiling default 8Gi): tmpfs pages
-	// charge the container's memory cgroup, so the fraction keeps
-	// cache growth alone strictly below the OOM threshold no matter
-	// what the knob says — the operator dial can LOWER the fleet-wide
-	// ceiling but never lift the bound past the fraction, keeping the
-	// #2420 invariant (the build fails ENOSPC, the pod survives)
-	// undialable-away. Empty = the default 8Gi ceiling. Sourced from
-	// --workspace-build-cache-size-limit / Helm
-	// controller.workspaceBuildCacheSizeLimit.
-	BuildCacheSizeLimit string
+	// ExplicitLimitsReady reports whether the one-time legacy-limits
+	// migration (limits_backfill.go) has completed. While it returns
+	// false, the Creating phase backfills the legacy limit into any CR
+	// still lacking spec.resources.{cpuLimit,memoryLimit} before building
+	// its pod, so no pre-existing workspace is ever rebuilt at
+	// limit == request. Nil = no migration wired (no inline backfill).
+	ExplicitLimitsReady func() bool
+	// LegacyLimitsCaps clamps the inline backfill exactly like the
+	// migration runnable (the webhook caps).
+	LegacyLimitsCaps ResourceCaps
 
 	// DefaultRuntimeClass is the container runtime class applied to all
 	// workspace pods (Epic 51 S51.1). Typically "gvisor" for production
@@ -162,6 +169,15 @@ type WorkspaceReconciler struct {
 	// default) = the bus stays dormant in every pod, exactly the
 	// pre-0072 posture. Same value as --workspace-eventbus-addr.
 	EventbusAddr string
+
+	// BoardPresenceV2Disabled (S8, settings audit F23 / 05 §4 X9): the
+	// agentd half of the board.presenceV2 kill-switch. When true, every
+	// workspace pod's agentd process gets LLMSAFESPACES_BOARD_PRESENCEV2=
+	// false (agentd's boardTransportV2Enabled reads it; unset = ON). False
+	// (the zero value and the default) injects nothing — pod specs stay
+	// byte-identical to the pre-S8 default. Same value as
+	// !--board-presence-v2.
+	BoardPresenceV2Disabled bool
 
 	// EventbusPasswordSecretName/Key carry the bus Redis credentials to
 	// the sidecar as a secretKeyRef (AGENTD_EVENTBUS_PASSWORD) — the

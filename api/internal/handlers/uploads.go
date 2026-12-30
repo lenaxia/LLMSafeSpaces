@@ -25,6 +25,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 )
 
 // Epic 68 US-68.2 — POST /api/v1/workspaces/:id/uploads.
@@ -52,7 +53,6 @@ const (
 	// agentd would still accept. The sibling 5 s JSON-POST convention
 	// (agentpush, agent reload) does not fit a 25 MiB stream.
 	defaultUploadStreamTimeout = 5 * time.Minute
-	uploadTimeoutEnvFloorMs    = 1000
 	uploadResponseReadCap      = int64(64 * 1024)
 	uploadNonFileFieldDrainCap = int64(1 << 20)
 	uploadPostScanDrainCap     = int64(1 << 20)
@@ -88,32 +88,6 @@ var (
 	errUploadOverCap           = errors.New("upload exceeds size cap")
 )
 
-// uploadMaxBytesEnv and uploadStreamTimeoutEnv follow the DISK_*_THRESHOLD
-// package-var pattern (systemnotices) and agentd's UPLOAD_MAX_BYTES /
-// UPLOAD_TIMEOUT_MS knobs, which these mirror on the API hop.
-var (
-	uploadMaxBytesEnv      = envUploadInt64Or("UPLOAD_MAX_BYTES", defaultUploadMaxBytes)
-	uploadStreamTimeoutEnv = envUploadDurationMsOr("UPLOAD_TIMEOUT_MS", defaultUploadStreamTimeout)
-)
-
-func envUploadInt64Or(key string, def int64) int64 {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			return n
-		}
-	}
-	return def
-}
-
-func envUploadDurationMsOr(key string, def time.Duration) time.Duration {
-	if v := os.Getenv(key); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > uploadTimeoutEnvFloorMs {
-			return time.Duration(ms) * time.Millisecond
-		}
-	}
-	return def
-}
-
 // errUploadStoppedAfterResponse is the deliberate post-response stop of
 // the client-body copy goroutine (see forwardUploadToAgentd): the agentd
 // response is authoritative, and a live body reader would withhold this
@@ -131,25 +105,64 @@ type uploadForwardError struct {
 
 func (e *uploadForwardError) Error() string { return e.public }
 
+// UploadSettingsReader is the slice of *settings.InstanceService the
+// upload route needs (S8): uploads.maxBytes / uploads.timeoutMs, read per
+// request so an admin change binds on the next upload.
+type UploadSettingsReader interface {
+	GetInt(ctx context.Context, key string) (int, error)
+}
+
+// SetUploadSettings installs the live upload-limit source. A nil
+// *settings.InstanceService is normalized to "unset" (code defaults) so a
+// typed-nil interface never reaches GetInt.
+func (h *ProxyHandler) SetUploadSettings(s UploadSettingsReader) {
+	if inst, ok := s.(*settings.InstanceService); ok && inst == nil {
+		s = nil
+	}
+	h.uploadSettings = s
+}
+
 // SetUploadLimitsForTest overrides the per-request upload cap and agentd
-// stream timeout. Zero values fall back to the env-derived defaults.
+// stream timeout. Zero values fall back to the settings/code defaults.
 func (h *ProxyHandler) SetUploadLimitsForTest(maxBytes int64, streamTimeout time.Duration) {
 	h.uploadMaxBytesOverride = maxBytes
 	h.uploadStreamTimeoutOverride = streamTimeout
 }
 
-func (h *ProxyHandler) uploadCap() int64 {
-	if h.uploadMaxBytesOverride > 0 {
-		return h.uploadMaxBytesOverride
-	}
-	return uploadMaxBytesEnv
+// uploadLimits is one request's effective cap and stream timeout,
+// resolved once at the top of the handler so the local gate, the
+// agentd-hop deadline, and the forwarded headers all use the same pair.
+type uploadLimits struct {
+	maxBytes      int64
+	streamTimeout time.Duration
 }
 
-func (h *ProxyHandler) uploadStreamTimeout() time.Duration {
-	if h.uploadStreamTimeoutOverride > 0 {
-		return h.uploadStreamTimeoutOverride
+// resolveUploadLimits reads the live settings (S8). Precedence: test
+// override > instance setting > code default. A settings read error, or a
+// value outside the agentd-accepted range (the schema bounds; a stale DB
+// row could predate them), falls back to the code default rather than
+// failing the upload — the defaults are the bounded pre-S8 numbers.
+func (h *ProxyHandler) resolveUploadLimits(ctx context.Context) uploadLimits {
+	l := uploadLimits{maxBytes: defaultUploadMaxBytes, streamTimeout: defaultUploadStreamTimeout}
+	if h.uploadSettings != nil {
+		if v, err := h.uploadSettings.GetInt(ctx, settings.KeyUploadsMaxBytes.Name()); err != nil {
+			h.logger.Warn("upload: uploads.maxBytes read failed — using the default", "error", err)
+		} else if n := int64(v); n > 0 && n <= agentd.UploadMaxBytesCeiling {
+			l.maxBytes = n
+		}
+		if v, err := h.uploadSettings.GetInt(ctx, settings.KeyUploadsTimeoutMs.Name()); err != nil {
+			h.logger.Warn("upload: uploads.timeoutMs read failed — using the default", "error", err)
+		} else if ms := int64(v); ms >= agentd.UploadTimeoutMsFloor && ms <= agentd.UploadTimeoutMsCeiling {
+			l.streamTimeout = time.Duration(ms) * time.Millisecond
+		}
 	}
-	return uploadStreamTimeoutEnv
+	if h.uploadMaxBytesOverride > 0 {
+		l.maxBytes = h.uploadMaxBytesOverride
+	}
+	if h.uploadStreamTimeoutOverride > 0 {
+		l.streamTimeout = h.uploadStreamTimeoutOverride
+	}
+	return l
 }
 
 // uploadDrainDeadline bounds the post-response drain of an unread
@@ -280,7 +293,8 @@ func (h *ProxyHandler) UploadFile(c *gin.Context) {
 		return
 	}
 
-	cap := h.uploadCap()
+	limits := h.resolveUploadLimits(c.Request.Context())
+	cap := limits.maxBytes
 	if c.Request.ContentLength > cap+uploadEnvelopeAllowance {
 		metrics.RecordUploadRequest(uploadReasonCap)
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request exceeds upload size cap"})
@@ -320,7 +334,7 @@ func (h *ProxyHandler) UploadFile(c *gin.Context) {
 		return
 	}
 
-	resp, fwdErr := h.forwardUploadToAgentd(c.Request.Context(), c.Writer, workspace.Status.PodIP, filename, password, filePart, cap, c.Request.ContentLength)
+	resp, fwdErr := h.forwardUploadToAgentd(c.Request.Context(), c.Writer, workspace.Status.PodIP, filename, password, filePart, limits, c.Request.ContentLength)
 	if fwdErr != nil {
 		metrics.RecordUploadRequest(fwdErr.reason)
 		c.JSON(fwdErr.status, gin.H{"error": fwdErr.public})
@@ -505,9 +519,10 @@ func (h *ProxyHandler) forwardUploadToAgentd(
 	w http.ResponseWriter,
 	podIP, filename, password string,
 	filePart *multipart.Part,
-	cap int64,
+	limits uploadLimits,
 	declaredBodyBytes int64,
 ) (*http.Response, *uploadForwardError) {
+	cap := limits.maxBytes
 	pr, pw := io.Pipe()
 	limited := io.LimitReader(filePart, cap+1)
 
@@ -535,7 +550,7 @@ func (h *ProxyHandler) forwardUploadToAgentd(
 	query.Set("filename", filename)
 	target := fmt.Sprintf("http://%s:%d/v1/files?%s", podIP, agentd.AgentdPort, query.Encode())
 
-	upCtx, cancel := context.WithTimeout(ctx, h.uploadStreamTimeout())
+	upCtx, cancel := context.WithTimeout(ctx, limits.streamTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(upCtx, http.MethodPut, target, pr)
@@ -556,6 +571,10 @@ func (h *ProxyHandler) forwardUploadToAgentd(
 	// so the client's declaration rides explicitly; agentd 411s without
 	// it and caps its body read at the declared value.
 	req.Header.Set("X-LLS-Declared-Body-Bytes", strconv.FormatInt(declaredBodyBytes, 10))
+	// S8: the live limits ride the hop so agentd enforces the SAME
+	// numbers the API just applied (one source of truth).
+	req.Header.Set(agentd.UploadMaxBytesHeader, strconv.FormatInt(limits.maxBytes, 10))
+	req.Header.Set(agentd.UploadTimeoutMsHeader, strconv.FormatInt(limits.streamTimeout.Milliseconds(), 10))
 
 	// Do()'s return is bounded by upCtx (uploadStreamTimeout): agentd's
 	// own server performs a bounded post-handler discard of THIS hop's

@@ -73,7 +73,7 @@ func (s *Service) ImportPlan(ctx context.Context, actor Actor, projectID, shortI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "project", pick(projectID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
