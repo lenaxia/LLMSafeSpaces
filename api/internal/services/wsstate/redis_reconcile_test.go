@@ -148,3 +148,41 @@ func TestRedisStore_ReconcileProbeProgress_RoundTrip(t *testing.T) {
 	require.NoError(t, s.client.Set(ctx, reconcileProgressKey("ws-1"), "not-json", time.Minute).Err())
 	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "a corrupt payload reads nil, never an error")
 }
+
+// S2: the reconcile-pass lock — mutual exclusion while one pass runs,
+// released by its holder only, bounded by its TTL.
+func TestRedisStore_AcquireReconcilePass(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	ctx := context.Background()
+
+	release, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok)
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "a held lock refuses a second pass")
+	_, ok = s.AcquireReconcilePass(ctx, "ws-2", time.Minute)
+	assert.True(t, ok, "the lock is per workspace")
+
+	release()
+	release2, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok, "released: the next pass acquires")
+
+	// A stale holder (its lock expired and was re-taken) never frees
+	// the new holder's lock.
+	mr.FastForward(2 * time.Minute)
+	release3, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok, "an expired lock is free")
+	release2()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "the stale holder's release left the new holder's lock in place")
+	release3()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.True(t, ok)
+}
+
+func TestRedisStore_AcquireReconcilePass_FailsOpen(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	mr.Close()
+	release, ok := s.AcquireReconcilePass(context.Background(), "ws-1", time.Minute)
+	assert.True(t, ok, "a Redis outage never blocks convergence (the ClaimReconcileTurn posture)")
+	release()
+}
