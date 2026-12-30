@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
+
 - `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
   `-short` lane): builds the loop set of each agentd topology
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
@@ -65,6 +74,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the delete reported done. The TLA+ model gains the pass's tombstone
   hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
   invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session quota counted platform-spawned sessions** (session anti-entropy S8,
+  tsk-vibrant-sweater-blooms, #2625): `CountTopLevelSessions` filtered only on
+  `parent_session_id`, so parent-less board workers (retained up to 50) and
+  every preserved routine session used up the user's 75-session quota and
+  locked them out of new chats. The count now also excludes any session with a
+  `session_origins` mark of `worker`, `routine` or `workflow` (on top of the S4
+  tombstone exclusion). Preserved routine sessions get their own retention cap,
+  enforced after each fire through the new `Scheduler.RetainPreserved` hook and
+  by the periodic sweep. A PG integration pin checks that 50 retained workers
+  plus 10 routine sessions leave only the user's own sessions counted.
 
 ## [0.44.82] - 2026-12-29
 
