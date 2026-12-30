@@ -147,6 +147,11 @@ func (m *memoryPressureMonitor) check() bool {
 	max, err := m.readMax()
 	m.noteSource(err == nil, err)
 	if err != nil || max <= 0 {
+		if m.sourceLabel != "" {
+			// The socket source's max miss is owned by the transition
+			// logger above; an unlimited workspace is not a cgroup-v2 fault.
+			return false
+		}
 		m.warnOnce.Do(func() {
 			reason := "cgroup v2 memory.max unreadable"
 			if err == nil {

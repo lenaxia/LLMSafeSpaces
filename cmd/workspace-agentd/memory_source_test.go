@@ -254,6 +254,26 @@ func TestMemorySource_BlindThenRecovered_LatchUntouched(t *testing.T) {
 	s := sampleBoardPressureFrom(st, boardPressureDefault, spawnFloorDefaultBytes, ok)
 	assert.Equal(t, false, s["spawn_defer"], "ample headroom after recovery: open (no blind-forced latch)")
 	assert.NotContains(t, s, "mem_source_unavailable")
+
+	// The latch-held direction: a pre-latched guard (a below-floor seeing
+	// sample) goes blind, then recovers with available BETWEEN the floor
+	// and the reopen mark — the latch must survive the blind interval, so
+	// spawn_defer stays true (a blind-clears-latch mutant admits here).
+	latched := &boardPressureState{}
+	below := memoryReading{Source: memorySourceControlSocket, Usage: &agentd.MemoryUsage{TotalBytes: 16 * gib, UsedBytes: 15 * gib}}
+	s = sampleBoardPressureFrom(latched, boardPressureDefault, spawnFloorDefaultBytes, below)
+	require.Equal(t, true, s["spawn_defer"], "below the floor: latched")
+	for i := 0; i < 3; i++ {
+		_ = sampleBoardPressureFrom(latched, boardPressureDefault, spawnFloorDefaultBytes, blind)
+	}
+	assert.True(t, latched.spawnDefer, "blind samples leave the latch set")
+	band := memoryReading{Source: memorySourceControlSocket, Usage: &agentd.MemoryUsage{TotalBytes: 16 * gib, UsedBytes: 11 * gib}}
+	avail := boardMemoryAvailableOf(band)
+	require.Greater(t, avail, spawnAdmissionFloor(16*gib, spawnFloorDefaultBytes), "fixture sits above the floor")
+	require.Less(t, avail, spawnAdmissionReopen(16*gib, spawnFloorDefaultBytes), "fixture sits below the reopen mark")
+	s = sampleBoardPressureFrom(latched, boardPressureDefault, spawnFloorDefaultBytes, band)
+	assert.Equal(t, true, s["spawn_defer"], "recovery inside the hysteresis band: the latch still holds")
+	assert.NotContains(t, s, "mem_source_unavailable")
 }
 
 // TestSidecarReporter_PushCarriesWorkspaceMemory_EngineDefers is the
@@ -339,6 +359,8 @@ func TestPressureMonitor_SocketSource_TransitionsNotOnce(t *testing.T) {
 	t.Cleanup(func() { log = prev })
 
 	fail := true
+	var maxErr error
+	var maxVal int64 = 2000
 	m := &memoryPressureMonitor{
 		sourceLabel: memorySourceControlSocket,
 		readCurrent: func() (int64, error) {
@@ -347,7 +369,7 @@ func TestPressureMonitor_SocketSource_TransitionsNotOnce(t *testing.T) {
 			}
 			return 800, nil
 		},
-		readMax: func() (int64, error) { return 2000, nil },
+		readMax: func() (int64, error) { return maxVal, maxErr },
 	}
 	m.check() // boot window: supervisor not listening
 	assert.True(t, m.sourceUnavailable())
@@ -365,4 +387,25 @@ func TestPressureMonitor_SocketSource_TransitionsNotOnce(t *testing.T) {
 		assert.Contains(t, w.Message, "control_socket")
 	}
 	assert.Len(t, recorded.FilterMessageSnippet("recovered").All(), 1)
+
+	// readMax arm: a socket flap between the two metrics calls, then an
+	// unlimited workspace (max 0). Neither may blame cgroup v2 memory.max;
+	// the flap is a transition Warn naming the socket, the unlimited
+	// workspace is a seeing state.
+	fail = false
+	m.check() // recovered again
+	maxErr = errors.New("control socket: read: connection reset by peer")
+	m.check()
+	assert.True(t, m.sourceUnavailable())
+	maxErr, maxVal = nil, 0
+	m.check()
+	assert.False(t, m.sourceUnavailable())
+
+	warns = recorded.FilterLevelExact(zapcore.WarnLevel).All()
+	require.Len(t, warns, 3, "the readMax flap is one more transition Warn")
+	for _, w := range recorded.All() {
+		assert.NotContains(t, w.Message, "cgroup v2 memory.max", "the socket source must not blame the cgroup file")
+		assert.NotContains(t, w.Message, "cgroup v2 is a documented hard requirement")
+	}
+	assert.Contains(t, warns[2].Message, "control_socket")
 }

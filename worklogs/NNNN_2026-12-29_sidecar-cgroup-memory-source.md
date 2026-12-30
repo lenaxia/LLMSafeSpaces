@@ -8,9 +8,17 @@
 spawn-guard (`mem_avail`/`mem_floor` → `spawn_defer`, #2265 M3) were blind.
 **Status:** Complete (PR open; orchestrator merges)
 
----
+## Objective
 
-## Root cause (file:line on main @ d276c504b)
+Make agentd in sidecar mode see the **workspace container's** memory, so the
+US-44.5 pressure monitor, `workspace_memory_bytes`, OOM-limit detection and
+the board's memory spawn-guard work in the sidecar topology — and make a blind
+memory source an explicit, fail-loud state that defers admission instead of
+reading as "no pressure".
+
+## Work Completed
+
+### Root cause (file:line on main @ d276c504b)
 
 1. **No board reporter in sidecar mode.** `cmd/workspace-agentd/main.go:122-123`
    dispatches `--sidecar` to `runSidecarCommand` and `os.Exit`s; the #1747
@@ -33,17 +41,8 @@ spawn-guard (`mem_avail`/`mem_floor` → `spawn_defer`, #2265 M3) were blind.
    `warnOnce` — consuming the only warning, so a later persistent socket
    failure was silent.
 
-## Options evaluated / choice
+### Changes
 
-| Option | Verdict |
-|---|---|
-| Pod-level cgroup (parent of both containers) | Not visible: the sidecar's cgroupns is rooted at its own container cgroup. Needs a hostPath `/sys/fs/cgroup` (node-wide read surface, extra privilege). Also its `memory.max` is `max` (kubelet sets a pod limit only when every container has one). |
-| Workspace container cgroup via the pod hierarchy | Same wall: a sibling cgroup is outside the namespace. |
-| shareProcessNamespace + `/proc/<pid>/cgroup` | Path is relative to a cgroupns the sidecar cannot open without the host mount; widens pod isolation. |
-| Downward-API `limits.memory` | Limit only, never usage. |
-| **Control socket `metrics` (chosen)** | The supervisor runs **in** the workspace container (uid 1000): its own `/sys/fs/cgroup` IS the workspace cgroup. Read-only, already in place, no new privilege/capability, no shared credential plane. Extended additively (A.5) with `memory_reclaimable_file_bytes` so `available = limit − (current − reclaimable_file)` has the single-container semantics. |
-
-## Work completed
 
 - `cmd/workspace-agentd/memory_source.go` (new): `memoryReading` per topology
   (`local_cgroup` / `control_socket`), explicit `errMemorySourceUnavailable`,
@@ -65,8 +64,34 @@ spawn-guard (`mem_avail`/`mem_floor` → `spawn_defer`, #2265 M3) were blind.
   line names `source=control_socket` with `mem_limit_bytes` == the workspace
   container's `memory.max`, non-zero `mem_avail_bytes`, reclaim field on the
   socket, zero "memory.current unreadable" lines.
+- Review round 1 (#2689 @ f200659c7): the socket-source monitor's `readMax`
+  failure / zero-limit path no longer routes through the local-source
+  `warnOnce` ("cgroup v2 memory.max unreadable / is zero-unlimited") — the
+  transition logger owns socket-source misses, and an unlimited workspace is a
+  seeing state, not a cgroup-v2 fault.
 
-## Tests
+## Key Decisions
+
+Options evaluated for how the sidecar reads the workspace's memory:
+
+
+| Option | Verdict |
+|---|---|
+| Pod-level cgroup (parent of both containers) | Not visible: the sidecar's cgroupns is rooted at its own container cgroup. Needs a hostPath `/sys/fs/cgroup` (node-wide read surface, extra privilege). Also its `memory.max` is `max` (kubelet sets a pod limit only when every container has one). |
+| Workspace container cgroup via the pod hierarchy | Same wall: a sibling cgroup is outside the namespace. |
+| shareProcessNamespace + `/proc/<pid>/cgroup` | Path is relative to a cgroupns the sidecar cannot open without the host mount; widens pod isolation. |
+| Downward-API `limits.memory` | Limit only, never usage. |
+| **Control socket `metrics` (chosen)** | The supervisor runs **in** the workspace container (uid 1000): its own `/sys/fs/cgroup` IS the workspace cgroup. Read-only, already in place, no new privilege/capability, no shared credential plane. Extended additively (A.5) with `memory_reclaimable_file_bytes` so `available = limit − (current − reclaimable_file)` has the single-container semantics. |
+
+- A blind reading **defers** (`spawn_defer=true` alongside
+  `mem_source_unavailable=true`), so an engine predating the new field still
+  fails safe; it neither sets nor clears the hysteresis latch.
+
+## Blockers
+
+None.
+
+## Tests Run
 
 - `memory_source_test.go`: fake cgroupfs for both topologies (single-container
   own cgroup; sidecar: sidecar's own cgroup unlimited vs workspace cgroup via a
@@ -74,3 +99,32 @@ spawn-guard (`mem_avail`/`mem_floor` → `spawn_defer`, #2265 M3) were blind.
   blind→recovered latch, end-to-end push → engine defers, monitor transitions.
 - `pkg/board/pressure_state_unit_test.go`: blind sample defers, metric counts.
 - `scripts/us2_kind_script_test.go`: K16 assertions pinned.
+- Review round 1 additions: `TestPressureMonitor_SocketSource_TransitionsNotOnce`
+  readMax-error + zero-limit arm (no "cgroup v2 memory.max" line);
+  `TestMemorySource_BlindThenRecovered_LatchUntouched` latch-held arm
+  (pre-latched → blind → recovery between floor and reopen keeps
+  `spawn_defer` true). Both verified red against their mutants (guard
+  removed; blind sample clears the latch).
+- `GOCACHE=/workspace/.cache/go-build GOTMPDIR=/tmp go test ./cmd/workspace-agentd -count=1 -run 'TestMemorySource|TestSidecarReporter|TestPressureMonitor'` — ok.
+
+## Next Steps
+
+- Orchestrator merges once approved with CI green.
+- Watch the next sidecar canary for K16's `source=control_socket` reporter
+  line and zero cgroup-v2 misattribution lines.
+
+## Files Modified
+
+- `cmd/workspace-agentd/memory_source.go` (new), `memory_source_test.go` (new)
+- `cmd/workspace-agentd/board_pressure.go`, `memory_pressure.go`,
+  `sidecar_mode.go`, `socket_metrics.go`, `control_socket.go`, `server.go`,
+  `sysmetrics.go`
+- `pkg/agentd/types.go`; `pkg/board/pause.go`, `pressure_state.go`,
+  `pressure_state_unit_test.go`, `rows.go`
+- `frontend/src/api/board.ts`; `sdks/openapi.yaml`
+- `scripts/us2-kind-integration.sh`, `scripts/us2_kind_script_test.go`,
+  `.github/workflows/us2-kind-integration.yml`
+- `spec/tla/SprintBoard.tla`, `MC_SprintBoard.cfg`, `NEG_BlindSourceAdmits.cfg`
+  (new), `NEG_EventWaitNoHold.cfg`, `NEG_EventWaitUnbounded.cfg`, `README.md`,
+  `models.tsv`, `negatives.tsv`
+- `worklogs/NNNN_2026-12-29_sidecar-cgroup-memory-source.md` (this file)
