@@ -120,6 +120,48 @@
  *     M0 owns the accounting's unhappy path); the complete exploration
  *     walks every reachable registry/arm pairing.
  *
+ * THE 2026-12-29 EXTENSION — THE ANSWERED-CLAIM EXEMPTION
+ * (tsk-salted-hurdle-covers; pkg/board/verdict_refusal.go). A reviewer
+ * whose verdict was RECORDED but REFUSED (applied=false: the gated
+ * bounce's refused:backpressure, the Done guard's refused approve, a
+ * paused row) idled — its job was done — and the reclaim arms charged
+ * the story a strike per reviewer, to the cap (tsk-dual-snorkel-covers:
+ * 4 reaps in 23 min; tsk-wooden-nutmeg-stencils: escalated at 5). The
+ * fix composes a SECOND gate beside the mint anchor into the arms that
+ * can take an in_review claim (the phantom reap, the persona lapse, the
+ * resume reconcile): a claim that ALREADY ANSWERED ends with NO
+ * increment (failure_count, last_attempt_failed, last_failure_at all
+ * kept; the arm's cooldown stays — a damped re-arm, not a strike). The
+ * module gains the review stage the exemption lives in:
+ *   ToReview       the forward exit (#1813 reset_overlay clears the
+ *                  failure overlay) + the reviewer persona mint in the
+ *                  same transaction (a non-attempt claim: verdictMints).
+ *   RefuseVerdict  the recorded refusal: answered := TRUE (production:
+ *                  the review_verdict event's claimRef = the live claim
+ *                  token's hash — token-bound, so any re-mint voids it).
+ *   Bounce         the applied fail verdict: in_review -> in_progress
+ *                  with a fresh implementer claim, attempts UNCHANGED
+ *                  (slot-gate exempt — SprintBoard's FailBounce).
+ *   PersonaLapse   the reviewer's lapsed lease (reconciler.go's persona
+ *                  pass) — the mint-anchor gate + the answered gate.
+ *   ResumeReap     the chain reconcile (resume_reconcile.go) — the
+ *                  UNGATED first-writer arm, answered gate only; the
+ *                  owner resolves in the registry but shows no process.
+ *   ReviewerRearm  the persona re-arm (past cooldown, under the cap).
+ * AccountingSanity is restated over EVERY claim episode — attempts
+ * counts implementer claims, verdictMints the reviewer + bounce claims
+ * (which consume no attempt): one episode, one count (production's
+ * review rows routinely carry failure_count > attempts — the persona
+ * lapse counts reviewer episodes; the pre-extension statement was the
+ * implementer-only restriction of the same discipline).
+ *   AnsweredNeverStrikes  no step raises failures on a row whose live
+ *                         claim answered (born-red: NEG_AnsweredStrike,
+ *                         AnsweredExempt = FALSE — the pre-fix arms; the
+ *                         gate keeps AccountingSanity green under it: a
+ *                         strike per reviewer EPISODE is still one count
+ *                         per episode — the two disciplines are
+ *                         independent, exactly as M0/M1 are).
+ *
  * THE BORN-RED MATRIX (all RED; M0 and M1 are committed as defense
  * switches and lane-enforced — EpisodeGate = FALSE is NEG_NoEpisodeGate.cfg,
  * HonestVerdict = FALSE is NEG_AbsentIsDeath.cfg, spec/tla/negatives.tsv;
@@ -154,11 +196,13 @@ CONSTANTS
                    \* born-red M0, lane-pinned as NEG_NoEpisodeGate.cfg
     HonestVerdict, \* DEFENSE switch (TRUE in MC_): absent is UNKNOWN, never death.
                    \* FALSE is born-red M1, lane-pinned as NEG_AbsentIsDeath.cfg
-    BackoffCap     \* DEFENSE switch (TRUE in MC_): the backoff window is capped.
+    BackoffCap,    \* DEFENSE switch (TRUE in MC_): the backoff window is capped.
                    \* FALSE is NEG_NoBackoffCap.cfg (CooldownBounded)
+    AnsweredExempt \* the answered-claim exemption is armed (FALSE = the pre-
+                   \* 2026-12-29 arms: NEG_AnsweredStrike)
 
 VARIABLES
-    stage,         \* "backlog" | "in_progress" | "failed" — the accounting FSM's coordinate system
+    stage,         \* "backlog" | "in_progress" | "in_review" | "failed" — the accounting FSM's coordinate system
     claimed,       \* a live claim token exists
     leaseLive,     \* the lease is unexpired (the phantom arm's jurisdiction)
     mintClock,     \* the claim's mint anchor (COALESCE(last_progress_at, stage_entered_at))
@@ -168,10 +212,12 @@ VARIABLES
     cooldownUntil, \* the backoff gate's clock value; NullClock = none
     registry,      \* the truth plane: "present" | "presentQuiet" | "absent" | "deleted"
     clock,         \* the wall clock
-    badVerdict      \* the witness: a death VERDICT minted from an absent-registry consult
+    badVerdict,    \* the witness: a death VERDICT minted from an absent-registry consult
+    answered,      \* the live (reviewer) claim's verdict was RECORDED but REFUSED (claimRef)
+    verdictMints   \* claim episodes that consume no attempt: reviewer mints + bounce mints
 
 vars == <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
-          cooldownUntil, registry, clock, badVerdict>>
+          cooldownUntil, registry, clock, badVerdict, answered, verdictMints>>
 
 -------------------------------------------------------------------------------
 (* The mint-anchor gate (failure_episode_gate.go): the episode's FIRST         *)
@@ -184,28 +230,38 @@ Gate == ~EpisodeGate \/ lastFail = NullClock \/ lastFail < mintClock
 (* the requeue columns always land (the storm fix's own shape).                *)
 GatedCount == IF Gate THEN failures + 1 ELSE failures
 
+(* THE ANSWERED GATE (verdict_refusal.go, 2026-12-29): an arm taking a claim   *)
+(* that already answered with a refused verdict counts nothing and keeps the   *)
+(* failure clock — answeredFailureEpisodeCountSQL / answeredLastFailureAtSQL.  *)
+Exempt == AnsweredExempt /\ answered
+AnsweredGatedCount == IF Exempt THEN failures ELSE GatedCount
+AnsweredLastFail   == IF Exempt THEN lastFail ELSE clock
+
 (* The lane's CONSTRAINT (run-tlc-lane.sh mode 5: the bound must prune         *)
 (* almost nothing — the exploration stays honestly complete).                  *)
 StateConstraint ==
     /\ clock <= MaxClock
     /\ attempts <= MaxAttempts
     /\ failures <= MaxAttempts
+    /\ verdictMints <= MaxAttempts
     /\ mintClock <= clock
     /\ lastFail = NullClock \/ (lastFail >= 0 /\ lastFail <= clock)
     /\ cooldownUntil = NullClock \/ (cooldownUntil >= 0 /\ cooldownUntil <= MaxClock)
 
 TypeOK ==
-    /\ stage \in {"backlog", "in_progress", "failed"}
+    /\ stage \in {"backlog", "in_progress", "in_review", "failed"}
     /\ claimed \in BOOLEAN
     /\ leaseLive \in BOOLEAN
     /\ mintClock \in 0..MaxClock
     /\ lastFail \in {NullClock} \cup 0..MaxClock
-    /\ failures \in 0..MaxAttempts
+    /\ failures \in 0..(2 * MaxAttempts)   \* attempts + verdictMints, each bounded by the cap
     /\ attempts \in 0..MaxAttempts
     /\ cooldownUntil \in {NullClock} \cup 0..MaxClock
     /\ registry \in {"present", "presentQuiet", "absent", "deleted"}
     /\ clock \in 0..MaxClock
     /\ badVerdict \in BOOLEAN
+    /\ answered \in BOOLEAN
+    /\ verdictMints \in 0..MaxAttempts
 
 -------------------------------------------------------------------------------
 (* ENVIRONMENT: the truth plane moves under the FSM — the index is event-      *)
@@ -213,7 +269,7 @@ TypeOK ==
 (* flip at any step, never forced.                                             *)
 RegistryShift ==
     /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures,
-                   attempts, cooldownUntil, clock, badVerdict>>
+                   attempts, cooldownUntil, clock, badVerdict, answered, verdictMints>>
     /\ registry' \in {"present", "presentQuiet", "absent", "deleted"}
 
 (* The clock advances; a live lease may decay (the environment's unfair         *)
@@ -223,7 +279,7 @@ Tick ==
     /\ clock' <= MaxClock
     /\ leaseLive' \in BOOLEAN
     /\ UNCHANGED <<stage, claimed, mintClock, lastFail, failures, attempts,
-                   cooldownUntil, registry, badVerdict>>
+                   cooldownUntil, registry, badVerdict, answered, verdictMints>>
 
 -------------------------------------------------------------------------------
 (* The claim mint: backlog -> in_progress, a fresh token, a fresh lease,       *)
@@ -239,7 +295,8 @@ Claim ==
     /\ leaseLive' = TRUE
     /\ mintClock' = clock
     /\ attempts' = attempts + 1
-    /\ UNCHANGED <<lastFail, failures, cooldownUntil, registry, clock, badVerdict>>
+    /\ answered' = FALSE
+    /\ UNCHANGED <<lastFail, failures, cooldownUntil, registry, clock, badVerdict, verdictMints>>
 
 (* The PHANTOM REAP: a live claim whose owner does not resolve in the          *)
 (* registry — the ghost. The ghost definition is the scan's own NOT EXISTS     *)
@@ -256,17 +313,20 @@ Claim ==
 (* The consult's honesty lives in the verdict-shaped arm (DeposeEscape): an    *)
 (* ABSENT row answers UNKNOWN there and the escape stays closed (the pre-fix  *)
 (* mapping answered gone on absent — the storm's false fire, M1's shape).      *)
+(* 2026-12-29: the arm takes in_review (reviewer) claims too (its scan's      *)
+(* stage IN ('in_progress','in_review')) and composes the answered gate.      *)
 PhantomReap ==
-    /\ stage = "in_progress"
+    /\ stage \in {"in_progress", "in_review"}
     /\ claimed
     /\ leaseLive
     /\ registry \in {"absent", "deleted"}
-    /\ stage' = "in_progress"
+    /\ stage' = stage
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
-    /\ lastFail' = clock
-    /\ failures' = GatedCount
-    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict>>
+    /\ lastFail' = AnsweredLastFail
+    /\ failures' = AnsweredGatedCount
+    /\ answered' = FALSE
+    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict, verdictMints>>
 
 (* RC1's LAPSE RECLAIM: the lapsed-or-cleared claim requeues — the row          *)
 (* returns to the claimable pool (reconciler.go's #1813 overlay: the lease      *)
@@ -285,7 +345,7 @@ RC1Reclaim ==
     \* the backoff CAP (production's one-hour cap — board.go:445): the
     \* window never exceeds the bound, and a capped window is already
     \* released (the row is claimable the moment the cap is reached)
-    /\ UNCHANGED <<mintClock, attempts, registry, clock, badVerdict>>
+    /\ UNCHANGED <<mintClock, attempts, registry, clock, badVerdict, answered, verdictMints>>
 
 (* The DEAD-CLAIM ESCAPE (depose's guard 0): a PROVABLY-dead claimant — the     *)
 (* registry row soft-DELETED (the deliberate write, the only provable death)    *)
@@ -307,7 +367,7 @@ DeposeEscape ==
     /\ lastFail' = clock
     /\ failures' = GatedCount
     /\ badVerdict' = (badVerdict \/ registry = "absent")
-    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock>>
+    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, answered, verdictMints>>
 
 (* The RE-ARM: the manager judgment — the fresh-exit semantic (rearm.go:       *)
 (* attempts reset, the failure overlay cleared, the row back in the pool).     *)
@@ -321,7 +381,106 @@ Rearm ==
     /\ failures' = 0
     /\ attempts' = 0
     /\ cooldownUntil' = NullClock
+    /\ answered' = FALSE
+    /\ verdictMints' = 0
     /\ UNCHANGED <<registry, clock, badVerdict>>
+
+-------------------------------------------------------------------------------
+(* THE REVIEW STAGE (the 2026-12-29 extension — see the header).               *)
+
+(* The forward exit + the reviewer persona mint, one transaction (stage.go):   *)
+(* the implementer's turn completed — reset_overlay clears the failure count  *)
+(* and clock — and the reviewer claim mints (no attempt consumed).             *)
+ToReview ==
+    /\ stage = "in_progress"
+    /\ claimed
+    /\ verdictMints < MaxAttempts
+    /\ stage' = "in_review"
+    /\ claimed' = TRUE
+    /\ leaseLive' = TRUE
+    /\ mintClock' = clock
+    /\ failures' = 0
+    /\ lastFail' = NullClock
+    /\ answered' = FALSE
+    /\ verdictMints' = verdictMints + 1
+    /\ UNCHANGED <<attempts, cooldownUntil, registry, clock, badVerdict>>
+
+(* A verdict RECORDED with its transition REFUSED (applied=false — any code): *)
+(* the row stays in_review, the reviewer claim stays live, and it is marked   *)
+(* ANSWERED (the claimRef). The reviewer idles: its job is done.              *)
+RefuseVerdict ==
+    /\ stage = "in_review"
+    /\ claimed
+    /\ ~answered
+    /\ answered' = TRUE
+    /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
+                   cooldownUntil, registry, clock, badVerdict, verdictMints>>
+
+(* The APPLIED fail verdict: the bounce converts the reviewer claim into a    *)
+(* fresh implementer claim in the verdict transaction — attempts UNCHANGED    *)
+(* (an iteration, never a ledger entry), slot-gate exempt.                    *)
+Bounce ==
+    /\ stage = "in_review"
+    /\ claimed
+    /\ ~answered
+    /\ verdictMints < MaxAttempts
+    /\ stage' = "in_progress"
+    /\ claimed' = TRUE
+    /\ leaseLive' = TRUE
+    /\ mintClock' = clock
+    /\ verdictMints' = verdictMints + 1
+    /\ UNCHANGED <<lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict, answered>>
+
+(* THE PERSONA LAPSE (reconciler.go rc1PersonaClaims, pass a): a reviewer     *)
+(* claim whose lease lapsed — the mint-anchor gate AND the answered gate; the *)
+(* row stays in_review behind the backoff (the re-arm owns the next claim).   *)
+PersonaLapse ==
+    /\ stage = "in_review"
+    /\ claimed
+    /\ ~leaseLive
+    /\ claimed' = FALSE
+    /\ lastFail' = AnsweredLastFail
+    /\ failures' = AnsweredGatedCount
+    /\ answered' = FALSE
+    /\ cooldownUntil' = IF clock + 1 <= MaxClock \/ ~BackoffCap THEN clock + 1 ELSE clock
+    /\ UNCHANGED <<stage, leaseLive, mintClock, attempts, registry, clock, badVerdict, verdictMints>>
+
+(* THE CHAIN RECONCILE (resume_reconcile.go): a live claim whose owner        *)
+(* RESOLVES in the registry but shows no live process (the model's present   *)
+(* registry with the live leg answering "not in the set" — the refresh-killed *)
+(* class) is reaped. The census's UNGATED first-writer arm (the mint-anchor   *)
+(* gate is not composed — failure_episode_gate.go's census), now with the     *)
+(* answered gate (answeredFailureCountSQL). The row keeps its stage with the  *)
+(* lease cleared (an in_progress row then meets RC1, whose gate suppresses    *)
+(* the second count).                                                         *)
+ResumeReap ==
+    /\ stage \in {"in_progress", "in_review"}
+    /\ claimed
+    /\ leaseLive
+    /\ registry \in {"present", "presentQuiet"}
+    /\ claimed' = FALSE
+    /\ leaseLive' = FALSE
+    /\ lastFail' = AnsweredLastFail
+    /\ failures' = IF Exempt THEN failures ELSE failures + 1
+    /\ answered' = FALSE
+    /\ cooldownUntil' = IF clock + 1 <= MaxClock \/ ~BackoffCap THEN clock + 1 ELSE clock
+    /\ UNCHANGED <<stage, mintClock, attempts, registry, clock, badVerdict, verdictMints>>
+
+(* THE PERSONA RE-ARM (pass b): an unclaimed in_review row past its cooldown  *)
+(* re-mints a fresh reviewer claim — under the cap (at the cap production     *)
+(* escalates instead of minting).                                             *)
+ReviewerRearm ==
+    /\ stage = "in_review"
+    /\ ~claimed
+    /\ cooldownUntil = NullClock \/ cooldownUntil <= clock
+    /\ failures < MaxAttempts
+    /\ verdictMints < MaxAttempts
+    /\ claimed' = TRUE
+    /\ leaseLive' = TRUE
+    /\ mintClock' = clock
+    /\ answered' = FALSE
+    /\ verdictMints' = verdictMints + 1
+    /\ UNCHANGED <<stage, lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict>>
 
 Next ==
     \/ RegistryShift
@@ -331,12 +490,26 @@ Next ==
     \/ RC1Reclaim
     \/ DeposeEscape
     \/ Rearm
+    \/ ToReview
+    \/ RefuseVerdict
+    \/ Bounce
+    \/ PersonaLapse
+    \/ ResumeReap
+    \/ ReviewerRearm
 
 -------------------------------------------------------------------------------
 (* SAFETY — the storm's invariants, TLC-checked over the complete space.       *)
 
 (* THE storm invariant: one episode, one count, under EVERY arm ordering.      *)
-AccountingSanity == failures <= attempts
+(* Episodes = implementer claims (attempts) + the claims that consume no       *)
+(* attempt (verdictMints: reviewer + bounce mints — the 2026-12-29 extension; *)
+(* with no review stage the statement is the original failures <= attempts).  *)
+AccountingSanity == failures <= attempts + verdictMints
+
+(* THE 2026-12-29 discipline: a claim that ANSWERED (a recorded-but-refused    *)
+(* verdict) never costs the story a strike — no step raises failures on a row  *)
+(* whose live claim answered. Born-red: NEG_AnsweredStrike.                    *)
+AnsweredNeverStrikes == [][answered => failures' <= failures]_vars
 
 (* The terminus is claim-less; a failed row carries no live token.             *)
 NoClaimOnTerminal == stage = "failed" => ~claimed
@@ -375,6 +548,8 @@ Init ==
     /\ registry \in {"present", "presentQuiet", "absent", "deleted"}
     /\ clock = 0
     /\ badVerdict = FALSE
+    /\ answered = FALSE
+    /\ verdictMints = 0
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Tick)
 

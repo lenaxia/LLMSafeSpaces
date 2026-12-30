@@ -782,6 +782,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_MAXNODESPEREPIC", "80")
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONCAP", "25")
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS", "1800")
+	t.Setenv("LLMSAFESPACES_BOARD_ROUTINESESSIONCAP", "12")
+	t.Setenv("LLMSAFESPACES_BOARD_ROUTINESESSIONGRACESECONDS", "900")
 
 	cfg := &Config{Board: struct {
 		Enabled                     bool `mapstructure:"enabled"`
@@ -809,6 +811,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		RoutineSessionCap           int  `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs     int  `mapstructure:"routineSessionGraceSeconds"`
 		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
@@ -831,7 +835,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		cfg.Board.ThrottleBackoffSeconds != 77 || cfg.Board.FailureBackoffSeconds != 120 || cfg.Board.DRRQuantum != 2 || cfg.Board.SweepSeconds != 15 ||
 		cfg.Board.UserClaimCap != 12 || cfg.Board.GlobalClaimCap != 96 ||
 		cfg.Board.MaxEdgesPerNode != 20 || cfg.Board.MaxNodesPerEpic != 80 ||
-		cfg.Board.WorkerSessionCap != 25 || cfg.Board.WorkerSessionGraceSecs != 1800 {
+		cfg.Board.WorkerSessionCap != 25 || cfg.Board.WorkerSessionGraceSecs != 1800 ||
+		cfg.Board.RoutineSessionCap != 12 || cfg.Board.RoutineSessionGraceSecs != 900 {
 		t.Fatalf("board env overrides not applied: %+v", cfg.Board)
 	}
 }
@@ -898,6 +903,8 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		RoutineSessionCap           int  `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs     int  `mapstructure:"routineSessionGraceSeconds"`
 		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`

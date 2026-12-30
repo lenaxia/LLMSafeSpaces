@@ -364,6 +364,14 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		}
 	}
 
+	// The Active path (2026-12-27 canary): a pod recreated or
+	// restarted while Active reaches here without ever passing
+	// Creating's transition branch — BootReady is set (and persisted by
+	// the tail write below) from the running pod's clean boot.
+	if allContainersReady(pod) {
+		r.markBootReady(pod, workspace)
+	}
+
 	// Reset failure counter if stable long enough (2 min).
 	maybeResetConsecutiveFailures(workspace)
 	// Accumulate active compute seconds for billing metrics (requeueActive is the elapsed window).

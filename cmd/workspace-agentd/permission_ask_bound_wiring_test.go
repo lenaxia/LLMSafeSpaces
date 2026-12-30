@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/stretchr/testify/require"
 )
@@ -394,26 +395,33 @@ func TestPin_2238_V2MessageEvidenceWalk(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"msg_ev_a": true, "msg_ev_gone": false}, present)
 
-	// Counts: two assistant items, one TOOL content part.
-	toolParts, assistantMessages, err := r.SessionEventCounts(context.Background(), "ses_ev")
+	// The presence tail (tsk-windy-magnet-pearls): ONE page of the newest
+	// records, never the body cursor — page 1's assistant item (one TOOL
+	// content part) and user item, chronological.
+	tail, err := r.SessionPresenceTail(context.Background(), "ses_ev", sessionstate.PresenceTailLimit)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, toolParts, "the TOOL content part counts")
-	require.EqualValues(t, 2, assistantMessages, "one assistant item per turn")
+	require.Len(t, tail.Messages, 2, "the tail is the newest page only")
+	require.Equal(t, "assistant", tail.Messages[len(tail.Messages)-1].Kind)
+	require.Len(t, tail.Messages[len(tail.Messages)-1].Tools, 1, "the TOOL content part rides the tail")
 
-	// The dispatch boundary: both reads paged the 2.x route (each walk
-	// opens the first page, then follows the opaque body cursor one
-	// page deeper); the V1 message route was never consulted.
-	firstPages, cursorPages := 0, 0
+	// The dispatch boundary: the presence walk paged the 2.x route (the
+	// first page, then the opaque body cursor one page deeper); the tail
+	// read ONE page at the tail limit; the V1 message route was never
+	// consulted.
+	firstPages, cursorPages, tailPages := 0, 0, 0
 	for _, h := range hits {
 		switch h {
 		case "/api/session/ses_ev/message?limit=50":
 			firstPages++
 		case "/api/session/ses_ev/message?limit=50&cursor=pg2":
 			cursorPages++
+		case "/api/session/ses_ev/message?limit=10":
+			tailPages++
 		}
 	}
-	require.Equal(t, 2, firstPages, "each walk opened the 2.x first page")
-	require.Equal(t, 2, cursorPages, "each walk followed the body cursor one page deeper (the opaque cursor passes verbatim)")
+	require.Equal(t, 1, firstPages, "the presence walk opened the 2.x first page")
+	require.Equal(t, 1, cursorPages, "the presence walk followed the body cursor one page deeper (the opaque cursor passes verbatim)")
+	require.Equal(t, 1, tailPages, "the presence tail is ONE page of the newest records — never a history walk")
 	require.NotContains(t, hits, "/session/ses_ev/message?limit=50", "the V1 evidence route stays unconsulted on the 2.x arm")
 }
 

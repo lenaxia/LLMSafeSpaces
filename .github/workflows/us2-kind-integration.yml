@@ -15,9 +15,10 @@ on:
 
 jobs:
   us2-kind:
-    name: US-2 L3 checks (K1–K13)
+    name: US-2 L3 checks (K1–K15)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # +opencode/pi delivery builds (pi ~10min) and K15's three flips.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
 

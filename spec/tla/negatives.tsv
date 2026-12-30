@@ -15,6 +15,10 @@ NEG_NoVerifyGate          ImageBuildLifecycle  PublishedIsMultiArch
 NEG_Unguarded             ImageBuildLifecycle  TerminalAbsorbing
 NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
 NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
+NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
+NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
+NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
+NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_BuggyTurn_NoAbortAfterAnswer      SessionTurnLifecycle  NoAbortAfterAnswer
@@ -37,3 +41,11 @@ NEG_NoBreakerArm                      GenerationBreaker    NoSilentOverflow
 NEG_NoEpisodeGate                     FailureAccounting    AccountingSanity
 NEG_AbsentIsDeath                     FailureAccounting    NoVerdictFromUnknown
 NEG_NoBackoffCap                      FailureAccounting    CooldownBounded
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
+NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError

@@ -134,7 +134,10 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 	// row id is a fresh uuid.New() at create (triggers.go), never exposed.
 	hook, err := h.store.GetWebhookByTriggerID(c.Request.Context(), webhookID)
 	if err != nil {
-		if errors.Is(err, wf.ErrNotFound) {
+		// A malformed id (trigger_id is a uuid column → 22P02) is an
+		// unknown webhook, not a server fault: this PUBLIC endpoint
+		// answered 500 "failed to fetch webhook" for garbage ids (#2597).
+		if errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "webhook not found"})
 			return
 		}
