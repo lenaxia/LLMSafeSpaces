@@ -146,6 +146,10 @@ type serverDeps struct {
 	// sidecar mode. Nil in tests → the user-mux route answers 503
 	// (never a silent no-op).
 	fsAudit fsAuditEngine
+	// ocStorage (tsk-rainy-gondola-exhales) is the opencode data-dir
+	// storage engine: in-process (single-container) or the control-
+	// socket forwarder (sidecar). Nil = unwired (tools answer so).
+	ocStorage opencodeStorageEngine
 
 	// harnessStatus (S5 harness-selection plumbing): the cached
 	// harness-driver snapshot a NON-opencode sidecar derives its
@@ -169,6 +173,11 @@ type serverDeps struct {
 	// degradation line ("" = healthy/unprobed; the pi statusz handler
 	// appends it to Warnings).
 	stateAuthorityWarning func() string
+	// piAgentDirUsage is the pi statusz agent-dir capacity probe
+	// (tsk-gilded-harvest-notices; nil = the real statfs). The
+	// handler applies it to sidecarPiAgentDir() and appends the
+	// near-full line to Warnings.
+	piAgentDirUsage func(dir string) (used, total uint64, err error)
 }
 
 // sysMetricsSource is the statusz system-metrics seam: typed functions
@@ -878,9 +887,21 @@ func startBackgroundLoops(bgCtx context.Context, bgWg *sync.WaitGroup, deps serv
 	// harness-status poller feeds the readiness cache; sidecar_pi.go)
 	// and skips the opencode-shaped SSE/refresh loops below — there is
 	// no opencode on the other end of deps.client to subscribe to.
+	// tsk-rainy-gondola-exhales: the MCP storage tools serve on every
+	// harness (pi reports present:false); the loop is opencode-only.
+	setOpencodeStorageEngine(deps.ocStorage)
+
 	if deps.harnessStatus != nil && deps.piPoller != nil {
 		piSidecarLoops(bgCtx, bgWg, deps, deps.piPoller)
 		return
+	}
+
+	if deps.ocStorage != nil {
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			runOpencodeStorageLoop(bgCtx, deps.ocStorage, func() bool { return trackerHasBusyOrUnknown(deps.sseTracker) })
+		}()
 	}
 
 	bgWg.Add(1)

@@ -8,9 +8,10 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SprintBoard.tla` | 257,437 distinct | 16 safety invariants + 8 transition-safety properties + 1 liveness property; 3 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below) |
+| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 
 Run them:
@@ -23,7 +24,9 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnL
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -1058,6 +1061,19 @@ the strict environment):
 The preemption PR-3 wants doesn't need the session lock: the admission lock only blocks
 starting a NEW turn, so the abort still preempts the running one.
 
+**Every restart is observed (#2596).** `Reconcile` (C2) only runs on a generation
+change agentd saw. `RestartSignal` says how it sees one. With `"boot_id"` (the fix,
+every lane config) the supervisor's per-boot id rides each control-socket status read,
+so a restart of the whole workspace container (an OOM kill takes the supervisor down
+with opencode) is a generation change like any other. With `"pid_epoch"` (before the
+fix) a `Restart` may leave `genChanged` unset: the new supervisor's restart epoch starts
+at 0 again and its early spawn can reuse the PID. The cut turn then never gets
+`aborted_system` and the session stays BUSY with nothing running.
+`NEG_RestartUnobserved.cfg` pins that as a `NoStuckBusy` counterexample (J3 in
+`local/s4-failure-journeys-e2e.sh` is the same failure on the kind stack).
+`MC_TurnLifecycle`'s state count is unchanged, because with `"boot_id"` the action is
+the old `Restart`.
+
 ## ImageBuildLifecycle.tla — the image factory's provider-agnostic build lifecycle
 
 The formal leg of the image-factory provider design (`01-design.md` §7,
@@ -1197,6 +1213,7 @@ property it pins).
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_BlindSourceAdmits` | `NoMintWhileMemoryBlind` | SprintBoard: `BlindSourceDefers = FALSE` — the pre-2026-12-28 shape: a reporter that cannot read the workspace's memory reads as an open guard | **MemSourceLost** → EngineClaim enabled: a mint into a workspace whose memory the board cannot see | the 0.44.80 sidecar canary: the sidecar read its own cgroup (or pushed nothing) and the board admitted unbounded spawns (the OOM busy-forever class, #2596); `mem_source_unavailable` defers (`PressureSample.MemoryDeferred`) |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
+| `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
 
 ### `buildsvc` transition → model action
 
@@ -1273,6 +1290,92 @@ The `providertest` suite (S1) names each case after the trace it replays.
   `failed` observation, class `timeout`/`infra` in code).
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
+
+## SessionIndexReconcile.tla — the session-index ↔ harness anti-entropy (#1340 / #1850 / #1882 / #1901)
+
+The formal leg of `tsk-marble-rosemary-dines`. Workspace `091fa3f6` showed
+**Sessions 74/75** against a harness holding 8. 55 rows were count-zero rows
+keyed by pi-format 32-hex ids, which the 2.x by-ID probe answers with `400
+InvalidRequestError`. 11 rows were history-bearing subagent rows the harness
+deleted. The model pins the protocol that converges both classes without ever
+reaping a live session, and one counterexample regression for each defense
+the incident (or its history) removed. The root-cause analysis and the
+evidence are in the worklog `worklogs/NNNN_2026-12-27_session-index-antientropy-root-cause.md`.
+
+**Bounds.** Three ids (`a`, `b` harness-shaped; `f` foreign), a miss
+threshold of 2, a probe budget of **1 per pass** (so rows contend for the
+budget), and at most `MaxEnv = 4` environment events: creates, deletes,
+writes, visibility flips, and the partial delete failure. The bound is what
+makes the liveness properties checkable. Environment activity stops, and the
+reconciler must then converge. `StateConstraint` (`env <= MaxEnv`) is
+redundant with the action guards, so it prunes nothing. Result:
+**369,044 distinct states** (lane bound 480,000), complete (368,784 before S4 added the
+tombstone hard-clean branch and `DeleteEffectsFault`); with the vendored TLC 1.8.0 on one
+worker the run takes about 2.5 minutes.
+
+### Actions ↔ code
+
+| Action | Code (HEAD `fec864f71`) |
+|---|---|
+| `HarnessCreate` | in-pod spawns with no row yet: agentd `create_session`, the `task` subagent (`cmd/workspace-agentd/workflow_execute.go:1207`, the board spawner `api/internal/app/board_spawner.go:503`) |
+| `CreateNew` | `POST /sessions/new` → `EnsureSession`: harness `CreateSession` first (`api/internal/services/workspace/workspace_service.go:1884`), then `Register` (`:1901`). The row is never born before the harness session exists (H6 refuted) |
+| `HarnessDelete` | in-harness deletes the platform never hears of: the parent cascade of subagents, TUI deletes |
+| `StoreReset` | the harness store loses every session (the `kept_for_operator` rationale, `api/internal/services/sessionindex/service.go:370-380`) |
+| `ToggleVis` | the #1452 list-invisibility gap (live and readable by ID, absent from `GET /api/session`), `api/internal/handlers/proxy_session_index.go:372-385` |
+| `MessageEvent` | the event-driven row-creating upserts that can land after a delete: the `RecordMessage` drain (`sessionindex/service.go:469-507`, with a tombstone consult at `:519`), usagestream context-used (`api/internal/handlers/proxy_usagestream.go:415-422`), and the count walks' `Register` + `RebuildMessageCount` (`proxy_session_index.go:696-700`, `:1075-1076`). `WriterAdmits`: since S4 each upsert's INSERT is tombstone-gated in-statement and answers `ErrSessionTombstoned` |
+| `ArbitraryMint` | `Register` on ANY id, with no harness-existence check and no tombstone consult: `MarkSessionSeen` (`workspace_service.go:2170-2180`), `RenameSession` (`:2248-2258`), the board gap sweep (`pkg/board/session_index_sweep.go:127`), `proxy_busy_snapshot.go:403`, `proxy_usagestream.go:547`. `EnsureSessionRegistered` inserts the row (`api/internal/services/database/short_session_ids.go:88-115`). `WriterAdmits`: since S4 that INSERT is tombstone-gated in-statement; `/seen` and `/title` answer 404 for a tombstoned id and the board sweep skips it |
+| `DeleteRequest` | `HardDeleteSession` harness leg (`api/internal/handlers/proxy_handlers.go:792-803`). The 2.x delete treats a tagged 404 as success (`pkg/agent/opencode/client_245.go:381-404`); a non-ses id → 400 → error → no effects (`ForeignDeleteOK = FALSE` today). Reached from the REST DELETE (`proxy_handlers.go:748`) and the pod route `/internal/v1/session-delete` (`api/internal/handlers/pod_session_archive.go:175-220`), which the agent's `delete_session` / `session_delete_bulk` call (`cmd/workspace-agentd/mcp_tools.go:813`, `:1133`) |
+| `DeleteEffects` | `PropagateSessionDeleted` (`proxy_handlers.go`): the wsstate tombstone (Redis TTL 30 min `api/internal/services/wsstate/redis.go:37`), then, since S4, `TombstoneSession` — the durable tombstones and the tree's row removal in one statement, then the register-LRU eviction. Pre-S4 it was the `deleted_at` mark followed by the hard `DeleteSessionTree`, which removed the mark with the row |
+| `DeleteEffectsPartial` | a tombstone committed but a row survives it. Since S4, `TombstoneSessionTree` (`api/internal/services/database/database.go`) writes the tombstones and removes the rows in one statement, so this is the writer that raced the commit; the row is hidden (`ListSessionIndex` and `CountTopLevelSessions` exclude tombstoned ids) and the pass hard-cleans it. Pre-S4 it was the tail whose DB writes failed while the caller was told done |
+| `DeleteEffectsFault` | S4: the tail's tombstone statement fails. `PropagateSessionDeleted` returns the error, so `HardDeleteSession` fails and the REST / pod delete answers 502 (`TestProxy_DeleteSession_TombstoneFaultIsNotDone`); nothing is marked done. Enabled only under `Tombstone` (without a commit point the unfixed tail swallows its errors) |
+| `OperatorPurge` | **does not exist today.** It is the fix's purge of a surfaced kept row |
+| `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). Today its only trigger is the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`). The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
+| `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of `runSessionIndexReconciliation`): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
+| `EndPass` | the pass returns (`:478-479`) |
+
+### Knobs ↔ code (TRUE = the fixed protocol)
+
+| Knob | Today | The fix |
+|---|---|---|
+| `Probe` | TRUE since #1850 (`proxy_session_index.go:386`) | keep it |
+| `ProbeDefinitive` | **FALSE for non-ses ids.** `SessionGetV2` (`client_245.go:266`) → 400 `InvalidRequestError` → `classifyV2Error` (`:128-137`) is untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`) | classify "not a harness id" as definitively absent |
+| `Background` | **FALSE**: the pass runs only from the sidebar (`router.go:1585`); quota denials (`api/internal/handlers/proxy.go:725-739`) never run it | a per-workspace background tick |
+| `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
+| `ForeignDeleteOK` | **FALSE** (the 400 fails the delete) | absent-or-invalid = idempotent success |
+| `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
+
+### Properties
+
+| Property | Kind | Statement |
+|---|---|---|
+| `NoLiveReap` | invariant | the reconciler never deletes the row of a live harness session (`reaped` is a history variable; harness ids are never reused) |
+| `TombNeverLive` | invariant | a tombstoned id is never a live session: the tombstone lands only after the harness side is gone, and ids are never reused. It is what lets S4's pass hard-clean a tombstoned row without a probe |
+| `EventuallyConverges` | liveness | `<>[]` no ghost: every row is backed by a live session, or is a history-bearing, un-tombstoned row (the operator's call) |
+| `QuotaCountsOnlyReal` | liveness | `<>[]` every row `CountTopLevelSessions` counts (`deleted_at IS NULL`, `database.go:1167-1175`) is live or surfaced to the operator |
+| `DeleteTombstones` | liveness | `<>[]` no session whose delete was reported **done** is counted |
+
+### Counterexample regressions (`negatives.tsv`)
+
+| Config | Fails with | Defense removed | The trace |
+|---|---|---|---|
+| `NEG_ListOnlyReap` | `NoLiveReap` | `Probe = FALSE` (pre-#1850) | `CreateNew(a)` → grace lapses → `ToggleVis(a)` → pass 1 misses → pass 2 reaps the LIVE row |
+| `NEG_ProbeIndeterminateForever` | `EventuallyConverges` | `ProbeDefinitive = FALSE` (H1, as observed live) | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
+| `NEG_SidebarOnlyTrigger` | `EventuallyConverges` | `Background = FALSE` (H4) | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
+| `NEG_DeleteWithoutTombstone` | `DeleteTombstones` | `Tombstone = FALSE` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
+
+### Modeling finding F1: decided rows must not consume the probe budget
+
+The first fixed model re-probed surfaced kept rows on every pass. TLC (367,424
+distinct states) found a lasso that violates `EventuallyConverges` and
+`QuotaCountsOnlyReal`. A surfaced history row is processed first and spends
+the pass's one probe; the count-zero ghost behind it is never probed, pass after
+pass. Production has the same shape: rows are processed in a deterministic
+order (`ListSessionIndex` `ORDER BY last_message_at DESC NULLS LAST, created_at
+DESC`, `database.go:1217`), and a 15 s pass deadline spent on rows that are
+already decided (or permanently indeterminate) starves the tail. The fix in the
+model is that a decided row (surfaced and kept) is never re-probed (`Process`,
+the "decided" arm). The production fix must also rotate the probe order so
+deferred rows go first.
 
 ## HarnessOffer.tla — offer only what the controller can build
 

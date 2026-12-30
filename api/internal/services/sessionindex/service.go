@@ -6,6 +6,7 @@ package sessionindex
 import (
 	"container/list"
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -31,7 +32,7 @@ type DeletedSessionChecker func(ctx context.Context, workspaceID, sessionID stri
 // #1340): queue drops were previously Warn-log-only — not queryable.
 var sessionIndexEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "session_index_events_total",
-	Help: "Session-index write outcomes by kind (queued, applied, db_error, dropped_queue_full, drain_skip_tombstoned).",
+	Help: "Session-index write outcomes by kind (queued, applied, db_error, dropped_queue_full, drain_skip_tombstoned, register_skip_tombstoned).",
 }, []string{"outcome"})
 
 // reconcileOutcomes counts the convergence pass's dispositions (#1340):
@@ -68,15 +69,30 @@ var sessionIndexEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 // read-path reap, or the platform delete-effects tail — that orphaned
 // a MINTED phrase; the recurrence signal for the re-phrase defect
 // class, visible in ops dashboards instead of reconstructable only
-// from repro tables).
+// from repro tables); and S4's reaped_tombstoned (a row the pass
+// hard-cleaned because its session carries a durable tombstone or a
+// legacy death mark — no probe, no history guard).
 var reconcileOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "session_index_reconcile_outcomes_total",
-	Help: "Session-index reconciliation dispositions (reaped, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown).",
+	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown).",
 }, []string{"outcome"})
 
 // ReconcileOutcome records one convergence disposition (handler-side).
 func ReconcileOutcome(outcome string) {
 	reconcileOutcomes.WithLabelValues(outcome).Inc()
+}
+
+// ReconcileOutcomeN records n occurrences of one disposition.
+func ReconcileOutcomeN(outcome string, n int64) {
+	if n > 0 {
+		reconcileOutcomes.WithLabelValues(outcome).Add(float64(n))
+	}
+}
+
+// EventOutcomeForTest reads a write-path outcome counter (test
+// assertions).
+func EventOutcomeForTest(outcome string) prometheus.Counter {
+	return sessionIndexEvents.WithLabelValues(outcome)
 }
 
 // ReconcileOutcomeForTest reads a disposition counter (test assertions).
@@ -158,14 +174,29 @@ func (s *Service) markRegistered(workspaceID, sessionID, shortID string) {
 	}
 }
 
+// forgetRegistered evicts (workspace, session) pairs from the
+// known-registered LRU (S4: on delete — a cached pair would otherwise
+// answer Register with a phrase while no row exists).
+func (s *Service) forgetRegistered(workspaceID string, sessionIDs ...string) {
+	s.registerMu.Lock()
+	defer s.registerMu.Unlock()
+	for _, sessionID := range sessionIDs {
+		key := workspaceID + "\x00" + sessionID
+		if el, ok := s.registerMap[key]; ok {
+			s.registerLRU.Remove(el)
+			delete(s.registerMap, key)
+		}
+	}
+}
+
 // ResolveShortID is the #1817 piece-3 READ-ONLY seam: it returns the
 // short id a session is registered to WITHOUT minting a new row (unlike
 // Register, which EnsureSessionRegisters). It consults only the
 // known-registered LRU (no DB write, no DB read). Today's caller is the
-// delete tail (translateSessionIDToPhraseNoMint), where a mint would
-// RESURRECT a deleted session's row: DeleteSession does not evict the LRU,
-// so a minting translate would re-INSERT a ghost row and the `deleted`
-// clear would carry a new phrase the frontend does not recognize. Returns
+// delete tail, which resolves the phrase BEFORE TombstoneSession evicts
+// the LRU (a minting translate there would try to re-register the
+// deleted session, and the `deleted` clear would carry a new phrase the
+// frontend does not recognize). Returns
 // "" when unknown (the clear then passes the harness id through — never
 // worse; the frontend removes the session by identity either way).
 func (s *Service) ResolveShortID(workspaceID, sessionID string) string {
@@ -182,7 +213,8 @@ func (s *Service) ResolveShortID(workspaceID, sessionID string) string {
 // EnsureSessionRegistered behind the known-registered LRU, best-effort
 // by contract — a failed registration degrades to a short-id-less row
 // that the convergence sweep backfills; it must never fail the
-// caller's actual write. Returns the short id, "" when degraded.
+// caller's actual write. Returns the short id, "" when degraded or
+// when the session is tombstoned (S4: no row is born).
 func (s *Service) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
 	if s.db == nil || workspaceID == "" || sessionID == "" {
 		return ""
@@ -193,6 +225,12 @@ func (s *Service) Register(ctx context.Context, workspaceID, sessionID, harnessT
 	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	shortID, err := s.db.EnsureSessionRegistered(regCtx, workspaceID, sessionID, harnessType)
+	if errors.Is(err, types.ErrSessionTombstoned) {
+		// S4: a deleted session is never re-registered — the expected
+		// answer for a late writer, not a degraded seam.
+		sessionIndexEvents.WithLabelValues("register_skip_tombstoned").Inc()
+		return ""
+	}
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("session_index: short-id registration failed; backfill sweep will converge",
@@ -280,7 +318,8 @@ func (s *Service) ListByWorkspace(ctx context.Context, workspaceID string) ([]ty
 
 // CountTopLevelSessions is the top-level quota's count source (the
 // owner's 2026-12-21 ruling): every non-deleted TOP-LEVEL index row —
-// active AND archived counted, the children/workers excluded.
+// active AND archived counted, the children, workers and preserved
+// routine/workflow sessions excluded (their own caps, S8).
 func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	return s.db.CountTopLevelSessions(ctx, workspaceID)
 }
@@ -295,12 +334,26 @@ func (s *Service) DeleteSession(ctx context.Context, workspaceID, sessionID stri
 	return s.db.DeleteSessionTree(ctx, workspaceID, sessionID)
 }
 
-// MarkSessionDeleted stamps the #1882 durable death mark (session row
-// + descendants) BEFORE the row delete — the read-path filter's
-// signal. A row whose delete fails stays hidden instead of rendering
-// as a ghost.
-func (s *Service) MarkSessionDeleted(ctx context.Context, workspaceID, sessionID string) error {
-	return s.db.MarkSessionIndexDeleted(ctx, workspaceID, sessionID)
+// TombstoneSession is the S4 delete commit point: the durable
+// session_tombstones rows for the session + descendants and the removal
+// of their index rows, in one transaction; then the register LRU forgets
+// the tombstoned ids, so this replica's Register stops answering a
+// phrase for a dead session. A nil return means the tombstone is
+// durable.
+func (s *Service) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	ids, err := s.db.TombstoneSessionTree(ctx, workspaceID, sessionID)
+	if err != nil {
+		return err
+	}
+	s.forgetRegistered(workspaceID, append(ids, sessionID)...)
+	return nil
+}
+
+// CleanTombstoned hard-cleans the workspace's tombstoned (and legacy
+// death-marked) index rows — the reconcile pass's S4 step. Returns the
+// number of rows removed.
+func (s *Service) CleanTombstoned(ctx context.Context, workspaceID string) (int64, error) {
+	return s.db.CleanTombstonedSessionRows(ctx, workspaceID)
 }
 
 // UpsertTitle updates just the title for a session.
@@ -476,7 +529,11 @@ func (s *Service) drain() {
 				cancel()
 				continue
 			}
-			if err := s.db.UpsertSessionMessage(ctx, ev.workspaceID, ev.sessionID, ev.at); err != nil {
+			if err := s.db.UpsertSessionMessage(ctx, ev.workspaceID, ev.sessionID, ev.at); errors.Is(err, types.ErrSessionTombstoned) {
+				// S4: the durable tombstone refused the late write (the
+				// wsstate consult above expires after 30 minutes).
+				sessionIndexEvents.WithLabelValues("drain_skip_tombstoned").Inc()
+			} else if err != nil {
 				sessionIndexEvents.WithLabelValues("db_error").Inc()
 				if s.logger != nil {
 					s.logger.Error("session index upsert failed", err)
@@ -494,7 +551,9 @@ func (s *Service) drain() {
 					cancel()
 					continue
 				}
-				if err := s.db.UpsertSessionMessage(ctx, ev.workspaceID, ev.sessionID, ev.at); err != nil {
+				if err := s.db.UpsertSessionMessage(ctx, ev.workspaceID, ev.sessionID, ev.at); errors.Is(err, types.ErrSessionTombstoned) {
+					sessionIndexEvents.WithLabelValues("drain_skip_tombstoned").Inc()
+				} else if err != nil {
 					if s.logger != nil {
 						s.logger.Warn("Failed to flush session message on shutdown", "error", err, "workspaceID", ev.workspaceID, "sessionID", ev.sessionID)
 					}

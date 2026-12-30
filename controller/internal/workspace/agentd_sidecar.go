@@ -74,7 +74,10 @@ const (
 	// config-sized: the platform-rendered files are reproducible every
 	// boot, and pi's own agent-dir writes (mcp-auth.json class) are
 	// documented as pod-lifetime state — sessions persist on the PVC
-	// (/workspace/pi-sessions), the agent dir does not need to.
+	// (/workspace/pi-sessions), the agent dir does not need to. pi's npm
+	// package root is NOT here: the supervisor links it onto the PVC
+	// (piAgentStateDirPath) — package installs outgrow a config-sized
+	// tmpfs.
 	piAgentDirVolumeName = "pi-agent-dir"
 	piAgentDirMountPath  = "/pi-agent"
 	// PiAgentDirEnvName is the shared coordinate BOTH agentd processes
@@ -82,6 +85,11 @@ const (
 	// every child as PI_CODING_AGENT_DIR via its spawn config).
 	PiAgentDirEnvName = agentd.EnvPiAgentDir
 
+	// PiAgentStateDirEnvName / piAgentStateDirPath: the PVC-backed home
+	// directory the supervisor relocates /pi-agent/npm into (main
+	// container only — the sidecar never installs packages).
+	PiAgentStateDirEnvName = agentd.EnvPiAgentStateDir
+	piAgentStateDirPath    = "/home/sandbox/.cache/pi-agent"
 	// agentConfigTargetDirEnvName arms the symlink-delivery layer (the
 	// 2026-12-13 orchestrator-incident fix) on the one harness whose
 	// config dir is user-writable: the pi agent dir (world-writable
@@ -536,6 +544,14 @@ func (r *WorkspaceReconciler) applyAgentdSidecar(pod *corev1.Pod, workspace *v1.
 			// its own uid BEFORE the first pi child spawns. The target
 			// dir is 2770 (shared gid 1000): both uids render.
 			corev1.EnvVar{Name: agentConfigTargetDirEnvName, Value: "/sandbox-runtime/agent-config/pi"},
+			// The agent dir's bulky reproducible entries (pi's npm
+			// package root) live on the PVC home: the supervisor links
+			// /pi-agent/npm here at boot. The 32Mi memory-medium agent
+			// dir could not hold the first-use package installs and hit
+			// ENOSPC, silently truncating pi's own writes beside them
+			// (tsk-gilded-harvest-notices). Credential-bearing files
+			// (auth.json targets, mcp-auth.json) stay on tmpfs.
+			corev1.EnvVar{Name: PiAgentStateDirEnvName, Value: piAgentStateDirPath},
 		)
 		// The shared pi agent dir: RW in the main container (the
 		// supervise-pi children write their state beside the rendered

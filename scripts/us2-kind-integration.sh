@@ -32,6 +32,9 @@
 #      (uid-1000 agentd state) flipped to sidecar mode boots with the
 #      session authority routed and no EACCES; flipping back (D6.1) leaves
 #      it writable to the uid-1000 agentd
+#   K15-pi the 0.44.80 re-flip (tsk-scenic-factory-loses): a pi sidecar
+#      pod on a fs.protected_symlinks=1 node (uid-1000 /pi-agent links)
+#      reports statusz seam_routing.config routed — no torn render
 #   K13 the incident class (2026-08-25), regression form: a DEGRADED
 #      runtime base (baked agentd and entrypoints DELETED) still boots
 #      Ready in sidecar mode — platform code provably independent of
@@ -1024,6 +1027,94 @@ else
       fi
     fi
     flip_sidecar true
+  fi
+fi
+
+# --- K15-pi: pi sidecar config seam routes under fs.protected_symlinks -------
+# The 0.44.80 re-flip (tsk-scenic-factory-loses, workspace 57d76dfa):
+# a pi pod booted fine but statusz reported seam_routing.config
+# routed=false, "torn render: auth.json mcp.json models.json
+# settings.json", every target matching its receipt. /pi-agent is the
+# world-writable sticky emptyDir and its entries are symlinks owned by
+# the uid-1000 supervisor (#2348); with fs.protected_symlinks=1 the
+# kernel refuses the uid-2000 sidecar the follow, and the landed check
+# read through the links. This leg runs the real kubelet + kernel shape:
+# a pi workspace (sidecar mode) whose links are uid 1000 on a node with
+# protected_symlinks=1 must report the config seam routed. The models
+# seam and providers_configured are recorded and asserted to their
+# documented shapes for a pi workspace with NO model chosen (this lane
+# has no API: no workspace default, no provider-Default): models
+# unrouted with the no-source reason (expected — nothing to route), and
+# providers_configured=0 (observed-in-use: no sessions yet; the
+# controller's #2219 pi gate never reads it).
+statusz_json() {  # $1 = pod, $2 = workspace → the statusz body (or empty)
+  local tok pf out
+  local -a hdr=()
+  tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  [ -n "$tok" ] && hdr=(-H "Authorization: Bearer $tok")
+  kubectl -n "$NS" port-forward "pod/$1" 14099:4098 >/dev/null 2>&1 &
+  pf=$!
+  sleep 3
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14099/v1/statusz 2>/dev/null || true)
+  kill "$pf" >/dev/null 2>&1 || true
+  wait "$pf" 2>/dev/null || true
+  printf '%s' "$out"
+}
+# K15-pi verdict predicate (pure — pinned by the script test): $1 =
+# statusz body, $2 = node protected_symlinks, $3 = link owner uid.
+k15pi_verdict() {
+  local body=$1 psym=$2 owner=$3 croute cdetail mdetail pc
+  croute=$(printf '%s' "$body" | jq -r 'if .seam_routing.config.routed == null then "unknown" else (.seam_routing.config.routed | tostring) end' 2>/dev/null || echo unknown)
+  cdetail=$(printf '%s' "$body" | jq -r '.seam_routing.config.detail // ""' 2>/dev/null || true)
+  mdetail=$(printf '%s' "$body" | jq -r '.seam_routing.models.detail // ""' 2>/dev/null || true)
+  pc=$(printf '%s' "$body" | jq -r '.providers_configured // 0' 2>/dev/null || echo "?")
+  if [ "$psym" != 1 ] || [ "$owner" != 1000 ]; then
+    echo "bad:precondition protected_symlinks=$psym link-owner=$owner (want 1 / 1000 — the canary's shape)"
+  elif [ "$croute" != true ] || [[ "$cdetail" == *torn* ]]; then
+    echo "bad:config routed=$croute detail=[$cdetail]"
+  elif [[ "$mdetail" != *"no model source"* ]] && [[ "$mdetail" != "model source routed"* ]]; then
+    echo "bad:models detail=[$mdetail] (want the documented no-source reason or routed)"
+  elif [[ "$mdetail" == *"no model source"* ]] && [ "$pc" != 0 ]; then
+    echo "bad:providers_configured=$pc with no model source and no sessions (want 0)"
+  else
+    echo "ok:config=[$cdetail] models=[$mdetail] providers_configured=$pc"
+  fi
+}
+WS6_NAME="$WORKSPACE_NAME-pi"
+flip_sidecar true  # idempotent: K15's early-exit arms leave the chart in either mode
+kubectl -n "$NS" apply -f - <<EOF
+apiVersion: llmsafespaces.dev/v1
+kind: Workspace
+metadata:
+  name: $WS6_NAME
+spec:
+  owner:
+    userID: us2-int
+  runtime: $REG/llmsafespaces/runtime-base:ci
+  harness: pi
+  storage:
+    size: 1Gi
+EOF
+POD6=$(wait_pod_after "$WS6_NAME" "1970-01-01T00:00:00Z" || true)
+if [ -z "$POD6" ]; then
+  fail K15-pi "pi sidecar workspace never became Ready"
+else
+  sleep 15  # the supervisor's link pass + the first harness poll
+  PSYM=$(docker exec "${NODE_CONTAINER:-${CLUSTER_NAME}-control-plane}" cat /proc/sys/fs/protected_symlinks 2>/dev/null || echo "?")
+  LINK_OWNER=$(kubectl -n "$NS" exec "$POD6" -c workspace -- stat -c '%u' /pi-agent/models.json 2>/dev/null || echo "?")
+  LINKS=$(kubectl -n "$NS" exec "$POD6" -c workspace -- ls -ln /pi-agent 2>/dev/null | tr '\n' ' ' || true)
+  log "K15-pi node fs.protected_symlinks=$PSYM; /pi-agent: $LINKS"
+  BODY=""
+  for i in $(seq 1 6); do
+    BODY=$(statusz_json "$POD6" "$WS6_NAME")
+    [ "$(printf '%s' "$BODY" | jq -r '.seam_routing.config.routed // false' 2>/dev/null)" = true ] && break
+    sleep 5
+  done
+  V=$(k15pi_verdict "$BODY" "$PSYM" "$LINK_OWNER")
+  if [[ "$V" == ok:* ]]; then
+    pass K15-pi "pi sidecar config seam routed under fs.protected_symlinks=1 (uid-1000 links): ${V#ok:}"
+  else
+    fail K15-pi "${V#bad:}; statusz=$(printf '%s' "$BODY" | jq -c '{seam_routing, config_landed, providers_configured}' 2>/dev/null | head -c 600)"
   fi
 fi
 
