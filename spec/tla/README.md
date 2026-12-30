@@ -455,7 +455,10 @@ by `BounceGateOpen == BounceSlotExempt \/ slotInUse < WorkerSlots`) and
 Done guard's recorded refusal; `ReviewerReap(s)` is the stale-lease reaper on
 a reviewer claim whose session is gone or which already answered (idle after
 its verdict), charging a strike unless `RefusedVerdictNoStrike` and the claim
-answered.
+answered. The per-episode failure counter itself is `FailureAccounting.tla`'s
+jurisdiction: its review-stage extension composes the same answered gate into the
+reclaim arms' accounting (`AnsweredNeverStrikes`, born-red `NEG_AnsweredStrike`),
+so this module's `ReviewerReap` is the orchestration-level view of those arms.
 
 | Check | Kind | The production property it pins |
 |---|---|---|
@@ -469,12 +472,18 @@ Born-red, lane-enforced: `NEG_VerdictBounceGated` (`BounceSlotExempt =
 FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-fix world) violates
 `ValidFailNeverCostsAStrike`; `NEG_RefusedVerdictStrike` (the bounce exempt,
 the reaper exemption disarmed) violates `RefusedVerdictNeverCostsAStrike` —
-the slot-gate fix alone does not close the class. (Model accounting note:
+the slot-gate fix alone does not close the class.
+
+Coverage (474,765 distinct, depth 29, `fires:evals`): `FailBounce` 846:89,600 ·
+`FailTerminus` 704:5,936 · `ApproveRefused` 3,186:54,474 · `ReviewerReap`
+12,327:116,064 · `FailRefused` **0:0** — with `BounceSlotExempt = TRUE` the gated
+refusal is never enabled (that IS `FailVerdictNeverRefused`; the arm is live in
+`NEG_VerdictBounceGated`, whose trace fires it). (Model accounting note:
 `FailBounce` consumes an attempt — it IS the re-claim the pre-extension model
 routed through `Reclaim`, and `FailTerminus` needs the counter to move;
 production keeps attempts unchanged on a bounce.)
 
-Coverage (193,089 distinct, depth 30): `DeclareEventWait` 5,877:21,120 ·
+Coverage at the event-wait extension (193,089 distinct, depth 30 — superseded by the refused-verdict extension's 474,765 below): `DeclareEventWait` 5,877:21,120 ·
 `StuckTurn` 620:1,926 · `WaitExpire` 1,034:3,996 · `EventFires` 0:84,924 and
 `OwnerResolve` 0:12,204 (each lands on a state reachable otherwise — the
 never-declared / never-parked twin — so they add no fingerprints; they are
@@ -806,11 +815,13 @@ very next sweep — the same episode counted TWICE (the live 6-vs-3 shape:
 plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` and
 `board_death.go`'s `(true, nil)`, the phrase-form refs never looked up).
 
-**What it proves** (TLC-complete, 1,624 generated / **304 distinct**):
+**What it proves** (TLC-complete, 23,048 generated / **4,156 distinct** — 1,624 /
+304 before the 2026-12-29 review-stage extension):
 
 | Property | The production discipline it pins |
 |---|---|
-| `AccountingSanity` | `failure_count <= attempts` at EVERY state under EVERY arm interleaving — the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. **THE invariant the storm broke.** |
+| `AccountingSanity` | `failure_count <= attempts + verdictMints` at EVERY state under EVERY arm interleaving — one claim episode, one count: the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. `verdictMints` counts the episodes that consume no attempt (reviewer + bounce mints, 2026-12-29); with no review stage it is the original `failure_count <= attempts`. **THE invariant the storm broke.** |
+| `AnsweredNeverStrikes` (transition property) | **2026-12-29 (tsk-salted-hurdle-covers):** no step raises `failure_count` on a row whose live claim ANSWERED with a recorded-but-refused verdict — the answered gate (`verdict_refusal.go`) composed into the phantom reap, the persona lapse and the chain reconcile. Born-red, lane-enforced: `NEG_AnsweredStrike` (`AnsweredExempt = FALSE`): Claim → ToReview → RefuseVerdict → ResumeReap, failures 0 → 1. |
 | `NoVerdictFromUnknown` | the witness never mints: no death VERDICT from an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). The phantom's action on the ABSENT registry is the ghost RECLAIM (the scan's own NOT EXISTS shape), not a verdict — the verdict-shaped terminal (`DeposeEscape`) structurally refuses the unknown. |
 | `NoClaimOnTerminal` | the terminus holds no live claim. |
 | `CooldownBounded` | the park is a pause, never a dead end (the one-hour cap's shape). |
@@ -819,7 +830,7 @@ plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` a
 **State space:** `MaxClock = 2`, `MaxAttempts = 3` (production's cap,
 `pkg/board/board.go:278`), `NullClock = 99` (the SQL-NULL sentinel, disjoint from the
 clock range); the CONSTRAINT bounds the space, the exploration is complete —
-**304 distinct / 400 max_distinct / 500 max_prunes** (the `MC_FailureAccounting`
+**4,156 distinct / 5,400 max_distinct / 500 max_prunes** (pruned 6; the `MC_FailureAccounting`
 models.tsv row; the mass-prune tripwire keeps the bound honest, never masking the
 space).
 
@@ -832,6 +843,20 @@ is a scratch copy (none committed), each RED trace is the storm's own shape:
 | **M0** | the gate deleted — the arms count unconditionally (the pre-fix shape) | `AccountingSanity` RED: the phantom reap then RC1 reclaim on ONE episode lands `failure_count = 2` against `attempts = 1` |
 | **M1** | the pre-fix VERDICT mappings restored — the death consult answers GONE on the ABSENT registry (`DeposeEscape` widened to absent + the witness minted there; the phantom's absent-reap is the committed shape, not a mutation — a reclaim, never a verdict) | `NoVerdictFromUnknown` RED: the absent-consult false fire terminals sessions the truth plane never saw (the gate keeps `AccountingSanity` green under the same churn — the disciplines are independent, cross-run recorded) |
 | **M2** | both deleted (the storm's exact code) | both paths RED together — the churn reachable end-to-end: rearm → dispatch → false death → double count → the cap with one healthy episode burned twice |
+
+**The 2026-12-29 review-stage extension** (the answered-claim exemption,
+`verdict_refusal.go`): the module gains `in_review` and the arms that can take a
+reviewer claim — `ToReview` (the forward exit's `reset_overlay` + the reviewer
+persona mint in one transaction), `RefuseVerdict` (the recorded refusal: `answered`,
+production's token-bound `claimRef`), `Bounce` (the applied fail verdict: a fresh
+implementer claim, attempts unchanged), `PersonaLapse` (mint-anchor gate + answered
+gate), `ResumeReap` (the census's ungated first-writer arm — answered gate only;
+the owner resolves but shows no live process) and `ReviewerRearm` (under the cap).
+`PhantomReap` now takes in_review claims too (its scan's own stage set). The
+answered gate and the mint-anchor gate are independent disciplines: under
+`NEG_AnsweredStrike` `AccountingSanity` stays green (a strike per reviewer EPISODE
+is still one count per episode — the incident's loop was legal accounting, billed
+to the wrong party).
 
 **Modeling choices (documented abstractions, not shortcuts):** ONE row, TWO arms (the
 phantom→RC1 pair is the composition the storm lived in; the persona-lapse and depose
@@ -1237,6 +1262,7 @@ property it pins).
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_VerdictBounceGated` | `ValidFailNeverCostsAStrike` | SprintBoard: `BounceSlotExempt = FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-2026-12-29 gated bounce and strike-charging reaper | story 1 to done → EngineClaim(2) → ToReview(2) → EngineClaim(3) (the one slot full) → ReviewerClaim(2) → **FailRefused(2)** (the gated bounce, recorded applied=false) → **ReviewerReap(2)**: failures 0 → 1, the row still in_review, no new work | a fail-verdict bounce continues an admitted story (the ruling, `stage.go`'s bounce arm); a refused verdict is never billed to the story (`verdict_refusal.go`; tsk-dual-snorkel-covers) |
 | `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the bounce exempt) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
+| `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
 
