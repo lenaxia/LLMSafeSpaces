@@ -87,8 +87,9 @@ type DatabaseService interface {
 	CheckResourceOwnership(ctx context.Context, userID, resourceType, resourceID string) (bool, error)
 	ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 	// CountTopLevelSessions is the top-level quota's count source:
-	// every non-deleted TOP-LEVEL index row (parent_session_id IS NULL
-	// — the children/workers ride their own caps) — active AND
+	// every non-deleted TOP-LEVEL index row of the user's own sessions
+	// (parent_session_id IS NULL and no worker/routine/workflow origin
+	// mark — those classes ride their own caps, S8) — active AND
 	// archived counted, the user's explicit delete excluded. Same WHERE
 	// shape as ListSessionIndex minus the payload.
 	CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error)
@@ -111,10 +112,14 @@ type DatabaseService interface {
 	ResolveStaleSessionAlerts(ctx context.Context, workspaceID string, before time.Time) (int64, error)
 	DeleteSessionIndex(ctx context.Context, workspaceID string) error
 	DeleteSessionTree(ctx context.Context, workspaceID, sessionID string) error
-	// MarkSessionIndexDeleted is the #1882 durable death mark (the
-	// session's row + descendants) — the read-path filter's signal,
-	// written before the row delete in every delete-effects tail.
-	MarkSessionIndexDeleted(ctx context.Context, workspaceID, sessionID string) error
+	// TombstoneSessionTree is the S4 delete commit point: durable
+	// session_tombstones rows for the session + descendants and the
+	// removal of their index rows, in one transaction. Returns the
+	// tombstoned ids.
+	TombstoneSessionTree(ctx context.Context, workspaceID, sessionID string) ([]string, error)
+	// CleanTombstonedSessionRows hard-cleans the workspace's tombstoned
+	// or death-marked index rows (the reconcile pass's S4 step).
+	CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error)
 	UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error
 	UpsertSessionTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	UpsertSessionMessageCount(ctx context.Context, workspaceID, sessionID string, count int) error
@@ -242,11 +247,15 @@ type SessionIndexService interface {
 	ListByWorkspace(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 	DeleteByWorkspace(ctx context.Context, workspaceID string) error
 	DeleteSession(ctx context.Context, workspaceID, sessionID string) error
-	// MarkSessionDeleted stamps the #1882 durable death mark on the
-	// session's index row (+ descendants) — the belt-and-braces that
-	// keeps a lingering row out of ListSessionIndex even when the row
-	// delete itself fails.
-	MarkSessionDeleted(ctx context.Context, workspaceID, sessionID string) error
+	// TombstoneSession is the S4 delete commit point: durable
+	// session_tombstones rows for the session (+ descendants) and the
+	// removal of their index rows in one transaction, then the
+	// register-LRU eviction. nil means the tombstone is durable; every
+	// row-creating writer refuses a tombstoned id from then on.
+	TombstoneSession(ctx context.Context, workspaceID, sessionID string) error
+	// CleanTombstoned hard-cleans the workspace's tombstoned (and legacy
+	// death-marked) index rows — the reconcile pass's S4 step.
+	CleanTombstoned(ctx context.Context, workspaceID string) (int64, error)
 	UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	// RebuildMessageCount sets a session's count ABSOLUTELY from the
 	// harness-walked ground truth (#1481) — the reconcile repair for the
@@ -259,8 +268,9 @@ type SessionIndexService interface {
 	IsArchived(ctx context.Context, workspaceID, sessionID string) (bool, error)
 	// CountTopLevelSessions is the top-level quota's count source (the
 	// owner's 2026-12-21 ruling): the workspace's TOP-LEVEL session
-	// rows (parent_session_id IS NULL — the children/workers ride their
-	// own caps) — active AND archived counted (the archive is a state,
+	// rows (parent_session_id IS NULL and no worker/routine/workflow
+	// origin mark — the children, workers and routines ride their own
+	// caps, S8) — active AND archived counted (the archive is a state,
 	// not a deletion; archiving never frees capacity), user-deleted
 	// excluded (the delete is the explicit "gone"). The creation gate
 	// refuses at 75; freeing room means deleting sessions.

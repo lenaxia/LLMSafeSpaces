@@ -65,8 +65,8 @@ func (s *reseedTestStore) MessagePresence(context.Context, string, []string) (ma
 func (s *reseedTestStore) PendingInputs(context.Context) (map[string][]*abiv1.InputRequest, error) {
 	return map[string][]*abiv1.InputRequest{}, nil
 }
-func (s *reseedTestStore) SessionEventCounts(context.Context, string) (int64, int64, error) {
-	return 0, 0, nil
+func (s *reseedTestStore) SessionPresenceTail(context.Context, string, int) (PresenceTail, error) {
+	return PresenceTail{}, nil
 }
 
 type reseedTestSink struct{}
@@ -158,8 +158,8 @@ func TestPresence_ReseedFlushSpeechDrainsFirst(t *testing.T) {
 
 	// The DIAGNOSTIC: the flush's application state.
 	t.Logf("DIAG store type: %T", a.cfg.Store)
-	_, redOK := a.cfg.Store.(PresenceRederiver)
-	t.Logf("DIAG PresenceRederiver assertion: %v", redOK)
+	_, redOK := a.cfg.Store.(PresenceTailReader)
+	t.Logf("DIAG PresenceTailReader assertion: %v", redOK)
 	a.mu.Lock()
 	diagSpoken := false
 	diagRederive := false

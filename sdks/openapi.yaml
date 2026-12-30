@@ -2214,6 +2214,11 @@ paths:
       tags: [secrets]
       summary: Secret access audit log
       operationId: getSecretAuditLog
+      description: >-
+        Returns the caller's newest 100 audit entries, newest first. The log is
+        eventually consistent: entries are persisted by an asynchronous writer,
+        so an entry for an operation that just returned may not be visible
+        immediately. Poll with a bounded deadline if a specific entry is required.
       responses:
         "200":
           description: Audit entries
@@ -9405,6 +9410,70 @@ paths:
                     type: boolean
         "404":
           $ref: "#/components/responses/NotFound"
+  /admin/image-factory/health:
+    get:
+      tags: [imageFactory]
+      summary: Image-factory provider health (admin, read-only)
+      description: >-
+        The selected build provider, the cached outcome of its networked
+        readiness probe (re-run at most once a minute, or on refresh=true),
+        and the number of builds still dispatched. provider is "" when
+        image builds are disabled; probe.error then says why.
+      operationId: getImageFactoryHealth
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Factory health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageFactoryHealth"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
+  /admin/image-factory/builds:
+    get:
+      tags: [imageFactory]
+      summary: Recent image builds with admin-only detail (admin, read-only)
+      description: >-
+        Newest first. Carries the admin-only columns (logsUrl,
+        failureClass, failureReason, provider) that no non-admin response
+        serializes.
+      operationId: listImageFactoryAdminBuilds
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Builds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [builds]
+                properties:
+                  builds:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ImageFactoryAdminBuild"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
   /admin/image-factory/configs:
     post:
       tags: [imageFactory]
@@ -13646,6 +13715,95 @@ components:
           format: date-time
         retriable:
           type: boolean
+    ImageFactoryHealth:
+      type: object
+      required: [provider, explicit, probe, inFlight]
+      properties:
+        provider:
+          type: string
+          description: Selected provider name; "" when builds are disabled.
+        explicit:
+          type: boolean
+          description: True when imageFactory.provider named the provider.
+        probe:
+          $ref: "#/components/schemas/ImageFactoryProbeStatus"
+        inFlight:
+          type: integer
+          description: Builds still dispatched (any provider).
+    ImageFactoryProbeStatus:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+        checkedAt:
+          type: string
+          format: date-time
+    ImageFactoryAdminBuild:
+      type: object
+      required: [id, configId, hash, baseName, baseVersion, status, startedAt, provider]
+      properties:
+        id:
+          type: string
+        configId:
+          type: string
+        hash:
+          type: string
+        baseName:
+          type: string
+        baseVersion:
+          type: string
+        resolvedValues:
+          type: object
+          additionalProperties: true
+        architectures:
+          type: array
+          items:
+            type: string
+        imageRef:
+          type: string
+        digest:
+          type: string
+        status:
+          type: string
+          enum: [dispatched, succeeded, failed]
+        ghRunId:
+          type: integer
+          format: int64
+        explanation:
+          type: string
+        triggeredBy:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        scope:
+          type: string
+        orgId:
+          type: string
+        provider:
+          type: string
+        providerRef:
+          type: string
+        logsUrl:
+          type: string
+          description: Admin-only provider log link (may reveal the cloud account id).
+        failureClass:
+          type: string
+          enum: [build, infra, timeout, canceled]
+        failureReason:
+          type: string
+        deadlineAt:
+          type: string
+          format: date-time
+        verifyPendingSince:
+          type: string
+          format: date-time
     ImageHashResolution:
       type: object
       required: [hash, selection, baseName, versions]

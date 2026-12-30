@@ -128,7 +128,14 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // workflows/triggers descriptions. Schema response shape changed (new
 // field, removed keys); admin UI schema caches must refresh. Canary twins
 // updated in lockstep (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 23
+// Bumped to 24 (2026-12-28, tsk-crimson-tanker-endures; rebased over S6's 23): harness.enabled's
+// default is now [opencode, pi] (owner directive: pi supported by
+// default) and its description states the buildability rule. Stored
+// values are untouched except the never-edited seed of the old default
+// (Seed's SupersededDefaults upgrade). Schema response content changed;
+// admin UI schema caches must refresh. Canary twins updated in lockstep
+// (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 24
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -313,7 +320,7 @@ func InstanceSettings() []SettingDef {
 		// cannot be withdrawn); add "pi" when the second harness is
 		// deployed. Changes affect only NEW binds: a bound workspace
 		// keeps its harness for life (immutability protects it).
-		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled. Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
+		{Key: "harness.enabled", Tier: 2, Type: TypeStrings, Default: []string{"opencode", "pi"}, Enum: agent.HarnessTypeNames(), Locked: []string{string(agent.AgentTypeOpenCode)}, Category: "Harness", Label: "Enabled Harnesses", Description: "Harnesses offered for NEW workspace binds (new workspaces and workspaces not yet bound). Values must be registry harness ids (see enum); unknown ids are rejected. opencode is always enabled; pi is enabled by default. An enabled harness is offered only if this deployment's controller can build it (pi needs the agentd sidecar topology and its overlay image). Workspaces already bound keep their harness — harness is bind-once, immutable forever."},
 	}
 }
 
