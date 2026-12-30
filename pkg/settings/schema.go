@@ -330,9 +330,9 @@ func InstanceSettings() []SettingDef {
 		// per admission decision (never a per-pod env, so both API
 		// replicas decide under the same value). legacy = today's four
 		// flat caps checked at each mint site; flat = one controller
-		// (owner lock, single census, bounded continuations, gated
-		// re-admissions).
-		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a fail-verdict bounce lands as a bounded continuation, and a worker resuming its own wait is re-admitted (queued when a cap binds). Read on every decision; takes effect immediately on both API replicas."},
+		// (owner lock, single census, the accounted coupling resume,
+		// gated re-admissions).
+		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). Fail-verdict bounces behave the same under both values. Read on every decision; takes effect immediately on both API replicas."},
 	}
 }
 

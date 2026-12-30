@@ -783,3 +783,96 @@ func (s *BoardSuite) TestAdmit0082_M3DeniedAtOwnerCapParksReady() {
 	s.Equal(2, s.ownerSeats(), "the owner's seats are unchanged")
 	s.Equal(spawnsBefore, s.spawner.count(), "no worker spawned")
 }
+
+func projectSlotsRow(h *board.Health, projectID string) *board.HealthProjectSlots {
+	for i := range h.ProjectSlots {
+		if h.ProjectSlots[i].ProjectID == projectID {
+			return &h.ProjectSlots[i]
+		}
+	}
+	return nil
+}
+
+// The flat health shape (review round 2): under flat the slot gate reads
+// admitted_in_use − verdict_bounces ≤ worker_slots, with M7's overshoot
+// reported beside it as continuation_in_use. A fail-verdict bounce at a
+// full project (main's slot-gate-exempt mint) keeps the gate healthy; a
+// coupling resume above the dial is reported, not flagged; a second
+// gated claim written past the gate fires the typed violation carrying
+// admitted_in_use; under legacy the class fields are omitted. Red under
+// legacy (the fields are never reported there).
+func (s *BoardSuite) TestAdmit0082_FlatSlotGateHealth() {
+	s.flat0082(64, 25)
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+
+	// (a) A fail-verdict bounce at a full project.
+	pb := s.seedProject(ws, 1)
+	eb := s.seedEpic(pb, board.EpicActive)
+	s.wideQuantum(eb)
+	x := s.seedTask(eb, "bounced", nil, false)
+	s.seedTask(eb, "fills-the-slot", nil, false)
+	cx := s.claimOrFail(ws)
+	s.Require().Equal(x.ID, cx.TaskID)
+	_, err := s.svc.MoveStage(ctx, s.agent(cx.Assignee, cx.ClaimToken), x.ID, "", board.StageInReview, "", "")
+	s.Require().NoError(err)
+	s.claimOrFail(ws) // the second story takes the project's one slot
+	_, v, err := s.svc.RecordVerdict(ctx, s.owner(), x.ID, "", board.VerdictInput{
+		Verdict: board.VerdictFail, Reviewer: "rev-0082",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0"}},
+	}, "")
+	s.Require().NoError(err)
+	s.Require().True(v.Applied, "the verdict bounce keeps main's slot-gate exemption under flat")
+
+	// (b) A coupling resume above the dial (M7).
+	pc := s.seedProject(ws, 1)
+	ec := s.seedEpic(pc, board.EpicActive)
+	s.wideQuantum(ec)
+	a := s.seedTask(ec, "coupling-parked", nil, false)
+	s.seedTask(ec, "takes-the-freed-seat", nil, false)
+	_, err = s.svc.TaskStart(ctx, s.owner(), a.ID, "", "")
+	s.Require().NoError(err)
+	ar := s.rawTask(a.ID)
+	s.Require().NotNil(ar.Assignee)
+	s.stageCouplingPark(a.ID)
+	n, err := s.svc.DriveProject(ctx, pc.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(1, n, "the freed seat is re-admitted")
+	s.pending.set(*ar.Assignee, false)
+	s.sweep()
+	s.Require().False(s.rawTask(a.ID).PendingInput, "the coupling resume landed")
+
+	h, err := s.svc.BoardHealth(ctx, testUser)
+	s.Require().NoError(err)
+	s.True(h.SlotGate.OK, "a verdict bounce and an M7 overshoot are not violations under flat: %+v", h.SlotGate.Violations)
+	rb := projectSlotsRow(h, pb.ID)
+	s.Require().NotNil(rb)
+	s.Equal(2, rb.InUse)
+	s.Equal(2, rb.AdmittedInUse, "the bounce mints an admitted claim")
+	s.Equal(1, rb.VerdictBounces, "the subtraction term")
+	s.Equal(0, rb.ContinuationInUse)
+	rc := projectSlotsRow(h, pc.ID)
+	s.Require().NotNil(rc)
+	s.Equal(2, rc.InUse)
+	s.Equal(1, rc.AdmittedInUse)
+	s.Equal(1, rc.ContinuationInUse, "M7's overshoot is reported beside the gate")
+
+	// (c) A second gated claim written past the gate fires the violation.
+	pv := s.seedProject(ws, 1)
+	ev := s.seedEpic(pv, board.EpicActive)
+	s.stampSeat(s.seedTask(ev, "over-1", nil, false), board.StageInProgress, 2)
+	s.stampSeat(s.seedTask(ev, "over-2", nil, false), board.StageInProgress, 1)
+	h, err = s.svc.BoardHealth(ctx, testUser)
+	s.Require().NoError(err)
+	s.False(h.SlotGate.OK)
+	s.Require().Len(h.SlotGate.Violations, 1)
+	s.Equal(pv.ID, h.SlotGate.Violations[0].ProjectID)
+	s.Equal(2, h.SlotGate.Violations[0].AdmittedInUse)
+
+	// Under legacy the class fields are omitted.
+	s.setPolicy(board.AdmissionPolicyLegacy)
+	h, err = s.svc.BoardHealth(ctx, testUser)
+	s.Require().NoError(err)
+	s.Zero(projectSlotsRow(h, pc.ID).AdmittedInUse)
+	s.Zero(projectSlotsRow(h, pc.ID).ContinuationInUse)
+}

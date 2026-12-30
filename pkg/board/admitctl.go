@@ -106,7 +106,7 @@ func (s *Service) flatAdmission(ctx context.Context) bool {
 
 // --- Seat classes ------------------------------------------------------------
 
-// The claim_admission classes (migration 000076; NULL reads as admitted).
+// The claim_admission classes (migration 000074; NULL reads as admitted).
 const (
 	ClaimAdmitted     = "admitted"
 	ClaimContinuation = "continuation"
