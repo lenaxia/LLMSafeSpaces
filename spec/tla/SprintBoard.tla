@@ -78,6 +78,19 @@
  *           FailVerdictNeverRefused, SlotSanity (over the gated claims)
  *           and BounceOvershootBounded (born-red: NEG_VerdictBounceGated
  *           / NEG_RefusedVerdictStrike).
+ *
+ *   IC-RW   a REVIEWER on an in_review claim waited for CI and went idle;
+ *           board_wait refused event-waits outside in_progress, so the
+ *           stale-lease reaper took the idle reviewer 300s after its claim
+ *           clock (+1 strike) and every replacement hit the same wall up
+ *           to the cap (tsk-tonal-sitar-generates, 2026-12-29). THE FIX:
+ *           the reviewer may declare an event-wait on its in_review claim;
+ *           while active the reap arms hold it (ReviewerEventWaitHold),
+ *           the lease sweep holds it (the role-agnostic Sheltered), the
+ *           bound releases it, and the reviewer's verdict clears it.
+ *           Pinned by NoEscalationWhileWaitingOnEvent (its no-clear
+ *           clause), EventWaitWellFormed (a verdict leaves no wait) and
+ *           EventWaitAgingResumes (born-red: NEG_ReviewerEventWaitReaped).
  ***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -94,9 +107,14 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           BounceSlotExempt, \* the fail-verdict bounce skips the slot gate
                             \* (FALSE = the pre-fix gated bounce:
                             \* NEG_VerdictBounceGated)
-          RefusedVerdictNoStrike \* the reaper ends an ANSWERED reviewer
+          RefusedVerdictNoStrike, \* the reaper ends an ANSWERED reviewer
                             \* claim without a strike (FALSE = the pre-fix
                             \* reaper: NEG_RefusedVerdictStrike)
+          \* --- the 2026-12-29 reviewer event-wait class (IC-RW) ----------
+          ReviewerEventWaitHold \* the reviewer reap arms hold an ACTIVE
+                            \* reviewer event-wait (FALSE = the reaper takes
+                            \* the idle waiting reviewer:
+                            \* NEG_ReviewerEventWaitReaped)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -213,6 +231,14 @@ WaitExpired(s)  == WaitDeclared(s) /\ ~WaitActive(s)
 \* declared wait; nothing at all with the hold disarmed (NEG_EventWaitNoHold).
 Sheltered(s) == /\ EventWaitHold
                 /\ IF EventWaitBounded THEN WaitActive(s) ELSE WaitDeclared(s)
+\* IC-RW: what the REVIEWER's lease sweep shelters - the in_review hold
+\* (rc1PersonaClaims' holdReviewerEventWait) keeps the active wait; the
+\* reap arms' hold is ReviewerReap's own guard. Its own knob, so the
+\* implementer ladder's negatives stay specific to the ladder.
+ReviewerWaitHeld(s) == /\ ReviewerEventWaitHold
+                       /\ IF EventWaitBounded THEN WaitActive(s) ELSE WaitDeclared(s)
+\* The lease sweep's hold, per claim role.
+WaitHeld(s) == IF claim[s].role = "reviewer" THEN ReviewerWaitHeld(s) ELSE Sheltered(s)
 
 -----------------------------------------------------------------------------
 
@@ -361,9 +387,11 @@ Approve(s, w) == /\ ~suspended
                  /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                  /\ failures' = [failures EXCEPT ![s] = 0]
                  /\ answered' = [answered EXCEPT ![s] = "none"]
+                 \* IC-RW: the verdict clears the reviewer's wait (verdict.go)
+                 /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                  /\ UNCHANGED << pressured, attempts, cooldown, crit, evidence, now, nextToken,
                                  slotInUse, suspended, suspByHeuristic, working,
-                                 waitUntil, escalated >>
+                                 escalated >>
 
 \* IC-RV (the approve twin, tsk-wooden-nutmeg-stencils): an approve the
 \* Done guard REFUSES (a criterion unchecked, or no evidence) is a
@@ -381,9 +409,11 @@ ApproveRefused(s, w) == /\ ~suspended
                         /\ ~(/\ \A c \in Criterion : crit[s][c]
                              /\ evidence[s])
                         /\ answered' = [answered EXCEPT ![s] = "approve"]
+                        \* IC-RW: a REFUSED verdict clears the wait too (clearVerdictWaitTx)
+                        /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                         /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
                                         nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
-                                        working, waitUntil, escalated, failures >>
+                                        working, escalated, failures >>
 
 \* The re-claim: an in_progress story whose claim was dropped (a lapse
 \* swept by Tick, a dead lease reaped by Resume - the bounce itself now
@@ -436,9 +466,10 @@ FailTerminus(s, w) == /\ ReviewerFailing(s, w)
                       /\ claim'    = [claim EXCEPT ![s] = NoClaim]
                       /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                       /\ answered' = [answered EXCEPT ![s] = "none"]
+                      /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                       /\ UNCHANGED << pressured, attempts, crit, evidence, now, nextToken,
                                       slotInUse, suspended, suspByHeuristic, working,
-                                      waitUntil, escalated, failures >>
+                                      escalated, failures >>
 
 \* THE BOUNCE (stage.go's bounce arm, bounceTx): the verdict's transaction
 \* converts the reviewer claim into a FRESH implementer claim (the
@@ -469,8 +500,9 @@ FailBounce(s, w) == /\ ReviewerFailing(s, w)
                     /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                     /\ working' = [working EXCEPT ![s] = FALSE]
                     /\ answered' = [answered EXCEPT ![s] = "none"]
+                    /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                     /\ UNCHANGED << pressured, cooldown, crit, evidence, now,
-                                    suspended, suspByHeuristic, waitUntil, escalated, failures >>
+                                    suspended, suspByHeuristic, escalated, failures >>
 
 \* The GATED bounce's refusal (the pre-ruling world, BounceSlotExempt =
 \* FALSE, on a full project): a RECORDED outcome (200, applied=false,
@@ -481,9 +513,10 @@ FailRefused(s, w) == /\ ReviewerFailing(s, w)
                      /\ attempts[s] < MaxAttempts
                      /\ ~BounceGateOpen
                      /\ answered' = [answered EXCEPT ![s] = "fail"]
+                     /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                      /\ UNCHANGED << pressured, stage, claim, attempts, cooldown, crit, evidence, now,
                                      nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
-                                     working, waitUntil, escalated, failures >>
+                                     working, escalated, failures >>
 
 \* THE STALE-LEASE REAPER on a reviewer claim (resume_reconcile.go, the
 \* phantom reap, the persona lapse): a reviewer whose session shows no
@@ -494,21 +527,31 @@ FailRefused(s, w) == /\ ReviewerFailing(s, w)
 \* the claim already ANSWERED: the claim ends without a failure
 \* increment (verdict_refusal.go). No new work was produced either way:
 \* the row stays in_review.
+\* IC-RW (tsk-tonal-sitar-generates): a reviewer that DECLARED an
+\* event-wait idles by design - no live process, the chain check's own
+\* "stale lease" premise - so without the hold (ReviewerEventWaitHold =
+\* FALSE, the incident) the reaper takes it. With the hold the chain
+\* check keeps a waiting reviewer whose session lives (resume_reconcile.go's
+\* stage-agnostic predicate); a dead session is reaped whether or not it
+\* waits; the bound is the lease sweep's (Tick releases an expired wait).
 ReviewerReap(s) == /\ ~suspended
                    /\ ~pressured   \* the backpressure hold freezes reviewer claims too
                    /\ stage[s] = "in_review"
                    /\ ~IsNoClaim(claim[s])
                    /\ claim[s].role = "reviewer"
-                   /\ (sessGone[s] \/ answered[s] # "none")
+                   /\ \/ sessGone[s]
+                      \/ answered[s] # "none"
+                      \/ WaitDeclared(s) /\ ~ReviewerEventWaitHold
                    /\ claim'    = [claim EXCEPT ![s] = NoClaim]
                    /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                    /\ failures' = [failures EXCEPT ![s] =
                                       IF RefusedVerdictNoStrike /\ answered[s] # "none"
                                       THEN @ ELSE @ + 1]
                    /\ answered' = [answered EXCEPT ![s] = "none"]
+                   /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
                    /\ UNCHANGED << pressured, stage, attempts, cooldown, crit, evidence, now,
                                    nextToken, slotInUse, suspended, suspByHeuristic, working,
-                                   waitUntil, escalated >>
+                                   escalated >>
 
 \* The rearm: failed -> backlog once the cooldown set at the failure
 \* terminus has passed (the cooldown is LOAD-BEARING: Fail writes it,
@@ -563,9 +606,11 @@ Rearm(s) == /\ ~suspended
 \* in place too (source=event_wait) - a worker that declared what it is
 \* waiting on is not lapsed. An ESCALATED row (an owner question,
 \* pending_input) is not a sweep victim at all; the model renews its
-\* lease (the frozen row holds its claim for the owner's call).
+\* lease (the frozen row holds its claim for the owner's call). IC-RW:
+\* a REVIEWER's active wait is held the same way (the persona lapse
+\* pass's holdReviewerEventWait); past the bound the sweep releases it.
 Lapsed(s) == ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
-Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured /\ ~escalated[s] /\ ~Sheltered(s)
+Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured /\ ~escalated[s] /\ ~WaitHeld(s)
 Tick == /\ ~suspended
         /\ now' = now + 1
         /\ claim' = [s \in Story |-> IF Cleared(s) THEN NoClaim
@@ -738,12 +783,17 @@ PressureClear == /\ pressured
 \* deadline is the max-wait bound (the condition grammar carries none).
 \* A parked (escalated) row CONVERTS: the flag clears, the event-wait
 \* takes over (the verb's documented conversion).
+\* IC-RW (tsk-tonal-sitar-generates): the REVIEWER's in_review claim may
+\* declare one too (waiting on the PR's CI) - before its verdict (the
+\* model's scope: production also admits a re-declaration after a
+\* refused verdict, which the same hold then covers).
 DeclareEventWait(s, w) == /\ ~suspended
                           /\ ~sessGone[s]
-                          /\ stage[s] = "in_progress"
                           /\ ~IsNoClaim(claim[s])
                           /\ claim[s].holder = w
-                          /\ claim[s].role = "implementer"
+                          /\ \/ stage[s] = "in_progress" /\ claim[s].role = "implementer"
+                             \/ /\ stage[s] = "in_review" /\ claim[s].role = "reviewer"
+                                /\ answered[s] = "none"
                           /\ ~WaitDeclared(s)
                           /\ waitUntil' = [waitUntil EXCEPT ![s] = now + MaxWait]
                           /\ escalated' = [escalated EXCEPT ![s] = FALSE]
@@ -1020,13 +1070,22 @@ NoMintUnderPressure ==
 \* only on a live implementer claim of an in_progress row - every claim
 \* clear resets them; the deadline never exceeds the declared bound; a
 \* row is never both waiting on an event and parked for the owner.
+\* IC-RW: a declared wait may also live on a REVIEWER's in_review claim
+\* (never an owner question there), and a recorded verdict leaves no
+\* wait behind (the verdict clears it - dropping the clear from a verdict
+\* action reddens this).
 EventWaitWellFormed == \A s \in Story :
-    /\ (WaitDeclared(s) \/ escalated[s]) =>
+    /\ escalated[s] =>
           /\ stage[s] = "in_progress"
           /\ ~IsNoClaim(claim[s])
           /\ claim[s].role = "implementer"
+    /\ WaitDeclared(s) =>
+          /\ ~IsNoClaim(claim[s])
+          /\ \/ stage[s] = "in_progress" /\ claim[s].role = "implementer"
+             \/ stage[s] = "in_review" /\ claim[s].role = "reviewer"
     /\ waitUntil[s] \leq now + MaxWait
     /\ ~(WaitDeclared(s) /\ escalated[s])
+    /\ answered[s] # "none" => ~WaitDeclared(s)
 
 \* IC-EW1 (the incident): while a row's typed event-wait is ACTIVE (its
 \* deadline not yet passed), no step escalates it (stuck_turn - the
@@ -1034,6 +1093,11 @@ EventWaitWellFormed == \A s \in Story :
 \* claim (the sweep's clear). The worker's own advance and the
 \* resume-time reap of a DEAD session stay open. Disarming the hold
 \* reddens this (born-red NEG_EventWaitNoHold).
+\* IC-RW: the fourth clause is the REAP ARM's hold - no step ends an
+\* active-wait claim in place (same stage) while its session lives: the
+\* only same-stage clears allowed are the dead-session reaps. An
+\* in_review event-waiting reviewer reaped while waiting reddens this
+\* (born-red NEG_ReviewerEventWaitReaped).
 \* (The quantifier sits INSIDE the box so TLC names the property in a
 \* counterexample - the negatives lane matches the violation by name.)
 NoEscalationWhileWaitingOnEvent ==
@@ -1041,7 +1105,9 @@ NoEscalationWhileWaitingOnEvent ==
           WaitActive(s) =>
             /\ ~(~escalated[s] /\ escalated'[s])
             /\ ~(stage[s] = "in_progress" /\ stage'[s] = "failed")
-            /\ ((now' # now /\ ~IsNoClaim(claim[s])) => ~IsNoClaim(claim'[s])) ]_vars
+            /\ ((now' # now /\ ~IsNoClaim(claim[s])) => ~IsNoClaim(claim'[s]))
+            /\ ((~IsNoClaim(claim[s]) /\ IsNoClaim(claim'[s]) /\ stage'[s] = stage[s])
+                  => sessGone[s]) ]_vars
 
 \* IC-EW2 (the bound still escalates): a lease-due row whose event-wait
 \* outlived its deadline can always be escalated "wait expired" (outside
