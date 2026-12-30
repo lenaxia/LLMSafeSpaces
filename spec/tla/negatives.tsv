@@ -24,5 +24,11 @@ NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_DestroyBeforeRewrap   KeyRotation          EveryDEKDecryptable
 NEG_BlindWriteRewrap      KeyRotation          CASNoLostUpdate
 NEG_BlindRotateWrite      KeyRotation          NoLostUpdate
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError

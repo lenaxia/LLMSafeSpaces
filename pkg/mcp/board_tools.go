@@ -178,7 +178,10 @@ var boardRecordVerdictTool = mcp.NewTool("board_record_verdict", mcp.WithDescrip
 	"verdict core; forge adapters map "+
 	"INTO it, never re-implement it). approve → done STILL passes the Done guard (ALL criteria met + "+
 	"evidence_url); a refused transition is a RECORDED outcome (applied=false, transition=\"refused:"+
-	"<code>\"), not an error. fail → in_progress rides the bounce: fresh claim minted, attempts "+
+	"<code>\"), not an error — the story did NOT move: read verdict.applied, and on false the response's "+
+	"notice / verdict.refusalReason / verdict.nextStep say why and what to do (done_guard with unmet criteria: "+
+	"check them off via setCriteriaMet with your claim token if verified, then approve again — or record fail). "+
+	"A refused verdict costs no strike. fail → in_progress rides the bounce (slot-gate exempt): fresh claim minted, attempts "+
 	"UNCHANGED (a bounce is an iteration inside the verdict chain, never a failure-ledger entry)."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id (tsk-XXXXXXXX)")),
 	mcp.WithString("verdict", mcp.Required(), mcp.Description("approve or fail")),

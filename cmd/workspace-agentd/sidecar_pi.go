@@ -187,6 +187,15 @@ func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLa
 				resp.Warnings = append(resp.Warnings, line)
 			}
 		}
+		// tsk-gilded-harvest-notices: a full agent dir truncates pi's
+		// own writes silently — name it on the deep scrape.
+		usage := deps.piAgentDirUsage
+		if usage == nil {
+			usage = piAgentDirUsage
+		}
+		if line := piAgentDirWarning(sidecarPiAgentDir(), usage); line != "" {
+			resp.Warnings = append(resp.Warnings, line)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}
