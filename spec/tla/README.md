@@ -13,6 +13,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
+| `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
 
 Run them:
 
@@ -28,6 +29,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionInde
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -73,6 +75,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
+  | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1481,6 +1484,49 @@ constraint prunes nothing.
 | **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
 | **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
 | **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
+
+## PresenceOrdinal.tla — timestamp ordinals that never stall, a boot window that ends
+
+The formal leg of tsk-windy-magnet-pearls (owner report 2026-12-29: a
+workspace showed "recovering from a fault … (1 remaining)" for a day). The
+boot re-derivation recounted a session's WHOLE history under a 2000-message
+page budget; an unproven count kept the row `unknown` until agentd
+restarted, and the API's banner read that one row as a permanent fault.
+
+The fixed protocol (`cmd/workspace-agentd/sessionstate/presence_ordinal.go`):
+`reaction_seq`/`turn_seq` are timestamp-based, Lamport-style — every update,
+each live event AND the boot derivation, is `new = max(prev + 1, ts)`. The
+boot derivation reads only the store's newest page (≤10 messages, metadata
+only) and lifts the durable high-water mark (`presence-ordinals.json`, the
+last PUBLISHED pair). A failed tail read keeps the row unknown, retried with
+backoff; after the bound it degrades to the fold's store-attested state.
+
+The model: one session, one ordinal (both ordinals follow the same rule),
+synchronous publication (`pub` is both the consumers' value and the durable
+mark), timestamps drawn freely from `0..MaxTs` (skew both ways, same-ms
+ties, `0` = no clock / an empty session), reverts that lower the store's
+newest timestamp, and agentd crashes that lose the in-memory ordinal. The
+constants `Rule` / `FloorOnBoot` / `IdleOnError` select the code under check.
+
+| Property | The production discipline it pins |
+|---|---|
+| `PublishedNeverDecreases` (action) | A published ordinal never decreases — across skew, reverts and restarts. The board's reaction rung compares the live value against a stamp-time anchor. |
+| `ActivityAlwaysAdvances` (action) | Every live activity event strictly increases the published ordinal, whatever its timestamp. |
+| `NoIdleOnReadError` | An idle publication after a boot is backed by a successful tail read or by the expired failure bound — never by a failed read inside the window. |
+| `BootWindowBounded` (liveness, WF on the re-derivation) | A running agentd's unknown row always leaves the boot window. Never a permanent unknown. |
+
+**State space:** `MaxTs = 3`, `MaxEvents = 3`, `MaxBoots = 2`, `Bound = 2`.
+**1,934 distinct / 2,600 max_distinct / 100 max_prunes.** The constraint
+prunes nothing (every action is bounded by the constants; `Done` is the
+explicit end-of-run stutter).
+
+**The counterexample regressions** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
+| `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
+| `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
 
 ## Scope notes
 

@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"This workspace is recovering from a fault … (1 remaining)" stayed on
+  for a day** (tsk-windy-magnet-pearls). agentd's boot re-derivation
+  recounted a session's whole message history (50 × 40 pages, a hard
+  2000-message ceiling); any longer session (the orchestrator's own
+  ~2950-message one) stayed `unknown` until agentd restarted, and the
+  sessions list counted that one re-published row as a workspace fault.
+  - agentd now reads only the session's newest ≤10 messages (one page,
+    metadata only) at boot. A failed read keeps the row `unknown` (never
+    `idle`) and retries with backoff; after 5 failures the row publishes
+    the store-attested state (`PresenceRederiveDegraded`). A 404 reaps the
+    session. An open turn with no live owner ends as interrupted.
+  - `reaction_seq` / `turn_seq` are now timestamp-based ordinals, not
+    counts: every update is `max(prev + 1, ts_ms)`, floored across
+    restarts by `presence-ordinals.json` in the platform dir. They still
+    only increase on new activity.
+  - The recovery banner now shows only for rows whose `unknown` state
+    began within the last 15 minutes (a real re-derivation window).
+  - **Rollback hazard:** the upgrade raises the ordinals from counts
+    (~thousands) to epoch milliseconds (~1.8e12). Rolling agentd back to a
+    count-based build lowers them again. The board's reaction rung now
+    treats any ordinal motion, including a decrease (a reset), as
+    reaction evidence, so a rollback can cause one extra renewal but
+    never a false wedge. The next nudge re-anchors in the new epoch.
+
 - **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
   (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
   model IDs. pi's models.json entry replaces pi's built-in catalog entry
