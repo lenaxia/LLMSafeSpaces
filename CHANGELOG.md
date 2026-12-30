@@ -43,6 +43,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
+  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
+  model IDs. pi's models.json entry replaces pi's built-in catalog entry
+  and defaults an undeclared `contextWindow` to 128000. A platform table of
+  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
+  5.5 = 1M context / 128K output per the AWS model card, no request flag
+  needed) now fills name, limits and image input at the seed and at
+  agentd's provider seam. Credentials seeded earlier are fixed when agentd
+  rolls out.
+- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
+  The supervisor now links pi's npm package root onto the PVC home
+  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
+  the memory medium. A near-full agent dir is now reported as a statusz
+  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
+
 - **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
   a reviewer's fail verdict on a project at `worker_slots` was refused by the
   bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
@@ -66,6 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `SprintBoard.tla` models the gated bounce and the reaper, with the
     born-red `NEG_VerdictBounceGated` and `NEG_RefusedVerdictStrike`.
 
+- **Session index, ghost rows for ids opencode 2.x can never hold**
+  (session anti-entropy S1, tsk-glassy-geyser-reviews): opencode 2.5.1 answers
+  `GET`/`DELETE /api/session/<id>` for a non-`ses` id (the 32-hex pi-format
+  rows) with `400 InvalidRequestError … at ["sessionID"]` (kind `Params`), not
+  the tagged 404. `classifyV2Error` now classifies exactly that rejection as
+  `ErrSessionNotFound`, and `SessionDeleteV2` treats it as the idempotent
+  miss. The reconcile pass reaps such rows instead of deferring them forever,
+  and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
+  502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
   the row together with its `deleted_at` mark, and the only other death mark
@@ -84,6 +109,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the delete reported done. The TLA+ model gains the pass's tombstone
   hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
   invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session quota counted platform-spawned sessions** (session anti-entropy S8,
+  tsk-vibrant-sweater-blooms, #2625): `CountTopLevelSessions` filtered only on
+  `parent_session_id`, so parent-less board workers (retained up to 50) and
+  every preserved routine session used up the user's 75-session quota and
+  locked them out of new chats. The count now also excludes any session with a
+  `session_origins` mark of `worker`, `routine` or `workflow` (on top of the S4
+  tombstone exclusion). Preserved routine sessions get their own retention cap,
+  enforced after each fire through the new `Scheduler.RetainPreserved` hook and
+  by the periodic sweep. A PG integration pin checks that 50 retained workers
+  plus 10 routine sessions leave only the user's own sessions counted.
+
 ## [0.44.82] - 2026-12-29
 
 ### Fixed

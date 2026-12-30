@@ -48,6 +48,7 @@ type mockSessionIndex struct {
 	failRebuild   map[string]bool   // key: "workspaceID/sessionID" → RebuildMessageCount errors when set (#1880 r2 persist-error pin)
 	mint          bool              // model production: mint a new phrase for an unknown session
 	mintSeq       int
+	dropOnDelete  bool // DeleteSession also removes the row from rows (the DB's tree delete; convergence tests)
 }
 
 func (m *mockSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
@@ -134,6 +135,15 @@ func (m *mockSessionIndex) DeleteSession(_ context.Context, workspaceID, session
 		return assert.AnError
 	}
 	m.deletedTree[workspaceID+"/"+sessionID] = true
+	if m.dropOnDelete {
+		kept := m.rows[workspaceID][:0]
+		for _, row := range m.rows[workspaceID] {
+			if row.ID != sessionID && row.InternalID != sessionID {
+				kept = append(kept, row)
+			}
+		}
+		m.rows[workspaceID] = kept
+	}
 	return nil
 }
 func (m *mockSessionIndex) RebuildMessageCount(_ context.Context, workspaceID, sessionID string, count int) error {
