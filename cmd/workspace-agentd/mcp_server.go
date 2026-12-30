@@ -2071,7 +2071,32 @@ func injectPlatformAgentConfig(password string) func(map[string]json.RawMessage)
 		}
 
 		injectPlatformPlugin(cfg)
+		injectPlatformSkills(cfg)
 	}
+}
+
+// injectPlatformSkills appends the platform skills dir
+// (platform_skills.go) to opencode's top-level `skills` array — the
+// 2.x "additional paths or URLs to discover skills from" key — keeping
+// any entries already there and deduping ours. A non-array value is
+// someone else's shape and is left alone.
+func injectPlatformSkills(cfg map[string]json.RawMessage) {
+	var skills []string
+	if existing, ok := cfg["skills"]; ok {
+		if err := json.Unmarshal(existing, &skills); err != nil {
+			return
+		}
+	}
+	for _, s := range skills {
+		if s == platformSkillsPodDir {
+			return
+		}
+	}
+	merged, err := json.Marshal(append(skills, platformSkillsPodDir))
+	if err != nil {
+		return
+	}
+	cfg["skills"] = merged
 }
 
 // injectPlatformPlugin appends the origin-injection plugin to the

@@ -116,6 +116,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -280,6 +281,15 @@ func WithPlatformMCPEntry(entry agent.MCPServerEntry) ConfigWriterOption {
 	return func(w *ConfigWriter) { w.platformMCP = entry }
 }
 
+// WithPlatformSkillPaths merges the platform's skill paths (files or
+// directories pi scans for SKILL.md) into every settings.json render's
+// "skills" list: a user's own entries stay, ours are appended once. A
+// "skills" value that is not a string array is the user's shape and is
+// left alone.
+func WithPlatformSkillPaths(paths ...string) ConfigWriterOption {
+	return func(w *ConfigWriter) { w.platformSkills = append(w.platformSkills, paths...) }
+}
+
 // providerSourceModel is one model of a provider source, at the writer's
 // agent-neutral granularity (pi field names).
 type providerSourceModel struct {
@@ -350,6 +360,10 @@ type ConfigWriter struct {
 	// into every mcp.json render (WithPlatformMCPEntry). Zero value =
 	// none pinned.
 	platformMCP agent.MCPServerEntry
+
+	// platformSkills are skill paths merged into every settings.json
+	// render's "skills" list (WithPlatformSkillPaths).
+	platformSkills []string
 
 	// captured state (construction-time disk reads, preserved across
 	// renders unless a source supersedes them)
@@ -1487,6 +1501,17 @@ func (w *ConfigWriter) buildSettingsJSON() ([]byte, fileAction, error) {
 		}
 		settings["defaultTools"] = tJSON
 	}
+	if len(w.platformSkills) > 0 {
+		var skills []string
+		raw, has := settings["skills"]
+		if !has || json.Unmarshal(raw, &skills) == nil {
+			sJSON, err := json.Marshal(mergeSkillPaths(skills, w.platformSkills))
+			if err != nil {
+				return nil, fileLeave, fmt.Errorf("marshal skills: %w", err)
+			}
+			settings["skills"] = sJSON
+		}
+	}
 	if len(settings) == 0 {
 		// Nothing writer-owned and nothing captured: an absent file is
 		// pi's default state. (Unreachable with the #2464 defaults in
@@ -1499,6 +1524,17 @@ func (w *ConfigWriter) buildSettingsJSON() ([]byte, fileAction, error) {
 		return nil, fileLeave, fmt.Errorf("marshal settings.json: %w", err)
 	}
 	return b, fileWrite, nil
+}
+
+// mergeSkillPaths appends each platform path not already listed.
+func mergeSkillPaths(have, platform []string) []string {
+	out := append([]string{}, have...)
+	for _, p := range platform {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // resolveModelLocked qualifies and verifies the model source against the

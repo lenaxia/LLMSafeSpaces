@@ -129,6 +129,7 @@ nav:
       - Workspace Lifecycle: architecture/lifecycle.md
       - Secret Management: architecture/secrets.md
       - Threat Model: architecture/threat-model.md
+      - Agent Skills from the Platform Docs: architecture/agent-skills.md
   - API Reference:
       - REST: api/rest.md
       - Authentication: api/authentication.md

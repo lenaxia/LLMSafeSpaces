@@ -386,6 +386,15 @@ func runInitFSCommand(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "init-fs: platform-docs copy failed (non-fatal): %v\n", err)
 	}
 
+	// 8. Platform skills (tsk-feral-canal-covers): each docs topic folder
+	// as an agent skill (platform_skills.go), derived from the same
+	// embedded bytes and materialized beside the docs at
+	// $runtimeDir/skills/ — the skill path both harness config writers
+	// list. Same best-effort posture as the docs.
+	if err := ensurePlatformSkills(filepath.Join(*runtimeDir, "skills"), version.String()); err != nil {
+		_, _ = fmt.Fprintf(stderr, "init-fs: platform-skills copy failed (non-fatal): %v\n", err)
+	}
+
 	_, _ = fmt.Fprintln(stderr, "init-fs: ok")
 	return 0
 }

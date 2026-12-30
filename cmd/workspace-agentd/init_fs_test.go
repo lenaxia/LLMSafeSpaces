@@ -177,6 +177,10 @@ func TestInitFS_HappyPath_FreshPVC(t *testing.T) {
 	// before any app container, so the docs precede the first agent
 	// session. The index is stamped with the binary's version.
 	assertPlatformDocsMaterialized(t, filepath.Join(tr.rt, "docs"))
+
+	// Platform skills (tsk-feral-canal-covers): each topic folder as an
+	// agent skill, beside the docs.
+	assertPlatformSkillsMaterialized(t, filepath.Join(tr.rt, "skills"))
 }
 
 // assertPlatformDocsMaterialized: every embedded doc is present under
