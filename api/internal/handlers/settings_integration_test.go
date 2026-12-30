@@ -31,8 +31,15 @@ func TestIntegration_FullSettingsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed failed: %v", err)
 	}
-	if result.Inserted != len(settings.InstanceSettings()) {
-		t.Fatalf("expected %d seeded, got %d", len(settings.InstanceSettings()), result.Inserted)
+	// Every key except the statically ReadOnly Helm projections (email.*).
+	wantSeeded := 0
+	for _, def := range settings.InstanceSettings() {
+		if !def.ReadOnly {
+			wantSeeded++
+		}
+	}
+	if result.Inserted != wantSeeded {
+		t.Fatalf("expected %d seeded, got %d", wantSeeded, result.Inserted)
 	}
 
 	// 2. Admin reads all settings — should have seeded defaults
@@ -174,6 +181,12 @@ func (s *seedableStore) InsertInstanceSettingIfMissing(_ context.Context, key st
 	}
 	s.store.instanceData[key] = value
 	return true, nil
+}
+
+// UpgradeUntouchedInstanceSetting: this fake has no write history, so
+// it never upgrades (every pre-existing row reads as operator-set).
+func (s *seedableStore) UpgradeUntouchedInstanceSetting(_ context.Context, _ string, _, _ json.RawMessage) (bool, error) {
+	return false, nil
 }
 
 func setupSettingsRouterWithUserID(userID, role string) (*gin.Engine, *mockSettingsStore) {

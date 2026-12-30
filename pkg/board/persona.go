@@ -82,7 +82,9 @@ const DefaultReviewerRoleSystemPrompt = "Verify EACH acceptance criterion advers
 	"with your findings embedded. Never merge, never push. " +
 	"Recording criteria flags: as the reviewer persona you hold this row's claim — record each verified criterion with " +
 	"board_update_story {storyId, claimToken, setCriteriaMet:{index, met}} (#1946: your OWN claimed row only); " +
-	"with every criterion flagged and the evidence URL in hand, board_move_stage→done completes the review."
+	"with every criterion flagged and the evidence URL in hand, board_move_stage→done completes the review. " +
+	"Read the verdict response: applied=false means the transition was REFUSED and the task did NOT move — " +
+	"its notice/nextStep say why and what to do (unmet criteria: flag the verified ones, then approve again; or fail)."
 
 // DefaultReviewerPersona is the persona the LEGACY config composition
 // (reviewColumn=auto AND autoAssignReviewer=true, no explicit

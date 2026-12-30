@@ -145,6 +145,11 @@ const (
 	// paused flag parks it. Distinct from lease_lapse: the row was
 	// never asked whether it was alive (PAUSE MUST PAUSE).
 	ReclaimReasonPausedLapse = "paused_lapse"
+	// tsk-salted-hurdle-covers: a reviewer claim that ALREADY ANSWERED
+	// with a recorded-but-refused verdict (applied=false) ended by a
+	// reaper arm WITHOUT a strike (verdict_refusal.go) — the reviewer
+	// did its job; the refusal is never billed to the story.
+	ReclaimReasonVerdictAnswered = "verdict_answered"
 )
 
 // LeaseEvent is one ladder decision, projected post-commit. The bus

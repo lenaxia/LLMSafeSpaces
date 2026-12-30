@@ -125,15 +125,35 @@ type v2ErrorBody struct {
 // (the 404-authoritative-empty contract, the definitive-4xx
 // fail-fast posture) without parsing error text — the verdict's text
 // and type chain (errors.Is/As) are unchanged.
+//
+// A 400 rejecting the sessionID PATH PARAM (isForeignSessionIDRejection)
+// is the same definitive verdict: the harness can never hold that id
+// (session-antientropy S1 — the 32-hex pi-format rows a 2.x pod answers
+// "Expected a string starting with \"ses\"" for, which a by-ID probe
+// otherwise defers forever). The status stays 400 on the carrier.
 func classifyV2Error(op string, statusCode int, body []byte) error {
 	base := fmt.Errorf("%s returned %d: %s", op, statusCode, truncateForError(string(body)))
 	var tagErr v2ErrorBody
 	if len(body) > 0 && json.Unmarshal(body, &tagErr) == nil {
-		if tagErr.Tag == "SessionNotFoundError" {
+		if tagErr.Tag == "SessionNotFoundError" || isForeignSessionIDRejection(statusCode, tagErr) {
 			return &v2StatusError{status: statusCode, err: &agent.SessionNotFoundError{Err: base}}
 		}
 	}
 	return &v2StatusError{status: statusCode, err: base}
+}
+
+// isForeignSessionIDRejection reports whether a 2.x error is the
+// schema rejection of the sessionID path parameter — recorded live on
+// 2.5.1 as 400 {"_tag":"InvalidRequestError","message":"Expected a
+// string starting with \"ses\"\n  at [\"sessionID\"]","kind":"Params"}.
+// All three parts must match: an InvalidRequestError on a body field
+// (kind Payload), a query field (kind Query) or another path param is
+// a caller bug, never a not-found verdict.
+func isForeignSessionIDRejection(statusCode int, e v2ErrorBody) bool {
+	return statusCode == http.StatusBadRequest &&
+		e.Tag == "InvalidRequestError" &&
+		e.Kind == "Params" &&
+		strings.HasSuffix(strings.TrimSpace(e.Message), `at ["sessionID"]`)
 }
 
 // v2StatusError carries the HTTP status behind a classified 2.x
@@ -262,7 +282,8 @@ func (c *Client) SessionCreateV2(ctx context.Context, title string) (*SessionInf
 
 // SessionGetV2 fetches one session (GET /api/session/:id). A
 // well-formed-but-missing ID is a typed 404; a malformed ID is a 400
-// (spike §3).
+// (spike §3) that classifyV2Error also reads as not-found when the
+// sessionID param is what the schema rejected (S1).
 func (c *Client) SessionGetV2(ctx context.Context, sessionID string) (*SessionInfoV2, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
@@ -376,7 +397,9 @@ func (c *Client) SessionRenameV2(ctx context.Context, sessionID, title string) e
 // answers 204 on hit and 404-with-typed-SessionNotFoundError on miss
 // (spike-verified on the 2.4.5 release binary) — the miss is classified
 // idempotent-success exactly like V1's DELETE /session/:id 404 rule
-// (#2176): deleting an absent session is a no-op, not an error. Note
+// (#2176): deleting an absent session is a no-op, not an error. The
+// sessionID-param 400 (an id the harness can never hold, S1) is the
+// same miss. Transport failures and 5xx answers stay errors. Note
 // the delete is not a hard purge (rows persist in the DB; spike §7).
 func (c *Client) SessionDeleteV2(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
@@ -396,8 +419,12 @@ func (c *Client) SessionDeleteV2(ctx context.Context, sessionID string) error {
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		var tagErr v2ErrorBody
-		if resp.StatusCode == http.StatusNotFound && len(errBody) > 0 && json.Unmarshal(errBody, &tagErr) == nil && tagErr.Tag == "SessionNotFoundError" {
+		tagged := len(errBody) > 0 && json.Unmarshal(errBody, &tagErr) == nil
+		if tagged && resp.StatusCode == http.StatusNotFound && tagErr.Tag == "SessionNotFoundError" {
 			return nil // idempotent miss (#2176 rule)
+		}
+		if tagged && isForeignSessionIDRejection(resp.StatusCode, tagErr) {
+			return nil // an id the harness can never hold: the same miss (S1)
 		}
 		return classifyV2Error(op, resp.StatusCode, errBody)
 	}
