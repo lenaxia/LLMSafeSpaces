@@ -79,6 +79,8 @@ func TestClearSuspendRequest_NonExistentReturnsError(t *testing.T) {
 		Build()
 	r := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 	ws := makeSuspendWorkspace("ws-gone")
+	suspendTrue := true
+	ws.Spec.Suspend = &suspendTrue // a consumed request: the clear must re-fetch
 
 	err := r.clearSuspendRequest(context.Background(), ws)
 	require.Error(t, err)

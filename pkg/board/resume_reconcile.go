@@ -206,6 +206,27 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		  -- NO ARMED SENTINEL: a nudged episode is the ladder's — the
 		  -- quiet arms own its verdict (no second writer).
 		  AND t.nudge_id IS NULL
+		  -- AN ACTIVE EVENT-WAIT HOLDS THE CLAIM (2026-12-29 P0): a worker
+		  -- that declared board_wait{waitOn:event} (ci_green / pr_merged)
+		  -- ends its turn and goes idle BY DESIGN (wait.go, event_wait_hold.go);
+		  -- its claim must not be read as "no live-process evidence". The
+		  -- sibling arms guard the same way (reconciler.go's
+		  -- wait_on IS DISTINCT FROM 'event'). The EventWaitMax bound
+		  -- (event_wait_hold.go) is what ends an over-long wait.
+		  --
+		  -- THE DEAD-HOLDER POSTURE (review r1): an event-waiter has no
+		  -- running process BY DESIGN, live or after a pod refresh, so
+		  -- process evidence cannot tell them apart; the board's event wake
+		  -- resumes the claim by prompting the SESSION. The discriminator is
+		  -- therefore the session itself: an event-waiting claim is held
+		  -- while its session still exists (not tombstoned) in the session index,
+		  -- and reaped (as before) once the session is gone.
+		  AND (t.wait_on IS DISTINCT FROM 'event'
+		       OR NOT EXISTS (SELECT 1 FROM session_index si
+		                      WHERE si.workspace_id = p.target_workspace_id::text
+		                        AND si.deleted_at IS NULL
+		                        AND (si.session_id = t.assignee_session
+		                             OR lower(si.short_id) = lower(t.assignee_session))))
 		  AND p.target_workspace_id IS NOT NULL`,
 		grace.Seconds(), fresh)
 	if err != nil {
@@ -300,18 +321,34 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		// write yields 0 rows — converged by them. The scan-only
 		// predicates (the grace, the live-evidence consults) are the
 		// sweep's own milliseconds window.
+		// tsk-salted-hurdle-covers: a reviewer claim that ALREADY
+		// ANSWERED (a recorded-but-refused verdict under this claim) ends
+		// WITHOUT a strike — the reviewer idled because its job was done.
+		// Decided under the row lock the write below reuses.
+		answered, err := verdictAnsweredTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
+				`+answeredLastAttemptFailedSQL("$4")+`, `+answeredFailureCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
 				cooldown_until=now()+make_interval(secs=>$3::float8)
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
-			  AND lease_expires_at >= now()`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
+			  AND lease_expires_at >= now()
+			  AND (wait_on IS DISTINCT FROM 'event'
+			       OR NOT EXISTS (SELECT 1 FROM session_index si
+			                      JOIN projects p ON p.id = tasks.project_id
+			                      WHERE si.workspace_id = p.target_workspace_id::text
+			                        AND si.deleted_at IS NULL
+			                        AND (si.session_id = tasks.assignee_session
+			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -320,14 +357,20 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			_ = tx.Rollback(ctx)
 			continue // raced a concurrent writer: converged by them
 		}
+		failuresAfter := v.failures + 1
+		reason := reclaimReasonFor(answered, ReclaimReasonStaleLease)
+		if answered {
+			failuresAfter = v.failures
+		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:resume:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":              ReclaimReasonStaleLease,
+				"reason":              reason,
 				"assignee":            v.assignee,
 				"mint_age_seconds":    int64(v.mintAge().Seconds()),
-				"failure_count":       v.failures + 1,
-				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"failure_count":       failuresAfter,
+				"verdict_answered":    answered,
+				"last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -337,13 +380,17 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		}
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonStaleLease, FailureCount: v.failures + 1,
+			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		staleLeaseReaps.Inc()
+		if answered {
+			verdictAnsweredReleases.Inc()
+		}
 		slog.WarnContext(ctx, "board: stale lease reaped — the lease→session→claim-token chain is broken (the owning session shows no live-process evidence; the dispatch re-feeds)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
 			"workspace_id", v.ws, "assignee", v.assignee,
-			"mint_age_seconds", int64(v.mintAge().Seconds()), "failure_count", v.failures+1)
+			"mint_age_seconds", int64(v.mintAge().Seconds()), "failure_count", failuresAfter,
+			"verdict_answered", answered)
 		applied++
 		wsReaped[v.ws]++
 	}

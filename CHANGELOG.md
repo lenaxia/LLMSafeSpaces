@@ -9,6 +9,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"This workspace is recovering from a fault … (1 remaining)" stayed on
+  for a day** (tsk-windy-magnet-pearls). agentd's boot re-derivation
+  recounted a session's whole message history (50 × 40 pages, a hard
+  2000-message ceiling); any longer session (the orchestrator's own
+  ~2950-message one) stayed `unknown` until agentd restarted, and the
+  sessions list counted that one re-published row as a workspace fault.
+  - agentd now reads only the session's newest ≤10 messages (one page,
+    metadata only) at boot. A failed read keeps the row `unknown` (never
+    `idle`) and retries with backoff; after 5 failures the row publishes
+    the store-attested state (`PresenceRederiveDegraded`). A 404 reaps the
+    session. An open turn with no live owner ends as interrupted.
+  - `reaction_seq` / `turn_seq` are now timestamp-based ordinals, not
+    counts: every update is `max(prev + 1, ts_ms)`, floored across
+    restarts by `presence-ordinals.json` in the platform dir. They still
+    only increase on new activity.
+  - The recovery banner now shows only for rows whose `unknown` state
+    began within the last 15 minutes (a real re-derivation window).
+  - **Rollback hazard:** the upgrade raises the ordinals from counts
+    (~thousands) to epoch milliseconds (~1.8e12). Rolling agentd back to a
+    count-based build lowers them again. The board's reaction rung now
+    treats any ordinal motion, including a decrease (a reset), as
+    reaction evidence, so a rollback can cause one extra renewal but
+    never a false wedge. The next nudge re-anchors in the new epoch.
+
+- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
+  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
+  model IDs. pi's models.json entry replaces pi's built-in catalog entry
+  and defaults an undeclared `contextWindow` to 128000. A platform table of
+  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
+  5.5 = 1M context / 128K output per the AWS model card, no request flag
+  needed) now fills name, limits and image input at the seed and at
+  agentd's provider seam. Credentials seeded earlier are fixed when agentd
+  rolls out.
+- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
+  The supervisor now links pi's npm package root onto the PVC home
+  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
+  the memory medium. A near-full agent dir is now reported as a statusz
+  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
+
+### Added
+
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
+
+- `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
+  `-short` lane): builds the loop set of each agentd topology
+  (single-container `main()`, sidecar-opencode, sidecar-pi) from source
+  and fails when a loop is started in one but not another without an
+  entry in `topologyLoopExceptions` that carries a reason. Stale or
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
+  caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
+  started the board presence publisher.
+
+- **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
+  + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
+  session-index ↔ harness anti-entropy root-cause model for the "Sessions
+  74/75 against a harness holding 8" incident (#1340 / #1850 / #1882 /
+  #1901). TLC-complete at 368,784 distinct states (bound 480,000):
+  `NoLiveReap` plus the `EventuallyConverges`, `QuotaCountsOnlyReal` and
+  `DeleteTombstones` liveness properties for the fixed protocol. Four
+  lane-enforced counterexample regressions (`negatives.tsv`), one per defense
+  the incident removed: `NEG_ListOnlyReap`, `NEG_ProbeIndeterminateForever`,
+  `NEG_SidebarOnlyTrigger` and `NEG_DeleteWithoutTombstone`. Modeling finding F1:
+  decided rows must not consume the per-pass probe budget. The root-cause
+  analysis is in the worklog `session-index-antientropy-root-cause`.
+
+### Fixed
+
+- **Session index, ghosts converge without the sidebar** (session anti-entropy
+  S2, tsk-ember-nutmeg-covers): the convergence pass used to run only from the
+  sidebar's `GET /sessions`, so a workspace nobody viewed never reaped its
+  ghosts and the top-level quota stayed full of them. The API now runs the
+  pass on a per-workspace 30 s background tick for every Active workspace,
+  under the same cross-replica cadence claim the sidebar uses. At the
+  top-level cap, `POST /sessions/new` first runs one bounded (5 s) synchronous
+  pass and recounts, so a cap that only ghosts fill no longer refuses. Every
+  trigger holds a per-workspace pass lock, so the miss counters keep a single
+  writer. The miss threshold and the by-ID probe are unchanged.
+  `count_pass_ran` is now recorded for every pass whose harness list
+  succeeded, including ghost-only workspaces, and the new outcomes
+  `pass_tick`, `pass_gate` and `pass_skipped_in_flight` name the trigger.
+- **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
+  a reviewer's fail verdict on a project at `worker_slots` was refused by the
+  bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
+  idle reviewer was then reaped by the stale-lease reaper with a strike, and
+  fresh reviewers re-failed the story up to the attempts cap
+  (tsk-dual-snorkel-covers: 4 reaps in 23 minutes). An approve refused by the
+  Done guard looped the same way (tsk-wooden-nutmeg-stencils). Now:
+  - the fail-verdict bounce is exempt from the slot gate (ruling 2026-12-29:
+    it continues an already-admitted story). The manager-surface bounce and
+    normal dispatch stay gated, and board_health's `project_slots` reports
+    `verdict_bounces`; the slot-gate condition is stated over the gated claims;
+  - a reviewer claim that already answered with a refused verdict is ended by
+    the resume reconcile, the phantom reap and the persona lapse without a
+    failure increment (reclaim reason `verdict_answered`);
+  - the verdict response carries `verdict.refusalReason`, `verdict.nextStep`
+    and a top-level `notice` saying the story did not move and what to do;
+    the reviewer charters and tool descriptions say to read them;
+  - `board_health.verdict_loops` lists in_review stories with two or more
+    refused verdicts since entering review, and
+    `board_verdict_transition_refusals_total{verdict,code}` counts refusals;
+  - `SprintBoard.tla` models the gated bounce and the reaper, with the
+    born-red `NEG_VerdictBounceGated` and `NEG_RefusedVerdictStrike`.
+
+- **Session index, ghost rows for ids opencode 2.x can never hold**
+  (session anti-entropy S1, tsk-glassy-geyser-reviews): opencode 2.5.1 answers
+  `GET`/`DELETE /api/session/<id>` for a non-`ses` id (the 32-hex pi-format
+  rows) with `400 InvalidRequestError … at ["sessionID"]` (kind `Params`), not
+  the tagged 404. `classifyV2Error` now classifies exactly that rejection as
+  `ErrSessionNotFound`, and `SessionDeleteV2` treats it as the idempotent
+  miss. The reconcile pass reaps such rows instead of deferring them forever,
+  and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
+  502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
+- **Session index, deleted sessions came back as ghost rows** (session
+  anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
+  the row together with its `deleted_at` mark, and the only other death mark
+  was the 30-minute wsstate tombstone, so any later row-creating writer (a late
+  `RecordMessage`, `Register` from `/seen` or `/title`, the board gap sweep,
+  usagestream, the count rebuild) re-minted the row; with history it was kept
+  for the operator and counted in the top-level quota forever. A new
+  `session_tombstones` table (migration `000073`) holds a durable tombstone:
+  the delete tail writes it and removes the tree's rows in one statement;
+  `EnsureSessionRegistered` and every `execWithMintedPhrase` upsert insert only
+  where no tombstone exists; the register LRU is evicted on delete; the quota
+  count, the sidebar listing and the board gap sweep exclude tombstoned ids;
+  the reconcile pass hard-cleans tombstoned and legacy death-marked rows.
+  `/seen` and `/title` on a deleted session answer 404. A DB fault in the
+  delete tail is now returned (`DELETE` answers 502) instead of being logged
+  while the delete reported done. The TLA+ model gains the pass's tombstone
+  hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
+  invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session quota counted platform-spawned sessions** (session anti-entropy S8,
+  tsk-vibrant-sweater-blooms, #2625): `CountTopLevelSessions` filtered only on
+  `parent_session_id`, so parent-less board workers (retained up to 50) and
+  every preserved routine session used up the user's 75-session quota and
+  locked them out of new chats. The count now also excludes any session with a
+  `session_origins` mark of `worker`, `routine` or `workflow` (on top of the S4
+  tombstone exclusion). Preserved routine sessions get their own retention cap,
+  enforced after each fire through the new `Scheduler.RetainPreserved` hook and
+  by the periodic sweep. A PG integration pin checks that 50 retained workers
+  plus 10 routine sessions leave only the user's own sessions counted.
+
+## [0.44.82] - 2026-12-29
+
+### Fixed
+
+- **P0, board:** the stale-lease chain check (`rcResumeReconcile`) no longer
+  reaps a claim whose worker is in a declared event-wait (`board_wait`
+  `waitOn:event`, e.g. waiting for CI or a merge). Such a worker ends its
+  turn and goes idle by design; the reaper read that as "no live-process
+  evidence", reaped the claim, charged a failure and re-fed the story,
+  so every CI wait cost a strike. Its sibling arms already excluded
+  event-waits.
+
 - The #1732 roll-classified-loss integration row
   (`TestIntegration1732_RollClassifiedLossAutoResumes`, now run on every PR
   by the origin-plugin-pin job) no longer deadlocks against the 1.18.35
@@ -73,6 +235,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
     backoff is now executed by a behavior test, which caught a cap bug
     (the 7th delay was 64s, not the documented 60s cap).
+- OOM kill mid-turn (#2596, J3): after the workspace container was
+  OOM-killed, the session stayed `busy` forever, the user's turn silently
+  vanished, and `/status` reported zero restarts. Now the session reads
+  idle (the 2.x row's busy stamp is checked against the live registry),
+  the interrupted turn ends with an `aborted_system` assistant error, and
+  the container restart is counted (the supervisor's per-boot id makes it
+  visible to agentd). The controller attributes it as `oom` from kubelet's
+  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
+  interrupted verdict brackets the registry read with two row reads (same
+  busy stamp on both sides), so a turn that starts or ends between the
+  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
+  completions are never served `aborted_system`.
 
 ## [0.44.80] - 2026-12-28
 
@@ -141,11 +315,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The nightly mutation lane (`mutation.yml`) actually runs now. Each target
+  has a recorded score floor in `.github/mutation-thresholds.json`
+  (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
+  81, `api/internal/services/auth` 68). A PR job refuses to lower a floor
+  or drop a target. The non-existent `pkg/credentials` target is gone.
+  Before this, every run had failed at flag parsing
+  (`unknown flag: --output-format`), so no report was ever produced.
 - The secrets-integration (Postgres) lane now also runs for PRs that touch
   the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
   that imports a Postgres-backed store. Before, such a PR skipped the
   MCP store-scope suite. The path rules live in
   `hack/secrets-integration-paths.sh`.
+- Positive-capability permission legs on the real opencode binary
+  (`TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo`): under the
+  production permission floor the agent can read every file the binary
+  tells it to read (background shell output, truncated shell output,
+  truncated tool output under `tool-output/`), and the credential files
+  beside them stay denied. `TestPermissionTier_LiveShellOutputCarveOut`
+  no longer skips off-pod: the floor is rebased onto a synthetic data dir
+  (`permissionRulesV2ForDataDir`), so both legs run on GitHub runners, and
+  the CI step fails unless both report PASS.
+- Workspace storage GC for the agent harness's data dir
+  (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
+  30 minutes while the harness is idle, and again after an agent deletes
+  sessions. The pass:
+  - removes snapshot repos of worktrees that no session uses any more
+    (opencode 2.x never prunes them);
+  - bounds `opencode.db` with an online incremental vacuum. The one-time
+    conversion VACUUM runs only between opencode restarts, and never while
+    the file is open;
+  - ages out `shell/` and `tool-output/` files older than
+    `AGENTD_OPENCODE_OUTPUT_MAX_AGE_DAYS` (default 7).
+
+  New MCP tools `workspace_storage_report` (sizes per category, never
+  contents) and `workspace_storage_gc` (runs a pass and returns the bytes
+  freed). New metrics `workspace_agentd_opencode_storage_bytes`,
+  `…_gc_freed_bytes_total` and `…_gc_passes_total`. Agents may now
+  inspect the `snapshot/` subtree from the shell. `auth.json`,
+  `opencode*.db` and `..` traversal stay denied.
 - Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
   A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
   real-binary legs (`origin-plugin-pin`) ran green against the new pin.
@@ -390,6 +598,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
   counter. A `restore`/`recover` increment means an entry waits in staging
   until the next API start.
+- A suspend or resume requested while the controller is acknowledging the
+  previous one is no longer lost (coverage audit L5). After acting on
+  `Spec.Suspend`, the controller cleared the field whatever it held. So a
+  user who suspended a workspace before it became Active and then resumed
+  it as soon as it read Suspended could have the resume wiped, and the
+  workspace stayed suspended. Direct writers of the Workspace resource
+  (kubectl, operators) could lose either request the same way. The clear is now a compare-and-swap
+  on the value the controller acted on. A different, newer request is left
+  in place and handled on the next reconcile.
+- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
+- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 
 - The memory guard's reason now says "recovering — available X, admission
   reopens above Y" when it defers in the hysteresis band. Before, it said

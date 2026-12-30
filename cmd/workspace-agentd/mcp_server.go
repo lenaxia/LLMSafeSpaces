@@ -864,7 +864,7 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "board_record_verdict",
-			Description: "Record your structured review verdict on a story (the REST wire term is 'task'; #1947 — the reviewer persona's ONE authorized write; you hold the in_review claim, so the verdict is yours to record). verdict=approve requires the story's evidence URL and ALL acceptance criteria met (the Done guard applies regardless — a refusal keeps your verdict in the chain with the reason); verdict=fail requires findings [{severity blocker|major|minor, pointer, criterionIndex}] and bounces the story to a fresh implementer with your findings embedded in its charter. Requires the claim token from your charter envelope. A 409 with code claim_token means the in_review claim is no longer yours — STOP and re-read the story with board_read.",
+			Description: "Record your structured review verdict on a story (the REST wire term is 'task'; #1947 — the reviewer persona's ONE authorized write; you hold the in_review claim, so the verdict is yours to record). verdict=approve requires the story's evidence URL and ALL acceptance criteria met (the Done guard applies regardless — a refusal keeps your verdict in the chain with the reason); verdict=fail requires findings [{severity blocker|major|minor, pointer, criterionIndex}] and bounces the story to a fresh implementer with your findings embedded in its charter (the bounce is exempt from the project's worker_slots gate). READ THE RESPONSE: verdict.applied=false means the transition was REFUSED — the story did NOT move; the response's notice, verdict.refusalReason and verdict.nextStep say why and what to do (done_guard with unmet criteria: if you verified them, check each off with board_update_story {storyId, claimToken, setCriteriaMet:{index, met:true}} and record approve again; otherwise record fail). A refused verdict costs the story no strike. Requires the claim token from your charter envelope. A 409 with code claim_token means the in_review claim is no longer yours — STOP and re-read the story with board_read.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"claimToken":  map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard — required)"},
 				"verdict":     map[string]any{"type": "string", "description": "approve or fail"},
@@ -960,6 +960,18 @@ func mcpToolCatalog() []mcpTool {
 				},
 				"required": []string{"sessionId"},
 			},
+		},
+		{
+			Name:        "workspace_storage_report",
+			Annotations: annot(true, false, true),
+			Description: "Report how much disk the agent harness's own data directory (the opencode data dir, /workspace/.local/opencode) uses, by category: snapshot (per-project/per-worktree git snapshot repos opencode keeps for undo/diff), database (opencode.db) and database_wal (-wal/-shm), shell_output and tool_output (saved command/tool output), log, other. Also: snapshot repo counts and how many/how many bytes are orphaned (no remaining session uses that worktree), per-database page/free-page geometry and auto_vacuum mode, and how many output files are past the age-out. Sizes and names only — never file contents. Use when the workspace volume is filling up and you need to know whether the harness data dir is the cause (agents cannot inspect that dir directly: it holds credential stores). Read-only.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
+		},
+		{
+			Name:        "workspace_storage_gc",
+			Annotations: annot(false, true, true),
+			Description: "Run one storage cleanup pass over the agent harness's data directory (/workspace/.local/opencode) and return the bytes freed (total and per category) plus what each step did. The pass: (1) deletes snapshot repos of worktrees that NO remaining session uses (a live session's snapshot is never touched; recently written repos are kept); (2) returns free database pages to the filesystem with a bounded online incremental vacuum when the database is already in incremental mode — the one-time conversion VACUUM only ever runs while opencode is stopped (the next harness restart), reported as deferred_offline; (3) deletes saved shell/tool output files older than the age-out (default 7 days). Deleting sessions first (delete_session / session_delete_bulk) is what makes their snapshot data reclaimable. It never deletes session history or credentials. Runs automatically every 30 minutes when the harness is idle and after agent-driven session deletes; call it when you need the space now.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
 		},
 		{
 			Name:        "compact",
@@ -1341,7 +1353,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	boardAdvanceLedgerInst().observeToolCall(name, args)
 	// tsk-torrid-sapling-kicks: harness_list / harness_enabled_set
 	// (mcp_harness_tools.go) — split out to keep this switch's budget.
-	if out, handled, err := dispatchHarnessTool(ctx, name, args); handled {
+	// tsk-rainy-gondola-exhales: + workspace_storage_report / _gc
+	// (opencode_storage.go), split out for the same budget.
+	if out, handled, err := dispatchSplitOutTool(ctx, name, args); handled {
 		return out, err
 	}
 	switch name {
