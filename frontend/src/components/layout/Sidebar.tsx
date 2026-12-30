@@ -54,6 +54,17 @@ import type { SessionTreeNode } from "../../lib/sessionTree";
 import { isWorkerSession, sortByRecentActivity } from "../../lib/sessionWorker";
 import { useUserSetting } from "../../hooks/useUserSettings";
 
+// Workspace lifecycle kebab actions (suspend/resume/refresh compute/delete) alert on
+// failure — the same feedback contract as the session kebab siblings —
+// carrying the API's reason (e.g. a 403 workspace-access denial) so a
+// refused action never looks like a silent no-op.
+function alertWorkspaceActionFailed(action: "suspend" | "resume" | "refresh compute for" | "delete") {
+  return (err: unknown) => {
+    const reason = err instanceof ApiClientError && err.body?.error ? `: ${err.body.error}` : ".";
+    try { window.alert(`Failed to ${action} workspace${reason}`); } catch { /* blocked */ }
+  };
+}
+
 interface Props {
   onNavigate?: () => void;
 }
@@ -103,6 +114,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
       queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
     },
+    onError: alertWorkspaceActionFailed("resume"),
   });
 
   const suspendMutation = useMutation({
@@ -111,6 +123,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("suspend"),
   });
 
   const refreshComputeMutation = useMutation({
@@ -119,6 +132,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("refresh compute for"),
   });
 
   // First-session picker wiring (bind-once, 2026-11-16): the optional
@@ -177,6 +191,7 @@ export function Sidebar({ onNavigate }: Props) {
         navigate("/chat");
       }
     },
+    onError: alertWorkspaceActionFailed("delete"),
   });
 
   const renameSessionMutation = useMutation({
