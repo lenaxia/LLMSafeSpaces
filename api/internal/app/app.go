@@ -2124,6 +2124,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					}
 					return v
 				}),
+				// Design 0082 S4a: the owner reserve's size, read per human
+				// admission (board.ownerReserve; a read failure answers the
+				// default, one seat).
+				board.WithOwnerReserveSource(func(ctx context.Context) int {
+					n, err := instanceSettings.GetInt(ctx, settings.KeyBoardOwnerReserve.Name())
+					if err != nil {
+						return board.DefaultOwnerReserve
+					}
+					return n
+				}),
 				board.WithLivenessSource(boardLivenessHub),
 				// #2470: the reconciler's index-gap sweep registers
 				// board-claimed sessions the index never saw (the

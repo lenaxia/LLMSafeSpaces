@@ -738,6 +738,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// logged, never silent).
 		reclaimDeferred := false
 		var admitN nudge // the flat admission's inline eviction (carried onto postNudge)
+		reclaimClass := ClaimAdmitted
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
 			reclaimDeferred = s.admissionDeferredForProject(ctx, tx, cur.ProjectID, cur.ID)
 			if !reclaimDeferred {
@@ -751,11 +752,12 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 					// design 0082 (flat): M3 is a re-admission through
 					// every count cap — now including the owner level — and
 					// the physical gates; a full fleet evicts inline.
-					ok, aerr := s.pendingExitAdmitTx(ctx, tx, cur, &admitN)
+					ok, cls, aerr := s.pendingExitAdmitTx(ctx, tx, actor, cur, &admitN)
 					if aerr != nil {
 						return res, nudge{}, aerr
 					}
 					reclaimDeferred = !ok
+					reclaimClass = cls
 				} else {
 					blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
 					if gerr != nil {
@@ -770,7 +772,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			}
 		}
 		if toStage == StageInProgress && cur.AssigneeSession != "" && !reclaimDeferred {
-			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)
+			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur, reclaimClass)
 			postNudge.events = append(admitN.events, postNudge.events...)
 			postNudge.evicted = append(postNudge.evicted, admitN.evicted...)
 		} else {
@@ -1236,7 +1238,7 @@ func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer s
 // recorded identity cleared (the interim-state shape), the superseded
 // session aborted (its question is void with the exit — the interrupt
 // seam, merged-doc §4.1), and the fresh worker spawned after commit.
-func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor, cur *Task) (string, bool, nudge, error) {
+func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor, cur *Task, class string) (string, bool, nudge, error) {
 	token := uuidNew()
 	// stage='in_progress' is explicit: a no-op for the common
 	// worker-origin park (the row kept in_progress), and the enumerated
@@ -1249,10 +1251,10 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
-			claim_admission='admitted', admission_queued_at=NULL,
+			claim_admission=$4, admission_queued_at=NULL,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
 		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
-		cur.ID, token, s.cfg.LeaseDuration.Seconds())
+		cur.ID, token, s.cfg.LeaseDuration.Seconds(), class)
 	if err != nil {
 		return "", false, nudge{}, err
 	}

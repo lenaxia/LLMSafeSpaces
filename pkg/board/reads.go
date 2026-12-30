@@ -1298,7 +1298,7 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
-		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
+		          AND COALESCE(t.claim_admission, 'admitted') IN ('admitted', 'reserve'))
 		FROM projects p WHERE p.user_id = $1 AND p.status = 'active'
 		ORDER BY p.created_at`, userID)
 	if err != nil {
@@ -1508,7 +1508,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
-		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
+		          AND COALESCE(t.claim_admission, 'admitted') IN ('admitted', 'reserve'))
 		FROM projects p WHERE p.target_workspace_id = $1::uuid AND p.status = 'active'
 		ORDER BY p.created_at`, workspaceID)
 	if err != nil {

@@ -163,6 +163,7 @@ type Service struct {
 	// policySrc reads board.admissionPolicy per decision (admitctl.go);
 	// adm is the per-replica admission state (HTTP semaphore, dirty owners).
 	policySrc  AdmissionPolicySource
+	reserveSrc OwnerReserveSource
 	adm        *admissionState
 	cfg        EngineConfig
 	failpoint  Failpoint

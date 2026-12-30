@@ -140,7 +140,12 @@ import "github.com/lenaxia/llmsafespaces/pkg/agent"
 // controller's per-decision policy flag. New key; admin UI schema cache
 // must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 25
+// Bumped to 26 (2026-12-30, design 0082 S4a): board.admissionPolicy's
+// enum gained `hierarchical` (flat plus the human owner reserve), and
+// board.ownerReserve (TypeInt 0-8, default 1) sizes that reserve. New
+// key; admin UI schema cache must refresh. Canary twins updated in
+// lockstep (TestCanary_SchemaVersion_TwinParity).
+const SchemaVersion = 26
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -332,7 +337,11 @@ func InstanceSettings() []SettingDef {
 		// flat caps checked at each mint site; flat = one controller
 		// (owner lock, single census, the accounted coupling resume,
 		// gated re-admissions).
-		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). Fail-verdict bounces behave the same under both values. Read on every decision; takes effect immediately on both API replicas."},
+		{Key: "board.admissionPolicy", Tier: 2, Type: TypeEnum, Default: "legacy", Enum: []string{"legacy", "flat", "hierarchical"}, Category: "Board", Label: "Admission Policy", Description: "How the board decides whether a story may start. legacy (default): the per-project, workspace, per-owner and instance caps are each checked separately at every claim site. flat: one admission controller — the owner's caps are checked atomically under one lock, a full workspace fleet evicts only after a claim is admitted, a worker whose question is answered resumes at once and is counted, and a worker resuming its own wait is re-admitted (queued when a cap binds, resumed when a seat frees). hierarchical: flat plus the owner reserve (board.ownerReserve) — a story you start or resume yourself from the UI/REST may take a reserved seat when your per-owner claim cap is full. Fail-verdict bounces behave the same under every value. Read on every decision; takes effect immediately on both API replicas."},
+		// Design 0082 S4a: the owner reserve — seats above the per-owner
+		// claim cap that only a human's own task_start or pending exit
+		// (REST/UI surface) may take, under the hierarchical policy.
+		{Key: "board.ownerReserve", Tier: 2, Type: TypeInt, Default: 1, Min: intPtr(0), Max: intPtr(8), Category: "Board", Label: "Owner Reserve Seats", Description: "Under the hierarchical admission policy: how many seats above the per-owner claim cap a person may use when they start a story (task_start) or resume a parked one from the UI/REST while the cap is full. Workers acting for you never use it. A reserve seat counts against the cap and converts to an ordinary seat as soon as the owner is back under the cap, which frees the reserve again. It only lifts the per-owner cap: the story's project must still have a free worker_slots seat, and the instance cap, the workspace worker fleet and spawn admission still apply. 0 disables the reserve. Read on every decision."},
 	}
 }
 

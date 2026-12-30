@@ -15344,7 +15344,7 @@ components:
           type: integer
         admitted_in_use:
           type: integer
-          description: Seats held by admitted claims. Present only under the flat admission policy (design 0082 §4.2).
+          description: Seats held by admitted claims, including the owner reserve's seats (a story a person started while the per-owner cap was full). Present only under the flat or hierarchical admission policy (design 0082 §4.2).
         continuation_in_use:
           type: integer
           description: Seats held by the coupling resume (M7, a worker resuming after its question was answered), the one accounted continuation. Present only under the flat admission policy.

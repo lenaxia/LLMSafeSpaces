@@ -36,9 +36,14 @@ package board
 //
 // Deliberate S2 limits (each the named later story's scope, design §11):
 // the drive's pick stays the epic min-vft order across the owner's
-// projects (fair-share pick, floors and round-robin are S3); there is no
-// reserve class (S4a); the census has no pause term and resume (M6) is
-// not re-admitted (S2b).
+// projects (fair-share pick, floors and round-robin are S3); the census
+// has no pause term and resume (M6) is not re-admitted (S2b).
+//
+// The owner reserve (S4a, design §4.5; admitctl_reserve.go) is the
+// `hierarchical` policy's: one seat above the owner cap that only a
+// human's own action (M2 task_start, M3 pending exit, on the REST
+// surface) may take, converted back to admitted once the owner is below
+// its cap again.
 
 import (
 	"context"
@@ -66,6 +71,10 @@ const (
 	// continuation (M7)
 	// and gated re-admissions.
 	AdmissionPolicyFlat AdmissionPolicy = "flat"
+	// AdmissionPolicyHierarchical is `flat` plus the human owner reserve
+	// (design 0082 §7: `hierarchical` collects S3's fair share and S4a's
+	// reserve; admitctl_reserve.go).
+	AdmissionPolicyHierarchical AdmissionPolicy = "hierarchical"
 )
 
 // AdmissionPolicySettingKey is the instance setting the policy is read
@@ -86,8 +95,9 @@ func WithAdmissionPolicySource(src AdmissionPolicySource) Option {
 // ParseAdmissionPolicy maps a stored value onto a policy; anything that
 // is not a known non-legacy value reads `legacy` (the safe direction).
 func ParseAdmissionPolicy(v string) AdmissionPolicy {
-	if AdmissionPolicy(strings.TrimSpace(v)) == AdmissionPolicyFlat {
-		return AdmissionPolicyFlat
+	switch p := AdmissionPolicy(strings.TrimSpace(v)); p {
+	case AdmissionPolicyFlat, AdmissionPolicyHierarchical:
+		return p
 	}
 	return AdmissionPolicyLegacy
 }
@@ -100,8 +110,11 @@ func (s *Service) AdmissionPolicy(ctx context.Context) AdmissionPolicy {
 	return ParseAdmissionPolicy(s.policySrc(ctx))
 }
 
+// flatAdmission reports whether the controller decides (`flat` or
+// `hierarchical`: hierarchical is flat plus the later stories' terms).
 func (s *Service) flatAdmission(ctx context.Context) bool {
-	return s.AdmissionPolicy(ctx) == AdmissionPolicyFlat
+	p := s.AdmissionPolicy(ctx)
+	return p == AdmissionPolicyFlat || p == AdmissionPolicyHierarchical
 }
 
 // --- Seat classes ------------------------------------------------------------
@@ -110,6 +123,7 @@ func (s *Service) flatAdmission(ctx context.Context) bool {
 const (
 	ClaimAdmitted     = "admitted"
 	ClaimContinuation = "continuation"
+	ClaimReserve      = "reserve"
 	ClaimQueued       = "queued"
 )
 
@@ -361,6 +375,7 @@ type projectSeats struct {
 	Open          bool // active, unpaused, not cooled down, live workspace
 	InUse         int  // seatHeldWhere, all classes
 	AdmittedInUse int  // the admitted class (NULL included)
+	ReserveInUse  int  // the reserve class (S4a)
 	Ready         int  // backlog candidates
 	Queued        int  // queued rows waiting for a seat
 }
@@ -386,11 +401,13 @@ func (p *projectSeats) eligible() bool {
 
 // ownerCensus is the one owner-scoped read every decision makes (G1).
 type ownerCensus struct {
-	Owner         string
-	OwnerInUse    int
-	InstanceInUse int
-	Projects      []*projectSeats
-	Fleet         map[string]int // workspace → fleet seat holders (stories + reviewers)
+	Owner      string
+	OwnerInUse int
+	// OwnerReserveInUse is the owner's seats held by the reserve class.
+	OwnerReserveInUse int
+	InstanceInUse     int
+	Projects          []*projectSeats
+	Fleet             map[string]int // workspace → fleet seat holders (stories + reviewers)
 }
 
 func (k *ownerCensus) project(id string) *projectSeats {
@@ -420,6 +437,8 @@ const ownerCensusProjectsSQL = `
 	  (SELECT count(*) FROM tasks ts WHERE ts.project_id = p.id AND ` + seatHeldWhere + `),
 	  (SELECT count(*) FROM tasks ts WHERE ts.project_id = p.id AND ` + seatHeldWhere + `
 	     AND COALESCE(ts.claim_admission, 'admitted') = 'admitted'),
+	  (SELECT count(*) FROM tasks ts WHERE ts.project_id = p.id AND ` + seatHeldWhere + `
+	     AND ts.claim_admission = 'reserve'),
 	  (SELECT count(*) FROM tasks t3 JOIN epics e3 ON e3.id = t3.epic_id
 	   WHERE t3.project_id = p.id AND e3.status = 'active' AND t3.kind = 'story'
 	     AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused AND NOT t3.pending_input
@@ -448,11 +467,12 @@ func ownerCensusQ(ctx context.Context, q Queryer, owner string) (*ownerCensus, e
 	for rows.Next() {
 		p := &projectSeats{}
 		if err := rows.Scan(&p.ProjectID, &p.WorkspaceID, &p.WorkerSlots, &p.Open, &p.InUse, &p.AdmittedInUse,
-			&p.Ready, &p.Queued); err != nil {
+			&p.ReserveInUse, &p.Ready, &p.Queued); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		k.OwnerInUse += p.InUse
+		k.OwnerReserveInUse += p.ReserveInUse
 		k.Projects = append(k.Projects, p)
 	}
 	rows.Close()
@@ -556,6 +576,10 @@ type admitRequest struct {
 	Physical *physicalVerdict
 	// Census is a census already read under the held lock (the drive).
 	Census *ownerCensus
+	// Reserve is the owner reserve's size when this admission may use it
+	// (a human acted, design §4.5; 0 = it may not). Only the owner level
+	// yields to it; every other cap still binds.
+	Reserve int
 }
 
 type admitDecision struct {
@@ -566,6 +590,9 @@ type admitDecision struct {
 	Census  *ownerCensus
 	Evicted quotaEviction
 	EvtEvt  Event
+	// Converted is the reserve_converted audit events this decision wrote
+	// (published by the caller at its commit).
+	Converted []Event
 }
 
 func (s *Service) deny(dec admitDecision, level, detail string) admitDecision {
@@ -616,6 +643,13 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 		if c.inUse < c.cap {
 			continue
 		}
+		if c.level == levelOwner && r.Reserve > 0 && k.OwnerReserveInUse < r.Reserve {
+			// §4.4.4: the owner level is full; a human's admission takes
+			// the reserve seat instead (counted in in_use, so nothing new
+			// is admitted until the owner drains below its cap).
+			dec.Class = ClaimReserve
+			continue
+		}
 		return s.deny(dec, c.level, c.detail()), nil
 	}
 	if r.Physical != nil {
@@ -648,6 +682,11 @@ func (s *Service) admitTx(ctx context.Context, tx pgx.Tx, r admitRequest) (admit
 		}
 		dec.Evicted, dec.EvtEvt = v, evt
 	}
+	conv, err := s.convertReserveTx(ctx, tx, k)
+	if err != nil {
+		return admitDecision{}, err
+	}
+	dec.Converted = conv
 	dec.Allow = true
 	return dec, nil
 }
@@ -1092,6 +1131,7 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 	if err != nil {
 		return driveStep{}, err
 	}
+	r.events = append(dec.Converted, r.events...)
 	switch r.status {
 	case "project_empty":
 		_ = tx.Rollback(ctx)
@@ -1177,9 +1217,12 @@ func (s *Service) resetOwnerDeficits(ctx context.Context, owner, restrictWS stri
 
 // taskStartAdmitTx is M2 under the flat policy: the owner lock (HTTP),
 // then Admit under it — closing the unlocked pre-flight race (§1.3.2).
-// Human task_start has no fairness belt; agent task_start (workers
-// delegate as the owner, R7) passes the narrow belt.
-func (s *Service) taskStartAdmitTx(ctx context.Context, tx pgx.Tx, actor Actor, p *Project, taskID string) error {
+// Human task_start has no fairness belt and, under `hierarchical`, may
+// take the owner reserve at a full owner level (S4a); agent task_start
+// (workers delegate as the owner, R7) passes the narrow belt and never
+// spends the reserve. It returns the class to mint and the decision's
+// reserve_converted events.
+func (s *Service) taskStartAdmitTx(ctx context.Context, tx pgx.Tx, actor Actor, p *Project, taskID string) (string, []Event, error) {
 	origin := admitOriginHumanTaskStart
 	if actor.Surface == SurfaceAgent || actor.Surface == SurfaceAgentManager {
 		origin = admitOriginAgentTaskStart
@@ -1187,44 +1230,46 @@ func (s *Service) taskStartAdmitTx(ctx context.Context, tx pgx.Tx, actor Actor, 
 	phys := physicalVerdict{} // the pre-flight already consulted spawn admission and suspension
 	dec, err := s.admitTx(ctx, tx, admitRequest{
 		Owner: p.UserID, ProjectID: p.ID, Class: ClaimAdmitted, Origin: origin,
-		Lock: admitLockHTTP, Physical: &phys,
+		Lock: admitLockHTTP, Physical: &phys, Reserve: s.reserveFor(ctx, actor),
 	})
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	if dec.Allow {
-		return nil
+		return dec.Class, dec.Converted, nil
 	}
 	if dec.Level == levelFairShare {
-		return &GuardError{Code: GuardConcurrency, Detail: "fair_share: " + dec.Detail + " — the task stays ready; the drive serves the starved sibling first"}
+		return "", nil, &GuardError{Code: GuardConcurrency, Detail: "fair_share: " + dec.Detail + " — the task stays ready; the drive serves the starved sibling first"}
 	}
-	return &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (" + dec.Level + ": " + dec.Detail + ") — the task stays ready; retry when a claim completes"}
+	return "", nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (" + dec.Level + ": " + dec.Detail + ") — the task stays ready; retry when a claim completes"}
 }
 
 // pendingExitAdmitTx is M3 under the flat policy: a re-admission through
 // every count cap (now including the owner level) and the physical
 // gates; at a full fleet it evicts inline. allow=false is the graceful
-// degrade (the flag clears, the row parks ready).
-func (s *Service) pendingExitAdmitTx(ctx context.Context, tx pgx.Tx, cur *Task, n *nudge) (bool, error) {
+// degrade (the flag clears, the row parks ready). When a human acted
+// (the REST surface) under `hierarchical`, a full owner level yields to
+// the owner reserve (S4a). class is the class the re-claim mints.
+func (s *Service) pendingExitAdmitTx(ctx context.Context, tx pgx.Tx, actor Actor, cur *Task, n *nudge) (allow bool, class string, err error) {
 	owner, ws, err := ownerOfProject(ctx, txQ{tx}, cur.ProjectID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	phys := s.physicalFor(ctx, ws, cur.ProjectID, cur.ID)
 	dec, err := s.admitTx(ctx, tx, admitRequest{
 		Owner: owner, ProjectID: cur.ProjectID, Class: ClaimAdmitted, Origin: admitOriginPendingExit,
-		Lock: admitLockHTTP, Physical: &phys,
+		Lock: admitLockHTTP, Physical: &phys, Reserve: s.reserveFor(ctx, actor),
 	})
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !dec.Allow {
 		slog.WarnContext(ctx, "board: pending resume re-claim deferred — admission denied (the row parks ready; the drive re-claims when a seat frees)",
 			"task_id", cur.ID, "project_id", cur.ProjectID, "binding_level", dec.Level, "detail", dec.Detail)
-		return false, nil
+		return false, "", nil
 	}
 	n.carryEviction(dec)
-	return true, nil
+	return true, dec.Class, nil
 }
 
 // retractionAdmitTx is M8 under the flat policy: count caps only (no
@@ -1286,6 +1331,7 @@ func (s *Service) recordCouplingResumeTx(ctx context.Context, tx pgx.Tx, project
 // carryEviction moves an inline eviction's audit event and post-commit
 // effects onto the caller's nudge.
 func (n *nudge) carryEviction(dec admitDecision) {
+	n.events = append(n.events, dec.Converted...)
 	if dec.Evicted.id == "" {
 		return
 	}

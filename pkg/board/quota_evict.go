@@ -258,7 +258,7 @@ const seatHolderVictimSQL = `
 	  AND t.claim_admission IS DISTINCT FROM 'queued'
 	  AND NOT t.paused AND NOT p.paused AND e.status <> 'paused'
 	  AND COALESCE(t.assignee_session,'') <> ''
-	ORDER BY (t.claim_admission = 'reserve')::int ASC, (t.pending_input)::int ASC, t.stage_entered_at ASC
+	ORDER BY (t.claim_admission IS NOT DISTINCT FROM 'reserve')::int ASC, (t.pending_input)::int ASC, t.stage_entered_at ASC
 	FOR UPDATE OF t SKIP LOCKED
 	LIMIT 1`
 

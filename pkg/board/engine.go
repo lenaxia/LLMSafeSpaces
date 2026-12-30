@@ -234,7 +234,14 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if s.workspaceSuspended(ctx, p.TargetWorkspaceID) {
 		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is suspended — claims and dispatches resume when the workspace does (the freeze holds existing claims; no attempts burn)"}
 	}
-	if _, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capDetail != "" {
+	cs := s.concurrencyFor(ctx, p)
+	if flat && s.reserveFor(ctx, actor) > 0 {
+		// design 0082 S4a: a human's task_start may take the owner
+		// reserve at a full owner level — the owner cap is decided under
+		// the owner lock by Admit, not by this unlocked pre-flight.
+		cs.UserAtCap = false
+	}
+	if _, capDetail := concurrencyWaiting(cs, s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capDetail != "" {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (" + capDetail + ") — the task stays ready; retry when a claim completes"}
 	}
 	// The race-window fault seam (the slot-gate live pins): a pause
@@ -255,8 +262,10 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// owner/instance caps re-checked atomically with the mint (§1.3.2),
 	// and agent task_start through the narrow fairness belt. Lock order
 	// owner → workspace → rows.
+	class := ClaimAdmitted
+	var converted []Event
 	if flat {
-		if err := s.taskStartAdmitTx(ctx, tx, actor, p, t.ID); err != nil {
+		if class, converted, err = s.taskStartAdmitTx(ctx, tx, actor, p, t.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -394,7 +403,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err := tx.QueryRow(ctx, `
 		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
 			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-			claim_admission='admitted', admission_queued_at=NULL,
+			claim_admission=$3, admission_queued_at=NULL,
 			lease_expires_at=now()+make_interval(secs=>$2::float8),
 			last_progress_at=now(), attempts=attempts+1,
 			claim_incremented_attempts=true,
@@ -409,7 +418,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
 		          t.lease_expires_at, t.attempts`,
-		t.ID, s.cfg.LeaseDuration.Seconds()).
+		t.ID, s.cfg.LeaseDuration.Seconds(), class).
 		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
@@ -437,12 +446,16 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if evtID == "" {
 		evtID = engineEventID("task_start", t.ID, attemptsDone)
 	}
+	startPayload := map[string]any{"task_id": t.ID, "attempts": attemptsDone}
+	if class == ClaimReserve {
+		startPayload["claim_admission"] = ClaimReserve
+	}
 	evt, err := recordEventTx(ctx, tx, p.ID, evtID, "task_start", "task", t.ID,
-		actor, map[string]any{"task_id": t.ID, "attempts": attemptsDone})
+		actor, startPayload)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+	if err := s.commitPublishing(ctx, tx, append(converted, evt)...); err != nil {
 		return nil, err
 	}
 	s.spawnAfter(ctx, &c)

@@ -504,8 +504,9 @@ type HealthProjectSlots struct {
 	// many; the gated claims (in_use - verdict_bounces) never do.
 	VerdictBounces int `json:"verdict_bounces"`
 	// AdmittedInUse / ContinuationInUse split in_use by seat class under
-	// the flat admission policy (design 0082 §4.2; the continuation is the
-	// coupling resume, M7); omitted under legacy.
+	// the flat admission policy (design 0082 §4.2; admitted counts the
+	// owner reserve's seats too, S4a; the continuation is the coupling
+	// resume, M7); omitted under legacy.
 	AdmittedInUse     int `json:"admitted_in_use,omitempty"`
 	ContinuationInUse int `json:"continuation_in_use,omitempty"`
 }

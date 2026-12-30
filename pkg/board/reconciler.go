@@ -312,6 +312,13 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.QuotaEvictions = evicted
 
+	// --- design 0082 S4a: the owner reserve's conversion sweep arm — a
+	// reserve seat converts to admitted once its owner is below the cap,
+	// even when no admission runs (admitctl_reserve.go). ---
+	if _, err := s.rcReserveConversions(ctx); err != nil {
+		return res, err
+	}
+
 	// --- the lease→session→claim-token chain reconcile (the 2026-12-15
 	// dispatch-starvation fix) --------------------------------------------
 	// A live claim whose owning session shows NO live-process evidence
