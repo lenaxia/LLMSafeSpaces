@@ -22,9 +22,14 @@ package server
 // The pool is the shape production ran before #2537: ONE pool shared by
 // the HTTP handlers' service and the reconciler, at pgxpool's default
 // floor (max(4, NumCPU) = 4 on a 4-vCPU host — below the 8-wide nudge
-// fan-out). The route inventory is read from the router itself, so a
-// board route added later is covered (or fails the test for lacking a
-// request template) automatically.
+// fan-out). Every board surface the API serves rides that pool: the
+// /api/v1/me/* REST projection, the pod-identity agent/MCP seam at
+// /internal/v1/automation/board/* (the routes every live worker hits
+// during a mass lapse), and the controller's board-pending poll. The
+// route inventory is read from the router itself and selected by
+// HANDLER, not by path, so a board route added later — under any
+// prefix — is covered (or fails the test for lacking a request
+// template) automatically.
 //
 // Three victim shapes, one per pod-loss posture the sweep can see:
 //   - sessions_gone: the workspace's presence channel is fresh (agentd
@@ -55,11 +60,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	authv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 	apilogger "github.com/lenaxia/llmsafespaces/api/internal/logger"
 	imocks "github.com/lenaxia/llmsafespaces/api/internal/mocks"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 const (
@@ -77,6 +87,10 @@ const (
 	// massLapseMinRounds: full route rounds that must complete while
 	// the sweeps run.
 	massLapseMinRounds = 2
+	// massLapseNamespace / massLapseInternalToken: the pod-identity and
+	// internal-secret credentials the agent seam and board-pending see.
+	massLapseNamespace     = "default"
+	massLapseInternalToken = "mass-lapse-internal"
 )
 
 // massLapseNudger counts deliveries (the sweep's evidence it actually
@@ -112,6 +126,8 @@ type massLapseShape struct {
 }
 
 func TestIntegrationBoardMassLapseChaos(t *testing.T) {
+	// board-pending's shared-secret gate (fails closed when unset).
+	t.Setenv("LLMSAFESPACES_INTERNAL_TOKEN", massLapseInternalToken)
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
@@ -244,11 +260,13 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 		opts = append(opts, board.WithLivenessSource(sh.liveness))
 	}
 	recon := board.NewReconciler(pool, cfg, opts...)
-	r := newMassLapseRouter(t, board.NewService(pool, cfg))
-	routes := massLapseBoardRoutes(r)
-	require.NotEmpty(t, routes)
-
+	// The bystander workspace is the pod identity the agent seam
+	// authenticates as: every probe's writes land on its fixtures.
 	bystanderWS := seedMassLapseWorkspace(t, seedPool, "bystander")
+	r := newMassLapseRouter(t, pool, board.NewService(pool, cfg), bystanderWS)
+	routes, err := massLapseBoardRoutes(r)
+	require.NoError(t, err)
+
 	// round may run on the prober goroutine: it returns errors instead
 	// of calling require (FailNow is only legal on the test goroutine).
 	round := func(collect func(rt gin.RouteInfo, code int, took time.Duration, answered bool)) error {
@@ -281,6 +299,12 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 		}
 	}))
 	require.Empty(t, quietSlow, "quiet baseline: these routes did not answer within %s with no load at all", massLapseRouteBound)
+	baselineKeys := make([]string, 0, len(baseline5xx))
+	for k := range baseline5xx {
+		baselineKeys = append(baselineKeys, k)
+	}
+	sort.Strings(baselineKeys)
+	t.Logf("%s: %d board routes probed; quiet-baseline 5xx (timing still asserted): %v", sh.name, len(routes), baselineKeys)
 
 	// --- chaos: repeated sweeps of 8 simultaneous lapses ----------------
 	var (
@@ -368,16 +392,47 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	}
 }
 
-// massLapseBoardRoutes is the board REST inventory, read from the
-// production route table.
-func massLapseBoardRoutes(r *gin.Engine) []gin.RouteInfo {
+// massLapseBoardHandlers are the handler families that serve the board:
+// a route is selected by its HANDLER (gin's RouteInfo.Handler names the
+// bound method), never by path prefix, so a board route registered
+// under any prefix is probed without editing this list.
+var massLapseBoardHandlers = []string{
+	"handlers.(*BoardHandler).",                // the /api/v1/me/* REST projection
+	"handlers.(*PodAutomationHandler).Board",   // the agent/MCP seam (/internal/v1/automation/board/*)
+	"handlers.(*InternalBoardPendingHandler).", // the controller's idle-suspend veto poll
+}
+
+// massLapseBoardRoutes is the board route inventory, read from the
+// production route table. Every board handler family must contribute,
+// and a route whose PATH says board but whose handler is not in a
+// selected family fails the test (a new board handler type must be
+// added to massLapseBoardHandlers, not silently skipped).
+func massLapseBoardRoutes(r *gin.Engine) ([]gin.RouteInfo, error) {
 	var out []gin.RouteInfo
+	perFamily := make([]int, len(massLapseBoardHandlers))
+	var unselected []string
 	for _, rt := range r.Routes() {
-		for _, pre := range []string{"/api/v1/me/projects", "/api/v1/me/board/", "/api/v1/me/epics/", "/api/v1/me/tasks/"} {
-			if rt.Path == pre || strings.HasPrefix(rt.Path, pre) {
-				out = append(out, rt)
+		selected := false
+		for i, fam := range massLapseBoardHandlers {
+			if strings.Contains(rt.Handler, fam) {
+				perFamily[i]++
+				selected = true
 				break
 			}
+		}
+		switch {
+		case selected:
+			out = append(out, rt)
+		case strings.Contains(strings.ToLower(rt.Path), "board"):
+			unselected = append(unselected, fmt.Sprintf("%s %s (%s)", rt.Method, rt.Path, rt.Handler))
+		}
+	}
+	if len(unselected) > 0 {
+		return nil, fmt.Errorf("board-path routes served by a handler outside massLapseBoardHandlers: %v", unselected)
+	}
+	for i, n := range perFamily {
+		if n == 0 {
+			return nil, fmt.Errorf("no route registered for board handler family %q: the mass-lapse router is not wiring it", massLapseBoardHandlers[i])
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -397,41 +452,57 @@ func massLapseBoardRoutes(r *gin.Engine) []gin.RouteInfo {
 		}
 		return out[i].Method+out[i].Path < out[j].Method+out[j].Path
 	})
-	return out
+	return out, nil
 }
 
-type massLapseFixture struct{ project, epic, task, task2 string }
+type massLapseFixture struct{ workspace, project, epic, task, task2 string }
 
 // massLapseRequest renders one route against the round's fixtures.
 // Every path parameter must have a template, so a new board route with
-// a new parameter fails here instead of going unprobed.
+// a new parameter fails here instead of going unprobed. An :id binds by
+// the collection segment before it (projects/epics/tasks), on every
+// prefix.
 func massLapseRequest(rt gin.RouteInfo, fx massLapseFixture) (method, path, body string, err error) {
 	segs := strings.Split(rt.Path, "/")
 	for i, s := range segs {
 		if !strings.HasPrefix(s, ":") {
 			continue
 		}
+		prev := ""
+		if i > 0 {
+			prev = segs[i-1]
+		}
 		switch {
-		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/projects/"):
+		case s == ":id" && prev == "projects":
 			segs[i] = fx.project
-		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/epics/"):
+		case s == ":id" && prev == "epics":
 			segs[i] = fx.epic
-		case s == ":id" && strings.HasPrefix(rt.Path, "/api/v1/me/tasks/"):
+		case s == ":id" && prev == "tasks":
 			segs[i] = fx.task
 		case s == ":dependsOnId":
 			segs[i] = fx.task2
 		case s == ":subId":
 			segs[i] = uuid.New().String()
+		case s == ":workspaceID" && prev == "workspaces":
+			segs[i] = fx.workspace
 		default:
 			return "", "", "", fmt.Errorf("board route %s %s has path parameter %s with no request template in massLapseRequest", rt.Method, rt.Path, s)
 		}
 	}
 	path = strings.Join(segs, "/")
+	var q []string
+	if rt.Method == http.MethodGet && strings.HasSuffix(path, "/search") {
+		q = append(q, "q=probe")
+	}
+	if strings.Contains(rt.Handler, "(*PodAutomationHandler).") {
+		// The agent seam resolves the pod's workspace from the query
+		// (resolve: query first, then body) and binds it to the SA.
+		q = append(q, "workspaceID="+fx.workspace)
+	}
+	if len(q) > 0 {
+		path += "?" + strings.Join(q, "&")
+	}
 	switch rt.Method {
-	case http.MethodGet:
-		if strings.HasSuffix(path, "/search") {
-			path += "?q=probe"
-		}
 	case http.MethodPost, http.MethodPut, http.MethodPatch:
 		body = `{}`
 	}
@@ -441,12 +512,16 @@ func massLapseRequest(rt gin.RouteInfo, fx massLapseFixture) (method, path, body
 // massLapseCall serves one request with the bound. A request that has
 // not answered by the bound is reported unanswered; the handler is
 // still given 10s (its context deadline) to unwind before the test
-// moves on, so one hang does not pile up goroutines on the pool.
+// moves on, so one hang does not pile up goroutines on the pool. Every
+// request carries all three credentials: the user bearer (the /me
+// stub auth), the same bearer as the pod SA token (the stubbed
+// TokenReview), and the internal shared secret (board-pending).
 func massLapseCall(r *gin.Engine, method, path, body string) (int, time.Duration, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+massLapseUser)
+	req.Header.Set("X-Internal-Token", massLapseInternalToken)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -464,7 +539,25 @@ func massLapseCall(r *gin.Engine, method, path, body string) (int, time.Duration
 	}
 }
 
-func newMassLapseRouter(t *testing.T, svc *board.Service) *gin.Engine {
+// massLapseWorkspaceLookup is the agent seam's workspace → owner
+// consult: the bystander workspace belongs to the test user.
+type massLapseWorkspaceLookup struct{ ws string }
+
+func (l massLapseWorkspaceLookup) GetWorkspace(_ context.Context, id string) (*types.WorkspaceMetadata, error) {
+	if id != l.ws {
+		return nil, nil
+	}
+	return &types.WorkspaceMetadata{ID: id, UserID: massLapseUser}, nil
+}
+
+// newMassLapseRouter is the production router with every board handler
+// family wired the way app.go wires it, over the ONE constrained pool:
+// the REST projection, the pod-identity automation seam (board service,
+// presence, generation and subscription stores — app.go's
+// SetBoardService block), and board-pending. Only the identity tiers
+// are stubbed: the user JWT and the pod's TokenReview (answered as the
+// bystander workspace's service account).
+func newMassLapseRouter(t *testing.T, pool *pgxpool.Pool, svc *board.Service, podWS string) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
@@ -485,7 +578,32 @@ func newMassLapseRouter(t *testing.T, svc *board.Service) *gin.Engine {
 	}))
 	auth.On("GetUserID", mock.Anything).Maybe().Return(massLapseUser)
 	s := &mockServices{auth: auth, metrics: met}
-	return NewRouter(s, log, nil, RouterConfig{BoardHandler: handlers.NewBoardHandler(svc)})
+
+	subs := board.NewSubscriptionStore(pool)
+	rest := handlers.NewBoardHandler(svc)
+	rest.SetBoardSubscriptions(subs, pool)
+
+	cs := k8sfake.NewSimpleClientset()
+	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		tr := action.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview)
+		tr.Status = authv1.TokenReviewStatus{
+			Authenticated: true,
+			User:          authv1.UserInfo{Username: "system:serviceaccount:" + massLapseNamespace + ":workspace-" + podWS},
+		}
+		return true, tr, nil
+	})
+	pod := handlers.NewPodAutomationHandlerFromClientset(cs, massLapseWorkspaceLookup{ws: podWS}, nil, nil, massLapseNamespace)
+	pod.SetLogger(log)
+	pod.SetBoardService(svc)
+	pod.SetPresenceStore(board.NewPresenceStore(pool))
+	pod.SetGenerationStore(board.NewGenerationStore(pool))
+	pod.SetBoardSubscriptions(subs, pool)
+
+	return NewRouter(s, log, nil, RouterConfig{
+		BoardHandler:                rest,
+		PodAutomationHandler:        pod,
+		InternalBoardPendingHandler: handlers.NewInternalBoardPendingHandler(svc),
+	})
 }
 
 func resetMassLapseTables(t *testing.T, pool *pgxpool.Pool) {
@@ -546,7 +664,7 @@ func seedMassLapseBystander(svc *board.Service, pool *pgxpool.Pool, owner board.
 	if _, err := pool.Exec(ctx, `UPDATE epics SET status=$1 WHERE id=$2`, board.EpicActive, e.ID); err != nil {
 		return massLapseFixture{}, err
 	}
-	fx := massLapseFixture{project: p.ID, epic: e.ID}
+	fx := massLapseFixture{workspace: ws, project: p.ID, epic: e.ID}
 	for i, dst := range []*string{&fx.task, &fx.task2} {
 		tk, err := svc.CreateTask(ctx, owner, e.ID, "", board.TaskInput{Title: fmt.Sprintf("bystander-%d", i), Description: "bystander", Tags: []string{},
 			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
