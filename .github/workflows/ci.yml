@@ -596,7 +596,7 @@ jobs:
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictBounce_|TestVerdictApprove_|TestVerdictRefusal_|TestPin_ReapFreshHeartbeat_|TestPin_ClaimReaped_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictBounce_|TestVerdictApprove_|TestVerdictRefusal_|TestReviewerEventWait_|TestPin_ReapFreshHeartbeat_|TestPin_ClaimReaped_)' ./pkg/board/
 
       - name: The #2535 pool-deadlock pins (TestNudgePoolDeadlockSuite — ladder-nudge, quiet-wake and rc1 busy-belt double-acquire over a 1–3 conn board pool)
         # test-audit S2: the born-red #2535 suite was path-gated to

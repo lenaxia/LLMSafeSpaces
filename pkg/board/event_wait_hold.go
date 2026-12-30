@@ -74,6 +74,30 @@ package board
 // (stage.go), and the next lapse after a clear takes the ordinary
 // ladder.
 //
+// THE REVIEWER'S EVENT-WAIT (tsk-tonal-sitar-generates, 2026-12-30). A
+// reviewer on an in_review claim may declare board_wait{waitOn:event}
+// too (wait.go) — waiting on the PR's CI is the designed case; before
+// this the verb refused outside in_progress and every idle reviewer was
+// reaped 5 minutes after its claim clock, striking the story to the
+// attempts cap. The arms, in_review side:
+//
+//   - the persona lapse pass (reconciler.go rc1PersonaClaims) holds an
+//     active wait (holdReviewerEventWait — renew in place, one
+//     event_wait_hold row per lapse, stage=in_review in the payload);
+//   - the resume reconcile's event-wait predicate is stage-agnostic (it
+//     already scanned in_review): held while the reviewer's session
+//     exists, reaped once it is gone; the phantom reap is unchanged;
+//   - the ladder, wedge, stuck_turn, session-hung, generation-health
+//     and presence-watchdog arms are in_progress-only: an in_review row
+//     never reaches them, waiting or not;
+//   - the bound: past EventWaitMax the lapse pass RELEASES the reviewer
+//     claim (reviewerWaitExpiredTx — never the owner question, whose
+//     exits would move the story without a verdict);
+//   - the exit: the reviewer's verdict clears the wait on every outcome
+//     (verdict.go clearVerdictWaitTx — the applied transition clears the
+//     columns, a refused verdict clears them explicitly so the answered
+//     claim is released strike-free instead of held).
+//
 // COMPOSITION WITH THE #2573 PRESSURE HOLD (pressure_hold.go). The
 // pressure hold runs first: a pressured victim is renewed there and
 // never reaches this arm (both are renew-in-place, so the order only
@@ -263,4 +287,131 @@ func (s *Service) applyEventWaitHold(ctx context.Context, tx pgx.Tx, victims []v
 		victims = append(victims[:i], victims[i+1:]...)
 	}
 	return victims, pending, out, applied, nil
+}
+
+// reviewLapseVictim is one rc1PersonaClaims lapse-pass row: an in_review
+// claim (the reviewer persona's) whose lease expired, with the typed
+// event-wait facts (tsk-tonal-sitar-generates — the victim struct's
+// wait fields, same scan semantics).
+type reviewLapseVictim struct {
+	id, project, episode string
+	failures             int32
+	shortID, assignee    string
+	ws                   string
+	kind                 string
+	eventWait            bool
+	waitReason           string
+	waitCondition        string
+	waitSince            *time.Time
+	waitExpired          bool
+}
+
+// holdReviewerEventWait is the in_review twin of applyEventWaitHold's
+// held arm (tsk-tonal-sitar-generates): a REVIEWER that declared
+// board_wait{waitOn:event} (ci_green on the PR under review) ends its
+// turn by design, so its lapsed persona lease is renewed in place — no
+// #1813 accounting, no reclaim, no re-armed replacement reviewer — one
+// audit row per lapse. The write re-checks the wait and the lapse (the
+// lapse scan is unlocked): a verdict between scan and write (the
+// transition, or the refused-verdict clear) yields 0 rows — converged
+// by it. Returns whether the hold landed.
+func (s *Service) holdReviewerEventWait(ctx context.Context, v reviewLapseVictim) (bool, error) {
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
+			nudge_id=NULL, nudged_at=NULL, busy_renews=0, no_advance_renews=0, updated_at=now()
+		WHERE id=$1 AND stage='in_review' AND wait_on='event' AND claim_token IS NOT NULL
+		  AND lease_expires_at < now()`, v.id, s.cfg.LeaseDuration.Seconds())
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	var since string
+	if v.waitSince != nil {
+		since = v.waitSince.UTC().Format(time.RFC3339)
+	}
+	evt, err := recordEventTx(ctx, tx, v.project,
+		fmt.Sprintf("reconciler:eventwaithold:%s:%s", v.id, v.episode),
+		ActionEventWaitHold, "task", v.id, Actor{Kind: ActorSystem, Surface: SurfaceReconciler}, map[string]any{
+			"task_id":     v.id,
+			"stage":       StageInReview,
+			"source":      RenewSourceEventWait,
+			"condition":   v.waitCondition,
+			"wait_reason": v.waitReason,
+			"since":       since,
+			"max_wait":    s.cfg.eventWaitMaxOrDefault().String(),
+		})
+	if err != nil {
+		return false, err
+	}
+	var pending []Event
+	if evt.ID != "" {
+		pending = append(pending, evt)
+	}
+	if err := s.commitPublishing(ctx, tx, pending...); err != nil {
+		return false, err
+	}
+	eventWaitHolds.WithLabelValues("held").Inc()
+	leaseRenewalsBySource.WithLabelValues(RenewSourceEventWait).Inc()
+	s.emitLease(ctx, LeaseEvent{
+		Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
+		Assignee: v.assignee, Source: RenewSourceEventWait, FailureCount: v.failures,
+	})
+	return true, nil
+}
+
+// reviewerWaitExpiredTx audits the in_review bound's terminus inside the
+// persona lapse's own transaction (tsk-tonal-sitar-generates). Past
+// EventWaitMax a reviewer's wait is NOT escalated to the owner question
+// the implementer arm raises: the flag's exits on an in_review row land
+// in_progress (the re-claim exit) or backlog — either would move the
+// story without a verdict. The reviewer is a replaceable persona and the
+// review is re-doable, so the expired wait RELEASES the claim through
+// the ordinary persona lapse (its UPDATE clears wait_on; the #1813
+// accounting and the re-arm's fresh reviewer are unchanged — the next
+// reviewer re-checks the condition). No-op unless the victim carried an
+// expired event-wait.
+func (s *Service) reviewerWaitExpiredTx(ctx context.Context, tx pgx.Tx, v reviewLapseVictim) ([]Event, error) {
+	if !v.eventWait || !v.waitExpired {
+		return nil, nil
+	}
+	bound := s.cfg.eventWaitMaxOrDefault()
+	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
+	var since string
+	var age *time.Duration
+	if v.waitSince != nil {
+		since = v.waitSince.UTC().Format(time.RFC3339)
+		d := time.Since(*v.waitSince)
+		age = &d
+	}
+	if _, err := recordEventTx(ctx, tx, v.project,
+		fmt.Sprintf("reconciler:waitcleared:%s:%s", v.id, v.episode), "wait_cleared",
+		"task", v.id, sys, map[string]any{"task_id": v.id, "cleared": "wait_expired", "stage": StageInReview}); err != nil {
+		return nil, err
+	}
+	evt, err := recordEventTx(ctx, tx, v.project,
+		fmt.Sprintf("reconciler:waitexpired:%s:%s", v.id, v.episode),
+		ActionWaitExpiredEscalation, "task", v.id, sys, map[string]any{
+			"task_id":     v.id,
+			"stage":       StageInReview,
+			"outcome":     "released",
+			"wait_reason": composeEventWaitExpiredReason(v.waitReason, v.waitCondition, age, bound),
+			"condition":   v.waitCondition,
+			"since":       since,
+			"max_wait":    bound.String(),
+		})
+	if err != nil {
+		return nil, err
+	}
+	eventWaitHolds.WithLabelValues("expired").Inc()
+	if evt.ID == "" {
+		return nil, nil
+	}
+	return []Event{evt}, nil
 }
