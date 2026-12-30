@@ -369,7 +369,7 @@ func TestTranslatePreservesInputRequestPayload(t *testing.T) {
 // Register(workspace, harness) would EnsureSessionRegister → INSERT a ghost
 // row for the just-deleted session, and the `deleted` clear would carry a
 // freshly-minted phrase the frontend does not recognize. The READ-ONLY twin
-// (translateSessionIDToPhraseNoMint) consults only the surviving LRU —
+// (translateSessionIDToKnownPhrase with no known phrase) consults only the surviving LRU —
 // DeleteSession does not evict it — so the clear matches the busy flip's
 // phrase key WITHOUT minting. This pin asserts: the clear is phrase-keyed
 // (joins the busy flip), AND Register was never called (no ghost row).
@@ -395,7 +395,7 @@ func TestDeleteClearIsPhraseKeyedWithoutMint(t *testing.T) {
 		SessionID: harnessID,
 		Status:    "deleted",
 	}
-	h.translateSessionIDToPhraseNoMint("ws-1", &evt)
+	h.translateSessionIDToKnownPhrase("ws-1", &evt, "")
 
 	// THE JOIN: the clear is keyed by the phrase so it clears the
 	// phrase-keyed busy flip (the delete half of the stuck-busy).
@@ -546,7 +546,7 @@ func TestLifecycleClearCallSitesArePhraseKeyed(t *testing.T) {
 		got := make(chan apitypes.WorkspaceSSEEvent, 1)
 		go func() { got <- <-sub.Ch }()
 
-		h.removeActiveSessionEvents(context.Background(), "ws-1", harnessID)
+		h.removeActiveSessionEvents(context.Background(), "ws-1", harnessID, "")
 
 		select {
 		case evt := <-got:

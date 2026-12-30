@@ -19,19 +19,25 @@ package sessionstate
 //     suspended_ask wins over mid_turn (the ask suspends a live turn);
 //     the #2127 ask surfaces through the pendingCoupling fed by the
 //     suspended_ask publication.
-//   - reaction_seq: per-session monotonic TOOL-part events (#2130's
-//     reaction class). Incremented ONLY at the harness-event boundary
-//     (applyHarnessEventLocked) — assistant TEXT claiming tool results
-//     (#2133's fabricated class) emits no TOOL part and moves nothing;
-//     store-derived and synthetic events never feed the ordinal.
-//   - turn_seq: per-session monotonic turn count (busy-to-idle edges).
+//   - reaction_seq: per-session monotonic ordinal over TOOL-part events
+//     (#2130's reaction class). Stepped ONLY at the harness-event
+//     boundary (applyHarnessEventLocked) — assistant TEXT claiming tool
+//     results (#2133's fabricated class) emits no TOOL part and moves
+//     nothing; store-derived and synthetic events never feed the
+//     ordinal. Timestamp-based, Lamport rule (presence_ordinal.go):
+//     every step is new = max(prev+1, event_ts_ms) — strictly
+//     increasing on new activity, never a total.
+//   - turn_seq: per-session monotonic ordinal over turn ends (busy-to-idle
+//     edges), the same Lamport rule over the edge's clock.
 //   - ask_episodes: COMPLETED ask-resolution cycles (§3.3 F2) — the
 //     deny bound's resolutions count here; the engine escalates origin
 //     ask_loop at AskEpisodeCap.
 //   - The boot rule (§3.4): a reseeded session publishes UNKNOWN until
-//     its ordinals re-derive from the durable harness event table
-//     (PresenceRederiver — the optional StoreReader extension); never a
-//     false idle/dead without evidence.
+//     its ordinals re-derive from the harness store's newest ≤10
+//     messages (PresenceTailReader — the optional StoreReader
+//     extension; one page, never the history); never a false idle/dead
+//     without evidence, and never a permanent unknown (the failed-read
+//     bound degrades to the fold's store-attested state).
 
 import (
 	"context"
@@ -124,16 +130,6 @@ type PresenceSink interface {
 	PublishChannel(ctx context.Context, sessionsPublished int) error
 }
 
-// PresenceRederiver is the optional StoreReader extension the boot
-// re-derivation consults (§3.4): the DURABLE harness event table's own
-// counts for one session — TOOL-part events and assistant messages (the
-// turn boundary proxy). Implementations must bound the read (page
-// budgets) and error on an unproven count (a truncated read re-derives
-// NOTHING — the row stays unknown, the honest state; never a floor).
-type PresenceRederiver interface {
-	SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error)
-}
-
 // presenceDeadRow is one queued reap publication (§8.3).
 type presenceDeadRow struct {
 	sessionID string
@@ -169,12 +165,12 @@ func (a *Authority) accountPresenceEventLocked(evt *abiv1.Event, sid string) {
 		// never a false one).
 		rec.turnParts++
 		if evt.GetPart().GetType() == abiv1.PartType_PART_TYPE_TOOL {
-			rec.reactionSeq++
+			rec.reactionSeq = lamportOrdinal(rec.reactionSeq, presenceEventMs(evt, now))
 		}
 	case abiv1.EventType_EVENT_TYPE_PART_DELTA,
 		abiv1.EventType_EVENT_TYPE_PART_END:
 		if evt.GetPart().GetType() == abiv1.PartType_PART_TYPE_TOOL {
-			rec.reactionSeq++
+			rec.reactionSeq = lamportOrdinal(rec.reactionSeq, presenceEventMs(evt, now))
 		}
 	case abiv1.EventType_EVENT_TYPE_ERROR:
 		// The provider-failure clock: the error's message rides verbatim
@@ -186,12 +182,25 @@ func (a *Authority) accountPresenceEventLocked(evt *abiv1.Event, sid string) {
 	}
 }
 
+// presenceEventMs is a live event's ordinal clock: the event's own
+// timestamp when the harness stamped one, else the fold's receipt clock
+// (epoch ms). Either feeds the Lamport rule — a skewed clock can lift
+// the ordinal early, never stall or lower it.
+func presenceEventMs(evt *abiv1.Event, now time.Time) int64 {
+	if ts := evt.GetTimestamp(); ts != nil {
+		if ms, ok := TimeToStoreMs(ts.AsTime()); ok {
+			return ms
+		}
+	}
+	return now.UnixMilli()
+}
+
 // accountPresenceLocked is the fold's transition detector: ONE call at
 // the end of every applied event (applyContractLocked — harness,
 // store-derived, and synthetic alike; the state derivation is a
 // projection over the fold, not over provenance). Edges:
 //   - busy false→true: a turn started (turn_started_at anchors busySince).
-//   - busy true→false: a turn ended (turn_seq++).
+//   - busy true→false: a turn ended (turn_seq steps — the Lamport rule).
 //   - ask-open false→true: an ask episode opened (askSince anchors).
 //   - ask-open true→false: an ask episode CLOSED — ask_episodes++
 //     (the F2 cycle count; the deny bound's resolutions land here too,
@@ -203,7 +212,7 @@ func (a *Authority) accountPresenceEventLocked(evt *abiv1.Event, sid string) {
 func (a *Authority) accountPresenceLocked(sid string, rec *sessionRecord) {
 	now := a.presenceClock()
 	if !rec.busy && rec.presenceBusyLast {
-		rec.turnSeq++
+		rec.turnSeq = lamportOrdinal(rec.turnSeq, now.UnixMilli())
 	}
 	if rec.busy && !rec.presenceBusyLast {
 		// A turn started: the breaker's per-turn accounting resets here

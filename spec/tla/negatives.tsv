@@ -21,6 +21,9 @@ NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
 NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_NoRecoveryCap             WorkspaceLifecycle   RecoveryBounded
 NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
@@ -29,3 +32,6 @@ NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
 NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
 NEG_ResumeNeverProvisions     WorkspaceLifecycle   ResumeSucceeds
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError
