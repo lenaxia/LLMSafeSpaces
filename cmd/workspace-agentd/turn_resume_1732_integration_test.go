@@ -40,13 +40,26 @@ import (
 	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
 
+// test1732Budget bounds each #1732 row end to end: every HTTP call the
+// test makes rides a context with this deadline, so a regression fails
+// the row in about two minutes instead of hanging the package until
+// its -timeout (the 25m CI hang this replaced, PR #2666).
+const test1732Budget = 2 * time.Minute
+
 // cutProvider1732 serves three phases:
 //   - phase clean: full SSE turn (finish stop);
 //   - phase cut (armed): headers + one partial chunk, then the
 //     connection is hijack-closed mid-stream — no finish_reason, no
-//     [DONE] (the wire shape of an infra severance);
-//   - phase healed (after ≥1 cut served): clean turns again — the new
-//     router pod serving fresh generations.
+//     [DONE] (the wire shape of an infra severance). Every request in
+//     this phase is cut, including the binary's own internal retries of
+//     the severed turn (1.18.35 re-sends it once before ending the turn
+//     finish "unknown");
+//   - phase healed: the FIRST request carrying the auto-resume text
+//     disarms the cut and is served clean — the roll is over by the time
+//     the supervisor's re-prompt lands (the new router pod serving fresh
+//     generations). Healing on that request, not on a test-side timer,
+//     keeps the phase boundary deterministic: the resume can never be
+//     cut, and nothing the test does has to wait for the cut turn first.
 type cutProvider1732 struct {
 	cut     atomic.Bool
 	cuts    atomic.Int64
@@ -61,6 +74,9 @@ func (p *cutProvider1732) handler() http.HandlerFunc {
 		p.request = append(p.request, string(body))
 		p.mu.Unlock()
 
+		if strings.Contains(string(body), TurnResumeText) {
+			p.cut.Store(false) // the roll is over: new pod, healthy path
+		}
 		if p.cut.Load() {
 			p.cuts.Add(1)
 			// Hard mid-stream cut (the roll): partial token flow, then
@@ -106,6 +122,9 @@ func TestIntegration1732_RollClassifiedLossAutoResumes(t *testing.T) {
 		t.Skip("integration row: boots the real opencode binary")
 	}
 
+	testCtx, testCancel := context.WithTimeout(context.Background(), test1732Budget)
+	t.Cleanup(testCancel)
+
 	mockLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	mock := &cutProvider1732{}
@@ -147,10 +166,10 @@ func TestIntegration1732_RollClassifiedLossAutoResumes(t *testing.T) {
 	go tracker.subscribe(bgCtx, client)
 
 	// Session create through the real harness.
-	req, _ := http.NewRequest(http.MethodPost, base+"/session", strings.NewReader("{}"))
+	req, _ := http.NewRequestWithContext(testCtx, http.MethodPost, base+"/session", strings.NewReader("{}"))
 	req.SetBasicAuth("opencode", password)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 0}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	var sess struct {
 		ID string `json:"id"`
@@ -159,36 +178,40 @@ func TestIntegration1732_RollClassifiedLossAutoResumes(t *testing.T) {
 	_ = resp.Body.Close()
 	require.NotEmpty(t, sess.ID)
 
-	prompt := func(text string) {
-		body := fmt.Sprintf(`{"parts":[{"type":"text","text":%q}]}`, text)
-		preq, _ := http.NewRequest(http.MethodPost, base+"/session/"+sess.ID+"/message", strings.NewReader(body))
-		preq.SetBasicAuth("opencode", password)
-		preq.Header.Set("Content-Type", "application/json")
-		presp, perr := (&http.Client{Timeout: 0}).Do(preq)
-		require.NoError(t, perr)
-		_, _ = io.Copy(io.Discard, presp.Body)
-		_ = presp.Body.Close()
-	}
-
 	// THE ROLL: arm the cut, send a turn — the provider stream dies
 	// mid-generation (finish unknown, no session.error; wire-proven).
+	//
+	// The send runs in the background: V1's POST /session/:id/message
+	// answers only when the session loop goes idle, and the supervisor's
+	// re-prompt joins that same loop (it lands ~40ms after the cut
+	// turn's finish-unknown upsert), so the POST returns after the
+	// RESUMED turn, not the cut one. The original rig blocked on it and
+	// healed the provider only afterwards — the resume was cut forever
+	// and the POST never returned (PR #2666's 25m hang).
 	mock.cut.Store(true)
-	prompt("say something")
+	promptErr := make(chan error, 1)
+	go func() {
+		body := `{"parts":[{"type":"text","text":"say something"}]}`
+		preq, _ := http.NewRequestWithContext(testCtx, http.MethodPost, base+"/session/"+sess.ID+"/message", strings.NewReader(body))
+		preq.SetBasicAuth("opencode", password)
+		preq.Header.Set("Content-Type", "application/json")
+		presp, perr := http.DefaultClient.Do(preq)
+		if perr == nil {
+			_, _ = io.Copy(io.Discard, presp.Body)
+			_ = presp.Body.Close()
+		}
+		promptErr <- perr
+	}()
 
-	// The roll completes: heal the provider the moment the FIRST cut is
-	// served, so the supervisor's re-prompt lands on the healthy path
-	// (the new router pod serving fresh generations).
 	require.Eventually(t, func() bool { return mock.cuts.Load() >= 1 },
 		20*time.Second, 100*time.Millisecond, "the cut turn never reached the provider")
-	mock.cut.Store(false) // the roll is over: new pod, healthy path
 
 	// PIN 1 — the auto-resume fired: a provider request carrying the
 	// fixed resume text arrived, and it completed cleanly. Timing
-	// contract: the provider is healed (cut mode off) the moment the
-	// FIRST cut is served — the roll is over, so the supervisor's
-	// re-prompt lands on the healthy path; if the resumed turn were cut
-	// again, the budget's cooldown would hold it (the unit pins cover
-	// that arm).
+	// contract: the provider heals on the resume's own request (the
+	// roll is over by the time the supervisor re-prompts), so the
+	// resumed turn lands on the healthy path; if it were cut again, the
+	// budget's cooldown would hold it (the unit pins cover that arm).
 	var sawResume bool
 	require.Eventually(t, func() bool {
 		for _, b := range mock.requests() {
@@ -216,6 +239,15 @@ func TestIntegration1732_RollClassifiedLossAutoResumes(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, resumeRequests, "exactly one bounded auto-resume per interruption")
+
+	// The user's send settles with the session: the resumed turn ended
+	// the loop, so the POST answers.
+	select {
+	case perr := <-promptErr:
+		require.NoError(t, perr, "the interrupted turn's send must answer once the resumed turn completes")
+	case <-testCtx.Done():
+		t.Fatal("the interrupted turn's send never answered inside the row's budget")
+	}
 }
 
 // TestIntegration1732_UserAbortStillNeverResumes pins the
@@ -227,6 +259,9 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 		t.Skip("integration row: boots the real opencode binary")
 	}
 
+	testCtx, testCancel := context.WithTimeout(context.Background(), test1732Budget)
+	t.Cleanup(testCancel)
+
 	mockLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	mock := &cutProvider1732{}
@@ -235,6 +270,9 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 	mockSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // test rig
 		w.Header().Set("Connection", "close")
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		mock.mu.Lock()
+		mock.request = append(mock.request, string(body)) // the no-resume pin below reads these
+		mock.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
@@ -279,10 +317,10 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 	t.Cleanup(bgCancel)
 	go tracker.subscribe(bgCtx, client)
 
-	req, _ := http.NewRequest(http.MethodPost, base+"/session", strings.NewReader("{}"))
+	req, _ := http.NewRequestWithContext(testCtx, http.MethodPost, base+"/session", strings.NewReader("{}"))
 	req.SetBasicAuth("opencode", password)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 0}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	var sess struct {
 		ID string `json:"id"`
@@ -293,10 +331,10 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 	sendDone := make(chan struct{}, 1)
 	go func() {
 		body := `{"parts":[{"type":"text","text":"run the sleep tool"}]}`
-		preq, _ := http.NewRequest(http.MethodPost, base+"/session/"+sess.ID+"/message", strings.NewReader(body))
+		preq, _ := http.NewRequestWithContext(testCtx, http.MethodPost, base+"/session/"+sess.ID+"/message", strings.NewReader(body))
 		preq.SetBasicAuth("opencode", password)
 		preq.Header.Set("Content-Type", "application/json")
-		presp, perr := (&http.Client{Timeout: 0}).Do(preq)
+		presp, perr := http.DefaultClient.Do(preq)
 		if perr == nil {
 			sc := bufio.NewScanner(presp.Body)
 			for sc.Scan() { // drain to completion
@@ -309,10 +347,10 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 	require.Eventually(t, func() bool { return tracker.get(sess.ID) == "busy" },
 		30*time.Second, 50*time.Millisecond, "the tool turn never went busy")
 
-	abreq, _ := http.NewRequest(http.MethodPost, base+"/session/"+sess.ID+"/abort", strings.NewReader("{}"))
+	abreq, _ := http.NewRequestWithContext(testCtx, http.MethodPost, base+"/session/"+sess.ID+"/abort", strings.NewReader("{}"))
 	abreq.SetBasicAuth("opencode", password)
 	abreq.Header.Set("Content-Type", "application/json")
-	abresp, aberr := (&http.Client{Timeout: 0}).Do(abreq)
+	abresp, aberr := http.DefaultClient.Do(abreq)
 	require.NoError(t, aberr)
 	_, _ = io.Copy(io.Discard, abresp.Body)
 	_ = abresp.Body.Close()

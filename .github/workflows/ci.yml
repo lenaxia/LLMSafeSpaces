@@ -933,6 +933,20 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
+      # Coverage audit S6 (gap 5): real-binary integration tests that no
+      # lane selected. At the Dockerfile pin: the 2.x severance
+      # auto-resume rows (#1732 leg A on the 2.x wire). -v puts each
+      # PASS in the log.
+      - name: "Run the 2.x severance auto-resume rows (the Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestIntegrationV2_' ./cmd/workspace-agentd/
+
+      # The harness boot-readiness (httptest) and wedge-retry (fake-fast)
+      # pins need no opencode binary, so this step is NOT gated on
+      # PIN_IS_2X: a 1.x pin must not silently unselect them again.
+      - name: "Run the harness readiness/wedge-retry pins (fake-fast, no binary)"
+        run: go test -tags=integration -timeout 600s -count=1 -v -run 'TestWaitForHealthy_|TestWedgeRetryCreate_|TestWaitForPortFree' ./pkg/agent/opencode/
+
       # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
       # judged against what the REAL binary writes — the
       # snapshot/<project>/<sha1(worktree)> layout, orphan-repo pruning
@@ -974,6 +988,33 @@ jobs:
       # #2251 wedge class never applied to this leg).
       - name: Run the #1722 abort busy-settle repro (real opencode, frozen V1 floor)
         run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
+
+      # Coverage audit S6 (gap 5): the V1-wire real-binary legs no lane
+      # selected. They speak the raw V1 routes (POST /session, GET
+      # /event) like the #1722 repro above, so they ride the same frozen
+      # 1.18.35 floor: the loopback seam's L2 leg (session lifecycle,
+      # model+image send, bare-model rejection, busy flip, summarize,
+      # boundary delivery), the provider/config endpoint and SSE envelope
+      # shape pins, and the #1732 roll-classified-loss auto-resume pair.
+      # Retire with the mixed-fleet window, together with the #1722 leg.
+      # The two busy-session boundary-delivery pins are skipped: on 1.18.35
+      # turn one's POST never returns while a message is queued (2 of 2
+      # CI attempts, run 52328153011). Tracked in #2679; drop the -skip
+      # when that is resolved.
+      - name: "Run the V1-wire loopback L2 + endpoint-shape + #1732 auto-resume legs (real opencode, frozen V1 floor)"
+        run: |
+          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestLoopbackL2_|TestOpencode_' -skip 'TestLoopbackL2_BusyMessageDeliversAtBoundary|TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts' ./pkg/agent/opencode/
+          OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestIntegration1732_' ./cmd/workspace-agentd/
+
+      # The opencode `mcp list` e2e for the platform's MCP config shapes
+      # (HTTP, SSE, local stdio) rides the V1 floor too. At the 2.x pin
+      # `opencode mcp list` rejects the test's `--log-level INFO`, and
+      # with a valid level it still prints "No MCP servers configured"
+      # for a config that `opencode debug config` shows it loaded (checked
+      # locally against 2.5.1). The 2.x MCP config contract is covered at
+      # the pin by TestMCPToolsReachModel above.
+      - name: "Run the opencode MCP-config e2e (opencode mcp list over HTTP/SSE/stdio servers, frozen V1 floor)"
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 900s -count=1 -v ./pkg/mcpserver/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,
