@@ -160,20 +160,21 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	// §7 carve-out: wrap-up rows are engine-driven claims (the reviewer
-	// persona's mint + the reconciler's re-claim pass own their whole
-	// lifecycle) — a manual worker dispatch on one is never legal.
-	if t.Kind == TaskKindWrapup {
-		return nil, &GuardError{Code: GuardInput, Detail: "task_start refuses wrap-up rows — engine-driven review claims, never worker dispatches (epic wrap-up review §7)"}
-	}
 	p, err := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	// Workers delegate as the owning user (R7): the authz matrix is the
 	// same for both manager and worker surfaces on this action.
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
+	}
+	// §7 carve-out (judged AFTER ownership — a foreign row must not
+	// reveal its kind, PR #2644 finding): wrap-up rows are engine-driven claims (the reviewer
+	// persona's mint + the reconciler's re-claim pass own their whole
+	// lifecycle) — a manual worker dispatch on one is never legal.
+	if t.Kind == TaskKindWrapup {
+		return nil, &GuardError{Code: GuardInput, Detail: "task_start refuses wrap-up rows — engine-driven review claims, never worker dispatches (epic wrap-up review §7)"}
 	}
 	if p.Status == ProjectArchived {
 		return nil, &GuardError{Code: GuardProjectState, Detail: "archived projects refuse task_start (terminal storage stays closed)"}
@@ -216,8 +217,8 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if s.workspaceSuspended(ctx, p.TargetWorkspaceID) {
 		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is suspended — claims and dispatches resume when the workspace does (the freeze holds existing claims; no attempts burn)"}
 	}
-	if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
-		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (per-user or per-instance in_progress cap) — the task stays ready; retry when a claim completes"}
+	if _, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capDetail != "" {
+		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (" + capDetail + ") — the task stays ready; retry when a claim completes"}
 	}
 	// The race-window fault seam (the slot-gate live pins): a pause
 	// landing between the resolve and the transaction is exactly the
