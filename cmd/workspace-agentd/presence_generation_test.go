@@ -4,8 +4,15 @@
 package main
 
 import (
+	"context"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestPresenceGeneration_SidecarDerivation pins the sidecar producer's
@@ -75,4 +82,60 @@ func TestPresenceGeneration_ChildStartedMintsFresh(t *testing.T) {
 	if a == b {
 		t.Fatalf("a respawn must mint a new generation id (got %q twice)", a)
 	}
+}
+
+// TestPresenceGeneration_PollerWiring drives the REAL sidecar status
+// poller over a control socket (review r2: the production edges must be
+// revert-proof): deleting presenceGeneration.observeSupervisor from the
+// poller leaves the global unset and this test red.
+func TestPresenceGeneration_PollerWiring(t *testing.T) {
+	withTestLogger(t)
+	presenceGeneration.clear()
+	t.Cleanup(presenceGeneration.clear)
+	started := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	proc := &fakeRestartProc{}
+	proc.overrideState.Store(&procStateOverride{pid: 24, state: "running", lastRestartAt: started})
+	srv := newControlSocketServerWithProc(t, "127.0.0.1:0", proc)
+	go srv.serve()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	startSupervisorStatusPollerWithInterval(ctx, &wg, newControlClient(srv.addr()), &supervisorStatusStore{},
+		func(int) {}, nil, 5*time.Millisecond)
+	defer func() { cancel(); wg.Wait() }()
+
+	var first string
+	require.Eventually(t, func() bool {
+		id, at, ok := presenceGeneration.snapshot()
+		first = id
+		return ok && at.Equal(started)
+	}, 5*time.Second, 2*time.Millisecond, "the poller must publish the child's generation at its own start time")
+
+	respawned := started.Add(30 * time.Minute)
+	proc.overrideState.Store(&procStateOverride{pid: 1304, state: "running", restarts: 1, lastRestartAt: respawned})
+	require.Eventually(t, func() bool {
+		id, at, ok := presenceGeneration.snapshot()
+		return ok && id != first && at.Equal(respawned)
+	}, 5*time.Second, 2*time.Millisecond, "a respawn must open a new generation")
+
+	proc.overrideState.Store(&procStateOverride{pid: 0, state: "stopped"})
+	require.Eventually(t, func() bool {
+		_, _, ok := presenceGeneration.snapshot()
+		return !ok
+	}, 5*time.Second, 2*time.Millisecond, "a stopped child publishes no generation")
+}
+
+// TestPresenceGeneration_SingleContainerWired pins the single-container
+// edge (the sidecar_generation_pin_test.go discipline: for a fix whose
+// root cause was a missing wire, the revert must go red).
+func TestPresenceGeneration_SingleContainerWired(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	body := string(src)
+	i := strings.Index(body, "proc.onChildStarted = func() {")
+	require.GreaterOrEqual(t, i, 0, "startManagedProcess must install onChildStarted")
+	j := strings.Index(body[i:], "\n\t}\n")
+	require.Greater(t, j, 0)
+	assert.Contains(t, body[i:i+j], "presenceGeneration.childStarted(",
+		"single-container onChildStarted must open a presence generation at every child start")
 }
