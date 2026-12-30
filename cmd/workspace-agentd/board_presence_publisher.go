@@ -198,7 +198,9 @@ func (s *platformPresenceSink) post(ctx context.Context, rows []presenceWireRow,
 	if err != nil {
 		return err
 	}
-	s.logRejectedRows(resp)
+	if refused := s.rejectedRows(resp); len(refused) > 0 {
+		return &sessionstate.PresencePartialError{Refused: refused}
+	}
 	return nil
 }
 
@@ -212,21 +214,28 @@ type presencePublishResponse struct {
 	} `json:"rejected"`
 }
 
-// logRejectedRows surfaces the rows the platform refused while their
-// siblings landed — agentd-side wire drift, loud but never fatal to the
-// publication.
-func (s *platformPresenceSink) logRejectedRows(resp *opencode.AutomationResponse) {
-	if resp == nil || resp.Body == "" || s.logger == nil {
-		return
+// rejectedRows reads the rows the platform refused while their siblings
+// landed (index → refusal) and logs each — agentd-side wire drift, loud
+// but never a whole-publication failure. A body without rejections (or
+// one that does not parse — the landed 200 is the attested fact) is an
+// empty set.
+func (s *platformPresenceSink) rejectedRows(resp *opencode.AutomationResponse) map[int]string {
+	if resp == nil || resp.Body == "" {
+		return nil
 	}
 	var out presencePublishResponse
-	if json.Unmarshal([]byte(resp.Body), &out) != nil {
-		return
+	if json.Unmarshal([]byte(resp.Body), &out) != nil || len(out.Rejected) == 0 {
+		return nil
 	}
+	refused := make(map[int]string, len(out.Rejected))
 	for _, r := range out.Rejected {
-		s.logger.Warn("board presence publisher: platform refused a presence row (wire drift) — the rest of the chunk landed",
-			zap.Int("index", r.Index), zap.String("session", r.SessionID), zap.String("error", r.Error))
+		refused[r.Index] = r.Error
+		if s.logger != nil {
+			s.logger.Warn("board presence publisher: platform refused a presence row (wire drift) — the rest of the chunk landed",
+				zap.Int("index", r.Index), zap.String("session", r.SessionID), zap.String("error", r.Error))
+		}
 	}
+	return refused
 }
 
 func utcPtr(t *time.Time) *time.Time {

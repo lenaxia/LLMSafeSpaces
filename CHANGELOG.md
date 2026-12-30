@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the boot rule's `unknown`. The presence endpoint now validates rows
   individually: the valid rows and the beat land, refused rows come back
   per row in `rejected` (index, session, error), and only a publication
-  whose rows are all refused is a 400.
+  whose rows are all refused is a 400. agentd treats a refusal as a
+  partial outcome: only landed rows are marked published, refused rows
+  re-send next tick, and refused dead reaps re-queue.
 
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside

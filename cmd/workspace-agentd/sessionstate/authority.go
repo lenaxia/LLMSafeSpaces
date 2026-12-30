@@ -490,6 +490,7 @@ type Authority struct {
 	presenceRowsPublished int64
 	presenceChannelBeats  int64
 	presencePublishFails  int64
+	presenceRowsRefused   int64
 	presenceForcedSettles int64
 	presenceDeadPublished int64
 	presenceRederived     int64
@@ -1384,6 +1385,9 @@ type Metrics struct {
 	PresenceRowsPublished int64
 	PresenceChannelBeats  int64
 	PresencePublishFails  int64
+	// PresenceRowsRefused counts rows the platform refused while their
+	// chunk landed (per-row wire drift; the rows stay dirty and retry).
+	PresenceRowsRefused   int64
 	PresenceForcedSettles int64
 	PresenceDeadPublished int64
 	PresenceRederived     int64
@@ -1449,6 +1453,7 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceRowsPublished = a.presenceRowsPublished
 	m.PresenceChannelBeats = a.presenceChannelBeats
 	m.PresencePublishFails = a.presencePublishFails
+	m.PresenceRowsRefused = a.presenceRowsRefused
 	m.PresenceForcedSettles = a.presenceForcedSettles
 	m.PresenceDeadPublished = a.presenceDeadPublished
 	m.PresenceRederived = a.presenceRederived

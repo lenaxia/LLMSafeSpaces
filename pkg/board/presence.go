@@ -6,7 +6,7 @@ package board
 // presence.go — design 0073 §3.2 (lease ladder v3, lane 1): the
 // ground-truth presence store. agentd is the ONLY writer class (the
 // pod-identity publication endpoint upserts through
-// PresenceStore.UpsertPresence); the engine reads read-only in its
+// PresenceStore.UpsertPresenceRows, row-by-row validation); the engine reads read-only in its
 // observation consult (lane 2, board.ladderV3). Store-native by ruling
 // (§8.2): the presence publication never rides the event bus — the
 // tables ARE the channel, the failure modes of a channel (staleness,

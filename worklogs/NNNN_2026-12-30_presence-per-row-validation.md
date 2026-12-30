@@ -34,7 +34,11 @@ here. The writer validated the whole batch before writing anything.
     neither publishes `unknown` (the boot rule's state) — it never builds
     a row the writer refuses.
 - agentd publisher: logs each row the platform refused while the rest of
-  the chunk landed.
+  the chunk landed, and returns `sessionstate.PresencePartialError`
+  (refused indexes). `publishPass` commits bookkeeping only for landed
+  rows; refused rows lose their published-state so they re-send next
+  tick, refused dead reaps re-queue, and `PresenceRowsRefused` counts
+  them (review round 1).
 - API (`pkg/board/presence.go`): `UpsertPresenceRows` validates per row,
   writes the valid rows plus the beat (`sessions_published` = applied
   rows) and returns `Rejected` (index, sessionId, error). A publication
@@ -49,6 +53,9 @@ here. The writer validated the whole batch before writing anything.
 - `TestPresenceBoot_InterruptedTurnUnderAskCarriesTheStoreTurnStart` and
   `TestPresenceBoot_AskWithNoTurnClockPublishesUnknownNotARefusedRow`
   (born red against main: `turnStartedAt <nil>` and `suspended_ask`).
+- `TestPublishPass_RefusedRowStaysDirty`, `TestPublishPass_RefusedReapReQueues`
+  (red on the round-0 loop), `TestPlatformPresenceSink_RejectedRowsAreAPartialOutcome`,
+  `TestPlatformPresenceSink_NoRejectionsIsPlainSuccess`.
 - `TestPin_PresenceRowsValidateIndividually` (board suite, both pools).
 - `TestIntegrationBoardPresencePublish_OneBadRowNeverBlacksOutTheChunk`.
 - Existing pins unchanged and green, including the wire-vocabulary,

@@ -41,6 +41,8 @@ package sessionstate
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -128,6 +130,30 @@ type PresenceRow struct {
 type PresenceSink interface {
 	PublishPresence(ctx context.Context, rows []PresenceRow) error
 	PublishChannel(ctx context.Context, sessionsPublished int) error
+}
+
+// PresencePartialError is a sink's typed PARTIAL outcome: the
+// publication landed except the rows at the Refused indexes (positions
+// in the posted slice → the platform's refusal text). The platform
+// validates rows individually, so one drifted row never refuses its
+// chunk; the publisher commits only the landed rows and keeps the
+// refused ones dirty (refused reaps re-queue).
+type PresencePartialError struct {
+	Refused map[int]string
+}
+
+func (e *PresencePartialError) Error() string {
+	return fmt.Sprintf("sessionstate presence: %d row(s) refused by the platform", len(e.Refused))
+}
+
+// presencePartial unwraps a sink error into its refused set; ok=false
+// for every other error (a whole-publication failure).
+func presencePartial(err error) (map[int]string, bool) {
+	var pe *PresencePartialError
+	if errors.As(err, &pe) && pe != nil {
+		return pe.Refused, true
+	}
+	return nil, false
 }
 
 // presenceDeadRow is one queued reap publication (§8.3).
