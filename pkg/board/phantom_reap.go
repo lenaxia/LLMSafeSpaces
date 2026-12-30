@@ -191,21 +191,29 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		// outruns the accounting; a gate-suppressed same-episode write
 		// reports the real count, not a phantom +1). No row → raced a
 		// concurrent writer: converged by them.
+		// tsk-salted-hurdle-covers: an ANSWERED reviewer claim (a
+		// recorded-but-refused verdict under this claim) ends WITHOUT a
+		// strike (verdict_refusal.go) — decided under the row lock.
+		answered, err := verdictAnsweredTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, err
+		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true,
-				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+answeredLastAttemptFailedSQL("$4")+`,
+				`+answeredFailureEpisodeCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
 				`+failureEpisodeCooldownSQL("$3")+`
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
 			RETURNING failure_count`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -213,13 +221,15 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			}
 			return applied, err
 		}
+		reason := reclaimReasonFor(answered, ReclaimReasonPhantomOwner)
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:phantom:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":              ReclaimReasonPhantomOwner,
+				"reason":              reason,
 				"assignee":            v.assignee,
 				"failure_count":       failuresAfter,
-				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"verdict_answered":    answered,
+				"last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, err
@@ -231,9 +241,12 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		// claim went away and why — the invisible-lapse class).
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPhantomOwner, FailureCount: failuresAfter,
+			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		phantomReaps.Inc()
+		if answered {
+			verdictAnsweredReleases.Inc()
+		}
 		slog.WarnContext(ctx, "board: phantom claim reaped — the owning session does not resolve in the session index (the real worker is no longer blocked)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
 			"assignee", v.assignee, "failure_count", failuresAfter)

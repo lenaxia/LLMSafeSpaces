@@ -2299,7 +2299,17 @@ func (s *Service) MarkSessionSeen(ctx context.Context, userID, workspaceID, sess
 	// Design 0066 §4.2: last-seen is a row-creating upsert shape —
 	// register through the seam first (review r1 finding 1).
 	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
-	return s.sessionIndex.UpdateLastSeen(ctx, workspaceID, sessionID)
+	return deletedSessionNotFound(sessionID, s.sessionIndex.UpdateLastSeen(ctx, workspaceID, sessionID))
+}
+
+// deletedSessionNotFound maps the S4 tombstone refusal to a 404: the
+// session was deleted, and a late /seen or /title must neither re-mint
+// its row nor read as a server fault.
+func deletedSessionNotFound(sessionID string, err error) error {
+	if errors.Is(err, types.ErrSessionTombstoned) {
+		return apierrors.NewNotFoundError("session", sessionID, err)
+	}
+	return err
 }
 
 // SetSessionArchived flips the platform-level archived marker (#1627):
@@ -2377,7 +2387,7 @@ func (s *Service) RenameSession(ctx context.Context, userID, workspaceID, sessio
 	// Design 0066 §4.2: title-rename is a row-creating upsert shape —
 	// register through the seam first (review r1 finding 1).
 	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
-	return s.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title)
+	return deletedSessionNotFound(sessionID, s.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title))
 }
 
 func credStateFromConditions(conditions []v1.WorkspaceCondition) types.CredentialStateResult {
