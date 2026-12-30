@@ -392,6 +392,29 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		return r.enterRecovery(ctx, workspace, FailureClassProcess)
 	}
 
+	// FN3d (WorkspaceLifecycle model, CreateResolves counterexample): the
+	// MAIN-container twin of FN3c. With RestartPolicy Always a crash-looping
+	// user-plane container leaves the pod phase Running but never Ready, so
+	// none of the branches above match: not the Ready promotion, not
+	// PodFailed, not the Pending timeouts, not FN3c (inits only), not the
+	// platform detectors (platform containers only). handleActive's
+	// crashloop branch funnels such a pod back here via enterRecovery
+	// WITHOUT deleting it, and a first-boot crash lands here directly —
+	// either way the fall-through was a silent eternal Creating with
+	// ConsecutiveFailures stuck below the exhaustion threshold (no
+	// condition, no event). Same timeout and class as FN3c; recreation is
+	// the remedy and the recovery counters make a deterministic crash
+	// surface as RecoveryExhausted.
+	if mainContainerCrashLooping(existingPod) &&
+		!existingPod.CreationTimestamp.IsZero() &&
+		time.Since(existingPod.CreationTimestamp.Time) > stuckScheduledPendingTimeout {
+		logger.Info("Main container crash-looping beyond timeout; entering recovery",
+			"pod", existingPod.Name,
+			"age", time.Since(existingPod.CreationTimestamp.Time).Round(time.Second))
+		r.deletePodByName(ctx, existingPod.Name, existingPod.Namespace)
+		return r.enterRecovery(ctx, workspace, FailureClassProcess)
+	}
+
 	// Persist any status changes (e.g. ObservedRestartGeneration bump) that
 	// were applied above but didn't fall into a branch that already calls
 	// Status().Update. Without this, the in-memory status is lost on the next
@@ -415,6 +438,23 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 func initContainerCrashLooping(pod *corev1.Pod) bool {
 	for i := range pod.Status.InitContainerStatuses {
 		if w := pod.Status.InitContainerStatuses[i].State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
+			return true
+		}
+	}
+	return false
+}
+
+// mainContainerCrashLooping reports whether a non-platform main container
+// is currently waiting in CrashLoopBackOff (FN3d). Platform boot
+// containers are excluded: their failures are surfaced by
+// detectPlatformBootFailure, never recovered.
+func mainContainerCrashLooping(pod *corev1.Pod) bool {
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if platformBootContainer(cs.Name) {
+			continue
+		}
+		if w := cs.State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
 			return true
 		}
 	}
