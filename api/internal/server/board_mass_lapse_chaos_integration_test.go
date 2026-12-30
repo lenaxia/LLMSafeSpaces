@@ -289,8 +289,10 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	// all (a template the handler rejects as a server error) is not the
 	// sweep's doing.
 	baseline5xx := map[string]bool{}
+	baselineCode := map[string]int{}
 	var quietSlow []string
 	require.NoError(t, round(func(rt gin.RouteInfo, code int, took time.Duration, answered bool) {
+		baselineCode[rt.Method+" "+rt.Path] = code
 		if !answered {
 			quietSlow = append(quietSlow, rt.Method+" "+rt.Path)
 		}
@@ -305,6 +307,17 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	}
 	sort.Strings(baselineKeys)
 	t.Logf("%s: %d board routes probed; quiet-baseline 5xx (timing still asserted): %v", sh.name, len(routes), baselineKeys)
+	// The probes must reach the store, not bounce off the stubbed
+	// identity tiers: one canary read per handler family answers 200
+	// on the quiet pool (a 401/403 here means the family's requests
+	// never got past auth, and its timings prove nothing).
+	for _, canary := range []string{
+		"GET /api/v1/me/tasks/:id",
+		"GET /internal/v1/automation/board/tasks/:id",
+		"GET /api/v1/internal/workspaces/:workspaceID/board-pending",
+	} {
+		require.Equal(t, http.StatusOK, baselineCode[canary], "quiet baseline: canary %s must authenticate and read the store", canary)
+	}
 
 	// --- chaos: repeated sweeps of 8 simultaneous lapses ----------------
 	var (
@@ -378,7 +391,7 @@ func runMassLapse(t *testing.T, dsn string, seedPool *pgxpool.Pool, sh massLapse
 	sort.Strings(keys)
 	var report strings.Builder
 	for _, k := range keys {
-		fmt.Fprintf(&report, "  %-60s worst %s\n", k, worst[k].Round(time.Millisecond))
+		fmt.Fprintf(&report, "  %-72s worst %-6s quiet %d\n", k, worst[k].Round(time.Millisecond), baselineCode[k])
 	}
 	t.Logf("%s: %d routes × %d rounds during %d+ sweeps of %d victims (pool MaxConns=%d), nudges=%d\n%s",
 		sh.name, len(routes), rounds.Load(), massLapseSweeps, massLapseVictims, massLapsePoolMaxConns, nudger.n.Load(), report.String())
