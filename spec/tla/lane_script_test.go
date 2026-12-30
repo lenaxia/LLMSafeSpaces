@@ -784,3 +784,48 @@ func TestImageBuildLifecycle_ProofsAssumeAFaultyProvider(t *testing.T) {
 		}
 	}
 }
+
+// duplicateFirstColumns returns every first-column name (model or NEG
+// config) that appears on more than one data row of a ledger TSV.
+func duplicateFirstColumns(raw string) []string {
+	seen := map[string]int{}
+	var dups []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name := strings.Fields(line)[0]
+		seen[name]++
+		if seen[name] == 2 {
+			dups = append(dups, name)
+		}
+	}
+	return dups
+}
+
+// TestLedgerTSVs_OneRowPerName — models.tsv and negatives.tsv carry at most
+// one row per model / NEG config. The lane runs a model once per row, so a
+// merge that leaves a stale row beside the current one (the #2714 merge of
+// main left MC_SessionIndexReconcile at both 369044 and 357732) makes one
+// of the two runs fail the drift check on every lane run.
+func TestLedgerTSVs_OneRowPerName(t *testing.T) {
+	t.Run("the detector catches the stale-duplicate merge shape", func(t *testing.T) {
+		corrupt := "# model distinct max_distinct max_prunes\n" +
+			"MC_SessionIndexReconcile    357732    480000        100\n" +
+			"MC_HarnessOffer             241       320           100\n" +
+			"MC_SessionIndexReconcile    369044    480000        100\n"
+		if got := duplicateFirstColumns(corrupt); len(got) != 1 || got[0] != "MC_SessionIndexReconcile" {
+			t.Fatalf("duplicateFirstColumns must report MC_SessionIndexReconcile once, got %v", got)
+		}
+	})
+	for _, name := range []string{laneTSV, "negatives.tsv"} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if dups := duplicateFirstColumns(string(raw)); len(dups) > 0 {
+			t.Errorf("%s has more than one row for %v: one row per name (a merge left a stale duplicate?)", name, dups)
+		}
+	}
+}

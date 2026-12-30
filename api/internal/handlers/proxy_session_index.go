@@ -1122,12 +1122,15 @@ func (h *ProxyHandler) walkOneListingCount(ctx context.Context, workspaceID, key
 	}
 	// #1882 r4 F1: the walk IS the race window — a carrier's
 	// confirmed delete (tombstone + row removal, the propagation
-	// tail) may have landed mid-walk. This writer's Register +
-	// RebuildMessageCount is a row-CREATING mint at count>0 (the
-	// only such writer post-r1), and a re-minted carrier row is a
-	// permanent kept_for_operator ghost the reap guard refuses
-	// (count>0). The tombstone consult — the same one-line seam
-	// the r1 fix put before the two reconcile sweeps' registers.
+	// tail) may have landed mid-walk. Before ID1 this writer's
+	// Register + RebuildMessageCount was a row-CREATING mint at
+	// count>0, and a re-minted carrier row was a permanent
+	// kept_for_operator ghost the reap guard refuses (count>0).
+	// Since ID1 RebuildMessageCount is an update-only, tombstone-gated
+	// observation that cannot re-create the row; this consult (the
+	// same one-line seam the r1 fix put before the two reconcile
+	// sweeps) stays as defense in depth and skips a write to a
+	// session already deleted.
 	//nolint:contextcheck // the tombstone read is store-local; the detached pass's ctx never reaches it (isSessionDeleted precedent)
 	if h.isSessionDeleted(workspaceID, job.internalID) {
 		sessionindex.ReconcileOutcome("listing_count_skip_tombstoned")

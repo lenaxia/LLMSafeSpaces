@@ -1454,9 +1454,6 @@ tombstone hard-clean branch and `DeleteEffectsFault`; 369,044 before ID1's reap 
 writing a tombstone, which closes the late re-mint of a reaped id and so shrinks the
 space); with the vendored TLC 1.8.0 on one worker the run takes about 1 minute.
 
-**369,044 distinct states** (lane bound 480,000), complete (368,784 before S4 added the
-tombstone hard-clean branch and `DeleteEffectsFault`); with the vendored TLC 1.8.0 on one
-worker the run takes about 2.5 minutes.
 ### Actions ↔ code
 | Action | Code (HEAD `fec864f71`) |
 | `HarnessCreate` | in-pod spawns with no row yet: agentd `create_session`, the `task` subagent (`cmd/workspace-agentd/workflow_execute.go:1207`, the board spawner `api/internal/app/board_spawner.go:503`) |
