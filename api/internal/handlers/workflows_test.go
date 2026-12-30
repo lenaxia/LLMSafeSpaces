@@ -559,7 +559,7 @@ func TestWorkflowCancelRun_AlreadyTerminal(t *testing.T) {
 // ErrRunTerminal, and the handler must answer the same 409 as the fast
 // path — not 500, and never claim the cancel happened.
 func TestWorkflowCancelRun_LostRaceToTerminal(t *testing.T) {
-	store := newMockWorkflowStore()
+	store := ownedRunStore()               // authorizeRun resolves the run's workflow + policy first
 	store.updateRunErr = wf.ErrRunTerminal // read says running; the write loses
 	quota := &mockQuotaChecker{values: map[string]int{}}
 	r := setupWorkflowRouter(t, store, quota)
