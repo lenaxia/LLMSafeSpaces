@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
+  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
+  model IDs. pi's models.json entry replaces pi's built-in catalog entry
+  and defaults an undeclared `contextWindow` to 128000. A platform table of
+  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
+  5.5 = 1M context / 128K output per the AWS model card, no request flag
+  needed) now fills name, limits and image input at the seed and at
+  agentd's provider seam. Credentials seeded earlier are fixed when agentd
+  rolls out.
+- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
+  The supervisor now links pi's npm package root onto the PVC home
+  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
+  the memory medium. A near-full agent dir is now reported as a statusz
+  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
+
 ### Added
 
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
@@ -42,21 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   analysis is in the worklog `session-index-antientropy-root-cause`.
 
 ### Fixed
-
-- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
-  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
-  model IDs. pi's models.json entry replaces pi's built-in catalog entry
-  and defaults an undeclared `contextWindow` to 128000. A platform table of
-  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
-  5.5 = 1M context / 128K output per the AWS model card, no request flag
-  needed) now fills name, limits and image input at the seed and at
-  agentd's provider seam. Credentials seeded earlier are fixed when agentd
-  rolls out.
-- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
-  The supervisor now links pi's npm package root onto the PVC home
-  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
-  the memory medium. A near-full agent dir is now reported as a statusz
-  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
 
 - **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
   a reviewer's fail verdict on a project at `worker_slots` was refused by the
