@@ -140,14 +140,25 @@ type sessionRecord struct {
 	// fold; read by rederiveCandidates to order the live sessions ahead
 	// of the never-spoken-for backlog.
 	harnessSpoken bool
-	// reactionSeq is the per-session monotonic count of TOOL-part events
-	// (#2130's reaction class) — incremented ONLY at the harness-event
-	// boundary (applyHarnessEventLocked), anchored on the durable
-	// harness event log (re-derived at reseed via PresenceRederiver).
+	// reactionSeq is the per-session monotonic ordinal over TOOL-part
+	// events (#2130's reaction class) — stepped ONLY at the
+	// harness-event boundary (applyHarnessEventLocked) by the Lamport
+	// rule new = max(prev+1, event_ts_ms) (presence_ordinal.go), lifted
+	// at reseed from the store tail's tool timestamps and the durable
+	// high-water mark. Timestamp-based, never a count.
 	reactionSeq int64
-	// turnSeq is the per-session monotonic turn count (busy-to-idle
-	// edges observed by the fold).
+	// turnSeq is the per-session monotonic ordinal over turn ends
+	// (busy-to-idle edges observed by the fold) — the same Lamport rule.
 	turnSeq int64
+	// presenceRederiveFails / presenceRederiveNextAt are the boot
+	// re-derivation's failed-read accounting (corner case 15): the
+	// backoff gate and the degrade bound (presenceRederiveMaxFails).
+	presenceRederiveFails  int
+	presenceRederiveNextAt time.Time
+	// seedLiveBusy is the reseed's live-registry verdict (SessionSeed.
+	// LiveBusy) — the boot re-derivation's "a live process still owns
+	// the turn" input alongside the seed status.
+	seedLiveBusy bool
 	// turnID is the per-session TURN IDENTITY (TurnLifecycle.tla W2,
 	// #2572): bumped at every turn ADMISSION the fold observes — a user
 	// message starting, or busy rising — never at idle. opencode 2.x

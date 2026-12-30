@@ -75,6 +75,12 @@ type Verdict struct {
 	TaskStage   string    `json:"taskStage"`  // the stage the task was in when the verdict landed
 	Applied     bool      `json:"applied"`    // did the guarded transition succeed
 	Transition  string    `json:"transition"` // "" | done | in_progress | refused:<code>
+	// RefusalReason / NextStep (applied=false only — tsk-salted-hurdle-
+	// covers): the guard's own detail and the reviewer-facing instruction
+	// (what to do now), so a refused transition is never mistaken for an
+	// applied one. Persisted on the record (a replay returns them).
+	RefusalReason string `json:"refusalReason,omitempty"`
+	NextStep      string `json:"nextStep,omitempty"`
 }
 
 // ValidateVerdict checks the payload against the task's criteria:
@@ -114,10 +120,15 @@ func ValidateVerdict(in VerdictInput, criteria []AcceptanceCriterion) error {
 // (one review_verdict event carries record + transition outcome; the
 // requestID is the idempotency key). A refused transition (approve
 // with unmet criteria / missing evidence; bounce on a paused row) does
-// NOT lose the record: the verdict persists with Applied=false and
-// Transition="refused:<code>" — the chain keeps the evidence, the task
-// stays in its stage, and the reviewer renders the refusal. A fail
-// verdict rides the bounce: fresh claim minted for the recorded
+// NOT lose the record: the verdict persists with Applied=false,
+// Transition="refused:<code>", the guard's RefusalReason and the
+// reviewer's NextStep — the chain keeps the evidence, the task stays in
+// its stage, and the response's notice (VerdictNotice) states the
+// refusal plainly. A refused verdict never costs a strike: the record's
+// claimRef marks the reviewer claim as ANSWERED and every reaper arm
+// ends it without a failure increment (verdict_refusal.go). A fail
+// verdict rides the bounce — slot-gate EXEMPT (the 2026-12-29 ruling,
+// stage.go): fresh claim minted for the recorded
 // assignee, attempts UNCHANGED (a bounce is an iteration inside the
 // chain, never a failure-ledger entry — the amended #1832 semantics).
 func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortIDOrID string, in VerdictInput, requestID string) (*Task, *Verdict, error) {
@@ -160,24 +171,46 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 
 	var pendingNudge nudge
 	buildOutcome := func(applied bool, transition, resultingStage string) map[string]any {
-		return map[string]any{
+		out := map[string]any{
 			"verdict": v.Verdict, "reviewer": v.Reviewer, "findings": v.Findings,
 			"evidenceUrl": v.EvidenceURL,
 			"applied":     applied, "transition": transition,
 			"taskStage": v.TaskStage, "resulting_stage": resultingStage,
 		}
+		if !applied {
+			out["refusalReason"] = v.RefusalReason
+			out["nextStep"] = v.NextStep
+		}
+		return out
 	}
 	outcome, dup, err := (&eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "review_verdict", itemKind: "task", itemID: t.ID, actor: actor}).run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		res, n, txErr := s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil)
+		// verdictBounce=true: a fail verdict's bounce is slot-gate exempt
+		// (the 2026-12-29 ruling, stage.go's bounce arm).
+		res, n, txErr := s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil, true)
 		pendingNudge = n
 		if txErr != nil {
 			var guard *GuardError
 			if errors.As(txErr, &guard) {
 				// The refusal IS an outcome, not an error: the record
 				// persists, the task stays put, the chain shows why.
+				// tsk-salted-hurdle-covers: the record carries the reason
+				// + the reviewer's next step, and the claimRef marker (the
+				// live claim's token hash) that tells every reaper arm this
+				// reviewer ALREADY ANSWERED — its claim ends without a
+				// strike (verdict_refusal.go).
 				v.Applied = false
 				v.Transition = "refused:" + guard.Code
-				return buildOutcome(false, v.Transition, v.TaskStage), nil
+				v.RefusalReason = guard.Detail
+				v.NextStep = verdictRefusalNextStep(in.Verdict, guard.Code, unmetCriteria(t), in.EvidenceURL == "")
+				out := buildOutcome(false, v.Transition, v.TaskStage)
+				var ref *string
+				if qerr := tx.QueryRow(ctx, verdictClaimRefSQL, t.ID).Scan(&ref); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+					return nil, qerr
+				}
+				if ref != nil {
+					out["claimRef"] = *ref
+				}
+				return out, nil
 			}
 			return nil, txErr // db-class failures roll back — no phantom verdicts
 		}
@@ -210,6 +243,9 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 	// Deliveries fire only AFTER commit (r1-C5); the bounce's fresh
 	// claim nudge and the done-cascade drive ride the established paths.
 	pendingNudge.fire(ctx, s)
+	if !v.Applied {
+		verdictTransitionRefusals.WithLabelValues(string(v.Verdict), strings.TrimPrefix(v.Transition, "refused:")).Inc()
+	}
 	if v.Applied && v.Transition == StageDone {
 		s.pokeDrive(p.ID)
 	}
@@ -220,6 +256,18 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 	// #1922: the verdict echo rides the read-edge phrase translation.
 	s.translateTaskReads(ctx, out)
 	return out, &v, nil
+}
+
+// unmetCriteria lists the 0-based indices of the task's unmet
+// acceptance criteria (the done_guard refusal's next-step pointer).
+func unmetCriteria(t *Task) []int {
+	var out []int
+	for i, c := range t.AcceptanceCriteria {
+		if !c.Met {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 // RenderVerdictChain renders the charter/message-shared iteration

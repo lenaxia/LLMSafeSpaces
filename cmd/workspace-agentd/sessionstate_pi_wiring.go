@@ -310,7 +310,7 @@ func contractEventToABI(e session.Event) *abiv1.Event {
 // piStoreReader implements sessionstate.StoreReader over the bridge
 // surface: the session list is the file scan (works while pi is down —
 // the dir IS the store, scoping §1.4), the transcript reads answer
-// MessagePresence / SessionEventCounts from the persisted entries, and
+// MessagePresence / SessionPresenceTail from the persisted entries, and
 // PendingInputs is an authoritative empty (§1.5: pi has no in-band
 // question/permission surface — nil error, never an unknown-set
 // signal). Every read records into the [Am. 12] health tracker.
@@ -421,30 +421,27 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 	return present, nil
 }
 
-// SessionEventCounts is the sessionstate PresenceRederiver (design
-// 0073 §3.4): TOOL parts and assistant messages counted off the
-// persisted transcript — the ordinals' durable anchor, never a process
-// counter.
-func (r piStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+// SessionPresenceTail is the sessionstate PresenceTailReader (design
+// 0073 §3.4; tsk-windy-magnet-pearls): the newest limit messages of the
+// persisted transcript, metadata only, through the F4 file-scan read.
+// THE PI PATH, DELIBERATELY CHANGED: pi rows stay diagnostic-class
+// (every authority consult filters harness='opencode'), but the fold
+// that publishes them is the same Authority, so their ordinals follow
+// the same timestamp/Lamport rule as opencode's — one ordinal
+// definition per fold, never a harness-conditional count.
+func (r piStoreReader) SessionPresenceTail(ctx context.Context, sessionID string, limit int) (sessionstate.PresenceTail, error) {
 	// F4: the file-scan read — never the attach-on-demand GetHistory
 	// (the ruling rides the piStoreReader head comment).
 	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
-		return 0, 0, err
-	}
-	for _, m := range msgs {
-		if m.Type == session.MessageAssistant {
-			assistantMessages++
+		if errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, os.ErrNotExist) {
+			return sessionstate.PresenceTail{}, fmt.Errorf("pi presence tail: %w: %w", sessionstate.ErrPresenceSessionGone, err)
 		}
-		for _, p := range m.Parts {
-			if p.Type == session.PartTool {
-				toolParts++
-			}
-		}
+		return sessionstate.PresenceTail{}, err
 	}
 	r.seam.health.record(nil)
-	return toolParts, assistantMessages, nil
+	return presenceTailFromMessages(msgs, limit), nil
 }
 
 // PendingInputs is the §1.5 authoritative empty: pi has no ask
