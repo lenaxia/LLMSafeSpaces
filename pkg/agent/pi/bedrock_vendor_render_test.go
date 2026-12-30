@@ -74,3 +74,45 @@ func TestApply_IRSABedrock_OpenAIModels_VendorNeutralRender(t *testing.T) {
 		assert.NotContains(t, readJSON(t, filepath.Join(dir, "auth.json")), "amazon-bedrock")
 	}
 }
+
+// TestApply_IRSABedrock_OpusDeclaredWindowRenders pins the
+// tsk-gilded-harvest-notices fix at the writer: a Bedrock Claude Opus 5.5
+// entry with its declared limits renders contextWindow/maxTokens/name/
+// input into models.json. pi's models.json model entry REPLACES its
+// built-in catalog entry and defaults an absent contextWindow to 128000
+// (pi v1.10.0 provider-composer.ts modelFromJson) — so the window must be
+// rendered, never left to pi.
+func TestApply_IRSABedrock_OpusDeclaredWindowRenders(t *testing.T) {
+	w, dir := newTestWriter(t)
+	yes := true
+	_, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{{
+			ID:           "amazon-bedrock",
+			IsIRSABacked: true,
+			Region:       "us-west-2",
+			Models: []agent.ProviderModelEntry{{
+				ID: "us.anthropic.claude-opus-5-5", Name: "Claude Opus 5.5 (US)",
+				ContextLimit: 1_000_000, OutputLimit: 128_000, Attachment: &yes,
+			}},
+		}}},
+	})
+	require.NoError(t, err)
+
+	var entry struct {
+		Models []struct {
+			ID            string   `json:"id"`
+			Name          string   `json:"name"`
+			ContextWindow int      `json:"contextWindow"`
+			MaxTokens     int      `json:"maxTokens"`
+			Input         []string `json:"input"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(readModelsProviders(t, dir)["amazon-bedrock"], &entry))
+	require.Len(t, entry.Models, 1)
+	m := entry.Models[0]
+	assert.Equal(t, "us.anthropic.claude-opus-5-5", m.ID)
+	assert.Equal(t, "Claude Opus 5.5 (US)", m.Name)
+	assert.Equal(t, 1_000_000, m.ContextWindow)
+	assert.Equal(t, 128_000, m.MaxTokens)
+	assert.Equal(t, []string{"text", "image"}, m.Input)
+}

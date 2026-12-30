@@ -71,7 +71,7 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "move_stage", itemKind: "task", itemID: t.ID, actor: actor}
 	var pendingNudge nudge
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona)
+		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona, false)
 		pendingNudge = n
 		if err != nil {
 			return nil, err
@@ -246,7 +246,10 @@ func couplingComposedWaitReason(cur *Task) bool {
 // stage and fails cleanly. entryPersona is the target stage's resolved
 // persona for a persona-bearing ENTRY (→in_review today); non-nil, the
 // transition mints the persona claim in the same statement set and the
-// returned nudge spawns the persona worker post-commit.
+// returned nudge spawns the persona worker post-commit. verdictBounce
+// is true only for RecordVerdict's transition: a fail verdict's
+// in_review → in_progress bounce is exempt from the slot gate (the
+// 2026-12-29 ruling at the bounce arm below).
 // nolint:gocyclo — the stage machine's arbitration is one transactional
 // unit: the enumerated-transition table, the token/pause/pending_input
 // guards, and the slot gate share the locked row-read; extracting guards
@@ -254,7 +257,7 @@ func couplingComposedWaitReason(cur *Task) bool {
 // without reducing the decision count (the complexity is the transition
 // table's inherent shape). The unit is pinned by the guard-routed test
 // suite (stage machine + slot-gate burst pins).
-func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) { //nolint:gocyclo
+func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig, verdictBounce bool) (moveStageResult, nudge, error) { //nolint:gocyclo
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return moveStageResult{}, nudge{}, err
@@ -520,20 +523,38 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
-		// SLOT GATE (slots.go): the bounce re-claim is a story-claim mint —
-		// it consumes a project slot and passes the gate like every other
-		// mint site. Over-cap is a LOUD refusal (this is a live human
-		// decision — the reviewer's directive is never silently swallowed):
-		// the row stays in_review with its reviewer claim intact, and the
-		// bounce re-fires when a story completes and frees a slot.
-		blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
-		if gerr != nil {
-			return res, nudge{}, gerr
-		}
-		if blocked {
-			slog.WarnContext(ctx, "board: bounce re-claim refused — slot gate (the row stays in_review; the bounce re-fires when a slot frees)",
-				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
-			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes)"}
+		// SLOT GATE (slots.go) — RULING 2026-12-29 (tsk-salted-hurdle-covers):
+		// a reviewer's FAIL-VERDICT bounce is the CONTINUATION of an
+		// already-admitted story, not a new admission, and is EXEMPT from
+		// the slot gate. The story held a slot through in_progress; the
+		// reviewer claim converts into the implementer's claim (fleet-
+		// neutral: the reviewer was already a fleet member). The overshoot
+		// is bounded by the in_review rows (at most one per story), normal
+		// dispatch stays gated (it counts the bounce claims), so the
+		// project drains back under worker_slots as stories complete.
+		// The pre-ruling gate refused the bounce with GuardBackpressure
+		// as a 200 applied=false outcome; nothing held the idle reviewer's
+		// claim while it "waited for a slot", the stale-lease reaper took
+		// it with a strike, and a fresh reviewer re-failed the story up to
+		// the attempts cap (tsk-dual-snorkel-covers: 4 reaps in 23 min).
+		//
+		// The MANAGER-surface in_review → in_progress move (MoveStage: a
+		// drag or a token-less board_move_stage) STAYS gated: it is a
+		// synchronous 409 to a live caller that retries on its own, no
+		// reviewer claim waits on it to be reaped, and keeping the
+		// exemption on the verdict channel alone keeps every overshoot
+		// claim attributable to an applied fail verdict (the board_health
+		// slot panel's verdict_bounces column keys on exactly that).
+		if !verdictBounce {
+			blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+			if gerr != nil {
+				return res, nudge{}, gerr
+			}
+			if blocked {
+				slog.WarnContext(ctx, "board: manager bounce re-claim refused — slot gate (the row stays in_review; retry when a slot frees)",
+					"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+				return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the manager bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes, or record a fail verdict — the verdict bounce is slot-gate exempt)"}
+			}
 		}
 		// The dead-implementer fallback (the review-lane lease-hold
 		// ruling): a re-claim minted for a PROVABLY dead implementer is a

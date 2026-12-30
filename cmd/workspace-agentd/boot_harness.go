@@ -340,9 +340,10 @@ func (c *piMaterializeChain) ApplyPreBootRelay(stderr io.Writer, lg *zap.Logger)
 }
 
 // piAuthJSONPath is the auth.json the pi writer renders inside the
-// agent dir — the bypass predicate's read location on a pi pod.
+// agent dir — the bypass predicate's read location on a pi pod (the
+// render target in farm mode: piAgentFilePath).
 func (c *piMaterializeChain) piAuthJSONPath() string {
-	return filepath.Join(sidecarPiAgentDir(), "auth.json")
+	return piAgentFilePath("auth.json")
 }
 
 func (c *piMaterializeChain) ApplyWorkspaceModel(secretsPath string) {
@@ -482,7 +483,7 @@ func newRelayInjectorKit(getenv func(string) string) (relayInjectorKit, error) {
 			// harness). The injector's own path argument (opencode's
 			// auth store) is ignored.
 			SkipRelayReport: func(string) (bool, string) {
-				return shouldSkipRelay(filepath.Join(sidecarPiAgentDir(), "auth.json"))
+				return shouldSkipRelay(piAgentFilePath("auth.json"))
 			},
 		}, nil
 	}
@@ -563,6 +564,13 @@ func providerEntriesFromStaged(staged []sec.LLMProviderData) []agent.ProviderEnt
 		if len(p.Models) > 0 {
 			e.Models = make([]agent.ProviderModelEntry, 0, len(p.Models))
 			for _, m := range p.Models {
+				if p.IsIRSABacked {
+					// Credentials seeded before the platform table
+					// existed carry bare IDs; fill the undeclared
+					// name/limits here so the harness never falls back
+					// to its own default window.
+					m = sec.EnrichBedrockModel(m)
+				}
 				e.Models = append(e.Models, agent.ProviderModelEntry{
 					ID:           m.ID,
 					Name:         m.Label,
@@ -663,7 +671,14 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 		// this push just bound.
 		opencodeCredentialWriteMu.Lock()
 		defer opencodeCredentialWriteMu.Unlock()
-		return oc.StageCredentials(ctx, staged)
+		err := oc.StageCredentials(ctx, staged)
+		// 2.x: the PUT above never reaches auth.json; re-merge the batch
+		// into the file so a superseded boot-time key does not linger
+		// (auth_store_resync.go).
+		if syncErr := syncAuthStoreFileAfterStage(getenv("HOME"), staged, agentdServerGeneration.Load()); syncErr != nil && lg != nil {
+			lg.Warn("credential stage: auth.json resync failed", zap.Error(syncErr))
+		}
+		return err
 	}
 }
 
