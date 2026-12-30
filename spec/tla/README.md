@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 193,089 distinct | 15 safety invariants + 8 transition-safety properties + 1 liveness property; 2 counterexample regressions (`NEG_EventWait*.cfg`) that must keep failing |
+| `SprintBoard.tla` | 406,869 distinct | 16 safety invariants + 10 transition-safety properties + 1 liveness property; 3 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_ReapActiveEventWait.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -62,7 +62,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 193,089 | 251,000 | 200,000 |
+  | `MC_SprintBoard` | 406,869 | 530,000 | 420,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -87,7 +87,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 99,086,
+    exists to prevent (~2× the current prune count: SprintBoard 207,335,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -200,9 +200,9 @@ the whole chain:
   honesty.
 - **The refresh kill + the wedge (IC-SG2's premise).** `RefreshKill` is the
   environment's wholesale session kill: the claim — the 24h lease — SURVIVES
-  the kill (`sessGone[s] = TRUE` while the claim record lives), the slot stays
+  the kill (`procGone[s] = TRUE` while the claim record lives), the slot stays
   counted, and the Tick sweep does not observe it (it is expiry-based). The
-  work actions are gated on `~sessGone`: a dead holder session cannot act, so
+  work actions are gated on `~procGone`: a dead holder process cannot act, so
   the wedge rows sit frozen — the lease outlives the session and nothing else
   can free the slot.
 - **The suspend veto (IC-SG3).** `SuspendIdle` (the heuristic) is gated on
@@ -225,16 +225,36 @@ the whole chain:
   starvation cannot WORSEN) plus a reap that converges (the first
   post-resume sweep) together exclude it; the interim a real deployment
   waits through is exactly the gate's domain.
-  **Scope note (2026-12-29, #2699): the event-wait hold in the chain check is
-  NOT modeled.** Production (`pkg/board/resume_reconcile.go`) holds an
-  event-waiting claim while its session still exists in the session index,
-  because no process runs during an event-wait and the board's event wake
-  resumes the session. The model has a single `sessGone` bit ("process gone"
-  and "session deleted" are one fact), so `Resume` still reaps every
-  `DeadLease`. The hold is pinned by the PG integration tests
-  `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
-  `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
-  TLC can check the hold.
+- **The chain check's event-wait hold (2026-12-29, #2699).** The model
+  separates two facts that used to share one `sessGone` bit: `procGone[s]`
+  (the holder's PROCESS is gone, e.g. refresh-killed) and `sessDeleted[s]`
+  (the SESSION is deleted, tombstoned in `session_index`, #2706; a deleted
+  session has no process). `RefreshKill` sets only `procGone`, because
+  session-index rows survive a pod recreation. The new environment action
+  `SessionDelete(s)` sets both. Production (`pkg/board/resume_reconcile.go`)
+  holds an event-waiting claim while its session still exists, since no
+  process runs during an event-wait by design and the board's event wake
+  resumes the session. The model's `ReapHeld(s)` (a declared wait and
+  `~sessDeleted[s]`, armed by `ReapHoldsEventWait`) is excluded from
+  `DeadLease`, so `Resume` keeps the claim. `EventFires` models the wake: a
+  held claim whose session still exists gets its process back (when the
+  engine is up). Once the session is deleted, the claim is reaped as before.
+  The PG integration tests `TestResumeReconcile_ActiveEventWaitHoldsClaim`
+  and `TestResumeReconcile_EventWaitDeadHolder` pin the SQL. TLC pins the
+  protocol:
+
+  | Check | Kind | The production property it pins |
+  |---|---|---|
+  | `SessionFactsWellFormed` | invariant | a deleted session has no process; only a live claim's session is gone or deleted (every clear resets both) |
+  | `EventWaitHeldWhileSessionExists` | transition property | the resume-time reap never takes a claim with a declared event-wait whose session still exists. Born-red: `NEG_ReapActiveEventWait` (`ReapHoldsEventWait = FALSE`) |
+  | `DeletedSessionReaped` | transition property | the hold is session-scoped: a live claim whose session is deleted is reaped by `Resume`, event-wait or not |
+
+  State space: 193,089 → 406,869 distinct (depth 29; 207,335 pruned by the
+  constraint). The growth comes from `SessionDelete` (70,055:420,089), which
+  can delete any live claim's session at any time. `EventFires` now adds
+  states too (577:182,823, the wake). The `models.tsv` bounds were raised
+  deliberately to 530,000 distinct / 420,000 prunes. The full run takes about
+  3 minutes on 4 workers.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will
@@ -1189,6 +1209,7 @@ property it pins).
 | `NEG_Unguarded` | `TerminalAbsorbing` | `Guarded = FALSE` (Push shape, honest provider) — today's `TransitionBuildSucceeded`, `database/imagefactory.go:931-950` | StartDispatch → DispatchCall → Commit → **Cancel** → BackendFail → SendCallback → **Deliver(b1,"failed")**: the cancelled row moves | every transition is one guarded UPDATE (§3.5 step 4) |
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
+| `NEG_ReapActiveEventWait` | `EventWaitHeldWhileSessionExists` | SprintBoard: `ReapHoldsEventWait = FALSE`, the pre-#2699 chain check (the reap ignores the event-wait hold) | EngineClaim → **DeclareEventWait** → RefreshKill (process gone, session kept) → SuspendExternal → **Resume**: the reap takes the waiting claim although its session still exists | an event-waiter has no process by design; the event wake resumes the session, so only a deleted session marks the lease stale (`resume_reconcile.go`) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
