@@ -38,7 +38,8 @@ import (
 // all genuine possible-loss windows, so the notify still fires on
 // every seed that remains. The fallback rows below drive a tiny-ring
 // authority so the dead window's filler events evict the cursor past
-// low-water deterministically.
+// low-water, and park the redial (killSwitch.armHeld) until the
+// fillers land — the window is a signal, never a backoff timer.
 
 // resyncBridge extends syncBridge with the #1884 optional seam: it
 // records StreamResynced calls under the same mutex discipline (the
@@ -97,7 +98,7 @@ func TestResyncFlightE2E_InitialConnectFiresNothing(t *testing.T) {
 func TestResyncFlightE2E_SilentDeathRedialFiresResync(t *testing.T) {
 	auth, ts, kill := newKillingAuthorityRing(t, 2)
 	br := &resyncBridge{}
-	c := newReconcileConsumerRetry(t, ts.URL, br, 400*time.Millisecond)
+	c := newReconcileConsumer(t, ts.URL, br)
 	c.Open("ws1")
 	waitSubscribers(t, auth, 1, "consumer never subscribed")
 
@@ -105,13 +106,14 @@ func TestResyncFlightE2E_SilentDeathRedialFiresResync(t *testing.T) {
 	// filler events (no bridge semantics) evict the 2-frame ring past
 	// the client's cursor=0 inside the dead window — the redial CANNOT
 	// resume and must take the snapshot fallback.
-	kill.arm()
+	kill.armHeld()
 	ingest(t, auth, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
 	waitSubscribers(t, auth, 0, "the killed stream never dropped its subscription")
 	ingest(t, auth, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "s1",
 		Session: &abiv1.Session{Id: "s1", Title: "filler-a"}})
 	ingest(t, auth, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "s1",
 		Session: &abiv1.Session{Id: "s1", Title: "filler-b"}})
+	kill.release() // the ring is evicted past the cursor: only now may the redial land
 	waitSubscribers(t, auth, 1, "the consumer never redialed after the silent death")
 
 	// The redial's snapshot seed (which also carries the #1666 busy
@@ -136,7 +138,7 @@ func TestResyncFlightE2E_SilentDeathRedialFiresResync(t *testing.T) {
 func TestResyncFlightE2E_AgreeingFoldStillFires(t *testing.T) {
 	auth, ts, kill := newKillingAuthorityRing(t, 2)
 	br := &resyncBridge{}
-	c := newReconcileConsumerRetry(t, ts.URL, br, 400*time.Millisecond)
+	c := newReconcileConsumer(t, ts.URL, br)
 	c.Open("ws1")
 	waitSubscribers(t, auth, 1, "consumer never subscribed")
 
@@ -149,7 +151,7 @@ func TestResyncFlightE2E_AgreeingFoldStillFires(t *testing.T) {
 	// the 2-frame ring past the client's cursor=1 — the redial falls
 	// back to a snapshot. The redial fold still says busy — the #1666
 	// diff stays quiet, but the notify must fire.
-	kill.arm()
+	kill.armHeld()
 	ingest(t, auth, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "s1",
 		Session: &abiv1.Session{Id: "s1", Title: "still busy"}})
 	waitSubscribers(t, auth, 0, "the killed stream never dropped its subscription")
@@ -157,6 +159,7 @@ func TestResyncFlightE2E_AgreeingFoldStillFires(t *testing.T) {
 		Session: &abiv1.Session{Id: "s1", Title: "filler-a"}})
 	ingest(t, auth, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: "s1",
 		Session: &abiv1.Session{Id: "s1", Title: "filler-b"}})
+	kill.release() // the ring is evicted past the cursor: only now may the redial land
 	waitSubscribers(t, auth, 1, "the consumer never redialed after the silent death")
 
 	require.Eventually(t, func() bool { return br.resyncCount() == 1 },

@@ -36,12 +36,44 @@ import (
 type killSwitch struct {
 	mu    sync.Mutex
 	armed bool
+	// hold, when non-nil, parks every NEW Events request until release
+	// closes it (armHeld) — the redial cannot reach the authority until
+	// the test has finished shaping the dead window.
+	hold chan struct{}
 }
 
 func (k *killSwitch) arm() {
 	k.mu.Lock()
 	k.armed = true
 	k.mu.Unlock()
+}
+
+// armHeld arms the one-shot kill AND parks the consumer's redial behind
+// a signal: the dead window lasts exactly until release, never until a
+// backoff timer happens to fire (the #1884 fallback rows' old 400ms
+// Retry raced the filler ingests on a stalled runner — the redial
+// resumed from the ring and no seed ever landed).
+func (k *killSwitch) armHeld() {
+	k.mu.Lock()
+	k.armed = true
+	k.hold = make(chan struct{})
+	k.mu.Unlock()
+}
+
+// release opens the redial gate armHeld installed (idempotent).
+func (k *killSwitch) release() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.hold != nil {
+		close(k.hold)
+		k.hold = nil
+	}
+}
+
+func (k *killSwitch) gate() <-chan struct{} {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.hold
 }
 
 // take consumes the arm one-shot: true exactly once, at the chosen
@@ -84,6 +116,13 @@ func (w *killWriter) Flush() {
 func killingHandler(next http.Handler, k *killSwitch) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/Events") {
+			if g := k.gate(); g != nil {
+				select {
+				case <-g:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			w = &killWriter{ResponseWriter: w, kill: k}
 		}
 		next.ServeHTTP(w, r)
@@ -121,6 +160,7 @@ func newKillingAuthorityRing(t *testing.T, ringFrames int) (*sessionstate.Author
 	kill := &killSwitch{}
 	ts := httptest.NewServer(killingHandler(h, kill))
 	t.Cleanup(ts.Close)
+	t.Cleanup(kill.release) // runs before ts.Close: never strand a parked redial
 	return auth, ts, kill
 }
 
@@ -128,15 +168,6 @@ func newKillingAuthorityRing(t *testing.T, ringFrames int) (*sessionstate.Author
 // (Retry) so the reconnect lands in milliseconds and a parked settle
 // window (IdleDrop) so nothing but the test drives the gate down.
 func newReconcileConsumer(t *testing.T, baseURL string, br Bridge) *Consumer {
-	return newReconcileConsumerRetry(t, baseURL, br, 50*time.Millisecond)
-}
-
-// newReconcileConsumerRetry is newReconcileConsumer with a tunable
-// redial backoff: the #1884 fallback rows park it LONGER (400ms) so the
-// test's filler ingests deterministically land inside the dead window
-// (evicting the ring past the client's cursor) before the single redial
-// takes the snapshot fallback.
-func newReconcileConsumerRetry(t *testing.T, baseURL string, br Bridge, retry time.Duration) *Consumer {
 	t.Helper()
 	c := New(Config{
 		Resolve: func(ctx context.Context, workspaceID string) (string, string, error) {
@@ -147,7 +178,7 @@ func newReconcileConsumerRetry(t *testing.T, baseURL string, br Bridge, retry ti
 		},
 		Bridge:   br,
 		IdleDrop: time.Hour,
-		Retry:    retry,
+		Retry:    50 * time.Millisecond,
 	})
 	t.Cleanup(c.CloseAll)
 	return c
