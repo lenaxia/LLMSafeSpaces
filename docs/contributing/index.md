@@ -66,7 +66,7 @@ A good change:
 1. This page (development model + PR workflow)
 2. [Development Workflow](development.md) — get a local environment running
 3. [Engineering Rules](rules.md) — the non-negotiable bar every change must meet
-4. [Testing](testing.md) — TDD, table-driven tests, the test helpers, the cover floor
+4. [Testing](testing.md) — TDD, table-driven tests, the test helpers, the coverage policy
 5. [Worklogs](worklogs.md) — how institutional memory works
 6. The relevant design doc(s) from `design/` for the area you're touching (see [Rule 8](rules.md#rule-8-understand-the-architecture-first))
 

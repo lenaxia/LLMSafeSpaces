@@ -16,6 +16,9 @@
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
+# covgate report output (make cover-floor)
+/coverage-summary.json
+/coverage-summary.md
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
