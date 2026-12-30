@@ -246,10 +246,19 @@ func (s *Service) httpOwnerLock(ctx context.Context, tx pgx.Tx, owner string) er
 		return errAdmissionBusy()
 	}
 	defer release()
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+httpAdmissionLockTimeout+`'`); err != nil {
+	// The wait runs inside a savepoint: a 55P03 rolls back to it, so the
+	// caller's transaction stays usable (RecordVerdict records the
+	// refusal as an outcome in the same transaction).
+	sp, err := tx.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+ownerLockKeyExpr+`)`, owner); err != nil {
+	if _, err := sp.Exec(ctx, `SET LOCAL lock_timeout = '`+httpAdmissionLockTimeout+`'`); err != nil {
+		_ = sp.Rollback(ctx)
+		return err
+	}
+	if _, err := sp.Exec(ctx, `SELECT pg_advisory_xact_lock(`+ownerLockKeyExpr+`)`, owner); err != nil {
+		_ = sp.Rollback(ctx)
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 			admissionLockBusy.WithLabelValues("http").Inc()
@@ -257,8 +266,11 @@ func (s *Service) httpOwnerLock(ctx context.Context, tx pgx.Tx, owner string) er
 		}
 		return err
 	}
-	_, err := tx.Exec(ctx, `SET LOCAL lock_timeout TO DEFAULT`)
-	return err
+	if _, err := sp.Exec(ctx, `SET LOCAL lock_timeout TO DEFAULT`); err != nil {
+		_ = sp.Rollback(ctx)
+		return err
+	}
+	return sp.Commit(ctx) // RELEASE SAVEPOINT: the xact-scoped lock stays held
 }
 
 // --- Ownership ----------------------------------------------------------------

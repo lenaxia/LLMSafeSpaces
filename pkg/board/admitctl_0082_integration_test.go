@@ -866,3 +866,128 @@ func (s *BoardSuite) TestAdmit0082_LegacyWritesClassBookkeepingOnly() {
 	s.Nil(queuedAt)
 	_ = testutil.ToFloat64
 }
+
+// §4.6 on the verdict channel (review round 0): a fail verdict's GATED
+// bounce (no continuation credit) is an HTTP admission whose semaphore
+// slot lives for the whole request: with the owner lock held elsewhere,
+// two concurrent gated verdict bounces hold both slots while they wait,
+// a third is refused at once as a recorded (strike-free) verdict outcome,
+// the slots never exceed 2, and a lock_timeout leaves the verdict's
+// transaction usable (the savepoint) so the refusal is still recorded.
+func (s *BoardSuite) TestAdmit0082_14b_VerdictBounceHoldsAdmissionSlot() {
+	if s.pool.Config().MaxConns < 4 {
+		s.T().Skip("needs concurrent connections beyond the constrained pool")
+	}
+	s.flat0082(12, 25)
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 8)
+	e := s.seedEpic(p, board.EpicActive)
+	s.wideQuantum(e)
+	var rows []*board.Task
+	for i := 0; i < 3; i++ {
+		t := s.seedTask(e, fmt.Sprintf("gated-bounce-%d", i), nil, false)
+		s.toReview(ws, t.ID)
+		_, err := s.pool.Exec(ctx, `UPDATE tasks SET continuation_credit=false WHERE id=$1`, t.ID)
+		s.Require().NoError(err)
+		rows = append(rows, t)
+	}
+
+	holder, err := s.pool.Begin(ctx)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('board-owner:' || $1::text, 0))`, testUser)
+	s.Require().NoError(err)
+
+	var maxHeld int32
+	stop := make(chan struct{})
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if n := int32(s.svc.AdmissionSlotsHeldForTest()); n > atomic.LoadInt32(&maxHeld) {
+				atomic.StoreInt32(&maxHeld, n)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	var wg sync.WaitGroup
+	verdicts := make([]*board.Verdict, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, verdicts[i] = s.verdictFail(rows[i])
+		}(i)
+	}
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for s.svc.AdmissionSlotsHeldForTest() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Require().Equal(2, s.svc.AdmissionSlotsHeldForTest(), "both waiting gated bounces hold their slot")
+	_, third := s.verdictFail(rows[2])
+	s.False(third.Applied)
+	s.Equal("refused:"+board.GuardConcurrency, third.Transition, "the third HTTP admission is refused at once — recorded, never a strike")
+	wg.Wait() // both wait out lock_timeout (the holder never releases in time)
+	for _, v := range verdicts {
+		s.False(v.Applied, "past lock_timeout the bounce is refused; the savepoint kept the verdict transaction usable")
+		s.Equal("refused:"+board.GuardConcurrency, v.Transition)
+	}
+	close(stop)
+	<-sampled
+	s.LessOrEqual(atomic.LoadInt32(&maxHeld), int32(2), "holders plus waiters never exceed the per-replica bound")
+	s.Equal(0, s.svc.AdmissionSlotsHeldForTest())
+	s.Require().NoError(holder.Rollback(ctx))
+
+	// With the lock free the gated bounce is admitted (the project has
+	// room) — and its slot is still held AFTER the lock is taken, for the
+	// rest of the verdict's transaction (the holder is counted).
+	heldInTx := -1
+	s.fps.armAtFn("review_verdict.effect", func() error {
+		heldInTx = s.svc.AdmissionSlotsHeldForTest()
+		return nil
+	})
+	out, v := s.verdictFail(rows[0])
+	s.True(v.Applied)
+	s.Equal(board.StageInProgress, out.Stage)
+	s.Equal(1, heldInTx, "the admitted holder keeps its slot until the request ends")
+	s.Equal(0, s.svc.AdmissionSlotsHeldForTest())
+}
+
+// M3's DENIED arm (review round 0): owner at cap, a manager resume of a
+// parked claim under flat is the graceful degrade — the flag clears, the
+// row lands backlog ready (attempts reset), nothing is minted and the
+// owner's seats are unchanged. Red on main (the pending exit never
+// consults the owner cap).
+func (s *BoardSuite) TestAdmit0082_M3DeniedAtOwnerCapParksReady() {
+	s.flat0082(2, 25)
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 8)
+	e := s.seedEpic(p, board.EpicActive)
+	s.wideQuantum(e)
+	parked := s.seedTask(e, "parked", nil, false)
+	c := s.claimOrFail(ws)
+	s.Require().Equal(parked.ID, c.TaskID)
+	_, err := s.pool.Exec(ctx, `UPDATE tasks SET pending_input=true, pending_origin='manager', wait_on='user', attempts=2 WHERE id=$1`, parked.ID)
+	s.Require().NoError(err)
+	s.stampSeat(s.seedTask(e, "held-1", nil, false), board.StageInProgress, 20)
+	s.stampSeat(s.seedTask(e, "held-2", nil, false), board.StageInProgress, 10)
+	s.Require().Equal(2, s.ownerSeats())
+	spawnsBefore := s.spawner.count()
+
+	_, err = s.svc.MoveStage(ctx, s.owner(), parked.ID, "", board.StageInProgress, "", "")
+	s.Require().NoError(err, "the human exit always lands — the degrade is the backlog branch")
+	r := s.rawTask(parked.ID)
+	s.Equal(board.StageBacklog, r.Stage, "denied at the owner cap: the row parks ready")
+	s.False(r.PendingInput, "the flag clears")
+	s.Nil(r.ClaimToken, "no mint")
+	s.Equal(0, r.Attempts, "the human re-queue resets attempts")
+	s.Equal(2, s.ownerSeats(), "the owner's seats are unchanged")
+	s.Equal(spawnsBefore, s.spawner.count(), "no worker spawned")
+}

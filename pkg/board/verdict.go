@@ -169,6 +169,15 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		target = StageInProgress
 	}
 
+	if s.flatAdmission(ctx) {
+		// design 0082 §4.6: a fail verdict's gated bounce (no credit, or
+		// the dead-implementer fallback) is an HTTP admission — its
+		// per-replica semaphore slot lives until this request ends, like
+		// TaskStart's and MoveStage's.
+		var release func()
+		ctx, release = withAdmissionScope(ctx)
+		defer release()
+	}
 	var pendingNudge nudge
 	buildOutcome := func(applied bool, transition, resultingStage string) map[string]any {
 		out := map[string]any{
