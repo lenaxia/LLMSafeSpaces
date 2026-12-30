@@ -73,6 +73,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `count_pass_ran` is now recorded for every pass whose harness list
   succeeded, including ghost-only workspaces, and the new outcomes
   `pass_tick`, `pass_gate` and `pass_skipped_in_flight` name the trigger.
+- **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
+  a reviewer's fail verdict on a project at `worker_slots` was refused by the
+  bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
+  idle reviewer was then reaped by the stale-lease reaper with a strike, and
+  fresh reviewers re-failed the story up to the attempts cap
+  (tsk-dual-snorkel-covers: 4 reaps in 23 minutes). An approve refused by the
+  Done guard looped the same way (tsk-wooden-nutmeg-stencils). Now:
+  - the fail-verdict bounce is exempt from the slot gate (ruling 2026-12-29:
+    it continues an already-admitted story). The manager-surface bounce and
+    normal dispatch stay gated, and board_health's `project_slots` reports
+    `verdict_bounces`; the slot-gate condition is stated over the gated claims;
+  - a reviewer claim that already answered with a refused verdict is ended by
+    the resume reconcile, the phantom reap and the persona lapse without a
+    failure increment (reclaim reason `verdict_answered`);
+  - the verdict response carries `verdict.refusalReason`, `verdict.nextStep`
+    and a top-level `notice` saying the story did not move and what to do;
+    the reviewer charters and tool descriptions say to read them;
+  - `board_health.verdict_loops` lists in_review stories with two or more
+    refused verdicts since entering review, and
+    `board_verdict_transition_refusals_total{verdict,code}` counts refusals;
+  - `SprintBoard.tla` models the gated bounce and the reaper, with the
+    born-red `NEG_VerdictBounceGated` and `NEG_RefusedVerdictStrike`.
+
 - **Session index, ghost rows for ids opencode 2.x can never hold**
   (session anti-entropy S1, tsk-glassy-geyser-reviews): opencode 2.5.1 answers
   `GET`/`DELETE /api/session/<id>` for a non-`ses` id (the 32-hex pi-format
