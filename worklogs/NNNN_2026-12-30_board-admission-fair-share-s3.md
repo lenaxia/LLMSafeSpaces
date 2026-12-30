@@ -65,3 +65,14 @@ oversubscribed floors take turns. `legacy` stays the default; `flat` is unchange
     `flat` and `hierarchical`.
 - Red → green: §8.2.1 and §8.2.7 fail under `BOARD_0082_S3_POLICY=legacy` and `=flat` (the
   releasing workspace takes the seat back), and pass under `hierarchical`.
+
+## Review round 0 (at `6802d06be`)
+
+- **fairshare-waiting-per-row-census:** the `fair_share` answer is now resolved once per call in
+  the read's shared `modelBatch` (`modelBatch.fairShare`), so a list runs one owner census, not
+  one per ready row. Pinned: `TestAdmit0082_S3_FairShareWaitingReason` lists five ready rows and
+  asserts exactly one census (red with the per-row call).
+- **admit-tx-stamp-unpinned:** `TestAdmit0082_S3_CursorStampedAtEveryAdmission` pins that agent
+  `task_start`, human `task_start` and the M3 pending exit each advance the owner, workspace and
+  project cursors under `hierarchical`, and that `flat` writes none (red with `admitTx`'s stamp
+  removed).

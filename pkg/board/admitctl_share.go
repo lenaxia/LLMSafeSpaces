@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -291,11 +292,29 @@ func unfairSibling(k *ownerCensus, target *projectSeats, ownerCap int) string {
 // seat goes to that sibling (hierarchical only).
 const WaitingFairShare = "fair_share"
 
+// fairShareCensuses counts the read edge's fair_share owner censuses
+// (the once-per-call pin reads it).
+var fairShareCensuses atomic.Int64
+
+// fairShare answers the batch's project once per call (the list path's
+// load discipline): every ready row of a list shares the answer.
+func (b *modelBatch) fairShare(ctx context.Context, s *Service, p *Project) string {
+	if b == nil {
+		return s.fairShareWaiting(ctx, p)
+	}
+	if !b.fairShareDone {
+		b.fairShareDone = true
+		b.fairShareWhy = s.fairShareWaiting(ctx, p)
+	}
+	return b.fairShareWhy
+}
+
 // fairShareWaiting is the read edge's fair_share answer for a ready row
 // in p: the belt's detail naming the next recipient, or "" when the row's
 // project is not eligible or is not at or over its share. A census
 // failure answers "" (a lying reason is worse than none).
 func (s *Service) fairShareWaiting(ctx context.Context, p *Project) string {
+	fairShareCensuses.Add(1)
 	k, err := ownerCensusQ(ctx, s.q(), p.UserID)
 	if err != nil {
 		slog.WarnContext(ctx, "board: owner census failed (fair_share waiting reason suppressed)",

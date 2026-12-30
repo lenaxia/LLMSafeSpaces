@@ -488,7 +488,7 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 			// whose subtree is at or over its share waits on fair share —
 			// the next freed seat is a starved sibling's.
 			if cs.UserAtCap && s.hierarchicalAdmission(ctx) {
-				if why := s.fairShareWaiting(ctx, p); why != "" {
+				if why := b.fairShare(ctx, s, p); why != "" {
 					t.WaitingOn, t.WaitingDetail = WaitingFairShare, capDetail+"; "+why
 				}
 			}

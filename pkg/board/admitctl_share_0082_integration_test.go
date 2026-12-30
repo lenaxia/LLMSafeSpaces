@@ -237,9 +237,90 @@ func (s *BoardSuite) TestAdmit0082_S3_FairShareWaitingReason() {
 			s.Equal(board.WaitingFairShare, r1.WaitingOn)
 			s.Contains(r1.WaitingDetail, "per-user claim cap: 8 live claims of cap 8")
 			s.Contains(r1.WaitingDetail, "next seat → "+w2[:8])
+
+			// The list path (the badge-poll feed) resolves the fair_share
+			// answer once per call, not once per ready row.
+			for i := 0; i < 4; i++ {
+				s.seedTask(eOld, fmt.Sprintf("w1-ready-more-%d", i), nil, false)
+			}
+			before := board.FairShareCensusesForTest()
+			list, err := s.svc.ListTasks(ctx, pOld.ID, "", "")
+			s.Require().NoError(err)
+			ready := 0
+			for _, t := range list {
+				if t.Stage == board.StageBacklog {
+					ready++
+					s.Equal(board.WaitingFairShare, t.WaitingOn, "list row %s", t.ShortID)
+				}
+			}
+			s.Equal(5, ready)
+			s.Equal(int64(1), board.FairShareCensusesForTest()-before, "one owner census per list call")
 		} else {
 			s.Equal("concurrency_limit", r1.WaitingOn, "flat: no fair_share reason")
 		}
+	}
+}
+
+// The round-robin cursor is stamped at every admission, not only the
+// drive's (design §4.4.3): agent task_start, human task_start and the M3
+// pending exit each move owner, workspace and project last_admitted_at
+// under hierarchical. Under flat no cursor row is written.
+func (s *BoardSuite) TestAdmit0082_S3_CursorStampedAtEveryAdmission() {
+	ctx := context.Background()
+	for _, pol := range []board.AdmissionPolicy{board.AdmissionPolicyHierarchical, board.AdmissionPolicyFlat} {
+		s.SetupTest()
+		s.flat0082(12, 25)
+		s.setPolicy(pol)
+		ws := s.seedWorkspace()
+		p := s.seedProject(ws, 4)
+		e := s.seedEpic(p, board.EpicActive)
+		s.wideQuantum(e)
+		stamps := func() map[string]time.Time {
+			rows, err := s.pool.Query(ctx, `
+				SELECT node_kind, last_admitted_at FROM board_admission_last
+				WHERE (node_kind='owner' AND node_id=$1) OR (node_kind='workspace' AND node_id=$2)
+				   OR (node_kind='project' AND node_id=$3)`, testUser, ws, p.ID)
+			s.Require().NoError(err)
+			defer rows.Close()
+			out := map[string]time.Time{}
+			for rows.Next() {
+				var k string
+				var at time.Time
+				s.Require().NoError(rows.Scan(&k, &at))
+				out[k] = at
+			}
+			return out
+		}
+		advanced := func(prev map[string]time.Time, site string) map[string]time.Time {
+			cur := stamps()
+			if pol != board.AdmissionPolicyHierarchical {
+				s.Empty(cur, "%s under flat writes no cursor", site)
+				return cur
+			}
+			s.Len(cur, 3, "%s stamps owner, workspace and project", site)
+			for _, k := range []string{"owner", "workspace", "project"} {
+				s.True(cur[k].After(prev[k]), "%s advances the %s cursor (%v → %v)", site, k, prev[k], cur[k])
+			}
+			return cur
+		}
+
+		agentStory := s.seedTask(e, "agent-started", nil, false)
+		_, err := s.svc.TaskStart(ctx, s.agent("orchestrator", ""), agentStory.ID, "", "")
+		s.Require().NoError(err)
+		last := advanced(map[string]time.Time{}, "agent task_start")
+
+		humanStory := s.seedTask(e, "human-started", nil, false)
+		_, err = s.svc.TaskStart(ctx, s.owner(), humanStory.ID, "", "")
+		s.Require().NoError(err)
+		last = advanced(last, "human task_start")
+
+		// M3: a manager park exits to in_progress (the pending exit).
+		_, err = s.pool.Exec(ctx, `UPDATE tasks SET pending_input=true, pending_origin='manager', wait_on='user' WHERE id=$1`, humanStory.ID)
+		s.Require().NoError(err)
+		_, err = s.svc.MoveStage(ctx, s.owner(), humanStory.ID, "", board.StageInProgress, "", "")
+		s.Require().NoError(err)
+		s.False(s.rawTask(humanStory.ID).PendingInput, "the pending exit cleared the park")
+		advanced(last, "M3 pending exit")
 	}
 }
 

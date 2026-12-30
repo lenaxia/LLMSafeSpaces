@@ -7,3 +7,7 @@ package board
 // semaphore's occupancy (design 0082 §4.6) — the constrained-pool pins
 // sequence their concurrent admissions on it.
 func (s *Service) AdmissionSlotsHeldForTest() int { return len(s.adm.sem) }
+
+// FairShareCensusesForTest reports how many owner censuses the read
+// edge's fair_share answer has run (design 0082 S3: once per list call).
+func FairShareCensusesForTest() int64 { return fairShareCensuses.Load() }
