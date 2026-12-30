@@ -40,6 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
     neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
 
+### Added
+
+- Real-binary IRSA credential-delivery leg
+  (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
+  It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
+  provider against a fake SigV4 endpoint, then runs a runtime
+  `env_secrets_changed` reload, a restart onto a damaged store, and a
+  V1→2.x generation flip. After each step `GET /api/credential` must hold
+  no empty key and a turn must authenticate. Reverting #2534, #2540 or
+  #2569 makes it fail. The agentd credential stager and boot sweep now
+  address opencode through `getAgentAddr()` (still `localhost:4096` in
+  production).
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed
