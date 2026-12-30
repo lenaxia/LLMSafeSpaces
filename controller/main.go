@@ -100,6 +100,23 @@ func validateSessionDrainBounds(window, maxWait time.Duration) error {
 	return nil
 }
 
+// registerSessionDrainFlags registers the drain bound flags (kept out of
+// main for its length budget).
+func registerSessionDrainFlags() *workspace.SessionDrainBounds {
+	b := &workspace.SessionDrainBounds{}
+	flag.DurationVar(&b.NoProgressWindow, "session-drain-no-progress-window", 5*time.Minute, sessionDrainNoProgressWindowUsage)
+	flag.DurationVar(&b.MaxWait, "session-drain-max-wait", 60*time.Minute, sessionDrainMaxWaitUsage)
+	return b
+}
+
+// mustValidateSessionDrainBounds refuses startup on invalid drain bounds.
+func mustValidateSessionDrainBounds(b workspace.SessionDrainBounds) {
+	if err := validateSessionDrainBounds(b.NoProgressWindow, b.MaxWait); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
 // freeModelsFlags carries the free-tier catalog refresher flags
 // (registered together so the block stays extractable from main).
 type freeModelsFlags struct {
@@ -345,9 +362,7 @@ func main() {
 		workspaceTerminationGraceUsage)
 	var idleSuspendMaxDeferral time.Duration
 	flag.DurationVar(&idleSuspendMaxDeferral, "idle-suspend-max-deferral", 24*time.Hour, idleSuspendMaxDeferralUsage)
-	var sessionDrain workspace.SessionDrainBounds
-	flag.DurationVar(&sessionDrain.NoProgressWindow, "session-drain-no-progress-window", 5*time.Minute, sessionDrainNoProgressWindowUsage)
-	flag.DurationVar(&sessionDrain.MaxWait, "session-drain-max-wait", 60*time.Minute, sessionDrainMaxWaitUsage)
+	sessionDrain := registerSessionDrainFlags()
 	var maxWorkspacesPerTenant int
 	flag.IntVar(&maxWorkspacesPerTenant, "max-workspaces-per-tenant", 0,
 		"Maximum concurrent workspace pods per tenant (Epic 51 S51.2). "+
@@ -418,10 +433,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err := validateSessionDrainBounds(sessionDrain.NoProgressWindow, sessionDrain.MaxWait); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	mustValidateSessionDrainBounds(*sessionDrain)
 	if err := workspace.ValidateAgentdDelivery(agentdImage, *agentdHashAMD64, *agentdHashARM64); err != nil {
 		setupLog.Error(err, "invalid agentd delivery configuration")
 		os.Exit(1)
@@ -598,7 +610,7 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}, idleSuspendMaxDeferral, sessionDrain); err != nil {
+	}, idleSuspendMaxDeferral, *sessionDrain); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
