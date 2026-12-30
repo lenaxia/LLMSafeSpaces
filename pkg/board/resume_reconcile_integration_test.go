@@ -680,3 +680,192 @@ func (s *BoardSuite) TestResumeReconcile_EventWaitDeadHolder() {
 	require.Nil(s.T(), s.rawTask(waiter.ID).ClaimToken, "an event-waiter whose session is gone is reaped (the documented recovery)")
 	require.Equal(s.T(), 1, res.PhantomReaps+res.ResumeReaps, "exactly one arm reaped it")
 }
+
+// eventWaitClaim claims the next row for a registered raw session, puts
+// it in the chain check's window (old mint, live lease, empty live set)
+// and declares an event-wait on it.
+func (s *BoardSuite) eventWaitClaim(ws, condition string) *board.Claim {
+	c := s.claimRegistered(ws)
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET wait_on='event', wait_reason=$2 WHERE id=$1`, c.TaskID, condition)
+	s.Require().NoError(err)
+	return c
+}
+
+// waitOn reads the row's typed wait ("" when none).
+func (s *BoardSuite) waitOn(taskID string) string {
+	var w string
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT COALESCE(wait_on,'') FROM tasks WHERE id=$1`, taskID).Scan(&w))
+	return w
+}
+
+// subscriberDeadClears counts the row's wait_cleared{subscriber_dead} audit rows.
+func (s *BoardSuite) subscriberDeadClears(taskID string) int {
+	var n int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE item_id=$1 AND action='wait_cleared'
+		   AND payload->>'cleared'=$2`, taskID, board.WaitClearedSubscriberDead).Scan(&n))
+	return n
+}
+
+// TestDropDeadSubscriber_ReleasesEventWaitThenChainCheckReaps pins the
+// #2699 review residual: the session index still holds the waiter's
+// session (so the chain check shelters its event-wait), but the wake
+// proved the session dead (the harness 404). The wake's dead verdict
+// releases the event-wait in the same transaction as the edge drop
+// (audited), and the NEXT sweep's chain check reaps the claim through
+// its ordinary path — not EventWaitMax 24h later. Only the dead
+// session's own claims are touched, in both identity forms (raw id and
+// the #1756 phrase the index maps to it).
+func (s *BoardSuite) TestDropDeadSubscriber_ReleasesEventWaitThenChainCheckReaps() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 3)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "dead-raw-waiter", nil, false)
+	s.seedTask(e, "dead-phrase-waiter", nil, false)
+	s.seedTask(e, "live-bystander-waiter", nil, false)
+
+	liveSrc := &fakeSessionLiveSource{}
+	frozenSrc := &fakeSuspendSource{}
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithSuspendSource(frozenSrc),
+		board.WithSessionLiveSource(liveSrc))
+	dead := s.eventWaitClaim(ws, "pr_merged(2701)")
+	phrased := s.eventWaitClaim(ws, "ci_green(2702)")
+	bystander := s.eventWaitClaim(ws, "ci_green(2703)")
+	deadSess := "sess-" + dead.Task.ShortID
+
+	// The phrase-form holder: its assignee is the platform phrase, the
+	// index maps it to a raw session the harness has lost.
+	const phraseRaw, phrase = "ses_dead_phrase_raw", "amber-falcon-vanishes"
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO session_index (workspace_id, session_id, short_id, message_count, created_at, updated_at)
+		VALUES ($1, $2, $3, 0, now(), now())`, ws, phraseRaw, phrase)
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(ctx, `UPDATE tasks SET assignee_session=$2 WHERE id=$1`, phrased.TaskID, phrase)
+	s.Require().NoError(err)
+
+	// The dead subscriber's wake edge (the drop takes it in the same tx).
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO board_subscriptions (project_id, entity_kind, entity_id, subscriber, events)
+		VALUES ($1, 'task', $2, $3, '{}')`, p.ID, dead.TaskID, deadSess)
+	s.Require().NoError(err)
+	time.Sleep(600 * time.Millisecond)
+
+	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
+	res, err := enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 0, res.ResumeReaps+res.PhantomReaps,
+		"born-red shape: every session still exists in the index, so the chain check shelters all three event-waits")
+
+	// The wake's provably-dead verdict for the raw-form holder.
+	drop, err := s.svc.DropDeadSubscriber(ctx, ws, deadSess)
+	s.Require().NoError(err)
+	require.Equal(s.T(), int64(1), drop.EdgesDropped, "the subscriber's edge drops in the same transaction")
+	require.Equal(s.T(), []string{dead.Task.ShortID}, drop.WaitsCleared, "only the dead session's own event-wait is released")
+	require.Equal(s.T(), "", s.waitOn(dead.TaskID))
+	require.Equal(s.T(), 1, s.subscriberDeadClears(dead.TaskID), "the release is audited wait_cleared{cleared: subscriber_dead}")
+	require.Equal(s.T(), board.WaitOnEvent, s.waitOn(phrased.TaskID))
+	require.Equal(s.T(), board.WaitOnEvent, s.waitOn(bystander.TaskID))
+	require.NotNil(s.T(), s.rawTask(dead.TaskID).ClaimToken, "the drop clears the hold; it never reaps (the chain check is the one reap writer)")
+
+	// Idempotent: a second verdict for the same subscriber changes nothing.
+	again, err := s.svc.DropDeadSubscriber(ctx, ws, deadSess)
+	s.Require().NoError(err)
+	require.Empty(s.T(), again.WaitsCleared)
+	require.Equal(s.T(), 1, s.subscriberDeadClears(dead.TaskID))
+
+	res, err = enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 1, res.ResumeReaps, "the next sweep's chain check reaps the released claim")
+	require.Equal(s.T(), 0, res.PhantomReaps, "the session row still exists: the phantom arm cannot own it")
+	require.Nil(s.T(), s.rawTask(dead.TaskID).ClaimToken)
+	require.NotNil(s.T(), s.rawTask(phrased.TaskID).ClaimToken)
+	require.NotNil(s.T(), s.rawTask(bystander.TaskID).ClaimToken)
+
+	// The phrase-form holder: the verdict names the RAW id, the claim's
+	// assignee is the phrase the index maps to it.
+	drop, err = s.svc.DropDeadSubscriber(ctx, ws, phraseRaw)
+	s.Require().NoError(err)
+	require.Equal(s.T(), []string{phrased.Task.ShortID}, drop.WaitsCleared)
+	res, err = enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 1, res.ResumeReaps)
+	require.Nil(s.T(), s.rawTask(phrased.TaskID).ClaimToken)
+
+	// The bystander never had a dead verdict: still held.
+	require.Equal(s.T(), board.WaitOnEvent, s.waitOn(bystander.TaskID))
+	require.NotNil(s.T(), s.rawTask(bystander.TaskID).ClaimToken)
+	require.Equal(s.T(), 0, s.subscriberDeadClears(bystander.TaskID))
+}
+
+// TestDropDeadSubscriber_WrongWorkspaceAndUserWaitUntouched pins the
+// release's scope: a verdict in another workspace, or a user-wait (the
+// human's exit, not the wake's), clears nothing.
+func (s *BoardSuite) TestDropDeadSubscriber_WrongWorkspaceAndUserWaitUntouched() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	other := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "event-waiter", nil, false)
+	s.seedTask(e, "user-waiter", nil, false)
+	c := s.eventWaitClaim(ws, "pr_merged(2710)")
+	u := s.claimRegistered(ws)
+	_, err := s.pool.Exec(ctx, `UPDATE tasks SET wait_on='user', wait_reason='which db?', pending_input=true, pending_origin='worker' WHERE id=$1`, u.TaskID)
+	s.Require().NoError(err)
+
+	drop, err := s.svc.DropDeadSubscriber(ctx, other, "sess-"+c.Task.ShortID)
+	s.Require().NoError(err)
+	require.Empty(s.T(), drop.WaitsCleared, "a verdict in another workspace never touches this one's claims")
+	require.Equal(s.T(), board.WaitOnEvent, s.waitOn(c.TaskID))
+
+	drop, err = s.svc.DropDeadSubscriber(ctx, ws, "sess-"+u.Task.ShortID)
+	s.Require().NoError(err)
+	require.Empty(s.T(), drop.WaitsCleared, "a user-wait is the human's exit, never the wake's")
+	require.Equal(s.T(), board.WaitOnUser, s.waitOn(u.TaskID))
+}
+
+// TestResumeReconcile_TombstonedEventWaiterReapedByChainCheck pins the
+// chain check's OWN `si.deleted_at IS NULL` event-wait branch (#2699).
+// In a default sweep the phantom reap runs first and owns a
+// death-marked holder, so the branch is shadowed; here the phantom
+// arm's grace config seam is widened past the row's mint age, so the
+// phantom scan cannot match and the chain check is the arm that must
+// see the tombstone.
+func (s *BoardSuite) TestResumeReconcile_TombstonedEventWaiterReapedByChainCheck() {
+	ctx := context.Background()
+	saved := s.cfg
+	defer func() { s.cfg = saved }()
+	s.cfg.PhantomReapGrace = 3 * time.Hour // > ageMintRefreshLeaseLong's 1h mint age
+
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "tombstoned-event-waiter", nil, false)
+
+	liveSrc := &fakeSessionLiveSource{}
+	frozenSrc := &fakeSuspendSource{}
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithSuspendSource(frozenSrc),
+		board.WithSessionLiveSource(liveSrc))
+	c := s.eventWaitClaim(ws, "pr_merged(2720)")
+	time.Sleep(600 * time.Millisecond)
+
+	enabled := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond)
+	res, err := enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 0, res.ResumeReaps+res.PhantomReaps, "control: a live index row holds the event-wait")
+
+	s.deathMarkSession(ws, "sess-"+c.Task.ShortID)
+	res, err = enabled.Sweep(ctx)
+	s.Require().NoError(err)
+	require.Equal(s.T(), 0, res.PhantomReaps, "the widened phantom grace keeps the phantom arm out")
+	require.Equal(s.T(), 1, res.ResumeReaps, "the chain check's deleted_at branch reaps the tombstoned event-waiter")
+	require.Nil(s.T(), s.rawTask(c.TaskID).ClaimToken)
+}
