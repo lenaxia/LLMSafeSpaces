@@ -158,6 +158,12 @@ jobs:
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
 
+      # LC1 (#2635): a Suspended CR never keeps a pod (pre-Active suspend heal + orphan sweep), and the
+      # workspace ServiceAccount converges its IRSA annotation. Real-apiserver pins; without this step they
+      # ran nowhere in CI (the #1448 unwired-envtest class).
+      - name: Run envtest LC1 suspend-heal / orphan-pod / IRSA-convergence tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestLC1_ -v
+
       # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
       # under rbac.scope=cluster. Applies the chart's rendered RBAC to a
       # real RBAC-authorizing apiserver and, as the controller SA: the
