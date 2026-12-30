@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CI's docs-only fast path no longer skips every test job on a large
   diff: `git diff | grep -q` under `pipefail` misreported a PR with
   more than a pipe buffer of changed file names as docs-only.
+## [0.44.83] - 2026-12-30
 
 ### Fixed
 
@@ -71,6 +72,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Five kind-backed failure journeys in e2e-nightly
+  (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
+  the error state the user sees:
+  - J1: a pod refused by the tenant-quota admission webhook (status
+    message plus the `PodCreateFailed` condition; `sessions/new` returns
+    422 `workspace_pod_refused`).
+  - J2: workspace-limit exceeded on create (429 `workspace quota
+    exceeded`, and the list does not grow).
+  - J3: an OOM kill mid-turn (the interrupted turn is marked failed in
+    the transcript; the workspace returns to Active and answers again).
+  - J4: a persistent provider 503 (`provider_error` with the upstream
+    text) and a hung provider (the user's abort ends the turn as
+    `aborted`).
+  - J5: cross-user actions (403 `workspace access denied`, no list leak,
+    the owner's workspace intact).
+  The nightly install now enables the tenant-quota pod webhook at
+  32768Mi per tenant.
 - The secrets-integration (Postgres) lane now runs the `keyrewrap`
   integration suite, including the CAS race pins
   (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
