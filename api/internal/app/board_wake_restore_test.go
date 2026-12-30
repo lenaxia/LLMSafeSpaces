@@ -127,6 +127,25 @@ func TestWakeRestorer_HttpStatusVerdictChainsThroughLoudWrap(t *testing.T) {
 	assert.ErrorIs(t, err, agent.ErrHTTPStatus, "the typed-verdict sentinel chains too")
 }
 
+// A session-registry miss (absent or tombstoned phrase) is provably dead
+// but NOT a restored session: the remediation names the miss and never
+// claims "indexed-but-not-running", and the typed miss chains through.
+func TestWakeRestorer_PhraseMissRemediationNamesTheMiss(t *testing.T) {
+	restorer := newBoardWakeRestorer(activePhases("ws-miss"), nil)
+	sender := &fakeRestoreSender{}
+	err := restorer.recoverNudge(context.Background(), "lease nudge", sender,
+		"user", "ws-miss", "ses-tomb", "the sentinel",
+		&boardSessionRefMissError{phrase: "ses-tomb", workspaceID: "ws-miss"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not in the session index", "the miss is named")
+	assert.NotContains(t, err.Error(), "indexed-but-not-running", "a registry miss is not a restored session")
+	assert.Contains(t, err.Error(), "re-arm the claim", "the remediation is on the error")
+	var miss *boardSessionRefMissError
+	assert.True(t, errors.As(err, &miss), "the typed miss chains through the wrap")
+	assert.True(t, isProvablyDeadSession(err), "still provably dead")
+	assert.Equal(t, 0, sender.sends, "no re-send on a registry miss")
+}
+
 // The resume leg: a suspended workspace's wake RESUMES it
 // (restore-from-PVC) and delivers — success is the wake landing.
 func TestWakeRestorer_SuspendedWorkspaceResumesThenDelivers(t *testing.T) {

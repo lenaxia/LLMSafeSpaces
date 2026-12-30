@@ -69,12 +69,17 @@ var sessionIndexEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 // read-path reap, or the platform delete-effects tail — that orphaned
 // a MINTED phrase; the recurrence signal for the re-phrase defect
 // class, visible in ops dashboards instead of reconstructable only
-// from repro tables); and S4's reaped_tombstoned (a row the pass
-// hard-cleaned because its session carries a durable tombstone or a
-// legacy death mark — no probe, no history guard).
+// from repro tables). Session anti-entropy S2 adds the pass triggers:
+// pass_tick (a background-tick pass ran — the per-workspace tick for
+// Active workspaces, independent of the sidebar), pass_gate (the
+// creation gate's bounded synchronous pass ran at the top-level cap),
+// and pass_skipped_in_flight (a trigger found another pass holding the
+// workspace's pass lock and did not run); and S4's reaped_tombstoned (a
+// row the pass hard-cleaned because its session carries a durable
+// tombstone or a legacy death mark — no probe, no history guard).
 var reconcileOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "session_index_reconcile_outcomes_total",
-	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown).",
+	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown, pass_tick, pass_gate, pass_skipped_in_flight).",
 }, []string{"outcome"})
 
 // ReconcileOutcome records one convergence disposition (handler-side).
