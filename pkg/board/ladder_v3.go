@@ -609,8 +609,19 @@ func decideV3(f v3Facts, atCap bool) v3Decision {
 	// NEVER converts to a wedge verdict — advance-lapsed or at the
 	// budget cap, it routes to the stuck_turn escalation (which keeps
 	// the claim for the owner's call).
+	//
+	// The comparison is MOTION, not ">" (tsk-windy-magnet-pearls): agentd's
+	// reaction_seq is a timestamp-based Lamport ordinal (strictly
+	// increasing on every TOOL event, never decreasing within one
+	// agentd's lineage), so inside an epoch "!=" is exactly ">". A value
+	// BELOW the anchor can only be an ordinal RESET — a rollback to a
+	// count-based agentd (the ~1.8e12 timestamp ordinal drops to a
+	// count) or a lost high-water mark on a skewed node — and a reset is
+	// no evidence of silence: it routes the safe direction (renewal /
+	// the stuck_turn question, never a wedge) until the next sentinel
+	// re-anchors in the new epoch.
 	toolAnswered := v.nudgeID != "" && v.nudgeReactionSeq != nil && f.row != nil && f.row.Authority &&
-		f.row.ReactionSeq > *v.nudgeReactionSeq
+		f.row.ReactionSeq != *v.nudgeReactionSeq
 	if toolAnswered {
 		if v.progressLapsed || atCap {
 			// #2043 re-keyed + re-scoped: the suppressed RENEWAL routes

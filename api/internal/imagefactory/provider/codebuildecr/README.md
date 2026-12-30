@@ -76,6 +76,9 @@ imageFactory:
       logGroup: "${IMAGE_FACTORY_LOG_GROUP}"           # optional; when set, only task logs in this group are read
       maxInFlight: 10                                  # optional, default 10 (design §5.9; see "Known gaps")
       # roleArn: ""                                    # optional AssumeRole on top of IRSA (§3.7)
+      # baseMirror:                                    # optional, story S7 (see "Base mirror")
+      #   - upstream: ghcr.io/lenaxia/llmsafespaces/base
+      #     mirror: "${IMAGE_FACTORY_BASE_MIRROR_REPO_URI}"
 serviceAccount:
   api:
     annotations:
@@ -99,10 +102,70 @@ never sends one. The two repositories share one literal list:
 - staging prefix `staging-`;
 - platforms `linux/amd64`, `linux/arm64`;
 - tasks `amd64`, `arm64`, `merge`;
-- context prefix `contexts/`.
+- context prefix `contexts/`;
+- optional env name `BASE_CONTEXT` (story S7; IAM allows it only on a stack
+  deployed with `imageFactoryBaseMirrorEnabled`).
 
 `contract_test.go` here mirrors `const CONTRACT` in the CDK's
 `test/image-factory.test.ts`. Change both repositories together or neither.
+
+## Base mirror (story S7, optional)
+
+The ECR path's one remaining non-AWS availability dependency is the base
+image's registry: the rendered Dockerfile says
+`FROM ghcr.io/lenaxia/llmsafespaces/base:<tag>` (design §5.8). With
+`baseMirror` set, a ghcr.io outage cannot fail a build, and **the
+Dockerfile does not change**:
+
+- The CDK stack (`imageFactoryBaseMirrorEnabled=true`) creates ECR
+  `llmsafespaces/base` (immutable tags) and a copy project,
+  `llmsafespaces-imagefactory-basemirror`, that runs every 6 hours. It reads
+  the upstream tags anonymously (CalVer `YYYY.MM.x` by default) and copies
+  each missing one with `docker buildx imagetools create`. That re-pushes the
+  index unchanged, so the mirror tag has the **same index digest**; the job
+  asserts it, along with both platforms. Digest-pinned bases therefore
+  resolve from the mirror too.
+- For a base the mapping covers, Dispatch adds one variable,
+  `BASE_CONTEXT=<FROM ref>=docker-image://<mirror repo><same :tag/@digest>`.
+  Nothing else changes: the context zip, its S3 key, the content address and
+  the parameter fingerprint are the same bytes with or without the mirror
+  (`TestDispatch_BaseMirrorLeavesTheDockerfileByteIdentical`).
+- Each arch task passes it to `docker buildx build --build-context`. Buildx
+  keys named contexts by
+  `TrimSuffix(FamiliarString(ParseNormalizedNamed(name)), ":latest")`
+  (`util/buildflags.ParseContextNames`). The Dockerfile frontend looks up each
+  stage's base under the same normalization (`dockerui.(*Client).NamedContext`,
+  called from `dockerfile2llb` before any registry resolve). The provider
+  sends the base reference verbatim as the name, so the override always
+  replaces exactly the rendered `FROM`
+  (`TestBaseContext_MatchesTheRenderedFromLine`, which uses the same
+  `distribution/reference` library).
+- The buildspec accepts `BASE_CONTEXT` only for a reference inside
+  `llmsafespaces/base` in `IMAGE_REPO`'s registry. Anything else fails the
+  task. It uses the override only if that reference resolves to an index
+  with the task's platform. On a **miss** (a new base the job has not copied
+  yet, or a legacy `0.x` base outside the tag pattern) it logs
+  `base mirror: miss …` and builds from upstream, exactly as without the
+  mirror. The mirror never adds a failure mode.
+- Rules: `upstream` is a registry-qualified repository with no tag or digest.
+  `mirror` is a private ECR repository in the factory repository's own
+  account and region, and is not the factory's output repository. Each
+  `upstream` may appear only once. A list (not a map) is required, because
+  Viper splits map keys on `.`. Anything else fails boot.
+- Order of enabling: deploy the CDK side first. Setting `baseMirror` against
+  a stack without the mirror makes IAM deny `BASE_CONTEXT`. Every dispatch
+  then fails `ErrUnauthorized` (a deploy defect, alerted), never silently.
+
+**Acceptance test (live).** Deploy with
+`imageFactoryBaseMirrorTestProject=true`. That adds
+`llmsafespaces-imagefactory-mirrortest`, the same project, roles and
+restrictions, except that every build task first points `ghcr.io` and
+`pkg-containers.githubusercontent.com` at `0.0.0.0`. buildkitd shares those
+entries through host networking. The task then proves both hosts are
+unreachable and **requires** a mirror hit. Start the copy project once, then
+run `TestLive_BaseMirrorGhcrUnreachable` (below) with
+`IMAGEFACTORY_LIVE_PROJECT=llmsafespaces-imagefactory-mirrortest` and
+`IMAGEFACTORY_LIVE_BASE_MIRROR=<IMAGE_FACTORY_BASE_MIRROR_REPO_URI>`.
 
 ## Runbook: a wrong immutable final tag
 
@@ -154,6 +217,7 @@ instead of the API role's.
 | `TestLive_TwoExtensionsBuildBothPlatforms` | A 2-extension catalog config (`poppler-utils` apt + `python-3.12` mise, rendered by the one renderer) builds to an ECR index with `linux/amd64` + `linux/arm64`, and `VerifyMultiArch` passes. The exported `IMAGE_DIGEST` equals the ECR index digest. The batch groups are exactly `amd64`/`arm64`/`merge`, all `SUCCEEDED` |
 | `TestLive_ArmOnlyPackageFailsWithNoFinalTag` | Adding `libc6-i386` (an apt package Debian ships for amd64 only) fails the arm64 task in `BUILD`. The build ends `failed`/`build`, and the log tail starts `linux/arm64 (task arm64) failed in phase BUILD` and names the package. `merge` never starts. `ResolveImage` on the final tag returns `ErrImageNotFound` (nothing published) |
 | `TestLive_IAMDenies` | `StartBuildBatch` is `AccessDenied` for a source outside `contexts/`, an extra env name (`ARCHS`), and buildspec, privileged or image overrides. Any request that gets through is stopped at once and fails the test |
+| `TestLive_BaseMirrorGhcrUnreachable` (S7; needs the test project and `IMAGEFACTORY_LIVE_BASE_MIRROR`) | With `ghcr.io` DNS-denied in every task, a build of the default base succeeds through the mirror and `VerifyMultiArch` passes. Both arch logs show the deny proof and `base mirror: hit`. The rendered Dockerfile equals the no-mirror one |
 
 Each successful build leaves one `s-live…` final tag plus its two children in
 the repository. Final tags are never expired (§5.7d), so delete them with

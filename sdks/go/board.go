@@ -104,6 +104,7 @@ type BoardTask struct {
 	PendingOrigin string `json:"pending_origin,omitempty"`
 	Paused        bool   `json:"paused"`
 	WaitingOn     string `json:"waiting_on,omitempty"`
+	WaitingDetail string `json:"waiting_detail,omitempty"`
 	Backpressure  string `json:"backpressure,omitempty"`
 	// PendingInputExit (derived, informational — the pending-input
 	// self-freeze usability fix, tsk-smooth-myriad-remembers): when the

@@ -198,6 +198,10 @@ func (s *supervisedPiChild) supervise() {
 		if pre := s.cfg.beforeSpawn; pre != nil {
 			pre()
 		}
+		// sessionOf is read OUTSIDE s.mu: the single-process policy's
+		// closure takes p.mu, and p.mu → s.mu is the established order
+		// (Attach holds p.mu across waitLive/Generation).
+		sid := s.sessionOf()
 		s.mu.Lock()
 		if s.stopRequested {
 			s.mu.Unlock()
@@ -213,17 +217,32 @@ func (s *supervisedPiChild) supervise() {
 			}
 			continue
 		}
-		s.child = child
 		s.generation++
+		gen := s.generation
+		// #2619: the generation boundary (GenerationStart voids the dead
+		// generation's busy episode) MUST land BEFORE the new child is
+		// published. s.child != nil is what waitLive's fast path and
+		// currentChild (every Call) read, so the instant it is set an
+		// Attach can return and a prompt can reach the child — whose
+		// agent_start folds busy=true. Folding the boundary AFTER that
+		// (the pre-fix order: publish, unlock, then GenerationStart)
+		// wiped THIS generation's in-flight turn, and the idle reap /
+		// fleet-cap eviction then read a mid-turn child as idle and
+		// killed it. Both agg calls run under s.mu: the aggregator's
+		// mutex is a leaf (its hooks fire outside it; nothing on its
+		// paths takes s.mu), so s.mu → agg.mu cannot invert.
+		s.agg.SetLive(sid, true)
+		s.agg.GenerationStart(sid, gen)
+		s.child = child
 		s.lastRestartAt = time.Now()
 		upCh := s.upCh
 		s.upCh = make(chan struct{})
-		gen := s.generation
+		published := s.cfg.afterPublish
 		s.mu.Unlock()
 
-		sid := s.sessionOf()
-		s.agg.SetLive(sid, true)
-		s.agg.GenerationStart(sid, gen)
+		if published != nil {
+			published() // test seam: the instant the child is reachable
+		}
 		close(upCh)
 
 		<-child.exited // sole Wait owner is the child's wait goroutine

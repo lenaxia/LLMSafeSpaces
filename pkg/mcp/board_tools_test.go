@@ -601,7 +601,7 @@ func TestBoardTools_GuardPassThrough(t *testing.T) {
 // pinned live by the parity harness (real REST router); this pin holds
 // the projection's fidelity: add nothing, interpret nothing.
 func TestBoardTools_ForeignRowNotDisclosed(t *testing.T) {
-	foreign := `{"error":"board: project not found"}`
+	foreign := `{"error":"board: project \"prj-aaaa1111\" not found","suggestions":[]}` // the unscoped-miss body (PR #2644: foreign == miss)
 	m := &MockAPIClient{}
 	m.On("BoardGetProject", mock.Anything, "prj-aaaa1111").Return("", fmt__error("API error 404: "+foreign))
 	h := &handlers{client: m, timeout: 30 * time.Second}
@@ -611,7 +611,7 @@ func TestBoardTools_ForeignRowNotDisclosed(t *testing.T) {
 	text := boardResultText(res)
 	assert.Contains(t, text, "API error 404")
 	assert.Contains(t, text, foreign, "the API's plain-404 body rides verbatim")
-	assert.NotContains(t, text, "suggestions", "foreign rows never carry did-you-mean suggestions (0066 §4.7 scoping)")
+	assert.NotContains(t, text, `"suggestions":["`, "foreign rows never carry did-you-mean suggestions (0066 §4.7 scoping)")
 	assert.NotContains(t, text, "someone-else", "the foreign owner's identity is never disclosed")
 	m.AssertExpectations(t)
 }

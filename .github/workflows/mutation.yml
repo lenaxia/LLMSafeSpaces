@@ -10,11 +10,29 @@ name: Mutation testing
 # whose correctness we care most about (audited heavily; security
 # implications):
 #
+# The targets and their score floors live in
+# .github/mutation-thresholds.json (one entry per package dir); the
+# matrix below is built from that file, so a target cannot run without a
+# threshold, or carry a threshold and never run. Today:
+#
 #   pkg/secrets/                       — encrypted secret store +
 #                                        zero-knowledge crypto
 #   pkg/agentd/secrets/                — pod-side secret materialization
-#   pkg/credentials/                   — provider-credential encryption
 #   api/internal/services/auth/        — JWT, API-key, password handling
+#
+# (`pkg/credentials/` was listed here until coverage audit S9; it does
+# not exist. tests/ghaworkflows/mutation_lane_test.go now fails if any
+# target is not a Go package dir.)
+#
+# History (coverage audit S9, gap 8): every recorded run of this lane
+# failed. The cause was not the 80% threshold: gremlins v0.6.0 has no
+# output-format flag (the old step passed one), so `unleash` exited at
+# flag parsing, wrote no report, and the gate failed on "no gremlins
+# report". The score gate
+# also read a schema gremlins does not emit (stats.mutationScore). The
+# gate is now hack/mutation-gate.py, which reads gremlins' real JSON
+# (test_efficacy). Each threshold is the measured efficacy minus 5,
+# with a ratchet (see the thresholds file's _comment).
 #
 # Schedule: nightly at 04:00 UTC. Mutation runs that catch a regression
 # fail the workflow but don't block PR merges (PR-time would be too
@@ -34,25 +52,71 @@ on:
         description: "Override: comma-separated package list to mutate"
         required: false
         default: ""
+  # Ratchet only: a PR that edits the thresholds, the gate or this file
+  # runs the `ratchet` job (thresholds may not go down). gremlins itself
+  # never runs on pull_request (O(mutants x test time)).
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/mutation-thresholds.json
+      - .github/workflows/mutation.yml
+      - hack/mutation-gate.py
 
 permissions:
   contents: read
 
 jobs:
+  ratchet:
+    name: threshold ratchet
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Thresholds may only go up (vs origin/main)
+        run: |
+          set -euo pipefail
+          if ! git show origin/main:.github/mutation-thresholds.json > /tmp/old-thresholds.json 2>/dev/null; then
+            echo "origin/main has no thresholds file yet; nothing to ratchet against"
+            exit 0
+          fi
+          python3 hack/mutation-gate.py ratchet /tmp/old-thresholds.json .github/mutation-thresholds.json
+
+  targets:
+    name: mutation targets
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: m
+        env:
+          OVERRIDE: ${{ github.event.inputs.packages }}
+        run: |
+          set -euo pipefail
+          if [ -n "${OVERRIDE:-}" ]; then
+            matrix=$(jq -cn --arg o "$OVERRIDE" '$o | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')
+          else
+            matrix=$(jq -c '.targets | keys' .github/mutation-thresholds.json)
+          fi
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          echo "matrix=${matrix}"
+
   gremlins:
     name: gremlins (mutation tests)
+    needs: [targets]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # One job per scoped package. Failing one doesn't cancel the
-        # others — we want the full picture per night.
-        target:
-          - pkg/secrets
-          - pkg/agentd/secrets
-          - pkg/credentials
-          - api/internal/services/auth
+        # One job per target in .github/mutation-thresholds.json.
+        # Failing one doesn't cancel the others: we want the full
+        # picture per night.
+        target: ${{ fromJSON(needs.targets.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v6
@@ -87,73 +151,33 @@ jobs:
         run: |
           gremlins unleash ./${{ matrix.target }} \
             --workers 2 \
-            --output gremlins-report.json \
-            --output-format json
-        # gremlins exits non-zero when a live mutant exists; we want
-        # that to surface but the artifact upload below to still run.
+            --output gremlins-report.json
+        # No gremlins thresholds are passed, so a non-zero exit means
+        # gremlins itself failed (bad flag, coverage run failed). The
+        # gate below then fails on the missing report; keep going so
+        # the artifact upload still runs.
         continue-on-error: true
         id: run
+
+      # upload-artifact rejects '/' in names.
+      - name: Artifact name
+        if: always()
+        env:
+          TARGET: ${{ matrix.target }}
+        run: echo "ARTIFACT_NAME=gremlins-report-${TARGET//\//-}" >> "$GITHUB_ENV"
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: gremlins-report-${{ matrix.target }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: gremlins-report.json
           retention-days: 30
 
-      # Print a human-readable summary in the GHA log so you don't
-      # have to download the artifact for the routine "is this still
-      # green" check.
-      - name: Summarize report
+      # Summary + gate in one place (hack/mutation-gate.py): prints the
+      # efficacy, mutant coverage and live mutants, fails below the
+      # target's recorded threshold, and warns when the threshold should
+      # be ratcheted up.
+      - name: Gate on the recorded mutation threshold
         if: always()
-        run: |
-          if [ -f gremlins-report.json ]; then
-            python3 - <<'EOF'
-          import json
-          with open('gremlins-report.json') as f:
-              data = json.load(f)
-          # gremlins schema: { "files": [...], "results": [...], "stats": {...} }
-          stats = data.get('stats', {})
-          print(f"Mutation score: {stats.get('mutationScore', 'N/A')}")
-          print(f"  killed:    {stats.get('killed', 0)}")
-          print(f"  lived:     {stats.get('lived', 0)}")
-          print(f"  not-viable:{stats.get('notViable', 0)}")
-          print(f"  timed-out: {stats.get('timedOut', 0)}")
-          print(f"  errored:   {stats.get('errored', 0)}")
-          live = [r for r in data.get('results', []) if r.get('status') == 'lived']
-          if live:
-              print(f"\nLive mutants ({len(live)}):")
-              for m in live[:20]:
-                  loc = f"{m.get('mutantPath','?')}:{m.get('startLine','?')}"
-                  mut = m.get('mutationType','?')
-                  print(f"  {loc} [{mut}]")
-              if len(live) > 20:
-                  print(f"  ... and {len(live) - 20} more — see artifact")
-          EOF
-          else
-            echo "No report file generated."
-          fi
-
-      # Fail the matrix entry if mutation score below 80%. Tunable.
-      # Ratio chosen to be tight enough to catch real coverage gaps
-      # but loose enough that single-mutant flakes don't fail the
-      # nightly. Adjust as the security-test coverage matures.
-      - name: Fail if mutation score below threshold
-        if: always()
-        run: |
-          if [ ! -f gremlins-report.json ]; then
-            echo "FAIL: no gremlins report"
-            exit 1
-          fi
-          python3 - <<'EOF'
-          import json, sys
-          with open('gremlins-report.json') as f:
-              data = json.load(f)
-          score = data.get('stats', {}).get('mutationScore', 0.0)
-          # gremlins reports score on 0..1 scale
-          if score < 0.80:
-              print(f"FAIL: mutation score {score:.2%} below 80.00% threshold")
-              sys.exit(1)
-          print(f"OK: mutation score {score:.2%} >= 80.00% threshold")
-          EOF
+        run: python3 hack/mutation-gate.py gate "${{ matrix.target }}" gremlins-report.json
