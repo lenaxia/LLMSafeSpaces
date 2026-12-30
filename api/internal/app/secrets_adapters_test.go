@@ -439,7 +439,17 @@ func TestEnsureBedrockCredential_OpenAIProfiles_SeedValidCredential(t *testing.T
 	got := make([]string, len(pd.Models))
 	for i, m := range pd.Models {
 		got[i] = m.ID
-		assert.Empty(t, m.Label, "the seed declares no vendor-specific label/metadata")
+		spec, declared := secrets.LookupBedrockModelSpec(m.ID)
+		if !declared {
+			assert.Empty(t, m.Label, "%s: an ID the platform table does not declare gets no guessed label", m.ID)
+			assert.Zero(t, m.ContextLimit, "%s: no guessed limit", m.ID)
+			continue
+		}
+		// tsk-gilded-harvest-notices: the declared name/limits ride the
+		// seed (a bare ID reaches pi as a 128k default window).
+		assert.Equal(t, spec.Name, m.Label, m.ID)
+		assert.Equal(t, spec.ContextLimit, m.ContextLimit, m.ID)
+		assert.Equal(t, spec.OutputLimit, m.OutputLimit, m.ID)
 	}
 	assert.Equal(t, want, got)
 	for _, id := range pd.ModelAllowlist {

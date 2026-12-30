@@ -184,8 +184,13 @@ for a in "$@"; do
     jsonpath='{.spec.containers[*].name} {.spec.initContainers[*].name}'*) printf 'workspace agentd\n'; exit 0 ;;
     # The pi-chat e2e's born-red env check (#2192 R1): the agentd
     # container's AGENTD_HARNESS value — the controller wires it =pi
-    # only on pi workspaces.
-    jsonpath='{range .spec.containers'*'AGENTD_HARNESS'*) printf 'agentd=pi\n'; exit 0 ;;
+    # only on pi workspaces. agentd is a NATIVE sidecar (initContainers,
+    # restartPolicy Always), so only a scan that covers initContainers
+    # sees it; a containers-only scan answers the real cluster's shape
+    # (workspace, no harness env) — the #2597 silent death (probe
+    # 52152397089) must stay reproducible here.
+    jsonpath='{range .spec.initContainers'*'AGENTD_HARNESS'*) printf 'platform-init=\nagentd=pi\nworkspace=\n'; exit 0 ;;
+    jsonpath='{range .spec.containers'*'AGENTD_HARNESS'*) printf 'workspace=\n'; exit 0 ;;
     jsonpath='{.data.'*) printf 'c21va2UtcHdk\n'; exit 0 ;;
   esac
 done

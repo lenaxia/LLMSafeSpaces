@@ -99,6 +99,17 @@ type ProxyHandler struct {
 	// Zero = the code default at use (the clamps in the getters).
 	maxTopLevelSessions int
 	maxWorkerSessions   int
+	// classCounts is the per-class retention census (S8 criterion 3:
+	// the quota strip shows each cap's count): the retained worker
+	// sessions (the #1966 50-cap's projection) and the preserved
+	// routine sessions (the routine retention cap's projection) —
+	// the classes the top-level count excludes. Nil = the class
+	// legs are omitted from the surface (the unwired shape).
+	classCounts func(ctx context.Context, workspaceID string) (SessionClassCounts, error)
+	// The retention caps the class counts are measured against (the
+	// retainers' effective, clamped caps). Zero = not displayed.
+	maxRetainedWorkerSessions int
+	maxRoutineSessions        int
 	// sessionRefs is design 0066's resolution/suggestion read surface
 	// (nil = resolution disabled: every ref passes through and 404s
 	// stay suggestion-free — the pre-rollout behavior byte-for-byte).
@@ -561,6 +572,30 @@ func (h *ProxyHandler) SetFleetCount(fn func(ctx context.Context, workspaceID st
 	h.fleetCount = fn
 }
 
+// SessionClassCounts is the class census the quota surface renders
+// beside the top-level count (S8): the sessions each retention cap
+// bounds — the classes CountTopLevelSessions excludes.
+type SessionClassCounts struct {
+	RetainedWorkers   int
+	PreservedRoutines int
+}
+
+func quotaIntPtr(n int) *int { return &n }
+
+// SetSessionClassCounts wires the per-class census seam (S8).
+func (h *ProxyHandler) SetSessionClassCounts(fn func(ctx context.Context, workspaceID string) (SessionClassCounts, error)) {
+	h.classCounts = fn
+}
+
+// SetWorkerRetentionCap installs the worker-session retention cap the
+// retained-worker count is displayed against (the retainer's own
+// clamped cap — the display matches the enforcement).
+func (h *ProxyHandler) SetWorkerRetentionCap(n int) { h.maxRetainedWorkerSessions = n }
+
+// SetRoutineRetentionCap installs the preserved-routine retention cap
+// (S8) the routine count is displayed against.
+func (h *ProxyHandler) SetRoutineRetentionCap(n int) { h.maxRoutineSessions = n }
+
 // SessionQuota is the quota surface's payload (the owner's 2026-12-21
 // ruling: the limits are CLEARLY DISPLAYED in mcp/api/sdk/ux — this
 // struct is the API leg; the MCP tools, the SDK, and the UX render it).
@@ -570,6 +605,14 @@ type SessionQuota struct {
 	MaxWorkerSessions   int  `json:"maxWorkerSessions"`
 	WorkerSessions      int  `json:"workerSessions"`
 	CreationDisabled    bool `json:"creationDisabled"`
+	// S8: the classes the top-level count EXCLUDES, each against its
+	// own cap — retained worker sessions (the #1966 retention cap,
+	// default 50) and preserved routine sessions (the routine
+	// retention cap, default 25). Omitted when the seam is unwired.
+	MaxRetainedWorkerSessions *int `json:"maxRetainedWorkerSessions,omitempty"`
+	RetainedWorkerSessions    *int `json:"retainedWorkerSessions,omitempty"`
+	MaxRoutineSessions        *int `json:"maxRoutineSessions,omitempty"`
+	RoutineSessions           *int `json:"routineSessions,omitempty"`
 	// Degraded: a count error on either seam — the quota surface went
 	// blind (the counts are unreadable; the operator sees the
 	// blindness, never a silent 0 as the "live count" — rule 3).
@@ -603,6 +646,26 @@ func (h *ProxyHandler) SessionQuotaHandler(c *gin.Context, workspaceID string) {
 			q.WorkerSessions = n
 		} else {
 			h.logger.Warn("session-quota: the fleet count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if h.classCounts != nil {
+		if h.maxRetainedWorkerSessions > 0 {
+			q.MaxRetainedWorkerSessions = quotaIntPtr(h.maxRetainedWorkerSessions)
+		}
+		if h.maxRoutineSessions > 0 {
+			q.MaxRoutineSessions = quotaIntPtr(h.maxRoutineSessions)
+		}
+		if cc, err := h.classCounts(c.Request.Context(), workspaceID); err == nil {
+			if q.MaxRetainedWorkerSessions != nil {
+				q.RetainedWorkerSessions = quotaIntPtr(cc.RetainedWorkers)
+			}
+			if q.MaxRoutineSessions != nil {
+				q.RoutineSessions = quotaIntPtr(cc.PreservedRoutines)
+			}
+		} else {
+			h.logger.Warn("session-quota: the class count failed — the surface is degraded",
 				"workspaceID", workspaceID, "error", err)
 			q.Degraded = true
 		}

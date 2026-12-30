@@ -970,17 +970,21 @@ func loadSecretsEnv() (map[string]string, error) {
 	if err != nil {
 		return map[string]string{}, err
 	}
-	result := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			continue
-		}
-		result[line[:idx]] = line[idx+1:]
+	// #2597: the file's ONLY writer is secrets.FormatEnvLine —
+	// `export NAME='value'` records, values single-quote-escaped and
+	// possibly multi-line. The pre-fix parser split on newlines and on
+	// the first '=', so every key came out as "export NAME" with a
+	// still-quoted value and NO {{secrets.*}} ref could ever resolve
+	// (nightly probe 52340665920: the echo upstream received the
+	// literal "Bearer {{secrets.WT1455_PROBE_TOKEN}}"). Decode with the
+	// same grammar the spawn-env consumer uses.
+	entries, err := scanShellquoteExports(string(data))
+	if err != nil {
+		return map[string]string{}, fmt.Errorf("secrets-env %s: %w", secretsEnvPathFromEnv(), err)
+	}
+	result := make(map[string]string, len(entries))
+	for _, e := range entries {
+		result[e.name] = e.value
 	}
 	return result, nil
 }
@@ -1251,5 +1255,6 @@ func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool
 		return false
 	}
 	currentSessionShortIDs().forget(sessionID)
+	notifyOpencodeSessionDeleted()
 	return true
 }

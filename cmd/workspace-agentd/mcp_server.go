@@ -962,6 +962,18 @@ func mcpToolCatalog() []mcpTool {
 			},
 		},
 		{
+			Name:        "workspace_storage_report",
+			Annotations: annot(true, false, true),
+			Description: "Report how much disk the agent harness's own data directory (the opencode data dir, /workspace/.local/opencode) uses, by category: snapshot (per-project/per-worktree git snapshot repos opencode keeps for undo/diff), database (opencode.db) and database_wal (-wal/-shm), shell_output and tool_output (saved command/tool output), log, other. Also: snapshot repo counts and how many/how many bytes are orphaned (no remaining session uses that worktree), per-database page/free-page geometry and auto_vacuum mode, and how many output files are past the age-out. Sizes and names only — never file contents. Use when the workspace volume is filling up and you need to know whether the harness data dir is the cause (agents cannot inspect that dir directly: it holds credential stores). Read-only.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
+		},
+		{
+			Name:        "workspace_storage_gc",
+			Annotations: annot(false, true, true),
+			Description: "Run one storage cleanup pass over the agent harness's data directory (/workspace/.local/opencode) and return the bytes freed (total and per category) plus what each step did. The pass: (1) deletes snapshot repos of worktrees that NO remaining session uses (a live session's snapshot is never touched; recently written repos are kept); (2) returns free database pages to the filesystem with a bounded online incremental vacuum when the database is already in incremental mode — the one-time conversion VACUUM only ever runs while opencode is stopped (the next harness restart), reported as deferred_offline; (3) deletes saved shell/tool output files older than the age-out (default 7 days). Deleting sessions first (delete_session / session_delete_bulk) is what makes their snapshot data reclaimable. It never deletes session history or credentials. Runs automatically every 30 minutes when the harness is idle and after agent-driven session deletes; call it when you need the space now.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
+		},
+		{
 			Name:        "compact",
 			Description: "Compact a session's history — the model summarizes the conversation and the summary replaces it in the context window, freeing context without losing the thread. Omit sessionId to target the single currently-running session (usually your own — find IDs with session_metadata otherwise). Compaction preserves file changes and tool history on disk; only the in-context view shrinks. If the target is busy (your own session always is while a tool runs), the compaction is SCHEDULED and runs exactly when the current turn ends — plan around the context only being freed from your NEXT turn. Optional model overrides the summarizing model (default: the session's current model).",
 			InputSchema: map[string]any{
@@ -1341,7 +1353,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	boardAdvanceLedgerInst().observeToolCall(name, args)
 	// tsk-torrid-sapling-kicks: harness_list / harness_enabled_set
 	// (mcp_harness_tools.go) — split out to keep this switch's budget.
-	if out, handled, err := dispatchHarnessTool(ctx, name, args); handled {
+	// tsk-rainy-gondola-exhales: + workspace_storage_report / _gc
+	// (opencode_storage.go), split out for the same budget.
+	if out, handled, err := dispatchSplitOutTool(ctx, name, args); handled {
 		return out, err
 	}
 	switch name {

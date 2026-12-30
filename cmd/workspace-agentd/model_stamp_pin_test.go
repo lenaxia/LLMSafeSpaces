@@ -268,6 +268,22 @@ func waitForPiPrompt(t *testing.T, fixture string) {
 	t.Fatal("the detached charter delivery never fired")
 }
 
+// waitForServed polls (bounded) until the harness has served req. It
+// never fails on its own: on timeout it returns and the caller's
+// assertion reports the served wire (the verdict stays the caller's).
+func waitForServed(t *testing.T, h *modelApplyHarness, req string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, r := range h.served() {
+			if r == req {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // piModelCmdsPromptCount counts prompt lines across every session
 // cmdlog in the fixture — the charter-never-delivered assertion's
 // ground truth (a refusal precedes the dispatch, so NO session may
@@ -354,6 +370,14 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 		// store was still empty: apply < row read < charter prompt <
 		// the delivery's own message reads (the detached await).
 		waitForCharter(t, h)
+		// waitForCharter returns once the prompt POST is RECORDED; the
+		// detached delivery's message read (awaitTurnEndV2) is a
+		// separate request the client issues only after the prompt's
+		// response reaches it. Snapshotting here unsynchronised raced
+		// that read under CI load (#2587's red runs). Wait — bounded —
+		// for the read to be served; if it never comes, the assertion
+		// below still reddens with the served wire.
+		waitForServed(t, h, "GET /api/session/ses_1/message")
 		servedReqs := h.served()
 		applySeq, rowSeq, promptSeq, msgSeq := -1, -1, -1, -1
 		for i, req := range servedReqs {
