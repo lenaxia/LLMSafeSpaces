@@ -3274,6 +3274,27 @@ func TestMCPAutomation_TriggerCreate_DocsNoteNeverBlocks(t *testing.T) {
 	assert.NotContains(t, resp, "note")
 	assert.Equal(t, 1, store.lists, "the count was attempted")
 
+	// A 200 list whose body is malformed or carries no triggers field
+	// takes the parse arm: still no note, still the create response.
+	for _, body := range []string{`{"oops":1}`, `[]`, `not json`} {
+		t.Run("unparseable list "+body, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"id":"t-9","name":"one"}`))
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(api.Close)
+			setupRenameWorkspaceEnv(t, api)
+			resp := createTriggerForTest(t, map[string]any{"name": "one", "prompt": "p"})
+			assert.Equal(t, "t-9", resp["id"])
+			assert.NotContains(t, resp, "note", "uncertain count: no note")
+		})
+	}
+	setupRenameWorkspaceEnv(t, newTriggerStoreAPI(t, store))
+
 	// Other automation tools never pay the extra list call.
 	store.lists = 0
 	_, err := mcpAutomation(context.Background(), mcpTestPassword, "workflow_create", map[string]any{"workflow": map[string]any{"name": "wf"}})
