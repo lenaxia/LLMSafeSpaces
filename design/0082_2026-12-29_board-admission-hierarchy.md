@@ -1,7 +1,8 @@
-# Board admission: one controller over a quota hierarchy (owner → workspace → project → epic), weighted fair share, bottleneck-derived caps
+# Board admission: one controller over a quota hierarchy (owner → workspace → project → epic), weighted fair share
 
-**Status:** design, revised twice (2026-12-29) after the cluster-side review ("approve with
-changes", then a second re-review with doc-only must-fixes; both responses are in §13). No implementation in this PR. Proposed by the cluster-side reviewer
+**Status:** design, reviewed (2026-12-29; four review rounds, responses in §13). **Owner decision
+2026-12-30:** questions 1-4 and 7-9 DECIDED as proposed. Questions 5 (spend), 6 (cap sizing) and
+10 (per-handoff agent cap) are removed together with their scope (§12, §13.6). No implementation in this PR. Proposed by the cluster-side reviewer
 at the owner's request for "an architecturally robust fix, not a bigger number".
 **Incident:** v0.44.82, 2026-12-29. Release-blocking story `tsk-insular-teapot-tasks` sat ready
 for 40+ min in a new 1-slot project at 0/1 slots, held by the per-user claim cap. The same cap
@@ -49,18 +50,19 @@ revision; main has not moved).**
 - **Release-blockers.** `task_start` from the human surface may use one reserved seat above your
   cap. This is now part of the incident fix: with fair share alone, a release-blocker could still
   plausibly wait 30-90 min.
-- **Pause** (proposed): pause stops the worker's current turn, keeps its session and releases the
+- **Pause** (decided): pause stops the worker's current turn, keeps its session and releases the
   seat at once. Resume puts it back in line through the controller and continues the same
   session. For pi workers this needs a small abort fix first (§4.7).
 - **Two hidden bypasses.** Today a parked story can take its seat back with no cap check, when
   its question is answered or when the worker retracts its own wait. Both now go through the
   controller (§1.5, §4.2).
-- **What the cap should be.** Not a fixed count. Each limit should come from the thing that
-  actually runs out: model spend, CI runners, pod pressure, provider rate limits. Keep 12 until
-  fair share ships; 32 becomes a runaway fuse only once the CI limit exists.
+- **The caps stay settings.** The per-owner claim cap stays an operator setting at its live
+  value (12), next to the existing workspace, project and instance caps. The controller enforces
+  whatever is configured; it does not derive caps. Caps based on spend or CI are out of scope
+  (§5).
 - **What the incident needs:** S1 (say who holds the seats), S2 (one controller), S3 (fair
-  share) and S4a (the human reserve). Everything else can be cut (§11). Your open decisions,
-  each with a proposed answer, are in §12.
+  share) and S4a (the human reserve). Everything else can be cut (§11). Your decisions are
+  recorded in §12.
 
 ---
 
@@ -326,7 +328,7 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
   - Parent-less board workers therefore fill a workspace's top-level session quota. #2625 adds a
     `NOT EXISTS (session_origins … origin IN ('worker','routine','workflow'))` exclusion.
   - It is the same class of mistake (a flat count blind to what it is counting). This design
-    reuses only its `session_origins.origin='worker'` marker, for spend measurement (§5.2.1).
+    takes nothing from it.
 
 ---
 
@@ -342,7 +344,6 @@ freed seat is decided by drive mechanics**, not by policy. In order of impact:
 - **G4.** Every refusal names the binding level and the holders.
 - **G5.** Behaviour-compatible defaults, plus a flag whose `legacy` value is today's behaviour,
   byte for byte (§7).
-- **G6.** Limits are derived from the bottlenecks they protect (§5), not chosen as counts.
 
 **Non-goals**
 
@@ -419,11 +420,11 @@ that rule. So the board's ownership is a tree: owner → workspace → project �
 ### 4.1 The tree and its capacities
 
 ```
-instance          capacity C_I  = GlobalClaimCap (64), a fuse; §5.5 derives it later
-└─ owner          capacity C_O  = owner cap (12 live); §5: min(fuse 32, spend, CI)
+instance          capacity C_I  = GlobalClaimCap (64), the existing global cap (configured)
+└─ owner          capacity C_O  = UserClaimCap, the configured per-owner claim cap (12 live)
    └─ workspace   story seats: share of C_O; physical gates: WorkerCap fleet (with eviction),
    │              spawn admission, suspension
-      └─ project  capacity C_P  = worker_slots (unchanged); CI pool membership (§5.3)
+      └─ project  capacity C_P  = worker_slots (unchanged)
          └─ epic  existing DRR (deficit < quantum, min vft): unchanged
             └─ story  FIFO (engine.go:92): unchanged, except queued resumes first (§4.7)
 ```
@@ -500,7 +501,6 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
     answering a question.
   - **Worst cases**, with the rule 4 bounds:
     - owner `C_O + reserve + 2 + P` (live: 12 + 1 + 2 + P = **15 + P**);
-    - CI pool `C_ci + 1 + P`;
     - instance `C_I + 2 + P`.
 
     The project and fleet levels absorb M7 the same way. At the fleet, the sweep eviction
@@ -532,8 +532,7 @@ Each story claim carries one class in a new column `tasks.claim_admission`.
 |---|---|---|
 | project | `2 · worker_slots` | the project dial is small (often 1-2), so 2× is the smallest bound that lets one bounce land in a full project |
 | owner | `C_O + reserve + 2` | 2× would turn 12 into 24 and defeat the owner cap |
-| CI pool | `C_ci + 1` | the pool protects a measured runner limit (§5.3) |
-| instance | `C_I + 2` | the fuse |
+| instance | `C_I + 2` | the existing global cap |
 | workspace fleet | **no slack: continuations count hard** | the fleet is a physical cap. A continuation that fills it triggers the 12-21 eviction like any mint (§4.7), and the sweep's surplus eviction counts it (MF-D) |
 
    - **The reserve counts inside the owner bound:** it is the `reserve` term.
@@ -731,13 +730,13 @@ that stays eligible is admitted within K − 1 **pick-driven** handoffs at that 
 #### 4.4.4 The admission decision
 
 ```
-levels(target) = [instance, owner, ci_pool(target) if any, project(target)]
+levels(target) = [instance, owner, project(target)]
                  # NO workspace entry: the workspace has no count cap. Its story share is
                  # enforced by pick(); its fleet cap (WorkerCap) is physical and is met by the
                  # 12-21 eviction inside claimInProject, never by a denial here. Reading
                  # cap(workspace) as WorkerCap would deny on a full fleet and reintroduce the
                  # regression the ruling forbids.
-cap(instance) = C_I · cap(owner) = C_O · cap(ci_pool) = C_ci · cap(project) = worker_slots
+cap(instance) = C_I · cap(owner) = C_O · cap(project) = worker_slots   # all configured values
 
 Admit(tx, owner, class, origin, target):      # target = project (M1 via pick; others given)
   acquire_owner_lock(tx, owner, origin)        # §4.6: try-lock for the drive,
@@ -881,7 +880,7 @@ Owner cap 8 (the incident's value), equal workspace weights.
 
 **S4a: a 1-seat owner reserve, for human actions only. In the incident cut.**
 
-- **Who may use it: keyed on who acted** (proposed answer 3).
+- **Who may use it: keyed on who acted** (decided, §12 item 3).
   - M2 (`task_start`) and M3 (the manager/REST pending exit) qualify when the request's actor is
     the user, not a delegated worker (R7): `actor.Kind` user on the REST/UI surface.
   - Workers delegate as the owner and must not spend it.
@@ -903,7 +902,7 @@ Owner cap 8 (the incident's value), equal workspace weights.
 
   The same conversion runs in the sweep, so it happens even without admissions.
 - **Not a priority field.** No ordering lever is added, and #1747's "No priority field"
-  (`engine.go:74-77`) stands (proposed answer 7). The reserve is an actor-based admission class on
+  (`engine.go:74-77`) stands (decided, §12 item 7). The reserve is an actor-based admission class on
   a story the human already named.
 - **Quota eviction.** The victim predicate is the fleet form of `seatHeldWhere` (§4.7, MF-C). S4a
   adds `claim_admission = 'reserve'` as a "last" sort key. Reserve workers are evicted last, not
@@ -1002,7 +1001,7 @@ unboundedly:
   (today it takes none: `quota_evict.go:187-196` opens a transaction and calls
   `evictQuotaSurplusOnce`, whose contract says the caller holds it, `quota_evict.go:56-60`).
 
-**The instance level stays a fuse, deliberately not exact.**
+**The instance level stays the existing global cap, deliberately not exact.**
 
 - Admissions of different owners do not share a lock, so `GlobalClaimCap` can be overshot by at
   most (number of owners admitting concurrently − 1). That is no worse than today.
@@ -1075,7 +1074,7 @@ unboundedly:
   seat; the row stays paused, and M6 handles it on resume.
 - On a **queued** row, the coupling does not stage at all (the term above).
 
-**Pause = suspend** (proposed answer 1, §12). "Pause stops the worker" holds for opencode by code;
+**Pause = suspend** (decided, §12 item 1). "Pause stops the worker" holds for opencode by code;
 **for pi only once the MF-F abort changes below land**.
 
 1. **At pause, in this order: abort first, then HALT.**
@@ -1133,7 +1132,7 @@ unboundedly:
   the per-workspace cap, with a 1 h grace floor).
   - The admission falls back to a **fresh spawn**, counted as `admitted`: fresh token, the
     `spawnAfter` path, as the bounce's dead-implementer fallback does.
-  - Condition (2) of proposed answer 8 makes the retainer skip sessions any claim row references,
+  - Condition (2) of decision 8 (§12) makes the retainer skip sessions any claim row references,
     so this fallback is the belt, not the plan.
 
 **in_review reviewer claims.** Unchanged. They are fleet members, not story seats
@@ -1176,7 +1175,7 @@ census.
     12-21 ruling.
   - A bounce is fleet-neutral: it ends the reviewer's claim and starts the implementer's. Fleet
     overage from continuations comes only from M5 and M7.
-- **What the 25 counts** (proposed answer 8): seat-holding claims only, on three conditions:
+- **What the 25 counts** (decided, §12 item 8): seat-holding claims only, on three conditions:
   1. the victim predicate above (MF-C);
   2. the #1966 retainer skips sessions referenced by any claim row (parked, paused, queued);
   3. a per-workspace `llmsafespaces_board_parked_sessions{workspace}` gauge, plus an optional
@@ -1204,8 +1203,7 @@ floor. They still appear in `waiting_reasons` (§4.8).
   - `project_slots` (missing today, §1.6);
   - `fair_share` (names the next recipient);
   - `admission_queued` (a denied resume);
-  - `continuation_pending` (a bounce held by a physical gate or its level's §4.2 bound);
-  - `budget_exhausted` (§5.2.1).
+  - `continuation_pending` (a bounce held by a physical gate or its level's §4.2 bound).
 
 **Holder naming:**
 
@@ -1255,135 +1253,20 @@ uses, `ladder_metrics.go:249`):
 
 ---
 
-## 5. Sizing the limits: bottleneck-derived caps
+## 5. Out of scope / possible future work
 
-### 5.1 A flat per-owner count is the wrong control
+Bottleneck-derived caps were removed from this design by the owner on 2026-12-30. The
+controller enforces the configured caps (instance, owner, workspace fleet, project); it does not
+derive them.
 
-A seat is not expensive in itself: **REVIEWER**, a worker process is about 0.1 GB. What a seat
-consumes is:
-
-- model spend;
-- CI throughput;
-- pod build and test resources;
-- provider rate limits.
-
-"8" (now 12) per owner stands in for all four and fits none of them. Each limit should come from
-its bottleneck, and the per-owner count stays only as a **runaway fuse** (32).
-
-### 5.2 Mapping onto the tree
-
-Each bottleneck is attached to the lowest node that contains all its consumers. That node's
-capacity is the minimum of its contributions, and fair share (§4.4) divides it. These are
-capacities in one tree, **not extra independent flat checks**.
-
-| Bottleneck | Node | Contribution | Exists today? |
-|---|---|---|---|
-| Model spend | owner | `C_spend` (§5.2.1) | no |
-| CI runners for repo R | a **pool** over the projects whose stories are coding stories pushing to R (§5.3) | `C_ci(R)` | no |
-| Pod pressure / memory | workspace | `physical_ok` (§5.4) | **yes**, `admission.go` |
-| Provider RPM/TPM | instance | `C_rl` (§5.5) | no (fuse 64) |
-| Runaway fuse | owner | 32 | replaces 12, **only together with `C_ci`** (proposed answer 6) |
-
-```
-C_O = min(32, C_spend)            # C_spend absent ⇒ ∞. C_O = 12 (live) through S3;
-                                  # only S7a (with C_ci) moves the count to the 32 fuse
-pool(R) capacity = C_ci(R)        # divided by alloc() among its member projects
-C_I = min(64, C_rl)
-```
-
-#### 5.2.1 Spend: a per-owner token budget, enforced as a burn rate
-
-**Unit: tokens, not dollars, until cost data exists** (proposed answer 5).
-
-- `usage_events` stores **tokens** per owner and workspace, with `session_id`/`model_id`
-  metadata (`api/internal/handlers/proxy_usagestream.go:149-189`).
-- `CostUSD` goes only to `llmsafespaces_inference_cost_dollars_total`, a fleet estimate with no
-  owner or workspace label (`api/internal/services/metrics/metrics.go:219-222`, `:236-241`).
-- The design therefore builds on the existing per-owner `llm_tokens` quota (metering
-  `CheckQuota`, enforced at the API proxy, `api/internal/handlers/proxy.go:482-512`). Its limit
-  is the owner's period allowance.
-
-```
-C_spend = max(1, floor( allowance_rate / tokens_per_worker_hour ))
-allowance_rate = (period_allowance − used_so_far) / hours_left_in_period    # pace-based
-```
-
-- **Measured.** `tokens_per_worker_hour` = Σ `llm_tokens` of worker sessions
-  (`session_origins.origin='worker'`) ÷ Σ worker claim-hours, over a trailing 7 days.
-- **Default when unmeasured or unset:** no allowance configured means no `C_spend` term (fuse
-  only).
-- **Floor and reason.** `C_spend ≥ 1`. When the pace term is 0 (allowance used up), the owner keeps
-  one seat, and `waiting_reasons` carries `budget_exhausted` naming the period and the usage. An
-  overspend never freezes the owner at 0 admissions.
-  - The hard stop, if the owner wants one, is the existing `llm_tokens` quota at the proxy.
-  - **UNVERIFIED:** whether board workers' model calls pass through that proxy gate.
-- **Admission-lag overshoot bound.** Admission controls starts, not consumption. At most the
-  seats already in flight keep spending:
-  `overshoot ≤ in_use(owner) × tokens_per_worker_hour × T_claim`, where `T_claim` is the measured
-  mean claim duration.
-  - With the reserve held, `in_use(owner)` is at most `C_O + reserve`.
-- **Open owner decision** (§12 item 5).
-  - The AWS budget alarm `monthlyBudgetUsd` (`lenaxia/llmsafespaces-aws-cdk`,
-    `lib/config.ts:281`) defaults to 300 USD.
-  - **REVIEWER, UNVERIFIED:** the node cost is about $953/month.
-  - The CDK alarm covers the AWS bill. The token allowance is a separate number.
-
-### 5.3 CI: a pool for coding stories per repo
-
-```
-C_ci(R) = floor( J_R / (p · m) )
-  J_R  = concurrent job capacity available to R (runner concurrency)
-  p    = pipeline runs per active coding-story-hour   (pushes / PR updates)
-  m    = job-hours per pipeline run                   (Σ job durations of one ci.yml run)
-```
-
-- **Scope (should-fix): coding stories only, not the whole owner.**
-  - The pool's members are projects whose stories resolve the built-in `implementer-coding` role
-    (`pkg/board/builtin_roles.go:84-88`), or an explicit nullable `projects.ci_pool` when roles
-    are custom. No such column exists today (`000036_task_board.up.sql:11-26`).
-  - Data-analysis and writing stories never enter the pool.
-  - The pool's seats are divided among members by `alloc()`. A member is `count_room`-eligible
-    only under its pool share, or when the pool has idle seats.
-- **Evidence.**
-  - **MEASURED** (GitHub Actions API, runs created 2026-12-28T18:00Z to 12-29T10:00Z on
-    `lenaxia/LLMSafeSpaces`): 712 runs, up to **95 open at once** at 2026-12-28T22:50Z (run
-    level, queued and running together), at an owner cap of 8.
-  - Secondary, **UNVERIFIED** (reviewer report): a 57-run queue the same night.
-- **Measured inputs.**
-  - `J_R`: 81 jobs run on GitHub-hosted `ubuntu-latest` and 3 on self-hosted
-    `lenaxia-dind-runner` (`.github/workflows/*.yml`). The hosted concurrent-job limit is the
-    account plan's and is still **INFERRED**. **S7a must read it from the plan before sizing.**
-  - `p`, `m`: Actions API (`/actions/runs`, `/runs/{id}/jobs`), trailing 7 days, board-worker
-    branches.
-- **Default when unmeasured:** no pool (today's behaviour).
-
-### 5.4 Pod: the existing dynamic pressure gate (already in place)
-
-- `admissionDeferred` (`pkg/board/admission.go:62`) ORs:
-  - the #1747 pressure latch (0.90 enter mark);
-  - the memory floor `SpawnDefer`;
-  - the debounced board backpressure state (`admission.go:66-69`).
-- The CRD memory probe is the backstop for a nil sample (`admission.go:78-88`, 2 s budget).
-- **Mapping:** `physical_ok`, read from the cached verdict (§4.6). **Default:** fail-open by
-  design. **No new work.**
-
-### 5.5 Instance: derived from provider rate limits
-
-- `C_rl = floor(u · RPM_limit / rpm_per_worker)` (and TPM likewise), with `u = 0.7`.
-- **Measured** from `llmsafespaces_inference_requests_total` (`metrics.go:205`), provider config,
-  or observed 429s (`relay_router_requests_total{status="429"}`,
-  `controller/internal/relay/health.go:79-80`; `board_model_probe_429s_total`,
-  `api/internal/app/board_model_probe.go:61`).
-- **Default:** 64.
-- **Design 0079:** 429s are absorbed at the harness bridge.
-- **Scope flag: lacks evidence; defer (S7c).**
-
-### 5.6 Which bottleneck caps first
-
-1. **CI (S7a): real need** (MEASURED queue), after the plan's runner limit is read.
-2. **Spend (S7b): real need, blocked on the owner's allowance.** Tokens first.
-3. **Pod: done.** It just feeds `physical_ok`.
-4. **Rate limits (S7c): defer.**
+- **Spend- or CI-based caps** could be added later, as capacities that the same fair share
+  divides, **if** spend or CI overload becomes a demonstrated problem.
+- **Data notes for that day:**
+  - usage stores **tokens, not dollars** (`usage_events` `llm_tokens`,
+    `api/internal/handlers/proxy_usagestream.go:149-189`; `CostUSD` is only an unlabelled fleet
+    estimate);
+  - the one CI measurement taken: 712 workflow runs from 2026-12-28T18:00Z to 12-29T10:00Z, with
+    up to 95 open at once (MEASURED, GitHub Actions API), at an owner cap of 8.
 
 ---
 
@@ -1411,7 +1294,8 @@ C_ci(R) = floor( J_R / (p · m) )
    - Project creation requires the workspace's `user_id` to equal the project owner
      (`service.go:688-696`).
    - An org quota node is out of scope.
-6. **The global instance cap.** A fuse, inexact by at most (concurrent owners − 1) (§4.6).
+6. **The global instance cap.** The existing configured cap, inexact by at most (concurrent
+   owners − 1) (§4.6).
    Reserve seats count against it.
 7. **Clock and lease expiry.** One clock domain, `now()` per transaction. A lease lapsing between
    decisions frees the seat at the next one. `last_admitted_at` uses the same clock.
@@ -1472,8 +1356,9 @@ per-pod env, so the 2 replicas read the same value.
 **Which cap value.**
 
 - Code and chart defaults stay `UserClaimCap = 8` (`board.go:400`, `helm/values.yaml:2252`).
-- The **live** value is 12 (ops-prod #46/#47). It stays 12 through S3. Only S7a raises it, to the
-  32 fuse, together with `C_ci` (proposed answer 6).
+- The **live** value is 12 (ops-prod #46/#47). It stays an operator setting: the controller
+  enforces the configured value and never derives or changes it (owner decision, 2026-12-30).
+  With §4.2 rule 4's owner bound, the live worst case is 15 + P.
 - **Parity claims** in S2's acceptance (decision-equivalence with `legacy`) are measured at the
   live 12 on a census corpus recorded from the live board. The incident replay (§8.2.1) uses 8.
 
@@ -1546,10 +1431,6 @@ down-migration drops them.
     under-share child X can be delayed.
   - Human and M7 bypasses are human-paced. Agent dispatch is not, so in the code this condition
     now rests on manager behaviour.
-  - **Optional tightening, not in the incident cut:** cap agent non-pick admissions at one per
-    pick-driven handoff per owner. That restores a code bound for agents at the cost of
-    occasionally deferring a legitimate manager dispatch by one handoff. It is not adopted; see
-    owner decision 10 (§12).
 
 **Fairness.**
 
@@ -1685,14 +1566,14 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 
 | Option | For | Against |
 |---|---|---|
-| **Raise the cap** (8 → 12, done live; or 32) | One-line change | Still oversubscribed; handoff stays drive mechanics; worsens CI oversubscription (§5.3); the next incident is the same at a higher number |
-| **Per-workspace caps only** | Removes the cross-workspace coupling | Loses the per-owner spend/CI bound; does nothing for within-workspace fairness |
+| **Raise the cap** (8 → 12, done live; or 32) | One-line change | Still oversubscribed; handoff stays drive mechanics; adds CI load (§5); the next incident is the same at a higher number |
+| **Per-workspace caps only** | Removes the cross-workspace coupling | Loses the per-owner bound; does nothing for within-workspace fairness |
 | **Leave it as is**, improve `waiting_on` | Cheapest (S1) | Starvation and the §1.3 races and bugs remain |
 | **Strict priority queue** | Simple | Starves low-priority work (violates G2) |
 | **A seat ledger table** | Explicit seats | A second source of truth (#2636's class) |
 | **Pause releases the seat but the worker keeps running** (first revision) | Keeps the session | Real concurrency, spend and CI exceed every cap (must-fix 2) |
-| **Pause releases only once the worker is confirmed idle** | No abort needed | A busy paused worker holds its seat indefinitely; pause stops meaning "stop" (rejected per proposed answer 1) |
-| **This design** | One decision point, starvation-free under stated fairness, races closed, the eviction ruling kept, caps grounded in bottlenecks | More moving parts: the owner lock, the census, the class columns |
+| **Pause releases only once the worker is confirmed idle** | No abort needed | A busy paused worker holds its seat indefinitely; pause stops meaning "stop" (rejected; decided §12 item 1) |
+| **This design** | One decision point, starvation-free under stated fairness, races closed, the eviction ruling kept, caps stay configured settings | More moving parts: the owner lock, the census, the class columns |
 
 ---
 
@@ -1706,8 +1587,7 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
 | The census is cheap at owner scale | **INFERRED**; EXPLAIN in S2 |
 | The abort seam interrupts the turn without archiving the session | **CONFIRMED for opencode** (`opencode/adapter.go:612-624`; archiving is the separate seam at `app.go:2176-2177`). **OPEN for pi** until MF-F (`pi/adapter.go:479-504`); pinned by §8.2.20 |
 | `lock_timeout` bounds advisory-lock waits | **CONFIRMED** (PostgreSQL docs: any lock acquisition wait, SQLSTATE 55P03); kept as a pin in §8.2.14 |
-| Bypass admissions are finite between pick-driven handoffs | Covers human bypass mints **and agent dispatch into under-share targets** (MF-1), plus M7/M8. Human ones are human-paced; agent ones rest on manager behaviour. The design rate-limits neither, so liveness is conditional on it (§8.1; owner decision 10) |
-| The CI queue is caused by board workers | **INFERRED**; S7a measures it per branch class |
+| Bypass admissions are finite between pick-driven handoffs | Covers human bypass mints **and agent dispatch into under-share targets** (MF-1), plus M7/M8. Human ones are human-paced; agent ones rest on manager behaviour. The design rate-limits neither, so liveness is conditional on it (§8.1) |
 
 ---
 
@@ -1799,7 +1679,7 @@ need]**
 
 **S4b: The automatic `release_blocking` class. [DEFER]**
 
-- *Reason:* S4a covers the need. It would amend #1747 (proposed answer 7: keep #1747).
+- *Reason:* S4a covers the need. It would amend #1747 (decided, §12 item 7: keep #1747).
 
 **S5a: Caps as instance settings, live-editable and audited. [FOLLOW-UP]**
 
@@ -1815,42 +1695,30 @@ need]**
 - *AC:* `MC_BoardAdmission` passes; all seven NEGs fail on their named property with the pinned
   trace shape; `models.tsv`, `negatives.tsv` and the README are updated.
 
-**S7a: The CI pool `C_ci` for coding stories, plus the fuse 12 → 32. [FOLLOW-UP, real need]**
-
-- *Scope:* read the plan's hosted-runner limit first; measure `p` and `m`; the pool; raise the
-  owner count to the 32 fuse in the same change.
-- *AC:* the measured numbers are recorded in the PR; the overnight queue depth falls under replayed
-  load.
-
-**S7b: The token-budget burn rate `C_spend`. [FOLLOW-UP, blocked on the owner's allowance]**
-
-- *Scope:* §5.2.1 on `llm_tokens`, the floor of 1, `budget_exhausted`.
-- *AC:* the cap follows a synthetic budget's pace and never drops below 1.
-
-**S7c: The rate-limit-derived `C_rl`. [DEFER]** No evidence.
-
 **Not a story [DEFER]:** exact instance admission and cross-owner fair share.
 
 **Minimum cut for the incident:** S1 → S2 → S3 + S4a. Recommended next: S2b (VERIFIED live need),
-S6, S7a.
+S6. (The former S7a-c cap-sizing stories were removed by the owner on 2026-12-30.)
 
 ---
 
-## 12. Open owner decisions
+## 12. Owner decisions
 
-The answers below are **PROPOSED**: the orchestrator's recommendations, pending owner
-confirmation.
+**Owner decision, 2026-12-30.** Items 1-4 and 7-9 are **DECIDED (owner, 2026-12-30)** as
+proposed. Items 5 (spend), 6 (cap sizing) and 10 (a per-handoff agent cap) were **removed**,
+together with the scope behind them (§5, §13.6). The numbers are kept, with gaps, so every
+earlier cross-reference (§13) still points at the same item.
 
-1. **Pause. PROPOSED: suspend.** Pause stops the worker's in-flight turn (the session is kept, not
+1. **Pause. DECIDED (owner, 2026-12-30): suspend.** Pause stops the worker's in-flight turn (the session is kept, not
    archived) and releases the seat at once. Resume re-admits through the controller and continues
    the same session. Idle-confirmed release is rejected, because a busy paused worker would hold
    its seat indefinitely and pause would stop meaning "stop".
    - **Caveat:** "pause stops" holds for opencode by code today. For pi it holds **only after the
      MF-F changes** (abort before HALT, a pause-mode abort that does not re-queue, no abort of a
      non-live session) (§4.7).
-2. **Reserve. PROPOSED: yes,** in the incident cut, 1 seat, usable only when a **human** acted
+2. **Reserve. DECIDED (owner, 2026-12-30): yes,** in the incident cut, 1 seat, usable only when a **human** acted
    (§4.5).
-3. **Human-answered waits. PROPOSED (revised again, third review): the reserve is keyed on WHO
+3. **Human-answered waits. DECIDED (owner, 2026-12-30): the reserve is keyed on WHO
    answered, and the "no gap" claim is narrowed to coupling parks.**
    - *Manager/REST exit (M3):* the actor is the user (`actor.Kind` user on the REST/UI surface,
      not a delegated worker, R7). That is a human, so the reserve is usable.
@@ -1865,33 +1733,28 @@ confirmation.
        follows", so the story keeps its place instead of losing its session.
    - Detecting a human answer behind an agent-surface M8 would need the answer path to record
      its answerer (an `answered_by` on the ask). Whether that is feasible is **UNCONFIRMED**.
-4. **Continuations. PROPOSED: confirm** that:
+4. **Continuations. DECIDED (owner, 2026-12-30): confirm** that:
    - M4/M5 obey the physical gates, including a full fleet for M5;
    - the fresh-spawn fallback counts as `admitted`;
-   - the per-level bounds are as in §4.2 rule 4 (2× at project only; +reserve+2 at owner; +1 at
-     the CI pool; +2 at instance; none at the fleet).
+   - the per-level bounds are as in §4.2 rule 4 (2× at project only; +reserve+2 at owner; +2 at
+     instance; none at the fleet).
 
    **M7 is unbounded by count, but human-paced:** each M7 is a human answering a question, so
    every level's worst case is its bound + P (§4.2).
-5. **Spend. PROPOSED:** a per-owner token budget (the `llm_tokens` quota), not dollars, until cost
-   data exists. Default allowance: none (no spend cap) until the owner sets one; a 1-seat floor; a
-   `budget_exhausted` reason (§5.2.1). Separately, whether to raise the AWS `monthlyBudgetUsd`
-   (300) toward the reported ~$953/month node cost (REVIEWER, unverified).
-6. **Caps. PROPOSED:** keep 12 through S3. Raise to the 32 fuse only together with `C_ci` (S7a)
-   (§5.2, §7). With rule 4's owner bound at `C_O + reserve + 2`, the live worst case through S3
-   is **15 + P**, where P is the number of coupling parks answered while the owner is at cap
-   (human-paced; gauge `coupling_parks{owner}`). It is not 24.
-7. **#1747 (no priority field). PROPOSED: keep it.** The reserve is a surface- and actor-based
+5. *(Removed by the owner, 2026-12-30: spend/token-budget cap.)*
+6. *(Removed by the owner, 2026-12-30: bottleneck-derived cap sizing. The per-owner claim cap stays
+   an operator setting at its live value, 12; §7.)*
+7. **#1747 (no priority field). DECIDED (owner, 2026-12-30): keep it.** The reserve is a surface- and actor-based
    admission class, not a per-story priority field. The deferred S4b is what would amend it
    (§4.5).
-8. **What the 25-worker quota counts. PROPOSED: seat-holding claims only,** on three conditions
+8. **What the 25-worker quota counts. DECIDED (owner, 2026-12-30): seat-holding claims only,** on three conditions
    (§4.7):
    1. the eviction victim predicate is the fleet form of `seatHeldWhere` (MF-C);
    2. the #1966 retainer (`board_worker_retention.go:4-30`) skips sessions referenced by any claim
       row;
    3. a per-workspace `parked_sessions` gauge, plus an optional soft bound of 2 × WorkerCap claim
       rows on pi workspaces.
-9. **Coupling parks. PROPOSED: keep `slots.go` ruling (a): coupling parks release their seat.**
+9. **Coupling parks. DECIDED (owner, 2026-12-30): keep `slots.go` ruling (a): coupling parks release their seat.**
    Seat-holding parks would recreate the #2636 stall, where parks held 4 of 8 seats forever.
    - Accepted with:
      - should-fix 1's bound and visibility (worst case bound + P; `coupling_parks{owner}`;
@@ -1900,11 +1763,7 @@ confirmation.
    - **Revisit trigger:** if `continuation_overshoot_total{level="owner"}` is ever non-zero,
      consider a short seat-hold window (about 10 min) for coupling parks. Within it the seat stays
      held for a fast answer; after it the seat releases as today.
-10. **A one-per-handoff cap on agent non-pick admissions. PROPOSED: no**, not in the incident
-    cut. Under MF-1 a manager's dispatch into under-share projects is a bypass with no code bound,
-    so liveness is conditional on it (§8.1, §10). Revisit if a manager's dispatch is observed
-    delaying an under-share project. The `fair_share` waiting reason and `admission_wait_seconds`
-    would show it.
+10. *(Removed by the owner, 2026-12-30: per-handoff agent cap.)*
 
 ---
 
@@ -2040,3 +1899,17 @@ disjoint (`stage.go:221-223`). Anchors were re-verified against origin/main `5d1
 | §4.4.2 bypass list | now matches §8.1's B (agent `task_start`, M7, M8 added) |
 | §4.4.4 "under its share" | "under its share at every level on its path" |
 | §8.1 optional cap without a §12 item | §12 item 10 (Q10): PROPOSED no; revisit if a manager's dispatch is observed delaying an under-share project |
+
+### 13.6 Owner decision (2026-12-30)
+
+Earlier rows in §13.1-13.5 that point at §5's subsections, §12 items 5, 6 and 10, or stories
+S7a-c refer to scope that has since been removed. They are kept as the review record.
+
+| Decision | Where applied |
+|---|---|
+| Q1-Q4, Q7-Q9 accepted as proposed | §12 items marked DECIDED (owner, 2026-12-30); in-text "proposed answer N" references now read "decided, §12 item N" |
+| Q5 spend removed | the §5 spend sizing, the `budget_exhausted` reason (§4.8) and story S7b are deleted |
+| Q6 cap sizing removed | the §5 bottleneck sizing, the 32 fuse, the C_ci CI pool (no longer a level in §4.1 or `levels()` in §4.4.4, and no longer a row in §4.2 rule 4), the instance rate-limit cap, and stories S7a and S7c are deleted. The per-owner cap stays an operator setting at 12 (§7); the controller enforces configured caps and does not derive them |
+| Q10 removed | §12 item 10 and the §8.1 "optional tightening" bullet are deleted; the §8.1 liveness condition (bypasses finite) is kept |
+| What was kept | §5 is a short "Out of scope / possible future work" note (spend- or CI-based caps only if demonstrated; tokens, not dollars; the 712-run / 95-open CI measurement) |
+| What was simplified | the hierarchy is instance (existing global cap) → owner (configured claim cap) → workspace → project → epic; the M7 worst cases are owner 15 + P and instance `C_I` + 2 + P; G6 is removed; the summary, §9 and §10 are updated |
