@@ -240,7 +240,14 @@ the whole chain:
   `DeadLease`. The hold is pinned by the PG integration tests
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
-  TLC can check the hold.
+  TLC can check the hold. The hold's release by the wake's dead-subscriber
+  verdict (`pkg/board/dead_subscriber.go`: a provable wake 404 or
+  session-index miss clears `wait_on`, so the next sweep reaps) is unmodeled
+  for the same reason; it is pinned by
+  `TestDropDeadSubscriber_ReleasesEventWaitThenChainCheckReaps` and
+  `TestIntegrationBoardWakeDeadSubscriberReleasesEventWait`. Once `sessGone`
+  is split, that release is a transition from "session index live, process
+  gone" that disables the hold.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will
