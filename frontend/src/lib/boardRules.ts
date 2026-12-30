@@ -326,6 +326,19 @@ export function suggestBoardItems<T extends Suggestible>(
 
 // --- Guard codes + error shape (renderBoardError's client mirror) --------------
 
+/** waiting_on codes for a ready-looking story the claim predicates
+ * exclude structurally (2026-12-28): the badge label for each. The
+ * server's waiting_detail carries the specifics. */
+export const BOARD_WAITING_GATE_LABELS: Record<string, string> = {
+  project_inactive: "waiting: project inactive",
+  project_paused: "waiting: project paused",
+  epic_draft: "waiting: epic draft",
+  epic_paused: "waiting: epic paused",
+  epic_inactive: "waiting: epic closed",
+  cooldown: "waiting: retry cooldown",
+  slot_cooldown: "waiting: slot cooldown",
+};
+
 export const BOARD_GUARD_MESSAGES: Record<string, string> = {
   stage_transition: "That stage move is not one the machine enumerates.",
   done_guard: "Done requires ALL acceptance criteria met + an evidence URL (ruling R2).",

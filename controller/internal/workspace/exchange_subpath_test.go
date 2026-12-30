@@ -118,8 +118,9 @@ func TestExchangeSubPath_SingleContainer(t *testing.T) {
 	// single-container mode is unchanged).
 	require.NotNil(t, containerMount(&pod.Spec.Containers[mainIdx], "/platform"),
 		"single-container mode keeps its platform/ mount")
-	assert.Nil(t, findInitContainer(pod, "platform-dirs"),
-		"platform-dirs init stays sidecar-mode only")
+	// platform-dirs now runs in both modes (the legacy-PVC rollback
+	// leg); in single-container mode its exchange/ handling is a no-op
+	// over platform-init's 0770 dir — see platform_subpath_test.go.
 
 	pi := findInitContainer(pod, "platform-init")
 	require.NotNil(t, pi)

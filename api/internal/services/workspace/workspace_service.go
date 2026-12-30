@@ -81,11 +81,14 @@ type Service struct {
 	k8sClient pkginterfaces.KubernetesClient
 	// limitRanges feeds the create/refresh LimitRange pre-check (nil =
 	// disabled; wired by the app over the API's clientset).
-	limitRanges    LimitRangeLister
-	dbService      apiinterfaces.DatabaseService
-	cacheService   apiinterfaces.CacheService
-	metricsService apiinterfaces.MetricsService
-	sessionIndex   apiinterfaces.SessionIndexService
+	limitRanges LimitRangeLister
+	// harnessBuildability reads the controller's published harness
+	// verdicts (nil = disabled: every known harness counts as buildable).
+	harnessBuildability HarnessBuildabilityReader
+	dbService           apiinterfaces.DatabaseService
+	cacheService        apiinterfaces.CacheService
+	metricsService      apiinterfaces.MetricsService
+	sessionIndex        apiinterfaces.SessionIndexService
 	// sessionRefs backs EnsureSession's short-id registration (design
 	// 0066 §4.2): the registration seam is the API's one mint owner.
 	sessionRefs       sessionindex.RefResolver
@@ -1127,7 +1130,8 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 // defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
 // (skipped when the workspace was resized per-workspace —
 // AnnotationCustomResources — so refresh never clobbers a deliberate
-// resize), SecurityLevel, MaxActiveSessions. Storage.StorageClassName is
+// resize), MaxActiveSessions. SecurityLevel is not re-stamped (no
+// setting backs it; settings audit S6 / F16). Storage.StorageClassName is
 // NOT re-applied (the PVC's class is immutable; settings audit S5 / F9).
 // Fields the platform has no opinion on (empty/zero default) are left
 // untouched.
@@ -1272,7 +1276,7 @@ func (s *Service) RefreshWorkspaceCompute(ctx context.Context, userID, workspace
 // platform defaults — the intent of "refresh compute".
 //
 // The settings service returns schema defaults for unconfigured keys (CPU
-// 500m/4.0, memory 2Gi/16Gi, securityLevel "standard", maxActiveSessions 5 —
+// 500m/4.0, memory 2Gi/16Gi, maxActiveSessions 5 —
 // from schema.go), so refresh converges resources to the platform default even when
 // an admin hasn't explicitly overridden them. Storage (size and class) is
 // never touched: the PVC is provisioned once and both are fixed for its life.
@@ -1292,10 +1296,6 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 		if ok {
 			crd.Spec.Resources = mergeResources(crd.Spec.Resources, r)
 		}
-	}
-
-	if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-		crd.Spec.SecurityLevel = level
 	}
 
 	// Storage class is deliberately NOT re-applied (settings audit S5 /
@@ -1802,13 +1802,6 @@ func (s *Service) applyWorkspaceDefaults(ctx context.Context, crd *v1.Workspace)
 		return
 	}
 
-	// Security level
-	if crd.Spec.SecurityLevel == "" {
-		if level, err := s.instanceSettings.GetString(ctx, settings.KeyWorkspaceDefaultSecurityLevel.Name()); err == nil && level != "" {
-			crd.Spec.SecurityLevel = level
-		}
-	}
-
 	// Storage class
 	if crd.Spec.Storage.StorageClassName == "" {
 		if sc, err := s.instanceSettings.DefaultStorageClass(ctx); err == nil && sc != "" {
@@ -2052,8 +2045,21 @@ func (s *Service) checkWorkspaceLimitRanges(ctx context.Context, crd *v1.Workspa
 
 // podCreateRefusal returns the typed refusal when the controller recorded
 // that the apiserver refused the workspace pod (PodCreateFailed=True),
-// carrying the apiserver's message verbatim; nil otherwise.
+// carrying the apiserver's message verbatim, or that the controller
+// cannot build the pod with its configuration (PodBuildFailed=True —
+// 2026-12-27 57d76dfa: a pi workspace on a sidecar-off controller); nil
+// otherwise. Either way waiting cannot help, so the wait returns at once.
 func podCreateRefusal(crd *v1.Workspace) *apierrors.APIError {
+	for _, c := range crd.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" {
+			return &apierrors.APIError{
+				Type:    apierrors.ErrorTypeValidation,
+				Code:    "workspace_harness_unbuildable",
+				Message: "this workspace's pod cannot be built by the platform's controller: " + c.Message,
+				Details: map[string]interface{}{"workspaceId": crd.Name, "reason": c.Reason},
+			}
+		}
+	}
 	for _, c := range crd.Status.Conditions {
 		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" {
 			return &apierrors.APIError{
@@ -2293,7 +2299,17 @@ func (s *Service) MarkSessionSeen(ctx context.Context, userID, workspaceID, sess
 	// Design 0066 §4.2: last-seen is a row-creating upsert shape —
 	// register through the seam first (review r1 finding 1).
 	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
-	return s.sessionIndex.UpdateLastSeen(ctx, workspaceID, sessionID)
+	return deletedSessionNotFound(sessionID, s.sessionIndex.UpdateLastSeen(ctx, workspaceID, sessionID))
+}
+
+// deletedSessionNotFound maps the S4 tombstone refusal to a 404: the
+// session was deleted, and a late /seen or /title must neither re-mint
+// its row nor read as a server fault.
+func deletedSessionNotFound(sessionID string, err error) error {
+	if errors.Is(err, types.ErrSessionTombstoned) {
+		return apierrors.NewNotFoundError("session", sessionID, err)
+	}
+	return err
 }
 
 // SetSessionArchived flips the platform-level archived marker (#1627):
@@ -2371,7 +2387,7 @@ func (s *Service) RenameSession(ctx context.Context, userID, workspaceID, sessio
 	// Design 0066 §4.2: title-rename is a row-creating upsert shape —
 	// register through the seam first (review r1 finding 1).
 	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
-	return s.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title)
+	return deletedSessionNotFound(sessionID, s.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title))
 }
 
 func credStateFromConditions(conditions []v1.WorkspaceCondition) types.CredentialStateResult {

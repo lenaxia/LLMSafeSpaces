@@ -111,12 +111,16 @@ func (s *Service) apiKeyDEKTTL() time.Duration {
 	return defaultAPIKeyDEKTTL
 }
 
-// lockoutConfig reads lockout configuration from instance settings (if available),
-// falling back to static config values.
+// lockoutConfig reads the lockout policy from the auth.lockout* instance
+// settings — the single source (settings audit S6, F15: the
+// LLMSAFESPACES_AUTH_LOCKOUT* env/config plumbing was always shadowed by
+// the settings and was removed). Unwired or unreadable settings fall back
+// to the schema defaults (disabled, 5 attempts, 15 minutes).
 func (s *Service) lockoutConfig(ctx context.Context) (enabled bool, attempts int, duration time.Duration) {
-	enabled = s.config.Auth.LockoutEnabled
-	attempts = s.config.Auth.LockoutAttempts
-	duration = s.config.Auth.LockoutDuration
+	enabled, _ = settings.KeyAuthLockoutEnabled.Default().(bool)
+	attempts, _ = settings.KeyAuthLockoutAttempts.Default().(int)
+	defMinutes, _ := settings.KeyAuthLockoutDurationMinutes.Default().(int)
+	duration = time.Duration(defMinutes) * time.Minute
 
 	if s.instanceSettings == nil {
 		return
