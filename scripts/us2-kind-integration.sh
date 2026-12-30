@@ -19,8 +19,8 @@
 #      from the pinned agentd image and builds the symlink farm on the PVC
 #   K10 step-1 migration: a RESUMED legacy PVC (pre-planted dirs/files at
 #      managed paths) boots and the planted state is replaced
-#   K11 step-1 migration: sidecar restart does NOT re-run bootstrap (the
-#      idempotency guard) and the pod stays Ready
+#   K11 sidecar restart is idempotent for the boot secrets pull (US-70.2):
+#      one conditional pull, no retry loop, last-good batch kept untouched
 #   K12 step-2 migration: the main container runs the overlay supervisor
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
@@ -29,6 +29,9 @@
 #      (uid-1000 agentd state) flipped to sidecar mode boots with the
 #      session authority routed and no EACCES; flipping back (D6.1) leaves
 #      it writable to the uid-1000 agentd
+#   K15-pi the 0.44.80 re-flip (tsk-scenic-factory-loses): a pi sidecar
+#      pod on a fs.protected_symlinks=1 node (uid-1000 /pi-agent links)
+#      reports statusz seam_routing.config routed — no torn render
 #   K13 the incident class (2026-08-25), regression form: a DEGRADED
 #      runtime base (baked agentd and entrypoints DELETED) still boots
 #      Ready in sidecar mode — platform code provably independent of
@@ -368,9 +371,14 @@ kubectl -n "$NS" wait --for=condition=Ready "pod/$POD" --timeout=300s \
 jq_field() { kubectl -n "$NS" get pod "$POD" -o json | jq -r "$1"; }
 socket_json() { # $1: id, $2: method — one Appendix-A round trip from inside the pod
   kubectl -n "$NS" exec "$POD" -c workspace -- bash -c \
-    "exec 3<>/dev/tcp/127.0.0.1/4099; printf '{\"v\":1,\"id\":$1,\"method\":\"$2\",\"params\":{}}' >&3; head -c 400 <&3" 2>/dev/null \
+    "exec 3<>/dev/tcp/127.0.0.1/4099; printf '{\"v\":1,\"id\":$1,\"method\":\"$2\",\"params\":{}}' >&3; head -c 65536 <&3" 2>/dev/null \
     || echo ""
 }
+# The server writes ONE JSON reply and closes (control_socket.go: one
+# request per connection), so the read ends at EOF; 64 KiB only bounds a
+# misbehaving peer. Never cap it near the reply size: a 400-byte cap cut
+# the grown `status` reply mid-object, jq failed, and K5 read child_pid 0
+# on every run (52202087170: the reply carried "child_pid":32).
 
 # --- K1: native-sidecar start ordering ---------------------------------------
 # Step-1 migration: platform-init replaces credential-setup in the chain.
@@ -461,17 +469,15 @@ MODE_PW=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c %a /sandbox-cfg/p
 MODE_RT=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c %a /sandbox-runtime/rt 2>/dev/null || echo "?")
 SECRETS_VOL=$(kubectl -n "$NS" exec "$POD" -c workspace -- sh -c 'test -d /agentd-secrets && echo present || echo absent' 2>/dev/null || echo absent)
 CFG_RO=$(kubectl -n "$NS" exec "$POD" -c workspace -- sh -c 'test -w /agentd-config && echo rw || echo ro' 2>/dev/null || echo "?")
-# Step-1 migration: secrets-env is materialized by the uid-2000 sidecar's
-# boot phase (cross-uid profile, 0640) on the sidecar-only agentd-secrets
-# volume — checked from the SIDECAR container; the workspace container
-# must not see it at all (SECRETS_VOL above).
-MODE_ENV=$(kubectl -n "$NS" exec "$POD" -c agentd -- stat -c %a /agentd-secrets/secrets-env 2>/dev/null || echo "absent")
+# secrets-env (materialized by the uid-2000 sidecar on the sidecar-only
+# agentd-secrets volume) is checked by K3-secrets-env below, from a debug
+# container with a shell and the real mount; the workspace container must
+# not see the volume at all (SECRETS_VOL above).
 if [ "$MODE_CFG" = "640" ] && [ "$MODE_PROMPT" = "absent" ] && [ "$MODE_PW" = "600" ] \
-   && [ "$MODE_RT" = "770" ] && [ "$SECRETS_VOL" = "absent" ] && [ "$CFG_RO" = "ro" ] \
-   && { [ "$MODE_ENV" = "640" ] || [ "$MODE_ENV" = "absent" ]; }; then
-  pass K3 "agent-config=$MODE_CFG(RO mount) admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL secrets-env=$MODE_ENV"
+   && [ "$MODE_RT" = "770" ] && [ "$SECRETS_VOL" = "absent" ] && [ "$CFG_RO" = "ro" ]; then
+  pass K3 "agent-config=$MODE_CFG(RO mount) admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL (secrets-env: K3-secrets-env)"
 else
-  fail K3 "agent-config=$MODE_CFG admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL cfg-mount=$CFG_RO secrets-env=$MODE_ENV (want 640/absent/600/770/absent/ro/{640,absent})"
+  fail K3 "agent-config=$MODE_CFG admin-prompt=$MODE_PROMPT password=$MODE_PW rt=$MODE_RT agentd-secrets=$SECRETS_VOL cfg-mount=$CFG_RO (want 640/absent/600/770/absent/ro)"
 fi
 
 # --- K4: in-pod control-socket round trip ------------------------------------
@@ -506,7 +512,7 @@ if [ "${OLD_CHILD:-0}" -gt 0 ] 2>/dev/null; then
     fail K5 "child $OLD_CHILD → ${NEW_CHILD:-?}; marker: $(printf '%s' "$MARKER" | head -c 80)"
   fi
 else
-  fail K5 "could not read child pid over the socket: $(socket_json 8 status)"
+  fail K5 "could not read child pid over the socket: $(socket_json 8 status | head -c 300)"
 fi
 
 # --- K6/K7: container-level restart isolation (crictl via the kind node) -----
@@ -533,6 +539,11 @@ if [ -n "$NODE_CONTAINER" ] && [ -n "$CRICTL_BIN" ]; then
   # K6: stop the SIDECAR → only it restarts; opencode keeps serving.
   SC_BEFORE=$(jq_field '.status.initContainerStatuses[]? | select(.name=="agentd") | .restartCount // 0')
   MAIN_BEFORE=$(jq_field '.status.containerStatuses[0].restartCount')
+  # K11 baseline: the first-boot batch's identity (inode + mtime). The
+  # restarted sidecar must keep it (last-good), never rewrite it. Read
+  # from the workspace container: the agentd image is FROM scratch (no
+  # stat); rt/ is 0770 gid 1000, so uid 1000 can stat inside it.
+  BATCH_ID_BEFORE=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c '%i %Y' /sandbox-runtime/rt/secrets.json 2>/dev/null || echo "")
   SC_CID=$(crictl_cid "$POD" agentd)
   docker exec "$NODE_CONTAINER" crictl stop --timeout 5 "$SC_CID" >/dev/null 2>&1 || true
   sleep 30
@@ -565,24 +576,128 @@ if [ -n "$NODE_CONTAINER" ] && [ -n "$CRICTL_BIN" ]; then
     fail K7 "main ${MAIN_BEFORE}→${MAIN_AFTER}; sidecar ${SC_BEFORE}→${SC_AFTER}"
   fi
 
-  # K11: sidecar restart does NOT re-run bootstrap (idempotency guard).
+  # K11: sidecar restart is idempotent for the boot secrets pull.
   # K6 stopped the sidecar once, so restartCount >= 1 and the CURRENT
-  # container instance re-ran the boot phase. The guard must have skipped
-  # the API fetch: zero bootstrap lines in the current instance's log
-  # while the previous instance (first boot, API off in this topology)
-  # shows the fetch attempt. A regression here means every sidecar
-  # restart hammers a possibly-down API with an expired token.
+  # container instance re-ran the boot phase. US-70.2 replaced the old
+  # skip-the-API guard with a CONDITIONAL pull on every boot: with a prior
+  # batch on disk the restart makes exactly ONE attempt (no retry/backoff
+  # loop; TestRunBootstrapCommand_LastGoodBatchSkipsRetry) and, with the
+  # API off in this topology, keeps the last-good batch untouched. So:
+  #   - current instance: zero retry lines and exactly one outcome line,
+  #     which is "keeping last-good batch" or a 304; never a degrade to
+  #     empty, never a fresh write;
+  #   - the batch file's inode+mtime are unchanged across the restart;
+  #   - the previous instance (first boot) shows the bounded retry.
+  # A regression here means every sidecar restart hammers a possibly-down
+  # API (retry loop) or clobbers the pod's last-good secrets.
   SC_RESTARTS=$(jq_field '.status.initContainerStatuses[]? | select(.name=="agentd") | .restartCount // 0')
-  CURR_BS=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep -c '^bootstrap:' || true)
+  CURR_LOG=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep '^bootstrap:' || true)
+  CURR_RETRY=$(printf '%s\n' "$CURR_LOG" | grep -c '^bootstrap: fetch attempt' || true)
+  CURR_OUTCOME=$(printf '%s\n' "$CURR_LOG" | grep -cE '^bootstrap: (fetch failed|secrets unchanged|success|token file)' || true)
+  CURR_KEEP=$(printf '%s\n' "$CURR_LOG" | grep -cE 'keeping last-good batch|secrets unchanged \(304\)' || true)
   PREV_BS=$(kubectl -n "$NS" logs "$POD" -c agentd --previous 2>/dev/null | grep -c '^bootstrap:' || true)
-  if [ "$SC_RESTARTS" -gt 0 ] 2>/dev/null && [ "${CURR_BS:-0}" -eq 0 ] && [ "${PREV_BS:-0}" -ge 1 ]; then
-    pass K11 "sidecar restarted ${SC_RESTARTS}x; current-instance bootstrap lines=0 (guard), previous=${PREV_BS}"
+  BATCH_ID_AFTER=$(kubectl -n "$NS" exec "$POD" -c workspace -- stat -c '%i %Y' /sandbox-runtime/rt/secrets.json 2>/dev/null || echo "")
+  if [ "$SC_RESTARTS" -gt 0 ] 2>/dev/null && [ "${CURR_RETRY:-1}" -eq 0 ] \
+    && [ "${CURR_OUTCOME:-0}" -eq 1 ] && [ "${CURR_KEEP:-0}" -eq 1 ] \
+    && [ "${PREV_BS:-0}" -ge 1 ] \
+    && [ -n "$BATCH_ID_BEFORE" ] && [ "$BATCH_ID_AFTER" = "$BATCH_ID_BEFORE" ]; then
+    pass K11 "sidecar restarted ${SC_RESTARTS}x; restart pull: 1 attempt, 0 retries, last-good kept (batch ${BATCH_ID_AFTER} unchanged); first boot=${PREV_BS} lines"
   else
-    fail K11 "restarts=$SC_RESTARTS current-bootstrap-lines=${CURR_BS:-?} previous=${PREV_BS:-?}"
+    fail K11 "restarts=$SC_RESTARTS current: retries=${CURR_RETRY:-?} outcomes=${CURR_OUTCOME:-?} keep=${CURR_KEEP:-?} previous=${PREV_BS:-?} batch ${BATCH_ID_BEFORE:-none}→${BATCH_ID_AFTER:-none}; log: $(printf '%s' "$CURR_LOG" | head -c 200)"
   fi
 else
   log "SKIP K6/K7 (no docker exec into kind node / crictl unavailable)"
   RESULTS+=("SKIP K6 — crictl unavailable on node" "SKIP K7 — crictl unavailable on node" "SKIP K11 — crictl unavailable on node")
+fi
+
+# --- K3-secrets-env: a materialized env secret lands 0640 uid 2000 gid 1000 --
+# K3's original secrets-env stat ran in the agentd container. That image is
+# FROM scratch (no stat), so it always read "absent", which K3 accepted: the
+# check passed without ever looking at the file. Here the file is made to
+# exist and is inspected from a container that has a shell AND the real
+# mount, then the check proves it can go red:
+#   1. an ephemeral debug container (the workspace image, uid 2000/gid 1000,
+#      restricted securityContext) mounts the sidecar-only agentd-secrets
+#      volume;
+#   2. the agentd sidecar's own binary materializes a one-entry env-secret
+#      batch (`kubectl exec -c agentd`: the container's env, so the
+#      production cross-uid profile and the /agentd-secrets/secrets-env
+#      coordinate apply);
+#   3. K3-secrets-env: the file must read exactly "640 2000 1000"
+#      (absent, any other mode, owner or group fails);
+#   4. K3-selftest: a planted 0644 and a removed file must both be
+#      rejected by the same predicate, and a re-materialize must be
+#      accepted again.
+# Runs last on this pod (K8 deletes it next): materialize rewrites the
+# pod's materialized state, which no later check on this pod may depend on.
+# Every kubectl/jq statement here is guarded: under set -euo pipefail an
+# unguarded transient failure would kill the lane before K8 and lose the
+# K8–K15 verdicts. Failures surface as K3-* FAIL verdicts instead.
+k3_env_verdict() { # $1: "mode uid gid" from stat, or "absent" → ok|bad
+  if [ "$1" = "640 2000 1000" ]; then echo ok; else echo bad; fi
+}
+K3_DBG=k3-probe
+K3_ENV=/agentd-secrets/secrets-env
+K3_BATCH=/agentd-secrets/k3-probe-batch.json
+WS_IMAGE=$(jq_field '.spec.containers[0].image') || WS_IMAGE=""
+SC_BIN=$(jq_field '.spec.initContainers[]? | select(.name=="agentd") | .command[0] // empty') || SC_BIN=""
+SC_BATCH=$(jq_field '[.spec.initContainers[]? | select(.name=="agentd") | .env[]? | select(.name=="LLMSAFESPACE_BOOTSTRAP_SECRETS_OUT") | .value] | .[0] // empty') || SC_BATCH=""
+K3_PATCH=$(jq -nc --arg img "$WS_IMAGE" --arg n "$K3_DBG" '{spec:{ephemeralContainers:[{
+  name:$n, image:$img, imagePullPolicy:"IfNotPresent",
+  command:["sh","-c","until [ -f /tmp/k3-done ]; do sleep 1; done"],
+  volumeMounts:[{name:"agentd-secrets",mountPath:"/agentd-secrets"}],
+  securityContext:{runAsUser:2000,runAsGroup:1000,runAsNonRoot:true,
+    allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
+    seccompProfile:{type:"RuntimeDefault"}}}]}}') || K3_PATCH=""
+k3_dbg() { kubectl -n "$NS" exec "$POD" -c "$K3_DBG" -- sh -c "$1"; }
+k3_dbg_in() { kubectl -n "$NS" exec -i "$POD" -c "$K3_DBG" -- sh -c "$1"; }  # stdin → $1
+k3_stat() { k3_dbg "stat -c '%a %u %g' $K3_ENV 2>/dev/null || echo absent" 2>/dev/null || echo absent; }
+k3_materialize() { # $1: batch path → exit code of the sidecar's materializer
+  local rc=0
+  kubectl -n "$NS" exec "$POD" -c agentd -- "$SC_BIN" materialize --from "$1" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+K3_UP=""
+if kubectl -n "$NS" patch pod "$POD" --subresource=ephemeralcontainers --type=strategic -p "$K3_PATCH" >/dev/null 2>&1; then
+  for i in $(seq 1 60); do
+    K3_UP=$(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state.running.startedAt // empty") || K3_UP=""
+    [ -n "$K3_UP" ] && break
+    sleep 2
+  done
+fi
+if [ -z "$K3_UP" ] || [ -z "$SC_BIN" ]; then
+  fail K3-secrets-env "debug container not running (started=${K3_UP:-no}) or sidecar binary unknown (${SC_BIN:-none}): $(jq_field ".status.ephemeralContainerStatuses[]? | select(.name==\"$K3_DBG\") | .state" | tr -d '\n' | head -c 200)"
+  fail K3-selftest "no debug container"
+else
+  printf '%s' '[{"name":"k3-probe","type":"env-secret","plaintext":"k3","metadata":{"var_name":"K3_PROBE"}}]' \
+    | k3_dbg_in "cat > $K3_BATCH && chmod 0640 $K3_BATCH" >/dev/null 2>&1 || true
+  RC1=$(k3_materialize "$K3_BATCH")
+  S1=$(k3_stat)
+  if [ "$RC1" = 0 ] && [ "$(k3_env_verdict "$S1")" = ok ]; then
+    pass K3-secrets-env "materialized env secret: mode/uid/gid=$S1 (want 640 2000 1000), read from a debug container on the real mount"
+  else
+    fail K3-secrets-env "materialize rc=$RC1; secrets-env=$S1 (want 640 2000 1000)"
+  fi
+  # Self-test: the predicate must reject a planted wrong mode and an
+  # absent file, and accept the re-materialized file again.
+  k3_dbg "chmod 0644 $K3_ENV" >/dev/null 2>&1 || true
+  S2=$(k3_stat)
+  k3_dbg "rm -f $K3_ENV" >/dev/null 2>&1 || true
+  S3=$(k3_stat)
+  RC4=$(k3_materialize "$K3_BATCH")
+  S4=$(k3_stat)
+  log "K3-selftest: planted-0644 → '$S2' $(k3_env_verdict "$S2"); removed → '$S3' $(k3_env_verdict "$S3"); re-materialized (rc=$RC4) → '$S4' $(k3_env_verdict "$S4")"
+  if [ "${S2%% *}" = 644 ] && [ "$(k3_env_verdict "$S2")" = bad ] \
+    && [ "$S3" = absent ] && [ "$(k3_env_verdict "$S3")" = bad ] \
+    && [ "$RC4" = 0 ] && [ "$(k3_env_verdict "$S4")" = ok ]; then
+    pass K3-selftest "planted 0644 → '$S2' rejected; removed → rejected; re-materialized → '$S4' accepted"
+  else
+    fail K3-selftest "planted-0644='$S2' removed='$S3' rematerialized(rc=$RC4)='$S4' (want 644… bad / absent bad / 640 2000 1000 ok)"
+  fi
+  # Restore the pod's own batch (best effort; K8 deletes the pod next).
+  k3_dbg "rm -f $K3_BATCH" >/dev/null 2>&1 || true
+  if [ -n "$SC_BATCH" ]; then k3_materialize "$SC_BATCH" >/dev/null || true; fi
+  k3_dbg "touch /tmp/k3-done" >/dev/null 2>&1 || true
 fi
 
 # --- K8: termination drains within the grace budget ---------------------------
@@ -868,6 +983,94 @@ else
       fi
     fi
     flip_sidecar true
+  fi
+fi
+
+# --- K15-pi: pi sidecar config seam routes under fs.protected_symlinks -------
+# The 0.44.80 re-flip (tsk-scenic-factory-loses, workspace 57d76dfa):
+# a pi pod booted fine but statusz reported seam_routing.config
+# routed=false, "torn render: auth.json mcp.json models.json
+# settings.json", every target matching its receipt. /pi-agent is the
+# world-writable sticky emptyDir and its entries are symlinks owned by
+# the uid-1000 supervisor (#2348); with fs.protected_symlinks=1 the
+# kernel refuses the uid-2000 sidecar the follow, and the landed check
+# read through the links. This leg runs the real kubelet + kernel shape:
+# a pi workspace (sidecar mode) whose links are uid 1000 on a node with
+# protected_symlinks=1 must report the config seam routed. The models
+# seam and providers_configured are recorded and asserted to their
+# documented shapes for a pi workspace with NO model chosen (this lane
+# has no API: no workspace default, no provider-Default): models
+# unrouted with the no-source reason (expected — nothing to route), and
+# providers_configured=0 (observed-in-use: no sessions yet; the
+# controller's #2219 pi gate never reads it).
+statusz_json() {  # $1 = pod, $2 = workspace → the statusz body (or empty)
+  local tok pf out
+  local -a hdr=()
+  tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  [ -n "$tok" ] && hdr=(-H "Authorization: Bearer $tok")
+  kubectl -n "$NS" port-forward "pod/$1" 14099:4098 >/dev/null 2>&1 &
+  pf=$!
+  sleep 3
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14099/v1/statusz 2>/dev/null || true)
+  kill "$pf" >/dev/null 2>&1 || true
+  wait "$pf" 2>/dev/null || true
+  printf '%s' "$out"
+}
+# K15-pi verdict predicate (pure — pinned by the script test): $1 =
+# statusz body, $2 = node protected_symlinks, $3 = link owner uid.
+k15pi_verdict() {
+  local body=$1 psym=$2 owner=$3 croute cdetail mdetail pc
+  croute=$(printf '%s' "$body" | jq -r 'if .seam_routing.config.routed == null then "unknown" else (.seam_routing.config.routed | tostring) end' 2>/dev/null || echo unknown)
+  cdetail=$(printf '%s' "$body" | jq -r '.seam_routing.config.detail // ""' 2>/dev/null || true)
+  mdetail=$(printf '%s' "$body" | jq -r '.seam_routing.models.detail // ""' 2>/dev/null || true)
+  pc=$(printf '%s' "$body" | jq -r '.providers_configured // 0' 2>/dev/null || echo "?")
+  if [ "$psym" != 1 ] || [ "$owner" != 1000 ]; then
+    echo "bad:precondition protected_symlinks=$psym link-owner=$owner (want 1 / 1000 — the canary's shape)"
+  elif [ "$croute" != true ] || [[ "$cdetail" == *torn* ]]; then
+    echo "bad:config routed=$croute detail=[$cdetail]"
+  elif [[ "$mdetail" != *"no model source"* ]] && [[ "$mdetail" != "model source routed"* ]]; then
+    echo "bad:models detail=[$mdetail] (want the documented no-source reason or routed)"
+  elif [[ "$mdetail" == *"no model source"* ]] && [ "$pc" != 0 ]; then
+    echo "bad:providers_configured=$pc with no model source and no sessions (want 0)"
+  else
+    echo "ok:config=[$cdetail] models=[$mdetail] providers_configured=$pc"
+  fi
+}
+WS6_NAME="$WORKSPACE_NAME-pi"
+flip_sidecar true  # idempotent: K15's early-exit arms leave the chart in either mode
+kubectl -n "$NS" apply -f - <<EOF
+apiVersion: llmsafespaces.dev/v1
+kind: Workspace
+metadata:
+  name: $WS6_NAME
+spec:
+  owner:
+    userID: us2-int
+  runtime: $REG/llmsafespaces/runtime-base:ci
+  harness: pi
+  storage:
+    size: 1Gi
+EOF
+POD6=$(wait_pod_after "$WS6_NAME" "1970-01-01T00:00:00Z" || true)
+if [ -z "$POD6" ]; then
+  fail K15-pi "pi sidecar workspace never became Ready"
+else
+  sleep 15  # the supervisor's link pass + the first harness poll
+  PSYM=$(docker exec "${NODE_CONTAINER:-${CLUSTER_NAME}-control-plane}" cat /proc/sys/fs/protected_symlinks 2>/dev/null || echo "?")
+  LINK_OWNER=$(kubectl -n "$NS" exec "$POD6" -c workspace -- stat -c '%u' /pi-agent/models.json 2>/dev/null || echo "?")
+  LINKS=$(kubectl -n "$NS" exec "$POD6" -c workspace -- ls -ln /pi-agent 2>/dev/null | tr '\n' ' ' || true)
+  log "K15-pi node fs.protected_symlinks=$PSYM; /pi-agent: $LINKS"
+  BODY=""
+  for i in $(seq 1 6); do
+    BODY=$(statusz_json "$POD6" "$WS6_NAME")
+    [ "$(printf '%s' "$BODY" | jq -r '.seam_routing.config.routed // false' 2>/dev/null)" = true ] && break
+    sleep 5
+  done
+  V=$(k15pi_verdict "$BODY" "$PSYM" "$LINK_OWNER")
+  if [[ "$V" == ok:* ]]; then
+    pass K15-pi "pi sidecar config seam routed under fs.protected_symlinks=1 (uid-1000 links): ${V#ok:}"
+  else
+    fail K15-pi "${V#bad:}; statusz=$(printf '%s' "$BODY" | jq -c '{seam_routing, config_landed, providers_configured}' 2>/dev/null | head -c 600)"
   fi
 fi
 

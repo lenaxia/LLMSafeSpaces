@@ -17,7 +17,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -220,6 +219,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var watchNamespaces string
+	var workspaceNamespace string
 	var allowedImageRegistries string
 	var allowedStorageClassNames string
 	var maxStorageGi int64
@@ -233,6 +233,10 @@ func main() {
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
 		"Comma-separated list of namespaces the controller should watch. "+
 			"Empty or '*' means watch all namespaces (default).")
+	flag.StringVar(&workspaceNamespace, "workspace-namespace", "",
+		"The workspace namespace (where the API reads). The controller publishes its "+
+			"harness buildability verdicts (ConfigMap llmsafespaces-controller-harnesses) "+
+			"there and in every watched namespace.")
 	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "",
 		"Comma-separated list of registry prefixes accepted as Workspace.spec.runtime "+
 			"image references (e.g. 'ghcr.io/lenaxia/,registry.k8s.io/'). Empty list "+
@@ -359,6 +363,7 @@ func main() {
 	// controller staging pass. Default OFF until the US-72.5 flip; off
 	// means zero behavior change (raw-key path, byte-identical batches).
 	relayFlags := registerRelayFlags()
+	secretNamespaces := registerSecretNamespacesFlag(flag.CommandLine)
 	flag.Parse()
 
 	// US-43.19 / D20: the shared secret authenticating controller→API internal
@@ -459,12 +464,9 @@ func main() {
 
 	// Restrict the cache (and thus the controllers) to a specific set of
 	// namespaces if --watch-namespaces is set. Empty or "*" means cluster-wide.
-	if nsMap := parseWatchNamespaces(watchNamespaces); nsMap != nil {
-		options.Cache = cache.Options{DefaultNamespaces: nsMap}
-		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
-	} else {
-		setupLog.Info("watching all namespaces")
-	}
+	// --secret-namespaces confines the Secret informer on its own (design
+	// 0058 §4.3 under rbac.scope=cluster).
+	options.Cache = mustCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
 
 	if enableLeaderElection {
 		leaseDuration := 15 * time.Second
@@ -572,6 +574,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 2026-12-27 57d76dfa: publish which harnesses this controller can build.
+	addHarnessCapabilityPublisher(mgr, watchNamespaces, workspaceNamespace, opencodeImage, piImage, agentdSidecarEnabled)
+
 	// Set up InferenceRelay controller (feature-gated)
 	relayNamespace := os.Getenv("POD_NAMESPACE")
 	if relayNamespace == "" {
@@ -676,6 +681,27 @@ func (s *workspaceGaugeSeeder) Start(ctx context.Context) error {
 // controllerNamespace is the controller's own namespace (POD_NAMESPACE,
 // the downward-API env the chart sets), defaulting like the relay and
 // free-models wiring.
+// addHarnessCapabilityPublisher publishes which harnesses this controller
+// can build, so the API never offers (or binds) one it cannot
+// (2026-12-27 57d76dfa). The verdicts come from the same check the pod
+// builder runs.
+func addHarnessCapabilityPublisher(mgr ctrl.Manager, watchNamespaces, workspaceNamespace, opencodeImage, piImage string, agentdSidecarEnabled bool) {
+	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Namespaces: workspace.HarnessCapabilityNamespaces(
+			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
+		Verdicts: (&workspace.WorkspaceReconciler{
+			OpencodeImage:        opencodeImage,
+			PiImage:              piImage,
+			AgentdSidecarEnabled: agentdSidecarEnabled,
+		}).HarnessBuildability(),
+	}); err != nil {
+		setupLog.Error(err, "unable to add harness capability publisher")
+		os.Exit(1)
+	}
+}
+
 func controllerNamespace() string {
 	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
 		return ns

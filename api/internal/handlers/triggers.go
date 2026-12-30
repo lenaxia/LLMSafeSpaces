@@ -28,7 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
+	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
@@ -397,7 +397,26 @@ func (h *TriggersHandler) fetchTrigger(c *gin.Context, ownerType, ownerID, trigg
 	row, err, _ := retryTransientStoreCall(c, func() (*wf.TriggerRow, error) {
 		return h.store.GetTrigger(c.Request.Context(), ownerType, ownerID, triggerID)
 	})
-	return row, err
+	return row, malformedIDAsNotFound(err)
+}
+
+// malformedIDAsNotFound maps PostgreSQL 22P02 (invalid_text_representation)
+// to wf.ErrNotFound. triggers.id / webhooks.trigger_id are uuid columns,
+// so a malformed path id ("null", "abc") can never name a row — yet the
+// statement fails with 22P02, a deterministic non-ErrNotFound store
+// error every trigger verb answered as a 500 "failed to fetch trigger"
+// (#2597: the nightly's #1452 row read a wrapped webhook-create
+// response as "null", and /me/triggers/null/rotate-secret 500'd — a
+// client error dressed as a server fault, polluting 5xx alerting and
+// hiding the harness bug). A malformed id is answered exactly like an
+// unknown one. Mapped at the error (not by pre-parsing the id) so the
+// store stays the single authority on what an id is.
+func malformedIDAsNotFound(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return wf.ErrNotFound
+	}
+	return err
 }
 
 // fetchWorkflow is the store.GetWorkflow read behind the 0059 input-
@@ -409,7 +428,7 @@ func (h *TriggersHandler) fetchWorkflow(c *gin.Context, ownerType, ownerID, work
 	row, err, _ := retryTransientStoreCall(c, func() (*wf.WorkflowRow, error) {
 		return h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, workflowID)
 	})
-	return row, err
+	return row, malformedIDAsNotFound(err)
 }
 
 // updateTriggerRow applies the store update with the same one-retry
@@ -420,7 +439,7 @@ func (h *TriggersHandler) updateTriggerRow(c *gin.Context, ownerType, ownerID, t
 	row, err, _ := retryTransientStoreCall(c, func() (*wf.TriggerRow, error) {
 		return h.store.UpdateTrigger(c.Request.Context(), ownerType, ownerID, triggerID, upd)
 	})
-	return row, err
+	return row, malformedIDAsNotFound(err)
 }
 
 // deleteTriggerRow deletes with the same one-retry treatment and
@@ -437,6 +456,7 @@ func (h *TriggersHandler) deleteTriggerRow(c *gin.Context, ownerType, ownerID, t
 	_, err, retried := retryTransientStoreCall(c, func() (bool, error) {
 		return true, h.store.DeleteTrigger(c.Request.Context(), ownerType, ownerID, triggerID)
 	})
+	err = malformedIDAsNotFound(err)
 	if err != nil && retried && errors.Is(err, wf.ErrNotFound) {
 		// The uncertain first attempt resolved as "already deleted".
 		if h.logger != nil {
@@ -654,39 +674,10 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		// r1: the gate must resolve the RESOLVED UUID, never the raw
 		// input — resolving the phrase again here made every valid,
 		// owned phrase-form target a 404 (the dead path the review
-		// caught).
-		meta, rerr := h.wsOwnership.ResolveWorkspace(c.Request.Context(), targetWorkspaceID)
-		if rerr != nil {
-			var apiErr *apierrors.APIError
-			if errors.As(rerr, &apiErr) && apiErr.Type == apierrors.ErrorTypeNotFound {
-				c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
-				return
-			}
-			h.respondStoreFault(c, rerr, "failed to check target workspace", "resolve_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
-			return
-		}
-		actor := c.GetString("userID")
-		if actor == "" {
-			actor = ownerID // user route/pod seam always carry userID; defense only
-		}
-		if oerr := h.wsOwnership.CheckOwnership(c.Request.Context(), actor, meta); oerr != nil {
-			var apiErr *apierrors.APIError
-			if errors.As(oerr, &apiErr) && apiErr.Type == apierrors.ErrorTypeForbidden {
-				// §4.3 masking (#1757): for a PHRASE-form target the
-				// forbidden case is not-found-equivalent — a foreign
-				// phrase must answer with the byte-identical 404 the
-				// unknown phrase gets, or the distinction enumerates
-				// the fleet's live phrase space.
-				if shortid.IsWorkspacePhraseForm(req.TargetWorkspaceID) {
-					c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
-					return
-				}
-				c.JSON(http.StatusForbidden, gin.H{"error": "no owner or admin rights on target workspace"})
-				return
-			}
-			// A wrapped org-store fault is infrastructure, not a denial —
-			// 500, and never a create.
-			h.respondStoreFault(c, oerr, "failed to authorize target workspace", "authorize_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+		// caught). The gate is the SHARED target predicate (authz
+		// matrix finding, PR #2644): a foreign target answers the same
+		// 404 a missing one does, UUID or phrase alike.
+		if !h.authorizeTargetWorkspace(c, ownerType, ownerID, targetWorkspaceID) {
 			return
 		}
 		// targetWorkspaceID stays the RESOLVED UUID — the stored key is
@@ -785,7 +776,7 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 	// Ordered AFTER the cron validation so an invalid expr answers the
 	// cron error; the FK stays the integrity anchor (ON DELETE SET NULL).
 	if req.WorkflowID != "" {
-		if _, err := h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, req.WorkflowID); errors.Is(err, wf.ErrNotFound) {
+		if _, err := h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, req.WorkflowID); errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "target workflow not found"})
 			return
 		}
@@ -793,19 +784,18 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 
 	// The parent-id audit: a user-supplied workspaceId must EXIST (the
 	// triggers.workspace_id FK answered nonexistent targets with the same
-	// opaque-500 class). Existence only — cross-owner targets remain the
-	// fire-time loud class by design (#1440); nil existencer (legacy
-	// construction) skips.
-	if req.WorkspaceID != "" && h.wsExistencer != nil {
-		exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), req.WorkspaceID)
-		if err != nil {
-			h.respondStoreFault(c, err, "failed to check target workspace", "check_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+	// opaque-500 class) AND be one the owner may target — the shared
+	// predicate the fire-time backstop also runs (authz matrix finding,
+	// PR #2644: pre-fix this was existence-only and nothing refused a
+	// foreign target at fire time either). Missing and foreign answer
+	// the same 404. Legacy construction without the ownership seam falls
+	// back to the existence check (the engine backstop still refuses).
+	if req.WorkspaceID != "" && h.wsOwnership != nil {
+		if !h.authorizeTargetWorkspace(c, ownerType, ownerID, req.WorkspaceID) {
 			return
 		}
-		if !exists {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target workspace not found"})
-			return
-		}
+	} else if req.WorkspaceID != "" && !h.targetWorkspaceExists(c, ownerType, ownerID, req.WorkspaceID) {
+		return
 	}
 
 	if err := h.store.CreateTrigger(c.Request.Context(), row); err != nil {
@@ -991,18 +981,82 @@ func (h *TriggersHandler) validateUpdateTargets(c *gin.Context, ownerType, owner
 		c.JSON(http.StatusBadRequest, gin.H{"error": "update would leave the trigger without an execution target — set workflowId or workspaceId"})
 		return false
 	}
-	if req.WorkspaceID != nil && *req.WorkspaceID != "" && h.wsExistencer != nil {
-		exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), *req.WorkspaceID)
-		if err != nil {
-			h.respondStoreFault(c, err, "failed to check target workspace", "check_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
-			return false
-		}
-		if !exists {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target workspace not found"})
-			return false
-		}
+	if req.WorkspaceID != nil && *req.WorkspaceID != "" && h.wsOwnership != nil {
+		// The shared target predicate (PR #2644 finding) — a PATCHED
+		// workspaceId the owner may not target is refused with the
+		// create path's 404, never stored.
+		return h.authorizeTargetWorkspace(c, ownerType, ownerID, *req.WorkspaceID)
+	}
+	if req.WorkspaceID != nil && *req.WorkspaceID != "" {
+		return h.targetWorkspaceExists(c, ownerType, ownerID, *req.WorkspaceID)
 	}
 	return true
+}
+
+// targetWorkspaceExists is the parent-id existence audit shared by
+// create and update: true when the workspace exists (or no existencer
+// is wired — legacy construction skips); otherwise it writes the
+// response (400 "target workspace not found", or the logged 500 for a
+// genuine store fault) and returns false. A malformed id (22P02) is an
+// unknown workspace, never a server fault (#2673).
+func (h *TriggersHandler) targetWorkspaceExists(c *gin.Context, ownerType, ownerID, workspaceID string) bool {
+	if h.wsExistencer == nil {
+		return true
+	}
+	exists, err := h.wsExistencer.WorkspaceExistsByID(c.Request.Context(), workspaceID)
+	if errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
+		exists, err = false, nil
+	}
+	if err != nil {
+		h.respondStoreFault(c, err, "failed to check target workspace", "check_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+		return false
+	}
+	if !exists {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "target workspace not found"})
+		return false
+	}
+	return true
+}
+
+// authorizeTargetWorkspace is the write-time half of the shared
+// workspace-target predicate (apiwf.AuthorizeWorkspaceTarget — the
+// scheduler/reconciler run the same function before executing). The
+// owner must be allowed to target the workspace; on the org route the
+// ACTING user must additionally hold creator/org-admin rights on it
+// (the #1729 r1 actor rule — the router already verified their rights
+// on the owning org). A missing or foreign target answers ONE
+// byte-identical 404 (existence hiding); an infrastructure fault is a
+// 5xx, never a denial and never a write. Renders the refusal itself.
+func (h *TriggersHandler) authorizeTargetWorkspace(c *gin.Context, ownerType, ownerID, workspaceID string) bool {
+	if h.wsOwnership == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "cross-workspace targeting is not configured"})
+		return false
+	}
+	return renderTargetAuthz(c, h.wsOwnership, ownerType, ownerID, c.GetString("userID"), workspaceID,
+		func(err error) {
+			h.respondStoreFault(c, err, "failed to authorize target workspace", "authorize_target_workspace", "ownerType", ownerType, "ownerId", ownerID)
+		})
+}
+
+// renderTargetAuthz runs the shared predicate for the owner (and, on
+// org-owned automations, for the acting user) and renders the 404 /
+// fault. Shared by the trigger and workflow handlers.
+func renderTargetAuthz(c *gin.Context, chk apiwf.WorkspaceOwnershipChecker, ownerType, ownerID, actor, workspaceID string, onFault func(error)) bool {
+	err := apiwf.AuthorizeWorkspaceTarget(c.Request.Context(), chk, ownerType, ownerID, workspaceID)
+	if err == nil && ownerType == types.WorkflowOwnerOrg && actor != "" {
+		err = apiwf.AuthorizeWorkspaceTarget(c.Request.Context(), chk, types.WorkflowOwnerUser, actor, workspaceID)
+	}
+	if err == nil {
+		return true
+	}
+	// A malformed id (22P02 surfacing through ResolveWorkspace) is an
+	// unknown workspace — the same 404, never a 5xx (#2673).
+	if apiwf.IsTargetWorkspaceDenied(err) || errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "target workspace not found"})
+		return false
+	}
+	onFault(err)
+	return false
 }
 
 // validateUpdateMapping runs the 0059 V7 wiring/mapping rules for
@@ -1315,7 +1369,7 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 		// hypothetical non-NotFound error falls through to the update,
 		// where the FK answers identically to the pre-fix 500).
 		if mergedWorkflowID != "" {
-			if _, err := h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, mergedWorkflowID); errors.Is(err, wf.ErrNotFound) {
+			if _, err := h.store.GetWorkflow(c.Request.Context(), ownerType, ownerID, mergedWorkflowID); errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "target workflow not found"})
 				return
 			}
