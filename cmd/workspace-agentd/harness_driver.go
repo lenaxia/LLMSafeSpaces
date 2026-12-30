@@ -229,6 +229,7 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		OldestBusySeconds:   snap.OldestBusySeconds,
 		BusyAges:            snap.BusyAges,
 		LastProgressSeconds: snap.LastProgressSeconds,
+		ActivityAges:        snap.ActivityAges,
 		Context:             snap.Context,
 		UptimeSeconds:       int(time.Since(startedAt).Seconds()),
 	}

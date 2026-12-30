@@ -271,6 +271,16 @@ controller:
   # workspace when it next dispatches. Go duration ("24h", "90m"). Empty
   # keeps the controller default (24h).
   idleSuspendMaxDeferral: ""
+  # Pre-recycle session drain (restart-generation bump, architecture
+  # drift, agentd update roll). The controller waits for busy agent
+  # sessions while they make progress; once NO busy session has shown
+  # harness activity (stream part, tool call, message) for
+  # sessionDrainNoProgressWindow it cuts the turns and recycles — the new
+  # pod's boot replay re-drives them. sessionDrainMaxWait caps the wait
+  # for progressing turns. Go durations; empty keeps the controller
+  # defaults (5m / 60m).
+  sessionDrainNoProgressWindow: ""
+  sessionDrainMaxWait: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag

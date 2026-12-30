@@ -264,6 +264,34 @@ func (t *sessionStatusTracker) busyPartitions(stallBound time.Duration) (progres
 	return progressing, stalled
 }
 
+// activityAges returns, for each given session ID, the seconds since the
+// stream last carried ANY event for it (lastEventAt; the busy mark when
+// no event was stamped — busyPartitions' fallback), or -1 when neither
+// stamp exists. Feeds statusz ActivityAges (the controller drain's
+// no-progress clock — tsk-atomic-lantern-rushes).
+func (t *sessionStatusTracker) activityAges(ids []string) map[string]int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	now := time.Now()
+	out := make(map[string]int, len(ids))
+	for _, id := range ids {
+		last, ok := t.lastEventAt[id]
+		if !ok {
+			last, ok = t.busySince[id]
+		}
+		if !ok {
+			out[id] = -1
+			continue
+		}
+		secs := int(now.Sub(last).Seconds())
+		if secs < 0 {
+			secs = 0
+		}
+		out[id] = secs
+	}
+	return out
+}
+
 // busyDurations returns (session ID → time busy) for every session
 // currently marked busy (#998). Callers derive oldest_busy_seconds.
 func (t *sessionStatusTracker) busyDurations() map[string]time.Duration {

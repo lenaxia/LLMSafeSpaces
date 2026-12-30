@@ -503,6 +503,11 @@ type harnessStatusSnapshot struct {
 	OldestBusySeconds   int                  `json:"oldestBusySeconds,omitempty"`
 	BusyAges            map[string]int       `json:"busyAges,omitempty"`
 	LastProgressSeconds int                  `json:"lastProgressSeconds,omitempty"`
+	// ActivityAges mirrors statusz ActivityAges (busy session → seconds
+	// since its last event, -1 = never stamped). Not omitempty: an
+	// empty map from a new supervisor must stay distinguishable from a
+	// pre-field one (nil → statusz omits → the drain's legacy fallback).
+	ActivityAges map[string]int `json:"activityAges"`
 	// AgentVersion surfaces the pinned binary's --version (probed at
 	// supervisor boot; empty = unreported). statusz renders it as the
 	// AgentVersion field the RC-A fleet-currency machinery reads.
@@ -535,7 +540,7 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	snap := harnessStatusSnapshot{BusyAges: make(map[string]int)}
+	snap := harnessStatusSnapshot{BusyAges: make(map[string]int), ActivityAges: make(map[string]int)}
 	ids := make([]string, 0, len(a.sessions))
 	for id := range a.sessions {
 		ids = append(ids, id)
@@ -555,6 +560,14 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 				secs = 0
 			}
 			snap.BusyAges[id] = secs
+			activity := -1
+			if !s.lastEventAt.IsZero() {
+				activity = int(now.Sub(s.lastEventAt).Seconds())
+				if activity < 0 {
+					activity = 0
+				}
+			}
+			snap.ActivityAges[id] = activity
 			if secs > snap.OldestBusySeconds {
 				snap.OldestBusySeconds = secs
 			}

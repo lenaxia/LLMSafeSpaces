@@ -113,6 +113,12 @@ spec:
             {{- if .Values.controller.idleSuspendMaxDeferral }}
             - --idle-suspend-max-deferral={{ .Values.controller.idleSuspendMaxDeferral }}
             {{- end }}
+            {{- if .Values.controller.sessionDrainNoProgressWindow }}
+            - --session-drain-no-progress-window={{ .Values.controller.sessionDrainNoProgressWindow }}
+            {{- end }}
+            {{- if .Values.controller.sessionDrainMaxWait }}
+            - --session-drain-max-wait={{ .Values.controller.sessionDrainMaxWait }}
+            {{- end }}
             {{- /* G2 — workspace admission allow-lists. The controller's
                    ValidatingWebhook reads these to gate Spec.Runtime
                    image references and Spec.Storage parameters. Empty
