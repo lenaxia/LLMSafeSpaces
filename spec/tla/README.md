@@ -14,6 +14,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
+| `WorkspaceOrchestrator.tla` | 4,874 distinct | 3 safety invariants + 4 action properties + 1 liveness property (the workspace orchestrator pointer: designation, guarded delete/archive, cleanup exemption, heal); 6 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 
 Run them:
 
@@ -76,6 +77,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
   | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
+  | `MC_WorkspaceOrchestrator` | 4,874 | 6,400 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1527,6 +1529,45 @@ explicit end-of-run stutter).
 | `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
 | `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
 | `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
+## WorkspaceOrchestrator.tla — one orchestrator per workspace, never lost silently
+
+The formal leg of tsk-junior-henna-wounds (owner directive 2026-12-29: every
+workspace has an orchestrator by default). The workspace row carries one
+pointer column, `workspaces.orchestrator_session_id`, so "at most one" is
+structural: a column holds one value. The pointer is unset (a legacy
+workspace before its backfill pass), `pending` (being provisioned), or a
+session id. Every move is a compare-and-set.
+
+The constants select the code. `MC_WorkspaceOrchestrator.cfg` turns every
+guard on; each `NEG_*.cfg` turns one off and must keep failing its pinned
+property (lane-enforced, `negatives.tsv`).
+
+| Property | The production discipline it pins |
+|---|---|
+| `OrchestratorPresent` | A set pointer always names a live session. Unset or `pending` only while it is being created (backfill, provisioning, a heal's re-provision). |
+| `PtrEligible` | The pointer names only a top-level, non-board/routine/child, unarchived session (`orchestrator_ineligible` otherwise). |
+| `NeverUnset` (action) | Once set, the pointer never returns to unset. |
+| `NoSilentCleanup` (action) | No step deletes the pointer session while it stays the pointer: the janitor, ghost reap, archive sweep and limit pruning all skip it, and a user delete moves the pointer in the same step. |
+| `NoHealOnIndeterminate` (action) | The pointer is healed only when the harness really lost the session (a definitive by-key not-found), never on an indeterminate probe. |
+| `CreateNeverMovesPtr` (action) | Creating a session never moves the pointer. |
+| `EventuallyLive` (liveness; WF on provision, backfill, probe, heal) | Under finitely many user moves and faults, the workspace eventually has a live orchestrator, for good. |
+
+**State space:** one plain user session, one board-owned session, three
+platform-provisioned ids, `MaxEnv = 2` user moves / faults (the guards
+enforce the bound, so the constraint prunes nothing). Workspace deletion
+takes the orchestrator with it and needs no guard, so it is not modelled.
+**4,874 distinct / 6,400 max_distinct / 100 max_prunes.**
+
+**The counterexample regressions** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense |
+|---|---|---|
+| `NEG_DeleteWithoutSuccessor` | `OrchestratorPresent` | `DeleteGuard = FALSE`: deleting the orchestrator without `successor` / `replace=fresh` leaves the workspace with none |
+| `NEG_JanitorDeletesOrch` | `NoSilentCleanup` | `CleanupGuard = FALSE`: an automatic cleanup path does not skip the pointer session |
+| `NEG_HealOnIndeterminate` | `NoHealOnIndeterminate` | `HealOnlyGone = FALSE`: an indeterminate probe replaces a live-but-unreachable orchestrator |
+| `NEG_DesignateBoardSession` | `PtrEligible` | `EligibleGuard = FALSE`: a board-owned session may be designated |
+| `NEG_FreshDeletesFirst` | `OrchestratorPresent` | `FreshOrdered = FALSE`: `replace=fresh` deletes the old session before the new one is provisioned and CASed in |
+| `NEG_NoProvisionRetry` | `EventuallyLive` | `ProvisionFair = FALSE`: a failed provision is never retried, so the pointer can stay `pending` forever |
 
 ## Scope notes
 
