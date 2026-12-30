@@ -32,11 +32,20 @@ import (
 // (the census counts live leases only; the suite's 200ms default would
 // drain every seat mid-pin) and the given caps.
 func (s *BoardSuite) flat0082(userCap, workerCap int) {
+	s.keepCfg0082()
 	s.cfg.LeaseDuration = time.Hour
 	s.cfg.UserClaimCap = userCap
 	s.cfg.WorkerCap = workerCap
 	s.buildService()
 	s.setPolicy(board.AdmissionPolicyFlat)
+}
+
+// keepCfg0082 restores the suite's engine config when the test ends
+// (s.cfg outlives SetupTest; an hour-long lease would leak into the
+// lease-expiry pins that run after these).
+func (s *BoardSuite) keepCfg0082() {
+	orig := s.cfg
+	s.T().Cleanup(func() { s.cfg = orig })
 }
 
 // stampSeat stamps one live seat-holding claim directly (the quota pins'

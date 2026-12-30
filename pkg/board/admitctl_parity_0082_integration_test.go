@@ -211,6 +211,7 @@ func (s *BoardSuite) TestAdmit0082_ParityAtLiveCap12() {
 			states = append(states, state{rel, fill})
 		}
 	}
+	s.keepCfg0082()
 	compared, decisions := 0, 0
 	for _, st := range states {
 		seqs := map[board.AdmissionPolicy][]string{}
