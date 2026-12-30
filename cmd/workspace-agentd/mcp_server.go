@@ -1382,7 +1382,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	// (mcp_harness_tools.go) — split out to keep this switch's budget.
 	// tsk-rainy-gondola-exhales: + workspace_storage_report / _gc
 	// (opencode_storage.go), split out for the same budget.
-	if out, handled, err := dispatchSplitOutTool(ctx, name, args); handled {
+	// tsk-junior-henna-wounds: + session_get/set_orchestrator
+	// (mcp_orchestrator.go).
+	if out, handled, err := dispatchSplitOutTool(ctx, password, name, args); handled {
 		return out, err
 	}
 	switch name {
@@ -1617,12 +1619,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		sessionID := argStr(args, "sessionId")
 		injected, _ := args["lsp_injected_session"].(string)
 		return mcpDeleteSessionDecision(ctx, password, sessionID, injected, orchestratorDecisionArgs(args))
-	case "session_get_orchestrator":
-		injected, _ := args["lsp_injected_session"].(string)
-		return mcpSessionGetOrchestrator(ctx, password, injected)
-	case "session_set_orchestrator":
-		injected, _ := args["lsp_injected_session"].(string)
-		return mcpSessionSetOrchestrator(ctx, password, argStr(args, "sessionId"), argStr(args, "expected"), injected)
+
 	case "session_delete_bulk":
 		refs, ok := argSlice(args, "sessionIds")
 		if !ok {

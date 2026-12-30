@@ -75,8 +75,8 @@ func TestMCPSessionOrchestratorTools_RelayTheCaller(t *testing.T) {
 	defer api.Close()
 	setupPodSessionEnv(t, api)
 
-	out, err := mcpSessionGetOrchestrator(context.Background(), mcpTestPassword, "ses-me")
-	require.NoError(t, err)
+	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_get_orchestrator", map[string]any{"lsp_injected_session": "ses-me"})
+	require.NoError(t, err, "the tool is routed by the dispatcher")
 	assert.Contains(t, out, `"you":true`)
 	assert.Contains(t, gotQuery, "callerSessionID=ses-me")
 	assert.Contains(t, gotQuery, "workspaceID=ws-1")

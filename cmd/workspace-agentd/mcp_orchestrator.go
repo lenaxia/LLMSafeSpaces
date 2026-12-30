@@ -69,3 +69,18 @@ func mcpSessionSetOrchestrator(ctx context.Context, password, sessionRef, expect
 	}
 	return res.Body, nil
 }
+
+// dispatchOrchestratorTool routes the two orchestrator tools (split out of
+// callMCPTool's switch, the dispatchHarnessTool precedent).
+func dispatchOrchestratorTool(ctx context.Context, password, name string, args map[string]any) (string, bool, error) {
+	injected, _ := args["lsp_injected_session"].(string)
+	switch name {
+	case "session_get_orchestrator":
+		out, err := mcpSessionGetOrchestrator(ctx, password, injected)
+		return out, true, err
+	case "session_set_orchestrator":
+		out, err := mcpSessionSetOrchestrator(ctx, password, argStr(args, "sessionId"), argStr(args, "expected"), injected)
+		return out, true, err
+	}
+	return "", false, nil
+}
