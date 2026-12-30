@@ -946,6 +946,27 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2ProviderDeadline_' ./pkg/agent/opencode/
 
+      # Audit S3: the IRSA empty-credential incident (0.44.77; fixes
+      # #2534 runtime reload, #2540 boot sweep, #2569 generation flip) on
+      # the REAL binary — the precedence that turned an empty key into a
+      # total outage ("type:key is checked before SigV4") lives inside the
+      # binary, invisible to fakes. Boot with an IRSA-backed bedrock
+      # provider against a fake SigV4 endpoint, push an
+      # env_secrets_changed batch, restart onto the same data dir, flip a
+      # V1 mis-latch; GET /api/credential must hold no empty key and a
+      # turn must authenticate after each. Reverting any one fix reddens
+      # it. 2.x-only (the credential routes): the grep turns a t.Skip red.
+      - name: "Run the IRSA credential-delivery leg (real opencode at the Dockerfile pin, fake SigV4 endpoint)"
+        if: env.PIN_IS_2X == 'true'
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestV2CredentialDelivery_' ./cmd/workspace-agentd/ | tee /tmp/irsa-leg.log
+          if ! grep -q -- "--- PASS: TestV2CredentialDelivery_IRSAReloadNoEmptyKey " /tmp/irsa-leg.log; then
+            echo "::error title=IRSA leg did not run::TestV2CredentialDelivery_IRSAReloadNoEmptyKey did not PASS (skipped or absent)"
+            exit 1
+          fi
+          echo "- TestV2CredentialDelivery_IRSAReloadNoEmptyKey: PASS" >> "$GITHUB_STEP_SUMMARY"
+
       # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
       # judged against what the REAL binary writes — the
       # snapshot/<project>/<sha1(worktree)> layout, orphan-repo pruning
