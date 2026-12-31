@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,4 +197,37 @@ func TestRetry_BehindStuckDelivery_States(t *testing.T) {
 
 	r, _ = s.RetryEntry(ctx, "ws", "ses", "ob_missing")
 	assert.Equal(t, RetryNotFound, r)
+}
+
+// Review r1 (alert-inn-indicates): a delivery racing a dismissal — it
+// picks the entry after Dismiss's lock-free read and finishes inside the
+// lock wait — must never leave the dismissal reporting "not handed over"
+// for a message the agent received (the API would then skip the pod leg
+// and answer 204 for a message that runs).
+func TestDismiss_ConcurrentWithDelivery_HandedOverWhenDelivered(t *testing.T) {
+	for i := 0; i < 300; i++ {
+		s, _ := newTestService(t)
+		ctx := context.Background()
+		a, err := s.Accept(ctx, "ws", "ses", "u", "a", "A", nil)
+		require.NoError(t, err)
+		var called atomic.Bool
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.DeliverOnce(ctx, "ws", "ses", func(context.Context, string, string, Entry) error {
+				called.Store(true)
+				return nil
+			})
+		}()
+		var rep DismissReport
+		go func() {
+			defer wg.Done()
+			rep = s.DismissEntry(ctx, "ws", "ses", a.ID)
+		}()
+		wg.Wait()
+		if called.Load() && rep.Result != DismissNotFound {
+			require.True(t, rep.HandedOver, "trial %d: delivered to the agent but reported not handed over (%+v)", i, rep)
+		}
+	}
 }

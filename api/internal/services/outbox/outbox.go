@@ -383,6 +383,7 @@ func (s *Service) SweepWorkspaceUnverifiable(ctx context.Context, workspaceID st
 		if !ok {
 			continue
 		}
+		s.purgeDismissedLocked(ctx, ws, ses)
 		qk := qKey(ws, ses)
 		vals, err := s.client.LRange(ctx, qk, 0, -1).Result()
 		if err != nil {
@@ -776,6 +777,13 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		return false
 	}
 	s.client.LRem(ctx, qk, 1, vals[idx])
+	// A dismissal that marked the entry after this pass's purge
+	// (tsk-windy-spectacle-speeds): it is staged but not yet sent — drop
+	// it here instead of handing it to the agent.
+	if s.isDismissed(ctx, ws, ses, e.ID) {
+		s.client.LRem(ctx, dKey(ws, ses), 0, staged)
+		return true
+	}
 
 	e.LastAttemptAt = now
 	// Picked-up signal, fired while the entry is staged and the POST is
@@ -1294,6 +1302,14 @@ func (s *Service) DismissEntry(ctx context.Context, workspaceID, sessionID, id s
 		return DismissReport{Result: DismissMarked, Entry: e, HandedOver: true}
 	}
 	defer s.releaseLockDetached(ctx, workspaceID, sessionID, token)
+	// HandedOver is decided under the lock: a delivery may have picked
+	// the entry between the lock-free locate and the mark and finished
+	// inside the lock wait. An entry no longer in the outbox, or one
+	// left in staging, may be on the pod.
+	_, stillThere, stagedNow, lerr := s.locate(ctx, workspaceID, sessionID, id)
+	if lerr != nil || !stillThere || stagedNow {
+		handedOver = true
+	}
 	s.purgeDismissedLocked(ctx, workspaceID, sessionID)
 	return DismissReport{Result: DismissRemoved, Entry: e, HandedOver: handedOver}
 }

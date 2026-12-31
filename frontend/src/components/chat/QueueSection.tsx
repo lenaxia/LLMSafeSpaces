@@ -19,6 +19,7 @@ const actionClass = "text-xs font-medium underline hover:no-underline";
 function QueueActions({ m, onRetry, onDismiss, onStop }: { m: QueuedMessage; onRetry: (id: string) => void; onDismiss: (id: string) => void; onStop?: () => void }) {
   const state = queueDisplayState(m);
   const canRetry = state === "failed" || state === "retrying";
+  const offerStop = (state === "stuck" || m.suggestStop) && onStop;
   return (
     <div className="flex gap-2 mt-1.5">
       {canRetry && (
@@ -29,7 +30,7 @@ function QueueActions({ m, onRetry, onDismiss, onStop }: { m: QueuedMessage; onR
       <button type="button" aria-label="Dismiss" className={actionClass} onClick={() => onDismiss(m.id)}>
         Dismiss
       </button>
-      {m.suggestStop && onStop && (
+      {offerStop && (
         <button type="button" aria-label="Stop session" className={actionClass} onClick={onStop}>
           Stop session
         </button>
@@ -108,7 +109,11 @@ export function QueueSection({ messages, onRetry, onDismiss, onStop, isMobile }:
                   ) : (
                     <>
                       <p className="text-sm">{m.text}</p>
-                      {m.waitingBehindTurn ? (
+                      {queueDisplayState(m) === "stuck" ? (
+                        <p className="text-xs mt-1" data-testid="queue-state-stuck">
+                          The session looks stuck behind a running turn — stop it to send this message
+                        </p>
+                      ) : m.waitingBehindTurn ? (
                         <p className="text-xs mt-1" data-testid="queue-waiting-behind-turn">
                           Waiting behind a running turn — sends when it finishes
                         </p>

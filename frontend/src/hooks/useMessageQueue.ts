@@ -40,7 +40,19 @@ export type QueuedMessage = {
   /** The notice's remedy is stopping the session (stuck session, or an
    * agent that may still hold a copy). */
   suggestStop?: boolean;
+  /** The notice needs the user (an unknown outcome, a copy the agent may
+   * still hold): the pill stays through refreshes even once the server
+   * no longer lists it. A benign notice ("will retry") does not. */
+  noticeKeep?: boolean;
+  /** How long the delivery ahead of this pill has held the session
+   * (the server's inFlightForMs); refreshed on every queue refresh. */
+  waitingForMs?: number;
 };
+
+/** A delivery holding the session this long means the session is stuck
+ * (the server's outbox.StuckAfter; a retry behind it answers
+ * session_stuck). */
+export const QUEUE_STUCK_AFTER_MS = 2 * 60 * 1000;
 
 /** QueueDisplayState is what a pill shows and which actions work there
  * (tsk-windy-spectacle-speeds: the queue offered Retry/Dismiss that
@@ -52,10 +64,14 @@ export type QueuedMessage = {
  *   - retrying: the last attempt failed and the server retries on its
  *     own — Retry now and Dismiss;
  *   - queued: plain pending — Dismiss. */
-export type QueueDisplayState = "failed" | "waiting" | "retrying" | "queued";
+export type QueueDisplayState = "failed" | "stuck" | "waiting" | "retrying" | "queued";
 
 export function queueDisplayState(m: QueuedMessage): QueueDisplayState {
   if (m.status === "error") return "failed";
+  // stuck: waiting behind a delivery that has held the session past the
+  // server's stuck bound (the #2761 wedge) — only a Stop frees it, so the
+  // pill offers Stop session and Dismiss.
+  if (m.waitingBehindTurn && (m.waitingForMs ?? 0) >= QUEUE_STUCK_AFTER_MS) return "stuck";
   if (m.waitingBehindTurn) return "waiting";
   if (m.retryError) return "retrying";
   return "queued";
@@ -100,7 +116,7 @@ export function useMessageQueue(
         const kept = prev
           .filter((m) =>
             m.status === "error" ||
-            m.notice !== undefined ||
+            (m.notice !== undefined && m.noticeKeep === true) ||
             redisIds.has(m.id) ||
             m.sessionId !== sessionId,
           )
@@ -108,11 +124,12 @@ export function useMessageQueue(
             const srv = server.get(m.id);
             if (!srv) return m;
             const waiting = srv.blockedByInFlight === true;
+            const waitingForMs = waiting ? (srv.inFlightForMs ?? 0) : undefined;
             const retryError = srv.status === "error" ? undefined : (srv.lastError || undefined);
             const status: QueuedMessage["status"] = srv.status === "error" ? "error" : m.status === "error" && !m.id.startsWith("err_") ? "pending" : m.status;
             const error = status === "error" ? (srv.lastError || m.error) : m.error;
-            if (waiting === (m.waitingBehindTurn ?? false) && retryError === m.retryError && status === m.status && error === m.error) return m;
-            return { ...m, waitingBehindTurn: waiting, retryError, status, error };
+            if (waiting === (m.waitingBehindTurn ?? false) && waitingForMs === m.waitingForMs && retryError === m.retryError && status === m.status && error === m.error) return m;
+            return { ...m, waitingBehindTurn: waiting, waitingForMs, retryError, status, error };
           });
         const existingIds = new Set(kept.map((m) => m.id));
         const added: QueuedMessage[] = displayed
@@ -130,6 +147,7 @@ export function useMessageQueue(
             // local re-enqueue reuses it (#1320).
             clientMessageID: m.clientMessageID,
             waitingBehindTurn: m.blockedByInFlight === true,
+            waitingForMs: m.blockedByInFlight === true ? (m.inFlightForMs ?? 0) : undefined,
             retryError: m.status === "error" ? undefined : (m.lastError || undefined),
           }));
         return [...kept, ...added];
@@ -171,9 +189,13 @@ export function useMessageQueue(
     );
   }, []);
 
-  const setNotice = useCallback((id: string, notice: string | undefined, suggestStop = false) => {
+  // keep: the notice needs the user, so the pill survives refreshes
+  // that no longer list it (see noticeKeep).
+  const setNotice = useCallback((id: string, notice: string | undefined, suggestStop = false, keep = false) => {
     setQueuedMessages((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, notice, suggestStop: notice ? suggestStop : undefined } : m)),
+      prev.map((m) => (m.id === id
+        ? { ...m, notice, suggestStop: notice ? suggestStop : undefined, noticeKeep: notice ? keep : undefined }
+        : m)),
     );
   }, []);
 
@@ -262,12 +284,12 @@ export function useMessageQueue(
       } else if (err instanceof ApiClientError && err.status === 502) {
         // Removed from the platform queue, but the agent did not confirm
         // it dropped its copy: keep the pill so the user can Stop.
-        setNotice(id, body.error || "The agent did not confirm it dropped this message. Stop the session to make sure it does not run.", true);
+        setNotice(id, body.error || "The agent did not confirm it dropped this message. Stop the session to make sure it does not run.", true, true);
       } else {
         // Unknown outcome (network/5xx): keep the pill with a notice —
         // a notice carries the pill through refreshes, so an entry that
         // still sends is never silently dropped. SAFE beats tidy.
-        setNotice(id, body.error || "Could not confirm the dismissal (network). Dismiss again if this message should not send.");
+        setNotice(id, body.error || "Could not confirm the dismissal (network). Dismiss again if this message should not send.", false, true);
       }
     }
     void refreshQueue();
@@ -305,7 +327,7 @@ export function useMessageQueue(
         .filter((m) => m.sessionId !== sessionId || contended.has(m.id) || (!confirmed.has(m.id) && !m.id.startsWith("err_")))
         .map((m) => {
           if (contended.has(m.id)) {
-            return { ...m, notice: "Could not clear this message yet — dismiss it again shortly." };
+            return { ...m, notice: "Could not clear this message yet — dismiss it again shortly.", noticeKeep: true };
           }
           // Unknown-outcome pills (swept server-known pills in neither
           // set): a notice carries them through refreshQueue (same
@@ -314,7 +336,7 @@ export function useMessageQueue(
           // targets, absent from both sets) pass through untouched —
           // their entries are healthy.
           if (m.sessionId === sessionId && !m.id.startsWith("err_") && !confirmed.has(m.id) && swept.has(m.id)) {
-            return { ...m, notice: "Could not confirm clearing this message — dismiss it again if it should not send." };
+            return { ...m, notice: "Could not confirm clearing this message — dismiss it again if it should not send.", noticeKeep: true };
           }
           return m;
         }),

@@ -234,10 +234,38 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
     expect(result.current.queuedMessages[0]!.suggestStop).toBe(true);
   });
 
+  // Review r1: a benign notice must not pin a pill the server no longer
+  // lists (its message was delivered and the sent event was missed); a
+  // notice that needs the user does.
+  it("a benign retry notice does not keep a pill the server stopped listing", async () => {
+    const { result } = render();
+    await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
+    await act(async () => { await result.current.enqueue("behind"); });
+    (messagesApi.retryQueueMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ status: "queued", message: "Will retry as soon as the message ahead of it is delivered." });
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [] });
+    await act(async () => { await result.current.retry("msg_test_1"); });
+    await act(async () => { await result.current.refreshQueue(); });
+    expect(result.current.queuedMessages).toHaveLength(0);
+  });
+
+  it("carries the server's hold age so a long wait reads as stuck", async () => {
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ id: "srv_w", text: "W", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending", blockedByInFlight: true, inFlightForMs: 900000 }],
+    });
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]!.waitingForMs).toBe(900000);
+    const { queueDisplayState } = await import("./useMessageQueue");
+    expect(queueDisplayState(result.current.queuedMessages[0]!)).toBe("stuck");
+  });
+
   it("retry 202 queued says it will retry after the message ahead", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
     await act(async () => { await result.current.enqueue("behind"); });
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ id: "msg_test_1", text: "behind", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending", blockedByInFlight: true }],
+    });
     (messagesApi.retryQueueMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ status: "queued", message: "Will retry as soon as the message ahead of it is delivered." });
     await act(async () => { await result.current.retry("msg_test_1"); });
     expect(result.current.queuedMessages[0]!.notice).toContain("Will retry");
