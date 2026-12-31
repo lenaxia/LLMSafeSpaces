@@ -61,6 +61,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	llmv1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	mcppkg "github.com/lenaxia/llmsafespaces/pkg/mcp"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
@@ -669,7 +670,13 @@ func TestMCPClientSessionMessage_QuestionViaContractStream(t *testing.T) {
 		require.NotEmpty(t, body, "prompt body must reach the agent pod")
 		send, ok := body["send"].(map[string]any)
 		require.True(t, ok, "terminus-regime prompt must be an Act send action, got: %v", body)
-		assert.Equal(t, "please continue", send["text"])
+		text, _ := send["text"].(string)
+		// tsk-outland-yoke-covers: the user send rides behind its v2
+		// origin envelope (origin user, the HTTP client's UA).
+		assert.Equal(t, "please continue", agentmessage.StripEnvelope(text))
+		env, found, _ := agentmessage.ParseEnvelope(text)
+		require.True(t, found, "the user send carries its origin envelope: %q", text)
+		assert.Equal(t, agentmessage.OriginUser, env.Origin)
 		assert.NotEmpty(t, body["sessionId"], "the Act payload carries the session")
 	default:
 		t.Fatal("prompt never reached the agent pod — the /prompt leg of session_message is broken")
