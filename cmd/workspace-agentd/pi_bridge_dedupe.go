@@ -64,6 +64,12 @@ type bridgeDedupeEntry struct {
 	key  string
 	at   time.Time
 	text string // the forwarded message text (matches clear_queue's drained texts)
+	// disposition is pi's answer to the forward ("started", "queued",
+	// "handled"; "" while unknown, e.g. a response lost). A repeat's
+	// no-op reports it, so the admitter can tell a key whose message
+	// started a run (persisted at the run start) from one pi only
+	// queued (tsk-level-seasoning-seizes).
+	disposition string
 }
 
 func newBridgeDedupeLedger() *bridgeDedupeLedger {
@@ -115,6 +121,28 @@ func (l *bridgeDedupeLedger) admitText(key, text string) bool {
 	return true
 }
 
+// setDisposition records pi's disposition for an admitted key.
+func (l *bridgeDedupeLedger) setDisposition(key, disposition string) {
+	if key == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.keys[key]; ok {
+		el.Value.(*bridgeDedupeEntry).disposition = disposition
+	}
+}
+
+// dispositionOf is the recorded disposition for an admitted key.
+func (l *bridgeDedupeLedger) dispositionOf(key string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.keys[key]; ok {
+		return el.Value.(*bridgeDedupeEntry).disposition
+	}
+	return ""
+}
+
 // unadmit removes a key whose command never reached the child
 // (attach/forward failure): a FAILED first delivery must not poison
 // the key for the ledger's TTL — the worker's legitimate retry
@@ -154,15 +182,20 @@ func bridgeDedupeKeyOf(cmd map[string]any) string {
 // the deduped marker for honest client-side attribution. The API-side
 // transport (pkg/agent/pi transport.go piCallResult) decodes it as a
 // clean success with no settle wait.
-func dedupeNoopResponse(commandType string) []byte {
+func dedupeNoopResponse(commandType string, forwarded ...string) []byte {
+	data := map[string]any{
+		"disposition": "handled",
+		"deduped":     true,
+	}
+	if len(forwarded) > 0 && forwarded[0] != "" {
+		// pi's disposition for the forward this repeat dedupes against.
+		data["forwarded"] = forwarded[0]
+	}
 	payload := map[string]any{
 		"type":    "response",
 		"command": commandType,
 		"success": true,
-		"data": map[string]any{
-			"disposition": "handled",
-			"deduped":     true,
-		},
+		"data":    data,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -320,7 +353,23 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 		}
 		b.mu.Unlock()
 		if restored != "" && key == "" {
-			b.dedupeLedgerFor(sessionID, generation).admitText(restored, bridgeMessageOf(cmd))
+			l := b.dedupeLedgerFor(sessionID, generation)
+			l.admitText(restored, bridgeMessageOf(cmd))
+			l.setDisposition(restored, "queued") // re-queued: in pi's memory again, not persisted
 		}
 	}
+}
+
+// piResponseDisposition is the disposition a success envelope carries
+// ("" when absent).
+func piResponseDisposition(resp []byte) string {
+	var env struct {
+		Data struct {
+			Disposition string `json:"disposition"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(resp, &env) != nil {
+		return ""
+	}
+	return env.Data.Disposition
 }

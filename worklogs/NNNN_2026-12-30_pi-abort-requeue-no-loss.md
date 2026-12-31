@@ -67,6 +67,19 @@ lines and the outbox completion timestamp for that entry.
 6. **Design 0082 §4.7**: the pause-mode abort never drops a held message (replaces "dropped with an
    audit event").
 
+### Review round 1 (bounce)
+
+- `TestPiLedgerBootReplayRestoresInFlight` failed: the boot replay's re-drive got the bridge's
+  deduped answer for a key whose first forward had STARTED a run, and the held path waited for a
+  transcript entry the fixture stamps outside the window. Fixed in the admission path: the bridge
+  records pi's disposition per key and the no-op answer carries it (`forwarded`). A deduped repeat of
+  a `started` forward is durable (pi persisted the entry at the run start) and admits; a `queued` or
+  unknown one stays held. A re-queued key reads `queued` again.
+- `SessionPropagation.tla` scope note (model header and `spec/tla/README.md`): the model's queued row
+  is now LEDGERED-held; the abort/drain/re-queue, outbox ack, held-row re-drive and reap guard are out
+  of the model and pinned by tests. No invariant changes.
+- Worklog back on the `NNNN_` sentinel.
+
 ---
 
 ## Key Decisions

@@ -203,3 +203,33 @@ func TestPiState_PendingMessageCountFromStatePoll(t *testing.T) {
 	agg.GenerationStart("s1", 2)
 	require.False(t, agg.unreleasableSession("s1"), "a fresh child starts with an empty queue")
 }
+
+// The no-op answer names pi's disposition for the forward it dedupes
+// against: a key whose message STARTED a run is durable (the boot
+// replay's re-drive admits on it), one pi only queued is not (the
+// re-drive stays held), and a re-queued key reads queued again.
+func TestPiBridgeDedupe_NoopCarriesForwardedDisposition(t *testing.T) {
+	h := &scriptedHandle{gen: 1, reply: map[string]string{
+		"prompt":      `{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}`,
+		"follow_up":   `{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued"}}`,
+		"clear_queue": `{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":["second"]}}`,
+	}}
+	post := newScriptedBridge(t, h)
+	forwarded := func(env map[string]any) string {
+		d, _ := env["data"].(map[string]any)
+		v, _ := d["forwarded"].(string)
+		return v
+	}
+	post(`{"type":"prompt","message":"first","dedupeKey":"k1"}`)
+	require.Equal(t, "started", forwarded(post(`{"type":"prompt","message":"first","dedupeKey":"k1"}`)))
+
+	h.mu.Lock()
+	h.reply["prompt"] = `{"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}`
+	h.mu.Unlock()
+	post(`{"type":"prompt","message":"second","dedupeKey":"k2"}`)
+	require.Equal(t, "queued", forwarded(post(`{"type":"prompt","message":"second","dedupeKey":"k2"}`)))
+
+	post(`{"type":"clear_queue"}`)
+	post(`{"type":"follow_up","message":"second"}`)
+	require.Equal(t, "queued", forwarded(post(`{"type":"prompt","message":"second","dedupeKey":"k2"}`)))
+}

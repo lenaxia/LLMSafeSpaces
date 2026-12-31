@@ -503,6 +503,9 @@ func (fc *fixtureClient) deliver(command map[string]any, name string) (json.RawM
 	if disp == "" {
 		disp = "started"
 	}
+	if disp == "bridge-deduped-started" {
+		return okEnvelope(name, map[string]any{"disposition": "handled", "deduped": true, "forwarded": "started"}), nil
+	}
 	if disp == "bridge-deduped" {
 		// The bridge's synthetic dedupe answer (pi_bridge_dedupe.go).
 		return okEnvelope(name, map[string]any{"disposition": "handled", "deduped": true}), nil

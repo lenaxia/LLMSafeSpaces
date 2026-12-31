@@ -366,6 +366,9 @@ const (
 	// already forwarded to this child generation. It never reached pi
 	// on this call and proves nothing about persistence.
 	DeliveryDeduped DeliveryDisposition = "deduped"
+	// DeliveryDedupedStarted: a deduped answer whose original forward
+	// started a run, so pi persisted the user entry then. Durable.
+	DeliveryDedupedStarted DeliveryDisposition = DeliveryDisposition(dispositionDedupedStarted)
 )
 
 // SendForDelivery is Send plus the disposition pi answered with. The
@@ -409,7 +412,7 @@ func (a *Adapter) SendForDelivery(ctx context.Context, userID, workspaceID, sess
 			return nil, err
 		}
 		disposition = DeliveryDisposition(resp)
-		if resp == dispositionHandled || resp == dispositionDeduped {
+		if resp == dispositionHandled || resp == dispositionDeduped || resp == dispositionDedupedStarted {
 			// An extension/input handler consumed the prompt; no run
 			// starts ("If it is handled, no run started for this prompt,
 			// so don't wait for agent_settled", rpc.md). The handler's own
@@ -733,6 +736,9 @@ func (a *Adapter) deliver(ctx context.Context, c SessionClient, text string, opt
 	if d.Deduped {
 		// The bridge's synthetic answer for a key it already forwarded
 		// (pi_bridge_dedupe.go): nothing reached pi on this call.
+		if d.Forwarded == dispositionStarted {
+			return dispositionDedupedStarted, nil
+		}
 		return dispositionDeduped, nil
 	}
 	return d.Disposition, nil

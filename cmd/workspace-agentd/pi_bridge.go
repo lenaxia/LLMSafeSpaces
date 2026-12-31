@@ -390,7 +390,7 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 				zap.Uint64("generation", handle.Generation()))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(dedupeNoopResponse(commandTypeOf(cmd)))
+			_, _ = w.Write(dedupeNoopResponse(commandTypeOf(cmd), b.dedupeLedgerFor(id, handle.Generation()).dispositionOf(key)))
 			return
 		}
 	}
@@ -420,6 +420,9 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		b.dedupeLedgerFor(id, handle.Generation()).unadmit(key)
 	}
 	if !refused {
+		if key != "" {
+			b.dedupeLedgerFor(id, handle.Generation()).setDisposition(key, piResponseDisposition(resp))
+		}
 		b.trackDrainAndRestore(id, handle.Generation(), key, cmd, resp)
 	}
 	w.Header().Set("Content-Type", "application/json")

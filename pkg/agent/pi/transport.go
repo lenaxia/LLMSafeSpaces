@@ -264,6 +264,10 @@ const (
 	// "handled" with deduped=true for a dedupe key it already
 	// forwarded, and deliver() reports that case apart.
 	dispositionDeduped piDisposition = "deduped"
+	// dispositionDedupedStarted is a deduped answer whose original
+	// forward STARTED a run: pi persisted the user entry at the run
+	// start, so the repeat proves durability.
+	dispositionDedupedStarted piDisposition = "deduped-started"
 )
 
 // piCallResult is the decoded envelope common to every command response.
@@ -431,6 +435,9 @@ type piDispositionData struct {
 	// Deduped marks the bridge's synthetic no-op envelope
 	// (dedupeNoopResponse in cmd/workspace-agentd).
 	Deduped bool `json:"deduped,omitempty"`
+	// Forwarded is, on a deduped answer, pi's disposition for the
+	// original forward ("" when the bridge never learned it).
+	Forwarded piDisposition `json:"forwarded,omitempty"`
 }
 
 // piQueueData is clear_queue's data: the drained queue contents that

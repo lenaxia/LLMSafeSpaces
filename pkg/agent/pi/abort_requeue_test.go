@@ -363,6 +363,7 @@ func TestSendForDelivery_ReportsDisposition(t *testing.T) {
 		{"queued", DeliveryQueued},
 		{"handled", DeliveryHandled},
 		{"bridge-deduped", DeliveryDeduped},
+		{"bridge-deduped-started", DeliveryDedupedStarted},
 	} {
 		t.Run(tc.arm, func(t *testing.T) {
 			a, ft := newFixtureAdapter(t)

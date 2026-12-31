@@ -601,7 +601,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	// deduped answer issued no prompt, so it writes no record (a held
 	// row re-drives often; its record must keep naming the prompt that
 	// was actually issued).
-	if disposition != pi.DeliveryDeduped {
+	if disposition != pi.DeliveryDeduped && disposition != pi.DeliveryDedupedStarted {
 		a.recordDeliveryMetadata(sessionID, messageID, base, started)
 	}
 	if piDeliveryHeldInMemory(disposition) {
@@ -621,8 +621,11 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 		}
 		return "", fmt.Errorf("%w (pi %s; no user entry yet)", sessionstate.ErrAdmissionHeld, disposition)
 	}
-	if msg == nil || msg.ID == "" {
-		return "", nil // handled disposition: an extension consumed it — admitted without a correlation id
+	if msg == nil || msg.ID == "" || disposition == pi.DeliveryDedupedStarted {
+		// handled: an extension consumed it; deduped-started: the key's
+		// first forward started a run, so the entry was persisted then.
+		// Admitted without a correlation id.
+		return "", nil
 	}
 	return msg.ID, nil
 }
