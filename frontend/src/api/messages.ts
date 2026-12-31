@@ -268,6 +268,9 @@ export const messagesApi = {
     const res = await api.get<{ messages: Array<{
       id: string; text: string; session_id: string; workspace_id: string; enqueued_at: string; retry_count: number;
       status?: string; attempts?: number; lastError?: string; clientMessageID?: string;
+      // #1019 D: a pending entry whose session lock is held by a
+      // delivering worker — queued behind the running turn.
+      blockedByInFlight?: boolean; inFlightForMs?: number;
     }> }>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue`);
     return res;
   },
