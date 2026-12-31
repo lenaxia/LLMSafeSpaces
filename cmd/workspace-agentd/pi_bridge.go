@@ -520,8 +520,8 @@ func (b *piBridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleSessionFile streams the persisted JSONL (the VerifyDelivery /
-// CountMessages / title-scan path — works while no child lives).
+// handleSessionFile streams the persisted JSONL (the CountMessages /
+// title-scan path — works while no child lives).
 func (b *piBridge) handleSessionFile(w http.ResponseWriter, r *http.Request, id string) {
 	path, err := piSessionPath(b.sessionDir, id)
 	if err != nil {

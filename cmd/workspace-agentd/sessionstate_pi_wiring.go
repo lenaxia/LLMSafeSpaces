@@ -462,9 +462,9 @@ func (r piStoreReader) PendingInputs(ctx context.Context) (map[string][]*abiv1.I
 // piResolveAdmittedEntry: the KEYED scan over the delivery-metadata
 // ledger (the durable per-session records the admitter itself writes
 // at admission time, deliverykey.go — exact and unique per entry,
-// unwindowed), then the entry-keyed windowed text scan (pi's own
-// VerifyDelivery discipline: the newest user entry carrying this
-// exact text at/after the entry's first ledger stamp). Present ⇒ the
+// unwindowed), then the entry-keyed windowed text scan (the newest
+// user entry carrying this exact text at/after the entry's first
+// ledger stamp). Present ⇒ the
 // admission already landed and the entry id is returned WITHOUT a
 // second prompt (at-most-once per entry), absent ⇒ the prompt runs.
 // The returned id is a durable entry id the reconcile sweep's
@@ -725,7 +725,7 @@ func (a piAdmitter) recordDeliveryMetadata(sessionID, messageID, text string, st
 // NOT a gone session is UNVERIFIABLE, and unverifiable fails CLOSED
 // (the typed error) — the caller retries the check, never prompts
 // blind. A gone session (agent.ErrSessionNotFound) is a definitive
-// absence (VerifyDelivery's posture): a first admission into a
+// absence: a first admission into a
 // session pi has not created yet must still prompt.
 func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, deliveries *pi.DeliveryLedger, sessionID, messageID, text string, since time.Time) (string, error) {
 	msgs, err := a.GetHistory(ctx, "", "", sessionID)
@@ -774,7 +774,7 @@ func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, deliveries *pi.D
 // piAdmitOracleSkew is the text-scan window's clock-skew bound:
 // agentd's ledger clock (the sidecar) and pi's entry timestamps (the
 // main container) share one kernel clock, so seconds cover it — NOT
-// VerifyDelivery's 2-minute API↔pod bound (a different clock plane;
+// the retired API-side verifier's 2-minute API↔pod bound (a different clock plane;
 // riding it here re-opened the r2 silent-loss window for every fast
 // same-text repeat).
 const piAdmitOracleSkew = 5 * time.Second

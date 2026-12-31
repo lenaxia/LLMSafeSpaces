@@ -877,8 +877,8 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 // issue #2276). This row drives the STORE verbs through the
 // registry-built adapter: the construction production actually serves.
 // Born-red on the 0.44.36 tree: the type assertion fails (the factory
-// returned *AdapterV1) and, drive-wise, GetHistory parses the HTML
-// catch-all.
+// returned the since-deleted V1 wrapper) and, drive-wise, GetHistory
+// parses the HTML catch-all.
 func TestPinGateRegistryConstructionSpeaksThePinnedGeneration(t *testing.T) {
 	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
 		t.Log("opencode runtime pin is 1.x — the V1 wire is the live platform contract; the registry-construction gate is disarmed")

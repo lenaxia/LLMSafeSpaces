@@ -172,7 +172,7 @@ func TestGetHistory_CompletedTool_NeverTouched(t *testing.T) {
 	assert.Empty(t, tool.State.Error)
 }
 
-// --- the V2 store path (AdapterV2 → getHistoryV2Store) ---------------------
+// --- the V2 store path (historyFromV2Store) ---------------------------------
 //
 // Same repair, second call site (r2 blocking finding): the V2 route is
 // `/api/session/:id/message` with the {data:[...]} envelope; a running

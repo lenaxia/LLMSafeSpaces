@@ -56,8 +56,8 @@ package pi
 // The #2257 cross-layer rule inverts: the persisted user entry keeps
 // the user's text byte-intact (nothing to strip — and nothing may be
 // invented: a user who types a marker-lookalike line keeps it, pinned
-// by delivery_metadata_2273_test.go), and VerifyDelivery's equality
-// scan compares bare-to-bare directly.
+// by delivery_metadata_2273_test.go), and agentd's admitted-entry text
+// scan (piResolveAdmittedEntry) compares bare-to-bare directly.
 
 import (
 	"bufio"
