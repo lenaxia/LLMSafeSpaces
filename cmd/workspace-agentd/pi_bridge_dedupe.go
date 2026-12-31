@@ -333,6 +333,23 @@ func (b *piBridge) claimDrainedForReprompt(sessionID string, generation uint64, 
 	return claimed
 }
 
+// drainedAwaitingRequeue reports whether key was drained out of the
+// child by an abort and is still waiting for its re-queue (inside the
+// restore grace: claimDrainedForReprompt releases it past the grace).
+func (b *piBridge) drainedAwaitingRequeue(sessionID, key string) bool {
+	if key == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, dk := range b.drained[sessionID] {
+		if dk.key == key && !dk.reprompted {
+			return true
+		}
+	}
+	return false
+}
+
 // swallowRepromptedRequeue reports (and consumes) a keyless re-queue
 // whose drained key a re-drive already re-prompted: forwarding it would
 // queue the message twice.
@@ -364,6 +381,10 @@ func (b *piBridge) swallowRepromptedRequeue(sessionID, text string) bool {
 //   - a keyless follow_up carrying a drained text re-admits that key
 //     in the generation that took the follow_up, so the re-drive
 //     dedupes against the re-queued copy;
+//   - until then, a keyed re-drive of a drained key no-ops in ANY
+//     generation (drainedAwaitingRequeue): the drained copy lives in
+//     the caller, so a restart between the drain and the re-queue
+//     must not let the re-drive queue a second copy;
 //   - a keyed forward clears its key's drained mark (the message was
 //     re-prompted directly).
 //
@@ -413,15 +434,24 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 		b.drained[sessionID] = d
 		b.mu.Unlock()
 	case "follow_up", "steer", "prompt":
+		// The key is re-admitted under b.mu, before its drained entry is
+		// removed: a concurrent re-drive always sees one of the two
+		// (drainedAwaitingRequeue or the ledger) and dedupes.
+		var l *bridgeDedupeLedger
+		if key == "" {
+			l = b.dedupeLedgerFor(sessionID, generation)
+		}
 		b.mu.Lock()
 		d := b.drained[sessionID]
-		restored := ""
 		for i, dk := range d {
 			if dk.reprompted {
 				continue // kept only to swallow a late re-queue
 			}
 			if (key != "" && dk.key == key) || (key == "" && dk.text == bridgeMessageOf(cmd)) {
-				restored = dk.key
+				if key == "" {
+					l.admitText(dk.key, bridgeMessageOf(cmd))
+					l.setDisposition(dk.key, "queued") // re-queued: in pi's memory again, not persisted
+				}
 				b.drained[sessionID] = append(d[:i:i], d[i+1:]...)
 				break
 			}
@@ -430,11 +460,6 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 			delete(b.drained, sessionID)
 		}
 		b.mu.Unlock()
-		if restored != "" && key == "" {
-			l := b.dedupeLedgerFor(sessionID, generation)
-			l.admitText(restored, bridgeMessageOf(cmd))
-			l.setDisposition(restored, "queued") // re-queued: in pi's memory again, not persisted
-		}
 	}
 }
 

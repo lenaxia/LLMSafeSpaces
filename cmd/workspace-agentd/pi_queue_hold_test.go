@@ -146,11 +146,16 @@ func TestPiBridgeDedupe_DrainRestoreKeepsKeyAcrossRestart(t *testing.T) {
 	require.Equal(t, 2, h.count("prompt"), "no duplicate prompt for a re-queued message")
 }
 
-// A held (pause-mode) drain that is never re-queued: the next child
-// generation must let the re-drive re-prompt it, so it is never lost.
+// A held (pause-mode) drain that is never re-queued, with the child
+// restarting while it is held: inside the restore grace the new
+// generation still dedupes (the bridge cannot tell a pause from an
+// ordinary abort whose re-queue is on its way), past the grace the
+// re-drive re-prompts it, so it is never lost, and the RESUME re-queue
+// that follows is swallowed, so it is not delivered twice.
 func TestPiBridgeDedupe_HeldDrainRePromptsInANewGeneration(t *testing.T) {
 	h := &scriptedHandle{gen: 1, reply: map[string]string{
 		"prompt":      `{"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}`,
+		"follow_up":   `{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued"}}`,
 		"clear_queue": `{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":["status"]}}`,
 	}}
 	post := newScriptedBridge(t, h)
@@ -162,8 +167,50 @@ func TestPiBridgeDedupe_HeldDrainRePromptsInANewGeneration(t *testing.T) {
 	h.mu.Lock()
 	h.gen = 2
 	h.mu.Unlock()
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"inside the grace a new generation still dedupes the drained key")
+
+	prev := bridgeDrainedRestoreGrace
+	bridgeDrainedRestoreGrace = 0
+	t.Cleanup(func() { bridgeDrainedRestoreGrace = prev })
 	require.False(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
-		"a new generation re-prompts the held message")
+		"past the grace the new generation re-prompts the held message")
+	post(`{"type":"follow_up","message":"status"}`) // the RESUME re-queue
+	require.Equal(t, 0, h.count("follow_up"), "the late RESUME re-queue is swallowed: no second copy")
+	require.Equal(t, 2, h.count("prompt"))
+}
+
+// The flake behind TestPiAbort_ChildRestartBetweenDrainAndRequeue: the
+// delivery ledger's held re-drive runs on its own timer, so it can land
+// after the child restarted and before the abort's re-queue reached the
+// new child. The new generation's ledger does not hold the key yet;
+// pre-fix the re-drive was forwarded and the message was queued twice.
+func TestPiBridgeDedupe_RedriveBetweenRestartAndRequeueDedupes(t *testing.T) {
+	h := &scriptedHandle{gen: 1, reply: map[string]string{
+		"prompt":      `{"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}`,
+		"follow_up":   `{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued"}}`,
+		"clear_queue": `{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":["Continue","status"]}}`,
+	}}
+	post := newScriptedBridge(t, h)
+	post(`{"type":"prompt","message":"Continue","dedupeKey":"msg_ob_c"}`)
+	post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
+	post(`{"type":"clear_queue"}`)
+	post(`{"type":"abort"}`)
+
+	h.mu.Lock()
+	h.gen = 2 // the child restarts between the drain and the re-queue
+	h.mu.Unlock()
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"a re-drive before the re-queue dedupes against the drained copy")
+	post(`{"type":"follow_up","message":"Continue"}`)
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"a re-drive between the re-queued messages dedupes")
+	post(`{"type":"follow_up","message":"status"}`)
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)))
+	require.True(t, deduped(post(`{"type":"prompt","message":"Continue","dedupeKey":"msg_ob_c"}`)))
+
+	require.Equal(t, 2, h.count("prompt"), "no re-drive reached the child")
+	require.Equal(t, 2, h.count("follow_up"), "every drained message re-queued exactly once")
 }
 
 // After an abort the child is idle holding the re-queued messages (pi
