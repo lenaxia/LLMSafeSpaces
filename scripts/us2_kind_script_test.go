@@ -172,6 +172,34 @@ func TestUS2KindScript_K15LegacyFlip(t *testing.T) {
 		"the legacy state must be planted while the chart is in single-container mode")
 }
 
+// K15-presence (the 2026-12-29 P0, #2688): pod Ready / BootReady /
+// authority.routed all stayed green while the opencode sidecar published
+// no board presence. The check must assert the API-side truth for BOTH
+// harnesses: the channel row names THE pod, and the claim renewed through
+// the ladder (a deferral on live-worker evidence, or a nudge answered)
+// with no channel_down freeze and no reclaim/wedge — "lease moved" alone
+// is satisfied by the spawn's assignee stamp and proves nothing. The agentd_ref lever must reach only the agentd build.
+func TestUS2KindScript_K15PresenceBothHarnesses(t *testing.T) {
+	src := scriptSource(t)
+	for _, want := range []string{
+		`k15_presence_check K15-presence-opencode`,
+		`k15_presence_check K15-presence-pi`,
+		`[ "$inst" = "$pod" ]`,
+		`/internal/v1/automation/board/tasks/heartbeat`,
+		`action='presence_freeze' OR payload->>'source'='channel_down'`,
+		`action IN ('reclaim','wedge')`,
+		`if [ "$lease_mode" = renew ] && [ -n "$via" ] && [ "${freezes:-1}" = "0" ] && [ "${bad:-1}" = "0" ]; then`,
+		`k15_presence_check K15-presence-opencode "e2e015a0-0000-4000-8000-000000000001" opencode renew`,
+		`'pre-flip-single-container'`,
+		`-f "$AGENTD_CTX/cmd/workspace-agentd/Dockerfile"`,
+	} {
+		require.Contains(t, src, want)
+	}
+	require.Less(t, strings.Index(src, `pass K15-rollback`), strings.Index(src, `k15_presence_check K15-presence-opencode`),
+		"K15-presence runs after the flip (and after every controller-lean check)")
+	require.Equal(t, 1, strings.Count(src, `/Dockerfile" -t`), "only the agentd image builds from the override context")
+}
+
 // --- behavioral regression: the binary-extraction block ----------------------
 //
 // extractBlock pulls the sentinel-marked block VERBATIM out of the script;

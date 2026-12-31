@@ -160,16 +160,60 @@ fi
 
 # --- Images ------------------------------------------------------------------
 
-log "building and pushing images to $REG (agentd, controller, runtime-base)"
+log "building and pushing images to $REG (agentd, controller, runtime-base, api)"
+# AGENTD_SRC_REF (workflow_dispatch input agentd_ref): build ONLY the
+# agentd delivery image from another git ref, everything else from this
+# checkout. The K15-presence red-run lever: AGENTD_SRC_REF=v0.44.80 (the
+# pre-#2688 agentd whose sidecar mode never started the opencode board
+# presence publisher) must fail K15-presence-opencode.
+AGENTD_CTX=.
+if [ -n "${AGENTD_SRC_REF:-}" ]; then
+  log "agentd built from ref $AGENTD_SRC_REF (override)"
+  git fetch --depth 1 origin "$AGENTD_SRC_REF" \
+    || { log "git fetch of agentd ref $AGENTD_SRC_REF failed"; exit 1; }
+  AGENTD_CTX="$TMPDIR/agentd-src"
+  rm -rf "$AGENTD_CTX"
+  git worktree add --detach "$AGENTD_CTX" FETCH_HEAD >/dev/null \
+    || { log "git worktree add for agentd ref $AGENTD_SRC_REF failed"; exit 1; }
+fi
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
-  -f cmd/workspace-agentd/Dockerfile -t "$REG/llmsafespaces/agentd:ci" .
+  -f "$AGENTD_CTX/cmd/workspace-agentd/Dockerfile" -t "$REG/llmsafespaces/agentd:ci" "$AGENTD_CTX"
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
+# runtime-base installs toolchains through mise with GitHub attestation
+# checks — unauthenticated GitHub API calls that a shared runner IP can
+# exhaust ("API rate limit exceeded", runs 52556315650/52556329403/
+# 52563040128 — three retries over 4 minutes all 403'd). After two
+# failed builds, fall back to the PUBLISHED catalog base: it is
+# content-versioned (design 0053 D5 — every runtimes/base change ships
+# with a catalog row bump that publishes exactly that tag), so the
+# seed row's tag IS this Dockerfile's content. Loud either way.
+RUNTIME_BASE_OK=0
+for attempt in 1 2; do
+  if docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
+    -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .; then
+    RUNTIME_BASE_OK=1; break
+  fi
+  log "runtime-base build attempt $attempt failed (GitHub API rate limit?)"
+  [ "$attempt" = 1 ] && sleep 90
+done
+if [ "$RUNTIME_BASE_OK" != 1 ]; then
+  BASE_TAG=$(awk '/^bases:/ {b=1; next} b && /^  - name: bookworm/ {r=1; next} r && /^    tag:/ {gsub(/"/, "", $2); print $2; exit}' \
+    api/internal/imagefactory/catalog.seed.yaml)
+  [ -n "$BASE_TAG" ] || { log "runtime-base build failed and no catalog base tag found"; exit 1; }
+  log "runtime-base: FALLING BACK to the published catalog base ghcr.io/lenaxia/llmsafespaces/base:$BASE_TAG"
+  docker pull "ghcr.io/lenaxia/llmsafespaces/base:$BASE_TAG" \
+    || { log "runtime-base build failed and the published base pull failed"; exit 1; }
+  docker tag "ghcr.io/lenaxia/llmsafespaces/base:$BASE_TAG" "$REG/llmsafespaces/runtime-base:ci"
+fi
+# The API image serves only K15-presence (installed late, after K15 —
+# every earlier check runs controller-lean, unchanged).
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
-  -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
+  -f api/Dockerfile -t "$REG/llmsafespaces/api:ci" .
 docker push "$REG/llmsafespaces/agentd:ci" >/dev/null
 docker push "$REG/llmsafespaces/controller:ci" >/dev/null
 docker push "$REG/llmsafespaces/runtime-base:ci" >/dev/null
+docker push "$REG/llmsafespaces/api:ci" >/dev/null
 # The chart-MANDATORY opencode + pi delivery artifacts (design 0053
 # §4.5/§5.4 — no baked fallback; controller-deployment.yaml refuses to
 # render without them). Their absence is why this lane died in SETUP on
@@ -954,8 +998,24 @@ statusz_authority_routed() {  # $1 = pod, $2 = workspace → true|false|unknown
   echo "${out:-unknown}"
 }
 WS5_NAME="$WORKSPACE_NAME-legacyflip"
+# A flip rolls the controller, and with it the admission webhook's
+# endpoints: an apply right behind the flip can hit "failed calling
+# webhook … context deadline exceeded" (run 52544117348 died here under
+# set -e). Retry through the window, as the first workspace apply does.
+apply_retry() {  # manifest on stdin
+  local m i
+  m=$(mktemp)
+  cat >"$m"
+  for i in $(seq 1 15); do
+    kubectl -n "$NS" apply -f "$m" >/dev/null 2>&1 && { rm -f "$m"; return 0; }
+    sleep 4
+  done
+  kubectl -n "$NS" apply -f "$m" || true
+  rm -f "$m"
+  return 1
+}
 flip_sidecar false
-kubectl -n "$NS" apply -f - <<EOF
+apply_retry <<EOF || log "K15: workspace apply kept failing (webhook unreachable?)"
 apiVersion: llmsafespaces.dev/v1
 kind: Workspace
 metadata:
@@ -1082,7 +1142,7 @@ k15pi_verdict() {
 }
 WS6_NAME="$WORKSPACE_NAME-pi"
 flip_sidecar true  # idempotent: K15's early-exit arms leave the chart in either mode
-kubectl -n "$NS" apply -f - <<EOF
+apply_retry <<EOF || log "K15-pi: workspace apply kept failing (webhook unreachable?)"
 apiVersion: llmsafespaces.dev/v1
 kind: Workspace
 metadata:
@@ -1116,6 +1176,289 @@ else
   else
     fail K15-pi "${V#bad:}; statusz=$(printf '%s' "$BODY" | jq -c '{seam_routing, config_landed, providers_configured}' 2>/dev/null | head -c 600)"
   fi
+fi
+
+# --- K15-presence: board presence + a live claim's lease, post-flip ----------
+# The 2026-12-29 P0 (#2688): after the 0.44.80 re-flip, opencode
+# workspaces in agentd SIDECAR mode published NO board presence
+# (sidecar_mode.go armed reseed + the watchdog but never
+# startBoardPresencePublisher; single-container main.go and the pi
+# sidecar did). The API's watchdog saw every such channel go stale and
+# froze the claims, the board reaped leases, stories failed on strikes —
+# while pod Ready, BootReady and authority.routed (K15 above) all stayed
+# green. This check closes that gap end to end against a REAL API +
+# postgres (installed here, after every controller-lean check ran):
+#   1. a fresh SIDECAR workspace per harness (opencode, pi), with a
+#      pre-flip channel row seeded — the shape production had: the
+#      single-container era HAD beaten, so a silent sidecar goes STALE
+#      (→ the watchdog's channel_down freeze), not "never published";
+#   2. presence: the API received POST /internal/v1/automation/board/
+#      presence from THAT pod — presence_channels.agentd_instance names
+#      the pod, the beat lands within ~2 publish intervals (30s beat),
+#      and it is still advancing one interval later;
+#   3. lease: a real story is claimed on the workspace (the user
+#      surface's start = claim + spawn) with a short lease; past its
+#      expiry the claim must have RENEWED through the ladder (nudge →
+#      worker heartbeat, answered here on the worker's own automation
+#      route) — same token, still in_progress, lease moved forward — and
+#      NO presence_freeze (source channel_down) audit row exists.
+# Red run: agentd built from v0.44.80 (workflow input agentd_ref) fails
+# K15-presence-opencode on both halves; K15-presence-pi stays green
+# (the pi leg always started its publisher) and guards the other leg.
+PRES_API_PORT="${PRES_API_PORT:-18480}"
+PRES_LEASE_SECONDS="${PRES_LEASE_SECONDS:-120}"
+PRES_BEAT_SECONDS=30
+PRES_PG_PWD="us2int-pg"
+PRES_USER="us2presence"
+PRES_PASSWORD="us2-presence-pw-2026"
+PRES_PF=""
+pres_pg() {  # $1 = SQL → one scalar/row set (tA)
+  kubectl -n "$NS" exec deploy/postgres -- env PGPASSWORD="$PRES_PG_PWD" \
+    psql -U llmsafespaces -d llmsafespaces -tA -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null || true
+}
+pres_api() {  # $1 = method, $2 = path, [$3 = json body] → body (user JWT)
+  curl -sm 30 -X "$1" "http://127.0.0.1:${PRES_API_PORT}$2" \
+    -H "Authorization: Bearer ${PRES_JWT:-}" -H "Content-Type: application/json" \
+    ${3:+-d "$3"} 2>/dev/null || true
+}
+pres_api_up() {
+  [ -n "$PRES_PF" ] && { kill "$PRES_PF" >/dev/null 2>&1 || true; wait "$PRES_PF" 2>/dev/null || true; }
+  kubectl -n "$NS" port-forward "svc/${RELEASE}-llmsafespaces-api" "${PRES_API_PORT}:8080" >/dev/null 2>&1 &
+  PRES_PF=$!
+  local i
+  for i in $(seq 1 20); do
+    curl -sfm 2 "http://127.0.0.1:${PRES_API_PORT}/livez" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+pres_ts() { date -u -d "$1" +%s 2>/dev/null || echo 0; }
+
+# k15_presence_check <check-name> <workspace-uuid> <harness> <lease-mode>
+#   lease-mode renew:  the expired lease must be RENEWED by the ladder
+#                      (a live worker — opencode reaches a free model);
+#   lease-mode ladder: the expired lease must reach the LADDER at all
+#                      (any decision on worker evidence) instead of the
+#                      channel_down freeze — pi reaches no model in this
+#                      lane (its free models ride the inference relay,
+#                      absent here), so its charter turn fails honestly
+#                      and the ladder reclaims on that evidence (run
+#                      52587766792: "pi command prompt failed: No API key
+#                      found"). The freeze-vs-ladder split is the part
+#                      a stale pi channel would break.
+k15_presence_check() {
+  local name="$1" ws="$2" harness="$3" lease_mode="$4" pod ready_ts ch inst beat beat2 i
+  local proj epic task claim tok lease0 sa_tok hb nudged=0 hb_ok=0 row stage tok_now lease_now freezes
+  # DB row first (the automation seam resolves the workspace in postgres),
+  # then the pre-flip channel row (FK → workspaces), then the CR.
+  pres_pg "INSERT INTO workspaces (id, name, user_id, namespace, runtime, storage_size)
+           VALUES ('$ws', '$name', '$PRES_OWNER', '$NS', '$REG/llmsafespaces/runtime-base:ci', '1Gi')
+           ON CONFLICT (id) DO NOTHING" >/dev/null
+  pres_pg "INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
+           VALUES ('$ws', now(), 'pre-flip-single-container', 0)
+           ON CONFLICT (workspace_id) DO UPDATE SET last_beat_at=now(), agentd_instance=EXCLUDED.agentd_instance" >/dev/null
+  apply_retry <<EOF || true
+apiVersion: llmsafespaces.dev/v1
+kind: Workspace
+metadata:
+  name: $ws
+spec:
+  owner:
+    userID: $PRES_OWNER
+  harness: $harness
+  runtime: $REG/llmsafespaces/runtime-base:ci
+  storage:
+    size: 1Gi
+EOF
+  pod=$(wait_pod_after "$ws" "1970-01-01T00:00:00Z" || true)
+  if [ -z "$pod" ]; then
+    fail "$name" "$harness sidecar workspace never became Ready"
+    kubectl -n "$NS" describe pod -l llmsafespaces.dev/workspace="$ws" 2>/dev/null | tail -30 || true
+    return 0
+  fi
+  if [ "$(kubectl -n "$NS" get pod "$pod" -o json | jq -r '[.spec.initContainers[] | select(.name=="agentd" and .restartPolicy=="Always")] | length')" != "1" ]; then
+    fail "$name" "pod $pod is not in sidecar mode (the check would prove nothing)"
+    return 0
+  fi
+  ready_ts=$(date -u +%s)
+
+  # --- (2) presence: a beat from THIS pod within ~2 publish intervals.
+  inst=""; beat=""
+  for i in $(seq 1 $(( (2 * PRES_BEAT_SECONDS + 30) / 5 ))); do
+    ch=$(pres_pg "SELECT coalesce(agentd_instance,''), extract(epoch from last_beat_at)::bigint FROM presence_channels WHERE workspace_id='$ws'")
+    inst=${ch%%|*}; beat=${ch##*|}
+    [ "$inst" = "$pod" ] && break
+    sleep 5
+  done
+  local pres_ok=0 pres_detail
+  if [ "$inst" = "$pod" ]; then
+    local seen_after=$(( $(date -u +%s) - ready_ts ))
+    sleep $(( PRES_BEAT_SECONDS + 10 ))
+    beat2=$(pres_pg "SELECT extract(epoch from last_beat_at)::bigint FROM presence_channels WHERE workspace_id='$ws' AND agentd_instance='$pod'")
+    if [ -n "$beat2" ] && [ "$beat2" -gt "${beat:-0}" ] 2>/dev/null; then
+      pres_ok=1
+      pres_detail="presence POSTs from $pod reached the API (seen ${seen_after}s after Ready) and kept beating (${beat}→${beat2})"
+    else
+      pres_detail="first beat from $pod landed (${beat}) but the channel stopped advancing (now ${beat2:-gone})"
+    fi
+  else
+    pres_detail="NO presence POST from $pod reached the API within $(( 2 * PRES_BEAT_SECONDS + 30 ))s of Ready (channel instance='${inst:-none}', last_beat=${beat:-none}) — the #2688 class"
+    kubectl -n "$NS" logs "$pod" -c agentd 2>/dev/null | grep -i 'presence' | tail -5 | sed 's/^/  agentd: /' || true
+  fi
+
+  # --- (3) lease: a real claim on this workspace renews, never freezes.
+  proj=$(pres_api POST /api/v1/me/projects "{\"name\":\"k15-presence-$harness\",\"targetWorkspaceId\":\"$ws\",\"workerSlots\":1}" | jq -r '.project.id // .id // empty' 2>/dev/null || true)
+  epic=""; task=""; claim=""
+  [ -n "$proj" ] && epic=$(pres_api POST "/api/v1/me/projects/$proj/epics" '{"title":"K15 presence","outcome":"a live claim on a sidecar pod renews"}' | jq -r '.epic.id // .id // empty' 2>/dev/null || true)
+  [ -n "$epic" ] && task=$(pres_api POST "/api/v1/me/epics/$epic/tasks" '{"title":"K15 presence probe","description":"Lease probe for the kind lane (no code to write). Run the shell command `sleep 240` once, then stop. Do NOT move this story or change it.","acceptanceCriteria":[{"text":"lease renews"}]}' | jq -r '.task.id // .id // empty' 2>/dev/null || true)
+  [ -n "$task" ] && claim=$(pres_api POST "/api/v1/me/tasks/$task/start" '{}')
+  tok=$(printf '%s' "$claim" | jq -r '.claim_token // empty' 2>/dev/null || true)
+  if [ -z "$tok" ]; then
+    fail "$name" "$pres_detail; lease: no claim minted (project=${proj:-none} epic=${epic:-none} task=${task:-none} start=$(printf '%s' "$claim" | head -c 200))"
+    return 0
+  fi
+  lease0=$(pres_pg "SELECT extract(epoch from lease_expires_at)::bigint FROM tasks WHERE id='$task'")
+  # The worker's own response channel: the workspace SA's token (what
+  # the pod's agentd presents) answering the ladder's nudge.
+  sa_tok=$(kubectl -n "$NS" create token "workspace-$ws" --audience=llmsafespace-api --duration=1h 2>/dev/null || true)
+  # Window: the lease, plus the ladder's sweep + nudge latency. The
+  # ladder renews a due claim on a LIVE channel in one of two ways: a
+  # deferral (action 'defer' — live-worker evidence, e.g. the published
+  # presence row says mid-turn; the lane's opencode reaches a free
+  # model, so a real worker usually runs — run 52573822406) or a nudge the worker answers (no model
+  # reachable — the heartbeat below is the worker's own response
+  # channel). A STALE channel never reaches the ladder: the watchdog
+  # freezes the claim (presence_freeze, source channel_down) instead.
+  local defers=0 bad decided=0
+  for i in $(seq 1 $(( (PRES_LEASE_SECONDS + 300) / 10 ))); do
+    row=$(pres_pg "SELECT stage, coalesce(claim_token::text,''), (nudge_id IS NOT NULL), extract(epoch from lease_expires_at)::bigint FROM tasks WHERE id='$task'")
+    IFS='|' read -r stage tok_now nudged lease_now <<<"$row" || true
+    if [ "$nudged" = "t" ] && [ "$hb_ok" = 0 ]; then
+      hb=$(curl -sm 20 -X POST "http://127.0.0.1:${PRES_API_PORT}/internal/v1/automation/board/tasks/heartbeat?workspaceID=$ws" \
+        -H "Authorization: Bearer $sa_tok" -H "Content-Type: application/json" \
+        -d "{\"taskId\":\"$task\",\"claimToken\":\"$tok\"}" 2>/dev/null || true)
+      [ "$(printf '%s' "$hb" | jq -r '.extended // false' 2>/dev/null)" = "true" ] && hb_ok=1
+      log "$name: nudge answered with the worker heartbeat: $(printf '%s' "$hb" | head -c 160)"
+    fi
+    defers=$(pres_pg "SELECT count(*) FROM board_events WHERE item_id='$task' AND action='defer'")
+    [ "${defers:-0}" -gt 0 ] 2>/dev/null && break
+    [ "$hb_ok" = 1 ] && break
+    if [ "$lease_mode" = ladder ]; then
+      decided=$(pres_pg "SELECT count(*) FROM board_events WHERE item_id='$task' AND action IN ('defer','nudge','reclaim','wedge','presence_freeze')")
+      [ "${decided:-0}" -gt 0 ] 2>/dev/null && break
+    fi
+    [ "$stage" != "in_progress" ] && break
+    sleep 10
+  done
+  freezes=$(pres_pg "SELECT count(*) FROM board_events WHERE item_id='$task' AND (action='presence_freeze' OR payload->>'source'='channel_down')")
+  bad=$(pres_pg "SELECT count(*) FROM board_events WHERE item_id='$task' AND action IN ('reclaim','wedge')")
+  local events
+  events=$(pres_pg "SELECT string_agg(action, ',' ORDER BY created_at) FROM board_events WHERE item_id='$task'")
+  local lease_ok=0 lease_detail via=""
+  [ "${defers:-0}" -gt 0 ] 2>/dev/null && via="ladder deferral (source $(pres_pg "SELECT string_agg(DISTINCT payload->>'source', ',') FROM board_events WHERE item_id='$task' AND action='defer'"))"
+  [ "$hb_ok" = 1 ] && via="${via:+$via + }nudge answered by the worker heartbeat"
+  # The spawn's own assignee stamp also re-arms the lease, so "lease
+  # moved" alone would prove nothing — the renewal must be a LADDER
+  # decision on the expired lease.
+  decided=$(pres_pg "SELECT count(*) FROM board_events WHERE item_id='$task' AND action IN ('defer','nudge','reclaim','wedge')")
+  if [ "$lease_mode" = renew ] && [ -n "$via" ] && [ "${freezes:-1}" = "0" ] && [ "${bad:-1}" = "0" ]; then
+    lease_ok=1
+    lease_detail="the claim's expired lease renewed via $via, 0 channel_down freezes, 0 reclaim/wedge [events: ${events}]"
+  elif [ "$lease_mode" = ladder ] && [ "${decided:-0}" -gt 0 ] 2>/dev/null && [ "${freezes:-1}" = "0" ]; then
+    lease_ok=1
+    lease_detail="the claim's expired lease reached the ladder on worker evidence (${via:-no renewal arm: the worker reaches no model here}), 0 channel_down freezes [events: ${events}]"
+  else
+    lease_detail="claim NOT renewed by the ladder: stage=${stage:-?} lease ${lease0:-?}→${lease_now:-?} defers=${defers:-?} nudge_answered=${hb_ok} channel_down_freezes=${freezes:-?} reclaim/wedge=${bad:-?} [events: ${events:-none}]"
+  fi
+  if [ "$pres_ok" = 1 ] && [ "$lease_ok" = 1 ]; then
+    pass "$name" "$pres_detail; $lease_detail"
+  else
+    fail "$name" "$pres_detail; $lease_detail"
+    pres_pg "SELECT action, payload::text FROM board_events WHERE item_id='$task' ORDER BY created_at" \
+      | cut -c1-400 | sed 's/^/  event: /' || true
+    pres_pg "SELECT stage, coalesce(assignee_session,''), coalesce(wait_reason,'') FROM tasks WHERE id='$task'" \
+      | sed 's/^/  task: /' || true
+    kubectl -n "$NS" logs "deploy/${RELEASE}-llmsafespaces-api" 2>/dev/null \
+      | grep -E "$task|$ws" | grep -v 'board/presence' | tail -25 | cut -c1-600 | sed 's/^/  api: /' || true
+    kubectl -n "$NS" logs "$pod" -c agentd 2>/dev/null | grep -iE 'spawn|session|nudge|error' | tail -15 | cut -c1-400 | sed 's/^/  agentd: /' || true
+  fi
+}
+
+log "K15-presence: installing postgres + the API (late — every check above ran controller-lean)"
+# The single kind node has no CPU left for postgres + the API + two more
+# workspaces while K1–K15-pi's six workspaces still run (run 52573822406:
+# the pi pod sat in FailedScheduling "Insufficient cpu"). Their checks
+# are done — release them.
+kubectl -n "$NS" delete workspace "$WORKSPACE_NAME" "$WS2_NAME" "$WS3_NAME" "$WS5_NAME" "$WS6_NAME" \
+  --ignore-not-found --wait=false >/dev/null 2>&1 || true
+for i in $(seq 1 60); do
+  [ -z "$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace -o name 2>/dev/null)" ] && break
+  sleep 3
+done
+PRES_SETUP=""
+# local/postgres-redis.yaml reads its passwords from a Secret named
+# llmsafespaces-credentials (the e2e-nightly release name); this lane's
+# release is "lss", whose chart Secret is lss-llmsafespaces-credentials
+# (run 52544103544: postgres sat in CreateContainerConfigError). Mint the
+# alias with the SAME passwords the chart (and so the API) carries.
+kubectl -n "$NS" create secret generic llmsafespaces-credentials \
+  --from-literal=postgres-password="$PRES_PG_PWD" --from-literal=redis-password=us2int-redis \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1 || PRES_SETUP="credentials alias secret failed"
+[ -z "$PRES_SETUP" ] && { kubectl -n "$NS" apply -f local/postgres-redis.yaml >/dev/null 2>&1 || PRES_SETUP="postgres/valkey apply failed"; }
+if [ -z "$PRES_SETUP" ]; then
+  kubectl -n "$NS" rollout status deployment/postgres --timeout=180s >/dev/null 2>&1 || PRES_SETUP="postgres never rolled out"
+  kubectl -n "$NS" rollout status deployment/valkey --timeout=180s >/dev/null 2>&1 || PRES_SETUP="${PRES_SETUP:-valkey never rolled out}"
+fi
+if [ -z "$PRES_SETUP" ]; then
+  # api.config.logging.development=true: the harness reaches the user
+  # surface over a plain-HTTP port-forward, which production's
+  # RequireHTTPS answers with a redirect (run 52567642934) — the
+  # e2e-nightly install's own posture.
+  helm upgrade "$RELEASE" helm -n "$NS" --reuse-values \
+    --set api.enabled=true \
+    --set migrations.enabled=true \
+    --set api.image.repository="$REG/llmsafespaces/api" \
+    --set api.image.tag=ci \
+    --set api.image.pullPolicy=IfNotPresent \
+    --set postgresql.host=postgres \
+    --set postgresql.port=5432 \
+    --set redis.host=redis-master \
+    --set redis.port=6379 \
+    --set board.leaseSeconds="$PRES_LEASE_SECONDS" \
+    --set api.config.logging.development=true \
+    --set runtimeEnvironments.base.image.repository="$REG/llmsafespaces/runtime-base" \
+    --set runtimeEnvironments.base.image.tag=ci \
+    --set controller.agentdSidecar.enabled=true \
+    --wait --timeout 420s >"$TMPDIR/pres-helm.log" 2>&1 \
+    || { PRES_SETUP="helm upgrade enabling the API failed: $(tail -c 400 "$TMPDIR/pres-helm.log" | tr '\n' ' ')"; }
+fi
+[ -z "$PRES_SETUP" ] && { pres_api_up || PRES_SETUP="API /livez unreachable"; }
+if [ -z "$PRES_SETUP" ]; then
+  PRES_REG=$(curl -sm 15 -X POST "http://127.0.0.1:${PRES_API_PORT}/api/v1/auth/register" -H "Content-Type: application/json" \
+    -d "{\"username\":\"$PRES_USER\",\"email\":\"$PRES_USER@example.test\",\"password\":\"$PRES_PASSWORD\"}" 2>&1 || true)
+  PRES_JWT=$(curl -sm 15 -X POST "http://127.0.0.1:${PRES_API_PORT}/api/v1/auth/login" -H "Content-Type: application/json" \
+    -d "{\"email\":\"$PRES_USER@example.test\",\"password\":\"$PRES_PASSWORD\"}" 2>/dev/null | jq -r '.token // empty' 2>/dev/null || true)
+  PRES_OWNER=$(pres_api GET /api/v1/auth/me | jq -r '.user.id // .id // empty' 2>/dev/null || true)
+  [ -n "$PRES_JWT" ] && [ -n "$PRES_OWNER" ] || PRES_SETUP="harness user register/login failed (register: $(printf '%s' "$PRES_REG" | head -c 200); jwt=${PRES_JWT:+set} owner=${PRES_OWNER:-none})"
+fi
+if [ -n "$PRES_SETUP" ]; then
+  fail K15-presence-opencode "setup: $PRES_SETUP"
+  fail K15-presence-pi "setup: $PRES_SETUP"
+  kubectl -n "$NS" get pods -o wide 2>&1 | sed 's/^/  /' || true
+  kubectl -n "$NS" describe pod -l app=postgres 2>&1 | tail -25 | sed 's/^/  pg: /' || true
+  kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | tail -20 | sed 's/^/  ev: /' || true
+  kubectl -n "$NS" logs "deploy/${RELEASE}-llmsafespaces-api" --tail=40 2>&1 | sed 's/^/  api: /' || true
+else
+  k15_presence_check K15-presence-opencode "e2e015a0-0000-4000-8000-000000000001" opencode renew
+  kubectl -n "$NS" delete workspace "e2e015a0-0000-4000-8000-000000000001" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  for i in $(seq 1 40); do
+    [ -z "$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=e2e015a0-0000-4000-8000-000000000001 -o name 2>/dev/null)" ] && break
+    sleep 3
+  done
+  k15_presence_check K15-presence-pi "e2e015a0-0000-4000-8000-000000000002" pi ladder
+  kubectl -n "$NS" logs "deploy/${RELEASE}-llmsafespaces-api" 2>/dev/null \
+    | grep -iE 'channel down|presence' | tail -10 | sed 's/^/  api: /' || true
+  kill "$PRES_PF" >/dev/null 2>&1 || true
 fi
 
 log "all checks executed"
