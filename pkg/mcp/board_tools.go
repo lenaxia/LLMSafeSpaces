@@ -181,8 +181,9 @@ var boardRecordVerdictTool = mcp.NewTool("board_record_verdict", mcp.WithDescrip
 	"<code>\"), not an error — the story did NOT move: read verdict.applied, and on false the response's "+
 	"notice / verdict.refusalReason / verdict.nextStep say why and what to do (done_guard with unmet criteria: "+
 	"check them off via setCriteriaMet with your claim token if verified, then approve again — or record fail). "+
-	"A refused verdict costs no strike. fail → in_progress rides the bounce (slot-gate exempt): fresh claim minted, attempts "+
-	"UNCHANGED (a bounce is an iteration inside the verdict chain, never a failure-ledger entry)."),
+	"A refused verdict costs no strike. fail → backlog: the reviewer claim ends and the story re-queues ahead of never-started "+
+	"backlog (no strike, attempts UNCHANGED — a review round is an iteration inside the verdict chain, never a failure-ledger "+
+	"entry); the next claim resumes the previous implementer when alive. At the review-round cap (default 5) fail lands failed."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id (tsk-XXXXXXXX)")),
 	mcp.WithString("verdict", mcp.Required(), mcp.Description("approve or fail")),
 	mcp.WithString("reviewer", mcp.Required(), mcp.Description("Reviewer identity (the record's author)")),
@@ -204,7 +205,7 @@ var boardRecordVerdictTool = mcp.NewTool("board_record_verdict", mcp.WithDescrip
 var boardStoryVerdictsTool = mcp.NewTool("board_story_verdicts",
 	mcp.WithDescription("A story's ordered verdict chain (#1832 item 5): every recorded verdict with its "+
 		"findings, reviewer, and whether its transition applied — the record the next claimant's charter "+
-		"envelope embeds after a fail-bounce."),
+		"envelope embeds after a fail verdict."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id (tsk-XXXXXXXX)")),
 	mcp.WithReadOnlyHintAnnotation(true),
 )

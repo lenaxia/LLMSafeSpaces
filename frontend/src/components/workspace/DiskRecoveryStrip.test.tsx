@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { render } from "../../test/utils";
-import { DiskRecoveryStrip } from "./DiskRecoveryStrip";
+import { DiskRecoveryStrip, NEGLIGIBLE_ROW_BYTES } from "./DiskRecoveryStrip";
 import { workspacesApi } from "../../api/workspaces";
 import type { DiskRecoveryReport } from "../../api/types";
 
@@ -17,6 +17,10 @@ vi.mock("../../api/workspaces", () => ({
 }));
 
 const mocked = vi.mocked(workspacesApi.recoverDisk);
+
+// Fixture sizes sit well above NEGLIGIBLE_ROW_BYTES so the default rows
+// render; the small-row folding has its own describe block below.
+const MB = 1024 * 1024;
 
 function report(overrides: Partial<DiskRecoveryReport> = {}): DiskRecoveryReport {
   return {
@@ -33,8 +37,8 @@ function report(overrides: Partial<DiskRecoveryReport> = {}): DiskRecoveryReport
     stoppedEarly: false,
     runtimeBase: "opencode",
     classes: [
-      { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 3000, bytesFreed: 0, entries: 7, status: "would_free" },
-      { class: "npm-cache", path: "/home/sandbox/.npm", bytes: 1000, bytesFreed: 0, entries: 3, status: "would_free" },
+      { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 3 * MB, bytesFreed: 0, entries: 7, status: "would_free" },
+      { class: "npm-cache", path: "/home/sandbox/.npm", bytes: 1 * MB, bytesFreed: 0, entries: 3, status: "would_free" },
       { class: "pip-cache", path: "/home/sandbox/.cache/pip", bytes: 0, bytesFreed: 0, entries: 0, status: "not_present" },
     ],
     ...overrides,
@@ -247,10 +251,10 @@ describe("DiskRecoveryStrip — dry-run first render", () => {
 
     await waitFor(() => expect(mocked).toHaveBeenCalledWith("ws-1", true));
     expect(screen.getByText("Go build cache")).toBeInTheDocument();
-    expect(screen.getByText(/3 KB/)).toBeInTheDocument(); // 3000 B, toFixed(0)
+    expect(screen.getByText("3.0 MB")).toBeInTheDocument();
     expect(screen.getAllByText("reclaimable").length).toBe(2); // both would_free classes
     // The execute button labels the measured reclaimable total.
-    expect(screen.getByTestId("disk-recover-free-now")).toHaveTextContent(/4 KB/); // 3000+1000
+    expect(screen.getByTestId("disk-recover-free-now")).toHaveTextContent(/4\.0 MB/); // 3 MB + 1 MB
   });
 
   it("Free-now executes dryRun=false and renders the freed result", async () => {
@@ -261,11 +265,11 @@ describe("DiskRecoveryStrip — dry-run first render", () => {
         dryRun: false,
         afterUsedBytes: 6000,
         afterRatio: 0.6,
-        bytesFreed: 3600,
+        bytesFreed: 3 * MB,
         stoppedEarly: true,
         classes: [
-          { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 3000, bytesFreed: 3000, entries: 7, status: "freed" },
-          { class: "npm-cache", path: "/home/sandbox/.npm", bytes: 1000, bytesFreed: 0, entries: 3, status: "skipped_target_met" },
+          { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 3 * MB, bytesFreed: 3 * MB, entries: 7, status: "freed" },
+          { class: "npm-cache", path: "/home/sandbox/.npm", bytes: 1 * MB, bytesFreed: 0, entries: 3, status: "skipped_target_met" },
         ],
       })
     );
@@ -275,7 +279,7 @@ describe("DiskRecoveryStrip — dry-run first render", () => {
     await user.click(await screen.findByTestId("disk-recover-free-now"));
 
     await waitFor(() => expect(mocked).toHaveBeenCalledWith("ws-1", false));
-    expect(await screen.findByText(/Freed 4 KB/)).toBeInTheDocument();
+    expect(await screen.findByText(/Freed 3\.0 MB/)).toBeInTheDocument();
     expect(screen.getByText(/60%/)).toBeInTheDocument();
     expect(screen.getByText("skipped — target met")).toBeInTheDocument();
   });
@@ -371,8 +375,8 @@ describe("DiskRecoveryStrip — #1744 classes and in_use rendering", () => {
     mocked.mockResolvedValueOnce(
       report({
         classes: [
-          { class: "tmp-opencode-gocache", path: "/tmp/opencode/gocache", bytes: 2400, bytesFreed: 0, entries: 900, status: "in_use", reason: "open file handles under the cache tree" },
-          { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 1000, bytesFreed: 0, entries: 4, status: "would_free" },
+          { class: "tmp-opencode-gocache", path: "/tmp/opencode/gocache", bytes: 2.5 * MB, bytesFreed: 0, entries: 900, status: "in_use", reason: "open file handles under the cache tree" },
+          { class: "go-build-cache", path: "/home/sandbox/.cache/go-build", bytes: 1 * MB, bytesFreed: 0, entries: 4, status: "would_free" },
         ],
       })
     );
@@ -381,10 +385,10 @@ describe("DiskRecoveryStrip — #1744 classes and in_use rendering", () => {
 
     expect(await screen.findByText(/in use \(open file handles/)).toBeInTheDocument();
     expect(screen.getByText("Session Go build cache")).toBeInTheDocument();
-    expect(screen.getByText("2 KB")).toBeInTheDocument(); // the pinned 2400 B (toFixed(0) over 1024)
+    expect(screen.getByText("2.5 MB")).toBeInTheDocument(); // the pinned bytes
     // Only the would_free class counts toward Free-now — the pinned
-    // in_use 2400 B is excluded, so the button labels 1000 B, not 3 KB.
-    expect(screen.getByTestId("disk-recover-free-now")).toHaveTextContent(/1000 B/);
+    // in_use 2.5 MB is excluded, so the button labels 1.0 MB, not 3.5 MB.
+    expect(screen.getByTestId("disk-recover-free-now")).toHaveTextContent(/1\.0 MB/);
   });
 
   it("friendly labels for the #1744 regenerable classes", async () => {
@@ -404,6 +408,8 @@ describe("DiskRecoveryStrip — #1744 classes and in_use rendering", () => {
     await user.click(screen.getByTestId("disk-recover-review"));
 
     expect(await screen.findByText("Playwright browsers")).toBeInTheDocument();
+    // The 0-byte rows are folded as negligible; reveal them.
+    await user.click(screen.getByTestId("disk-recover-small-toggle"));
     expect(screen.getByText("Stale Go temp dirs")).toBeInTheDocument();
     expect(screen.getByText("envtest assets")).toBeInTheDocument();
     expect(screen.getByText("npx package cache")).toBeInTheDocument();
@@ -423,8 +429,8 @@ describe("DiskRecoveryStrip — partial-sweep honesty (review r5)", () => {
           {
             class: "go-build-cache",
             path: "/home/sandbox/.cache/go-build",
-            bytes: 5000,
-            bytesFreed: 3000, // partial: externally removed mid-sweep
+            bytes: 5 * MB,
+            bytesFreed: 3 * MB, // partial: externally removed mid-sweep
             entries: 7,
             status: "freed",
             reason: "partial: 3000 of 5000 measured bytes were still present at delete time",
@@ -435,10 +441,169 @@ describe("DiskRecoveryStrip — partial-sweep honesty (review r5)", () => {
     render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
     await user.click(screen.getByTestId("disk-recover-review"));
 
-    // The Freed column must show the HONEST figure (3000 B → "3 KB"),
-    // never the measured 5000 ("5 KB"), and the partial reason rides along.
+    // The Freed column must show the HONEST figure (3 MB), never the
+    // measured 5 MB, and the partial reason rides along.
     expect(await screen.findByText(/freed \(partial/)).toBeInTheDocument();
-    expect(screen.queryByText("5 KB")).not.toBeInTheDocument();
-    expect(screen.getByText("3 KB")).toBeInTheDocument();
+    expect(screen.queryByText("5.0 MB")).not.toBeInTheDocument();
+    expect(screen.getByText("3.0 MB")).toBeInTheDocument();
+  });
+});
+
+describe("DiskRecoveryStrip — negligible rows fold away; Free-now stays reachable (owner report 2026-12-30)", () => {
+  const KB = 1024;
+  function noisyReport(overrides: Partial<DiskRecoveryReport> = {}): DiskRecoveryReport {
+    return report({
+      classes: [
+        { class: "go-build-cache", path: "/a", bytes: 3 * MB, bytesFreed: 0, entries: 7, status: "would_free" },
+        // Tiny would_free rows still count toward the button amount.
+        { class: "npm-cache", path: "/b", bytes: 40 * KB, bytesFreed: 0, entries: 3, status: "would_free" },
+        { class: "pnpm-store", path: "/c", bytes: NEGLIGIBLE_ROW_BYTES - 1, bytesFreed: 0, entries: 1, status: "would_free" },
+        { class: "pip-cache", path: "/d", bytes: 0, bytesFreed: 0, entries: 0, status: "not_present" },
+        { class: "cargo-download-cache", path: "/e", bytes: 20 * KB, bytesFreed: 0, entries: 1, status: "skipped_target_met" },
+        // Exactly at the threshold is NOT negligible.
+        { class: "mise-xdg-cache", path: "/f", bytes: NEGLIGIBLE_ROW_BYTES, bytesFreed: 0, entries: 1, status: "in_use", reason: "open handles" },
+        // Tiny refused/error rows always show — they explain failures.
+        { class: "mise-download-cache", path: "/g", bytes: 0, bytesFreed: 0, entries: 0, status: "refused", reason: "protected path" },
+        { class: "golangci-lint-cache", path: "/h", bytes: 5 * KB, bytesFreed: 0, entries: 1, status: "error", reason: "EACCES" },
+      ],
+      ...overrides,
+    });
+  }
+
+  async function openReport(r: DiskRecoveryReport) {
+    const user = userEvent.setup();
+    mocked.mockResolvedValueOnce(r);
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    await user.click(screen.getByTestId("disk-recover-review"));
+    await screen.findByTestId("disk-recover-report");
+    return user;
+  }
+
+  it("hides rows under 100 KB (incl. 0-byte not_present) and counts them in the summary line", async () => {
+    await openReport(noisyReport());
+    const table = screen.getByTestId("disk-recover-table");
+    expect(table).toHaveTextContent("Go build cache");
+    expect(table).toHaveTextContent("mise cache"); // exactly 100 KB stays
+    for (const hidden of ["npm cache", "pnpm store", "pip cache", "Cargo downloads"]) {
+      expect(screen.queryByText(hidden)).not.toBeInTheDocument();
+    }
+    // 40 KB + (100 KB - 1 B) + 0 + 20 KB ≈ 160 KB, toFixed(0).
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent(
+      "4 small items hidden (total 160 KB)"
+    );
+  });
+
+  it("always shows refused and error rows, whatever their size", async () => {
+    await openReport(noisyReport());
+    expect(screen.getByText("mise downloads")).toBeInTheDocument();
+    expect(screen.getByText(/refused \(protected path\)/)).toBeInTheDocument();
+    expect(screen.getByText("golangci-lint cache")).toBeInTheDocument();
+    expect(screen.getByText(/error \(EACCES\)/)).toBeInTheDocument();
+  });
+
+  it("the toggle reveals the hidden rows and hides them again", async () => {
+    const user = await openReport(noisyReport());
+    const toggle = screen.getByTestId("disk-recover-small-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    for (const shown of ["npm cache", "pnpm store", "pip cache", "Cargo downloads"]) {
+      expect(screen.getByText(shown)).toBeInTheDocument();
+    }
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("4 small items shown (total 160 KB)");
+    await user.click(toggle);
+    expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
+  });
+
+  it("the toggle resets to folded on a workspace switch", async () => {
+    const user = userEvent.setup();
+    mocked.mockResolvedValueOnce(noisyReport());
+    mocked.mockResolvedValueOnce(noisyReport());
+    const view = render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    await user.click(screen.getByTestId("disk-recover-review"));
+    await user.click(await screen.findByTestId("disk-recover-small-toggle"));
+    expect(screen.getByText("pip cache")).toBeInTheDocument();
+
+    view.rerender(<DiskRecoveryStrip workspaceId="ws-2" diskUsedBytes={9600} diskTotalBytes={10000} />);
+    await user.click(await screen.findByTestId("disk-recover-review"));
+    const toggle = await screen.findByTestId("disk-recover-small-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("4 small items hidden");
+    expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
+  });
+
+  it("the toggle resets to folded on a new run", async () => {
+    const user = userEvent.setup();
+    mocked.mockResolvedValueOnce(noisyReport());
+    mocked.mockResolvedValueOnce(
+      noisyReport({ dryRun: false, bytesFreed: 3 * MB, classes: [
+        { class: "go-build-cache", path: "/a", bytes: 3 * MB, bytesFreed: 3 * MB, entries: 7, status: "freed" },
+        { class: "pip-cache", path: "/d", bytes: 0, bytesFreed: 0, entries: 0, status: "not_present" },
+      ] })
+    );
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    await user.click(screen.getByTestId("disk-recover-review"));
+    await user.click(await screen.findByTestId("disk-recover-small-toggle"));
+    expect(screen.getByText("pip cache")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("disk-recover-free-now"));
+    expect(await screen.findByText(/Freed 3\.0 MB/)).toBeInTheDocument();
+    expect(screen.getByTestId("disk-recover-small-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("1 small item hidden (total 0 B)");
+    expect(screen.queryByText("pip cache")).not.toBeInTheDocument();
+  });
+
+  it("the button amount still includes hidden rows and stays enabled", async () => {
+    await openReport(noisyReport());
+    const btn = screen.getByTestId("disk-recover-free-now");
+    expect(btn).toBeEnabled();
+    // 3 MB + 40 KB + (100 KB - 1 B) = 3,289,087 B → 3.1 MB.
+    expect(btn).toHaveTextContent("Free 3.1 MB now");
+  });
+
+  it("renders the action row BEFORE the table, and the table sits in a max-height scroll container", async () => {
+    await openReport(noisyReport());
+    const btn = screen.getByTestId("disk-recover-free-now");
+    const table = screen.getByTestId("disk-recover-table");
+    expect(btn.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const scroller = screen.getByTestId("disk-recover-table-scroll");
+    expect(scroller).toContainElement(table);
+    expect(scroller).not.toContainElement(btn);
+    expect(scroller.className).toContain("max-h-[50vh]");
+    expect(scroller.className).toContain("overflow-y-auto");
+  });
+
+  it("a report of only negligible rows still offers Free-now with the full amount", async () => {
+    await openReport(
+      noisyReport({
+        classes: [
+          { class: "npm-cache", path: "/b", bytes: 40 * KB, bytesFreed: 0, entries: 3, status: "would_free" },
+          { class: "pip-cache", path: "/d", bytes: 0, bytesFreed: 0, entries: 0, status: "not_present" },
+        ],
+      })
+    );
+    expect(screen.queryByTestId("disk-recover-table")).not.toBeInTheDocument();
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("2 small items hidden (total 40 KB)");
+    expect(screen.getByTestId("disk-recover-free-now")).toHaveTextContent("Free 40 KB now");
+    expect(screen.getByTestId("disk-recover-free-now")).toBeEnabled();
+  });
+
+  it("freed reports fold by bytesFreed (a partial sweep of a big class can be negligible)", async () => {
+    await openReport(
+      noisyReport({
+        dryRun: false,
+        bytesFreed: 2 * MB,
+        classes: [
+          { class: "go-build-cache", path: "/a", bytes: 2 * MB, bytesFreed: 2 * MB, entries: 7, status: "freed" },
+          { class: "npm-cache", path: "/b", bytes: 5 * MB, bytesFreed: 10 * KB, entries: 3, status: "freed", reason: "partial" },
+        ],
+      })
+    );
+    expect(screen.getByText("Go build cache")).toBeInTheDocument();
+    expect(screen.queryByText("npm cache")).not.toBeInTheDocument();
+    expect(screen.getByTestId("disk-recover-small-summary")).toHaveTextContent("1 small item hidden (total 10 KB)");
+    // The freed summary line precedes the table too.
+    const summary = screen.getByText(/Freed 2\.0 MB/);
+    expect(summary.compareDocumentPosition(screen.getByTestId("disk-recover-table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
