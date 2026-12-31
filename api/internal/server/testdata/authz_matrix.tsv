@@ -164,6 +164,7 @@ POST	/api/v1/orgs/:id/members/:userID/verify	org-admin	-
 POST	/api/v1/orgs/:id/sso/domains/:domain/verify	org-admin	-
 POST	/api/v1/orgs/:id/sso/verification-token/rotate	org-admin	-
 POST	/api/v1/orgs/:id/triggers	org-admin	-
+POST	/api/v1/orgs/:id/triggers/:triggerId/rotate-secret	org-admin	-
 POST	/api/v1/orgs/:id/workflows	org-admin	-
 POST	/api/v1/orgs/:id/workflows/:workflowId/runs	org-admin	-
 POST	/api/v1/probe-models	authed	-
