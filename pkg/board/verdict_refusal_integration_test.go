@@ -14,10 +14,9 @@ package board_test
 // approve by the Done guard (tsk-wooden-nutmeg-stencils, escalated at
 // failure_count 5). The pins:
 //
-//   - the fail-verdict bounce is slot-gate EXEMPT (applies at the cap,
-//     implementer claim minted, no strike) while normal dispatch stays
-//     gated and the project drains back under its cap;
-//   - a paused story still refuses the bounce — and the refusal costs
+//   - (since tsk-torrid-pulley-types a fail verdict re-queues to backlog
+//     and is never refused for capacity — requeue_integration_test.go);
+//   - a paused story refuses the forward approve — and the refusal costs
 //     no strike when the reaper takes the answered reviewer;
 //   - an approve refused by the Done guard costs no strike, the
 //     response names the unmet criteria and the next step, repeated
@@ -70,83 +69,25 @@ func (s *BoardSuite) personaRecon() *board.Reconciler {
 	)
 }
 
-func failVerdict() board.VerdictInput {
-	return board.VerdictInput{Verdict: board.VerdictFail, Reviewer: "reviewer-x",
-		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "pkg/x.go:1"}}}
-}
+// The fail-at-cap incident (tsk-dual-snorkel-covers) is now pinned by
+// requeue_integration_test.go (TestVerdictRequeue_AtCapToBacklog…): a
+// fail verdict re-queues to backlog — no mint, no gate, no exemption —
+// so it can never be refused for capacity (tsk-torrid-pulley-types).
 
-// TestVerdictBounce_FailAtSlotCapBouncesWithoutStrike — THE INCIDENT,
-// fixed: the project is at worker_slots, the reviewer fails the story,
-// and the bounce APPLIES (in_progress, a fresh implementer claim, no
-// strike). Normal dispatch stays gated (it counts the bounce claim), and
-// the project drains back under its cap as stories complete.
-func (s *BoardSuite) TestVerdictBounce_FailAtSlotCapBouncesWithoutStrike() {
-	ctx := context.Background()
-	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 1)
-	e := s.seedEpic(p, board.EpicActive)
-	a := s.seedTask(e, "bounce-me", nil, false)
-	b := s.seedTask(e, "holder", nil, true)
-	s.setStagePersonas(s.svc, p, map[string]board.PersonaConfig{"in_review": reviewerCfg()})
-
-	reviewerTok := s.toReviewWithPersona(ws, a)
-	cb := s.claimOrFail(ws) // fills the project's one slot
-	require.Equal(s.T(), b.ID, cb.TaskID)
-	require.Equal(s.T(), 1, s.slotsFor(s.healthNow(), p).InUse, "the project is AT worker_slots")
-	before := s.rawTask(a.ID)
-
-	out, v, err := s.svc.RecordVerdict(ctx, s.agent("reviewer-x", reviewerTok), "", a.ShortID, failVerdict(), "")
-	require.NoError(s.T(), err)
-	require.True(s.T(), v.Applied, "the fail-verdict bounce is slot-gate EXEMPT (pre-fix: refused:backpressure) — got %s", v.Transition)
-	require.Equal(s.T(), board.StageInProgress, v.Transition)
-	require.Empty(s.T(), board.VerdictNotice(v), "an applied verdict carries no refusal notice")
-	require.Equal(s.T(), board.StageInProgress, out.Stage)
-	row := s.rawTask(a.ID)
-	require.NotNil(s.T(), row.ClaimToken, "the implementer claim was minted in the verdict transaction")
-	require.NotEqual(s.T(), reviewerTok, *row.ClaimToken, "the reviewer claim converted into a FRESH implementer claim")
-	require.EqualValues(s.T(), 0, row.FailureCount, "a valid fail verdict never costs a strike")
-	require.Equal(s.T(), before.Attempts, row.Attempts, "the bounce is an iteration, never an attempt")
-
-	// The bounded overshoot, attributed: in_use 2 against 1 slot, one of
-	// them the exempt bounce claim; the GATED claims stay within slots.
-	h := s.healthNow()
-	ps := s.slotsFor(h, p)
-	require.Equal(s.T(), 2, ps.InUse)
-	require.Equal(s.T(), 1, ps.VerdictBounces, "the overshoot is the verdict bounce's exempt claim")
-	require.True(s.T(), h.SlotGate.OK, "in_use - verdict_bounces <= worker_slots: no violation")
-
-	// NORMAL DISPATCH STAYS GATED: a fresh ready story is not claimed
-	// while the project is over its cap...
-	c := s.seedTask(e, "waits-for-a-slot", nil, false)
-	s.expectNoCandidate(ws)
-	// ...nor after b completes (the bounce claim still occupies the one
-	// slot — the gate counts it)...
-	_, err = s.svc.MoveStage(ctx, s.agent(cb.Assignee, cb.ClaimToken), "", b.ShortID, board.StageDone, "https://evidence.example/b", "")
-	require.NoError(s.T(), err)
-	require.Equal(s.T(), 1, s.slotsFor(s.healthNow(), p).InUse)
-	s.expectNoCandidate(ws)
-	// ...and the project drains back: the bounced story returns to review,
-	// its slot frees, and the next dispatch mints through the gate.
-	_, err = s.svc.MoveStage(ctx, s.agent("implementer", *row.ClaimToken), "", a.ShortID, board.StageInReview, "https://evidence.example/a", "")
-	require.NoError(s.T(), err)
-	require.Equal(s.T(), 0, s.slotsFor(s.healthNow(), p).InUse)
-	cc := s.claimOrFail(ws)
-	require.Equal(s.T(), c.ID, cc.TaskID)
-	require.Equal(s.T(), 1, s.slotsFor(s.healthNow(), p).InUse)
-	require.True(s.T(), s.healthNow().SlotGate.OK)
-}
-
-// TestVerdictBounce_PausedStillRefusesAndCostsNoStrike — the paused
-// refusal is KEPT (no re-entry while paused, #1747) and stated plainly;
-// when the stale-lease reaper takes the answered reviewer, the claim
-// ends WITHOUT a strike. Born-red control in the same sweep: an
-// unanswered reviewer reaped beside it still takes its strike.
-func (s *BoardSuite) TestVerdictBounce_PausedStillRefusesAndCostsNoStrike() {
+// TestVerdictRefusal_PausedApproveCostsNoStrike — a paused story refuses
+// the forward approve (#1747: forward writes refuse while paused), the
+// refusal is stated plainly, and when the stale-lease reaper takes the
+// answered reviewer the claim ends WITHOUT a strike. Born-red control in
+// the same sweep: an unanswered reviewer reaped beside it still takes
+// its strike. (Pre-requeue this pinned the paused FAIL refusal; a fail
+// verdict now re-queues a paused row — backward moves stay legal while
+// paused — so the approve carries the paused-refusal pin.)
+func (s *BoardSuite) TestVerdictRefusal_PausedApproveCostsNoStrike() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 3)
 	e := s.seedEpic(p, board.EpicActive)
-	a := s.seedTask(e, "paused-answered", nil, false)
+	a := s.seedTask(e, "paused-answered", nil, true)
 	ctrl := s.seedTask(e, "unanswered-control", nil, false)
 	s.setStagePersonas(s.svc, p, map[string]board.PersonaConfig{"in_review": reviewerCfg()})
 
@@ -155,9 +96,10 @@ func (s *BoardSuite) TestVerdictBounce_PausedStillRefusesAndCostsNoStrike() {
 	_, err := s.svc.PauseTask(ctx, s.owner(), "", a.ShortID, "")
 	require.NoError(s.T(), err)
 
-	_, v, err := s.svc.RecordVerdict(ctx, s.agent("reviewer-a", tokA), "", a.ShortID, failVerdict(), "")
+	_, v, err := s.svc.RecordVerdict(ctx, s.agent("reviewer-a", tokA), "", a.ShortID, board.VerdictInput{
+		Verdict: board.VerdictApprove, Reviewer: "reviewer-a", EvidenceURL: "https://evidence.example/a"}, "")
 	require.NoError(s.T(), err, "a refused transition is a recorded outcome, not an error")
-	require.False(s.T(), v.Applied, "a paused story still refuses the bounce")
+	require.False(s.T(), v.Applied, "a paused story refuses the forward approve")
 	require.Equal(s.T(), "refused:"+board.GuardPaused, v.Transition)
 	require.NotEmpty(s.T(), v.RefusalReason)
 	require.Contains(s.T(), v.NextStep, "PAUSED")

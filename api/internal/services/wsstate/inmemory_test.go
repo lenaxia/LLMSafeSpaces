@@ -604,6 +604,34 @@ func TestInMemoryStore_BootEpochMemory(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// Session anti-entropy S3: probe rotation state — whole-map replace,
+// copy-in/out, cleared by InvalidateAll.
+func TestInMemoryStore_ReconcileProbeProgress(t *testing.T) {
+	s := NewInMemoryStore()
+	ctx := context.Background()
+
+	if got := s.GetReconcileProbeProgress(ctx, "ws-1"); got != nil {
+		t.Fatalf("empty store returned %v, want nil", got)
+	}
+	s.SetReconcileProbeProgress(ctx, "ws-1", map[string]ReconcileProbeProgress{"ses_a": {QueuedAt: 1, Passes: 2}})
+	got := s.GetReconcileProbeProgress(ctx, "ws-1")
+	if got["ses_a"].Passes != 2 {
+		t.Fatalf("got %v", got)
+	}
+	got["ses_a"] = ReconcileProbeProgress{Passes: 99}
+	if s.GetReconcileProbeProgress(ctx, "ws-1")["ses_a"].Passes != 2 {
+		t.Fatal("GetReconcileProbeProgress must return a copy")
+	}
+	s.SetReconcileProbeProgress(ctx, "ws-1", map[string]ReconcileProbeProgress{"ses_b": {QueuedAt: 3}})
+	if got := s.GetReconcileProbeProgress(ctx, "ws-1"); len(got) != 1 || got["ses_b"].QueuedAt != 3 {
+		t.Fatalf("replace must be wholesale, got %v", got)
+	}
+	s.InvalidateAll(ctx, "ws-1")
+	if got := s.GetReconcileProbeProgress(ctx, "ws-1"); got != nil {
+		t.Fatalf("InvalidateAll must clear the progress, got %v", got)
+	}
+}
+
 // S2: the in-memory reconcile-pass lock mirrors the Redis contract.
 func TestInMemoryStore_AcquireReconcilePass(t *testing.T) {
 	s := NewInMemoryStore()
