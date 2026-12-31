@@ -42,6 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SECURITY: a password reset could leave a stolen session valid**
+  (tsk-level-zinc-thirsts). Session revocation lived only in Redis
+  `revoked` markers. A cache read error at reset time counted as success,
+  marker write errors were ignored, only the last 50 logins were tracked,
+  and once the markers were evicted the token validated again. Revocation
+  is now a durable per-user epoch (`users.sessions_revoked_at`, migration
+  000074). `RevokeAllUserSessions` writes it first and returns its error.
+  The auth middleware's per-request user lookup rejects any JWT issued at
+  or before the epoch. Tokens carry a millisecond `iat_ms` claim, so a
+  login right after the reset still works. The Redis markers remain as a
+  fast path. A failed revocation is logged at Error and counted
+  (`llmsafespaces_password_reset_session_revocation_failures_total`).
+
 - **A question form showed up read-only, and busy/streaming were dead on
   a second tab or device** (tsk-senior-yacht-speeds). The API holds one
   pod contract stream per workspace and only the first subscriber got
