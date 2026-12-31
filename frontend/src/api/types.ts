@@ -465,7 +465,7 @@ export interface AgentPermissionResolvedEvent {
 export interface QueueUpdateEvent {
   type: "queue.update";
   session_id: string;
-  data: { event: "enqueued" | "sent" | "error"; messageID: string; error?: string };
+  data: { event: "enqueued" | "sent" | "error" | "delivering" | "dismissed" | "dead_letter"; messageID: string; error?: string };
 }
 
 export interface AgentDiedEvent {

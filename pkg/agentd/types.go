@@ -557,6 +557,20 @@ type AgentConfigConflict struct {
 	Detail        string `json:"detail,omitempty"`
 }
 
+// TurnStall is one in-flight session's #2761 watchdog row (statusz).
+type TurnStall struct {
+	// TurnStartedAt is the in-flight turn's start (RFC3339; "" unknown).
+	TurnStartedAt string `json:"turn_started_at,omitempty"`
+	// LastEventSeconds is the harness event silence for the session.
+	LastEventSeconds int `json:"last_event_seconds"`
+	// OldestBlockedSeconds is the age of the oldest delivery blocked
+	// behind the turn (0 when none).
+	OldestBlockedSeconds int `json:"oldest_blocked_seconds,omitempty"`
+	// Suspect is the active wedge signal ("event_silence" |
+	// "blocked_starvation"; "" when the turn is not a wedge suspect).
+	Suspect string `json:"suspect,omitempty"`
+}
+
 // StatuszResponse is the response for GET /v1/statusz.
 type StatuszResponse struct {
 	Healthy             bool          `json:"healthy"`
@@ -606,8 +620,14 @@ type StatuszResponse struct {
 	// agentd that never emits the field — the mixed-fleet blackout,
 	// disclosed in the CHANGELOG) — the gate reads 0 as "evidence
 	// unavailable" and does not alert (fails toward silence).
-	LastProgressSeconds int           `json:"last_progress_seconds,omitempty"`
-	Context             *ContextUsage `json:"context,omitempty"`
+	LastProgressSeconds int `json:"last_progress_seconds,omitempty"`
+	// TurnStalls (#2761) is the in-flight stall watchdog's view, one row
+	// per in-flight session (harness session id): when the turn started,
+	// how long the harness has been silent, the oldest delivery blocked
+	// behind it, and the active wedge signal. The API's /queue reads it
+	// for turnStartedAt and the blocking reason. Absent on older pods.
+	TurnStalls map[string]TurnStall `json:"turn_stalls,omitempty"`
+	Context    *ContextUsage        `json:"context,omitempty"`
 	// MemoryPressure is true when memory usage exceeds the warning
 	// threshold (85% of cgroup limit). Set by agentd's periodic memory
 	// check (US-44.5). The controller reads this to set the

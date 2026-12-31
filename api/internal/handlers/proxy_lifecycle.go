@@ -91,6 +91,7 @@ func (h *ProxyHandler) Start() error {
 			h.outbox.SetVerifier(h.outboxVerify)
 			h.outbox.SetOnDelivered(h.outboxOnDelivered)
 			h.outbox.SetOnStaged(h.outboxOnStaged)
+			h.outbox.SetOnDeadLetter(h.outboxOnDeadLetter)
 			wctx, wcancel := context.WithCancel(context.Background())
 			h.outboxCancel = wcancel
 			h.outboxDone = make(chan struct{})
@@ -514,6 +515,25 @@ func (h *ProxyHandler) outboxOnDelivered(workspaceID, sessionID string, e outbox
 // queue.update/sent at confirmed delivery (outboxOnDelivered).
 func (h *ProxyHandler) outboxOnStaged(workspaceID, sessionID string, e outbox.Entry) {
 	h.publishQueueEvent(workspaceID, sessionID, "delivering", e.ID, "")
+}
+
+// outboxOnDeadLetter is the #2761 session-visible dead-letter marker: a
+// queue.update the chat renders on the entry, plus a persisted session
+// alert (message_dead_letter) so the marker survives SSE disconnects
+// and lands in the session's history. The entry itself stays in the
+// queue (retry/dismiss) — never silently dropped.
+func (h *ProxyHandler) outboxOnDeadLetter(workspaceID, sessionID string, e outbox.Entry) {
+	h.publishQueueEvent(workspaceID, sessionID, "dead_letter", e.ID, e.DeadLetterReason)
+	if h.sessionAlerts != nil {
+		h.sessionAlerts.RecordTaskAlert(workspaceID, sessionID, "message_dead_letter", 0, map[string]string{
+			"entry_id":          e.ID,
+			"client_message_id": e.ClientMessageID,
+			"reason":            e.DeadLetterReason,
+		})
+	}
+	h.logger.Warn("outbox: message dead-lettered at a cap (kept visible for retry/dismiss)",
+		"workspaceID", workspaceID, "sessionID", sessionID, "entryID", e.ID,
+		"reason", e.DeadLetterReason, "blockedPasses", e.BlockedPasses)
 }
 
 // postOutboxDeliverSuccess mirrors postAdapterSuccess for the detached

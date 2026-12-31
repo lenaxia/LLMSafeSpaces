@@ -36,6 +36,9 @@ interface Props {
   disabled: boolean;
   onSend: (text: string, files: string[]) => void;
   onAbort: () => void;
+  /** #2761: stop-only action for the queue's stuck-turn banner — stops
+   * the wedged turn WITHOUT clearing the queue (onAbort also clears it). */
+  onStopStuckTurn?: () => void;
   /** Active session id — threaded to Composer for /compact and /rename. */
   sessionId?: string;
   /** New-session action — threaded to Composer for /new. */
@@ -99,7 +102,7 @@ function partitionStreamPartsByMessage(streamParts: StreamingPart[]): Array<{ ke
   return order.map((key) => ({ key, parts: groups.get(key)! }));
 }
 
-export function ChatView({ messages, streaming, streamParts, disabled, onSend, onAbort, sessionId, onNewSession, prompts, onLoadEarlier, hasOlderMessages, loadingOlder, queuedMessages = [], onQueueRetry, onQueueDismiss, models, lastSeenAt, userMessageHistory, viewOnly = false, viewOnlyMessage, workspaceId, orgId, attachments, capViolation, onAddFiles, onRemoveAttachment, onRetryAttachment, onDismissCapViolation }: Props) {
+export function ChatView({ messages, streaming, streamParts, disabled, onSend, onAbort, onStopStuckTurn, sessionId, onNewSession, prompts, onLoadEarlier, hasOlderMessages, loadingOlder, queuedMessages = [], onQueueRetry, onQueueDismiss, models, lastSeenAt, userMessageHistory, viewOnly = false, viewOnlyMessage, workspaceId, orgId, attachments, capViolation, onAddFiles, onRemoveAttachment, onRetryAttachment, onDismissCapViolation }: Props) {
   const isMobile = useIsMobile();
   const streamedBubbles = partitionStreamPartsByMessage(streamParts);
   const hasStreamedContent = streamedBubbles.length > 0;
@@ -143,6 +146,7 @@ export function ChatView({ messages, streaming, streamParts, disabled, onSend, o
               onRetry={onQueueRetry}
               onDismiss={onQueueDismiss}
               isMobile={isMobile}
+              onStop={onStopStuckTurn}
             />
           )}
 

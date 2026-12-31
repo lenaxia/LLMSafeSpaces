@@ -1080,6 +1080,20 @@ type queuedMessageResponse struct {
 	ClientMessageID string `json:"clientMessageID,omitempty"`
 	BlockedInFlight bool   `json:"blockedByInFlight,omitempty"`
 	InFlightForMs   int64  `json:"inFlightForMs,omitempty"`
+	// #2761: why and since when a blocked entry waits, and its retry
+	// accounting against the caps (dead-letter at a cap — never
+	// silently dropped). blockedSince/turnStartedAt are RFC3339;
+	// blockedReason is turn_in_flight | turn_stalled | delivery_lock.
+	BlockedSince         string `json:"blockedSince,omitempty"`
+	TurnStartedAt        string `json:"turnStartedAt,omitempty"`
+	BlockedReason        string `json:"blockedReason,omitempty"`
+	TransientFails       int    `json:"transientFails,omitempty"`
+	BlockedPasses        int    `json:"blockedPasses,omitempty"`
+	MaxAttempts          int    `json:"maxAttempts,omitempty"`
+	MaxTransientFailures int    `json:"maxTransientFailures,omitempty"`
+	NextAttemptAt        string `json:"nextAttemptAt,omitempty"`
+	DeadLetter           bool   `json:"deadLetter,omitempty"`
+	DeadLetterReason     string `json:"deadLetterReason,omitempty"`
 }
 
 type queueListResponse struct {
@@ -1289,8 +1303,15 @@ func (h *ProxyHandler) ListQueue(c *gin.Context) {
 			return
 		}
 		result := make([]queuedMessageResponse, 0, len(entries))
+		var turnStartedAt, blockedReason string
 		for _, e := range entries {
-			result = append(result, queuedMessageResponse{
+			if e.BlockedByInFlight {
+				turnStartedAt, blockedReason = h.queueTurnFacts(c.Request.Context(), wid, sid)
+				break
+			}
+		}
+		for _, e := range entries {
+			r := queuedMessageResponse{
 				ID:              e.ID,
 				Text:            e.Text,
 				SessionID:       sid,
@@ -1302,7 +1323,25 @@ func (h *ProxyHandler) ListQueue(c *gin.Context) {
 				ClientMessageID: e.ClientMessageID,
 				BlockedInFlight: e.BlockedByInFlight,
 				InFlightForMs:   e.InFlightFor.Milliseconds(),
-			})
+
+				TransientFails:       e.TransientFails,
+				BlockedPasses:        e.BlockedPasses,
+				MaxAttempts:          outbox.MaxAttempts,
+				MaxTransientFailures: outbox.MaxTransientFailures,
+				DeadLetter:           e.DeadLetter,
+				DeadLetterReason:     e.DeadLetterReason,
+			}
+			if !e.NextAttemptAt.IsZero() {
+				r.NextAttemptAt = e.NextAttemptAt.UTC().Format(time.RFC3339)
+			}
+			if e.BlockedByInFlight {
+				r.BlockedReason = blockedReason
+				r.TurnStartedAt = turnStartedAt
+				if !e.BlockedSince.IsZero() {
+					r.BlockedSince = e.BlockedSince.UTC().Format(time.RFC3339)
+				}
+			}
+			result = append(result, r)
 		}
 		c.JSON(http.StatusOK, queueListResponse{Messages: result})
 		return

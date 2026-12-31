@@ -70,6 +70,27 @@ tests:
               summary: "Session-state seq stalled 6m 40s with pending ledger work"
               description: 'The projection has not advanced for 6m 40s while ledgered entries wait (workspace ws-stall). In-pod starvation or a wedged harness — differentiate via CFS throttling and the watchdog suppression counters, then triage per the stranded-entry runbook.'
 
+  # ── #2761: a delivery starved behind an in-flight turn past the
+  # watchdog's ladder → fires; one the ladder cleared at 12m → silent.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_inflight_oldest_blocked_delivery_seconds{job="test-release-llmsafespaces-agentd",workspace_id="ws-wedge"}'
+        values: '1300+60x20'
+      - series: 'llmsafespaces_inflight_oldest_blocked_delivery_seconds{job="test-release-llmsafespaces-agentd",workspace_id="ws-cleared"}'
+        values: '720 0+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LLMSafeSpacesQueueStarvedBehindTurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: agentd
+              job: test-release-llmsafespaces-agentd
+              workspace_id: ws-wedge
+            exp_annotations:
+              summary: "Queued message blocked 31m 40s behind an in-flight turn"
+              description: 'A delivery has waited 31m 40s behind an in-flight turn on workspace ws-wedge and the in-flight stall watchdog''s recovery ladder has not cleared it. Check llmsafespaces_inflight_wedge_aborts_total and llmsafespaces_inflight_wedge_escalations_total, the agentd log ("in-flight turn declared a wedge suspect"), and the harness child; Stop the session or suspend/resume the workspace (#2761 runbook).'
+
   # Idle pod: seq stalled but NO pending work → must NOT fire.
   - interval: 1m
     input_series:

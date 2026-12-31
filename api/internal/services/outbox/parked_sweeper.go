@@ -326,7 +326,14 @@ func (s *Service) applyParkGuardDisposition(completes bool, ctx context.Context,
 	}
 	e.Status = StatusDelivering
 	e.NextAttemptAt = now.Add(ownsAdmissionRePollBackoff)
+	// #2761: the entry hit a cap but the pod's ledger still owns its
+	// admission — marked (visible) and left with the pod, never
+	// re-POSTed (exactly-once) and never dropped.
+	fire := markDeadLetter(&e, deadLetterReason(e, now)+"; the workspace still holds this message and may deliver it")
 	s.restoreStaged(ctx, qk, dk, idx, staged, e)
+	if fire {
+		s.fireOnDeadLetter(ws, ses, e)
+	}
 }
 
 // stampLoopLiveness records the periodic loop's completed pass on the

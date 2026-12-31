@@ -196,4 +196,100 @@ describe("QueueSection display contract (TUI parity)", () => {
     expect(screen.getByLabelText("Retry")).toBeInTheDocument();
     expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
   });
+
+  // #2761: a wedged turn surfaces instead of silently re-polling.
+  it("shows the stuck-turn banner with the local time and a Stop that calls the handler", async () => {
+    const since = new Date(Date.now() - 30 * 60 * 1000);
+    const onStop = vi.fn();
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, blockedReason: "turn_in_flight", turnStartedAt: since.toISOString() })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+        onStop={onStop}
+      />,
+    );
+    const banner = screen.getByTestId("stuck-turn-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    const time = since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    expect(banner).toHaveTextContent(`Turn stuck since ${time} — Stop?`);
+    await userEvent.click(screen.getByRole("button", { name: "Stop stuck turn" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the stuck-turn banner without a button when no Stop handler is given", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, blockedReason: "turn_stalled", blockedSince: new Date().toISOString() })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("stuck-turn-banner")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop stuck turn" })).not.toBeInTheDocument();
+  });
+
+  it("no stuck-turn banner for a recently blocked entry", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, blockedSince: new Date().toISOString() })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+        onStop={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("stuck-turn-banner")).not.toBeInTheDocument();
+  });
+
+  it("renders a dead-letter marker with lastError as its title", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ status: "error", deadLetter: true, error: "dead-letter: 5 attempts" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    const marker = screen.getByTestId("queue-dead-letter");
+    expect(marker).toHaveTextContent("Not delivered (dead-letter)");
+    expect(marker).toHaveAttribute("title", "dead-letter: 5 attempts");
+    expect(screen.getByLabelText("Retry")).toBeInTheDocument();
+  });
+
+  it("marks a dead-lettered entry the workspace still holds", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ status: "pending", deadLetter: true })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-dead-letter-held")).toHaveTextContent("the workspace still holds this message");
+  });
+
+  it("renders retry counters and the next-attempt countdown", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T12:00:00Z"));
+    try {
+      render(
+        <QueueSection
+          messages={[
+            makeMsg({ id: "a", waitingBehindTurn: true, retryInfo: { blockedPasses: 3, nextAttemptAt: "2026-12-31T12:00:42Z" } }),
+            makeMsg({ id: "b", retryInfo: { attempts: 1, transientFails: 1 } }),
+          ]}
+          onRetry={vi.fn()}
+          onDismiss={vi.fn()}
+          isMobile={false}
+        />,
+      );
+      const labels = screen.getAllByTestId("queue-retry-info").map((e) => e.textContent);
+      expect(labels).toEqual(["waiting · retry 3 · next 0:42", "pending · retry 2"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

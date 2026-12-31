@@ -271,6 +271,14 @@ export const messagesApi = {
       // #1019 D: a pending entry whose session lock is held by a
       // delivering worker — queued behind the running turn.
       blockedByInFlight?: boolean; inFlightForMs?: number;
+      // #2761: stall visibility — all optional, omitted when unknown.
+      // blockedSince/turnStartedAt/nextAttemptAt are RFC3339.
+      blockedSince?: string; turnStartedAt?: string; blockedReason?: string;
+      transientFails?: number; blockedPasses?: number;
+      maxAttempts?: number; maxTransientFailures?: number;
+      nextAttemptAt?: string;
+      // Hit the delivery cap: status "error", lastError "dead-letter: …".
+      deadLetter?: boolean;
     }> }>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue`);
     return res;
   },

@@ -405,6 +405,37 @@ func (l *deliveryLedger) oldestAdmittedAge(now time.Time) float64 {
 	return oldest.Seconds()
 }
 
+// oldestLedgeredBySession maps each session holding LEDGERED rows (a
+// delivery not yet admitted — on a busy session, a message blocked
+// behind the in-flight turn) to the oldest such entry's FIRST ledger
+// stamp (entrySince's anchor: a re-armed attempt keeps the entry's
+// original age). #2761's starvation signal.
+func (l *deliveryLedger) oldestLedgeredBySession() map[string]time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first := map[string]time.Time{}
+	for _, rec := range l.rows {
+		stamp := rec.CreatedAt
+		if stamp.IsZero() {
+			stamp = rec.UpdatedAt
+		}
+		if f, ok := first[rec.EntryID]; !ok || stamp.Before(f) {
+			first[rec.EntryID] = stamp
+		}
+	}
+	out := map[string]time.Time{}
+	for _, rec := range l.rows {
+		if rec.State != LedgerStateLedgered {
+			continue
+		}
+		stamp := first[rec.EntryID]
+		if o, ok := out[rec.SessionID]; !ok || stamp.Before(o) {
+			out[rec.SessionID] = stamp
+		}
+	}
+	return out
+}
+
 // stalledCount returns the current stalled-row count.
 func (l *deliveryLedger) stalledCount() int64 {
 	l.mu.Lock()

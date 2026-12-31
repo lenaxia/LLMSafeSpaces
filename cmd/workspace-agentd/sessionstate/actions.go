@@ -119,8 +119,9 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 	}
 	if ia := m.GetInterrupt(); ia != nil {
 		// Design 0081 §3A: the system stuck-input reason is agentd's own
-		// (the lost-input reaper calls InterruptIfStuck in-process) —
-		// never accepted over the Act surface, whoever the caller is.
+		// (the lost-input reaper and the #2761 in-flight stall watchdog
+		// interrupt in-process) — never accepted over the Act surface,
+		// whoever the caller is.
 		if ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errText("interrupt reason SYSTEM_STUCK_INPUT is reserved for agentd's own lost-input reaper"))
 		}

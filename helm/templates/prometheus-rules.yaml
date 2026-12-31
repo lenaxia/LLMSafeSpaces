@@ -926,6 +926,30 @@ spec:
               the wake is failing (opencode unreachable or store read errors). Stalled entries will
               not self-resolve; check the harness and the wake logs.
 
+        {{- /* #2761: the in-flight stall watchdog's escape signal. The
+              watchdog declares a turn wedged when a queued delivery has
+              been blocked behind it for 10m without progress (or the
+              harness went silent) and runs the #2045 ladder (interrupt,
+              then the supervised restart). A delivery still blocked at
+              20m means the ladder did not clear it — the user's queue is
+              starved and only a manual Stop (or suspend/resume) helps. */}}
+        - alert: LLMSafeSpacesQueueStarvedBehindTurn
+          expr: |
+            llmsafespaces_inflight_oldest_blocked_delivery_seconds{job=~".*agentd.*"} > 1200
+          for: 5m
+          labels:
+            severity: warning
+            component: agentd
+          annotations:
+            summary: "Queued message blocked {{ `{{ $value | humanizeDuration }}` }} behind an in-flight turn"
+            description: >-
+              A delivery has waited {{ `{{ $value | humanizeDuration }}` }} behind an in-flight turn on
+              workspace {{ `{{ $labels.workspace_id }}` }} and the in-flight stall watchdog's recovery
+              ladder has not cleared it. Check llmsafespaces_inflight_wedge_aborts_total and
+              llmsafespaces_inflight_wedge_escalations_total, the agentd log ("in-flight turn declared
+              a wedge suspect"), and the harness child; Stop the session or suspend/resume the
+              workspace (#2761 runbook).
+
         {{- /* US-69.12: the send-path budget (US-69.6/69.8). The Deliver
               ack is the 202 equivalent — idempotent fsync'd ledger accept;
               p99 over budget means the send path is degrading (fsync

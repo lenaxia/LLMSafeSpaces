@@ -1145,7 +1145,7 @@ export function ChatPage() {
         // server-side LRem.
         if (qe.messageID) queue.removeById(qe.messageID);
         void queue.refreshQueue();
-      } else if (qe.event === "enqueued" || qe.event === "delivering") {
+      } else if (qe.event === "enqueued" || qe.event === "delivering" || qe.event === "dead_letter") {
         // delivering = the worker picked the entry up (POST in flight).
         // The refresh drops it from display: the turn may run for
         // minutes and the message is already owned by the agent — it
@@ -1374,6 +1374,22 @@ export function ChatPage() {
       destructive: true,
     },
   ];
+
+  const stopTurn = () => {
+    if (!workspaceId || !sessionId) return;
+    // Design 0081 §3A: the stop carries the turn this view shows in
+    // flight; the server stops only THAT turn and refuses (409) when it
+    // already ended — a stale view can never stop the next turn.
+    const precondition = foldSaysViewedBusy && foldViewedSession
+      ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+      : undefined;
+    setStopNotice(null);
+    Promise.resolve(workspacesApi.abortSession(workspaceId, sessionId, precondition)).catch((err: unknown) => {
+      if (err instanceof ApiClientError && err.status === 409) {
+        setStopNotice("That turn had already finished, so nothing was stopped. Press Stop again to stop the current turn.");
+      }
+    });
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -1658,23 +1674,12 @@ export function ChatPage() {
             }}
             onSend={handleSend}
             onAbort={() => {
-              if (workspaceId && sessionId) {
-                // Design 0081 §3A: the stop carries the turn this view
-                // shows in flight; the server stops only THAT turn and
-                // refuses (409) when it already ended — a stale view can
-                // never stop the next turn.
-                const precondition = foldSaysViewedBusy && foldViewedSession
-                  ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
-                  : undefined;
-                setStopNotice(null);
-                Promise.resolve(workspacesApi.abortSession(workspaceId, sessionId, precondition)).catch((err: unknown) => {
-                  if (err instanceof ApiClientError && err.status === 409) {
-                    setStopNotice("That turn had already finished, so nothing was stopped. Press Stop again to stop the current turn.");
-                  }
-                });
-              }
+              stopTurn();
               void queue.clearAll();
             }}
+            // #2761: the stuck-turn banner's Stop unwedges the turn so the
+            // queued messages then deliver — it must NOT clear the queue.
+            onStopStuckTurn={stopTurn}
             onLoadEarlier={() => fetchNextPage()}
             hasOlderMessages={hasNextPage}
             loadingOlder={isFetchingNextPage}

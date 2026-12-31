@@ -453,6 +453,28 @@ describe("ChatPage message queue (backend-backed)", () => {
     });
   });
 
+  // #2761: the stuck-turn banner's Stop unwedges the turn so the queue
+  // then delivers — unlike the main Stop, it must not clear the queue.
+  it("stuck-turn banner Stop aborts the turn WITHOUT clearing the queue", async () => {
+    const user = userEvent.setup();
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [{
+      id: "msg_stuck", text: "waiting msg", session_id: "ses_1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0,
+      status: "pending", blockedByInFlight: true, blockedReason: "turn_stalled",
+      turnStartedAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    }] });
+    await renderReady();
+    setBusy(true);
+
+    const stop = await screen.findByRole("button", { name: "Stop stuck turn" });
+    expect(screen.getByTestId("stuck-turn-banner")).toBeInTheDocument();
+    await user.click(stop);
+
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1", undefined);
+    await act(async () => { await Promise.resolve(); });
+    expect(messagesApi.deleteQueueMessage).not.toHaveBeenCalled();
+    expect(screen.getByText("waiting msg")).toBeInTheDocument();
+  });
+
   it("dismiss removes the error pill and deletes server-side", async () => {
     const user = userEvent.setup();
     await renderReady();
