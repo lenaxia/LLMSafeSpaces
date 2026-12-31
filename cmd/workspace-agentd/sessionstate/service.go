@@ -190,6 +190,13 @@ func (a *Authority) Deliver(ctx context.Context, req *connect.Request[abiv1.Deli
 	if prov := m.GetModel().GetProvider(); prov != "" {
 		modelRef = prov + "/" + modelRef
 	}
+	// tsk-spatial-coach-picnics: a NEW entry (never ledgered — not a
+	// retry or re-arm of one from before the stop) is the user sending
+	// again: it clears the session's latched/recent stop. Cleared before
+	// the ledger write so the entry's own turn can never meet the latch.
+	if a.deliver.ledger.entrySince(m.GetEntryId()).IsZero() {
+		a.clearStopIntent(m.GetSessionId())
+	}
 	rec, _, err := a.deliver.deliver(ctx, m.GetSessionId(), m.GetEntryId(), m.GetAttempt(), texts, modelRef)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)

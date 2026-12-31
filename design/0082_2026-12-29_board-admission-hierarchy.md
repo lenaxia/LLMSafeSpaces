@@ -1137,16 +1137,46 @@ unboundedly:
      Archiving is a separate seam (`board.WithSessionArchiver`, `app.go:2176-2177`).
    - **pi, OPEN until these changes land:**
      - today's `Abort` drains steering and follow-up messages with `clear_queue` and **re-queues**
-       them after the abort (`pkg/agent/pi/adapter.go:479-497`), so queued input runs as a new
-       turn;
+       them after the abort (`pi.Adapter.Abort`), so queued input runs as a new turn;
      - it attaches through `transport.Session`, which **spawns the child** if it is not live (the
        `Release` doc, `pi/adapter.go:500-504`).
 
      The design adds a **pause-mode abort** that drains and **holds** the queue (not re-queued),
-     to be re-queued with the RESUME delivery. The storage shape is decided in S2b. If it cannot
-     be held durably, the drained items are dropped with an audit event naming them. The
+     to be re-queued with the RESUME delivery. The storage shape is decided in S2b. The
      pause-mode abort is also **skipped for a non-live session** (the presence feed or session
      index shows no live child), so a pause never spawns a pi child.
+
+     **A held message is never dropped** (tsk-level-seasoning-seizes, 0.44.84; this replaces the
+     earlier "if it cannot be held durably, the drained items are dropped with an audit event"):
+     - The adapter primitive is `pi.Adapter.AbortHold`. It runs the same clear_queue → abort →
+       clear_queue as `Abort` (the second drain collects a message that raced the abort) and
+       returns the drained messages in order **without** re-queueing them. The caller owns them
+       and hands them back with `pi.Adapter.Requeue` in the RESUME delivery.
+     - If the pause path cannot hold them durably, it must `Requeue` them **at once**: they may
+       then run behind the HALT turn. A message that runs early is acceptable; a dropped one is
+       not.
+     - If the abort itself fails, `AbortHold` restores the drained messages itself and holds
+       nothing (the run goes on).
+     - **The shipped pause-mode abort** (#2730: `agent.WithPauseAbort` on `pi.Adapter.Abort`,
+       used by the fail verdict's `haltRunningImplementer`) drains the same way and does not
+       re-queue. It holds nothing adapter-side, so an owner message is protected by the agentd
+       ledger instead:
+       - the ledger row of an outbox message is admitted only once pi persists the user entry;
+         while the message sits in pi's queue (or was drained out of it) the row stays LEDGERED
+         (held) and the outbox keeps its entry;
+       - the pi bridge remembers which dedupe keys a `clear_queue` drained. A drained key that
+         nobody re-queues within 30 s (a pause-mode abort, or a failed restore) is released to
+         the row's held re-drive, which re-prompts it. A late keyless re-queue of that message
+         is then swallowed, so it lands exactly once;
+       - so the owner message is delivered to the session after the pause, never dropped. It
+         may run on the unseated worker; that is acceptable, a dropped message is not.
+       - Drained input with no ledger row (board directives, wakes) is dropped, as #2730
+         intends: the board delivers the next turn itself.
+     - If the child goes away (reap, crash, release) while a row is held, the row re-prompts the
+       new child.
+     - *Residual:* `AbortHold` + `Requeue` (a future RESUME-carried hold) and the ledger re-drive
+       can both deliver the same outbox message if the RESUME re-queue comes more than 10 minutes after the re-drive (the bridge swallows a late re-queue only that long). That
+       is a duplicate, never a loss; S2b should hold only what has no ledger row.
    - Then deliver **HALT** as today.
 2. **The seat releases at once:** `seatHeldWhere` excludes effectively paused rows (§4.3).
    - *Residual:* if the abort fails, the worker may run uncounted until a retry lands. The sweep
@@ -1605,7 +1635,9 @@ PR #2670 (OPEN) restructures the NEG convention. S6 rebases onto whichever conve
     deleted is admitted as a fresh spawn counted as `admitted`.
 20. **Pi pause** (MF-F): the pause-mode abort runs before HALT, holds the drained queue, does not
     re-queue it as a turn, and is skipped for a non-live session (no child spawned). An adapter
-    test plus a harness test.
+    test plus a harness test. A held message is never lost: the adapter primitive's pins are
+    `TestAbortHold_*` (`pkg/agent/pi/abort_requeue_test.go`) and
+    `TestPiAbortHold_PauseModeNeverLosesAMessage` (`cmd/workspace-agentd`).
 21. **The pinned pause race and `freezeLeaseSQL`.**
     - The race: an event-wait row renewed by the hold at the sweep, then paused. The seat frees at
       the pause (red on main: it is held to the renewed expiry).
@@ -1825,6 +1857,16 @@ earlier cross-reference (§13) still points at the same item.
    1. the eviction victim predicate is the fleet form of `seatHeldWhere` (MF-C);
    2. the #1966 retainer (`board_worker_retention.go:4-30`) skips sessions referenced by any claim
       row;
+      **Implemented (2026-12-30, tsk-thematic-cathedral-squeals):** the retainer never deletes a
+      session that a non-terminal task (stage not `done`/`failed`) names as `assignee_session`
+      or `implementer_session`, in raw-id or phrase form, whatever its age. The listing carries
+      the signal (`WorkerSessionRow.ClaimReferenced`) and the pre-delete re-verification
+      (`IsWorkerSession`) refuses it too. A shielded session still counts toward the cap. Pinned
+      by `TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession` (PG, 55 sessions
+      past a cap of 50). As a second safety net, the phantom reap and the chain check release a
+      claim whose session is gone while its declared event-wait is still active (younger than
+      EventWaitMax) without a strike (`session_lost_while_waiting`), and re-queue the story;
+
    3. a per-workspace `parked_sessions` gauge, plus an optional soft bound of 2 × WorkerCap claim
       rows on pi workspaces.
 9. **Coupling parks. DECIDED (owner, 2026-12-30): keep `slots.go` ruling (a): coupling parks release their seat.**

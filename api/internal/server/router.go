@@ -2631,6 +2631,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.PUT("/:workflowId", cfg.OrgWorkflowsHandler.OrgUpdate)
 		g.DELETE("/:workflowId", cfg.OrgWorkflowsHandler.OrgDelete)
 		g.POST("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgRunWorkflow)
+		g.GET("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgListRuns)
 	}
 
 	// User-scope trigger routes.
@@ -2744,6 +2745,8 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.GET("/:triggerId", cfg.OrgTriggersHandler.OrgGet)
 		g.PUT("/:triggerId", cfg.OrgTriggersHandler.OrgUpdate)
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
+		g.GET("/:triggerId/fires", cfg.OrgTriggersHandler.OrgListFires)
+		g.POST("/:triggerId/rotate-secret", cfg.OrgTriggersHandler.OrgRotateWebhookSecret)
 	}
 
 	// Run management (shared). Each handler owner-scopes the run through

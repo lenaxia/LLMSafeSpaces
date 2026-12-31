@@ -29,9 +29,12 @@ NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
 NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
 NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
 NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
+NEG_PhantomReapStrikesEventWaiter  SprintBoard  NoStrikeForReapWhileWaitingOnEvent
+NEG_ReviewerReapStrikesEventWaiter SprintBoard  NoStrikeForReapWhileWaitingOnEvent
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_BlindSourceAdmits     SprintBoard          NoMintWhileMemoryBlind
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
 NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
 NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
