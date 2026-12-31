@@ -497,11 +497,12 @@ func (s *Service) List(ctx context.Context, workspaceID, sessionID string) ([]En
 	if err != nil {
 		return nil, fmt.Errorf("outbox list: %w", err)
 	}
+	marks := s.dismissedSet(ctx, workspaceID, sessionID)
 	out := make([]Entry, 0, len(vals))
 	pending := 0
 	for _, v := range vals {
 		var e Entry
-		if json.Unmarshal([]byte(v), &e) == nil {
+		if json.Unmarshal([]byte(v), &e) == nil && !marks[e.ID] {
 			out = append(out, e)
 			if e.Status == StatusPending {
 				pending++
@@ -512,7 +513,7 @@ func (s *Service) List(ctx context.Context, workspaceID, sessionID string) ([]En
 	if err == nil {
 		for _, v := range dvals {
 			var e Entry
-			if json.Unmarshal([]byte(v), &e) == nil {
+			if json.Unmarshal([]byte(v), &e) == nil && !marks[e.ID] {
 				e.Status = StatusDelivering
 				out = append(out, e)
 			}
@@ -728,6 +729,11 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		s.releaseLock(cleanupCtx, ws, ses, token)
 	}()
 
+	// Dismissed entries (tsk-windy-spectacle-speeds) leave before
+	// anything is picked, and retries requested while the session was
+	// held apply now.
+	s.purgeDismissedLocked(ctx, ws, ses)
+	s.applyRetryMarksLocked(ctx, ws, ses)
 	qk := qKey(ws, ses)
 	vals, err := s.client.LRange(ctx, qk, 0, -1).Result()
 	if err != nil || len(vals) == 0 {
@@ -794,6 +800,12 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		if s.claimDelivered(bctx, ws, ses, string(staged)) > 0 {
 			s.fireOnDelivered(ws, ses, e)
 		}
+		return true
+	}
+	if s.isDismissed(bctx, ws, ses, e.ID) {
+		// The user dismissed the entry while it was being delivered: it
+		// is dropped, never restored for another attempt.
+		s.client.LRem(bctx, dKey(ws, ses), 0, staged)
 		return true
 	}
 	var amb *AmbiguousError
@@ -1026,6 +1038,7 @@ func (s *Service) Recover(ctx context.Context) int {
 }
 
 func (s *Service) recoverSessionLocked(ctx context.Context, ws, ses, dk string) int {
+	s.purgeDismissedLocked(ctx, ws, ses)
 	staged, err := s.client.LRange(ctx, dk, 0, -1).Result()
 	if err != nil || len(staged) == 0 {
 		return 0
@@ -1158,34 +1171,131 @@ func deliverDetached(parent context.Context, d Deliverer, ws, ses string, e Entr
 type DismissResult int
 
 const (
+	// DismissRemoved: the entry is gone from the outbox.
 	DismissRemoved DismissResult = iota
 	DismissNotFound
+	// DismissBusy: a store failure — the outcome is unknown.
 	DismissBusy
+	// DismissMarked: a delivery holds the session lock past the bounded
+	// wait (tsk-windy-spectacle-speeds). The entry carries the dismissed
+	// mark: List hides it, and the lock holder drops it instead of
+	// delivering or restoring it. It will not be delivered again by the
+	// outbox.
+	DismissMarked
 )
 
-// Dismiss removes an entry by ID (the queue UI's dismiss action). Holds
-// the session delivery lock: a lock-free value-LRem mid-sweep shifts
-// the sweeper's snapshot indices — its subsequent LSet lands on an
-// innocent neighbor (the r3 reproduction of the sibling-mutator class).
-func (s *Service) Dismiss(ctx context.Context, workspaceID, sessionID, id string) DismissResult {
-	token, ok := s.acquireLockWithRetry(ctx, workspaceID, sessionID)
-	if !ok {
-		return DismissBusy // a delivery or sweep owns the session; the caller may retry
+// DismissReport is a dismissal's outcome plus what the outbox knew of
+// the entry: whether it may already have been handed to the agent (it
+// was staged for delivery, a delivery holds the session lock, or an
+// earlier attempt ran), which tells the caller the agent's copy must be
+// withdrawn too.
+type DismissReport struct {
+	Result DismissResult
+	Entry  Entry
+	// HandedOver: the agent may hold a copy of the message.
+	HandedOver bool
+}
+
+func dismissedKey(ws, ses string) string { return "outboxdismissed:" + ws + ":" + ses }
+
+// dismissedSet reads the session's dismissed marks (nil on error or
+// none).
+func (s *Service) dismissedSet(ctx context.Context, ws, ses string) map[string]bool {
+	ids, err := s.client.SMembers(ctx, dismissedKey(ws, ses)).Result()
+	if err != nil || len(ids) == 0 {
+		return nil
 	}
-	defer s.releaseLockDetached(ctx, workspaceID, sessionID, token)
-	qk := qKey(workspaceID, sessionID)
-	vals, err := s.client.LRange(ctx, qk, 0, -1).Result()
-	if err != nil {
-		return DismissBusy // transport failure is also transient, not absence
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
 	}
-	for _, v := range vals {
-		var e Entry
-		if json.Unmarshal([]byte(v), &e) == nil && e.ID == id {
-			s.client.LRem(ctx, qk, 1, v)
-			return DismissRemoved
+	return out
+}
+
+func (s *Service) isDismissed(ctx context.Context, ws, ses, id string) bool {
+	ok, err := s.client.SIsMember(ctx, dismissedKey(ws, ses), id).Result()
+	return err == nil && ok
+}
+
+// purgeDismissedLocked removes every dismissed entry from the session's
+// main queue and staging. Callers hold the session lock (a lock-free
+// LRem shifts a sweeper's snapshot indices).
+func (s *Service) purgeDismissedLocked(ctx context.Context, ws, ses string) {
+	marks := s.dismissedSet(ctx, ws, ses)
+	if len(marks) == 0 {
+		return
+	}
+	for _, k := range []string{qKey(ws, ses), dKey(ws, ses)} {
+		vals, err := s.client.LRange(ctx, k, 0, -1).Result()
+		if err != nil {
+			continue
+		}
+		for _, v := range vals {
+			var e Entry
+			if json.Unmarshal([]byte(v), &e) == nil && marks[e.ID] {
+				s.client.LRem(ctx, k, 0, v)
+			}
 		}
 	}
-	return DismissNotFound
+}
+
+// locate finds an entry by ID in the main queue or staging (lock-free,
+// read-only). staged reports a staging hit (a delivery in flight).
+func (s *Service) locate(ctx context.Context, ws, ses, id string) (e Entry, found, staged bool, err error) {
+	for i, k := range []string{qKey(ws, ses), dKey(ws, ses)} {
+		vals, lerr := s.client.LRange(ctx, k, 0, -1).Result()
+		if lerr != nil {
+			return Entry{}, false, false, lerr
+		}
+		for _, v := range vals {
+			var cand Entry
+			if json.Unmarshal([]byte(v), &cand) == nil && cand.ID == id {
+				return cand, true, i == 1, nil
+			}
+		}
+	}
+	return Entry{}, false, false, nil
+}
+
+// Dismiss removes an entry by ID (the queue UI's dismiss action).
+func (s *Service) Dismiss(ctx context.Context, workspaceID, sessionID, id string) DismissResult {
+	return s.DismissEntry(ctx, workspaceID, sessionID, id).Result
+}
+
+// DismissEntry dismisses an entry wherever the outbox holds it
+// (tsk-windy-spectacle-speeds). The dismissed mark is written FIRST, so
+// from that moment no delivery pass sends or restores the entry; then a
+// bounded wait for the session lock removes it physically (a lock-free
+// value-LRem mid-sweep shifts the sweeper's snapshot indices — its
+// subsequent LSet lands on an innocent neighbor, the r3 reproduction of
+// the sibling-mutator class). A delivery holding the lock past the
+// bound — a stuck turn may hold it for the whole DeliveryTimeout — no
+// longer makes the dismissal wait or fail: the mark stands, List hides
+// the entry, and the lock holder drops it (DismissMarked).
+func (s *Service) DismissEntry(ctx context.Context, workspaceID, sessionID, id string) DismissReport {
+	e, found, staged, err := s.locate(ctx, workspaceID, sessionID, id)
+	if err != nil {
+		return DismissReport{Result: DismissBusy}
+	}
+	if !found {
+		return DismissReport{Result: DismissNotFound}
+	}
+	handedOver := staged || e.Attempts > 0 || e.TransientFails > 0 || !e.LastAttemptAt.IsZero() ||
+		e.Status == StatusVerifying || e.Status == StatusDelivering
+	dk := dismissedKey(workspaceID, sessionID)
+	if err := s.client.SAdd(ctx, dk, id).Err(); err != nil {
+		return DismissReport{Result: DismissBusy, Entry: e}
+	}
+	s.client.Expire(ctx, dk, DedupeTTL)
+
+	token, ok := s.acquireLockWithRetry(ctx, workspaceID, sessionID)
+	if !ok {
+		// A delivery holds the session: it may be this entry's own.
+		return DismissReport{Result: DismissMarked, Entry: e, HandedOver: true}
+	}
+	defer s.releaseLockDetached(ctx, workspaceID, sessionID, token)
+	s.purgeDismissedLocked(ctx, workspaceID, sessionID)
+	return DismissReport{Result: DismissRemoved, Entry: e, HandedOver: handedOver}
 }
 
 // RetryResult discriminates the queue UI's retry outcome: contention is
@@ -1196,38 +1306,124 @@ type RetryResult int
 const (
 	RetryUpdated RetryResult = iota
 	RetryNotFound
+	// RetryBusy: a store failure — the outcome is unknown.
 	RetryBusy
+	// RetryInFlight: the entry itself is being delivered right now.
+	RetryInFlight
+	// RetryQueued: another delivery holds the session; the entry is
+	// marked, and the retry is applied as soon as the lock frees.
+	RetryQueued
+	// RetryBlocked: like RetryQueued, but the delivery has held the
+	// session for StuckAfter or longer — the session is stuck, and only
+	// stopping its turn frees it.
+	RetryBlocked
 )
 
-// Retry clears an error entry back to pending (the queue UI's retry).
-// Holds the session delivery lock: a lock-free snapshot LSet racing a
-// concurrent sweep's LRem shifts indices and overwrites an innocent
-// neighbor (#1316 review round 2 finding 1).
+// StuckAfter is how long a delivery may hold the session lock before a
+// retry behind it reports the session stuck. Var for tests.
+var StuckAfter = 2 * time.Minute
+
+// Retry re-arms an entry (the queue UI's retry): an error entry, or a
+// pending entry the UI shows as failing (a lastError, a backoff, a
+// count of failed attempts — tsk-windy-spectacle-speeds: "retry
+// targets error entries only" 404'd the entries the UI called failed).
+// Attempts, backoff and the error are reset; delivery picks it up on
+// the next pass. Holds the session delivery lock: a lock-free snapshot
+// LSet racing a concurrent sweep's LRem shifts indices and overwrites
+// an innocent neighbor (#1316 review round 2 finding 1).
 func (s *Service) Retry(ctx context.Context, workspaceID, sessionID, id string) RetryResult {
+	r, _ := s.RetryEntry(ctx, workspaceID, sessionID, id)
+	return r
+}
+
+// RetryEntry is Retry plus, for RetryBlocked/RetryBusy, how long the
+// session lock has been held.
+func (s *Service) RetryEntry(ctx context.Context, workspaceID, sessionID, id string) (RetryResult, time.Duration) {
 	token, ok := s.acquireLockWithRetry(ctx, workspaceID, sessionID)
 	if !ok {
-		return RetryBusy // a delivery owns the session; the retry lands after it
+		e, found, staged, err := s.locate(ctx, workspaceID, sessionID, id)
+		switch {
+		case err != nil:
+			return RetryBusy, 0
+		case !found || s.isDismissed(ctx, workspaceID, sessionID, id) || !retryable(e):
+			return RetryNotFound, 0
+		case staged:
+			return RetryInFlight, 0
+		}
+		rk := retryKey(workspaceID, sessionID)
+		if err := s.client.SAdd(ctx, rk, id).Err(); err != nil {
+			return RetryBusy, 0
+		}
+		s.client.Expire(ctx, rk, DedupeTTL)
+		held, age, lerr := s.lockHeldFor(ctx, workspaceID, sessionID)
+		if lerr == nil && held && age >= StuckAfter {
+			return RetryBlocked, age
+		}
+		return RetryQueued, age
 	}
 	defer s.releaseLockDetached(ctx, workspaceID, sessionID, token)
+	s.purgeDismissedLocked(ctx, workspaceID, sessionID)
+	s.applyRetryMarksLocked(ctx, workspaceID, sessionID)
 	qk := qKey(workspaceID, sessionID)
 	vals, err := s.client.LRange(ctx, qk, 0, -1).Result()
 	if err != nil {
-		return RetryBusy // transport failure is also transient, not absence
+		return RetryBusy, 0 // transport failure is also transient, not absence
 	}
 	for i, v := range vals {
 		var e Entry
-		if json.Unmarshal([]byte(v), &e) == nil && e.ID == id && e.Status == StatusError {
-			e.Status = StatusPending
-			e.Attempts = 0
-			e.VerifyAttempts = 0
-			e.TransientFails = 0
-			e.LastError = ""
-			e.NextAttemptAt = time.Time{}
-			s.client.LSet(ctx, qk, int64(i), string(mustMarshal(e)))
-			return RetryUpdated
+		if json.Unmarshal([]byte(v), &e) == nil && e.ID == id && retryable(e) {
+			s.client.LSet(ctx, qk, int64(i), string(mustMarshal(rearmed(e))))
+			return RetryUpdated, 0
 		}
 	}
-	return RetryNotFound
+	return RetryNotFound, 0
+}
+
+func retryKey(ws, ses string) string { return "outboxretry:" + ws + ":" + ses }
+
+// rearmed is the entry a retry leaves: pending, counters, backoff and
+// error cleared.
+func rearmed(e Entry) Entry {
+	e.Status = StatusPending
+	e.Attempts = 0
+	e.VerifyAttempts = 0
+	e.TransientFails = 0
+	e.LastError = ""
+	e.NextAttemptAt = time.Time{}
+	return e
+}
+
+// applyRetryMarksLocked applies the retries requested while another
+// delivery held the session. Callers hold the session lock.
+func (s *Service) applyRetryMarksLocked(ctx context.Context, ws, ses string) {
+	rk := retryKey(ws, ses)
+	ids, err := s.client.SMembers(ctx, rk).Result()
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	marks := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		marks[id] = true
+	}
+	qk := qKey(ws, ses)
+	vals, err := s.client.LRange(ctx, qk, 0, -1).Result()
+	if err != nil {
+		return
+	}
+	for i, v := range vals {
+		var e Entry
+		if json.Unmarshal([]byte(v), &e) == nil && marks[e.ID] && retryable(e) {
+			s.client.LSet(ctx, qk, int64(i), string(mustMarshal(rearmed(e))))
+		}
+	}
+	s.client.Del(ctx, rk)
+}
+
+// retryable: the states a retry re-arms. Verifying entries are not —
+// their send may have landed, and a re-send is the #987 duplicate.
+// Parked entries re-arm only through the operator's unpark.
+func retryable(e Entry) bool {
+	return e.Status == StatusError || e.Status == StatusPending
 }
 
 func sanitize(s string) string {

@@ -256,11 +256,19 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 		return snapshotRecord(existing), false, nil
 	}
 	now := time.Now().UTC()
+	state, failure := LedgerStateLedgered, ""
+	dismissed := l.isDismissedLocked(entryID)
+	if dismissed {
+		// A Deliver racing (or following) the user's dismissal: the row
+		// is born failed and no admission is driven for it.
+		state, failure = LedgerStateFailed, dismissedFailure
+	}
 	rec := &ledgerRecord{
 		SessionID: sessionID,
 		EntryID:   entryID,
 		Attempt:   attempt,
-		State:     LedgerStateLedgered,
+		State:     state,
+		Failure:   failure,
 		Text:      strings.Join(parts, "\n"), // D3 multi-text join rule
 		// #1293 r1: the model MUST persist in the WAL — replayUnresolved
 		// re-drives admission from the row alone, and a row without the
@@ -273,7 +281,7 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 	if err := l.writeLocked(rec); err != nil {
 		return nil, false, err
 	}
-	return snapshotRecord(l.rows[key]), true, nil
+	return snapshotRecord(l.rows[key]), !dismissed, nil
 }
 
 // transition moves a row to `to` when the from-set matches; no-op (with
@@ -468,6 +476,120 @@ func (l *deliveryLedger) admittedAnywhere(entryID string) (*ledgerRecord, bool) 
 		return nil, false
 	}
 	return snapshotRecord(best), true
+}
+
+// dismissedAttempt is the attempt number of an entry's dismissal
+// sentinel row: the outbox numbers real attempts from 1, so attempt 0
+// never collides with a delivery row (tsk-windy-spectacle-speeds).
+const dismissedAttempt = 0
+
+// dismissedFailure is the failure reason a dismissal stamps.
+const dismissedFailure = "dismissed by the user"
+
+// isDismissedLocked reports whether the entry carries a dismissal
+// sentinel. l.mu held.
+func (l *deliveryLedger) isDismissedLocked(entryID string) bool {
+	rec, ok := l.rows[ledgerKey{EntryID: entryID, Attempt: dismissedAttempt}]
+	return ok && rec.State == LedgerStateFailed && rec.Failure == dismissedFailure
+}
+
+// isDismissed reports whether the user dismissed the entry.
+func (l *deliveryLedger) isDismissed(entryID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.isDismissedLocked(entryID)
+}
+
+// markDismissed writes the entry's dismissal sentinel (idempotent): from
+// here on a Deliver of the entry is refused (its row is born failed) and
+// no driver admits it. Durable like every other WAL row, so a boot
+// replay honors it too.
+func (l *deliveryLedger) markDismissed(sessionID, entryID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.isDismissedLocked(entryID) {
+		return nil
+	}
+	now := time.Now().UTC()
+	return l.writeLocked(&ledgerRecord{
+		SessionID: sessionID,
+		EntryID:   entryID,
+		Attempt:   dismissedAttempt,
+		State:     LedgerStateFailed,
+		Failure:   dismissedFailure,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+}
+
+// entryForDismiss summarizes an entry's delivery rows (the sentinel
+// excluded): whether any row reached the harness (admitted or later),
+// whether any row exists, and the text and first stamp of the entry.
+func (l *deliveryLedger) entryForDismiss(entryID string) (delivered, exists bool, text string, since time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key, rec := range l.rows {
+		if key.EntryID != entryID || key.Attempt == dismissedAttempt {
+			continue
+		}
+		exists = true
+		if text == "" {
+			text = rec.Text
+		}
+		stamp := rec.CreatedAt
+		if stamp.IsZero() {
+			stamp = rec.UpdatedAt
+		}
+		if since.IsZero() || stamp.Before(since) {
+			since = stamp
+		}
+		switch rec.State {
+		case LedgerStateAdmitted, LedgerStatePromoted, LedgerStateTurnEnded, LedgerStateStalled:
+			delivered = true
+		}
+	}
+	return delivered, exists, text, since
+}
+
+// failDismissedRows fails every still-ledgered row of the entry as
+// dismissed and reports whether some row had already been admitted.
+func (l *deliveryLedger) failDismissedRows(entryID string) (delivered bool, err error) {
+	l.mu.Lock()
+	var keys []ledgerKey
+	for key, rec := range l.rows {
+		if key.EntryID != entryID || key.Attempt == dismissedAttempt {
+			continue
+		}
+		switch rec.State {
+		case LedgerStateLedgered:
+			keys = append(keys, key)
+		case LedgerStateAdmitted, LedgerStatePromoted, LedgerStateTurnEnded, LedgerStateStalled:
+			delivered = true
+		}
+	}
+	l.mu.Unlock()
+	for _, key := range keys {
+		if terr := l.transition(key, LedgerStateFailed, fromLedgered, "", dismissedFailure); terr != nil {
+			err = terr
+		}
+	}
+	return delivered, err
+}
+
+// admitDismissedRows resolves the entry's ledgered rows admitted: the
+// dismissal found the harness had already taken the message into a turn.
+func (l *deliveryLedger) admitDismissedRows(entryID, messageID string) {
+	l.mu.Lock()
+	var keys []ledgerKey
+	for key, rec := range l.rows {
+		if key.EntryID == entryID && key.Attempt != dismissedAttempt && rec.State == LedgerStateLedgered {
+			keys = append(keys, key)
+		}
+	}
+	l.mu.Unlock()
+	for _, key := range keys {
+		_ = l.transition(key, LedgerStateAdmitted, fromLedgered, messageID, "")
+	}
 }
 
 // setHeld marks or clears one row's held re-drive (see held).
@@ -864,12 +986,25 @@ type deliveryDriver struct {
 	// the WAL and the next boot's replay picks it up.
 	stop     chan struct{}
 	stopOnce sync.Once
+
+	// inflight tracks the admission running for an entry, so a
+	// dismissal can cancel it and wait for it to return
+	// (tsk-windy-spectacle-speeds).
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightAdmission
+}
+
+// inflightAdmission is one running Admit call.
+type inflightAdmission struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func newDeliveryDriver(l *deliveryLedger, admit Admitter, cfg Config, lock func(string) *sync.Mutex) *deliveryDriver {
 	d := &deliveryDriver{
 		ledger: l, admit: admit, cfg: cfg, sessionLock: lock, ownLocks: map[string]*sync.Mutex{},
-		heldMin: HeldRetryBackoff, heldMax: HeldRetryMaxBackoff, heldMaxAge: HeldMaxAge,
+		inflight: map[string]*inflightAdmission{},
+		heldMin:  HeldRetryBackoff, heldMax: HeldRetryMaxBackoff, heldMaxAge: HeldMaxAge,
 		stop: make(chan struct{}),
 	}
 	if lock == nil {
@@ -1007,6 +1142,12 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 	if rec, ok := d.ledger.status(entryID, attempt); ok && rec.State != LedgerStateLedgered {
 		return true, false
 	}
+	// tsk-windy-spectacle-speeds: the user dismissed the entry — it is
+	// never admitted, and the row fails as dismissed.
+	if d.ledger.isDismissed(entryID) {
+		_ = d.ledger.transition(ledgerKey{entryID, attempt}, LedgerStateFailed, fromLedgered, "", dismissedFailure)
+		return true, false
+	}
 	// #1288 cross-attempt dedup: the retry ladder re-POSTs with attempt+1
 	// under the SAME entry ID — if ANY prior attempt of this entry already
 	// reached opencode (admitted or later), admit idempotently with that
@@ -1069,8 +1210,10 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		timeout = 3*time.Minute + d.admission429Budget()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout) //nolint:contextcheck // queue-scoped by design
+	release := d.trackInflight(entryID, cancel)
 	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model, since)
 	cancel()
+	release()
 	if err == nil {
 		if err := d.ledger.markAdmitted(entryID, attempt, msgID); err != nil && logger() != nil {
 			logger().Warn("sessionstate: admitted append failed", zap.Error(err))
@@ -1078,6 +1221,42 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		return true, false
 	}
 	return false, errors.Is(err, ErrAdmissionHeld)
+}
+
+// trackInflight registers the entry's running admission; the returned
+// func unregisters it and signals its return.
+func (d *deliveryDriver) trackInflight(entryID string, cancel context.CancelFunc) func() {
+	ia := &inflightAdmission{cancel: cancel, done: make(chan struct{})}
+	d.inflightMu.Lock()
+	d.inflight[entryID] = ia
+	d.inflightMu.Unlock()
+	return func() {
+		d.inflightMu.Lock()
+		if d.inflight[entryID] == ia {
+			delete(d.inflight, entryID)
+		}
+		d.inflightMu.Unlock()
+		close(ia.done)
+	}
+}
+
+// cancelInflight cancels the entry's running admission, if any, and
+// waits at most wait for it to return. It reports false when an
+// admission was still running at the bound.
+func (d *deliveryDriver) cancelInflight(entryID string, wait time.Duration) bool {
+	d.inflightMu.Lock()
+	ia := d.inflight[entryID]
+	d.inflightMu.Unlock()
+	if ia == nil {
+		return true
+	}
+	ia.cancel()
+	select {
+	case <-ia.done:
+		return true
+	case <-time.After(wait):
+		return false
+	}
 }
 
 // admission429Budget resolves the admitter's provider-429 wait reserve

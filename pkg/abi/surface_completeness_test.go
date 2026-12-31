@@ -46,6 +46,10 @@ func TestSchemaSurfaceCompleteness(t *testing.T) {
 		"AnswerInputResult": false, "CompactResult": false,
 		"CreateSessionResult": false, "SendResult": false,
 		"DeleteSessionResult": false, "RenameSessionResult": false,
+		// tsk-windy-spectacle-speeds: the queue Dismiss's pod leg —
+		// withdraw a dismissed outbox entry (ledger rows + the harness
+		// queue copy). Additive union member 11 / result 12.
+		"DismissDeliveryAction": false, "DismissDeliveryResult": false,
 		// Capability report (rides the snapshot frame; provenance per M4).
 		"CapabilityReport": false, "NotSupported": false,
 		// Opaque cursor + history (defined in the ABI, wired at S5).
@@ -180,6 +184,7 @@ func assertClosedUnions(t *testing.T, files []protoreflect.FileDescriptor) {
 		// members of the op-5 union, capability-declared like the rest.
 		"ACTION_TYPE_CREATE_SESSION": true, "ACTION_TYPE_SEND": true,
 		"ACTION_TYPE_DELETE_SESSION": true, "ACTION_TYPE_RENAME_SESSION": true,
+		"ACTION_TYPE_DISMISS_DELIVERY": true,
 	}
 	if !equalSets(actionValues, wantActions) {
 		t.Errorf("ActionType must match the op-5 union + the #1372 sessions verbs exactly, got %v", actionValues)

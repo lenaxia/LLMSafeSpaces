@@ -43,7 +43,7 @@ function errorPill(): { pillClass: string; struckClass: string; errorClass: stri
   const pill = document.querySelector<HTMLElement>("div[class*='bg-destructive']");
   if (!pill) throw new Error("error pill not rendered");
   const struck = screen.getByText("Ship the r1 rework");
-  const errorLine = screen.getByText("session suspended before delivery");
+  const errorLine = screen.getByText(/session suspended before delivery/);
   const retry = within(pill).getByRole("button", { name: "Retry" });
   return {
     pillClass: pill.className,

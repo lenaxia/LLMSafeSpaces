@@ -140,6 +140,7 @@ func (s *Service) sweepParkedErrors(ctx context.Context, workspaceID string) (in
 		if !ok {
 			continue
 		}
+		s.purgeDismissedLocked(ctx, ws, ses)
 		n := s.sweepSessionParked(ctx, ws, ses, now)
 		s.releaseLockDetached(ctx, ws, ses, token)
 		recovered += n

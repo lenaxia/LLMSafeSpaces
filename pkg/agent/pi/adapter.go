@@ -698,6 +698,41 @@ func (a *Adapter) requeueOne(ctx context.Context, userID, workspaceID, sessionID
 	return last
 }
 
+// RemoveQueued takes the first queued message match accepts out of pi's
+// queue and hands every other drained message back, in order
+// (tsk-windy-spectacle-speeds: the user dismissed a message pi still
+// holds). pi has no remove-by-id, so this is clear_queue plus a
+// re-queue of the rest; the bridge carries the re-queued messages'
+// delivery keys across it exactly as for an abort's drain. It reports
+// whether a message was removed. A failed re-queue returns the
+// *RequeueError naming the messages that could not be restored.
+func (a *Adapter) RemoveQueued(ctx context.Context, userID, workspaceID, sessionID string, match func(string) bool) (bool, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return false, err
+	}
+	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	held, err := a.drainQueue(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	removed := false
+	rest := make([]string, 0, len(held))
+	for _, t := range held {
+		if !removed && match(t) {
+			removed = true
+			continue
+		}
+		rest = append(rest, t)
+	}
+	if err := a.Requeue(ctx, userID, workspaceID, sessionID, rest); err != nil {
+		return removed, err
+	}
+	return removed, nil
+}
+
 // Release stops the session's live child WITHOUT attaching or
 // deleting (#2265 M1, design 0076 §3.5): unlike Abort (whose
 // transport.Session attach would SPAWN the child it means to stop),

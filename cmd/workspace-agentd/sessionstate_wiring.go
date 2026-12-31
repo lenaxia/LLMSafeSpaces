@@ -1256,6 +1256,10 @@ func opencodeActionSurface(client *OpenCodeClient, password string) (sessionstat
 		// Declared unconditionally: same V1-route confidence class as
 		// the sessions verbs above.
 		abiv1.ActionType_ACTION_TYPE_COMPACT,
+		// tsk-windy-spectacle-speeds: dismiss_delivery is authority-level
+		// (the ledger rows); opencode keeps no queue of its own, so the
+		// store's keyed message presence decides "already delivered".
+		abiv1.ActionType_ACTION_TYPE_DISMISS_DELIVERY,
 	}
 	switchAgent, agentKey := probeActionRoutes(client)
 	if switchAgent {

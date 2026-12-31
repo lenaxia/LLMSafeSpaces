@@ -27,6 +27,7 @@ message ActionRequest {
     SendAction send = 8;
     DeleteSessionAction delete_session = 9;
     RenameSessionAction rename_session = 10;
+    DismissDeliveryAction dismiss_delivery = 11;
   }
 }
 
@@ -115,6 +116,17 @@ message RenameSessionAction {
   string title = 1;
 }
 
+// DismissDeliveryAction withdraws one outbox entry the user dismissed
+// (tsk-windy-spectacle-speeds): every ledger row of the entry that is
+// still ledgered fails as dismissed, a later Deliver of the entry is
+// refused, and a copy the harness holds in its own queue (pi's
+// follow-up/steering queue) is removed with the other queued messages
+// kept in order. It never waits behind an in-flight admission for
+// longer than a short bound.
+message DismissDeliveryAction {
+  string entry_id = 1;
+}
+
 message ActionResult {
   string session_id = 1;
   oneof result {
@@ -127,6 +139,7 @@ message ActionResult {
     SendResult send = 9;
     DeleteSessionResult delete_session = 10;
     RenameSessionResult rename_session = 11;
+    DismissDeliveryResult dismiss_delivery = 12;
   }
   // effect_seq is the seq of the event the action produced, when knowable
   // before the response returns (action-result ↔ event causal linkage is a
@@ -164,3 +177,22 @@ message SendResult {
 message DeleteSessionResult {}
 
 message RenameSessionResult {}
+
+// DismissOutcome is what a dismissal found.
+enum DismissOutcome {
+  DISMISS_OUTCOME_UNSPECIFIED = 0;
+  // The message will never be delivered: its rows are failed as
+  // dismissed (and any copy in the harness queue was removed).
+  DISMISS_OUTCOME_REMOVED = 1;
+  // agentd had no row for the entry; it refuses any later Deliver of it.
+  DISMISS_OUTCOME_NOT_FOUND = 2;
+  // Too late: the harness already took the message into a turn.
+  DISMISS_OUTCOME_ALREADY_DELIVERED = 3;
+}
+
+message DismissDeliveryResult {
+  DismissOutcome outcome = 1;
+  // removed_from_harness_queue: a copy was taken out of the harness's
+  // own queue (pi), the other queued messages re-queued in order.
+  bool removed_from_harness_queue = 2;
+}

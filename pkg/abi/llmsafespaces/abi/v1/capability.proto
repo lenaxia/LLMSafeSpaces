@@ -34,6 +34,7 @@ enum ActionType {
   ACTION_TYPE_SEND = 7;
   ACTION_TYPE_DELETE_SESSION = 8;
   ACTION_TYPE_RENAME_SESSION = 9;
+  ACTION_TYPE_DISMISS_DELIVERY = 10;
 }
 
 // DeliveryPartKind enumerates delivery part kinds for capability
