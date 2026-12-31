@@ -29,8 +29,8 @@ NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
 NEG_VerdictBounceGated    SprintBoard          ValidFailNeverCostsAStrike
 NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
 NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
-NEG_PhantomReapsEventWaiter SprintBoard        NoPhantomReapWhileWaitingOnEvent
-NEG_PhantomHoldUnbounded  SprintBoard          PhantomReapAfterBound
+NEG_PhantomReapStrikesEventWaiter  SprintBoard  NoStrikeForReapWhileWaitingOnEvent
+NEG_ReviewerReapStrikesEventWaiter SprintBoard  NoStrikeForReapWhileWaitingOnEvent
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy

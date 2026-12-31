@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 833,277 distinct | 18 safety invariants + 11 transition-safety properties + 1 liveness property; 7 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_Phantom*.cfg`) that must keep failing |
+| `SprintBoard.tla` | 1,003,727 distinct | 17 safety invariants + 11 transition-safety properties + 1 liveness property; 7 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -27,7 +27,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBui
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
-java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapsEventWaiter.cfg SprintBoard            # EXPECTED to fail (also NEG_PhantomHoldUnbounded)
+java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
 java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
@@ -66,7 +66,7 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 833,277 | 1,090,000 | 1,530,000 |
+  | `MC_SprintBoard` | 1,003,727 | 1,310,000 | 1,530,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -93,7 +93,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 763,548,
+    exists to prevent (~2× the current prune count: SprintBoard 880,612,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -549,39 +549,46 @@ held lease); the bound is raised with it (`models.tsv`).
 The incident chain: a reviewer idled on CI (a declared event-wait) past the
 #1966 worker retainer's 1h grace. The retainer hard-deleted its session (the
 oldest past the 50-per-workspace cap) and the session_index row with it. The
-phantom reap, which had no event-wait consult, then struck the live claim.
-The fix holds a claim whose event-wait is active (declared, younger than
-`EventWaitMax`) in both live-lease reapers, even once its session is gone
-(`phantom_reap.go`, `resume_reconcile.go`, `activeEventWaitSQL`).
+phantom reap then struck the live claim.
 
-- **`PhantomReap(s)`** (new): a live, unlapsed implementer claim whose
-  session is gone is cleared with a strike, outside the suspension freeze and
-  the owner park, unless `PhantomSheltered(s)` holds it.
-- **`ReviewerReap(s)`**: its dead-session leg is now `sessGone[s] /\
-  ~PhantomSheltered(s)` (IC-RW's "a dead session is reaped either way" is
-  narrowed to "once its wait is no longer active").
-- **`PhantomSheltered(s)`**: the active wait (or, with the bound dropped,
-  every declared wait), gated by its own knob `PhantomWaitHold`.
+The primary fix is the retainer's claim shield: it never deletes a session a
+live claim names (design 0082 §12 Q8 condition 2). That is below this model's
+grain: `sessGone` is the environment's verdict, whatever deleted the session.
+The belt is modelled. A claim whose session is definitively gone is NOT held
+(nobody can finish it, and holding it to `EventWaitMax` would stall the story
+for a day). #2727's "a dead session is reaped" rule stands. When the claim's
+wait was still ACTIVE, the reap releases it WITHOUT a strike (reason
+`session_lost_while_waiting`; `phantom_reap.go`, `resume_reconcile.go`).
+
+- **`PhantomReap(s)`** (new): a live, unlapsed implementer claim whose session
+  is gone is reaped (outside the suspension freeze and the owner park); a
+  strike unless `PhantomLossNoStrike /\ WaitActive(s)`.
+- **`ReviewerReap(s)`**: the dead-session reap costs no strike when the
+  reviewer's wait is active (`ReviewerLossNoStrike`).
 
 | Check | Kind | The production property it pins |
 |---|---|---|
-| `NoPhantomReapWhileWaitingOnEvent` | transition property | **IC-PW1** (the incident): while the wait is ACTIVE and the engine is awake, the claim is never struck and never cleared in place (same stage), however gone its session is; the holder's forward write and a reviewer's verdict stay open |
-| `PhantomReapAfterBound` | invariant | **IC-PW2**: a live claim whose session is gone and whose wait is not active (expired or undeclared) stays reapable: `PhantomReap` for an implementer, `ReviewerReap` for a reviewer |
+| `NoStrikeForReapWhileWaitingOnEvent` | transition property | **IC-PW1** (the incident): no step raises `failures` on a row whose event-wait is ACTIVE — a reap of a waiting claim releases it without billing the story |
 
-Born-red, lane-enforced: `NEG_PhantomReapsEventWaiter` (`PhantomWaitHold =
-FALSE`) violates `NoPhantomReapWhileWaitingOnEvent`; `NEG_PhantomHoldUnbounded`
-(`EventWaitBounded = FALSE`) violates `PhantomReapAfterBound`. Removing only
-the `ReviewerReap` shelter also violates `NoPhantomReapWhileWaitingOnEvent`,
-with the incident's reviewer trace (EngineClaim → ToReview → ReviewerClaim →
-DeclareEventWait → RefreshKill → ReviewerReap). State space: 833,277 →
-@@DISTINCT@@ distinct.
+Born-red, lane-enforced: `NEG_PhantomReapStrikesEventWaiter`
+(`PhantomLossNoStrike = FALSE`: EngineClaim → DeclareEventWait → RefreshKill
+→ **PhantomReap** strikes) and its reviewer twin
+`NEG_ReviewerReapStrikesEventWaiter` (`ReviewerLossNoStrike = FALSE`:
+EngineClaim → ToReview → ReviewerClaim → DeclareEventWait → RefreshKill →
+**ReviewerReap** strikes, the incident's exact shape) both violate
+`NoStrikeForReapWhileWaitingOnEvent`.
 
-Scope: the model's `Resume` remains the suspend-edge reap (its scope note);
-the chain check's twin hold is pinned by
-`TestResumeReconcile_ActiveEventWaitHoldsGoneSession_ThenBoundReaps`. The
-retainer's claim shield (design 0082 §12 Q8 condition 2) is below the model's
-grain (`sessGone` is the environment's verdict, whatever deleted the
-session); it is pinned by
+State space: 833,277 → 1,003,727 distinct (the implementer strike counter
+now moves on the phantom reap's struck branch). Runtime with the lane's flags
+(1 worker, `-coverage 1`), measured side by side on the same arm64 host:
+main's model 790 s, this model 946 s (+20%). CI ran main's model in 398 s, so
+the estimate on CI is about 475 s, under the 600 s per-model guard but with
+less headroom.
+
+Scope: the model's `Resume` remains the suspend-edge reap (its scope note).
+The chain check's twin release is pinned by
+`TestResumeReconcile_GoneSessionActiveWait_ReleasedWithoutStrike`, and the
+retainer's shield by
 `TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession`.
 
 ### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
@@ -1355,8 +1362,8 @@ property it pins).
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
 | `NEG_VerdictBounceGated` | `ValidFailNeverCostsAStrike` | SprintBoard: `BounceSlotExempt = FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-2026-12-29 gated bounce and strike-charging reaper | story 1 to done → EngineClaim(2) → ToReview(2) → EngineClaim(3) (the one slot full) → ReviewerClaim(2) → **FailRefused(2)** (the gated bounce, recorded applied=false) → **ReviewerReap(2)**: failures 0 → 1, the row still in_review, no new work | a fail-verdict bounce continues an admitted story (the ruling, `stage.go`'s bounce arm); a refused verdict is never billed to the story (`verdict_refusal.go`; tsk-dual-snorkel-covers) |
-| `NEG_PhantomReapsEventWaiter` | `NoPhantomReapWhileWaitingOnEvent` | SprintBoard: `PhantomWaitHold = FALSE` — the pre-2026-12-30 dead-session reaps (no `wait_on` consult) | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: the waiting claim is cleared with a strike | a worker idling on a declared event-wait is not a ghost (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
-| `NEG_PhantomHoldUnbounded` | `PhantomReapAfterBound` | SprintBoard: `EventWaitBounded = FALSE` — the shelter ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick (the wait expired) → RefreshKill: a ghost claim with an expired wait and no phantom reap enabled | without the bound a dead holder behind a stale declaration would hold its claim forever |
+| `NEG_PhantomReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `PhantomLossNoStrike = FALSE` — the pre-2026-12-30 phantom reap charges a strike for a waiting claim | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: failures 0 → 1 while the wait is active | losing a session while waiting by design is not a failed attempt (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
+| `NEG_ReviewerReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `ReviewerLossNoStrike = FALSE` — the reviewer's dead-session reap charges a strike for a waiting claim | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer: ci_green) → RefreshKill → **ReviewerReap**: failures 0 → 1 | the incident: a reviewer on CI whose session the retainer deleted mid-wait |
 | `NEG_ReviewerEventWaitReaped` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `ReviewerEventWaitHold = FALSE` — the reviewer reap arms ignore a reviewer's event-wait | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer, on its in_review claim: ci_green) → **ReviewerReap**: the idle waiting reviewer's claim is reaped while its wait is active and its session lives | a reviewer waiting on CI is the designed event-wait case (tsk-tonal-sitar-generates: reviewer western-sailboat-scores reaped 300s after its claim clock, +1 strike per replacement up to the cap) |
 | `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the bounce exempt) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
 | `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |

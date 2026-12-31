@@ -1,6 +1,6 @@
 # Worklog: Retention claim shield + the phantom reap's event-wait hold
 
-**Date:** 2026-12-30 (rebased 2026-12-31)
+**Date:** 2026-12-30 (revised 2026-12-31)
 **Session:** tsk-thematic-cathedral-squeals: stop the worker retainer and the phantom reap from striking a claim that idles on CI
 **Status:** Complete
 
@@ -154,3 +154,81 @@ None.
 - `spec/tla/negatives.tsv`
 - `CHANGELOG.md`
 - `worklogs/NNNN_2026-12-30_retention-claim-shield-phantom-event-wait.md`
+
+---
+
+## Revision (2026-12-31): no hold for a gone session, no strike instead
+
+The review bounced the PR. Main had gained #2727 (reviewer event-waits),
+whose model reaps a dead reviewer session "whether or not it waits". The
+orchestrator then decided the design:
+
+- A claim whose session is definitively gone is NOT held to EventWaitMax.
+  Nobody can finish it, so a hold only stalls the story for a day.
+- Part 1, the retention claim shield, is the primary fix. It is unchanged.
+- Part 2 changes. When the phantom reap or the chain check finds a claim
+  whose session is gone while its declared event-wait is still active, it
+  releases the claim and re-queues the story without a strike. The reason
+  is `session_lost_while_waiting`, and the log says "session lost while
+  waiting on <wait_reason>". A gone session without an active wait keeps
+  today's strike.
+
+### Work Completed
+
+- The holds were reverted. `phantom_reap.go` and `resume_reconcile.go` are
+  back to main's scan and write predicates.
+- `eventWaitActiveTx` (`event_wait_hold.go`) reads `activeEventWaitSQL` under
+  the reaper's row lock. `noStrike = answered || waiting` feeds the existing
+  strike-exempt accounting helpers.
+- New reason `ReclaimReasonSessionLostWhileWaiting` (`lease_events.go`). The
+  audit payload carries `waiting_on` and a `detail` field.
+- **SprintBoard model.**
+  - `PhantomReap(s)` reaps a dead-session implementer claim, with a strike
+    unless its wait is active. It is gated by `PhantomLossNoStrike`.
+  - `ReviewerReap`'s dead-session strike carries the same exemption, gated
+    by `ReviewerLossNoStrike`.
+  - New property: `NoStrikeForReapWhileWaitingOnEvent`.
+  - New negatives: `NEG_PhantomReapStrikesEventWaiter` and the reviewer twin
+    `NEG_ReviewerReapStrikesEventWaiter`. `NEG_PhantomReapsEventWaiter` and
+    `NEG_PhantomHoldUnbounded` are removed, since there is no hold to bound.
+- Merged origin/main normally rather than force-pushing a rebase.
+- The worklog was reformatted to the README-LLM template.
+
+### Tests Run
+
+- **PG.** `go test -tags integration ./pkg/board/ ./pkg/workflows/` passed,
+  and so did `./api/internal/app/ -run Integration`.
+  - New tests:
+    - `TestPhantomReap_GoneSessionActiveWait_ReleasedWithoutStrike` (also
+      checks that the story re-queues to backlog)
+    - `TestPhantomReap_GoneSessionExpiredWait_Strikes`
+    - `TestPhantomReap_GoneSessionNoWait_Strikes`
+    - `TestPhantomReap_GoneSessionUndeclaredWait_Strikes`
+    - `TestReapers_GoneSessionActiveWait_ReleasedOnceWithoutStrike`
+    - `TestResumeReconcile_GoneSessionActiveWait_ReleasedWithoutStrike`
+    - `TestReviewerEventWait_GoneSession_ReleasedWithoutStrike` (the
+      incident's reviewer shape)
+  - With `noStrike` reduced to `answered`, the four release tests are red.
+- **TLC.** `MC_SprintBoard` is clean at 1,003,727 distinct states. The
+  pruned count is 880,612, within the 1,530,000 allowance.
+  - Both new negatives fail on `NoStrikeForReapWhileWaitingOnEvent`.
+    `NEG_ReviewerEventWaitReaped` and `NEG_EventWaitNoHold` still fail as
+    pinned.
+- **Runtime.** These are the lane's exact flags (1 worker, `-coverage 1`),
+  run side by side on this arm64 host: main's model 790 s, this model
+  946 s.
+  - Both exceed the local 600 s guard, and main's does too.
+  - CI ran main's model in 398 s, so the estimate on CI is about 475 s.
+  - The per-model budget story tsk-swarthy-cyclone-verifies may not have
+    merged yet.
+
+### Files Modified (revision)
+
+- `pkg/board/phantom_reap.go`, `pkg/board/resume_reconcile.go`,
+  `pkg/board/event_wait_hold.go`, `pkg/board/lease_events.go`
+- `pkg/board/phantom_event_wait_integration_test.go`
+- `spec/tla/SprintBoard.tla`, `spec/tla/MC_SprintBoard.cfg`, every
+  SprintBoard `NEG_*.cfg`, `spec/tla/NEG_PhantomReapStrikesEventWaiter.cfg`
+  (new), `spec/tla/NEG_ReviewerReapStrikesEventWaiter.cfg` (new),
+  `spec/tla/models.tsv`, `spec/tla/negatives.tsv`, `spec/tla/README.md`
+- `CHANGELOG.md`, `design/0082_2026-12-29_board-admission-hierarchy.md`

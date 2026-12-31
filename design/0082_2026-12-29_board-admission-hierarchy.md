@@ -1759,8 +1759,9 @@ earlier cross-reference (§13) still points at the same item.
       the signal (`WorkerSessionRow.ClaimReferenced`) and the pre-delete re-verification
       (`IsWorkerSession`) refuses it too. A shielded session still counts toward the cap. Pinned
       by `TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession` (PG, 55 sessions
-      past a cap of 50). The same change makes the phantom reap and the chain check hold an
-      active declared event-wait even once its session is gone, bounded by EventWaitMax;
+      past a cap of 50). As a second safety net, the phantom reap and the chain check release a
+      claim whose session is gone while its declared event-wait is still active (younger than
+      EventWaitMax) without a strike (`session_lost_while_waiting`), and re-queue the story;
 
    3. a per-workspace `parked_sessions` gauge, plus an optional soft bound of 2 × WorkerCap claim
       rows on pi workspaces.
