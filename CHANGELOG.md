@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Workspace status lists secrets entries the pod skipped** (#2759 item 4,
+- **Workspace status lists secrets entries the pod skipped** (#2759 item 3,
   `tsk-crystal-bloom-refrains`). agentd's materializer skipped an entry it
   could not apply (for example, an MCP server name outside the shared
   charset), and the skip was logged only in the pod's init container. Now

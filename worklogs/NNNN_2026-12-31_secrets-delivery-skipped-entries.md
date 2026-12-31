@@ -1,4 +1,4 @@
-# Worklog: per-entry materialize skip reasons on the Workspace secretsDelivery status (#2759 item 4)
+# Worklog: per-entry materialize skip reasons on the Workspace secretsDelivery status (#2759 item 3)
 
 Story `tsk-crystal-bloom-refrains`, the follow-up to PR #2765. Refs #2759.
 

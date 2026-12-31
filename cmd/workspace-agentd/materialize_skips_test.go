@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 )
@@ -132,4 +133,44 @@ func TestMaterializeSkips_AbsentOrCorruptMarkerIsNoEvidence(t *testing.T) {
 	bad := filepath.Join(dir, "bad")
 	require.NoError(t, os.WriteFile(bad, []byte("{not json"), 0o600))
 	assert.Nil(t, readMaterializeSkips(bad))
+}
+
+// TestApplyBatch_RecordsMaterializeSkips: the reload path
+// (applySecretsBatch — the resync pull's pipeline) records the skip set
+// where healthz reads it, and a later clean apply clears it.
+func TestApplyBatch_RecordsMaterializeSkips(t *testing.T) {
+	dir := t.TempDir()
+	agentCfgPath := filepath.Join(dir, "agent-config.json")
+	cfg := materializeConfig{
+		secretsBaseDir:  filepath.Join(dir, "secrets"),
+		sshDir:          filepath.Join(dir, ".ssh"),
+		agentConfigPath: agentCfgPath,
+		secretsEnvPath:  filepath.Join(dir, "env"),
+		gitCredsPath:    filepath.Join(dir, ".git-credentials"),
+		home:            dir,
+	}
+	deps := applySecretsDeps{OpencodePassword: "test-pw", AgentConfigWriter: opencode.NewConfigWriter(agentCfgPath)}
+	apply := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/apply-batch", strings.NewReader(body))
+		req.Header.Set("Authorization", "Basic "+basicAuth("test-pw"))
+		rec := httptest.NewRecorder()
+		applyBatchHandler(cfg, deps)(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	}
+	marker := materializeSkipsPath(cfg.secretsEnvPath)
+
+	apply(`[{"type":"mcp-server","name":"LiteLLM","metadata":{"transport":"http","url":"https://mcp.example.com"},"plaintext":"{}"},` +
+		`{"type":"env-secret","name":"db","metadata":{"var_name":"DB"},"plaintext":"v1"}]`)
+	skips := readMaterializeSkips(marker)
+	require.Len(t, skips, 1, "the reload apply records the skipped entry")
+	assert.Equal(t, "mcp-server", skips[0].Type)
+	assert.Equal(t, "LiteLLM", skips[0].Name)
+	assert.Equal(t, "skipped", skips[0].Outcome)
+	assert.Contains(t, skips[0].Reason, "lowercase")
+
+	apply(`[{"type":"mcp-server","name":"litellm","metadata":{"transport":"http","url":"https://mcp.example.com"},"plaintext":"{}"}]`)
+	assert.Nil(t, readMaterializeSkips(marker), "a clean apply clears the record")
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr))
 }
