@@ -42,6 +42,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -120,7 +121,12 @@ func (r *boardWakeRestorer) recoverNudge(ctx context.Context, what string, sende
 		// incident's unexplained verdict. The engine's reclaim (the
 		// re-arm) carries this verbatim on the audit row.
 		remediation := "the session is indexed-but-not-running (RESTORED — PVC-persisted metadata, no attested live process): resume the workspace (restore-from-PVC) and re-send, or re-arm the claim"
-		if suspended {
+		var miss *boardSessionRefMissError
+		if errors.As(err, &miss) {
+			// A registry miss is not a restored session: no session_index
+			// row (absent or tombstoned) means there is nothing to resume.
+			remediation = "the session is not in the session index (absent or deleted — nothing to resume): re-arm the claim"
+		} else if suspended {
 			// Suspended but no activator wired (the degraded posture):
 			// still loud, still truthful about what was attempted.
 			remediation = "the workspace is suspended and no resume seam is wired: resume the workspace manually or re-arm the claim"
