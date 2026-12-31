@@ -1,4 +1,4 @@
--- 000074_presence_harness_generation — the harness generation on the
+-- 000076_presence_harness_generation — the harness generation on the
 -- presence channel (tsk-olive-drifter-verifies): the chain reconcile's
 -- same-generation liveness leg (pkg/board/resume_reconcile.go).
 --

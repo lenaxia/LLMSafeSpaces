@@ -307,7 +307,7 @@ the whole chain:
   presence row published under the harness generation (one run of the
   supervised opencode/pi child) that is still the workspace's live channel
   generation, when that generation started at or before the claim mint
-  (migration `000074`). This is how an idle agentd-spawned worker with no
+  (migration `000076`). This is how an idle agentd-spawned worker with no
   declared wait survives: such workers are never in the wsstate ACTIVE set.
   The model's `sessGone` already reads as "the process that hosted the claim
   is gone". In production that is a generation change, which this leg treats
