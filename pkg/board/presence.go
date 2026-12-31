@@ -104,6 +104,7 @@ const (
 	presenceReadBatchSize         = 512
 	presenceSessionIDMaxLen       = 128
 	presenceAgentdInstanceMaxLen  = 256
+	presenceGenerationMaxLen      = 256
 )
 
 // ErrPresenceBatchTooLarge refuses an oversized publication (the
@@ -139,6 +140,20 @@ type PresenceRowIn struct {
 type PresenceChannelIn struct {
 	AgentdInstance    string `json:"agentdInstance"`
 	SessionsPublished int    `json:"sessionsPublished"`
+	// HarnessGeneration identifies the supervised harness child run
+	// (opencode/pi) this publisher is attached to — opaque, new on every
+	// child respawn or container restart, UNCHANGED across a sidecar-only
+	// restart (migration 000074). Stamped on every session row this
+	// publication lands and on the channel row; the chain reconcile's
+	// same-generation leg (resume_reconcile.go) matches a row's
+	// generation to the channel's CURRENT one. Empty = an older publisher
+	// or no generation observed yet: the columns land NULL (no evidence,
+	// never life).
+	HarnessGeneration string `json:"harnessGeneration,omitempty"`
+	// HarnessGenerationUptimeSeconds is the generation's age at
+	// publication; the store renders its start instant in ITS clock
+	// (write time minus age — the one-clock rule published_at follows).
+	HarnessGenerationUptimeSeconds *int64 `json:"harnessGenerationUptimeSeconds,omitempty"`
 }
 
 // PresenceRow is one stored row with the read model's derivations.
@@ -261,6 +276,14 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 		return ErrPresenceBatchTooLarge
 	}
 	now := time.Now().UTC()
+	if channel.HarnessGenerationUptimeSeconds != nil && *channel.HarnessGenerationUptimeSeconds < 0 {
+		return fmt.Errorf("%w: channel harnessGenerationUptimeSeconds negative", ErrPresenceWireDrift)
+	}
+	generation := nullableStr(truncStr(channel.HarnessGeneration, presenceGenerationMaxLen))
+	var generationStartedAt any
+	if channel.HarnessGenerationUptimeSeconds != nil && generation != nil {
+		generationStartedAt = now.Add(-time.Duration(*channel.HarnessGenerationUptimeSeconds) * time.Second)
+	}
 	for _, r := range rows {
 		if err := validatePresenceRow(r); err != nil {
 			// The refusal keeps its text and gains the wire-drift
@@ -277,8 +300,8 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO session_presence
 				(session_id, workspace_id, state, state_since, turn_started_at, last_frame_at,
-				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at, harness_generation)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (session_id) DO UPDATE SET
 				workspace_id = EXCLUDED.workspace_id,
 				state = EXCLUDED.state,
@@ -290,22 +313,35 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 				ask_episodes = EXCLUDED.ask_episodes,
 				harness = EXCLUDED.harness,
 				agentd_instance = EXCLUDED.agentd_instance,
-				published_at = EXCLUDED.published_at`,
+				published_at = EXCLUDED.published_at,
+				harness_generation = EXCLUDED.harness_generation`,
 			r.SessionID, workspaceID, r.State, r.StateSince.UTC(), nullableTime(r.TurnStartedAt),
 			nullableTime(r.LastFrameAt), r.ReactionSeq, r.TurnSeq, r.AskEpisodes, r.Harness,
-			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now); err != nil {
+			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now, generation); err != nil {
 			return err
 		}
 	}
 	instance := truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published,
+			harness_generation, harness_generation_started_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (workspace_id) DO UPDATE SET
 			last_beat_at = EXCLUDED.last_beat_at,
 			agentd_instance = EXCLUDED.agentd_instance,
-			sessions_published = EXCLUDED.sessions_published`,
-		workspaceID, now, instance, len(rows)); err != nil {
+			sessions_published = EXCLUDED.sessions_published,
+			harness_generation = EXCLUDED.harness_generation,
+			-- The start instant is fixed per generation: keep the FIRST
+			-- rendering for the same generation (each beat re-derives it
+			-- from a whole-second age plus transport latency, so a later
+			-- rendering only drifts later).
+			harness_generation_started_at = CASE
+				WHEN presence_channels.harness_generation IS NOT DISTINCT FROM EXCLUDED.harness_generation
+				     AND presence_channels.harness_generation_started_at IS NOT NULL
+				     AND EXCLUDED.harness_generation_started_at IS NOT NULL
+				THEN LEAST(presence_channels.harness_generation_started_at, EXCLUDED.harness_generation_started_at)
+				ELSE EXCLUDED.harness_generation_started_at END`,
+		workspaceID, now, instance, len(rows), generation, generationStartedAt); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -316,6 +352,13 @@ func nullableTime(t *time.Time) any {
 		return nil
 	}
 	return t.UTC()
+}
+
+func nullableStr(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 func truncStr(v string, max int) string {
