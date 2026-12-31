@@ -27,8 +27,6 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone, NEG_ReapWithoutTombstone
-java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
-java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
 java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
 java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoardRequeue.cfg SprintBoard                  # the requeue liveness leg
@@ -1802,8 +1800,10 @@ schedules TLC explores. The per-pass cap is `ProbeBudget`, and a row not
 reached takes the `budget = 0` arm: no probe, miss pinned at `Threshold`.
 The probes of one pass run in parallel, but the pass goroutine applies their
 verdicts one at a time, which is the same sequence of `Process` steps. The
-model therefore stays as it is: `MC_SessionIndexReconcile` explores the same
-368,784 states and the four NEGs fail as before. The per-row pass streak and
+model therefore did not change for S3: `MC_SessionIndexReconcile` explored
+the same 368,784 states and the four NEGs failed as before (ID1's
+tombstoning reap later brought it to 357,732 states and added
+`NEG_ReapWithoutTombstone`, the fifth NEG). The per-row pass streak and
 the `reap_deferred_overdue` alert after K = 10 undecided passes are
 observability. They change no verdict and are not modeled.
 ## RequeueFairness.tla — the fail-verdict requeue's ordering, both directions

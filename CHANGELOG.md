@@ -80,8 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
     `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
     grows while `reaped` stays flat).
-  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
-    NEGs stay red.
+  - S3 left `MC_SessionIndexReconcile` unchanged (369,044 states at the
+    time, four NEGs red); ID1 above later brought it to 357,732 states and
+    a fifth NEG.
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
