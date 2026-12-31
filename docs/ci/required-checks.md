@@ -48,6 +48,35 @@ Why the advisory jobs aren't gated:
 - `sdk-canary` is `continue-on-error` until its workspace scenarios are
   fixed. When it's made blocking, add it to CI's `required.needs`.
 
+## The ruleset
+
+`docs/ci/merge-queue-ruleset.json` is the exact ruleset payload.
+`required_checks_test.go` pins its required contexts to the table. It's a separate ruleset
+from "Main Branch Protection" (deletion + non-fast-forward, no bypass), so
+the one bypass below doesn't weaken those two rules. An admin applies it
+in one step:
+
+```sh
+gh api -X POST repos/lenaxia/LLMSafeSpaces/rulesets --input docs/ci/merge-queue-ruleset.json
+```
+
+- **Bypass: GitHub Actions (integration 15368), mode `always`.**
+  `worklog-renumber.yml` pushes its numbering commit straight to `main`
+  with `GITHUB_TOKEN`, and required status checks and the merge queue
+  reject direct pushes. No other workflow pushes to `main`: releases push
+  tags only, and the version bumps open PRs. If GitHub refuses the
+  Actions app as a bypass actor, drop that entry. The renumber push then
+  has to move to an App installation token, with that App as the bypass
+  actor.
+- **Required checks** are pinned to `integration_id` 15368 so that no
+  other app can post a same-named status.
+- **Pull request rule**: one approval (the AI review's APPROVED verdict),
+  stale approvals dismissed on push, and squash as the only merge method.
+- **Merge queue**: `SQUASH`, `ALLGREEN` (every entry's group must pass),
+  up to 5 groups building at once, 1–5 PRs per merge (5 min wait), and a
+  360 min check timeout. CI's wall-clock time under runner contention is
+  measured in hours.
+
 ## What a merge group run does
 
 - **Publishing never happens.** In CI, every image push, login, digest

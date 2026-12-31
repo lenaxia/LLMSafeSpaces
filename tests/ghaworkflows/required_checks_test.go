@@ -14,6 +14,7 @@ package ghaworkflows
 // an admin copies into the ruleset, so it is parsed here, not duplicated.
 
 import (
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -271,6 +272,65 @@ func TestRequiredChecks_MergeGroupNeverPublishes(t *testing.T) {
 				t.Errorf("%s:%d: `github.event_name != 'pull_request'` is true on merge_group; add `&& github.event_name != 'merge_group'`:\n%s", row.file, i+1, line)
 			}
 		}
+	}
+}
+
+// TestRequiredChecks_RulesetMatchesDoc: docs/ci/merge-queue-ruleset.json is
+// the payload an admin POSTs to create the ruleset. Its required contexts
+// must be exactly the doc's required checks, each pinned to the GitHub
+// Actions app (15368) so no other app can satisfy one, and the queue must
+// squash-merge.
+func TestRequiredChecks_RulesetMatchesDoc(t *testing.T) {
+	var rs struct {
+		Rules []struct {
+			Type       string `json:"type"`
+			Parameters struct {
+				MergeMethod          string   `json:"merge_method"`
+				AllowedMergeMethods  []string `json:"allowed_merge_methods"`
+				RequiredStatusChecks []struct {
+					Context       string `json:"context"`
+					IntegrationID int    `json:"integration_id"`
+				} `json:"required_status_checks"`
+			} `json:"parameters"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(repoRoot(t), "docs/ci/merge-queue-ruleset.json"))), &rs); err != nil {
+		t.Fatalf("parse ruleset: %v", err)
+	}
+	var want, got []string
+	for _, row := range parseRequiredChecks(t) {
+		want = append(want, row.check)
+	}
+	seen := map[string]bool{}
+	for _, r := range rs.Rules {
+		seen[r.Type] = true
+		switch r.Type {
+		case "required_status_checks":
+			for _, c := range r.Parameters.RequiredStatusChecks {
+				if c.IntegrationID != 15368 {
+					t.Errorf("required check %q must be pinned to the GitHub Actions app (integration_id 15368), got %d", c.Context, c.IntegrationID)
+				}
+				got = append(got, c.Context)
+			}
+		case "merge_queue":
+			if r.Parameters.MergeMethod != "SQUASH" {
+				t.Errorf("merge_queue.merge_method = %q, want SQUASH", r.Parameters.MergeMethod)
+			}
+		case "pull_request":
+			if len(r.Parameters.AllowedMergeMethods) != 1 || r.Parameters.AllowedMergeMethods[0] != "squash" {
+				t.Errorf("pull_request.allowed_merge_methods = %v, want [squash]", r.Parameters.AllowedMergeMethods)
+			}
+		}
+	}
+	for _, typ := range []string{"pull_request", "required_status_checks", "merge_queue"} {
+		if !seen[typ] {
+			t.Errorf("ruleset is missing the %s rule", typ)
+		}
+	}
+	sort.Strings(want)
+	sort.Strings(got)
+	if strings.Join(want, "\n") != strings.Join(got, "\n") {
+		t.Fatalf("ruleset required contexts %q != %s required checks %q", got, requiredChecksDoc, want)
 	}
 }
 
