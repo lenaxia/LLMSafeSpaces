@@ -31,6 +31,12 @@ package main
 //   - USER ABORTS never resume: on pi the abort marker is DURABLE (the
 //     assistant entry's stopReason "aborted"), so the rule needs no
 //     event ledger — the classifier reads it off the tail;
+//   - USER STOPS that never became an abort never resume either
+//     (tsk-spatial-coach-picnics): a Stop that raced an admission
+//     leaves no marker, so the authority's stop memory
+//     (sessionstate.UserStopHold — a latched stop, or any user Stop
+//     inside the post-Stop window) gates the scan and the fire, the
+//     same hold the opencode supervisor checks;
 //   - the SUCCESS ledger stamps only successful prompts; the FAILURE
 //     arm carries its own ledger (#2045 R4's twin, scan-cadence
 //     shaped): a failed prompt backs off one full ResumeCooldown (the
@@ -132,6 +138,11 @@ type piTurnResumeSupervisor struct {
 	watch *admissionWatch
 	// now is the clock seam (tests).
 	now func() time.Time
+	// userStopHold reports whether a user's Stop holds auto-resume off
+	// for the session (the authority's UserStopHold — a latched stop or
+	// a stop inside the post-Stop window; tsk-spatial-coach-picnics).
+	// Nil = no authority wired (no stop memory).
+	userStopHold func(sessionID string) bool
 
 	// scanMu serializes passes (the boot leg vs the cadence leg).
 	scanMu sync.Mutex
@@ -201,8 +212,9 @@ func newPiTurnResumeSupervisor(seam *piAuthoritySeam, bridgePassword string) *pi
 // sidecar's arming site (sidecar_mode.go) beside the opencode legs —
 // this function starts unconditionally so tests drive the legs
 // directly.
-func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string) *piTurnResumeSupervisor {
+func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string, userStopHold func(sessionID string) bool) *piTurnResumeSupervisor {
 	sup := newPiTurnResumeSupervisor(seam, bridgePassword)
+	sup.userStopHold = userStopHold
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -279,6 +291,14 @@ func (s *piTurnResumeSupervisor) Scan(ctx context.Context) bool {
 			// become fresh via a new file write, and any write moves
 			// the mtime — the gate re-reads exactly then, never on
 			// the cadence.
+			interrupted = false
+		}
+		if interrupted && s.userStopHold != nil && s.userStopHold(f.ID) {
+			// The user stopped this session (a latched stop, or a stop
+			// inside the post-Stop window): never resume. The tail the
+			// user stopped is settled for good — memoed clean at this
+			// mtime, so only a new write (a new turn) re-classifies it,
+			// and the window's end cannot resurrect the stopped turn.
 			interrupted = false
 		}
 		s.noteMemo(f.ID, piTurnTailMemo{kind: tail.Kind, interrupted: interrupted, modifiedAt: f.ModifiedAt})
@@ -391,6 +411,9 @@ func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Con
 // short, bounded check before firing; never drops the resume on a
 // failed check.
 func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
+	if s.userStopHold != nil && s.userStopHold(sessionID) {
+		return // a user Stop holds resume off (logged once by the hold)
+	}
 	s.awaitRuntimeCredentialReadiness(ctx)
 	now := s.now()
 	s.mu.Lock()
@@ -407,8 +430,12 @@ func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	promptCtx, cancel := context.WithTimeout(ctx, piTurnResumePromptBudget)
 	defer cancel()
 	// Fire-time re-check: a turn that started since the scan's gate
-	// must not be double-prompted.
+	// must not be double-prompted, and a Stop that landed during the
+	// credential wait still wins.
 	if live, err := s.status.GetSessionStatuses(promptCtx); err == nil && sessionStatusSaysBusy(live[sessionID]) {
+		return
+	}
+	if s.userStopHold != nil && s.userStopHold(sessionID) {
 		return
 	}
 	if s.seam.bootstrapFeed != nil {
