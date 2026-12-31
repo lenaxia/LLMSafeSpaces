@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -187,7 +188,7 @@ func runSidecarCommand(_ []string) int {
 	// the bounded /api/info body-read once the supervisor's child
 	// answers; the latch feeds this client and every later seam
 	// construction). See server_generation.go.
-	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
 
 	// #2534 follow-up: the sidecar twin of main.go's boot credential
 	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a
@@ -274,8 +275,13 @@ func runSidecarCommand(_ []string) int {
 		// supervisor detects the interrupted turn from the durable
 		// session tail and fires the same bounded re-prompt. Same
 		// kill-switch, same bounds (turn_resume_pi.go).
+		// tsk-spatial-coach-picnics: a user Stop holds the resume off.
+		var stopHold func(string) bool
+		if sidecarAuthority != nil {
+			stopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "pi") }
+		}
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
+			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)
 		}
 		// The release-on-archive wiring (pi_fleet_release.go — the
 		// idle-child attach leak fix): the archived set's arrival at
@@ -305,6 +311,7 @@ func runSidecarCommand(_ []string) int {
 			sup := newTurnResumeSupervisor(client)
 			if sidecarAuthority != nil {
 				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+				sup.userStopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "opencode") }
 			}
 			deps.sseTracker.onTurnEvent = sup.Observe
 		}
@@ -390,6 +397,7 @@ func runSidecarCommand(_ []string) int {
 				deps.healthCache.noteAgentGeneration()
 			}
 		}, deps.restartLog, supervisorStatusPollInterval)
+	startSidecarBoardPressureReporter(bgCtx, &bgWg, newControlClient(ControlSocketAddr()))
 	maybeStartRelayInjector(rootCtx, bgCtx, &bgWg, deps)
 
 	adminSrv, userSrv, srvErr := wireHTTPServers(bgCtx, &bgWg, deps)
@@ -404,6 +412,22 @@ func runSidecarCommand(_ []string) int {
 	runShutdown(adminSrv, userSrv, bgCancel, &bgWg, nil)
 	log.Info("sidecar agentd shutdown complete")
 	return 0
+}
+
+// startSidecarBoardPressureReporter is the sidecar twin of main.go's
+// #1747 resource-pressure reporter (2026-12-28 sidecar cgroup fix:
+// pre-fix the sidecar started none — runSidecarCommand returns before
+// main.go's goroutine — so the board received no samples and read the
+// workspace as unpressured). Its memory source is the WORKSPACE
+// container's cgroup via the control socket (memory_source.go); the
+// sidecar's own cgroup is the wrong container.
+func startSidecarBoardPressureReporter(ctx context.Context, wg *sync.WaitGroup, cc *controlClient) {
+	src := controlSocketMemoryReading(ctx, cc.Metrics, meminfoUsage)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		boardPressureLoopFrom(ctx, slog.New(slog.NewJSONHandler(os.Stderr, nil)), 30*time.Second, src)
+	}()
 }
 
 // buildSidecarDeps assembles the sidecar's serverDeps. The control
@@ -547,6 +571,7 @@ func (o *socketOps) vitals(agentAddr string) *socketVitalsGatherer {
 // sidecar's own cgroup is the wrong container (0050 finding).
 func (o *socketOps) pressureMonitor() *memoryPressureMonitor {
 	m := newMemoryPressureMonitor()
+	m.sourceLabel = memorySourceControlSocket
 	m.readCurrent = o.memCurrent
 	m.readMax = o.memMax
 	return m

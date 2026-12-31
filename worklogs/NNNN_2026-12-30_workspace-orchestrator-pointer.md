@@ -14,7 +14,7 @@ orchestrator".
 ## Decisions
 
 1. **The pointer lives on the workspace row** (`workspaces.orchestrator_session_id`,
-   migration 000074). A column holds one value, so "at most one" is
+   migration 000077). A column holds one value, so "at most one" is
    structural. Every move is a compare-and-set. Values: `NULL` = a legacy
    workspace that hasn't been backfilled yet; `'pending'` = being
    provisioned (the column default, so it applies only to new rows); otherwise
