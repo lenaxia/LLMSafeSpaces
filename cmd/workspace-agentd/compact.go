@@ -226,7 +226,7 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 			}
 		}
 		if providerID == "" && !listed {
-			return "", fmt.Errorf("session %s has no current model — pass model explicitly", emitID(sessionID))
+			return "", fmt.Errorf("session %s has no current model — pass model explicitly", emitID(ctx, sessionID))
 		}
 	}
 
@@ -311,7 +311,7 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 func compactSessionPi(ctx context.Context, client agent.SeamClient, target, callerRef, model string) (string, error) {
 	if model != "" {
 		return "", fmt.Errorf("pi: compaction always uses the session's current model — the model override is not a pi concept; omit model (session %s)",
-			emitID(callerRef))
+			emitID(ctx, callerRef))
 	}
 	busy, err := client.GetSessionStatuses(ctx)
 	if err != nil {

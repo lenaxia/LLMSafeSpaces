@@ -291,7 +291,7 @@ func TestIntegrationSessionWarm_UserCreatedSessionConvergesAtFirstObservation(t 
 		return store.shortIDFor(harnessID) != ""
 	}, 10*time.Second, 20*time.Millisecond, "the next pull never resolved the minted phrase")
 
-	phrase := emitSessionID(harnessID)
+	phrase := emitSessionID(context.Background(), harnessID)
 	require.True(t, shortid.IsShortIDForm(phrase),
 		"the converged session resolves to a 3-word phrase, got %q", phrase)
 

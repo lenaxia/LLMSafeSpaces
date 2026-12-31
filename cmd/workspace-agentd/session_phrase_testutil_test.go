@@ -49,15 +49,6 @@ func putPhrases(t *testing.T, store *sessionShortIDStore, harnessIDs ...string) 
 	}
 }
 
-// phrasesOf maps harness ids to their test phrases.
-func phrasesOf(ids ...string) []string {
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = testPhrase(id)
-	}
-	return out
-}
-
 // withPhraseReplica installs a fresh replica in which every session the
 // fake has born — and every one it births later — is known under its
 // testPhrase (the registered-workspace steady state).

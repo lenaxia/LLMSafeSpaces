@@ -97,7 +97,7 @@ func mcpRenameSession(ctx context.Context, password, sessionID, title string) (s
 		"status": "renamed",
 		"title":  title,
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
@@ -610,7 +610,7 @@ func mcpCreateSession(ctx context.Context, password, prompt, title string, subsc
 		"prompt_status": "delivering_in_background",
 	}
 	if shortID == "" {
-		shortID = emitSessionID(sessionID)
+		shortID = emitSessionID(ctx, sessionID)
 	}
 	if shortID != "" {
 		result["session_id"] = shortID
@@ -752,7 +752,7 @@ func mcpSessionArchive(ctx context.Context, password, sessionID string, archived
 		"status":              status,
 		"archived_visibility": visibility,
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
@@ -810,7 +810,7 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 	res := map[string]string{
 		"status": "deleted",
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
@@ -1466,7 +1466,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			continue
 		}
 		m := sessionMeta{
-			ID:    emitSessionID(s.ID),
+			ID:    emitSessionID(ctx, s.ID),
 			Title: s.Title,
 			Agent: s.Agent,
 			// The lane-6 table (session_status_vocab.go): the ONE
@@ -1518,15 +1518,13 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		metas = append(metas, m)
 	}
 	if scope != "" && len(metas) == 0 {
-		// The scope id failed to match ANY live session — the #1663
-		// near-miss clause rides along (ids are already in hand; no
-		// extra fetch). The echoed id is caller-facing (phrase when
-		// the replica knows it — #1816 emission closure).
-		ids := make([]string, 0, len(sessions))
-		for _, s := range sessions {
-			ids = append(ids, s.ID)
-		}
-		return "", fmt.Errorf("session %s not found%s", emitID(scope), suggestSessionID(scope, ids))
+		// The scope failed to match ANY live session — the #1663
+		// near-miss clause rides along (the rows are already in hand;
+		// no extra fetch), ranked by the shared phrase/alias ranker:
+		// caller refs are phrases now (full ids are retired), which an
+		// id-only edit distance never matches. The echoed ref is
+		// caller-facing (phrase when the replica knows it).
+		return "", fmt.Errorf("session %s not found%s", emitID(ctx, scope), suggestRefClauseFrom(scope, sessions))
 	}
 
 	version := ""
@@ -1592,7 +1590,7 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 	res := map[string]string{
 		"status": status,
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		res["session_id"] = id
 	}
 	if status == "scheduled" {
@@ -1631,7 +1629,7 @@ func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (str
 		// the refusal text.
 		shown := make([]string, 0, len(busyIDs))
 		for _, id := range busyIDs {
-			shown = append(shown, emitID(id))
+			shown = append(shown, emitID(ctx, id))
 		}
 		return "", fmt.Errorf("multiple sessions are busy (%s) — pass session_id explicitly", strings.Join(shown, ", "))
 	}
@@ -1871,14 +1869,14 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 	for _, id := range []string{sessionID, origin} {
 		exists, err := client.SessionExists(ctx, id)
 		if err != nil {
-			return "", fmt.Errorf("failed to resolve session %s: %w", emitID(id), err)
+			return "", fmt.Errorf("failed to resolve session %s: %w", emitID(ctx, id), err)
 		}
 		if !exists {
 			// #1816: the visible id is caller-facing (phrase when
 			// known); the suggest clause still RANKS on the canonical
 			// id (#1806 f8 discipline).
 			return "", fmt.Errorf("session %s not found in this workspace (IDs from session_list)%s",
-				emitID(id), sessionSuggestClause(ctx, client, id))
+				emitID(ctx, id), sessionSuggestClause(ctx, client, id))
 		}
 	}
 
@@ -1892,7 +1890,7 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 	// caller's only addressable form. Validation above stays canonical;
 	// a phrase-valued fromSession remains a valid reply address
 	// (resolveSessionRef accepts short ids).
-	composed, err := agentmessage.Compose(message, agentmessage.Origin{FromSession: emitID(origin), Mode: mode})
+	composed, err := agentmessage.Compose(message, agentmessage.Origin{FromSession: emitID(ctx, origin), Mode: mode})
 	if err != nil {
 		return "", fmt.Errorf("failed to stamp message origin: %w", err)
 	}
@@ -1922,7 +1920,7 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		// text — phrases when the replica knows them (parity with the
 		// session_id/origin fields emitted below), never raw harness
 		// ids on the warm path.
-		warn := "session_id carried a duplicated-argument fragment (emission slip): recovered target " + emitID(sessionID) +
+		warn := "session_id carried a duplicated-argument fragment (emission slip): recovered target " + emitID(ctx, sessionID) +
 			" from the leading id and delivered there — re-check the ID you pass (session_list / session_metadata)."
 		// r2 f1: the mismatch verdict compares CANONICAL-to-CANONICAL —
 		// a fragment whose embedded origin (any id space: phrase or
@@ -1937,7 +1935,7 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 			}
 		}
 		if embeddedCanonical != origin {
-			warn += " The fragment's embedded origin " + emitID(embeddedOrigin) + " differs from the resolved origin " + emitID(origin) + " — treated as cosmetic (the embedded copy is not trusted; the resolved origin wins attribution)."
+			warn += " The fragment's embedded origin " + emitID(ctx, embeddedOrigin) + " differs from the resolved origin " + emitID(ctx, origin) + " — treated as cosmetic (the embedded copy is not trusted; the resolved origin wins attribution)."
 		}
 		warnParts = append(warnParts, warn)
 	}
@@ -1988,10 +1986,10 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		"status":      status,
 		"origin_mode": mode,
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		result["session_id"] = id
 	}
-	if id := emitSessionID(origin); id != "" {
+	if id := emitSessionID(ctx, origin); id != "" {
 		result["origin"] = id
 	}
 	if len(warnParts) > 0 {
@@ -2063,11 +2061,11 @@ func resolveSubscriptionCaller(ctx context.Context, password, injectedSession st
 	client := seamClientWithPassword(password)
 	exists, err := client.SessionExists(ctx, resolved)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve caller session %s: %w", emitID(resolved), err)
+		return "", fmt.Errorf("failed to resolve caller session %s: %w", emitID(ctx, resolved), err)
 	}
 	if !exists {
 		return "", fmt.Errorf("caller session %s not found in this workspace%s",
-			emitID(resolved), sessionSuggestClause(ctx, client, resolved))
+			emitID(ctx, resolved), sessionSuggestClause(ctx, client, resolved))
 	}
 	return resolved, nil
 }
@@ -2124,7 +2122,7 @@ func subscriptionEventsFromTopics(topics []string, broadcaster string) ([]string
 		seg := strings.TrimSpace(parts[1])
 		if seg != "*" {
 			if resolved := canonicalNotifyDestination(seg); resolved != broadcaster && seg != broadcaster {
-				return nil, fmt.Errorf("topic %q addresses a different session than %s", raw, emitID(broadcaster))
+				return nil, fmt.Errorf("topic %q addresses a different session than %s", raw, replicaPhraseOrLabel(broadcaster))
 			}
 		}
 		switch parts[2] {
@@ -2159,13 +2157,13 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 	}
 	exists, err := client.SessionExists(ctx, target)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve session %s: %w", emitID(target), err)
+		return "", fmt.Errorf("failed to resolve session %s: %w", emitID(ctx, target), err)
 	}
 	if !exists {
 		// #1663: a not-found id gets the near-miss did-you-mean clause;
 		// suggest-only, never an auto-correct.
 		return "", fmt.Errorf("session %s not found in this workspace (IDs from session_list)%s",
-			emitID(target), sessionSuggestClause(ctx, client, target))
+			emitID(ctx, target), sessionSuggestClause(ctx, client, target))
 	}
 	// The design 0072 topics alias: validate against the RESOLVED
 	// broadcaster (any id spelling the caller used), then union into
@@ -2193,11 +2191,11 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 	}
 	if parents[target] != "" {
 		return "", fmt.Errorf("%w: broadcaster %s is a subtask (its parent receives its result synchronously through the task tool)",
-			errNotifySubtaskSide, emitID(target))
+			errNotifySubtaskSide, emitID(ctx, target))
 	}
 	if parents[caller] != "" {
 		return "", fmt.Errorf("%w: subscriber %s is a subtask (subagents return to their parent, never take wake-up turns)",
-			errNotifySubtaskSide, emitID(caller))
+			errNotifySubtaskSide, emitID(ctx, caller))
 	}
 	row, serr := currentSessionNotifier().Subscribe(target, caller, events)
 	if serr != nil {
@@ -2211,7 +2209,7 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 		"status": "subscribed",
 		"events": row.Events,
 	}
-	if id := emitSessionID(target); id != "" {
+	if id := emitSessionID(ctx, target); id != "" {
 		result["session_id"] = id
 	}
 	out, _ := json.Marshal(result)
@@ -2243,7 +2241,7 @@ func mcpUnsubscribeSession(ctx context.Context, password, targetRef, injectedSes
 	result := map[string]any{
 		"status": status,
 	}
-	if id := emitSessionID(target); id != "" {
+	if id := emitSessionID(ctx, target); id != "" {
 		result["session_id"] = id
 	}
 	out, _ := json.Marshal(result)
@@ -2279,7 +2277,7 @@ func mcpListSubscriptions(ctx context.Context, password, targetRef, injectedSess
 	outRows := make([]subRow, 0, len(rows))
 	for _, row := range rows {
 		outRows = append(outRows, subRow{
-			SessionID: emitSessionID(row.Broadcaster),
+			SessionID: emitSessionID(ctx, row.Broadcaster),
 			Events:    row.Events,
 			CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339),
 		})
@@ -2427,7 +2425,7 @@ func mcpAbortSession(ctx context.Context, password, sessionID string) (string, e
 	res := map[string]string{
 		"status": "aborted",
 	}
-	if id := emitSessionID(sessionID); id != "" {
+	if id := emitSessionID(ctx, sessionID); id != "" {
 		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)

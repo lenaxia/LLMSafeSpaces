@@ -43,11 +43,16 @@ const (
 	otherID           = "ses_ed926c8bdffe83lZoDugWebm5V" // a real sibling (distance ≫ 2)
 )
 
+// The ranker still matches on the canonical harness ids, but the clause
+// NAMES the suggestion by its phrase (full session ids are retired from
+// every output, owner decision 2026-12-31).
 func TestSuggestSessionID_SingleCharDrop_Variants(t *testing.T) {
+	withPhrases(t, otherID, incidentID)
 	ids := []string{otherID, incidentID}
 	for _, variant := range []string{incidentDropFinal, incidentDropMid} {
 		got := suggestSessionID(variant, ids)
-		assert.Contains(t, got, incidentID, "drop variant %q (len %d) must surface the live id", variant, len(variant))
+		assert.Contains(t, got, testPhrase(incidentID), "drop variant %q (len %d) must surface the live session's phrase", variant, len(variant))
+		assert.NotContains(t, got, incidentID, "the raw harness id is never named")
 		assert.Contains(t, got, "did you mean", "the clause must read as a did-you-mean")
 		assert.Contains(t, got, "1 character", "the edit count must be stated")
 	}
@@ -71,17 +76,20 @@ func TestSuggestSessionID_BoundaryLengths(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			withPhrases(t, otherID, tc.live)
 			got := suggestSessionID(tc.requested, []string{otherID, tc.live})
-			assert.Contains(t, got, tc.live)
+			assert.Contains(t, got, testPhrase(tc.live))
+			assert.NotContains(t, got, tc.live)
 		})
 	}
 }
 
 func TestSuggestSessionID_DistanceBounds(t *testing.T) {
+	withPhrases(t, incidentID, otherID)
 	// Exactly 2 edits: still suggested (two adjacent drops happen).
 	twoEdits := incidentID[:len(incidentID)-2]
 	assert.Len(t, twoEdits, 28)
-	assert.Contains(t, suggestSessionID(twoEdits, []string{incidentID}), incidentID, "distance 2 is within the bound")
+	assert.Contains(t, suggestSessionID(twoEdits, []string{incidentID}), testPhrase(incidentID), "distance 2 is within the bound")
 
 	// Exactly 3 edits: silent.
 	threeEdits := incidentID[:len(incidentID)-3]
@@ -104,10 +112,13 @@ func TestSuggestSessionID_AmbiguityNamesNoSingleGuess(t *testing.T) {
 	// did-you-mean would be a coin flip — the clause must NOT pick one.
 	a := "ses_ed9183a46ffeRiNw2PddpL5dDA"
 	b := "ses_ed9183a46ffeRiNw2PddpL5dDB"
+	withPhrases(t, a, b)
 	got := suggestSessionID("ses_ed9183a46ffeRiNw2PddpL5dD", []string{b, a})
 	assert.Contains(t, got, "2 workspace sessions", "the ambiguity must be stated with the count")
-	assert.Contains(t, got, a)
-	assert.Contains(t, got, b)
+	assert.Contains(t, got, testPhrase(a))
+	assert.Contains(t, got, testPhrase(b))
+	assert.NotContains(t, got, a)
+	assert.NotContains(t, got, b)
 	assert.NotContains(t, got, "did you mean", "no single-candidate phrasing on a tie")
 }
 
@@ -207,58 +218,85 @@ func withIncidentAgent(t *testing.T) {
 	withAgentServer(t, handler.ServeHTTP)
 }
 
-// TestSendMessage_MistypedID_SuggestsLiveID is THE incident pin: a
-// single-character-dropped id must fail (no auto-correct — nothing is
-// ever delivered on a guess) AND name the live id it shadows.
+// The incident class after the retirement (owner decision 2026-12-31):
+// a raw full id is no longer an input at all — a mistyped one is REFUSED
+// with session_id_format_retired before any resolution. The near-miss
+// class lives on in the PHRASE: a phrase with a dropped character must
+// fail (no auto-correct — nothing acts on a guess) AND name the live
+// session's phrase, never its harness id.
+
+// incidentPhrases installs the replica for the incident sessions and
+// returns (the live phrase, its one-char-dropped near miss).
+func incidentPhrases(t *testing.T) (live, mistyped string) {
+	t.Helper()
+	withPhrases(t, incidentID, otherID)
+	live = testPhrase(incidentID)
+	return live, live[:len(live)-1]
+}
+
+// assertPhraseSuggestion pins the near-miss clause shape.
+func assertPhraseSuggestion(t *testing.T, err error, live string) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), live, "the live near-miss session must be suggested by its phrase")
+	assert.Contains(t, err.Error(), "did you mean")
+	assert.NotContains(t, err.Error(), incidentID, "the raw harness id is never named")
+	assert.NotContains(t, err.Error(), "ses_", "no harness id of any session is named")
+}
+
+// TestSendMessage_MistypedID_SuggestsLiveID is THE incident pin, in the
+// phrase era: a single-character-dropped phrase must fail AND name the
+// live phrase it shadows; a mistyped raw id refuses outright.
 func TestSendMessage_MistypedID_SuggestsLiveID(t *testing.T) {
 	withIncidentAgent(t)
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, incidentDropMid, "status ping", otherID)
-	require.Error(t, err, "a mistyped id must NEVER auto-deliver")
-	msg := err.Error()
-	assert.Contains(t, msg, incidentDropMid, "the failing id is still named")
-	assert.Contains(t, msg, incidentID, "the live near-miss id must be suggested")
-	assert.Contains(t, msg, "did you mean")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, mistyped, "status ping", otherID)
+	require.Error(t, err, "a mistyped phrase must NEVER auto-deliver")
+	assert.Contains(t, err.Error(), mistyped, "the failing ref is still named")
+	assertPhraseSuggestion(t, err, live)
+
+	_, err = mcpSendMessage(context.Background(), mcpTestPassword, incidentDropMid, "status ping", otherID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session_id_format_retired", "a raw (mistyped) full id is a retired input")
 }
 
 // TestSendMessage_OriginMistyped_AlsoSuggests: the origin half of the
-// by-ID validation gets the same clause (a mistyped from-id is the same
-// slip class).
+// by-ID validation gets the same clause (the injected origin is internal
+// plumbing — a harness id — so its near miss still ranks on ids, but the
+// clause names the phrase).
 func TestSendMessage_OriginMistyped_AlsoSuggests(t *testing.T) {
 	withIncidentAgent(t)
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, incidentID, "hello", incidentDropFinal)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	live, _ := incidentPhrases(t)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, live, "hello", incidentDropFinal)
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestSessionRead_MistypedID_SuggestsLiveID(t *testing.T) {
 	withIncidentAgent(t)
-	_, err := mcpSessionRead(context.Background(), mcpTestPassword, incidentDropMid, 5)
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpSessionRead(context.Background(), mcpTestPassword, mistyped, 5)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to read session")
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestSessionMetadata_MistypedID_SuggestsLiveID(t *testing.T) {
 	withIncidentAgent(t)
-	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, incidentDropFinal, "", false, false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, mistyped, "", false, false)
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestAbortSession_MistypedID_SuggestsLiveID(t *testing.T) {
 	withIncidentAgent(t)
-	_, err := mcpAbortSession(context.Background(), mcpTestPassword, incidentDropMid)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpAbortSession(context.Background(), mcpTestPassword, mistyped)
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestSessionArchive_MistypedID_SuggestsLiveID(t *testing.T) {
-	// Platform answers 404 (index lookup by the mistyped id); the pod's
-	// live list still holds the near id — the clause must ride along.
+	// Platform answers 404 (index lookup by the mistyped ref); the pod's
+	// live list still holds the near session — the clause must ride along.
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"session not found"}`))
@@ -266,16 +304,15 @@ func TestSessionArchive_MistypedID_SuggestsLiveID(t *testing.T) {
 	defer platform.Close()
 	setupPodSessionEnv(t, platform)
 	withIncidentAgent(t)
-	_, err := mcpSessionArchive(context.Background(), mcpTestPassword, incidentDropFinal, true)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpSessionArchive(context.Background(), mcpTestPassword, mistyped, true)
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestDeleteSession_MistypedID_SuggestsLiveID(t *testing.T) {
 	// Sixth wired surface: delete refuses on the platform 404 (never
-	// acts on a guess) and names the live id. No injected session and
-	// no busy fallback → the self-delete guard is inert by design.
+	// acts on a guess) and names the live session. No injected session
+	// and no busy fallback → the self-delete guard is inert by design.
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"session not found"}`))
@@ -283,35 +320,35 @@ func TestDeleteSession_MistypedID_SuggestsLiveID(t *testing.T) {
 	defer platform.Close()
 	setupPodSessionEnv(t, platform)
 	withIncidentAgent(t)
-	_, err := mcpDeleteSession(context.Background(), mcpTestPassword, incidentDropMid, "")
-	require.Error(t, err, "a mistyped id must NEVER delete on a guess")
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpDeleteSession(context.Background(), mcpTestPassword, mistyped, "")
+	require.Error(t, err, "a mistyped ref must NEVER delete on a guess")
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestRenameSession_MistypedID_SuggestsLiveID(t *testing.T) {
 	// Seventh wired surface (r1 finding 1): rename is the same incident
 	// class — an id-taking tool whose 404 previously read as a bare
-	// failure. Refused either way; the clause names the live id.
+	// failure. Refused either way; the clause names the live session.
 	withIncidentAgent(t)
-	_, err := mcpRenameSession(context.Background(), mcpTestPassword, incidentDropFinal, "New title")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpRenameSession(context.Background(), mcpTestPassword, mistyped, "New title")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to rename session")
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	assertPhraseSuggestion(t, err, live)
 }
 
 func TestCompactIdle_MistypedID_SuggestsLiveID(t *testing.T) {
 	// Eighth wired surface (r1 finding 1): the synchronous idle
 	// compaction path. Explicit model skips the list-based model
-	// resolution so the mistyped id reaches the summarize 404; the
+	// resolution so the mistyped ref reaches the summarize 404; the
 	// session is idle in the fake (statuses empty).
 	withIncidentAgent(t)
-	_, err := mcpCompact(context.Background(), mcpTestPassword, incidentDropMid, "p/text")
+	live, mistyped := incidentPhrases(t)
+	_, err := mcpCompact(context.Background(), mcpTestPassword, mistyped, "p/text")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "compaction failed")
-	assert.Contains(t, err.Error(), incidentID)
-	assert.Contains(t, err.Error(), "did you mean")
+	assertPhraseSuggestion(t, err, live)
 }
 
 // TestSessionSuggestClause_ListFailureStaysSilent: the suggestion fetch
@@ -344,7 +381,9 @@ func TestSessionRead_ServerError_NoSuggestion(t *testing.T) {
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	})
-	_, err := mcpSessionRead(context.Background(), mcpTestPassword, incidentDropMid, 5)
+	withShortIDStore(t)
+	_, err := mcpSessionRead(context.Background(), mcpTestPassword, "amber-falcon-glide", 5)
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "session_id_format_retired")
 	assert.NotContains(t, err.Error(), "did you mean", "a 502 is not a typo — no suggestion")
 }

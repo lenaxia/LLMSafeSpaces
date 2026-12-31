@@ -504,7 +504,7 @@ func dispatchBoardSubscriptionTool(ctx context.Context, client *opencode.Client,
 		}
 		if parents[caller] != "" {
 			return nil, fmt.Errorf("%s failed: %w: subscriber %s is a subtask (subagents return to their parent, never take wake-up turns)",
-				name, errNotifySubtaskSide, emitID(caller))
+				name, errNotifySubtaskSide, emitID(ctx, caller))
 		}
 		// The wire body: the wire-kind spelling + the caller's arguments
 		// verbatim (identity keys stripped — the resolved session rides

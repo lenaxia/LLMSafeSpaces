@@ -1235,7 +1235,7 @@ func mcpHandler(password string) http.HandlerFunc {
 			if err != nil {
 				res := map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": scrubSessionIDText(fmt.Sprintf("Error: %v", err))},
+						{"type": "text", "text": scrubSessionIDText(r.Context(), fmt.Sprintf("Error: %v", err))},
 					},
 					"isError": true,
 				}
@@ -1251,7 +1251,7 @@ func mcpHandler(password string) http.HandlerFunc {
 			}
 			// Backstop: no ses_ token leaves a tool result — any the
 			// tool's own rendering missed renders as the phrase.
-			result = scrubSessionIDText(result)
+			result = scrubSessionIDText(r.Context(), result)
 			content := []map[string]any{
 				{"type": "text", "text": result},
 			}
@@ -1690,31 +1690,31 @@ func mcpSessionList(ctx context.Context, password string, includeArchived bool) 
 	// flips to the session's phrase (registered at this point when the
 	// replica is cold). A row with no phrase has its id omitted; a raw
 	// harness id never reaches the tool output.
-	return emitShortOnlySessionList([]byte(filtered)), nil
+	return emitShortOnlySessionList(ctx, []byte(filtered)), nil
 }
 
 // emitShortOnlySessionList rewrites each row's id (and every other
 // session-id value) to the session's phrase, omitting what has none —
 // see scrubSessionIDs. A body that does not parse passes through the
 // text-level ses_ scrub only (never break the listing).
-func emitShortOnlySessionList(raw []byte) string {
+func emitShortOnlySessionList(ctx context.Context, raw []byte) string {
 	var rows []map[string]any
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return scrubSessionIDText(string(raw))
+		return scrubSessionIDText(ctx, string(raw))
 	}
 	for _, row := range rows {
 		if id, _ := row["id"].(string); id != "" {
 			delete(row, "shortId")
-			if phrase := emitSessionID(id); phrase != "" {
+			if phrase := emitSessionID(ctx, id); phrase != "" {
 				row["id"] = phrase
 			} else {
 				delete(row, "id")
 			}
 		}
 	}
-	out, err := json.Marshal(scrubSessionIDs(rows))
+	out, err := json.Marshal(scrubSessionIDs(ctx, rows))
 	if err != nil {
-		return scrubSessionIDText(string(raw))
+		return scrubSessionIDText(ctx, string(raw))
 	}
 	return string(out)
 }
@@ -1749,19 +1749,19 @@ func mcpSessionRead(ctx context.Context, password, sessionID string, limit int) 
 	// value in the body renders as its phrase (or is omitted), and ses_
 	// tokens in free text render as phrases.
 	served := opencode.StripIdentityStamps(opencode.StripImageDataURLs(body))
-	return emitShortOnlyRawBody(served), nil
+	return emitShortOnlyRawBody(ctx, served), nil
 }
 
 // emitShortOnlyRawBody rewrites a raw seam payload for tool output via
 // scrubSessionIDs; an unparseable body gets the text-level scrub.
-func emitShortOnlyRawBody(raw []byte) string {
+func emitShortOnlyRawBody(ctx context.Context, raw []byte) string {
 	var doc any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return scrubSessionIDText(string(raw))
+		return scrubSessionIDText(ctx, string(raw))
 	}
-	out, err := json.Marshal(scrubSessionIDs(doc))
+	out, err := json.Marshal(scrubSessionIDs(ctx, doc))
 	if err != nil {
-		return scrubSessionIDText(string(raw))
+		return scrubSessionIDText(ctx, string(raw))
 	}
 	return string(out)
 }

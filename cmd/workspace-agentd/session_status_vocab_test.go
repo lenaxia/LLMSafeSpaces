@@ -113,6 +113,7 @@ func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
 				}
 				f.handler(t)(w, r)
 			})
+			f.withPhraseReplica(t)
 
 			// The degraded-pod self-guard: exactly one live-turn session
 			// resolves as the caller.
@@ -126,7 +127,7 @@ func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
 				"resolveSingleBusySession must resolve the %q session", st)
 
 			// compact's busy path: the live-turn target detaches.
-			out, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+			out, err := mcpCompact(context.Background(), mcpTestPassword, testPhrase(s1), "")
 			require.NoError(t, err)
 			assert.Contains(t, out, "scheduled",
 				"mcpCompact must take the detached (run-at-boundary) path for a %q session", st)
@@ -135,7 +136,7 @@ func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
 				7*time.Second, 25*time.Millisecond, "detached summarize must complete before test end")
 
 			// send_message's label: delivery waits for the live turn.
-			out, err = mcpSendMessage(context.Background(), mcpTestPassword, s1, "d9 pin", caller)
+			out, err = mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "d9 pin", caller)
 			require.NoError(t, err)
 			assert.Contains(t, out, "delivering_after_current_turn",
 				"mcpSendMessage must label a %q target delivering_after_current_turn", st)

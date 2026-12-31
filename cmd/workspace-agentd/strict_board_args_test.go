@@ -132,7 +132,7 @@ func TestStrictBoardArgs_IdentityTeachingError(t *testing.T) {
 	})
 	t.Run("sessionId where the tool declares no such param", func(t *testing.T) {
 		out, isErr := strictCallTool(t, "board_list", map[string]any{
-			"projectId": "prj-x", "sessionId": "ses_e862c3aaaffeLG0vd96mumHD8u",
+			"projectId": "prj-x", "sessionId": "amber-falcon-glides",
 		})
 		require.True(t, isErr, "got: %s", out)
 		assert.Contains(t, out, "platform-injected identity stamp")

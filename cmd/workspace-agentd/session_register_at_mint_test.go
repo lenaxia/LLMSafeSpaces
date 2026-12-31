@@ -258,13 +258,13 @@ func TestEmitSessionID_NeverRendersRawID(t *testing.T) {
 
 	s.put("quiet-elm-braces", "ses_registered")
 
-	require.Empty(t, emitSessionID("ses_unregistered_native"),
+	require.Empty(t, emitSessionID(context.Background(), "ses_unregistered_native"),
 		"an unregistered session renders no id — the field is omitted")
-	require.Equal(t, unregisteredSessionLabel, emitID("ses_unregistered_native"),
+	require.Equal(t, unregisteredSessionLabel, emitID(context.Background(), "ses_unregistered_native"),
 		"text surfaces render the unregistered label, never the raw id")
 
-	require.Equal(t, "quiet-elm-braces", emitSessionID("ses_registered"), "the registered session's phrase")
-	require.Equal(t, "quiet-elm-braces", emitID("ses_registered"))
+	require.Equal(t, "quiet-elm-braces", emitSessionID(context.Background(), "ses_registered"), "the registered session's phrase")
+	require.Equal(t, "quiet-elm-braces", emitID(context.Background(), "ses_registered"))
 }
 
 // TestEmitSessionID_RegistersOnMiss pins the emission-time registration:
@@ -276,7 +276,7 @@ func TestEmitSessionID_RegistersOnMiss(t *testing.T) {
 	setupPodSessionEnv(t, srv)
 	store := withShortIDStore(t)
 
-	require.Equal(t, "coral-mint-tides", emitSessionID("ses_fresh_unknown"))
+	require.Equal(t, "coral-mint-tides", emitSessionID(context.Background(), "ses_fresh_unknown"))
 	require.Equal(t, "coral-mint-tides", store.shortIDFor("ses_fresh_unknown"), "the minted phrase lands in the replica")
 	require.Contains(t, registeredSessions(registered), "ses_fresh_unknown")
 }

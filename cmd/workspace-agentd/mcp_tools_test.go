@@ -359,13 +359,16 @@ func (f *fakeAgent) lastSummary(id string) map[string]string {
 func TestMCPRenameSession_HappyPath(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, "ses_9")
 
-	out, err := mcpRenameSession(context.Background(), mcpTestPassword, "ses_9", "New Title")
+	out, err := mcpRenameSession(context.Background(), mcpTestPassword, testPhrase("ses_9"), "New Title")
 	require.NoError(t, err)
 	assert.Equal(t, "New Title", f.renamed["ses_9"])
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	assert.Equal(t, "renamed", res["status"])
+	assert.Equal(t, testPhrase("ses_9"), res["session_id"], "the result names the session by its phrase")
+	assert.NotContains(t, out, "ses_9")
 }
 
 func TestMCPRenameSession_MissingArgs(t *testing.T) {
@@ -375,11 +378,11 @@ func TestMCPRenameSession_MissingArgs(t *testing.T) {
 	}{
 		{"no id", func() error { _, err := mcpRenameSession(context.Background(), mcpTestPassword, "", "t"); return err }},
 		{"no title", func() error {
-			_, err := mcpRenameSession(context.Background(), mcpTestPassword, "ses_1", "")
+			_, err := mcpRenameSession(context.Background(), mcpTestPassword, "amber-falcon-glides", "")
 			return err
 		}},
 		{"blank title", func() error {
-			_, err := mcpRenameSession(context.Background(), mcpTestPassword, "ses_1", "   ")
+			_, err := mcpRenameSession(context.Background(), mcpTestPassword, "amber-falcon-glides", "   ")
 			return err
 		}},
 	} {
@@ -388,7 +391,7 @@ func TestMCPRenameSession_MissingArgs(t *testing.T) {
 }
 
 func TestMCPRenameSession_TitleTooLong(t *testing.T) {
-	_, err := mcpRenameSession(context.Background(), mcpTestPassword, "ses_1", strings.Repeat("a", 201))
+	_, err := mcpRenameSession(context.Background(), mcpTestPassword, "amber-falcon-glides", strings.Repeat("a", 201))
 	require.Error(t, err)
 }
 
@@ -396,7 +399,8 @@ func TestMCPRenameSession_Non200(t *testing.T) {
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
-	_, err := mcpRenameSession(context.Background(), mcpTestPassword, "ses_missing", "t")
+	withPhrases(t, "ses_missing")
+	_, err := mcpRenameSession(context.Background(), mcpTestPassword, testPhrase("ses_missing"), "t")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "404")
 }
@@ -966,6 +970,8 @@ func TestMCPCreateSession_HappyPath(t *testing.T) {
 		f.handler(t)(w, r)
 	})
 
+	phr := f.withPhraseReplica(t)
+
 	start := time.Now()
 	out, err := mcpCreateSession(context.Background(), mcpTestPassword, "go build the feature", "Feature build", false, "")
 	elapsed := time.Since(start)
@@ -974,7 +980,8 @@ func TestMCPCreateSession_HappyPath(t *testing.T) {
 
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
-	id := res["session_id"].(string)
+	id := harnessOf(t, phr, res["session_id"].(string))
+	assert.NotContains(t, out, id, "the harness id never reaches the output")
 	assert.Equal(t, "created", res["status"])
 	assert.Equal(t, "Feature build", f.titles[id])
 
@@ -1013,6 +1020,7 @@ func TestMCPCreateSession_CreateFails(t *testing.T) {
 func TestMCPCreateSession_TitleOptional(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	out, err := mcpCreateSession(context.Background(), mcpTestPassword, "p", "", false, "")
 	require.NoError(t, err)
 	require.Len(t, f.titles, 1)
@@ -1021,7 +1029,8 @@ func TestMCPCreateSession_TitleOptional(t *testing.T) {
 		id = k
 	}
 	assert.Equal(t, "auto", f.titles[id], "empty title omitted → agent auto-titles")
-	assert.Contains(t, out, id)
+	assert.Contains(t, out, testPhrase(id), "the created session is named by its phrase")
+	assert.NotContains(t, out, id, "the harness id never reaches the output")
 }
 
 // --- get_datetime ---------------------------------------------------------
@@ -1056,6 +1065,7 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	s2 := f.newSession("two")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	t.Setenv("WORKSPACE_ID", "ws-meta")
 
 	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", true, false)
@@ -1072,9 +1082,9 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 		m := s.(map[string]any)
 		byID[m["session_id"].(string)] = m
 	}
-	require.Contains(t, byID, s1)
-	require.Contains(t, byID, s2)
-	one := byID[s1]
+	require.Contains(t, byID, testPhrase(s1))
+	require.Contains(t, byID, testPhrase(s2))
+	one := byID[testPhrase(s1)]
 	assert.Equal(t, true, one["busy"])
 	assert.Equal(t, float64(3), one["in_context"])
 	assert.Equal(t, float64(1000), one["context_tokens"], "Epic36 formula from the fake's message page")
@@ -1084,7 +1094,7 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	assert.Equal(t, float64(160), one["tokens_total"], "input+output+reasoning")
 	assert.NotEmpty(t, one["age"])
 	assert.NotEmpty(t, one["created_at"])
-	assert.Equal(t, false, byID[s2]["busy"])
+	assert.Equal(t, false, byID[testPhrase(s2)]["busy"])
 }
 
 func TestMCPSessionMetadata_SingleSession(t *testing.T) {
@@ -1092,8 +1102,9 @@ func TestMCPSessionMetadata_SingleSession(t *testing.T) {
 	s1 := f.newSession("one")
 	f.newSession("two")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, s1, "", false, false)
+	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, testPhrase(s1), "", false, false)
 	require.NoError(t, err)
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
@@ -1103,7 +1114,8 @@ func TestMCPSessionMetadata_SingleSession(t *testing.T) {
 func TestMCPSessionMetadata_UnknownSession(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
-	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "ses_absent", "", false, false)
+	f.withPhraseReplica(t)
+	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "amber-falcon-glides", "", false, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -1138,8 +1150,9 @@ func TestMCPCompact_IdleSynchronous(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+	out, err := mcpCompact(context.Background(), mcpTestPassword, testPhrase(s1), "")
 	require.NoError(t, err)
 	assert.Contains(t, out, "compacted")
 	summary := f.lastSummary(s1)
@@ -1153,8 +1166,9 @@ func TestMCPCompact_ExplicitModel(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	_, err := mcpCompact(context.Background(), mcpTestPassword, s1, "p/vision")
+	_, err := mcpCompact(context.Background(), mcpTestPassword, testPhrase(s1), "p/vision")
 	require.NoError(t, err)
 	summary := f.lastSummary(s1)
 	assert.Equal(t, "p", summary["providerID"])
@@ -1166,9 +1180,10 @@ func TestMCPCompact_BusyScheduled(t *testing.T) {
 	s1 := f.newSession("mine")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	start := time.Now()
-	out, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+	out, err := mcpCompact(context.Background(), mcpTestPassword, testPhrase(s1), "")
 	elapsed := time.Since(start)
 	require.NoError(t, err)
 	assert.Less(t, elapsed, time.Second, "busy compact must return immediately (run-at-boundary)")
@@ -1184,10 +1199,12 @@ func TestMCPCompact_OmittedID_ResolvesSingleBusy(t *testing.T) {
 	s1 := f.newSession("mine")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	out, err := mcpCompact(context.Background(), mcpTestPassword, "", "")
 	require.NoError(t, err)
-	assert.Contains(t, out, s1)
+	assert.Contains(t, out, testPhrase(s1), "the resolved busy session is named by its phrase")
+	assert.NotContains(t, out, s1)
 
 	// Wait for the detached summarize before ending: the goroutine
 	// outlives this test otherwise, and once withAgentServer's cleanup
@@ -1216,11 +1233,14 @@ func TestMCPCompact_OmittedID_AmbiguousBusy(t *testing.T) {
 	f.busySet[s1] = true
 	f.busySet[s2] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	_, err := mcpCompact(context.Background(), mcpTestPassword, "", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "multiple")
-	assert.Contains(t, err.Error(), s1)
+	assert.Contains(t, err.Error(), testPhrase(s1))
+	assert.Contains(t, err.Error(), testPhrase(s2))
+	assert.NotContains(t, err.Error(), s1)
 }
 
 func TestMCPCompact_SummarizeFails(t *testing.T) {
@@ -1235,7 +1255,8 @@ func TestMCPCompact_SummarizeFails(t *testing.T) {
 		f.handler(t)(w, r)
 	})
 
-	_, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+	f.withPhraseReplica(t)
+	_, err := mcpCompact(context.Background(), mcpTestPassword, testPhrase(s1), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "503")
 }
@@ -1245,12 +1266,14 @@ func TestMCPCompact_SummarizeFails(t *testing.T) {
 func TestCallMCPTool_RenameSession(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, "ses_9")
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "rename_session", map[string]any{
-		"session_id": "ses_9",
+		"session_id": testPhrase("ses_9"),
 		"title":      "T",
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, "renamed")
+	assert.NotContains(t, out, "ses_9")
 }
 
 func TestCallMCPTool_RenameSession_MissingID(t *testing.T) {
@@ -1293,9 +1316,10 @@ func TestCallMCPTool_Compact(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "compact", map[string]any{
-		"session_id": s1,
+		"session_id": testPhrase(s1),
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, "compacted")
@@ -1648,11 +1672,12 @@ func TestMCPSendMessage_IdleTarget(t *testing.T) {
 	s1 := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "please continue", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "please continue", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, `"delivering"`)
-	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, caller))
+	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, testPhrase(caller)))
 	assert.Contains(t, out, `"origin_mode":"injected"`)
 
 	require.Eventually(t, func() bool {
@@ -1663,7 +1688,7 @@ func TestMCPSendMessage_IdleTarget(t *testing.T) {
 	delivered := parts[0].(map[string]any)["text"].(string)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "),
 		"delivered text must open with the sentinel, got %q", delivered)
-	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
+	assert.Contains(t, delivered, `"fromSession":"`+testPhrase(caller)+`"`)
 	assert.Contains(t, delivered, `"mode":"injected"`)
 	assert.True(t, strings.HasSuffix(delivered, "\nplease continue"), "payload follows the sentinel line")
 	_, hasModel := f.sentFor(s1)[0]["model"]
@@ -1676,11 +1701,12 @@ func TestMCPSendMessage_BusyTargetQueues(t *testing.T) {
 	caller := f.newSession("caller")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "next: run the tests", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "next: run the tests", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, "delivering_after_current_turn")
-	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, caller))
+	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, testPhrase(caller)))
 
 	// While the target stays busy, the detached POST blocks server-side
 	// — it must ARRIVE (sentinel) but never DELIVER (the L2 test proves
@@ -1714,8 +1740,9 @@ func TestMCPSendMessage_UnknownSession(t *testing.T) {
 	caller := f.newSession("caller")
 	f.newSession("real")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, "ses_absent", "hi", caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, "amber-falcon-glides", "hi", caller)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -1727,9 +1754,9 @@ func TestMCPSendMessage_MissingArgs(t *testing.T) {
 		name, target, message, injected string
 	}{
 		{"no target", "", "hi", "ses_2"},
-		{"blank message", "ses_1", "   ", "ses_2"},
-		{"no origin at all", "ses_1", "hi", ""},
-		{"blank injected only", "ses_1", "hi", "  "},
+		{"blank message", "amber-falcon-glides", "   ", "ses_2"},
+		{"no origin at all", "amber-falcon-glides", "hi", ""},
+		{"blank injected only", "amber-falcon-glides", "hi", "  "},
 	} {
 		_, err := mcpSendMessage(context.Background(), mcpTestPassword, tc.target, tc.message, tc.injected)
 		require.Error(t, err, tc.name)
@@ -1748,8 +1775,9 @@ func TestMCPSendMessage_NoOriginAtAllRefusesDelivery(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("target")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi", "")
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "plugin", "the error must name the platform-side cause")
 	assert.Contains(t, err.Error(), "degraded pod")
@@ -1766,10 +1794,11 @@ func TestMCPSendMessage_InjectionWinsOverDeclared(t *testing.T) {
 	caller := f.newSession("caller")
 	decoy := f.newSession("decoy")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi", caller)
 	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, caller))
+	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, testPhrase(caller)))
 	assert.Contains(t, out, `"origin_mode":"injected"`)
 	assert.NotContains(t, out, decoy)
 }
@@ -1778,10 +1807,12 @@ func TestMCPSendMessage_OriginUnknownIDRefusesDelivery(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("target")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi", "ses_ghost")
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi", "ses_ghost")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "ses_ghost")
+	assert.Contains(t, err.Error(), "not found")
+	assert.NotContains(t, err.Error(), "ses_ghost", "an unregistered origin renders as the label, never raw")
 	assert.Empty(t, f.msgArrived, "an unattributable origin must never deliver")
 }
 
@@ -1800,7 +1831,7 @@ func TestMCPSendMessage_OriginProbeIndeterminateRefusesDelivery(t *testing.T) {
 		inner(w, r)
 	})
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi", caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi", caller)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
 	assert.Empty(t, f.msgArrived)
@@ -1815,11 +1846,12 @@ func TestMCPSendMessage_SelfSend(t *testing.T) {
 	s1 := f.newSession("self")
 	f.busySet[s1] = true // the caller's own turn is running the tool
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "follow-up after this turn", s1)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "follow-up after this turn", s1)
 	require.NoError(t, err)
 	assert.Contains(t, out, "delivering_after_current_turn")
-	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, s1))
+	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, testPhrase(s1)))
 	assert.Contains(t, out, `"origin_mode":"injected"`)
 
 	f.mu.Lock()
@@ -1830,7 +1862,7 @@ func TestMCPSendMessage_SelfSend(t *testing.T) {
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
-	assert.Contains(t, delivered, `"fromSession":"`+s1+`"`)
+	assert.Contains(t, delivered, `"fromSession":"`+testPhrase(s1)+`"`)
 }
 
 // A re-sent message whose payload already carries a sentinel (copied
@@ -1841,9 +1873,10 @@ func TestMCPSendMessage_ResendNeverDoubleSentinels(t *testing.T) {
 	s1 := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	preSentineled := "<!-- lsp:agent-message-v1 {\"fromSession\":\"ses_priorhop\"} -->\nforwarded payload"
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, preSentineled, caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), preSentineled, caller)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 }, 5*time.Second, 50*time.Millisecond)
 	f.awaitMsgDone(t, s1, 1)
@@ -1852,7 +1885,7 @@ func TestMCPSendMessage_ResendNeverDoubleSentinels(t *testing.T) {
 	delivered := parts[0].(map[string]any)["text"].(string)
 	assert.Equal(t, 1, strings.Count(delivered, "<!-- lsp:agent-message-v1 "),
 		"exactly one sentinel line, never stacked")
-	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
+	assert.Contains(t, delivered, `"fromSession":"`+testPhrase(caller)+`"`)
 	assert.NotContains(t, delivered, "ses_priorhop", "the current origin replaces the prior hop's")
 	assert.True(t, strings.HasSuffix(delivered, "\nforwarded payload"))
 }
@@ -2112,6 +2145,7 @@ func TestMCPSendMessage_V1ValidOriginKeepsRichRecovery(t *testing.T) {
 	target := f.newSession("target")
 	origin := f.newSession("origin")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	// v1 shape with a VALID embedded origin: splitDuplicatedArgFragment
 	// handles it — the result carries the #1530-specific warning, not
@@ -2120,7 +2154,7 @@ func TestMCPSendMessage_V1ValidOriginKeepsRichRecovery(t *testing.T) {
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
 			"arguments": map[string]any{
-				"destination":          target + `","lsp_injected_session":"` + origin + `"}`,
+				"destination":          testPhrase(target) + `","lsp_injected_session":"` + origin + `"}`,
 				"message":              "v1-shape precedence probe",
 				"lsp_injected_session": origin,
 			},
@@ -2153,12 +2187,13 @@ func TestMCPSendMessage_RecoveredNonexistentTargetFailsLoudly(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
 			"arguments": map[string]any{
-				"destination":          `ses_ghost_recoverable","message":"x}`,
+				"destination":          `amber-falcon-glides","message":"x}`,
 				"message":              "must fail loudly naming the stripped id",
 				"lsp_injected_session": caller,
 			},
@@ -2177,7 +2212,7 @@ func TestMCPSendMessage_RecoveredNonexistentTargetFailsLoudly(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotEmpty(t, resp.Result.Content)
-	assert.Contains(t, resp.Result.Content[0].Text, "ses_ghost_recoverable",
+	assert.Contains(t, resp.Result.Content[0].Text, "amber-falcon-glides",
 		"the error names the STRIPPED id — diagnosable, not the injected blob")
 	// r2 B7 - the DISCRIMINATING half: pre-recovery code failed with the
 	// whole injected blob (which CONTAINS the stripped id as a substring,
@@ -2197,8 +2232,9 @@ func TestMCPSendMessage_V1MarkJunkOriginFallsThroughToGenericRecovery(t *testing
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	dest := target + `","lsp_injected_session":"JUNK_NOT_AN_ID"}`
+	dest := testPhrase(target) + `","lsp_injected_session":"JUNK_NOT_AN_ID"}`
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
@@ -2235,8 +2271,9 @@ func TestMCPSendMessage_InjectedDestinationRecovers_HandlerLevel(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	dest := target + `","message":"this is the last probe — the result is: short clean, long send payloads still storm — full report follows"}`
+	dest := testPhrase(target) + `","message":"this is the last probe — the result is: short clean, long send payloads still storm — full report follows"}`
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
@@ -2274,8 +2311,9 @@ func TestMCPSendMessage_InjectedDestinationNoCloseBraceStillRecovers(t *testing.
 	target := f.newSession("rainy-welder")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	dest := target + `","message":"ruling (b) posted on PR 2009 — reopen, apply alias entry, catch up vs main, re-push, CI, /review`
+	dest := testPhrase(target) + `","message":"ruling (b) posted on PR 2009 — reopen, apply alias entry, catch up vs main, re-push, CI, /review`
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
@@ -2322,12 +2360,13 @@ func TestMCPSendMessage_LegacySessionIdAliasDelivers_HandlerLevel(t *testing.T) 
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
 			"arguments": map[string]any{
-				"session_id":           target, // legacy spelling of destination
+				"session_id":           testPhrase(target), // legacy spelling of destination
 				"message":              "alias hi",
 				"lsp_injected_session": caller,
 			},
@@ -2361,11 +2400,12 @@ func TestMCPSendMessage_StructuredContentTwin(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name":      "send_message",
-			"arguments": map[string]any{"destination": target, "message": "struct hi", "lsp_injected_session": caller},
+			"arguments": map[string]any{"destination": testPhrase(target), "message": "struct hi", "lsp_injected_session": caller},
 		})}
 	body, _ := json.Marshal(req)
 	w := httptest.NewRecorder()
@@ -2386,7 +2426,8 @@ func TestMCPSendMessage_StructuredContentTwin(t *testing.T) {
 	sc := resp.Result.StructuredContent
 	require.NotNil(t, sc, "outputSchema-declaring tool carries the structured twin")
 	assert.Equal(t, "delivering", sc["status"])
-	assert.Equal(t, caller, sc["origin"])
+	assert.Equal(t, testPhrase(caller), sc["origin"], "the structured twin carries the phrase too")
+	assert.NotContains(t, resp.Result.Content[0].Text, caller)
 	assert.Equal(t, "injected", sc["origin_mode"])
 }
 
@@ -2445,7 +2486,7 @@ func TestMCPSendMessage_EmptyDestinationRefuses_HandlerLevel(t *testing.T) {
 				"name": "send_message",
 				"arguments": map[string]any{
 					"destination":          42, // present, mistyped — authoritative
-					"session_id":           target,
+					"session_id":           testPhrase(target),
 					"message":              "must not deliver",
 					"lsp_injected_session": caller,
 				},
@@ -2471,13 +2512,14 @@ func TestMCPSendMessage_EmptyDestinationRefuses_HandlerLevel(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	req := mcpRequest{JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
 			"arguments": map[string]any{
 				"destination":          "", // present and empty — authoritative
-				"session_id":           target,
+				"session_id":           testPhrase(target),
 				"message":              "must not deliver",
 				"lsp_injected_session": caller,
 			},
@@ -2735,12 +2777,13 @@ func TestMCPHandler_SendMessageFullStack(t *testing.T) {
 	s1 := f.newSession("steer-me")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	caller := f.newSession("caller")
 	params, _ := json.Marshal(map[string]any{
 		"name": "send_message",
 		"arguments": map[string]any{
-			"session_id":           s1,
+			"session_id":           testPhrase(s1),
 			"message":              "pivot to the fallback design",
 			"lsp_injected_session": caller, // the plugin's injection, as it arrives on the wire
 		},
@@ -2758,7 +2801,7 @@ func TestMCPHandler_SendMessageFullStack(t *testing.T) {
 	content := result["content"].([]any)
 	text := content[0].(map[string]any)["text"].(string)
 	assert.Contains(t, text, "delivering_after_current_turn")
-	assert.Contains(t, text, fmt.Sprintf(`"origin":%q`, caller))
+	assert.Contains(t, text, fmt.Sprintf(`"origin":%q`, testPhrase(caller)))
 	assert.Contains(t, text, `"origin_mode":"injected"`)
 	// End the fake busy turn so the blocked POST delivers at the boundary.
 	f.mu.Lock()
@@ -2781,10 +2824,13 @@ func TestMCPAbortSession_HappyPath(t *testing.T) {
 	s1 := f.newSession("busy")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpAbortSession(context.Background(), mcpTestPassword, s1)
+	out, err := mcpAbortSession(context.Background(), mcpTestPassword, testPhrase(s1))
 	require.NoError(t, err)
 	assert.Contains(t, out, "aborted")
+	assert.Contains(t, out, `"session_id":"`+testPhrase(s1)+`"`)
+	assert.NotContains(t, out, s1)
 	assert.Equal(t, []string{s1}, f.aborted)
 }
 
@@ -2797,7 +2843,8 @@ func TestMCPAbortSession_Non2xx(t *testing.T) {
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
-	_, err := mcpAbortSession(context.Background(), mcpTestPassword, "ses_x")
+	withPhrases(t, "ses_x")
+	_, err := mcpAbortSession(context.Background(), mcpTestPassword, testPhrase("ses_x"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "404")
 }
@@ -2807,10 +2854,11 @@ func TestMCPHandler_AbortSessionFullStack(t *testing.T) {
 	s1 := f.newSession("runaway")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	params, _ := json.Marshal(map[string]any{
 		"name":      "abort_session",
-		"arguments": map[string]any{"session_id": s1},
+		"arguments": map[string]any{"session_id": testPhrase(s1)},
 	})
 	req := mcpRequest{JSONRPC: "2.0", ID: 12, Method: "tools/call", Params: params}
 	body, _ := json.Marshal(req)
@@ -2839,7 +2887,9 @@ func TestMCPSendMessage_RetryStatusTreatedAsBusy(t *testing.T) {
 		f.handler(t)(w, r)
 	})
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hold please", caller)
+	f.withPhraseReplica(t)
+
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hold please", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, "delivering_after_current_turn")
 	require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 }, 7*time.Second, 25*time.Millisecond)
@@ -2856,8 +2906,9 @@ func TestMCPSendMessage_AbortDropsQueued(t *testing.T) {
 	f.busySet[s1] = true
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "will be dropped", caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "will be dropped", caller)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		f.mu.Lock()
@@ -2865,7 +2916,7 @@ func TestMCPSendMessage_AbortDropsQueued(t *testing.T) {
 		return len(f.msgArrived[s1]) == 1
 	}, 2*time.Second, 25*time.Millisecond, "message must be queued (held)")
 
-	_, err = mcpAbortSession(context.Background(), mcpTestPassword, s1)
+	_, err = mcpAbortSession(context.Background(), mcpTestPassword, testPhrase(s1))
 	require.NoError(t, err)
 
 	require.Never(t, func() bool { return len(f.sentFor(s1)) > 0 }, 500*time.Millisecond, 50*time.Millisecond,
@@ -2893,10 +2944,13 @@ func TestMCPCompact_OmittedID_ResolvesRetryingSession(t *testing.T) {
 		f.handler(t)(w, r)
 	})
 
+	f.withPhraseReplica(t)
+
 	out, err := mcpCompact(context.Background(), mcpTestPassword, "", "")
 	require.NoError(t, err)
 	assert.Contains(t, out, "scheduled", "retrying target takes the busy path (detached summarize)")
-	assert.Contains(t, out, s1)
+	assert.Contains(t, out, testPhrase(s1))
+	assert.NotContains(t, out, s1)
 	require.Eventually(t, func() bool { return f.lastSummary(s1) != nil }, 7*time.Second, 25*time.Millisecond,
 		"the detached summarize goroutine must complete before test end")
 }
@@ -3302,8 +3356,9 @@ func TestMCPSendMessage_SelfSendGuard_WarnsButDelivers_Injected(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, caller, "self note: re-check the board", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(caller), "self note: re-check the board", caller)
 	require.NoError(t, err, "self-send is a WARNING, never a refusal")
 	assert.Contains(t, out, `"warning"`, "the warning field must be present on self-send")
 	assert.Contains(t, out, "target is your own session", "the warning text names the condition")
@@ -3322,8 +3377,9 @@ func TestMCPSendMessage_SelfSendGuard_AbsentOnNormalSend(t *testing.T) {
 	target := f.newSession("worker")
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, target, "status?", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), "status?", caller)
 	require.NoError(t, err)
 	assert.NotContains(t, out, `"warning"`, "a normal cross-session send carries NO warning — the guard must not fire")
 }
@@ -3352,13 +3408,14 @@ func TestMCPSendMessage_EmissionDuplicationGuard_RecoversTargetAndWarns(t *testi
 	target := f.newSession("worker")
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	corrupt := target + `","lsp_injected_session":"` + caller + `"}`
+	corrupt := testPhrase(target) + `","lsp_injected_session":"` + caller + `"}`
 	out, err := mcpSendMessage(context.Background(), mcpTestPassword, corrupt, "lane report", caller)
 	require.NoError(t, err, "recovery is a WARNING + delivery, never a refusal")
 	assert.Contains(t, out, `"warning"`, "the warning field must be present on a recovered send")
 	assert.Contains(t, out, "duplicated-argument fragment", "the warning names the condition")
-	assert.Contains(t, out, `"session_id":"`+target+`"`, "the result reports the RECOVERED target id")
+	assert.Contains(t, out, `"session_id":"`+testPhrase(target)+`"`, "the result reports the RECOVERED target id")
 
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(target)) == 1
@@ -3375,12 +3432,13 @@ func TestMCPSendMessage_EmissionDuplicationGuard_NoBraceVariant(t *testing.T) {
 	target := f.newSession("worker")
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	corrupt := target + `","lsp_injected_session":"` + caller + `"`
+	corrupt := testPhrase(target) + `","lsp_injected_session":"` + caller + `"`
 	out, err := mcpSendMessage(context.Background(), mcpTestPassword, corrupt, "lane report", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, `"warning"`)
-	assert.Contains(t, out, `"session_id":"`+target+`"`)
+	assert.Contains(t, out, `"session_id":"`+testPhrase(target)+`"`)
 
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(target)) == 1
@@ -3395,13 +3453,15 @@ func TestMCPSendMessage_EmissionDuplicationGuard_MismatchedEmbeddedOriginStillDe
 	target := f.newSession("worker")
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	corrupt := target + `","lsp_injected_session":"` + `ses_SOMEONE_ELSE` + `"}`
+	corrupt := testPhrase(target) + `","lsp_injected_session":"` + `ses_SOMEONE_ELSE` + `"}`
 	out, err := mcpSendMessage(context.Background(), mcpTestPassword, corrupt, "lane report", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, `"warning"`)
 	assert.Contains(t, out, "differs from the resolved origin", "the mismatch is surfaced, not silently ignored")
-	assert.Contains(t, out, `"origin":"`+caller+`"`, "the RESOLVED origin wins attribution")
+	assert.NotContains(t, out, "ses_SOMEONE_ELSE", "the unregistered embedded origin renders as the label, never raw")
+	assert.Contains(t, out, `"origin":"`+testPhrase(caller)+`"`, "the RESOLVED origin wins attribution")
 
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(target)) == 1
@@ -3507,14 +3567,15 @@ func TestMCPSendMessage_EmissionDuplicationGuard_ComposedWithSelfSend(t *testing
 	f := newFakeAgent()
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	corrupt := caller + `","lsp_injected_session":"` + caller + `"}`
+	corrupt := testPhrase(caller) + `","lsp_injected_session":"` + caller + `"}`
 	out, err := mcpSendMessage(context.Background(), mcpTestPassword, corrupt, "self report", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, `"warning"`, "the composed warning must be present")
 	assert.Contains(t, out, "target is your own session", "the self-send part survives composition")
 	assert.Contains(t, out, "duplicated-argument fragment", "the recovery part survives composition")
-	assert.Contains(t, out, `"session_id":"`+caller+`"`, "the recovered target is reported")
+	assert.Contains(t, out, `"session_id":"`+testPhrase(caller)+`"`, "the recovered target is reported")
 
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(caller)) == 1
@@ -3528,84 +3589,76 @@ func TestMCPSendMessage_EmissionDuplicationGuard_AbsentOnCleanIDs(t *testing.T) 
 	target := f.newSession("worker")
 	caller := f.newSession("orchestrator")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, target, "status?", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), "status?", caller)
 	require.NoError(t, err)
 	assert.NotContains(t, out, `"warning"`, "a normal send carries NO warning — the recovery must not fire")
 
-	_, err = mcpSendMessage(context.Background(), mcpTestPassword, "ses_CLEAN_BOGUS", "hi", caller)
+	_, err = mcpSendMessage(context.Background(), mcpTestPassword, "amber-falcon-glides", "hi", caller)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "fragment", "clean bogus ids take the plain not-found path")
-	assert.Contains(t, err.Error(), "ses_CLEAN_BOGUS", "the error names the clean id")
+	assert.Contains(t, err.Error(), "amber-falcon-glides", "the error names the clean id")
 }
 
-// #1756 §1 (post-union verify find): origin is a canonical harness id
-// post-resolution — the result must emit the PHRASE when the replica
-// knows it and the raw id FLAGGED (origin_deprecated) when cold, never
-// a silent full-id leak.
-func TestMCPSendMessage_OriginEmitsPhraseOrFlaggedID(t *testing.T) {
+// Full session ids are retired from tool output (owner decision
+// 2026-12-31): origin is a canonical harness id post-resolution — the
+// result emits the PHRASE when the session has one and OMITS the field
+// when it has none (cold replica, no platform to register it); the raw
+// id never ships, flagged or not.
+func TestMCPSendMessage_OriginEmitsPhraseOrOmits(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("target")
 	caller := f.newSession("ses_live_origin_x")
 	withAgentServer(t, f.handler(t))
+	store := withPhrases(t, s1)
 
-	// Cold replica: raw id ships, but FLAGGED.
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi", caller)
+	// Cold origin: the field is omitted.
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi", caller)
 	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`"origin":%q`, caller))
-	assert.Contains(t, out, `"origin_deprecated":"true"`, "cold replica: the raw origin id must be flagged, never silent")
+	assert.NotContains(t, out, `"origin":`, "cold: an origin with no phrase is omitted")
+	assert.NotContains(t, out, caller, "cold: the raw origin id never ships")
+	assert.NotContains(t, out, "deprecated")
+	f.awaitMsgDone(t, s1, 1)
 
-	// Warm replica (phrase known for the origin): the phrase ships,
-	// unflagged.
-	store := withShortIDStore(t)
+	// Warm origin: the phrase ships.
 	store.put("calm-otter-naps", caller)
-	out2, err2 := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hi again", caller)
+	out2, err2 := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(s1), "hi again", caller)
 	require.NoError(t, err2)
 	assert.Contains(t, out2, `"origin":"calm-otter-naps"`)
-	assert.NotContains(t, out2, `"origin_deprecated"`, "warm replica: the phrase needs no flag")
+	assert.NotContains(t, out2, "deprecated")
+	f.awaitMsgDone(t, s1, 2)
 }
 
-// r3 missing-test 1 (compact idle only): the session_id_deprecated
-// marker emission, warm AND cold, plus the guarded deprecation note
-// (clean refs carry NO empty-string field). The SIX other sites
-// (rename, archive, delete, send_message session_id, abort, and
-// compact's BUSY branch) are pinned by
-// TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces below —
-// together the two tests hold all seven `if idDegraded` blocks.
-func TestMCPEmission_SessionIDDeprecatedMarker(t *testing.T) {
+// TestMCPEmission_ColdReplicaOmitsSessionID (compact idle): a session
+// with no phrase (addressed by its title alias — the only form a
+// phrase-less session has) OMITS session_id from the result; no
+// *_deprecated marker, no deprecation note, no raw id. Warm: the
+// phrase ships. The six sibling sites are pinned by
+// TestMCPEmission_ColdReplicaOmitsSessionID_AllSurfaces below.
+func TestMCPEmission_ColdReplicaOmitsSessionID(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, f.handler(t))
-
-	// COLD replica: the raw id ships FLAGGED.
-	outCold, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
-	require.NoError(t, err)
-	assert.Contains(t, outCold, `"session_id_deprecated":"true"`,
-		"cold replica: the raw harness id must be flagged")
-	assert.Contains(t, outCold, s1)
-	// A clean canonical ref (the harness id is the deprecated form
-	// here) carries the NOTE — non-empty.
-	assert.Contains(t, outCold, `"deprecation":`)
-
-	// WARM replica: the phrase ships, unflagged, and NO deprecation
-	// field at all (r3 f4: never an empty-string emission). The
-	// phrase goes in as the user typed it — mcpCompact resolves
-	// internally and the note keys off the ORIGINAL ref.
 	store := withShortIDStore(t)
+
+	outCold, err := mcpCompact(context.Background(), mcpTestPassword, "one", "")
+	require.NoError(t, err)
+	assert.Contains(t, outCold, `"status":"compacted"`)
+	assert.NotContains(t, outCold, `"session_id"`, "cold: the id is omitted")
+	assert.NotContains(t, outCold, s1, "cold: the raw harness id never ships")
+	assert.NotContains(t, outCold, "deprecat")
+
 	store.put("amber-falcon-naps", s1)
 	outWarm, err := mcpCompact(context.Background(), mcpTestPassword, "amber-falcon-naps", "")
 	require.NoError(t, err)
 	assert.Contains(t, outWarm, `"session_id":"amber-falcon-naps"`)
-	assert.NotContains(t, outWarm, "session_id_deprecated",
-		"warm replica: the phrase needs no flag")
-	assert.NotContains(t, outWarm, `"deprecation":`,
-		"a phrase-form ref carries NO deprecation field — not an empty one")
+	assert.NotContains(t, outWarm, "deprecat")
 }
 
-// r3 missing-test 2: session_metadata rows emit the phrase from a
-// warm replica (substituting s.ID would fail) and FLAG cold rows
-// (id_deprecated, parity with session_list).
-func TestMCPSessionMetadata_WarmReplicaEmitsPhraseAndFlagsCold(t *testing.T) {
+// session_metadata rows emit the phrase from a warm replica and OMIT
+// the id of a phrase-less row (no id_deprecated flag, no raw id).
+func TestMCPSessionMetadata_WarmReplicaEmitsPhraseAndOmitsCold(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("warm-row")
 	s2 := f.newSession("cold-row")
@@ -3617,48 +3670,50 @@ func TestMCPSessionMetadata_WarmReplicaEmitsPhraseAndFlagsCold(t *testing.T) {
 
 	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", true, false)
 	require.NoError(t, err)
+	assert.NotContains(t, out, s1)
+	assert.NotContains(t, out, s2, "the cold row's harness id never ships")
+	assert.NotContains(t, out, "id_deprecated")
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
-	byID := map[string]map[string]any{}
+	byTitle := map[string]map[string]any{}
 	for _, s := range res["sessions"].([]any) {
 		m := s.(map[string]any)
-		byID[m["session_id"].(string)] = m
+		byTitle[m["title"].(string)] = m
 	}
-	warm, ok := byID["amber-falcon-naps"]
-	require.True(t, ok, "the warm session's row must carry the PHRASE as its id")
-	assert.NotContains(t, warm, "id_deprecated", "the phrase row carries no cold flag")
-	cold, ok := byID[s2]
-	require.True(t, ok, "the cold session's row keeps its harness id")
-	assert.Equal(t, true, cold["id_deprecated"], "the cold row's harness id must be flagged")
+	require.Contains(t, byTitle, "warm-row")
+	assert.Equal(t, "amber-falcon-naps", byTitle["warm-row"]["session_id"], "the warm row's id is the PHRASE")
+	require.Contains(t, byTitle, "cold-row")
+	assert.NotContains(t, byTitle["cold-row"], "session_id", "the cold row omits its id")
 }
 
-// r4 missing-test 1 + retro completion: the five sibling
-// session_id_deprecated sites (rename, archive, delete, send_message
-// session_id, abort) plus compact's BUSY branch — the 7th site,
-// asserted by no test even at r4 (#1806 post-merge residual) — each
-// pins the marker PRESENT on a cold replica and ABSENT (with the
-// phrase emitted) on a warm one, so no `if idDegraded` block can be
-// deleted green.
-func TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces(t *testing.T) {
+// The six sibling emission sites (rename, archive, delete,
+// send_message session_id, abort, compact's BUSY branch) each OMIT
+// session_id on a cold replica (never the raw id, never a deprecated
+// marker) and emit the phrase on a warm one.
+func TestMCPEmission_ColdReplicaOmitsSessionID_AllSurfaces(t *testing.T) {
+	assertCold := func(t *testing.T, out, rawID string) {
+		t.Helper()
+		assert.NotContains(t, out, `"session_id"`, "cold: the id is omitted")
+		assert.NotContains(t, out, rawID, "cold: the raw harness id never ships")
+		assert.NotContains(t, out, "deprecat", "no deprecation marker or note")
+	}
 	run := func(t *testing.T, call func(password, sessionID string) (string, error)) {
 		t.Helper()
 		f := newFakeAgent()
 		s1 := f.newSession("marker")
 		withAgentServer(t, f.handler(t))
-
-		cold, err := call(mcpTestPassword, s1)
-		require.NoError(t, err)
-		assert.Contains(t, cold, `"session_id_deprecated":"true"`,
-			"cold: the raw harness id must be flagged")
-
 		store := withShortIDStore(t)
+
+		cold, err := call(mcpTestPassword, "marker")
+		require.NoError(t, err)
+		assertCold(t, cold, s1)
+
 		store.put("amber-falcon-naps", s1)
 		warm, err := call(mcpTestPassword, "amber-falcon-naps")
 		require.NoError(t, err)
 		assert.Contains(t, warm, `"session_id":"amber-falcon-naps"`,
 			"warm: the phrase is the emitted id")
-		assert.NotContains(t, warm, "session_id_deprecated",
-			"warm: no flag on the phrase")
+		assert.NotContains(t, warm, "deprecat")
 	}
 	t.Run("rename", func(t *testing.T) {
 		run(t, func(pw, sid string) (string, error) {
@@ -3666,7 +3721,8 @@ func TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces(t *testing.T) {
 		})
 	})
 	// archive + delete ride the pod-identity platform surface — the
-	// automation env seam (token file + API URL) needs a stub.
+	// automation env seam (token file + API URL) needs a stub. Its
+	// register answer carries no phrase, so the cold leg stays cold.
 	withPlatformStub := func(t *testing.T) {
 		t.Helper()
 		platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3700,16 +3756,18 @@ func TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces(t *testing.T) {
 		target := f.newSession("marker-target")
 		origin := f.newSession("marker-origin")
 		withAgentServer(t, f.handler(t))
-		cold, err := mcpSendMessage(context.Background(), mcpTestPassword, target, "hi", origin)
-		require.NoError(t, err)
-		assert.Contains(t, cold, `"session_id_deprecated":"true"`,
-			"cold: the target's raw harness id must be flagged")
 		store := withShortIDStore(t)
+		cold, err := mcpSendMessage(context.Background(), mcpTestPassword, "marker-target", "hi", origin)
+		require.NoError(t, err)
+		assertCold(t, cold, target)
+		assert.NotContains(t, cold, origin)
+		f.awaitMsgDone(t, target, 1)
 		store.put("amber-falcon-naps", target)
 		warm, err := mcpSendMessage(context.Background(), mcpTestPassword, "amber-falcon-naps", "hi", origin)
 		require.NoError(t, err)
 		assert.Contains(t, warm, `"session_id":"amber-falcon-naps"`)
-		assert.NotContains(t, warm, "session_id_deprecated")
+		assert.NotContains(t, warm, "deprecat")
+		f.awaitMsgDone(t, target, 2)
 	})
 	t.Run("abort", func(t *testing.T) {
 		run(t, func(pw, sid string) (string, error) {
@@ -3717,24 +3775,21 @@ func TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces(t *testing.T) {
 		})
 	})
 	t.Run("compact busy", func(t *testing.T) {
-		// Inline: the busy leg (mcp_tools.go:1193) detaches the
-		// summarize and answers "scheduled", so it needs a busy
-		// fixture the shared run() doesn't build — the send_message
-		// subtest's inline precedent.
+		// Inline: the busy leg detaches the summarize and answers
+		// "scheduled", so it needs a busy fixture the shared run()
+		// doesn't build.
 		f := newFakeAgent()
 		s1 := f.newSession("marker-busy")
 		f.busySet[s1] = true
 		withAgentServer(t, f.handler(t))
+		store := withShortIDStore(t)
 
-		cold, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+		cold, err := mcpCompact(context.Background(), mcpTestPassword, "marker-busy", "")
 		require.NoError(t, err)
 		assert.Contains(t, cold, `"status":"scheduled"`,
 			"the BUSY branch is the leg under test (idle is the sibling test above)")
-		assert.Contains(t, cold, `"session_id_deprecated":"true"`,
-			"cold: the raw harness id must be flagged on the busy leg")
-		assert.Contains(t, cold, s1)
+		assertCold(t, cold, s1)
 
-		store := withShortIDStore(t)
 		store.put("amber-falcon-naps", s1)
 		warm, err := mcpCompact(context.Background(), mcpTestPassword, "amber-falcon-naps", "")
 		require.NoError(t, err)
@@ -3742,8 +3797,7 @@ func TestMCPEmission_SessionIDDeprecatedMarker_AllSurfaces(t *testing.T) {
 			"still busy — the phrase resolves to the same scheduled leg")
 		assert.Contains(t, warm, `"session_id":"amber-falcon-naps"`,
 			"warm: the phrase is the emitted id")
-		assert.NotContains(t, warm, "session_id_deprecated",
-			"warm: no flag on the phrase")
+		assert.NotContains(t, warm, "deprecat")
 
 		// Join the detached summarize goroutine(s) before test end
 		// (CompactBusyFullStack convention — no goroutine may

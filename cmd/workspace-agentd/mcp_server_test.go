@@ -1957,7 +1957,7 @@ func TestEmitShortOnlyRawBody_MalformedJSONPassesThrough(t *testing.T) {
 	store := withShortIDStore(t)
 	store.put("amber-falcon-naps", "ses_x")
 	raw := []byte(`[{"id":"ses_x","title":"Broken …"`) // truncated JSON
-	got := emitShortOnlyRawBody(raw)
+	got := emitShortOnlyRawBody(context.Background(), raw)
 	assert.Equal(t, `[{"id":"amber-falcon-naps","title":"Broken …"`, got,
 		"malformed bodies get the text scrub only — the harness id renders as the phrase")
 }

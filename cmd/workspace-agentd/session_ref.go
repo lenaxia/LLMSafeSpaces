@@ -503,7 +503,7 @@ var (
 // session still has no phrase — the caller OMITS the field (and the
 // warm worker keeps converging it). A phrase-form value is already
 // canonical output and renders normalized.
-func emitSessionID(canonical string) string {
+func emitSessionID(ctx context.Context, canonical string) string {
 	canonical = strings.TrimSpace(canonical)
 	if canonical == "" {
 		return ""
@@ -518,7 +518,7 @@ func emitSessionID(canonical string) string {
 		warmSessionShortIDsOnMiss(canonical)
 		return ""
 	}
-	if phrase, ok := registerFreshSessionAtMint(context.Background(), canonical); ok {
+	if phrase, ok := registerFreshSessionAtMint(context.WithoutCancel(ctx), canonical); ok {
 		return phrase
 	}
 	warmSessionShortIDsOnMiss(canonical)
@@ -550,8 +550,8 @@ func emitRegisterDue(id string) bool {
 
 // emitID is emitSessionID for TEXT output (error and warning messages,
 // composed message headers): the phrase, else unregisteredSessionLabel.
-func emitID(canonical string) string {
-	if id := emitSessionID(canonical); id != "" {
+func emitID(ctx context.Context, canonical string) string {
+	if id := emitSessionID(ctx, canonical); id != "" {
 		return id
 	}
 	return unregisteredSessionLabel
@@ -563,14 +563,27 @@ func emitID(canonical string) string {
 // unknown — emitSessionID) or is omitted; ses_ tokens in free text
 // render as phrases. Full session ids are retired from every
 // agent-facing surface (owner decision 2026-12-31).
-func scrubSessionIDs(v any) any {
-	return sessionref.ScrubDocument(v, emitSessionID)
+func scrubSessionIDs(ctx context.Context, v any) any {
+	return sessionref.ScrubDocument(v, func(id string) string { return emitSessionID(ctx, id) })
 }
 
 // scrubSessionIDText replaces every ses_ token in free text with the
 // session's phrase, or the unregistered label when it has none.
-func scrubSessionIDText(s string) string {
-	return sessionref.ScrubText(s, emitSessionID)
+func scrubSessionIDText(ctx context.Context, s string) string {
+	return sessionref.ScrubText(s, func(id string) string { return emitSessionID(ctx, id) })
+}
+
+// replicaPhraseOrLabel renders a harness id for TEXT from the replica
+// alone (no registration round trip): the phrase, a phrase-form value
+// as-is, else the unregistered label. For context-free text helpers.
+func replicaPhraseOrLabel(id string) string {
+	if short := currentSessionShortIDs().shortIDFor(id); short != "" {
+		return short
+	}
+	if shortid.IsShortIDForm(id) {
+		return shortid.Normalize(id)
+	}
+	return unregisteredSessionLabel
 }
 
 // errSessionIDFormatRetired is the typed refusal of a full or hashed
