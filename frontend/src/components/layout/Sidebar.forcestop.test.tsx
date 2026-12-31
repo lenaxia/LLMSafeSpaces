@@ -93,7 +93,7 @@ describe("Sidebar — Force Stop kebab menu item", () => {
 
     fireEvent.click(screen.getByText("Force Stop"));
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", { force: true });
   });
 
   it("Force Stop fires without a confirmation dialog", async () => {
@@ -115,7 +115,7 @@ describe("Sidebar — Force Stop kebab menu item", () => {
     fireEvent.click(actionsButtons[1]!);
     fireEvent.click(screen.getByText("Force Stop"));
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", { force: true });
     expect(confirmSpy).not.toHaveBeenCalled();
 
     confirmSpy.mockRestore();
@@ -175,6 +175,6 @@ describe("Sidebar — Force Stop kebab menu item", () => {
 
     fireEvent.click(screen.getByText("Force Stop"));
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "child");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "child", { force: true });
   });
 });

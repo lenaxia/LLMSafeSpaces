@@ -44,6 +44,7 @@ var sessionStateMetrics = struct {
 	orphanPartsAborted     prometheus.Counter
 	answerBudgetExceeded   prometheus.Counter
 	stopLatchAbortFails    prometheus.Counter
+	stopRequests           *prometheus.CounterVec
 	permissionAsksDenied   prometheus.Counter
 	durableAsks            *prometheus.CounterVec
 	boardTurnEndsPublished prometheus.Counter
@@ -130,6 +131,10 @@ var sessionStateMetrics = struct {
 		Name: "llmsafespaces_stop_latch_abort_failures_total",
 		Help: "Latched user stops whose abort failed every attempt (tsk-spatial-coach-picnics) — every count is a Stop that answered success while the turn may still be running.",
 	}),
+	stopRequests: promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "agentd_stop_requests_total",
+		Help: "Session stops by outcome (tsk-ember-pelican-supports): applied = the harness aborted the turn; escalated_kill = the harness process did not complete the abort within the bound (LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS, default 10s) or the stop was forced, and was killed; latched = a user stop raced a turn admission and was latched; refused = a stop could not take the admission lock and was refused as retryable; stale = the named turn had already ended; failed = the abort errored. A latched stop's fired abort is counted again by its own outcome.",
+	}, []string{"outcome"}),
 	durableAsks: promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsafespaces_durable_asks_total",
 		Help: "Durable pending-input outcomes (design 0081 §3C): recovered = re-surfaced after a harness restart; answered_after_recovery = a recovered ask's answer resumed the session; reaped = the lost-input reaper re-surfaced an ask the harness dropped.",
@@ -346,6 +351,28 @@ func durableAskDelta(workspaceID, outcome string, cumulative int64) int64 {
 	return cumulative - prev
 }
 
+// stopOutcomeLast carries the last cumulative stop counts per workspace
+// and outcome (the delta helper's state).
+var stopOutcomeLast = struct {
+	mu sync.Mutex
+	m  map[string]int64
+}{m: map[string]int64{}}
+
+func stopOutcomeDelta(workspaceID, outcome string, cumulative int64) int64 {
+	stopOutcomeLast.mu.Lock()
+	defer stopOutcomeLast.mu.Unlock()
+	k := workspaceID + "\x00" + outcome
+	prev, seen := stopOutcomeLast.m[k]
+	stopOutcomeLast.m[k] = cumulative
+	if !seen {
+		return cumulative
+	}
+	if cumulative < prev {
+		return 0 // baseline reset after authority recreation: no double count
+	}
+	return cumulative - prev
+}
+
 // permissionAskLast carries the last cumulative #2127 permission-ask
 // deny count per workspace (the delta helper's state).
 var permissionAskLast = struct {
@@ -480,6 +507,12 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 	// tsk-spatial-coach-picnics: latched stops whose abort failed.
 	if d := stopLatchAbortDelta(workspaceID, m.StopLatchAbortFailures); d > 0 {
 		sessionStateMetrics.stopLatchAbortFails.Add(float64(d))
+	}
+	// tsk-ember-pelican-supports: every stop by outcome.
+	for outcome, cum := range a.StopOutcomes() {
+		if d := stopOutcomeDelta(workspaceID, outcome, cum); d > 0 {
+			sessionStateMetrics.stopRequests.WithLabelValues(outcome).Add(float64(d))
+		}
 	}
 	// Design 0081 §3C: durable-ask outcomes — same delta convention.
 	for _, o := range []struct {

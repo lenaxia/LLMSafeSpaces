@@ -64,6 +64,10 @@ type Adapter struct {
 	// inert — the notice is logged, the retry proceeds).
 	policy429 *agent.Provider429Policy
 	notice429 agent.NoticeSink
+
+	// stopEscalateAfter bounds the cooperative abort before the child
+	// is killed (abort_escalate.go; 0 = DefaultStopEscalateAfter).
+	stopEscalateAfter time.Duration
 }
 
 // AdapterOption configures the adapter at construction (additive — the
@@ -524,23 +528,14 @@ func (a *Adapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID,
 //     child), and returns a *RequeueError naming every message it
 //     could not restore. It never only logs.
 func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
-	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
-	if err == nil && agent.IsPauseAbort(ctx) {
-		// The pause-mode abort (design 0082 §4.7 MF-F): the worker is
-		// losing its seat, so the drained input must NOT run as a new
-		// turn and is not re-queued here. It is not lost either: an
-		// owner message rides an agentd ledger row that stays held until
-		// pi persists it, and the pi bridge releases a drained key that
-		// nobody re-queued to that row's re-drive, which delivers it.
-		if len(held) > 0 {
-			a.logger.Warn("pi pause-mode abort: drained queue not re-queued (ledger-backed messages are re-delivered by their held rows)",
-				zap.String("session_id", sessionID), zap.Int("drained", len(held)))
-		}
-		return nil
-	}
-	if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
-		return errors.Join(err, rerr)
-	}
+	// The drain → abort → drain dance runs under the stop bound; a
+	// child that does not complete it is killed (AbortEscalating,
+	// abort_escalate.go). The pause-mode abort (design 0082 §4.7 MF-F)
+	// does not re-queue the drained input: an owner message rides an
+	// agentd ledger row that stays held until pi persists it, and the
+	// pi bridge releases a drained key nobody re-queued to that row's
+	// re-drive.
+	_, err := a.AbortEscalating(ctx, userID, workspaceID, sessionID, false)
 	return err
 }
 
@@ -571,11 +566,11 @@ func (a *Adapter) AbortHold(ctx context.Context, userID, workspaceID, sessionID 
 // failure it returns the first drain together with the error.
 func (a *Adapter) abortAndDrain(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
 	if err := validateSessionID(sessionID); err != nil {
-		return nil, err
+		return nil, &attachError{err}
 	}
 	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, &attachError{err}
 	}
 	// A clear_queue failure is tolerated: the abort must still stop the
 	// in-flight work, and the second drain below collects whatever the
