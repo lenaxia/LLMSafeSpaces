@@ -244,7 +244,7 @@ func buildStatuszHandler(
 
 		activeCnt := 0
 		for _, s := range sessions {
-			if s.Status == "busy" {
+			if agentd.SessionStatusIsBusy(s.Status) {
 				activeCnt++
 			}
 		}
@@ -831,7 +831,9 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	if deps.harnessStatus != nil {
 		statuszHandler = buildPiStatuszHandler(deps, configLanded, seamRouting)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
+		truth := busyTruthFrom(deps.stateAuthority)
+		setLiveBusyTruth(truth)
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, truth, deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 

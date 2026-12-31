@@ -1447,6 +1447,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 	if err != nil {
 		return "", fmt.Errorf("failed to read session statuses: %w", err)
 	}
+	truth := liveBusyTruth()
 	archivedSet := archivedSessionSet(ctx)
 	// #1879: one capture, two uses — the aggregate's freshness gate and
 	// the top-level staleness marker must describe the SAME set the
@@ -1495,11 +1496,11 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			IDDeprecated: mIDDegraded,
 			Title:        s.Title,
 			Agent:        s.Agent,
-			// The lane-6 table (session_status_vocab.go): the ONE
-			// raw-status busy vocabulary — statusz's floor and the
-			// presence row answer the same (D9: error/compacting are
-			// pre-idle turn activity, never a fabricated turn-end).
-			Busy:     sessionStatusSaysBusy(busy[s.ID]),
+			// The ONE busy verdict (busy_source.go): the live
+			// registry through the lane-6 table, minus the #1574
+			// pending-ask carve-out — what session_list's rows and
+			// statusz's rendered status answer too.
+			Busy:     sessionLiveBusy(busy, truth, s.ID),
 			Archived: archivedSet[s.ID],
 		}
 		if s.Time.Created > 0 {

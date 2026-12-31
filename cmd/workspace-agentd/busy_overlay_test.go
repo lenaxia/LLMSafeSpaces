@@ -29,7 +29,8 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
 
-// newBusyTruthTestClient serves one session per ID handed to it.
+// newBusyTruthTestClient serves one session per ID handed to it, with
+// the live registry route absent (404 — unreadable, so inert).
 func newBusyTruthTestClient(t *testing.T, ids ...string) *OpenCodeClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,11 @@ func newBusyTruthTestClient(t *testing.T, ids ...string) *OpenCodeClient {
 				}{ID: id})
 			}
 			_ = json.NewEncoder(w).Encode(resp)
+		case "/session/status":
+			// No readable live registry: these tests pin the tracker ∥
+			// authority overlay on its own. An empty readable registry
+			// would be the registry CEILING's input (busy_source.go).
+			http.NotFound(w, r)
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]string{})
 		}

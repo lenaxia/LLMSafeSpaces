@@ -81,6 +81,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
     NEGs stay red.
 
+- **session_list, session_metadata and the controller now give one busy
+  answer per session** (tsk-fossil-trinket-cheers, found restarting workspace
+  aacdc929 on 2026-12-30). The three disagreed: session_list rows only carried
+  the 2.x `time.busy`/`time.idle` stamps, which stay busy > idle after a turn
+  is killed mid-flight; session_metadata read the 2.x presence word `running`
+  as not busy, so it said `busy:false` for live turns; and statusz (which the
+  controller's restart drain and idle-suspend veto count) could keep a stale
+  tracker or authority busy mark after the harness had no turn running. Now:
+  - the harness live registry (V1 `/session/status`, 2.x
+    `/api/session/active`) is the one source, classified by the lane-6 table
+    (which now includes `running`) with the pending-ask carve-out
+    (`cmd/workspace-agentd/busy_source.go`);
+  - every session_list row carries `busy` from that verdict (`busy_unknown`
+    when the registry cannot be read);
+  - statusz uses the registry as a ceiling as well as a floor: a session the
+    registry does not list renders idle and its stale tracker mark is
+    cleared, unless the tracker saw that turn start after the registry read;
+  - the controller's drain snapshot and idle-suspend count read statuses
+    through `agentd.SessionStatusIsBusy`.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this

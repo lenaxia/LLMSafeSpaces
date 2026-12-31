@@ -179,6 +179,20 @@ func (t *sessionStatusTracker) observedIdleAfter(sessionID string, at time.Time)
 	return ok && obs.After(at)
 }
 
+// observedBusyAfter is observedIdleAfter's twin for the registry
+// ceiling: the tracker holds the session busy and its busy stretch
+// began strictly after the given instant (a turn the registry read
+// predates).
+func (t *sessionStatusTracker) observedBusyAfter(sessionID string, at time.Time) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.statuses[sessionID] != "busy" {
+		return false
+	}
+	since, ok := t.busySince[sessionID]
+	return ok && since.After(at)
+}
+
 // noteActivity stamps the session's progress signal (#1342). Called for
 // every SSE event that carries the session's ID — part updates, usage
 // steps, and status transitions alike: any harness activity for the
@@ -893,7 +907,11 @@ func refreshRegistryLocked(ctx context.Context, client *OpenCodeClient, cache *p
 // holding opposite answers), then overlays the harness live-turn
 // registry as a busy FLOOR (#1672: both event-fed legs miss turns that
 // start inside SSE recycle/backoff gaps — the registry is the live
-// truth the platform's own status consumers read). busyTruth may be nil
+// truth the platform's own status consumers read). The registry is also
+// a CEILING (applyRegistryCeilingLocked): a session it does not list as
+// live renders idle unless the tracker saw a newer turn start, so the
+// rendered status is the same verdict MCP session_list and
+// session_metadata serve (busy_source.go). busyTruth may be nil
 // (no authority wired: bare tracker behavior, preserved for
 // constructions without one).
 func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCache, tracker *sessionStatusTracker, busyTruth busyTruthFn) ([]string, int, []agentd.SessionInfo, bool) {
@@ -906,6 +924,7 @@ func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCac
 		}
 		applyBusyTruthLocked(cache.sessions, busyTruth)
 		applyRegistryFloorLocked(cache.sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
+		applyRegistryCeilingLocked(cache.sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
 		settleTrackerBusyLocked(tracker, cache.sessions, busyTruth)
 		return cache.connected, cache.configured, cache.sessions, cache.sessionsOK
 	}
@@ -941,6 +960,7 @@ func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCac
 	// fresh tracker/authority input on every render).
 	refreshRegistryLocked(ctx, client, cache)
 	applyRegistryFloorLocked(sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
+	applyRegistryCeilingLocked(sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
 	settleTrackerBusyLocked(tracker, sessions, busyTruth)
 	cache.connected = connected
 	cache.configured = configured
@@ -1010,7 +1030,7 @@ func applyRegistryFloorLocked(sessions []agentd.SessionInfo, registry map[string
 		if verdicts == nil && busyTruth != nil {
 			verdicts = busyTruth()
 		}
-		if v, seen := verdicts[sid]; seen && !v.Busy && v.PendingUserAsk {
+		if !sessionLiveBusy(registry, verdicts, sid) {
 			continue // #1574 carve-out: user-blocked ≠ busy
 		}
 		sessions[i].Status = "busy"

@@ -805,14 +805,21 @@ func TestSessionList_EmptyReplicaPassesRawBytesThrough(t *testing.T) {
 	withShortIDStore(t)
 	raw := `[{"id":"ses_a","title":"Verbatim"}]`
 	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/session/status" {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
 		_, _ = w.Write([]byte(raw))
 	}))
 	out, err := mcpSessionList(context.Background(), mcpTestPassword, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != raw {
-		t.Fatalf("empty replica must pass raw bytes through unchanged:\n got %s\nwant %s", out, raw)
+	// The row's bytes pass through unchanged; only the live busy
+	// verdict is appended (busy_source.go).
+	want := `[{"id":"ses_a","title":"Verbatim","busy":false}]`
+	if out != want {
+		t.Fatalf("empty replica must pass raw row bytes through unchanged:\n got %s\nwant %s", out, want)
 	}
 }
 
