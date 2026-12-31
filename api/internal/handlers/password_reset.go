@@ -18,6 +18,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 	emailsvc "github.com/lenaxia/llmsafespaces/api/internal/services/email"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -307,10 +308,16 @@ func (h *PasswordResetHandler) Confirm(c *gin.Context) {
 		}
 	}
 
-	// Step 3: Revoke all outstanding sessions (OWASP-mandated). Best-effort.
+	// Step 3: Revoke all outstanding sessions (OWASP-mandated). The
+	// password is already changed, so a failure does not undo the reset,
+	// but it means a stolen session may still be valid: log at Error and
+	// count it so it pages rather than passing silently.
 	if h.revoker != nil {
-		if err := h.revoker.RevokeAllUserSessions(ctx, tok.UserID); err != nil && h.log != nil {
-			h.log.Warn("password-reset: session revocation failed (non-fatal)", "user_id", tok.UserID)
+		if err := h.revoker.RevokeAllUserSessions(ctx, tok.UserID); err != nil {
+			metrics.RecordPasswordResetRevocationFailure()
+			if h.log != nil {
+				h.log.Error("password-reset: session revocation failed; outstanding sessions may still be valid", err, "user_id", tok.UserID)
+			}
 		}
 	}
 
