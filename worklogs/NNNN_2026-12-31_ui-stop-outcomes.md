@@ -52,7 +52,15 @@ is being admitted for this session; retry the stop". There were two bugs in
   tell it from an executed stop. The new proto field is additive (wire
   compatible), and the HTTP 204 contract is unchanged for executed stops.
 
-## Tests
+## Blockers
+
+None in the change itself. CI on the PR was held up by three problems on main
+that this PR did not cause, each fixed elsewhere and merged in:
+- the fixed-date pi-seam timestamp test (#2777);
+- the duplicate migration 000074 (#2779);
+- a GitHub API rate limit in the posture gate's image build (re-run).
+
+## Tests Run
 
 - `ChatPage.stopPrecondition.test.tsx`: stopped; latched; a conditional 502
   falls back to a single unconditional stop; a persistent 502 shows an alert
@@ -66,6 +74,31 @@ is being admitted for this session; retry the stop". There were two bugs in
 - `ChatPage.test.tsx`: the header Force Stop shows its failure in the banner.
 - Go: `TestStopLatch_ResultSaysLatchedOnlyWhenLatched` (agentd) and
   `TestSessionsAct_AbortSession_LatchedIs202` (API).
+- The stop-sequence guard (review r0): two `ChatPage.stopPrecondition` tests.
+  - Two Stops in flight, resolved out of order: the newer "stopped" stays, and
+    the late 502 fires no fallback.
+  - A Stop in flight across a session switch never surfaces in the next
+    session.
+  - Mutation check: with the guard disabled, both tests fail.
+- `ChatPage.hookcount.test.tsx`: the expected count went from 80 to 81 (the
+  `stopSeqRef` useRef).
+- `tests/e2e/queue-resend.spec.ts`: the clearAll browser test now presses
+  "Stop and discard queued messages", since a plain Stop keeps the queue.
+- `sdks/tests/contract/sessions.hurl` and `sessions_contract.hurl`: the abort
+  rows send `Prefer: code=204`. The spec now documents a 202, and Prism serves
+  the lowest documented 2xx by default.
+- Locally: the full vitest suite, `tsc -b`, eslint, `go test` (handlers,
+  sessionstate, pkg/abi), `make abi-check`, `make openapi-validate`,
+  repolint, and Prism checked by hand (`Prefer: code=204` gives 204; no
+  header gives 202). Playwright could not run locally (missing system
+  libraries), so CI ran it.
+
+## Next Steps
+
+- The orchestrator merges once the PR is approved with CI green.
+- Possible follow-up: the sidebar's per-session Force Stop
+  (`Sidebar.tsx`) still uses its own alert path. It could share
+  `StopOutcomeBanner` reporting when it targets the viewed session.
 
 ## Files Modified
 
@@ -76,4 +109,8 @@ is being admitted for this session; retry the stop". There were two bugs in
 `sdks/openapi.yaml`; `frontend/src/api/workspaces.ts`;
 `frontend/src/pages/ChatPage.tsx`;
 `frontend/src/components/chat/{StopOutcomeBanner,QueueSection,ChatView}.tsx`;
-the tests listed above; `CHANGELOG.md`.
+the tests (`ChatPage.stopPrecondition.test.tsx`, `ChatPage.queue.test.tsx`,
+`ChatPage.test.tsx`, `ChatPage.hookcount.test.tsx`, `QueueSection.test.tsx`,
+`frontend/tests/e2e/queue-resend.spec.ts`); the SDK contract tests
+(`sdks/tests/contract/sessions.hurl`, `sdks/tests/contract/sessions_contract.hurl`);
+`CHANGELOG.md`.

@@ -8,7 +8,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, waitFor, act, screen, fireEvent } from "@testing-library/react";
 import { ApiClientError } from "../api/client";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChatPage } from "./ChatPage";
 import { TooltipProvider } from "../components/ui";
@@ -312,6 +312,71 @@ describe("composer Stop outcomes (tsk-basic-abbey-rambles)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
     await waitFor(() => expect(abort()).toHaveBeenLastCalledWith("ws-1", "sess-1", undefined));
     await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+  });
+
+  // The stopSeqRef guard: a late answer to an older Stop never overwrites
+  // the newer outcome, and never leaks into the next session.
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it("a late answer to an older Stop never overwrites the newer outcome", async () => {
+    const first = deferred<undefined>();
+    abort().mockReturnValueOnce(first.promise).mockResolvedValueOnce(undefined);
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn")); // stop #1 — in flight
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopping"));
+    fireEvent.click(screen.getByTestId("stop-btn")); // stop #2 — lands first
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+
+    // Stop #1's 502 arrives late: no banner flip, and no unconditional
+    // fallback fired on its behalf.
+    await act(async () => { first.reject(bad502()); await Promise.resolve(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped");
+    expect(abort()).toHaveBeenCalledTimes(2);
+  });
+
+  it("a Stop still in flight at a session switch never surfaces in the next session", async () => {
+    const first = deferred<undefined>();
+    abort().mockReturnValueOnce(first.promise);
+    let goTo: (path: string) => void = () => {};
+    function NavProbe() {
+      const navigate = useNavigate();
+      goTo = navigate;
+      return null;
+    }
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={["/chat/ws-1/sess-1"]}>
+          <TooltipProvider delayDuration={0}>
+            <NavProbe />
+            <Routes>
+              <Route path="/chat/:workspaceId/:sessionId" element={<ChatPage />} />
+            </Routes>
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(capturedContractOptions).not.toBeNull());
+    applySnapshot(1n, [makeSessionSnapshot("sess-1", { status: SessionStatus.BUSY, turnSeq: 7n })]);
+    sendContractEvent(textPartEnd("p-ev", "streaming", "sess-1"));
+    await waitFor(() => expect(screen.getByTestId("stop-btn")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopping"));
+
+    act(() => goTo("/chat/ws-1/sess-2"));
+    await waitFor(() => expect(screen.queryByTestId("stop-outcome")).not.toBeInTheDocument());
+
+    // Session 1's stop fails after the switch: nothing renders in session 2,
+    // and no fallback stop is fired.
+    await act(async () => { first.reject(bad502()); await Promise.resolve(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByTestId("stop-outcome")).not.toBeInTheDocument();
+    expect(abort()).toHaveBeenCalledTimes(1);
   });
 
   it("Dismiss clears the outcome", async () => {
