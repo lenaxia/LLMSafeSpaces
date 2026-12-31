@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // TestStress_ConcurrentAcceptDedupeAndCap: concurrent accepts of the
@@ -75,16 +74,4 @@ func TestStress_ConcurrentAcceptDedupeAndCap(t *testing.T) {
 	if len(entries) != Cap {
 		t.Fatalf("queue length %d after flood, want cap %d", len(entries), Cap)
 	}
-}
-
-func requireEventually(t *testing.T, cond func() bool, timeout time.Duration, msg string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("timeout: " + msg)
 }
