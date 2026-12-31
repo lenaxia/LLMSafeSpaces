@@ -292,18 +292,19 @@ func attachErrorStatus(err error) int {
 	return http.StatusBadGateway
 }
 
-// handleSessionRemove unlinks the persisted file and releases the
-// live child ("Sessions can be removed by deleting their .jsonl
-// files", session-format.md — the S4 RemoveSessionFile contract).
+// handleSessionRemove releases the live child and unlinks EVERY
+// persisted file for the session ("Sessions can be removed by deleting
+// their .jsonl files", session-format.md — the S4 RemoveSessionFile
+// contract). Release runs FIRST and unconditionally: a fresh session
+// whose child has not flushed its first file yet must still be
+// stopped, or the child writes the file afterwards and the deleted
+// session reappears. Every <ts>_<id>.jsonl match is unlinked (the dir
+// scan keeps an id listed while ANY of its files remains), and ok is
+// answered only when the dir read succeeded and no match remains — a
+// dir read failure (EACCES/EIO) is a 500, never "already gone".
 func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, id string) {
-	path, err := piSessionPath(b.sessionDir, id)
-	if err != nil {
-		// Already gone: idempotent success (delete-of-absent).
-		writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
-		return
-	}
 	b.sup.policy.Release(id)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := piRemoveSessionFiles(b.sessionDir, id); err != nil {
 		writeJSONBridge(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
