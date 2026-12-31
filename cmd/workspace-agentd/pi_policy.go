@@ -501,6 +501,60 @@ func piSessionPath(dir, sessionID string) (string, error) {
 	return newest, nil
 }
 
+// piSessionFiles lists EVERY persisted file for a session id (the
+// scan's "newest wins on duplicates" means several can exist). A
+// missing dir is no files; any other ReadDir failure is returned.
+func piSessionFiles(dir, sessionID string) ([]string, error) {
+	entries, err := os.ReadDir(dir) //nolint:gosec // PVC session dir from spawn config
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var paths []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".jsonl")
+		i := strings.Index(name, "_")
+		if i <= 0 || name[i+1:] != sessionID {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, e.Name()))
+	}
+	return paths, nil
+}
+
+// piRemoveSessionFiles unlinks every persisted file for a session id
+// and verifies none remains. nil means the session is gone from the
+// dir (including "was never there"); an error means the dir could not
+// be read, an unlink failed, or a file survived.
+func piRemoveSessionFiles(dir, sessionID string) error {
+	paths, err := piSessionFiles(dir, sessionID)
+	if err != nil {
+		return fmt.Errorf("pi session %q: read session dir: %w", sessionID, err)
+	}
+	var errs []error
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) { //nolint:gosec // path is a ReadDir entry joined to the session dir
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	left, err := piSessionFiles(dir, sessionID)
+	if err != nil {
+		return fmt.Errorf("pi session %q: re-read session dir: %w", sessionID, err)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("pi session %q: %d persisted file(s) remain after unlink", sessionID, len(left))
+	}
+	return nil
+}
+
 // processPerSessionPolicy — THE ruling's policy: one persisted child
 // per platform session, all state observable, sessions independent.
 type processPerSessionPolicy struct {
@@ -636,7 +690,7 @@ func (p *processPerSessionPolicy) makeRoomLocked() ([]*supervisedPiChild, bool) 
 	if fleetCap <= 0 || len(p.children) < fleetCap {
 		return nil, false
 	}
-	busy := p.agg.busySessions()
+	busy := p.agg.unreleasableSessions()
 	now := time.Now()
 	type capVictim struct {
 		id    string
@@ -647,7 +701,7 @@ func (p *processPerSessionPolicy) makeRoomLocked() ([]*supervisedPiChild, bool) 
 	victims := make([]capVictim, 0, len(p.children))
 	for id, s := range p.children {
 		if busy[id] {
-			continue // an in-flight turn is never killed for capacity
+			continue // an in-flight turn, or a child holding queued input, is never killed for capacity
 		}
 		cmdAt := s.lastCommandTime()
 		if !cmdAt.IsZero() && now.Sub(cmdAt) < piCapEvictQuietWindow {

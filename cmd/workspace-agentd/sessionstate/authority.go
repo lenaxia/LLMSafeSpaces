@@ -434,6 +434,14 @@ type Authority struct {
 	sessionLocks   map[string]*sync.Mutex
 	sessionLocksMu sync.Mutex
 
+	// stopIntents is the per-session user-Stop memory (stop_intent.go):
+	// the latched stop and the recent-stop window auto-resume honors.
+	// a.mu-guarded.
+	stopIntents map[string]*stopIntent
+	// stopLatchAbortFails counts latched aborts that failed every attempt
+	// (a.mu-guarded, Metrics-exposed).
+	stopLatchAbortFails int64
+
 	droppedEvents     int64
 	parserFailures    int64
 	panicsContained   atomic.Int64 // no lock: the reseed flush parses UNDER a.mu; reads go through .Load()
@@ -1273,6 +1281,9 @@ func (a *Authority) closeLocked() error {
 	// is discarded with the map.
 	a.serveGathers = map[string]*serveGather{}
 	a.serveGathersMu.Unlock()
+	if a.deliver != nil {
+		a.deliver.close()
+	}
 	if a.ledger != nil {
 		_ = a.ledger.close()
 	}
@@ -1338,6 +1349,10 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// StopLatchAbortFailures is the cumulative count of latched user
+	// stops whose abort failed every attempt (stop_intent.go): the stop
+	// answered 200 and the turn may still be running.
+	StopLatchAbortFailures int64
 	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
 	// after a restart, recovered asks answered (resume delivered), and asks
 	// the lost-input reaper re-surfaced.
@@ -1441,6 +1456,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
+	m.StopLatchAbortFailures = a.stopLatchAbortFails
 	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
