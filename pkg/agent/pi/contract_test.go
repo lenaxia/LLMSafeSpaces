@@ -775,3 +775,32 @@ func TestContract_Register(t *testing.T) {
 		t.Fatalf("type: %q", rt.Type())
 	}
 }
+
+// The pause-mode abort (design 0082 §4.7 MF-F; tsk-torrid-pulley-types:
+// a fail verdict stops a still-running implementer before its story goes
+// back to backlog): the in-flight turn is aborted, and the drained
+// steering is NOT re-queued — a follow_up would run it as a new turn
+// right after the stop, a worker running unseated.
+func TestContract_PauseAbort_DoesNotRequeueDrainedInput(t *testing.T) {
+	a, ft := newFixtureAdapter(t)
+	ctx := agent.WithPauseAbort(context.Background())
+	ft.mu.Lock()
+	ft.drainResponse = []string{"queued work A", "queued work B"}
+	ft.mu.Unlock()
+	if err := a.Abort(ctx, fUserID, fWorkspaceID, fixtureSessionID); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	cmds := ft.commandsOf(fixtureSessionID)
+	sawAbort := false
+	for _, c := range cmds {
+		if c == "abort" {
+			sawAbort = true
+		}
+		if c == "follow_up" {
+			t.Fatalf("pause-mode abort re-queued drained input as a turn: %v", cmds)
+		}
+	}
+	if !sawAbort {
+		t.Fatalf("pause-mode abort must still stop the in-flight turn: %v", cmds)
+	}
+}
