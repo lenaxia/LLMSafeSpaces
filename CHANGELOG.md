@@ -42,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pi: a message pi accepted is delivered, even when its turn outlives
+  the admission deadline** (tsk-rested-sodium-pricks; cluster 9e2704ef,
+  2026-12-30 23:16 PT). The pi admitter waits for the turn to settle inside
+  the 3-minute admission context. When that context expired, the admission
+  was reported as a failure even though pi had answered `started` and the
+  user entry was in the transcript. Each re-drive's transcript read queued
+  behind the running turn and failed closed, so the retry ladder ran out and
+  the ledger row went FAILED. The outbox then showed a delivery failure, and
+  the turn ran on for 27 minutes with no live ledger row. Now a `started`
+  (or deduped-started) disposition admits the row even when the settle wait
+  fails. The correlation id comes from the session file, not the RPC read
+  that queues behind the turn. The row stays ADMITTED, so the ledger's
+  in-flight set and stall checks keep tracking the turn. The admission lock
+  is released, so a turn-conditional Stop aborts the live turn. A same-attempt
+  re-POST or an attempt+1 re-arm resolves to the delivered row without a
+  second prompt.
+
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
   candidates one at a time, in the same index order, under a 15 s deadline.

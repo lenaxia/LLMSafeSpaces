@@ -149,7 +149,7 @@ func TestPiRedeliveryAfterAnsweredTurnNoOps(t *testing.T) {
 	piAdmitterTimeoutBudget = 600 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
 
-	authority, _, fixture, _ := piAuthorityFixture(t)
+	authority, _, fixture, capture := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
 
 	sid := "pin2257a"
@@ -167,7 +167,12 @@ func TestPiRedeliveryAfterAnsweredTurnNoOps(t *testing.T) {
 
 	// 1. THE SEND: one Deliver, attempt 1. The prompt lands and pi
 	// persists the user entry (the delivery's bare text — #2273: no
-	// keyed marker line, the body is never mutated).
+	// keyed marker line, the body is never mutated). Its answer is lost,
+	// so the admitter never learns pi took it. (The original incident's
+	// lost ack — the settle wait expiring after pi answered "started" —
+	// now admits at once: tsk-rested-sodium-pricks,
+	// TestPiAdmitOutlivingAdmissionDeadlineIsDeliveredAndSupervised.)
+	capture.loseNextPromptAnswer()
 	code, state := piAuthDeliver(t, base, pw, sid, entry, 1)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
