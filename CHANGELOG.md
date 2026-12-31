@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
+
 ### Changed
 
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
@@ -42,6 +46,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
@@ -66,6 +89,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
   4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
 
+- **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
+  anti-entropy S5). A ghost is a session_index row whose session the harness
+  no longer has. `HardDeleteSession` sent the agent-side delete first and
+  stopped on its not-found answer, so the UI delete, the MCP `delete_session`
+  tool and the orphaned-row purge all failed on exactly these rows. A
+  definitive not-found (the 404 / `SessionNotFoundError`, the 2.x 400 for a
+  non-`ses` id, pi's gone session, agentd's `not_found`) on a row the index
+  holds now counts as already gone: the delete tombstones the row, removes it
+  and succeeds, and the tombstone keeps it from coming back. An indeterminate
+  answer (timeout, 5xx, harness down) still fails the delete and leaves the
+  row with no tombstone. An id the index does not hold keeps its not-found
+  answer. Live deletes are unchanged.
 - **SECURITY: a password reset could leave a stolen session valid**
   (tsk-level-zinc-thirsts). Session revocation lived only in Redis
   `revoked` markers. A cache read error at reset time counted as success,
@@ -269,6 +304,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle board workers without a declared wait are no longer reaped as
+  refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
+  live-process leg is the wsstate ACTIVE set, but only the user proxy
+  path admits sessions to it, so agentd-spawned workers had no evidence
+  once their turn went idle. The presence publisher now stamps the
+  harness generation (one run of the supervised opencode/pi child:
+  `harnessGeneration` + its age, migration `000074`). The reconcile
+  treats a non-dead presence row from the workspace's current, fresh
+  generation as liveness when that generation started before the claim
+  was minted. A worker killed by a child respawn or a pod refresh is
+  still reaped, because the new generation started after the mint. A
+  sidecar-only restart re-derives the same generation from the
+  supervisor, so its live workers are kept. Admitting workers to the
+  ACTIVE set was rejected because it is the turn-concurrency set (see
+  `pkg/board/resume_reconcile.go`).
 - **A dead wake subscriber releases its claims' event-waits** (#2699 review
   residual). Since #2699 the stale-lease chain check holds an event-waiting
   claim while its session has a `session_index` row. When that row outlived
@@ -502,6 +552,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Nightly flake lane for the real-binary integration legs
+  (`flake-nightly.yml`). Every Go leg of the origin-plugin freeze pin
+  runs `-count=5` under `GOMAXPROCS=1`, again with a cgroup CPU quota,
+  and again with 100ms of loopback latency. Per-test failure rates over a
+  14-night window are published to the run summary and the
+  `flake-summary` artifact. A test above 1% gets a `flaky-test` issue.
+  Scheduled runs fail on a failing test. Pull-request runs of the lane
+  fail only when the harness itself breaks; test failures there are
+  reported, not gating.
 - The nightly mutation lane (`mutation.yml`) actually runs now. Each target
   has a recorded score floor in `.github/mutation-thresholds.json`
   (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
@@ -575,6 +634,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   badge, a project banner and a sidebar workspace indicator. The SprintBoard
   TLA+ model adds IC-BP1..3.
 
+- Metering: the billing export's partial-failure warning logged its error
+  as a stray key (`INVALID_KEY_0` … `MISSING_VALUE`), so the failure cause
+  and the retry counters were unreadable. It now logs `error=<cause>` with
+  `reported_so_far`, `pending` and `attempt`.
 - Chat: a message refused by the usage quota (429 `quota exceeded`) now
   says the quota is used up ("Usage quota reached (LLM token limit) …").
   Before, it showed "Session limit reached — retrying in 60s" and then
@@ -863,17 +926,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
   #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
-- kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
-  Workspace CRD default, every workspace created without an explicit
-  architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
-  52136024791 failed this way: test.sh Test 4 never reached Active, and
-  the pods showed NODE `<none>`. `hack/kind-pin-workspace-arch.sh` now
-  points the installed CRD's default at the node architecture after the
-  helm install. It runs in e2e-nightly, e2e-attachments-single-container,
-  us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
-  production default are unchanged.
-
-
 ## [0.44.79] - 2026-12-27
 
 ### Security
@@ -946,8 +998,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
-- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
 - `pkg/agent/opencode` permission floor: agents can read their own
   shell output again. opencode 2.x writes every background command's
   output to `/workspace/.local/opencode/shell/<project>/sh_<id>.out`
@@ -1225,6 +1275,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The B6 ssereconnect suite's world-level born-red pin
+  (`tests/harness/ssereconnect`):
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` drives the
+  2026-12-14 stale-busy-after-reconnect shape THROUGH the real
+  machinery — the scripted `markDefect` suppresses ONE state mark (the
+  turn-open BUSY mark / the turn-end IDLE declaration) while the
+  harness's actual phase (the busy-truth oracle) advances regardless —
+  and the defect SURVIVES the pipeline (the production
+  `sessionstate.Authority`, its REAL ABI surface, the REAL client
+  fold) into the surfaces the suite asserts: the reconnecting fold
+  reads stale-idle mid-turn across a forced disconnect + honored
+  resume (the owner-observed "not properly reconnect its sse stream to
+  show busy status" class — the live path trusts the harness-attested
+  mark by contract; the authority's busy-from-data arm independently
+  covers its own surface), and a suppressed idle declaration reads
+  phantom-busy on ALL three surfaces (the 2026-12-18 storm shape).
+  Both arms red with the named diagnosis on every registered harness;
+  the episode's fold accounting still verifies clean (the defect
+  suppresses a MARK, never the ledger). Comparator-only born-red
+  evidence (the assertion-layer pins + the ledger red matrix) is
+  unchanged.
 - The pending_input lifecycle's completing suite (the 2026-12-16 owner
   directive "what about questions/callbacks?" — the platform's
   question/callback mechanism asserted at behavior level):
@@ -1256,6 +1327,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their class's cells — the record in the worklog. Rides the tier-1
   battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
   lane as its own -v step.
+
+- The B6 `HarnessSSEReconnectBusyTruth` suite's world-level born-red
+  pin: `tests/harness/ssereconnect`
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` — the
+  2026-12-14 stale-busy-after-reconnect shape (the owner-observed
+  "opencode not properly reconnect its sse stream to show busy
+  status" class) driven THROUGH the suite's real machinery (the
+  production `sessionstate.Authority`, its REAL ABI HTTP surface, the
+  REAL `abiclient` fold — not merely at the comparator layer, where
+  `TestBusyTruthPin_StaleBusyAfterReconnectGoesRed` already pinned
+  it): the scripted `markDefect` suppresses ONE state mark while the
+  harness's ACTUAL phase — the busy-truth oracle — advances
+  regardless (the incident substrate: a harness whose truth the
+  stream's consumers never learn). Arm 1 (the suppressed turn-open
+  BUSY mark): the reconnecting fold reads stale-idle across a forced
+  mid-turn disconnect + honored replay while the turn runs; the
+  suite's own busy-truth contract names the violation
+  ("stale-idle-after-reconnect", the live-turn never-idle guard) on
+  both registered harness handles. Arm 2 (the suppressed turn-end
+  IDLE declaration — the 2026-12-18 storm shape): the settle witness
+  lands, the harness's ACTUAL phase settles, and every surface (the
+  reconnecting fold, the authority projection, a fresh GetSnapshot)
+  still answers busy — phantom busy named on all three. Born-red A/B
+  recorded first-hand in the suite's verification worklog: the honest
+  harness (defect off) reds the pin at exactly the violation-naming
+  assertions on both handles — the green is defect-driven, the
+  defects demonstrably SURVIVE the pipeline into the surfaces the
+  suite asserts.
 
 ### Fixed
 
@@ -2395,8 +2494,6 @@ old-wave-5's accumulation (1091 agentd-tracked vs 185 indexed; 69 live charters 
 
 ### Fixed — the govuln story's post-merge citation truth + the duplicate-version-header guard (tsk-inky-almanac-rambles)
 
-- **The #2344 merge's citation residue repaired:** the post-approval branch rewrite (64172f2d2→7bf60726b, 20:32:28–36Z) had doubled the whole CHANGELOG (every version header 256×, +37,059 lines) into main and resurrected the round-0-flagged stale bullet; main's header collapse (45017cd48) restored the headers but kept BOTH "the bump" bullets — the stale one (citing job 151796493646 as "the PR head's run", its head_sha 68b253ab8 rewritten away) is now deleted, the surviving citation is re-pointed to run 49386057148 / job 151997295553 on head 7bf60726b (the exact tree squash-merged to main as f7f1bc7fb — tree-identical, verified), and the two superseded runs stay as labeled history. The worklog reference in the [0.44.47] entry corrected NNNN → 1409 (the repolint-assigned number).
-- **The review-demanded pin:** `pkg/repolint` grows the duplicate-version-header check (`ChangelogDuplicateHeadersCheck` + its test family, wired into cmd/repolint as `runChangelogDuplicateHeaders`) — any CHANGELOG.md `## [ … ]` heading appearing more than once outside a fenced block is a lint failure naming the header, its count, and the #2344 incident. Born-red: the fixture reproduces the shipped stacked-header shape (3×) and fails; the live-tree pin redds the suite at the exact commit that ever doubles the ledger again.
 - **Layer 1, symlink delivery (harness-agnostic):** the render target MOVES to a sidecar-owned dir (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR`, controller-wired on the pi sidecar to `/sandbox-runtime/agent-config/pi`, 0750 + the shared gid 1000); the harness config paths become boot-created symlinks to the targets (`pkg/agent/configdelivery` Store — established once at the sidecar's boot, re-checked per batch apply), and **Apply writes ONLY the targets** — it never unlinks, renames, or creates inside the user-writable harness dir, so cross-uid unlink contention becomes structurally impossible for any harness (the opencode writer gets the same `WithConfigStore` mechanism; its production topology keeps the mount-integrity shape). Pre-existing real files at link paths (flat-layout residue, hostile/hand-written files) are quarantined + replaced loudly, with construction-time reads preserving the user's content contribution to the next render.
 - **Layer 2, per-file fail-soft with loud conflicts:** every writable entry applies; a refused/failed entry folds into a typed `ConfigFileConflict` (`cross_uid_unreplaceable` | `write_failed`) and `Apply` returns `*ConfigApplyError` (`ErrConfigEntryConflict`) with the sources kept (the retry must re-render the same intent), and the batch pipeline treats it like the materializer's `ErrPartialFailure` — the other entries' state holds, the response carries the structured `conflicts` array, the rev anchor stays unset. Every conflict surfaces on healthz (a warning line per record, relayed into the AgentHealthy condition message) AND the Workspace CRD's `secretsDelivery.configConflicts[]` (file, original path, reason, quarantine destination) — silence was the pre-fix behavior and is pinned red.
 - **Layer 3, cross-uid quarantine escalation:** on a typed cross-uid conflict the writer NEVER self-serves a rename it is not POSIX-entitled to — it escalates to the uid-1000 supervisor side (the new control-socket `agent_config_quarantine` method, served by both supervisor arms; an in-process rename in single-container mode), which quarantines the foreign file into `.agentd-quarantine/` (same-dir atomic rename, ownership and mode preserved, surfaced with the original path) so the entry retry lands the platform-owned file. The two uids cooperate instead of deadlocking; at sidecar boot (supervisor not yet up) the conflict persists loudly and the batch's ensure-before-Apply converges it on the first resync.
@@ -2444,11 +2541,6 @@ old-wave-5's accumulation (1091 agentd-tracked vs 185 indexed; 69 live charters 
 - **The flag (the agent seam's project overview):** a NEW `board_list_projects` manager tool (the external MCP's verb name, converging the two MCP vocabularies) with a closed scope enum: default `scope=workspace` lists THIS workspace's unarchived (`status='active'`) projects — the pod-resolved binding, a foreign workspace unaddressable by construction — and `scope=user` lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones (target workspace soft-deleted; the workspace row survives `workspaces.deleted_at`, so the name still renders). The engine read is the ONE new query `Service.ListProjectsForScope(ctx, actor, scope)` (the `user` arm's `user_id` predicate is FIRST — `idx_projects_user_status` (000036:38) serves it): another user's projects are structurally absent, never filtered client-side. Any other scope value refuses with `GuardInput` ("scope must be workspace or user") at the engine edge AND the pod REST twin (`GET /internal/v1/automation/board/projects?scope=`, the actor the SA-resolved owner via `resolveManager`, validated like `board_list`'s stage/failed params). `ListProjects(ctx, userID)` — the REST `/me/projects` read — keeps its all-statuses shape untouched (design 0078 §2's stale-premise correction: the user surfaces were already user-scoped; only the agent seam needed the flag).
 - **The provenance (derived at the read edge, never stored):** the shared `Project` DTO gains `target_workspace_name` (`coalesce(w.name,'')`) and `target_workspace_orphaned` (`w.id IS NULL OR w.deleted_at IS NOT NULL`), computed by the `projectColumns` projection's workspaces LEFT JOIN (`projectFrom`) every project read carries — additive + omitempty, so every Project-serializing surface (the new tool, `/me/projects`, GetProject, the UI swimlane headers, the OpenAPI/TS SDK) inherits them and unset rows render byte-identically. `decorateProject` carries the fallback derivation for rows that reach the service without the JOIN (the underived signature skips any row the scan already answered). The UI renders the row's OWN workspace name (replacing the `workspacesApi.list()`-derived name whose list never carried deleted workspaces) plus an "orphaned" badge — the adopt affordance is the adoption story's (tsk-atomic-magnet-rambles).
 - **Pins (born-red, verified RED pre-implementation — compile-red on the DTO/method, behavioral red on the wire):** `pkg/board/listflag_2309_integration_test.go` — PIN 1 the default workspace arm's response shape (key-set pinned incl. the two designed additions) + the untouched `ListProjects(user_id)` all-statuses shape field-for-field; PIN 2 user A's projects in live ws1/live ws2/soft-deleted ws3 + user B's in ws4: `scope=user` returns exactly A's actives with orphan=true + name on the ws3 row, `scope=workspace` exactly wsX's; PIN 3 B's rows structurally absent from A's user arm (and A's from B's); plus the closed-enum refusal. `api/internal/handlers/board_manager_list_projects_test.go` — the seam: default arm, the SA-resolved owner as the actor (never a client-supplied user id), the 400 scope validation; `TestBoardParity_AgentColumn`'s route table + matrix carry the new route/tool. `cmd/workspace-agentd/mcp_board_list_projects_test.go` — the catalog shape (enum, no required args, the leak guarantee in the description), the dispatch wire discipline (scope rides the query, default stamped `workspace`, the resolved caller on the wire, verbatim passthrough), the stamp-set mirror (`boardStampSetTools` + the origin plugin's `INJECTED_SESSION_TOOLS`, both directions parity-locked).
-- **The incident (owner-observed):** an orchestrator session held project-level and epic-level board subscriptions (`prj-*`/`epc-*` edges). Between 07:35 and 08:48, FOUR stories under those entities failed (attempts exhausted) and the orchestrator received ZERO notifications — exactly one wake arrived all day (an unrelated session-idle ping), and the failures were discovered 7.5 hours later only because the owner asked. Root cause: the subscription vocabulary was read per-kind as a wall — project edges fired only on `paused/resumed/archived/unarchived`, epic edges only on `drained/completed/paused`, and story events (`stage_changed`, `done`, `failed`) fired only for per-story edges; story events never propagated to containing-epic or containing-project subscribers. Owner expectation (the spec for the default behavior): "subscribing to a project/epic is expected to surface the story-level movements within it."
-- **The fix — hierarchical fan-out:** the matcher's consult (`SubscriptionStore.EdgesForEntity`) now resolves the containing PROJECT's watch edges in the same one indexed read (via the task row's `project_id`), beside the parent epic's; and the matcher mints the STORY's wake to every containing epic/project edge after the direct edges — the SAME wake (entity context = the story: kind/id/short id/from/to/event id), so no new event kind is minted and the closed per-kind vocabulary stays closed (9 kinds, unchanged). **Design decision (recorded): containing-entity wakes are restricted to the story vocabulary (stage_changed + the done/failed refinements) and are NOT gated by the containing edge's lifecycle events filter** — there is no story event name in the epic/project filter vocabulary to opt in with, so the events list governs the entity's OWN lifecycle transitions only, and story movements always surface (an epic/project watch IS a watch of its stories). Epic→project propagation is out of scope (an epic's own lifecycle stays on its direct edges; the boundary is pinned).
-- **Dedupe is mandatory and structural:** the outbox's `{subscriber}:{eventID}` key dedupes across ALL statuses, so a session holding a story edge plus containing epic/project edges receives exactly ONE wake per transition — direct edges mint first and win the key; no N-fold wakes.
-- **Docs and tool descriptions state the propagation unambiguously:** the `subscribe_board` MCP description carries the HIERARCHICAL FAN-OUT paragraph (a manager reading it cannot repeat today's blind spot), and design 0076 §5 carries the dated amendment with the incident, the decision, the dedupe, and the boundary.
-- **Class-level born-red pin:** `TestBoardSubscriptionMatcher_HierarchicalPropagation` — parametrized over the story vocabulary's event kinds (stage_changed/done/failed) and the subscriber nesting shapes: containing epic/project subscribers wake exactly once per transition with the story's identity; the multi-edge subscriber dedupes to ONE wake and one delivered POST; a narrowed lifecycle filter (e.g. an epic edge listing only `drained`) still receives the story wake; the propagation is per-transition (a second story wakes again) and the containing edges survive the story's terminal sweep; an epic's OWN lifecycle does not propagate to project watchers. Every propagation leg verified RED against the pre-fix code (containing-entity subscribers receive nothing), green after. The real-SQL consult arm is pinned in `pkg/board`'s integration suite (the project edges resolve beside the epic's in one read).
 - **The incident (2026-12-13):** when a workspace's configured model could not resolve against the rendered provider catalog, the pi config writer SILENTLY OMITTED settings.json's default ("an unresolvable id is omitted from settings.json" — the pre-fix package contract at configwriter.go:78) and the apply SUCCEEDED. Spawned sessions fell back to the harness default (opencode-relay/big-pickle), whose free tier was exhausted (429 on every relay model): workers were born dead, produced consecutive zero-part assistant turns, the board burned attempts through lease-quiet/nudge cycles, and four stories hit the failure terminus ~7.5h before the operator noticed. Degradation was invisible at every layer — writer (omit), spawner (minted doomed sessions), runtime (turns "completed" empty).
 - **The class: config that cannot resolve must never degrade silently to a fallback.** (1) Both harness writers now uphold the fail-loud contract: `pkg/agent/pi` refuses the render when the model source CLAIMED by the writer lifetime (Apply with a non-nil Model) does not resolve against the rendered provider set — a typed `agent.UnresolvedModelError` naming the unresolvable id AND the available provider/model catalog; apply fails, files untouched, state rolled back (the omission path is gone). `pkg/agent/opencode` gains render-time verification with the boot resolver's semantics verbatim (`resolveModelWithProvider`): a set-but-unresolvable model source is a render error at every rebuild (pre-fix it re-rendered verbatim and poisoned opencode per-prompt, ProviderModelNotFoundError on every turn), so a provider rotation orphaning the selection surfaces as the resync's loud 500, never a poisoned re-render. `agent.ModelSourceState` gains `UnresolvedModel` (the id named for statusz and the gate). The ONE sanctioned degrade-shape is pinned where batch atomicity demands it: a pi writer lifetime that INHERITED an unresolvable selection from disk (pre-fix population / provider rotation since the last render) renders on — a hard render error there would wedge the boot before the model leg could re-claim — but stays loud: the default keys leave settings.json, the model-resolution marker records the failed selection (healthz → AgentHealthy condition), ModelSourceRouted names the id, and the boot chain (`applyModel`) writes/removes the marker on apply failure/success so the healthz surface survives the writer-side change.
 - (2) **Spawn pre-flight:** agentd's agent-node execution gains a model gate BEFORE the session create (model_preflight.go, wired from the runtime writer + the harness-keyed marker path — the same surfaces statusz/healthz read): a pod whose model leg does not route refuses the dispatch with error_code `model_unresolved` in the 200 envelope. **The design-review refinement (folded): the gate validates against the HARNESS IMAGE's live catalog, not the last successful render** — leg (c) probes the seam's `AvailableModels` (opencode GET /provider dual-stack 2.x; pi get_available_models; connected-credential filtered — what the image can actually serve) and refuses `model_not_in_image_catalog` when the resolved id is served by the render but not by the image (an image bump that dropped the model, a credential that stopped resolving, a config the harness failed to load — all false-green a render-only check); the render-vs-image disagreement is itself surfaced loudly on BOTH sides ("provider %q is served but does not list the model" / "provider %q is not in the image catalog either — an image bump likely dropped it" on the image leg; "DISAGREEMENT: the harness image's catalog DOES serve this id — the rendered config is stale" on the config leg). Probe failures fail loud (`model_catalog_failed`, the A8 agent_list_failed twin); the probe is TTL-cached (60s) and invalidated at the writer Apply sites (credential resync, relay injection). The board spawner maps the refusal family (`agentd.IsModelRefusalCode`) and returns the typed `board.SpawnRefusedError` — NO degrade arm (a model problem is not persona-shaped). The board service (`pkg/board`) classifies the refusal in spawnSync: the failed-fire event classifies the episode `spawn_refused` (with the refusal code + detail in the payload — a config defect to fix, distinct from `spawn_error` outages) and the STORY's wait_reason is dressed with the typed refusal (`spawn_refused (<code>): <the disagreement>`), guarded on the claim token, cleared by the next mint. Spawn refusal costs ~100ms (in-memory probes + one small marker read; the image-catalog probe TTL-cached and only when a model id is in play); the incident cost hours of attempt burn.
