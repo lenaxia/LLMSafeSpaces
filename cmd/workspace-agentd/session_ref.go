@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -514,15 +515,68 @@ func emitSessionID(ctx context.Context, canonical string) string {
 	if shortid.IsShortIDForm(canonical) {
 		return shortid.Normalize(canonical)
 	}
-	if !emitRegisterDue(canonical) {
+	if !emitRegisterAllowed(ctx) || !emitRegisterDue(canonical) {
 		warmSessionShortIDsOnMiss(canonical)
 		return ""
 	}
-	if phrase, ok := registerFreshSessionAtMint(context.WithoutCancel(ctx), canonical); ok {
+	regCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emitRegisterAttemptTimeout)
+	defer cancel()
+	start := time.Now()
+	phrase, ok := registerFreshSessionAtMint(regCtx, canonical)
+	if ok {
 		return phrase
+	}
+	if time.Since(start) >= emitRegisterAttemptTimeout {
+		// The platform is slow or hung: stop paying synchronous
+		// registrations on emission for a while (the warm worker keeps
+		// converging in the background).
+		suspendEmitRegistration()
 	}
 	warmSessionShortIDsOnMiss(canonical)
 	return ""
+}
+
+// Emission-time registration is BOUNDED (the never-wedge rule: a slow
+// platform must never stall a tool result):
+//   - each attempt has emitRegisterAttemptTimeout;
+//   - one output (a tools/call result, a notifier body) pays at most
+//     emitRegisterPerOutput synchronous attempts (withEmitBudget) — the
+//     rest omit and queue for the warm worker;
+//   - an attempt that times out suspends emission-time registration
+//     globally for emitRegisterSuspend.
+const (
+	emitRegisterAttemptTimeout = 2 * time.Second
+	emitRegisterPerOutput      = 3
+	emitRegisterSuspend        = 30 * time.Second
+)
+
+var emitRegisterSuspendedUntil atomic.Int64 // unix nanos
+
+func suspendEmitRegistration() {
+	emitRegisterSuspendedUntil.Store(time.Now().Add(emitRegisterSuspend).UnixNano())
+}
+
+type emitBudgetKey struct{}
+
+// withEmitBudget scopes one output's synchronous-registration budget.
+func withEmitBudget(ctx context.Context, n int32) context.Context {
+	b := &atomic.Int32{}
+	b.Store(n)
+	return context.WithValue(ctx, emitBudgetKey{}, b)
+}
+
+// emitRegisterAllowed consumes one attempt of the context's budget (a
+// context without one — a non-tools/call emitter — is bounded only by
+// the per-attempt timeout, the per-id TTL and the global suspension).
+func emitRegisterAllowed(ctx context.Context) bool {
+	if time.Now().UnixNano() < emitRegisterSuspendedUntil.Load() {
+		return false
+	}
+	b, ok := ctx.Value(emitBudgetKey{}).(*atomic.Int32)
+	if !ok {
+		return true
+	}
+	return b.Add(-1) >= 0
 }
 
 // emitRegisterDue reports whether the id may trigger a synchronous

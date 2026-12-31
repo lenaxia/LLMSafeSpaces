@@ -134,9 +134,8 @@ func (h *ProxyHandler) boardEventDeliver(pool *pgxpool.Pool, log warnLogger, evt
 	// are phrase-translated at EMISSION (the #1817/#1821 SSE-precedent
 	// edge class — the frame is user/agent-readable even though the
 	// frontend renders neither leg today). The stored board_events row
-	// is never rewritten; the degraded shapes are markDeprecatedSession-
-	// ID's (raw + session_id_deprecated) and its task-field twin
-	// (raw + assignee_session_deprecated).
+	// is never rewritten; a session the index does not know has its
+	// field omitted (full session ids are never emitted).
 	evt.Actor, evt.Payload = translateBoardEventIDs(context.Background(), pool, workspaceID, evt.Actor, evt.Payload)
 	h.publishBoardFanout(owner, workspaceID, evt)
 }

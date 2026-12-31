@@ -28,6 +28,8 @@ import (
 func withShortIDStore(t *testing.T) *sessionShortIDStore {
 	t.Helper()
 	resetShortIDWarmForTest(t)
+	resetEmitRegisterForTest()
+	t.Cleanup(resetEmitRegisterForTest)
 	old := sessionShortIDsAtomic.Load().(*sessionShortIDStore)
 	s := newSessionShortIDStore(t.TempDir() + "/session-shortids.json")
 	sessionShortIDsAtomic.Store(s)
@@ -37,6 +39,16 @@ func withShortIDStore(t *testing.T) *sessionShortIDStore {
 	// the miss path has no lazy/Background fallback.
 	ensureShortIDWarmWorker(t.Context(), nil)
 	return s
+}
+
+// resetEmitRegisterForTest clears the emission-time registration
+// state (the per-id TTL and the global slow-platform suspension) so a
+// prior test's slow platform never suppresses the next test's attempt.
+func resetEmitRegisterForTest() {
+	emitRegisterMu.Lock()
+	emitRegisterLast = map[string]time.Time{}
+	emitRegisterMu.Unlock()
+	emitRegisterSuspendedUntil.Store(0)
 }
 
 // resetShortIDWarmForTest stops any prior worker and zeroes the warm

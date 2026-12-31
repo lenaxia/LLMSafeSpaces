@@ -129,7 +129,7 @@ function mount(qc: QueryClient) {
 function pushFlight(
   stream: ReturnType<typeof pushedReader>,
   ids: { begin: number; snap: number; complete: number },
-  rows: Array<{ session_id: string; derived_busy: boolean; session_id_deprecated?: boolean; internal_session_id?: string }>,
+  rows: Array<{ session_id: string; derived_busy: boolean; internal_session_id?: string }>,
   cursor: number,
   flightId = "f-1",
 ) {
@@ -253,13 +253,10 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     expect(rowStatus(qc)).toBe("active");
 
-    // The flight's only idle answer is DEGRADED (harness-keyed, no
-    // learnable pair): it must not flip phrase-keyed rows. NOTE (r1):
-    // the staging-side degraded guard this exercises is
-    // defense-in-depth — id matching alone keeps a harness key from
-    // ever selecting a phrase-keyed row, so no mutation of the guard
-    // can redden this test; it pins the invariant, not the guard.
-    pushFlight(stream, { begin: 20, snap: 21, complete: 22 }, [{ session_id: "harness-unknown", derived_busy: false, session_id_deprecated: true }], 21, "f-deg");
+    // The flight's only idle answer names ANOTHER session (an id no
+    // phrase-keyed row carries): id matching alone keeps it from
+    // flipping this row.
+    pushFlight(stream, { begin: 20, snap: 21, complete: 22 }, [{ session_id: "harness-unknown", derived_busy: false }], 21, "f-deg");
     await advanceHealthy(stream, 3_000);
     await settle(100);
 

@@ -22,8 +22,8 @@ import (
 // worker got a name only by accident, when an unrelated path happened to
 // see it (the context-usage updates streamed from the pod,
 // proxy_usagestream.go:421 — the accident #2367's lane tears kill). The
-// cascade on the #2420/#2446 run: raw-ID claims (the read edge's
-// raw + assignee_session_deprecated shape), unroutable send_message
+// cascade on the #2420/#2446 run: raw-ID claims (the read edge then
+// rendered the raw id, flagged), unroutable send_message
 // ("session not found in this workspace" for sessions session_list
 // itself returned), generation_unhealthy spam, ghost claims blocking
 // every manager verb, and a missing Workers group (the sidebar is built

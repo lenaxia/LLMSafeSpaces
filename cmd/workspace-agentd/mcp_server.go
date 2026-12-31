@@ -1231,11 +1231,14 @@ func mcpHandler(password string) http.HandlerFunc {
 			// plugin's. No header on the wire (the opencode leg) leaves the
 			// args byte-identical to today.
 			injectCallerSession(r.Context(), password, r.Header.Get(mcpCallerSessionHeader), params.Name, toolArgs)
-			result, err := callMCPTool(r.Context(), password, toolName, toolArgs)
+			// One tools/call result pays a bounded number of synchronous
+			// emission-time registrations (see emitRegisterAllowed).
+			emitCtx := withEmitBudget(r.Context(), emitRegisterPerOutput)
+			result, err := callMCPTool(emitCtx, password, toolName, toolArgs)
 			if err != nil {
 				res := map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": scrubSessionIDText(r.Context(), fmt.Sprintf("Error: %v", err))},
+						{"type": "text", "text": scrubSessionIDText(emitCtx, fmt.Sprintf("Error: %v", err))},
 					},
 					"isError": true,
 				}
@@ -1251,7 +1254,7 @@ func mcpHandler(password string) http.HandlerFunc {
 			}
 			// Backstop: no ses_ token leaves a tool result — any the
 			// tool's own rendering missed renders as the phrase.
-			result = scrubSessionIDText(r.Context(), result)
+			result = scrubSessionIDText(emitCtx, result)
 			content := []map[string]any{
 				{"type": "text", "text": result},
 			}
