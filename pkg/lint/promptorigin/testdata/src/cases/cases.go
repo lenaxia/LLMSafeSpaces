@@ -131,3 +131,28 @@ func Broken(id string) string { // want Broken:"promptComposer" `Broken is marke
 //
 //lsp:prompt-sink text
 func Deliver(text string) {} // want Deliver:"promptSink\\(0\\)"
+
+// PiAdapter has #2745's send variants: a renamed send of the adapter
+// shape is a sink by shape, and the abort restore is a sink by name.
+type PiAdapter interface {
+	SendForDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, int, error)
+	Requeue(ctx context.Context, userID, workspaceID, sessionID string, texts []string) error
+}
+
+func RenamedSendRaw(ctx context.Context, p PiAdapter) {
+	_, _, _ = p.SendForDelivery(ctx, "", "", "s", "Continue", session.SendOpts{}) // want `the text passed to PiAdapter.SendForDelivery carries no origin`
+}
+
+func RenamedSendStamped(ctx context.Context, p PiAdapter) {
+	text, _ := agentmessage.Stamp("Continue", agentmessage.Envelope{Origin: "user", Component: "c"})
+	_, _, _ = p.SendForDelivery(ctx, "", "", "s", text, session.SendOpts{})
+}
+
+func RequeueUnmarked(ctx context.Context, p PiAdapter, held []string) {
+	_ = p.Requeue(ctx, "", "", "s", held) // want `the text passed to PiAdapter.Requeue carries no origin`
+}
+
+func RequeueMarked(ctx context.Context, p PiAdapter, held []string) {
+	//lsp:prompt-passthrough the drained originals re-posted verbatim
+	_ = p.Requeue(ctx, "", "", "s", held)
+}

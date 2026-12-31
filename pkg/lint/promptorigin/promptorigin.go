@@ -12,8 +12,11 @@
 // matched by name and parameter shape so a NEW implementation of a
 // primitive is a sink the moment it exists:
 //
-//   - Send / SendAsync(ctx, userID, workspaceID, sessionID, text, session.SendOpts)
-//     — agent.Adapter and every wrapper (text = arg 4);
+//   - any method shaped (ctx, userID, workspaceID, sessionID, text,
+//     session.SendOpts) — Send, SendAsync, pi's SendForDelivery, every
+//     wrapper, whatever the name (text = arg 4);
+//   - Requeue(ctx, userID, workspaceID, sessionID, texts []string) — pi's
+//     abort restore of drained queue entries (texts = arg 4);
 //   - SessionSend(ctx, sessionID, text, model, images) — agent.SeamClient
 //     (text = arg 2);
 //   - SessionSendAgent(ctx, sessionID, text, agentName, dedupeKey) (arg 2);
@@ -21,7 +24,8 @@
 //     prompter (arg 3);
 //   - actSend(ctx, workspaceID, sessionID, text, model) — the API's
 //     authority-regime send (arg 3);
-//   - the outbox's (*Service).Accept / AcceptStamped (text = arg 5);
+//   - the outbox's (*Service).Accept (text = arg 5; AcceptStamped is NOT a
+//     sink — it takes the Envelope and stamps inside);
 //   - a call through a func-typed field named AnswerResumer (arg 3).
 //
 // The text argument of every sink must be PROVABLY STAMPED:
@@ -262,9 +266,21 @@ func primitiveSink(fn *types.Func) (int, bool) {
 		return 0, false
 	}
 	params := sig.Params()
+	// The adapter send shape — (ctx, userID, workspaceID, sessionID,
+	// text, session.SendOpts) — is a sink WHATEVER the method's name:
+	// Send, SendAsync, and any variant a later change adds (pi's
+	// SendForDelivery, #2745, was the first) are enumerated the moment
+	// they exist.
+	if params.Len() == 6 && isContext(params.At(0).Type()) && allStrings(params, 1, 5) && isNamed(params.At(5).Type(), sessionPath, "SendOpts") {
+		return 4, true
+	}
 	switch fn.Name() {
-	case "Send", "SendAsync":
-		if params.Len() == 6 && isContext(params.At(0).Type()) && allStrings(params, 1, 5) && isNamed(params.At(5).Type(), sessionPath, "SendOpts") {
+	case "Requeue":
+		// pi's abort restore (#2745): (ctx, userID, workspaceID,
+		// sessionID, texts []string) re-posts drained queue entries — a
+		// writer whose texts are, by contract, the drained originals
+		// (their envelopes intact); callers mark it pass-through.
+		if params.Len() == 5 && isContext(params.At(0).Type()) && allStrings(params, 1, 4) && isStringSlice(params.At(4).Type()) {
 			return 4, true
 		}
 	case "SessionSend":
@@ -363,6 +379,15 @@ func isContext(t types.Type) bool { return isNamed(t, "context", "Context") }
 func isNamed(t types.Type, pkg, name string) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == pkg && n.Obj().Name() == name
+}
+
+func isStringSlice(t types.Type) bool {
+	sl, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	b, ok := sl.Elem().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.String
 }
 
 func allStrings(params *types.Tuple, from, to int) bool {
