@@ -177,6 +177,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address opencode through `getAgentAddr()` (still `localhost:4096` in
   production).
 
+- **Platform docs index, organized by topic, version-matched**
+  (tsk-tidal-windmill-greets). `docs/automation/` is now topic folders
+  (`sprint-board/`, `workflows/`, `triggers/`, `ci/`), each with a README
+  (purpose, when to read, files in order), under a top-level `README.md`
+  index. The pod copy at `/sandbox-runtime/docs/README.md` is stamped with
+  the agentd version and says these docs match this workspace's platform
+  version. They ship inside the agentd binary, never from the web. Tool
+  descriptions point at the new paths. The old pod paths
+  (`gate-script-patterns.md`, `sprint-board-patterns/`,
+  `workflow-patterns/`) stay as symlinks for one release. A workspace's
+  first `trigger_create` response carries a `note` pointing at the index;
+  later creates are unchanged and creation is never blocked. The default
+  platform prompt points at the index. The trigger docs now separate
+  transient external errors (quiet) from handler bugs (let them fail so
+  they count toward auto-disable) and add an operational-triggers page.
+
 ### Fixed
 
 - **pi: an owner message queued during a long turn could be lost when the
@@ -252,22 +268,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warning and as the `agentd_pi_agent_dir_used_ratio` metric.
 
 ### Added
-
-- **Platform docs index, organized by topic, version-matched**
-  (tsk-tidal-windmill-greets). `docs/automation/` is now topic folders
-  (`sprint-board/`, `workflows/`, `triggers/`, `ci/`), each with a README
-  (purpose, when to read, files in order), under a top-level `README.md`
-  index. The pod copy at `/sandbox-runtime/docs/README.md` is stamped with
-  the agentd version and says these docs match this workspace's platform
-  version. They ship inside the agentd binary, never from the web. Tool
-  descriptions point at the new paths. The old pod paths
-  (`gate-script-patterns.md`, `sprint-board-patterns/`,
-  `workflow-patterns/`) stay as symlinks for one release. A workspace's
-  first `trigger_create` response carries a `note` pointing at the index;
-  later creates are unchanged and creation is never blocked. The default
-  platform prompt points at the index. The trigger docs now separate
-  transient external errors (quiet) from handler bugs (let them fail so
-  they count toward auto-disable) and add an operational-triggers page.
 
 - Five kind-backed failure journeys in e2e-nightly
   (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
