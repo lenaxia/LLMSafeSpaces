@@ -2198,7 +2198,7 @@
 
 <h1 id="lifecycle-the-fail-bounce-findings-arrive-remediation-iterates-on-the-same-pr">Lifecycle: the fail-bounce — findings arrive, remediation iterates on the same PR<a class="headerlink" href="#lifecycle-the-fail-bounce-findings-arrive-remediation-iterates-on-the-same-pr" title="Permanent link">&para;</a></h1>
 <!-- pattern: slug=lifecycle-fail-bounce; doc=board; use-case=mechanics; nodes=none; wiring=none -->
-<p>Description: What happens when the reviewer records a fail verdict — the bounce re-arms the story, findings ride the new charter, and remediation iterates on the SAME pull request rather than starting over.</p>
+<p>Description: What happens when the reviewer records a fail verdict — the story re-queues to backlog, is picked again ahead of never-started work, findings lead the next turn, and remediation iterates on the SAME pull request rather than starting over.</p>
 <p>A fail verdict is a steering event, not a demolition. The work already
 pushed stays; the findings tell the next pass exactly what to change.</p>
 <h2 id="1-the-verdict-that-bounces">1. The verdict that bounces<a class="headerlink" href="#1-the-verdict-that-bounces" title="Permanent link">&para;</a></h2>
@@ -2213,47 +2213,61 @@ board_record_verdict {claimToken: "&lt;reviewer's&gt;", verdict: "fail",
                         {severity: "minor",
                          pointer: "commit message lacks the conventional prefix"}
                       ]}
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>The story bounces `in_review → in_progress`: the row re-arms a fresh claim
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>and the engine feeds it to a worker (often a fresh session — the bounce is
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>how findings reach someone with full context budget).
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>## 2. The remediation charter carries the findings
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>The next claimant's charter is the ORIGINAL description plus the reviewer's
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>findings embedded verbatim. Read them first — they are the diff between
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>"what was asked" and "what was delivered":
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>- A `blocker` finding maps to an acceptance criterion (`criterionIndex`) —
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>  remediation is not done until that criterion actually holds.
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>- A `major` finding is real work that missed the criteria's letter — fix it
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>  and consider whether the story's criteria should have caught it.
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>- A `minor` finding rides along — cheap to satisfy in the same pass.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>The story re-queues `in_review → backlog`: the reviewer's claim ends, and
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>nothing is minted, so the verdict always applies — it never waits for a
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>seat and costs the story no strike and no attempt. The re-queued story is
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>picked ahead of never-started stories in its project as soon as a seat
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>frees (FIFO among re-queued stories), through the normal gates. Its next
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>claim resumes the PREVIOUS implementer's session when that session is
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>still alive (you keep your context — a `BOARD BOUNCE RE-DISPATCH` turn
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>with a fresh claim token); otherwise a fresh worker spawns with the same
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>charter. If the implementer was still mid-turn when the verdict landed,
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>its turn is stopped first (a pause-mode abort, then a HALT directive) —
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>wait for the re-dispatch turn before writing.
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>Review rounds are capped per story (`board.reviewRoundCap`, default 5):
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>the fail verdict that reaches the cap lands the story `failed` (escalated —
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>"review-round cap reached") for a human to decide, instead of re-queuing.
 </span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>
-</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>## 3. Iterate on the SAME branch and pull request
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>## 2. The remediation charter carries the findings
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>Do NOT open a second pull request. The evidence chain, the review history,
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>and the reviewer's bearings all live on the first one:
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>1. `board_read` the story — confirm the findings and which criteria the
-</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>   reviewer left unmet.
-</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>2. Continue on the existing branch: new commits addressing each finding,
-</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>   conventional commit messages saying so (`fix: address review finding —
-</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>   assert the 401 body's error code`).
-</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>3. `make fmt-check`, push. The pull request updates in place — that IS the
-</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>   iteration; the story's `evidenceUrl` does not change.
-</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>4. Re-verify the criteria yourself before handing back — the reviewer will
-</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>   re-check every one, including the ones that passed last time.
-</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>
-</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>## 4. Hand back
-</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>
-</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>```sh kind=shell
-</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>board_move_stage {toStage: "in_review", claimToken: "&lt;your token&gt;",
-</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>                  evidenceUrl: "&lt;SAME pull request URL&gt;"}
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>The next claimant's charter (or re-dispatch turn) is the ORIGINAL
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>description plus the verdict chain: the LATEST failing review's findings
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>lead it ("LATEST REVIEW FAILED … fix them first"), then every prior
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>verdict. Read them first — they are the diff between
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>"what was asked" and "what was delivered":
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>- A `blocker` finding maps to an acceptance criterion (`criterionIndex`) —
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>  remediation is not done until that criterion actually holds.
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>- A `major` finding is real work that missed the criteria's letter — fix it
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>  and consider whether the story's criteria should have caught it.
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>- A `minor` finding rides along — cheap to satisfy in the same pass.
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>
+</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>## 3. Iterate on the SAME branch and pull request
+</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>
+</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>Do NOT open a second pull request. The evidence chain, the review history,
+</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>and the reviewer's bearings all live on the first one:
+</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>
+</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>1. `board_read` the story — confirm the findings and which criteria the
+</span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>   reviewer left unmet.
+</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>2. Continue on the existing branch: new commits addressing each finding,
+</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>   conventional commit messages saying so (`fix: address review finding —
+</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>   assert the 401 body's error code`).
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>3. `make fmt-check`, push. The pull request updates in place — that IS the
+</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>   iteration; the story's `evidenceUrl` does not change.
+</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>4. Re-verify the criteria yourself before handing back — the reviewer will
+</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a>   re-check every one, including the ones that passed last time.
+</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>
+</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a>## 4. Hand back
+</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>
+</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a>```sh kind=shell
+</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>board_move_stage {toStage: "in_review", claimToken: "&lt;your token&gt;",
+</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a>                  evidenceUrl: "&lt;SAME pull request URL&gt;"}
 </span></code></pre></div></p>
 <p>The same or another reviewer claims the row, re-checks, and records the
-next verdict. Repeat until APPROVED — each bounce narrows the gap; a
-bounce is never a reason to abandon the branch (that IS restarting, the
-thing the bounce exists to avoid).</p>
+next verdict. Repeat until APPROVED (or the review-round cap) — each
+round narrows the gap; a fail verdict is never a reason to abandon the
+branch (that IS restarting, the thing the requeue exists to avoid).</p>
 <h2 id="when-the-findings-are-wrong">When the findings are wrong<a class="headerlink" href="#when-the-findings-are-wrong" title="Permanent link">&para;</a></h2>
 <p>If a finding misreads the work, do not litigate in code: satisfy the
 criterion the finding points at in the cheapest correct way, and note the
@@ -2282,7 +2296,7 @@ rare, and visible in the audit timeline.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="November 12, 2026 23:02:30 UTC"><span class="timeago" datetime="2026-11-12T23:02:30+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 12, 2026 23:02:30 UTC">2026-11-12</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 31, 2026 02:10:33 UTC"><span class="timeago" datetime="2026-12-31T02:10:33+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 31, 2026 02:10:33 UTC">2026-12-31</span>
   </span>
 
     
