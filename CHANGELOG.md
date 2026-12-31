@@ -275,6 +275,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name in the log. A handler that imports a `database/sql` subpackage now
   also triggers the lane, matching the gate's own pin.
 
+- `e2e-pr-smoke.yml`: a slim real-stack smoke that runs on PRs touching
+  the stack (api, controller, agentd, pkg, helm, runtimes). It uses the
+  e2e-nightly's own kind setup, held step-for-step identical by
+  `tests/ghaworkflows/e2e_pr_smoke_test.go`, then runs `local/test.sh`.
+  Its opencode health verdict is `local/test.sh`'s dual-stack probe from
+  #2521 (2.x `/api/info` JSON, not any 200); the workflow carries no
+  probe of its own, which the same test file pins. Before this, the
+  nightly was the only real-stack lane, because `e2e-pr.yml`'s
+  full-stack job had been `if: false` since mid-2026.
+
 - `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
   `-short` lane): builds the loop set of each agentd topology
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
