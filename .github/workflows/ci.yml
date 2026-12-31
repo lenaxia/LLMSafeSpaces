@@ -159,6 +159,13 @@ jobs:
       - name: txacquire (pool acquire inside a live transaction)
         run: make txacquire-lint
 
+      # tsk-outland-yoke-covers: every prompt writer (a call posting
+      # user-role text into an agent session) stamps a structured
+      # origin (agentmessage.Stamp) or marks itself a pass-through hop.
+      # pkg/lint/promptorigin; fixture tests pin each rule.
+      - name: promptorigin (every prompt writer carries an origin)
+        run: make promptorigin-lint
+
       # go vet runs as part of golangci-lint (`govet` linter), but is
       # cheap enough to keep here as an explicit fast-fail too.
       - name: go vet

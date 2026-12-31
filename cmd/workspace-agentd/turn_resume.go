@@ -64,6 +64,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // TurnResumeText is the single re-prompt sent on roll-classified loss.
@@ -71,6 +72,34 @@ import (
 // auditable in the transcript (the owner's amendment: infra-loss must
 // never masquerade as silent user action).
 const TurnResumeText = "[auto-resume] The previous turn was interrupted by a platform infrastructure event (not a user action). Please continue from where the response left off."
+
+// turnResumePrompt is TurnResumeText behind its v2 envelope (origin
+// auto_resume — tsk-outland-yoke-covers: a "Continue" the owner did not
+// type is labeled as such in the message itself). component names the
+// firing leg (the opencode supervisor, pi's scan, the boot replay);
+// eventID is the resume's idempotency id when it has one. The stamp
+// cannot fail for these constants; if it ever did, the bare text still
+// resumes the turn (and the send path logs origin "none").
+//
+//lsp:prompt-composer
+func turnResumePrompt(component, eventID string) string {
+	text, err := agentmessage.Stamp(TurnResumeText, agentmessage.Envelope{
+		Origin:    agentmessage.OriginAutoResume,
+		Component: component,
+		EventID:   eventID,
+	})
+	if err != nil {
+		log.Error("turn auto-resume: envelope stamp failed — resuming with the bare text", zap.Error(err))
+		return TurnResumeText
+	}
+	return text
+}
+
+// Auto-resume components (the envelope's code-site label per leg).
+const (
+	componentTurnResume   = "agentd.turn_resume"
+	componentTurnResumePi = "agentd.turn_resume_pi"
+)
 
 // v2ResumePromptIDPrefix builds the 2.x resume prompt's idempotency id
 // from the interrupted turn's assistant message id: the inbox requires
@@ -591,7 +620,9 @@ func (s *turnResumeSupervisor) resumeWithIDCtx(ctx context.Context, sessionID, r
 	}
 	promptCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.prompt.ResumeTurn(promptCtx, sessionID, resumeID, TurnResumeText); err != nil {
+	resumeText := turnResumePrompt(componentTurnResume, resumeID)
+	logPromptWrite(resumeText, sessionID)
+	if err := s.prompt.ResumeTurn(promptCtx, sessionID, resumeID, resumeText); err != nil {
 		if classified := classifyAdmission(sessionID, err); classified != nil {
 			s.watch.record(classified)
 			if s.noteAdmissionFailure(sessionID, s.now()) {

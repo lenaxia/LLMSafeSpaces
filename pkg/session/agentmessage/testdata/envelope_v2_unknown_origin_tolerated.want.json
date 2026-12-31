@@ -1,0 +1,9 @@
+{
+  "envelope": {
+    "version": 2,
+    "origin": "future_writer",
+    "component": "x"
+  },
+  "found": true,
+  "text": "An origin outside today's registry still parses (the UI labels it verbatim)."
+}

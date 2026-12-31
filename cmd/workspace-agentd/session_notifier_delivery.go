@@ -61,12 +61,15 @@ const (
 	notifyWordingError = "Subscription notification: session %s ended its turn in error — the work may be incomplete. No reply required unless you want to act on it."
 )
 
-// composeSettleNotification renders the delivered body: the v1 sentinel
-// (mode "notify", fromSession = the broadcaster's PHRASE — the
-// agent-facing address, harness id only in the cold-replica window,
-// §7.8) followed by the event's wording. The title rides the session
-// label parenthetically when known.
-func composeSettleNotification(broadcasterPhrase, title, event string) (string, error) {
+// composeSettleNotification renders the delivered body: the v2
+// envelope (origin session_notify, mode "notify", fromSession = the
+// broadcaster's PHRASE — the agent-facing address, harness id only in
+// the cold-replica window, §7.8 — queuedAt the notice's enqueue time)
+// followed by the event's wording. The title rides the session label
+// parenthetically when known.
+//
+//lsp:prompt-composer
+func composeSettleNotification(broadcasterPhrase, title, event string, enqueuedAt time.Time) (string, error) {
 	label := broadcasterPhrase
 	if title != "" {
 		label = fmt.Sprintf("%s (%q)", broadcasterPhrase, title)
@@ -75,10 +78,16 @@ func composeSettleNotification(broadcasterPhrase, title, event string) (string, 
 	if event == subscriptionEventError {
 		wording = notifyWordingError
 	}
-	return agentmessage.Compose(
-		fmt.Sprintf(wording, label),
-		agentmessage.Origin{FromSession: broadcasterPhrase, Mode: notifySentinelMode},
-	)
+	if strings.TrimSpace(broadcasterPhrase) == "" {
+		return "", agentmessage.ErrEmptyFromSession
+	}
+	return agentmessage.Stamp(fmt.Sprintf(wording, label), agentmessage.Envelope{
+		Origin:      agentmessage.OriginSessionNotify,
+		Component:   "agentd.session_notifier",
+		QueuedAt:    enqueuedAt,
+		FromSession: broadcasterPhrase,
+		Mode:        notifySentinelMode,
+	})
 }
 
 // ---- per-subscriber token bucket (the sessionLimiter pattern) ----
@@ -204,10 +213,11 @@ func (d *seamSettleDeliverer) DeliverSettle(ctx context.Context, notice settleNo
 	if !d.limiter.allow(notice.Subscriber) {
 		return fmt.Errorf("%w: subscriber %s (60/hour default)", errNotifyRateLimited, emitID(notice.Subscriber))
 	}
-	body, err := composeSettleNotification(emitID(notice.Broadcaster), notice.Title, notice.Event)
+	body, err := composeSettleNotification(emitID(notice.Broadcaster), notice.Title, notice.Event, notice.EnqueuedAt)
 	if err != nil {
 		return fmt.Errorf("compose: %w", err)
 	}
+	logPromptWrite(body, notice.Subscriber)
 	if _, err := d.client().SessionSend(context.WithoutCancel(ctx), notice.Subscriber, body, "", nil); err != nil {
 		return fmt.Errorf("POST /session/%s/message: %w", notice.Subscriber, err)
 	}

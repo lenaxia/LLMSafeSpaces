@@ -9,7 +9,7 @@ BINARY_NAME=llmsafespaces
 BINARY_UNIX=$(BINARY_NAME)_unix
 
 # Build targets
-.PHONY: txacquire-lint all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
+.PHONY: txacquire-lint promptorigin-lint promptorigin-inventory all build clean test cover lint fmt fmt-check imports imports-check vet generate deepcopy \
         helm-lint helm-template helm-template-debug helm-install-dry-run helm-package helm-render \
         helm-chart-test helm-deploy \
         openapi-validate \
@@ -299,6 +299,18 @@ tla:
 # the Lint job in .github/workflows/ci.yml.
 txacquire-lint:
 	$(GOCMD) run ./cmd/txacquirelint -test=false ./...
+
+# promptorigin-lint: the prompt-writer analyzer (pkg/lint/promptorigin,
+# tsk-outland-yoke-covers) — enumerates every call that posts user-role
+# text into an agent session and fails one whose text carries no
+# structured origin envelope (agentmessage.Stamp). Production code only
+# (-test=false). `make promptorigin-inventory` prints every site with
+# its classification. Run by the Lint job in .github/workflows/ci.yml.
+promptorigin-lint:
+	$(GOCMD) run ./cmd/promptoriginlint -test=false ./...
+
+promptorigin-inventory:
+	$(GOCMD) run ./cmd/promptoriginlint -test=false -inventory ./... | sort -u
 
 repolint-build:
 	$(GOBUILD) -o bin/repolint ./cmd/repolint

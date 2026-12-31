@@ -6,7 +6,7 @@ package app
 // board_directive_comms_test.go — #2046 directive delivery discipline,
 // the app-side pins:
 //
-//   - the directive texts carry the lsp:agent-message-v1 sentinel with
+//   - the directive texts carry the lsp:agent-message-v2 sentinel with
 //     a TYPED payload (mode board-directive, the kind, the task, the
 //     audit id) — one sentinel composer shared with leaseNudgeText;
 //   - the BORN-RED adapter-boundary pin: a directive driven through
@@ -41,11 +41,11 @@ func directiveSentinelPayload(t *testing.T, text string) map[string]any {
 	lines := strings.SplitN(text, "\n", 2)
 	require.Len(t, lines, 2, "sentinel line + prose")
 	line := lines[0]
-	require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v1 {"), "v1 sentinel prefix")
-	require.True(t, strings.HasSuffix(line, " -->"), "v1 sentinel suffix")
+	require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v2 {"), "v2 envelope prefix")
+	require.True(t, strings.HasSuffix(line, " -->"), "v2 envelope suffix")
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(
-		strings.TrimPrefix(line, "<!-- lsp:agent-message-v1 "), " -->")), &payload))
+		strings.TrimPrefix(line, "<!-- lsp:agent-message-v2 "), " -->")), &payload))
 	return payload
 }
 
@@ -84,7 +84,7 @@ func TestDirectiveSentinel_MatchesNudgeComposerShape(t *testing.T) {
 
 	for _, text := range []string{nudge, directive} {
 		line := strings.SplitN(text, "\n", 2)[0]
-		require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v1 {"), "shared composer prefix")
+		require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v2 {"), "shared composer prefix")
 		require.True(t, strings.HasSuffix(line, " -->"), "shared composer suffix")
 		require.NotContains(t, line, "\n", "the sentinel is a single line")
 	}
@@ -153,7 +153,7 @@ func TestBoardWorkerComms_Messenger_BusyTargetQueuesAtTurnBoundary(t *testing.T)
 	}
 	_, _, texts := stub.counts()
 	require.Len(t, texts, 1)
-	assert.Contains(t, texts[0], "lsp:agent-message-v1", "the boundary-delivered text carries the sentinel")
+	assert.Contains(t, texts[0], "lsp:agent-message-v2", "the boundary-delivered text carries the sentinel")
 }
 
 // TestBoardWorkerComms_Messenger_DeadSession4xxIsTheAuditOutcome pins

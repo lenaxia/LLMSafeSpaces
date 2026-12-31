@@ -1,0 +1,1 @@
+"<!-- lsp:agent-message-v2 {\"origin\":\"board_wake\",\"component\":\"api.board_wake_worker\",\"eventId\":\"evt_01JH8\",\"queuedAt\":\"2026-12-31T09:33:00.000Z\",\"mode\":\"board-wake\",\"entity\":\"task\",\"entityId\":\"tsk-crimson-finch-blooms\",\"from\":\"in_progress\",\"to\":\"in_review\"} -->\nBOARD WAKE: story tsk-crimson-finch-blooms moved."

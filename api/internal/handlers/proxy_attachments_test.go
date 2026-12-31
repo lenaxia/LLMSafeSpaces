@@ -25,6 +25,7 @@ import (
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 const (
@@ -60,7 +61,7 @@ func TestPrompt_Files_ComposedAndDispatched_AdapterPath(t *testing.T) {
 	h.SendPromptAsync(c)
 
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, wantComposedNotes, gotText)
+	assert.Equal(t, wantComposedNotes, agentmessage.StripEnvelope(gotText))
 	require.NotNil(t, gotOpts.Model, "model passthrough must be unaffected by files composition")
 	assert.Equal(t, "glm-5.3", gotOpts.Model.ID)
 }
@@ -84,7 +85,7 @@ func TestPrompt_Files_EmptyText_BlockOnly(t *testing.T) {
 	h.SendPromptAsync(c)
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, attachNotesLine+"\n", gotText)
+	assert.Equal(t, attachNotesLine+"\n", agentmessage.StripEnvelope(gotText))
 }
 
 func TestPrompt_Files_OutboxE2E_DispatchesComposedText(t *testing.T) {
@@ -114,7 +115,7 @@ func TestPrompt_Files_OutboxE2E_DispatchesComposedText(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, sentTexts, 1)
-	assert.Equal(t, wantComposedNotes, sentTexts[0])
+	assert.Equal(t, wantComposedNotes, agentmessage.StripEnvelope(sentTexts[0]))
 }
 
 func TestPrompt_Files_ValidationRejected(t *testing.T) {
@@ -201,7 +202,7 @@ func TestQueue_Files_ComposedOnceInEntry(t *testing.T) {
 	want := "compare these\n\n" +
 		`[llmsafespaces:attachment path="/workspace/uploads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-report.pdf" name="report.pdf"]` + "\n" +
 		attachNotesLine + "\n"
-	assert.Equal(t, want, entries[0].Text)
+	assert.Equal(t, want, agentmessage.StripEnvelope(entries[0].Text))
 	assert.Equal(t, 2, strings.Count(entries[0].Text, "[llmsafespaces:attachment "))
 }
 
@@ -215,7 +216,7 @@ func TestQueue_FilesOnly_BlockOnlyEntry(t *testing.T) {
 
 	entries := listOutbox(t, env)
 	require.Len(t, entries, 1)
-	assert.Equal(t, attachNotesLine+"\n", entries[0].Text)
+	assert.Equal(t, attachNotesLine+"\n", agentmessage.StripEnvelope(entries[0].Text))
 }
 
 func TestOutbox_Files_RetryRedeliversStoredTextOnceManifest(t *testing.T) {
@@ -285,7 +286,7 @@ func TestOutbox_Files_ClientMessageIDRetryDeterministic(t *testing.T) {
 
 	entries := listOutbox(t, env)
 	require.Len(t, entries, 1)
-	assert.Equal(t, wantComposedNotes, entries[0].Text)
+	assert.Equal(t, wantComposedNotes, agentmessage.StripEnvelope(entries[0].Text))
 }
 
 func TestMessage_Files_RejectedOnAdapterPath(t *testing.T) {
@@ -372,7 +373,7 @@ func TestPrompt_Files_DiskPressure_NoInteraction(t *testing.T) {
 	h.SendPromptAsync(c)
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, wantComposedNotes, gotText, "disk at 96% must not alter /prompt composition (upload-side gate, D5)")
+	assert.Equal(t, wantComposedNotes, agentmessage.StripEnvelope(gotText), "disk at 96% must not alter /prompt composition (upload-side gate, D5)")
 	assert.NotContains(t, gotText, "System notice")
 	assert.NotContains(t, gotText, "disk")
 }

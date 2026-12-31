@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // newOutboxTestEnv wires a miniredis-backed outbox + the REAL opencode
@@ -160,7 +161,9 @@ func TestOutbox_WorkerDeliversThroughAdapter(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, sent, 1)
-	assert.Equal(t, "deliver me", firstPartText(t, sent[0]))
+	assert.Equal(t, "deliver me", agentmessage.StripEnvelope(firstPartText(t, sent[0])))
+	obEnv := assertUserOrigin(t, firstPartText(t, sent[0]), componentOutboxPrompt)
+	assert.NotEmpty(t, obEnv.OutboxID, "the outbox entry id rides the envelope")
 	m, ok := sent[0]["model"].(map[string]any)
 	require.True(t, ok, "model selector forwarded in the object wire form (#917)")
 	assert.Equal(t, "glm-5.3", m["modelID"])

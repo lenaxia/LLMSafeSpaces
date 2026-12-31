@@ -9,10 +9,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// fixtureNow pins the stamp clock: the compose goldens carry queuedAt.
+var fixtureNow = time.Date(2026, 12, 31, 9, 33, 0, 0, time.UTC)
+
+func TestMain(m *testing.M) {
+	now = func() time.Time { return fixtureNow }
+	os.Exit(m.Run())
+}
 
 func loadFixture(t *testing.T, path string, v any) {
 	t.Helper()
@@ -132,7 +141,7 @@ func TestComposeNeutralizesHostileOrigin(t *testing.T) {
 	composed, err := Compose("payload", hostile)
 	require.NoError(t, err)
 	firstLine, rest, _ := strings.Cut(composed, "\n")
-	assert.True(t, strings.HasPrefix(firstLine, "<!-- lsp:agent-message-v1 {"))
+	assert.True(t, strings.HasPrefix(firstLine, "<!-- lsp:agent-message-v2 {"))
 	assert.True(t, strings.HasSuffix(firstLine, " -->"))
 	assert.NotContains(t, firstLine, "\n")
 	assert.Equal(t, "payload", rest)

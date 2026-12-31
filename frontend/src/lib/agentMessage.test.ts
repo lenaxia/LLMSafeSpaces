@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseAgentMessage } from "./agentMessage";
+import { type MessageEnvelope, parseAgentMessage, parseMessageEnvelope, stripMessageEnvelope } from "./agentMessage";
 
 // Fixtures are the Go package's golden files, read at runtime (the
 // attachments.test.ts precedent): reading from the source of truth
@@ -147,5 +147,49 @@ describe("parseAgentMessage edge cases", () => {
   it("assistant-side text is never disturbed", () => {
     const text = "<!-- some html comment -->\nregular markdown";
     expect(parseAgentMessage(text)).toEqual({ origin: null, text });
+  });
+});
+
+describe("parseMessageEnvelope (v2 golden fixtures from pkg/session/agentmessage/testdata)", () => {
+  const dir = readdirSync(testdataDir);
+  const names = dir
+    .filter((f) => f.startsWith("envelope_") && f.endsWith(".in.json"))
+    .map((f) => f.slice(0, -".in.json".length));
+
+  it("has envelope fixtures", () => {
+    expect(names.length).toBeGreaterThan(10);
+  });
+
+  for (const name of names) {
+    it(name, () => {
+      const input = (fixture(`${name}.in`) as { text: string }).text;
+      const want = fixture(`${name}.want`) as {
+        envelope: MessageEnvelope | null;
+        found: boolean;
+        text: string;
+      };
+      const got = parseMessageEnvelope(input);
+      expect(got.envelope).toEqual(want.envelope);
+      expect(got.envelope !== null).toBe(want.found);
+      expect(got.text).toBe(want.text);
+    });
+  }
+
+  it("round-trips every Go stamp golden (envelope found, body intact)", () => {
+    const stamps = dir.filter((f) => f.startsWith("stamp_") && f.endsWith(".want.json"));
+    expect(stamps.length).toBeGreaterThan(3);
+    for (const f of stamps) {
+      const stamped = fixture(f.slice(0, -".json".length)) as string;
+      const got = parseMessageEnvelope(stamped);
+      expect(got.envelope, f).not.toBeNull();
+      expect(got.envelope?.version, f).toBe(2);
+      expect(stamped.endsWith(got.text), f).toBe(true);
+    }
+  });
+
+  it("a v2 envelope without fromSession is not an agent origin (Go Parse parity)", () => {
+    const t = '<!-- lsp:agent-message-v2 {"origin":"user","component":"api.outbox_accept"} -->\nContinue';
+    expect(parseAgentMessage(t)).toEqual({ origin: null, text: t });
+    expect(stripMessageEnvelope(t)).toBe("Continue");
   });
 });

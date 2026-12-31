@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -319,7 +320,7 @@ func TestPin_RR_ReplayIsAuditable(t *testing.T) {
 
 	fires := harness.firesFor("ses_audited")
 	require.Len(t, fires, 1, "the cut turn's instruction is re-driven once")
-	assert.Equal(t, TurnResumeText, fires[0].Text,
+	assertAutoResumeText(t, fires[0].Text,
 		"the replay lands as the auditable TurnResumeText — infra-loss never masquerades as silent user action (the owner's amendment)")
 
 	// The budget ledger records the fire (the ONE-bounded contract's
@@ -553,7 +554,7 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 	require.Len(t, fires, 1)
 	assert.Equal(t, "msg_resume_0021", fires[0].ResumeID,
 		"the idempotency id derives from the dangling instruction — the replacement pod's restart re-POSTs the SAME id and the inbox dedupes")
-	assert.Equal(t, TurnResumeText, fires[0].Text,
+	assertAutoResumeText(t, fires[0].Text,
 		"the eviction replay lands as the auditable TurnResumeText — an infra kill never masquerades as silent user action (the compose with §3.6's auditable arm)")
 
 	// The ledger records the eviction replay (the ONE-bounded budget's
@@ -591,4 +592,14 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 // dispatch on it, never a per-call probe).
 func v2TestClient(srv *httptest.Server) *OpenCodeClient {
 	return (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+}
+
+// assertAutoResumeText pins a fired resume: TurnResumeText behind its
+// auto_resume origin envelope (tsk-outland-yoke-covers).
+func assertAutoResumeText(t *testing.T, text, msg string) {
+	t.Helper()
+	assert.Equal(t, TurnResumeText, agentmessage.StripEnvelope(text), msg)
+	env, found, _ := agentmessage.ParseEnvelope(text)
+	require.True(t, found, "the resume carries its origin envelope: %q", text)
+	assert.Equal(t, agentmessage.OriginAutoResume, env.Origin)
 }

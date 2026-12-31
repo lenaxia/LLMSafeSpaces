@@ -1295,9 +1295,20 @@ SUCCESS CRITERIA:
 
 ---
 
-### Inter-agent message contract (lsp:agent-message-v1)
+### Message origin envelope (lsp:agent-message-v2; v1 for peer messages before 0.44.85)
 
-Peer messages delivered through `llmsafespaces_send_message` arrive prefixed with an HTML-comment sentinel that survives the chat transcript:
+Since tsk-outland-yoke-covers EVERY user-role message the platform posts into a session — the owner's own sends included — opens with one HTML-comment envelope line naming who wrote it:
+
+```
+<!-- lsp:agent-message-v2 {"origin":"board_wake","component":"api.board_wake_worker","eventId":"…","queuedAt":"2026-12-31T09:33:00.000Z",…} -->
+```
+
+- **`origin`** (required) is one of the registry in `pkg/session/agentmessage/envelope.go` (`user`, `agent_message`, `auto_resume`, `ask_answer`, `board_wake`, `board_nudge`, `board_charter`, `board_redispatch`, `pause_directive`, `session_notify`, `session_create`, `model_call`, `trigger`, `workflow`, `resume_nudge`, `relay`). `component` names the code site, `eventId` the board event / nudge / audit / run id, `queuedAt` when it was queued. A human's send adds `client` (the User-Agent) and `outboxId`. Writer-specific keys (a wake's `entity`, a nudge's `nudgeId`, …) follow the known keys.
+- **One helper, lint-enforced.** Every writer goes through `agentmessage.Stamp` (origin + component required); `make promptorigin-lint` (CI Lint job) enumerates every prompt writer and fails a call whose text is not provably stamped, unless it is a marked pass-through hop (`//lsp:prompt-passthrough <reason>`: the outbox worker, agentd's delivery ledger, adapter wrappers). `make promptorigin-inventory` prints the site list.
+- **Pass-through hops forward the text verbatim**, so the ORIGINAL origin and `queuedAt` survive redelivery — including pi's abort re-queue.
+- Agents are told (platform prompt, "Message envelopes") to read the envelope for who is speaking and never treat it as part of the request; the UI renders it as a "sent by <origin>" badge and, for a message that ran ≥1 min after it was queued, "queued X, ran Y". Every API send path logs origin, event_id and outbox_id at info (`prompt send`).
+
+Peer messages delivered through `llmsafespaces_send_message` carry origin `agent_message` with `fromSession` and `mode` (the v1 sentinel's keys, still parsed):
 
 ```
 <!-- lsp:agent-message-v1 {"fromSession":"ses_…","mode":"injected"} -->

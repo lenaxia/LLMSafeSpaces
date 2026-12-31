@@ -1,0 +1,9 @@
+{
+  "envelope": {
+    "version": 1,
+    "origin": "board_nudge",
+    "mode": "lease-nudge"
+  },
+  "found": true,
+  "text": "A pre-v2 platform line (no fromSession) badges by its legacy mode."
+}

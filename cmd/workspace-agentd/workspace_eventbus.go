@@ -38,7 +38,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -50,6 +49,7 @@ import (
 	"github.com/go-redis/redis/v8"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"go.uber.org/zap"
 )
 
@@ -248,37 +248,49 @@ func runEventbusConsumers(ctx context.Context, wg *sync.WaitGroup, bus *eventbus
 // API/agentd split (pkg/board drags pgx); the test suite pins
 // byte-for-byte parity instead.
 type leaseNudgeSentinelFields struct {
-	Mode    string `json:"mode"`
 	TaskID  string `json:"taskId"`
 	NudgeID string `json:"nudgeId"`
 	Expects string `json:"expects"`
 }
 
-// leaseNudgeSentinelMode is the sentinel's mode value.
+// leaseNudgeSentinelMode is the envelope's mode value.
 const leaseNudgeSentinelMode = "lease-nudge"
 
-// composeLeaseNudge renders the nudge message: the v1 marker line
-// (the ordinal anchor board_heartbeat's response discipline keys on)
-// followed by the surgical directive prose — keyed on the payload's
-// reason, the SAME keying the API-side composer (board_liveness.go's
-// leaseNudgeText) applies: the quiet-threshold wake's arm
-// (eventbus.QuietWakeReason) renders the CONTINUE prose (an idle
-// session between turns — the wake IS the continue instruction, no
-// heartbeat choreography to satisfy first), every other arm
-// (including an unknown/absent reason — the pre-reason payloads still
-// in flight during a rolling deploy) renders the heartbeat
-// RESPOND-first prose.
-func composeLeaseNudge(taskShortID, nudgeID, reason string) string {
-	payload, _ := json.Marshal(leaseNudgeSentinelFields{
-		Mode:    leaseNudgeSentinelMode,
-		TaskID:  taskShortID,
-		NudgeID: nudgeID,
-		Expects: "respond|advance|fail",
+// componentLeaseNudgeBus names the pod-side nudge writer in the envelope.
+const componentLeaseNudgeBus = "agentd.workspace_eventbus.lease_nudge"
+
+// composeLeaseNudge renders the nudge message: the v2 envelope line
+// (origin board_nudge, the nudge id as eventId, queuedAt the bus event's
+// publish time — the ordinal anchor board_heartbeat's response
+// discipline keys on rides the nudgeId key) followed by the surgical
+// directive prose — keyed on the payload's reason, the SAME keying the
+// API-side composer (board_liveness.go's leaseNudgeText) applies: the
+// quiet-threshold wake's arm (eventbus.QuietWakeReason) renders the
+// CONTINUE prose (an idle session between turns — the wake IS the
+// continue instruction, no heartbeat choreography to satisfy first),
+// every other arm (including an unknown/absent reason — the pre-reason
+// payloads still in flight during a rolling deploy) renders the
+// heartbeat RESPOND-first prose.
+//
+//lsp:prompt-composer
+func composeLeaseNudge(taskShortID, nudgeID, reason string, at time.Time) string {
+	line, err := agentmessage.SentinelLine(agentmessage.Envelope{
+		Origin:    agentmessage.OriginBoardNudge,
+		Component: componentLeaseNudgeBus,
+		EventID:   nudgeID,
+		QueuedAt:  at,
+		Mode:      leaseNudgeSentinelMode,
+		Extra: leaseNudgeSentinelFields{
+			TaskID:  taskShortID,
+			NudgeID: nudgeID,
+			Expects: "respond|advance|fail",
+		},
 	})
+	if err != nil {
+		line = "" // constants and a plain struct: unreachable; the prose still delivers
+	}
 	var b strings.Builder
-	b.WriteString("<!-- lsp:agent-message-v1 ")
-	b.Write(payload)
-	b.WriteString(" -->\n")
+	b.WriteString(line)
 	if reason == eventbus.QuietWakeReason {
 		// The quiet-threshold wake (the 2026-12-16 starvation leg): a
 		// turn-idle holder between turns — the wake IS the continue
@@ -337,14 +349,13 @@ func (c *leaseBusConsumer) handle(ctx context.Context, msg eventbus.Message) err
 		if shortID == "" {
 			shortID = taskID
 		}
-		// The body IS the sentinel (marker line + directive prose) —
-		// the same single-string shape the API's nudger delivers; no
-		// agentmessage.Compose wrapper (that grammar stamps a
-		// fromSession provenance this system-originated sentinel
-		// deliberately does not carry). The payload's reason keys the
-		// directive prose (quiet_wake → CONTINUE prose; the default
-		// stays the heartbeat RESPOND-first arm).
-		body := composeLeaseNudge(shortID, msg.Event.Payload["nudge_id"], msg.Event.Payload["reason"])
+		// The body IS the sentinel (envelope line + directive prose) —
+		// the same single-string shape the API's nudger delivers (origin
+		// board_nudge; no fromSession — this message is platform-, not
+		// agent-originated). The payload's reason keys the directive
+		// prose (quiet_wake → CONTINUE prose; the default stays the
+		// heartbeat RESPOND-first arm).
+		body := composeLeaseNudge(shortID, msg.Event.Payload["nudge_id"], msg.Event.Payload["reason"], msg.Event.At)
 		// Detached (WithoutCancel): the sentinel's delivery must
 		// outlive the consumer round — its ack is what the pending
 		// machinery redelivers, and a kill mid-POST would only
@@ -355,7 +366,8 @@ func (c *leaseBusConsumer) handle(ctx context.Context, msg eventbus.Message) err
 		c.logger.Warn("event bus: lease nudge delivered",
 			zap.String("task", shortID),
 			zap.String("assignee", assignee),
-			zap.String("nudge_id", msg.Event.Payload["nudge_id"]))
+			zap.String("nudge_id", msg.Event.Payload["nudge_id"]),
+			zap.String("origin", agentmessage.OriginBoardNudge))
 		return nil
 	case "wedge_verdict":
 		c.logger.Warn("event bus: lease wedge verdict",

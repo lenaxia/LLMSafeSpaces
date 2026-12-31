@@ -10,9 +10,10 @@ import { getEnv } from "../../env";
 import { useTheme } from "../../providers/ThemeProvider";
 import { highlight } from "../../lib/shiki";
 import { parseAttachments } from "../../lib/attachments";
-import { parseAgentMessage } from "../../lib/agentMessage";
+import { parseAgentMessage, parseMessageEnvelope } from "../../lib/agentMessage";
 import { AttachmentChips } from "./AttachmentChips";
 import { AgentOriginBadge } from "./AgentOriginBadge";
+import { MessageOriginBadge } from "./MessageOriginBadge";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { LazyDetails } from "../ui/LazyDetails";
 import type { MessagePart as MessagePartType } from "../../api/types";
@@ -509,6 +510,9 @@ interface Props {
   part: MessagePartType;
   isUser: boolean;
   isStreaming?: boolean;
+  /** The message's creation time — when a user-role message RAN (the
+   *  queued/ran display compares it with the envelope's queuedAt). */
+  createdAt?: string;
 }
 
 // formatElapsed renders a duration as "1m 12s" / "38s" / "1h 4m" — coarse
@@ -537,7 +541,7 @@ function ToolElapsedBadge({ startedAt, now }: { startedAt: string; now: number }
   );
 }
 
-export function MessagePart({ part, isUser, isStreaming }: Props) {
+export function MessagePart({ part, isUser, isStreaming, createdAt }: Props) {
   const { resolved } = useTheme();
   // Tick only when this view shows a running tool with a start time —
   // useNow's per-component interval means idle screens pay nothing.
@@ -555,11 +559,24 @@ export function MessagePart({ part, isUser, isStreaming }: Props) {
       // pipeline as assistant text (MarkdownBody above). User messages
       // never stream (the composer sends complete text), so there is no
       // closeOpenFence on this path.
-      const { origin, text: withoutOrigin } = parseAgentMessage(part.text);
+      // tsk-outland-yoke-covers: EVERY user-role message carries the
+      // v2 origin envelope — stripped here; an automated origin renders
+      // a "sent by <origin>" badge, and a message that ran well after it
+      // was queued renders "queued X, ran Y".
+      const { origin } = parseAgentMessage(part.text);
+      const { envelope, text: withoutOrigin } = parseMessageEnvelope(part.text);
       const { text: stripped, attachments } = parseAttachments(withoutOrigin);
+      const agentOrigin = origin && envelope?.origin === "agent_message" ? origin : null;
       return (
         <div>
-          {origin && <AgentOriginBadge origin={origin} />}
+          {agentOrigin && <AgentOriginBadge origin={agentOrigin} />}
+          {envelope && (
+            <MessageOriginBadge
+              envelope={envelope}
+              ranAt={createdAt}
+              showSentBy={envelope.origin !== "user" && envelope.origin !== "agent_message"}
+            />
+          )}
           {stripped && (
             <div
               className={cn(

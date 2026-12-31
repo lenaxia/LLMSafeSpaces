@@ -344,7 +344,7 @@ func bswWakes(t *testing.T, fixture, sid string) []string {
 	t.Helper()
 	var wakes []string
 	for _, text := range bswUserTexts(t, fixture, sid) {
-		if strings.HasPrefix(text, "<!-- lsp:agent-message-v1 ") && strings.Contains(text, "BOARD WAKE:") {
+		if strings.HasPrefix(text, "<!-- lsp:agent-message-v2 ") && strings.Contains(text, "BOARD WAKE:") {
 			wakes = append(wakes, text)
 		}
 	}
@@ -761,10 +761,10 @@ func (e *bswE2E) findRecord(t *testing.T, subscriber, eventID string) (boardsubw
 func bswParseSentinel(t *testing.T, wake string) map[string]any {
 	t.Helper()
 	line := strings.SplitN(wake, "\n", 2)[0]
-	require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v1 "),
-		"the wake must open with the v1 sentinel line: %q", line)
+	require.True(t, strings.HasPrefix(line, "<!-- lsp:agent-message-v2 "),
+		"the wake must open with the v2 envelope line: %q", line)
 	require.True(t, strings.HasSuffix(line, " -->"), "the sentinel line must close: %q", line)
-	raw := strings.TrimSuffix(strings.TrimPrefix(line, "<!-- lsp:agent-message-v1 "), " -->")
+	raw := strings.TrimSuffix(strings.TrimPrefix(line, "<!-- lsp:agent-message-v2 "), " -->")
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &payload), "the sentinel payload must parse: %q", raw)
 	return payload
@@ -892,7 +892,12 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, "question", payload["to"])
 		assert.Equal(t, map[string]any{"kind": "user", "session": bswWorker}, payload["actor"])
 		assert.Equal(t, evt.ID, payload["eventId"])
-		assert.Len(t, payload, 6, "exactly the charter's fields ride the sentinel (a question wake carries no from)")
+		// tsk-outland-yoke-covers: the v2 envelope's known keys (origin,
+		// component, queuedAt) and the wake-set event name ride with them.
+		assert.Equal(t, "board_wake", payload["origin"])
+		assert.Equal(t, "api.board_wake_worker", payload["component"])
+		assert.NotEmpty(t, payload["queuedAt"])
+		assert.Len(t, payload, 10, "exactly the envelope's and the charter's fields ride the sentinel (a question wake carries no from)")
 
 		// The prose line: the advisory contract stated plainly, naming the
 		// event id (the consumer-side dedup belt).
@@ -906,6 +911,10 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		_, foundOrigin, rest := agentmessage.Parse(wake)
 		assert.False(t, foundOrigin, "the board-wake sentinel is not a provenance origin")
 		assert.Equal(t, wake, rest, "the grammar-ignorant parser must leave the text intact")
+		envl, foundEnv, _ := agentmessage.ParseEnvelope(wake)
+		require.True(t, foundEnv, "the v2 envelope parses")
+		assert.Equal(t, agentmessage.OriginBoardWake, envl.Origin)
+		assert.Equal(t, evt.ID, envl.EventID)
 
 		// The turn count: ONE prompt reached the child (the wake IS the
 		// next turn) and the record terminalized delivered.

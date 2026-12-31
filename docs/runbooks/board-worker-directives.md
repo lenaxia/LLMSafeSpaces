@@ -13,13 +13,13 @@ When an owner pauses/resumes a task, epic, or project that has in-flight workers
 Every directive message starts with a machine sentinel line, then prose:
 
 ```
-<!-- lsp:agent-message-v1 {"mode":"board-directive","directive":"halt","taskId":"tsk-…","auditId":"…"} -->
+<!-- lsp:agent-message-v2 {"origin":"pause_directive","component":"api.board_worker_comms.directive","eventId":"<auditId>","queuedAt":"…","mode":"board-directive","directive":"halt","taskId":"tsk-…","auditId":"…"} -->
 BOARD PAUSE DIRECTIVE: your task tsk-… has been PAUSED by the owner. …
 ```
 
 - `directive` is `halt`, `resume`, or `deposed` (see below).
 - `taskId`/`auditId` identify the delivery: the same pair keys its audit event (see [Attribution](#attribution)).
-- The sentinel follows the `lsp:agent-message-v1` grammar shared with the lease nudge: unknown keys are ignored by older parsers, and a grammar-ignorant worker still gets the full contract in the prose.
+- The sentinel is the `lsp:agent-message-v2` origin envelope every platform message carries (origin `pause_directive`; before 0.44.85 it was a `lsp:agent-message-v1` line with the same `mode`/`directive`/`taskId`/`auditId` keys): unknown keys are ignored by older parsers, and a grammar-ignorant worker still gets the full contract in the prose.
 
 ## The worker contract
 
@@ -47,7 +47,7 @@ Every directive delivery writes a `board_events` row (action `directive`, id `di
    ```
 
    Worked example — a transcript message opening with
-   `<!-- lsp:agent-message-v1 {"mode":"board-directive","directive":"halt","taskId":"tsk-directed-worker","auditId":"a1b2c3"} -->`
+   `<!-- lsp:agent-message-v2 {"origin":"pause_directive",…,"mode":"board-directive","directive":"halt","taskId":"tsk-directed-worker","auditId":"a1b2c3"} -->`
    resolves via `payload->>'audit_id' = 'a1b2c3'` to the row whose payload names the task UUID, the session, and the delivery `outcome` for that exact send.
 
 3. No sentinel and no matching event? The message is not a board directive (candidate senders: `send_message` from a sibling agent — which carries its own `fromSession` sentinel — or a human chat message, which carries neither).

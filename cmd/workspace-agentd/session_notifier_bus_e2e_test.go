@@ -171,7 +171,7 @@ func TestBusE2E_HarnessIdleSettlePublishesAndConsumerDelivers(t *testing.T) {
 	assert.Len(t, posts, 1, "exactly one wake-up POST on the bus path")
 	require.Len(t, posts, 1)
 	assert.Contains(t, posts[0].body, "is now idle — its turn is complete")
-	assert.Contains(t, posts[0].body, "lsp:agent-message-v1", "the v1 provenance sentinel composes unchanged")
+	assert.Contains(t, posts[0].body, "lsp:agent-message-v2", "the provenance envelope composes")
 
 	// The producer-side pin: ONE stream entry for the settle, on the
 	// workspace-scoped key.
@@ -294,7 +294,7 @@ func TestBusE2E_LeaseConsumerDeliversNudge(t *testing.T) {
 	posts := env.postsTo("ses_assignee")
 	require.Len(t, posts, 1)
 	body := posts[0].body
-	assert.Contains(t, body, "<!-- lsp:agent-message-v1 ", "the sentinel marker line")
+	assert.Contains(t, body, "<!-- lsp:agent-message-v2 ", "the sentinel marker line")
 	assert.Contains(t, body, `"mode":"lease-nudge"`, "the sentinel's mode key")
 	assert.Contains(t, body, `"taskId":"tsk-crimson-finch-blooms"`, "the ordinal anchor's task")
 	assert.Contains(t, body, `"nudgeId":"ndg-123"`, "the ordinal anchor")

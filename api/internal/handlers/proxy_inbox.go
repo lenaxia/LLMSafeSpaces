@@ -19,6 +19,7 @@ import (
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // Unanswered-question inbox glue (#1313, epic-71 / 3a). The store lives in
@@ -303,7 +304,10 @@ func (h *ProxyHandler) lateAnswerInboxAsk(c *gin.Context, workspaceID string, re
 		return
 	}
 	cmid := "inbox-" + rec.ID + "-answer"
-	entry, err := h.outbox.Accept(c.Request.Context(), workspaceID, rec.SessionID, "", cmid, composeQA(rec, answer), nil)
+	env := userEnvelope(c, componentInboxLateAnswer)
+	env.Origin = agentmessage.OriginAskAnswer
+	env.EventID = rec.ID
+	entry, err := h.outbox.AcceptStamped(c.Request.Context(), workspaceID, rec.SessionID, "", cmid, composeQA(rec, answer), nil, env)
 	if err != nil {
 		var dup *outbox.Duplicate
 		if errors.As(err, &dup) {

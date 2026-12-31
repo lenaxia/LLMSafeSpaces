@@ -1,0 +1,7 @@
+{
+  "text": "[auto-resume] The previous turn was interrupted.",
+  "envelope": {
+    "origin": "auto_resume",
+    "component": "agentd.turn_resume"
+  }
+}

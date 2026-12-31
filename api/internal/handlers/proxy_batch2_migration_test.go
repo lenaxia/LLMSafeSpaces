@@ -19,6 +19,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/activity"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // #828 batch 2: SendPromptAsync, EnqueueMessage, GetHistory, GetSession,
@@ -128,7 +129,7 @@ func TestEnqueueMessage_AdapterPath_OutboxUnset_SyncSends(t *testing.T) {
 	h.adapter = &mockAdapter{
 		sendFn: func(_ context.Context, _, _, sid, text string, _ session.SendOpts) (*session.Message, error) {
 			assert.Equal(t, "ses-1", sid)
-			assert.Equal(t, "hello", text)
+			assert.Equal(t, "hello", agentmessage.StripEnvelope(text))
 			return &session.Message{ID: "msg_sync_1", Type: session.MessageAssistant}, nil
 		},
 	}

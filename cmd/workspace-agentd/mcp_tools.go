@@ -338,7 +338,15 @@ func mcpCallWithModel(ctx context.Context, password, prompt, model string, image
 		cancel()
 	}()
 
-	res, err := client.SessionSend(ctx, sessionID, prompt, model, imgs)
+	stamped, err := agentmessage.Stamp(prompt, agentmessage.Envelope{
+		Origin:    agentmessage.OriginModelCall,
+		Component: "agentd.call_with_model",
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to stamp the carrier prompt's origin: %w", err)
+	}
+	logPromptWrite(stamped, sessionID)
+	res, err := client.SessionSend(ctx, sessionID, stamped, model, imgs)
 	if err != nil {
 		return "", fmt.Errorf("model call failed: %w", err)
 	}
@@ -602,9 +610,21 @@ func mcpCreateSession(ctx context.Context, password, prompt, title string, subsc
 		subscribed, subWarn = subscribeCallerToCreatedSession(ctx, password, client, sessionID, injectedSession)
 	}
 
+	// The first prompt's envelope names the creating session (the
+	// phrase when known — the #1919 emission rule) as fromSession.
+	stamped, serr := agentmessage.Stamp(prompt, agentmessage.Envelope{
+		Origin:      agentmessage.OriginSessionCreate,
+		Component:   "agentd.create_session",
+		FromSession: emitID(injectedSession),
+		Mode:        createSessionOriginMode(injectedSession),
+	})
+	if serr != nil {
+		return "", fmt.Errorf("failed to stamp the first prompt's origin: %w", serr)
+	}
+	logPromptWrite(stamped, sessionID)
 	logger := log
 	go func() {
-		if _, err := seamClientWithPassword(password).SessionSend(context.WithoutCancel(ctx), sessionID, prompt, "", nil); err != nil {
+		if _, err := seamClientWithPassword(password).SessionSend(context.WithoutCancel(ctx), sessionID, stamped, "", nil); err != nil {
 			logger.Warn("create_session: background prompt delivery failed",
 				zap.String("sessionID", sessionID), zap.Error(err))
 		}
@@ -1924,6 +1944,7 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 	if err != nil {
 		return "", fmt.Errorf("failed to stamp message origin: %w", err)
 	}
+	logPromptWrite(composed, sessionID)
 
 	// #1525 self-send guard: target == origin delivers silently
 	// otherwise (the message boomerangs as the caller's next turn) —
@@ -2787,4 +2808,30 @@ func patchWithoutID(body map[string]any) json.RawMessage {
 // vocabulary by construction.
 func isPlaceholderClassPayload(message string) bool {
 	return board.IsPlaceholderClass(message)
+}
+
+// createSessionOriginMode labels how create_session's fromSession was
+// established (the send_message vocabulary): injected by the harness
+// plugin when present, else empty (no caller identity reached the tool).
+func createSessionOriginMode(injectedSession string) string {
+	if injectedSession != "" {
+		return agentmessage.ModeInjected
+	}
+	return ""
+}
+
+// logPromptWrite is agentd's prompt-writer info line: the envelope's
+// origin, component, event id and queuedAt plus the target session —
+// never the body (tsk-outland-yoke-covers).
+func logPromptWrite(text, sessionID string) {
+	fields := []zap.Field{zap.String("session", sessionID)}
+	attrs := agentmessage.LogAttrs(text)
+	for i := 0; i+1 < len(attrs); i += 2 {
+		k, _ := attrs[i].(string)
+		v, _ := attrs[i+1].(string)
+		if v != "" {
+			fields = append(fields, zap.String(k, v))
+		}
+	}
+	log.Info("prompt write", fields...)
 }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -522,7 +523,11 @@ func TestMCPCallWithModel_HappyPath_WireContract(t *testing.T) {
 	assert.Equal(t, "p", model["providerID"])
 	parts := bodies[0]["parts"].([]any)
 	require.Len(t, parts, 1)
-	assert.Equal(t, "describe this", parts[0].(map[string]any)["text"])
+	carrier := parts[0].(map[string]any)["text"].(string)
+	assert.Equal(t, "describe this", agentmessage.StripEnvelope(carrier))
+	env, found, _ := agentmessage.ParseEnvelope(carrier)
+	require.True(t, found, "the carrier prompt names its origin")
+	assert.Equal(t, agentmessage.OriginModelCall, env.Origin)
 
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
@@ -981,7 +986,11 @@ func TestMCPCreateSession_HappyPath(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 	bodies := f.sentFor(id)
 	parts := bodies[0]["parts"].([]any)
-	assert.Equal(t, "go build the feature", parts[0].(map[string]any)["text"])
+	first := parts[0].(map[string]any)["text"].(string)
+	assert.Equal(t, "go build the feature", agentmessage.StripEnvelope(first))
+	firstEnv, found, _ := agentmessage.ParseEnvelope(first)
+	require.True(t, found, "the first prompt names its origin")
+	assert.Equal(t, agentmessage.OriginSessionCreate, firstEnv.Origin)
 	_, hasModel := bodies[0]["model"]
 	assert.False(t, hasModel, "no model override — the new session runs its own default")
 	_ = srv
@@ -1654,7 +1663,7 @@ func TestMCPSendMessage_IdleTarget(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "detached delivery must land")
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
-	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "),
+	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v2 "),
 		"delivered text must open with the sentinel, got %q", delivered)
 	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
 	assert.Contains(t, delivered, `"mode":"injected"`)
@@ -1698,7 +1707,7 @@ func TestMCPSendMessage_BusyTargetQueues(t *testing.T) {
 	f.awaitMsgDone(t, s1, 1)
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
-	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
+	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v2 "))
 	assert.True(t, strings.HasSuffix(delivered, "\nnext: run the tests"))
 }
 
@@ -1822,7 +1831,7 @@ func TestMCPSendMessage_SelfSend(t *testing.T) {
 	f.awaitMsgDone(t, s1, 1)
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
-	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
+	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v2 "))
 	assert.Contains(t, delivered, `"fromSession":"`+s1+`"`)
 }
 
@@ -1843,7 +1852,7 @@ func TestMCPSendMessage_ResendNeverDoubleSentinels(t *testing.T) {
 
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
-	assert.Equal(t, 1, strings.Count(delivered, "<!-- lsp:agent-message-v1 "),
+	assert.Equal(t, 1, strings.Count(delivered, "<!-- lsp:agent-message-v2 "),
 		"exactly one sentinel line, never stacked")
 	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
 	assert.NotContains(t, delivered, "ses_priorhop", "the current origin replaces the prior hop's")
@@ -2763,7 +2772,7 @@ func TestMCPHandler_SendMessageFullStack(t *testing.T) {
 	f.awaitMsgDone(t, s1, 1)
 	parts := f.sentFor(s1)[0]["parts"].([]any)
 	delivered := parts[0].(map[string]any)["text"].(string)
-	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
+	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v2 "))
 	assert.True(t, strings.HasSuffix(delivered, "\npivot to the fallback design"))
 }
 

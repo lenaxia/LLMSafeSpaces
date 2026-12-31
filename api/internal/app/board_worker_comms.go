@@ -52,6 +52,7 @@ import (
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
@@ -247,6 +248,12 @@ var (
 // never a fallback on a timing artifact). fastFail <= 0 is pure
 // fire-and-forget (the directive messenger's shape: every caller
 // discards the error).
+//
+// The text is a prompt the CALLER composed with its envelope (every
+// caller passes a composer's or agentmessage.Stamp's result — the
+// promptorigin lint checks each call site against this directive):
+//
+//lsp:prompt-sink text
 func deliverBoardTextV1(ctx context.Context, sender boardV1Sender, what, userID, workspaceID, sessionID, text string, fastFail time.Duration) error {
 	done := make(chan error, 1)
 	go func() { //nolint:gosec,contextcheck // G118/contextcheck: deliberate — the delivered turn outlives the caller's request context by design (pkg/board engine.go's delivery detachment; lease lapse heals)
@@ -291,22 +298,26 @@ func deliverBoardTextV1(ctx context.Context, sender boardV1Sender, what, userID,
 
 // haltDirectiveText / resumeDirectiveText / deposedDirectiveText render
 // the worker-facing directive messages (the charter envelope's voice).
-// #2046: each carries the lsp:agent-message-v1 sentinel line with the
-// TYPED directive payload (mode board-directive, the kind, the task,
-// the audit id) — grammar-ignorant workers see plain prose; parsers get
-// the machine marker. The sentinel line itself is composed by the ONE
-// shared composer (agentMessageSentinelLine, board_liveness.go) that
-// leaseNudgeText also rides — single-owned message format.
+// #2046: each carries the agent-message envelope line with the TYPED
+// directive payload (mode board-directive, the kind, the task, the audit
+// id) — since tsk-outland-yoke-covers the v2 envelope with origin
+// pause_directive and the audit id as its eventId. Grammar-ignorant
+// workers see plain prose; parsers get the machine marker. The line
+// itself is composed by the ONE shared composer (agentMessageSentinelLine,
+// board_liveness.go) that leaseNudgeText also rides.
+//
+//lsp:prompt-composer
 func haltDirectiveText(d board.Directive) string {
-	return agentMessageSentinelLine(boardDirectiveSentinel(d)) +
+	return directiveSentinelLine(d) +
 		fmt.Sprintf("BOARD PAUSE DIRECTIVE: your task %s has been PAUSED by the owner. "+
 			"Finish your current thought, then STOP and wait. Do not move the task's stage and do not "+
 			"start new work while paused (forward writes will be refused with 409 task_paused). "+
 			"A resume directive will follow when work continues.", d.TaskShortID)
 }
 
+//lsp:prompt-composer
 func resumeDirectiveText(d board.Directive) string {
-	return agentMessageSentinelLine(boardDirectiveSentinel(d)) +
+	return directiveSentinelLine(d) +
 		fmt.Sprintf("BOARD RESUME DIRECTIVE: your task %s was resumed — continue working. "+
 			"If your claim lapsed while paused, your next write returns 409 claim_token: re-read the "+
 			"task with board_read; the engine may already have spawned a fresh worker.", d.TaskShortID)
@@ -318,8 +329,10 @@ func resumeDirectiveText(d board.Directive) string {
 // deposed worker's job is to STOP — its next token-carrying write 409s
 // (the row was requeued with the claim cleared); the pointer contents
 // live on the row for the inheritor, not here.
+//
+//lsp:prompt-composer
 func deposedDirectiveText(d board.Directive) string {
-	return agentMessageSentinelLine(boardDirectiveSentinel(d)) +
+	return directiveSentinelLine(d) +
 		fmt.Sprintf("BOARD DEPOSED DIRECTIVE: your lapsed claim on task %s was deposed by the "+
 			"orchestrator — a salvage pointer (branch/PR/last known state) was recorded on the row and "+
 			"the next claim's charter embeds it. STOP working on this task: the row was requeued and your "+
@@ -327,26 +340,37 @@ func deposedDirectiveText(d board.Directive) string {
 			"do not touch the branch further unless a fresh claim directs you to.", d.TaskShortID)
 }
 
-// directiveSentinel is the additive agentmessage-v1 payload a directive
-// message carries (the grammar's unknown-key forward-compatibility
-// makes this a legal v1 extension, exactly like the lease-nudge
-// sentinel — parsers that don't know the keys read plain prose).
+// directiveSentinel is the writer-specific payload a directive's
+// envelope carries after the known keys (mode rides the envelope's mode
+// key; parsers that don't know these keys read plain prose).
 type directiveSentinel struct {
-	Mode      string `json:"mode"` // always "board-directive"
 	Directive string `json:"directive"`
 	TaskID    string `json:"taskId"`
 	AuditID   string `json:"auditId"`
 }
 
-// directiveMode is the sentinel payload's mode for every board directive.
+// directiveMode is the envelope's mode for every board directive.
 const directiveMode = "board-directive"
 
-// boardDirectiveSentinel builds the typed payload for one directive —
-// the single place Mode is stamped (an unstamped mode would decode as
-// "" and break the parser contract; the constructor makes that
-// unwritable).
+// componentDirective names the directive writer in the envelope.
+const componentDirective = "api.board_worker_comms.directive"
+
+// directiveSentinelLine builds the envelope line for one directive —
+// the single place the origin and mode are stamped.
+//
+//lsp:prompt-composer
+func directiveSentinelLine(d board.Directive) string {
+	return agentMessageSentinelLine(agentmessage.Envelope{
+		Origin:    agentmessage.OriginPauseDirective,
+		Component: componentDirective,
+		EventID:   d.AuditID,
+		Mode:      directiveMode,
+	}, boardDirectiveSentinel(d))
+}
+
+// boardDirectiveSentinel builds the typed payload for one directive.
 func boardDirectiveSentinel(d board.Directive) directiveSentinel {
-	return directiveSentinel{Mode: directiveMode, Directive: d.Kind, TaskID: d.TaskShortID, AuditID: d.AuditID}
+	return directiveSentinel{Directive: d.Kind, TaskID: d.TaskShortID, AuditID: d.AuditID}
 }
 
 // boardScopeResolver resolves (owner, target workspace) for a task —
@@ -414,16 +438,23 @@ func newBoardMessenger(scope boardScopeResolver, sender boardV1Sender) board.Wor
 		if err != nil {
 			return fmt.Errorf("board: directive scope: %w", err)
 		}
-		var text string
-		switch d.Kind {
-		case board.DirectiveHalt:
-			text = haltDirectiveText(d)
-		case board.DirectiveDeposed:
-			text = deposedDirectiveText(d)
-		default:
-			text = resumeDirectiveText(d)
-		}
+		text := directiveText(d)
 		return deliverBoardTextV1(ctx, sender, d.Kind+" directive", userID, workspaceID, sessionID, text, boardDirectiveFastFail)
+	}
+}
+
+// directiveText picks the directive's composer by kind (resume is the
+// default arm, as before).
+//
+//lsp:prompt-composer
+func directiveText(d board.Directive) string {
+	switch d.Kind {
+	case board.DirectiveHalt:
+		return haltDirectiveText(d)
+	case board.DirectiveDeposed:
+		return deposedDirectiveText(d)
+	default:
+		return resumeDirectiveText(d)
 	}
 }
 
@@ -442,7 +473,18 @@ func newBoardRedispatcher(scope boardScopeResolver, sender boardV1Sender) board.
 		if err != nil {
 			return fmt.Errorf("board: re-dispatch scope: %w", err)
 		}
-		return deliverBoardTextV1(ctx, sender, "bounce re-dispatch", userID, workspaceID, sessionID, text, boardV1FastFail)
+		// The re-dispatch turn's text is engine-rendered (pkg/board);
+		// the envelope (origin board_redispatch) is stamped here, at
+		// the one API-side writer.
+		stamped, serr := agentmessage.Stamp(text, agentmessage.Envelope{
+			Origin:    agentmessage.OriginBoardRedispatch,
+			Component: "api.board_worker_comms.redispatch",
+			EventID:   taskShortID,
+		})
+		if serr != nil {
+			return fmt.Errorf("board: re-dispatch envelope: %w", serr)
+		}
+		return deliverBoardTextV1(ctx, sender, "bounce re-dispatch", userID, workspaceID, sessionID, stamped, boardV1FastFail)
 	}
 }
 

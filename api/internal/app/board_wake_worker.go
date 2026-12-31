@@ -52,6 +52,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // boardWakeInterval is the delivery pass cadence (the sweep rhythm's
@@ -509,43 +510,53 @@ type boardWakeActorView struct {
 	Session string `json:"session,omitempty"`
 }
 
-// boardWakeSentinel is the additive agentmessage-v1 payload a board
-// wake carries (the grammar's unknown-mode/unknown-key
-// forward-compatibility makes this a legal v1 extension; parsers that
-// don't know the mode read plain prose). The typed payload carries
-// exactly the charter's five fields: entity (kind + the short id, the
-// agent-facing address), from, to, actor, event id.
+// boardWakeSentinel is the writer-specific payload a board wake's
+// envelope carries after its known keys (mode and the event id ride the
+// envelope's own mode / eventId keys; parsers that don't know these keys
+// read plain prose). The typed payload carries the charter's fields:
+// entity (kind + the short id, the agent-facing address), from, to,
+// actor, and the wake-set event name.
 type boardWakeSentinel struct {
-	Mode     string              `json:"mode"` // always "board-wake"
 	Entity   string              `json:"entity"`
 	EntityID string              `json:"entityId"`
+	Event    string              `json:"event,omitempty"`
 	From     string              `json:"from,omitempty"`
 	To       string              `json:"to,omitempty"`
 	Actor    *boardWakeActorView `json:"actor,omitempty"`
-	EventID  string              `json:"eventId"`
 }
+
+// componentBoardWake names the wake writer in the envelope.
+const componentBoardWake = "api.board_wake_worker"
 
 // composeBoardWake renders the message the subscriber's session
 // receives — one body, two layers (the directive/nudge discipline:
 // agentMessageSentinelLine, board_liveness.go — THE one sentinel
-// composer): the v1 marker line carrying the typed payload, then the
-// prose. The prose is the whole message for grammar-ignorant
+// composer): the v2 envelope line (origin board_wake, eventId the stable
+// event id, queuedAt the record's creation) carrying the typed payload,
+// then the prose. The prose is the whole message for grammar-ignorant
 // harnesses and states the advisory contract plainly (0071's wording
 // posture), including the consumer-side dedup belt: a repeat of the
 // event id is a redelivery — ignore it.
+//
+//lsp:prompt-composer
 func composeBoardWake(rec boardsubwake.Record) string {
 	var actor *boardWakeActorView
 	if rec.ActorKind != "" || rec.ActorSession != "" {
 		actor = &boardWakeActorView{Kind: rec.ActorKind, Session: rec.ActorSession}
 	}
-	text := agentMessageSentinelLine(boardWakeSentinel{
-		Mode:     boardWakeMode,
+	text := agentMessageSentinelLine(agentmessage.Envelope{
+		Origin:    agentmessage.OriginBoardWake,
+		Component: componentBoardWake,
+		EventID:   rec.EventID,
+		QueuedAt:  rec.CreatedAt,
+		Mode:      boardWakeMode,
+	}, boardWakeSentinel{
 		Entity:   rec.EntityKind,
 		EntityID: rec.EntityShortID,
+		Event:    rec.Event,
 		From:     rec.From,
 		To:       rec.To,
 		Actor:    actor,
-		EventID:  rec.EventID,
 	})
 	var b strings.Builder
 	b.WriteString(text)

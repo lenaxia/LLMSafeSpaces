@@ -40,6 +40,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
     neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
 
+### Added
+
+- **Every message posted into a session names who sent it**
+  (tsk-outland-yoke-covers). The owner could not tell whether a "Continue"
+  in a transcript was theirs; proving it took 15 minutes of log forensics.
+  Every user-role message now opens with one `lsp:agent-message-v2`
+  envelope line (the v1 sentinel, extended): `origin` (user, auto_resume,
+  board_wake, board_nudge, pause_directive, ask_answer, trigger, …),
+  `component`, `eventId` and `queuedAt`; a human's send adds the client
+  (User-Agent) and the outbox id. One helper (`agentmessage.Stamp`)
+  requires the origin, and a new analyzer (`make promptorigin-lint`, CI)
+  enumerates every prompt writer and fails one that skips it. Pass-through
+  hops forward the text verbatim, so pi's abort re-queue keeps the original
+  origin and queued time. The UI shows a "sent by <origin>" badge on
+  automated messages and "queued 09:33, ran 12:18" on a message that ran
+  late; agents are told to read the envelope and never echo it; every API
+  send path logs origin, event_id and outbox_id at info. Slash commands
+  stay bare (a harness parses `/name` at position 0). Old v1 platform
+  lines (lease nudge, board wake, directive) badge by their mode.
+
 ### Fixed
 
 - **A Stop pressed while a turn was being admitted was refused, then

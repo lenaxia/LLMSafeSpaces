@@ -49,7 +49,7 @@ func deliveredSentinelText(t *testing.T, f *fakeAgent, target string) string {
 			return false
 		}
 		delivered = text
-		return strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 ")
+		return strings.HasPrefix(delivered, "<!-- lsp:agent-message-v2 ")
 	}, 5*time.Second, 25*time.Millisecond, "the sentineled delivery must land")
 	return delivered
 }

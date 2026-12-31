@@ -365,7 +365,7 @@ func TestWiringE2E_HarnessIdleSettleNotifiesOnce(t *testing.T) {
 	post := env.harness.post(0)
 	assert.Equal(t, "/session/"+e2eSubscriber+"/message", post.path)
 	assert.Contains(t, post.body, "is now idle — its turn is complete")
-	assert.Contains(t, post.body, "lsp:agent-message-v1", "the v1 provenance sentinel stamps the body")
+	assert.Contains(t, post.body, "lsp:agent-message-v2", "the provenance envelope stamps the body")
 
 	time.Sleep(300 * time.Millisecond)
 	assert.Equal(t, 1, env.harness.postCount(), "exactly one notification per busy episode")

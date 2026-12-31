@@ -1,0 +1,3 @@
+{
+  "text": "<!-- lsp:agent-message-v2 {\"origin\":\"future_writer\",\"component\":\"x\"} -->\nAn origin outside today's registry still parses (the UI labels it verbatim)."
+}

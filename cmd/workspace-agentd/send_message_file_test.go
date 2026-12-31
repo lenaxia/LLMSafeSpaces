@@ -45,6 +45,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // withExchangeRoot pins the payload-file anchoring to a temp dir for
@@ -86,6 +87,10 @@ func TestMCPSendMessage_FileBodyByteIdenticalRoundTrip(t *testing.T) {
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
 	root := withExchangeRoot(t)
+
+	// The envelope's queuedAt is the stamp time: pin it so the two
+	// spellings compare byte-for-byte.
+	t.Cleanup(agentmessage.SetClockForTest(func() time.Time { return time.Date(2026, 12, 31, 9, 33, 0, 0, time.UTC) }))
 
 	// Direct spelling first (the pre-existing surface).
 	_, err := mcpSendMessage(context.Background(), mcpTestPassword, target, hostileBody, caller)
@@ -477,7 +482,7 @@ func TestMCPSendMessage_HarnessParity(t *testing.T) {
 	})
 	require.NoError(t, err)
 	composed := fileDeliveredText(t, f, target, 1)
-	require.True(t, strings.HasPrefix(composed, "<!-- lsp:agent-message-v1 "), "the artifact is the sentinel-stamped body")
+	require.True(t, strings.HasPrefix(composed, "<!-- lsp:agent-message-v2 "), "the artifact is the sentinel-stamped body")
 
 	// Leg 2 — the pi in-tree adapter: the SAME composed artifact,
 	// byte-identical, through pi's own delivery seam.

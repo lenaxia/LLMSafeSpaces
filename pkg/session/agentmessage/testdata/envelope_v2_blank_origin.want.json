@@ -1,0 +1,5 @@
+{
+  "envelope": null,
+  "found": false,
+  "text": "<!-- lsp:agent-message-v2 {\"origin\":\"  \"} -->\nA blank origin is malformed — plain text."
+}

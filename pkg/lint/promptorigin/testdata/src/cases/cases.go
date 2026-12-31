@@ -1,0 +1,133 @@
+// Package cases pins the promptorigin rules one shape at a time.
+package cases
+
+import (
+	"context"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
+)
+
+type Adapter interface {
+	Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error)
+	SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error)
+}
+
+type Seam interface {
+	SessionSend(ctx context.Context, sessionID, text, model string, images []string) (any, error)
+	SessionSendAgent(ctx context.Context, sessionID, text, agentName, dedupeKey string) (any, error)
+}
+
+type Prompter interface {
+	ResumeTurn(ctx context.Context, sessionID, resumeID, text string) error
+}
+
+type Config struct {
+	AnswerResumer func(ctx context.Context, sid, resumeID, text string) error
+}
+
+func RawLiteral(ctx context.Context, a Adapter) {
+	_, _ = a.Send(ctx, "", "", "s", "Continue", session.SendOpts{}) // want `the text passed to Adapter.Send carries no origin`
+}
+
+func RawParam(ctx context.Context, a Adapter, text string) {
+	_, _ = a.SendAsync(ctx, "", "", "s", text, session.SendOpts{}) // want `the text passed to Adapter.SendAsync carries no origin`
+}
+
+func StampedVar(ctx context.Context, a Adapter) error {
+	text, err := agentmessage.Stamp("Continue", agentmessage.Envelope{Origin: "user", Component: "c"})
+	if err != nil {
+		return err
+	}
+	_, err = a.Send(ctx, "", "", "s", text, session.SendOpts{})
+	return err
+}
+
+func ReassignedVar(ctx context.Context, s Seam) {
+	text, _ := agentmessage.Stamp("x", agentmessage.Envelope{})
+	text = text + " suffix"
+	_, _ = s.SessionSend(ctx, "s", text, "", nil) // want `the text passed to SeamClient.SessionSend carries no origin|the text passed to Seam.SessionSend carries no origin`
+}
+
+func ComposerCall(ctx context.Context, s Seam) {
+	_, _ = s.SessionSendAgent(ctx, "s", Wake("tsk-a"), "", "")
+}
+
+func ComposerVar(ctx context.Context, p Prompter) {
+	text := Wake("tsk-a")
+	_ = p.ResumeTurn(ctx, "s", "r", text)
+}
+
+func BrokenComposer(ctx context.Context, p Prompter) {
+	_ = p.ResumeTurn(ctx, "s", "r", Broken("tsk-a")) // the composer itself is reported at its declaration
+}
+
+func Passthrough(ctx context.Context, a Adapter, text string) {
+	//lsp:prompt-passthrough the outbox worker forwards the accept-stamped text
+	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{})
+}
+
+func PassthroughNeedsReason(ctx context.Context, a Adapter, text string) {
+	//lsp:prompt-passthrough
+	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{}) // want `carries no origin`
+}
+
+func FuncField(ctx context.Context, c Config) {
+	_ = c.AnswerResumer(ctx, "s", "r", "the answer") // want `the text passed to AnswerResumer carries no origin`
+}
+
+func DirectiveSinkCaller() {
+	Deliver("raw") // want `the text passed to Deliver carries no origin`
+	Deliver(Wake("x"))
+}
+
+func ZeroValueVar(ctx context.Context, a Adapter, halt bool) {
+	var text string
+	if halt {
+		text = Wake("h")
+	}
+	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{}) // want `carries no origin`
+}
+
+// wrapper is itself a sink (Send's shape): forwarding its own text
+// parameter is a classified pass-through hop, no annotation needed.
+type wrapper struct{ inner Adapter }
+
+func (w *wrapper) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	return w.inner.Send(ctx, userID, workspaceID, sessionID, text, opts)
+}
+
+func (w *wrapper) SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error) {
+	return w.inner.SendAsync(ctx, userID, workspaceID, sessionID, "prefix "+text, opts) // want `carries no origin`
+}
+
+// Forward is a directive sink: its own text forwards freely.
+//
+//lsp:prompt-sink text
+func Forward(ctx context.Context, a Adapter, text string) { // want Forward:"promptSink\\(2\\)"
+	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{})
+}
+
+func ForwardCaller(ctx context.Context, a Adapter) {
+	Forward(ctx, a, "raw") // want `the text passed to Forward carries no origin`
+}
+
+// Wake composes a board wake.
+//
+//lsp:prompt-composer
+func Wake(id string) string { // want Wake:"promptComposer"
+	line, _ := agentmessage.SentinelLine(agentmessage.Envelope{Origin: "board_wake", Component: "c"})
+	return line + "BOARD WAKE " + id
+}
+
+// Broken claims to compose but never stamps.
+//
+//lsp:prompt-composer
+func Broken(id string) string { // want Broken:"promptComposer" `Broken is marked //lsp:prompt-composer but never calls`
+	return "BOARD WAKE " + id
+}
+
+// Deliver forwards text into a session: its callers are checked.
+//
+//lsp:prompt-sink text
+func Deliver(text string) {} // want Deliver:"promptSink\\(0\\)"
