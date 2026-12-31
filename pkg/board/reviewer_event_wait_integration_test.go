@@ -16,10 +16,10 @@ package board_test
 //     grace with no live process: the chain check does NOT reap it, the
 //     persona lease lapse is HELD (renewed in place, no strike, no
 //     escalation); a non-waiting reviewer idling beside it IS reaped
-//     (born-red control). The fail verdict then clears the wait and the
-//     bounce applies at the slot cap (the side issue: the incident's
-//     refused:backpressure, fixed by #2720) with the claim clock reset.
-//   - RW-B: a REFUSED verdict (paused story) clears the wait too — the
+//     (born-red control). The fail verdict then clears the wait and
+//     applies at the slot cap: the story re-queues to backlog (the side
+//     issue: the incident's refused:backpressure; tsk-torrid-pulley-types).
+//   - RW-B: a REFUSED verdict (the Done guard's) clears the wait too — the
 //     answered reviewer is released strike-free, never held to the bound.
 //   - RW-C: past EventWaitMax the reviewer's wait expires and the lapse
 //     RELEASES the claim (audited), never the owner question.
@@ -75,13 +75,6 @@ func (s *BoardSuite) reviewerOnCI(ws string, task *board.Task, declare bool) (st
 		s.hasEventWith(task.ID, "wait_declared", "ci_green(2709)")
 	}
 	return tok, sess
-}
-
-func (s *BoardSuite) lastProgressAge(taskID string) time.Duration {
-	var secs float64
-	s.Require().NoError(s.pool.QueryRow(context.Background(),
-		`SELECT EXTRACT(EPOCH FROM (now() - COALESCE(last_progress_at, stage_entered_at))) FROM tasks WHERE id=$1`, taskID).Scan(&secs))
-	return time.Duration(secs * float64(time.Second))
 }
 
 // RW-A — THE INCIDENT, fixed end to end.
@@ -147,22 +140,27 @@ func (s *BoardSuite) TestReviewerEventWait_HeldPastGraceAndLapse_VerdictClears()
 	require.NotNil(s.T(), s.rawTask(a.ID).ClaimToken)
 
 	// CI resolves red: the reviewer records FAIL. The verdict clears the
-	// wait and the bounce APPLIES at the slot cap (the side issue — the
-	// incident's verdict was refused:backpressure on v0.44.82, so the
-	// claim clock never reset and the reviewer was reaped 300s after it).
+	// wait and the fail verdict APPLIES at the slot cap: it re-queues the
+	// story to backlog (tsk-torrid-pulley-types), ending the reviewer
+	// claim without a strike (the incident's verdict was
+	// refused:backpressure on v0.44.82, so the reviewer was reaped 300s
+	// after its claim clock).
 	out, v, err := s.svc.RecordVerdict(ctx, s.agent("sess-rev-"+a.ShortID, tokA), "", a.ShortID, failVerdict(), "")
 	require.NoError(s.T(), err)
-	require.True(s.T(), v.Applied, "the fail-verdict bounce applies at the slot cap — got %s", v.Transition)
-	require.Equal(s.T(), board.StageInProgress, out.Stage)
+	require.True(s.T(), v.Applied, "the fail verdict applies at the slot cap — got %s", v.Transition)
+	require.Equal(s.T(), board.StageBacklog, out.Stage)
 	on, reason := s.waitDress(a.ID)
 	require.Empty(s.T(), on, "the verdict cleared the wait")
 	require.Empty(s.T(), reason)
 	s.hasEventWith(a.ID, "wait_cleared", `"cleared": "verdict"`)
 	row = s.rawTask(a.ID)
-	require.NotNil(s.T(), row.ClaimToken)
-	require.NotEqual(s.T(), tokA, *row.ClaimToken, "the reviewer claim was released into a fresh implementer claim")
-	require.Less(s.T(), s.lastProgressAge(a.ID), time.Minute, "the bounce reset the claim clock")
+	require.Nil(s.T(), row.ClaimToken, "the reviewer claim ended; nothing was minted")
 	require.EqualValues(s.T(), 0, row.FailureCount)
+}
+
+func failVerdict() board.VerdictInput {
+	return board.VerdictInput{Verdict: board.VerdictFail, Reviewer: "reviewer-x",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "pkg/x.go:1"}}}
 }
 
 // RW-B — a refused verdict is still the reviewer's answer: the wait
@@ -177,13 +175,14 @@ func (s *BoardSuite) TestReviewerEventWait_RefusedVerdictClearsWait() {
 	s.setStagePersonas(s.svc, p, map[string]board.PersonaConfig{"in_review": reviewerCfg()})
 
 	tok, sess := s.reviewerOnCI(ws, a, true)
-	_, err := s.svc.PauseTask(ctx, s.owner(), "", a.ShortID, "")
-	require.NoError(s.T(), err)
-
-	_, v, err := s.svc.RecordVerdict(ctx, s.agent(sess, tok), "", a.ShortID, failVerdict(), "")
+	// A fail verdict on a paused row re-queues it (tsk-torrid-pulley-types),
+	// so the refused verdict here is the Done guard's: an approve with the
+	// criteria unchecked.
+	approve := board.VerdictInput{Verdict: board.VerdictApprove, Reviewer: "reviewer-x", EvidenceURL: "https://evidence.example/pr"}
+	_, v, err := s.svc.RecordVerdict(ctx, s.agent(sess, tok), "", a.ShortID, approve, "")
 	require.NoError(s.T(), err)
 	require.False(s.T(), v.Applied)
-	require.Equal(s.T(), "refused:"+board.GuardPaused, v.Transition)
+	require.Equal(s.T(), "refused:"+board.GuardDone, v.Transition)
 	on, _ := s.waitDress(a.ID)
 	require.Empty(s.T(), on, "a refused verdict clears the wait too")
 	s.hasEventWith(a.ID, "wait_cleared", `"applied": false`)
