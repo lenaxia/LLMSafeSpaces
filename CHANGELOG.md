@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marker write errors were ignored, only the last 50 logins were tracked,
   and once the markers were evicted the token validated again. Revocation
   is now a durable per-user epoch (`users.sessions_revoked_at`, migration
-  000074). `RevokeAllUserSessions` writes it first and returns its error.
+  000075). `RevokeAllUserSessions` writes it first and returns its error.
   The auth middleware's per-request user lookup rejects any JWT issued at
   or before the epoch. Tokens carry a millisecond `iat_ms` claim, so a
   login right after the reset still works. The Redis markers remain as a

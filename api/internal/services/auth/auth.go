@@ -1306,6 +1306,16 @@ func (s *Service) writeSessionRevocationMarkers(ctx context.Context, userID stri
 // are compared at millisecond resolution (the iat_ms claim; legacy tokens
 // fall back to iat*1000, which can only round earlier, i.e. towards
 // rejection).
+//
+// Clock skew: the epoch comes from the resetting replica's clock and
+// iat_ms from the issuing replica's. There is deliberately no grace
+// margin. Skew in one direction can reject a login made within the skew
+// window after a reset; that is a transient lockout and the user can log
+// in again. Skew in the other direction can let a token minted within the
+// window before the reset pass. A grace margin would widen that second
+// window, so the check stays strict and relies on NTP-synced replicas
+// (millisecond skew). Reading the epoch from the DB's NOW() would not
+// remove the skew either, only move it to between the DB and the issuers.
 func (s *Service) sessionRevokedByEpoch(tokenString string, user *types.User) bool {
 	if user == nil || user.SessionsRevokedAt == nil {
 		return false
