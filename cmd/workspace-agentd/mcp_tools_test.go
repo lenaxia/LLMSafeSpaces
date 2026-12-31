@@ -290,6 +290,18 @@ func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "title": title})
+		case r.Method == http.MethodGet && path == "/api/info":
+			// The authority's construction-time generation probe
+			// (newOCAskGeneration) — an unknown-route 404 latches the V1
+			// arm gracefully (the wiring's not-yet-up posture); never a
+			// test failure (the #2515 wiring pin rides this fake).
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet && path == "/global/health":
+			// The authority's health probe — same graceful 404 posture.
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/switchAgent"):
+			// The actor surface's probe — graceful 404 (not a failure).
+			w.WriteHeader(http.StatusNotFound)
 		default:
 			t.Errorf("fakeAgent: unexpected %s %s", r.Method, path)
 			w.WriteHeader(http.StatusNotFound)

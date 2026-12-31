@@ -7,6 +7,17 @@
 // fanning raw StreamFrames out to every subscriber. Browsers run the
 // stamped-snapshot client rule themselves — this proxy forwards frames,
 // it never folds.
+//
+// Every subscriber's first frame is a stamped snapshot. The pod only
+// sends one at the start of a connection, so a subscriber that joins an
+// upstream that is already seeded (a second tab or device) asks the run
+// loop to reconnect: the new connection's snapshot fans out to ALL
+// current subscribers (an existing subscriber's client accepts a
+// mid-stream snapshot as a re-seed). Until it sees a snapshot, a
+// subscriber gets no deltas. Concurrent late joiners coalesce into one
+// reconnect: a request only fires while the current connection is
+// seeded, and consuming it marks the connection unseeded, so every
+// joiner up to the next snapshot rides that one reconnect.
 package contractstream
 
 import (
@@ -24,7 +35,9 @@ import (
 
 // Resync is delivered on a subscriber's channel when frames were dropped
 // (slow consumer) or the upstream violated the protocol: the client must
-// re-subscribe — a fresh Subscribe delivers a fresh stamped snapshot.
+// re-subscribe — a fresh Subscribe's first frame is always a stamped
+// snapshot (a late joiner to a seeded upstream triggers a coalesced
+// upstream re-snapshot; see the package doc).
 type Resync struct{}
 
 // Resolve yields the pod's ABI base URL + password for a workspace
@@ -91,6 +104,7 @@ func (m *Manager) Subscribe(ctx context.Context, workspaceID string) (<-chan any
 			cancel:      make(chan struct{}),
 			done:        make(chan struct{}),
 			subs:        map[*subscriber]struct{}{},
+			resnap:      make(chan struct{}, 1),
 		}
 		m.streams[workspaceID] = ws
 		created = true
@@ -135,13 +149,22 @@ type workspaceStream struct {
 	cancel      chan struct{}
 	done        chan struct{}
 
+	// resnap (cap 1) asks run to reconnect for a fresh snapshot.
+	resnap chan struct{}
+
 	mu   sync.Mutex
 	refs int
 	subs map[*subscriber]struct{}
+	// seeded: the current upstream connection has fanned out its
+	// snapshot. Guarded by mu.
+	seeded bool
 }
 
 type subscriber struct {
 	ch chan any
+	// seeded: this subscriber has been sent a snapshot; until then
+	// non-snapshot frames are withheld. Guarded by workspaceStream.mu.
+	seeded bool
 }
 
 func (w *workspaceStream) add() *subscriber {
@@ -150,7 +173,28 @@ func (w *workspaceStream) add() *subscriber {
 	defer w.mu.Unlock()
 	w.subs[s] = struct{}{}
 	w.refs++
+	if w.seeded {
+		// Late joiner: the connection's snapshot is already gone. A
+		// full buffer means a re-snapshot is already pending — coalesce.
+		select {
+		case w.resnap <- struct{}{}:
+		default:
+		}
+	}
 	return s
+}
+
+// takeResnap consumes a pending re-snapshot request (if any) and marks
+// the connection unseeded under mu, so joiners from here until the next
+// snapshot don't request another reconnect.
+func (w *workspaceStream) takeResnap() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seeded = false
+	select {
+	case <-w.resnap:
+	default:
+	}
 }
 
 func (w *workspaceStream) remove(s *subscriber) {
@@ -165,13 +209,31 @@ func (w *workspaceStream) remove(s *subscriber) {
 
 // fanout delivers to every subscriber under the stream lock (sends are
 // non-blocking); a full buffer drops THAT subscriber — drained, marked
-// with a Resync sentinel, closed — never blocking the upstream.
-func (w *workspaceStream) fanout(v any) {
+// with a Resync sentinel, closed — never blocking the upstream. A
+// snapshot seeds the connection and every subscriber; other frames skip
+// subscribers that have not had a snapshot yet.
+func (w *workspaceStream) fanout(f *abiv1.StreamFrame) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for s := range w.subs {
+	snap := f.GetSnapshot() != nil
+	if snap {
+		w.seeded = true
+		// This snapshot reaches every current subscriber: any request
+		// queued before it is satisfied.
 		select {
-		case s.ch <- v:
+		case <-w.resnap:
+		default:
+		}
+	}
+	for s := range w.subs {
+		if !snap && !s.seeded {
+			continue
+		}
+		select {
+		case s.ch <- f:
+			if snap {
+				s.seeded = true
+			}
 		default:
 			w.dropLocked(s)
 		}
@@ -200,7 +262,8 @@ func (w *workspaceStream) dropLocked(s *subscriber) {
 // run owns the upstream connection lifecycle: connect → forward frames →
 // on reseed/terminal error, reconnect (a fresh connection delivers a
 // fresh stamped snapshot to the SAME subscribers — the protocol's own
-// resync, no browser round trip). Exits when canceled (last detach).
+// resync, no browser round trip). A late joiner's re-snapshot request
+// reconnects immediately. Exits when canceled (last detach).
 func (m *Manager) run(w *workspaceStream) {
 	defer close(w.done)
 	for {
@@ -209,11 +272,14 @@ func (m *Manager) run(w *workspaceStream) {
 			return
 		default:
 		}
-		m.runOnce(w)
+		resnap := m.runOnce(w)
 		select {
 		case <-w.cancel:
 			return
 		default:
+		}
+		if resnap {
+			continue
 		}
 		// brief pause before reconnect (a tight loop against a dead pod
 		// would burn the API).
@@ -222,7 +288,10 @@ func (m *Manager) run(w *workspaceStream) {
 	}
 }
 
-func (m *Manager) runOnce(w *workspaceStream) {
+// runOnce runs one upstream connection; it reports true when it ended
+// to serve a late joiner's re-snapshot request.
+func (m *Manager) runOnce(w *workspaceStream) bool {
+	defer w.takeResnap() // a new connection starts unseeded
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -237,25 +306,30 @@ func (m *Manager) runOnce(w *workspaceStream) {
 		if m.logger != nil {
 			m.logger.Warn("contractstream: resolve failed", "workspace", w.workspaceID, "error", err)
 		}
-		return
+		return false
 	}
 	src, err := m.connect(ctx, base, pw)
 	if err != nil {
 		if m.logger != nil {
 			m.logger.Warn("contractstream: upstream connect failed", "workspace", w.workspaceID, "error", err)
 		}
-		return
+		return false
 	}
 	seeded := false
 	for {
 		select {
 		case <-w.cancel:
-			return
+			return false
 		case <-ctx.Done():
-			return
+			return false
+		case <-w.resnap:
+			// A late joiner needs a snapshot: reconnect now. (Taken
+			// here; the deferred takeResnap marks the connection
+			// unseeded under mu.)
+			return true
 		case f, ok := <-src.Frames():
 			if !ok {
-				return // terminal: reconnect
+				return false // terminal: reconnect
 			}
 			if f == nil {
 				continue
@@ -263,7 +337,7 @@ func (m *Manager) runOnce(w *workspaceStream) {
 			if !seeded && f.GetSnapshot() == nil {
 				// Protocol: the first frame must be the snapshot. A
 				// violation means reconnect (fresh snapshot).
-				return
+				return false
 			}
 			if f.GetSnapshot() != nil {
 				seeded = true
@@ -271,7 +345,7 @@ func (m *Manager) runOnce(w *workspaceStream) {
 			if f.GetReseeded() != nil {
 				// Mandatory re-snapshot (I3): reconnect delivers the
 				// fresh snapshot to the same subscribers.
-				return
+				return false
 			}
 			w.fanout(f)
 		}

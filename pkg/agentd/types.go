@@ -613,6 +613,13 @@ type StatuszResponse struct {
 	// check (US-44.5). The controller reads this to set the
 	// WorkspaceConditionMemoryPressure condition.
 	MemoryPressure bool `json:"memory_pressure,omitempty"`
+	// MemorySourceUnavailable (2026-12-28 sidecar cgroup fix) is true
+	// while agentd cannot read the workspace's memory (sidecar: the
+	// supervisor's control socket is not answering cgroup metrics;
+	// single-container: no cgroup v2 and no /proc/meminfo). The FAIL-LOUD
+	// state: MemoryPressure=false then means "unknown", never "no
+	// pressure" — the board's reporter defers claims meanwhile.
+	MemorySourceUnavailable bool `json:"memory_source_unavailable,omitempty"`
 	// Warnings mirrors HealthzResponse.Warnings: boot-time degradation
 	// notices (ModelResolutionWarningPath). The deep-status scrape feeds
 	// the controller's AgentHealthy condition message, so the warning
