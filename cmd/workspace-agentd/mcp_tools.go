@@ -1364,6 +1364,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 	sessionID = strings.TrimSpace(sessionID)
 	injectedSession = strings.TrimSpace(injectedSession)
 
+	// A caller-typed session_id in a retired form (full/hashed id) is
+	// refused here too — not only at the tools/call envelope. The
+	// injected caller identity below is internal and exempt.
+	if shortid.IsRetiredInputForm(sessionID) {
+		return "", sessionIDFormatRetiredError(sessionID)
+	}
 	scope := sessionID
 	if scope == "" && !allSessions {
 		switch {
