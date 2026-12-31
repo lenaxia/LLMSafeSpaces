@@ -133,9 +133,22 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		// (V1) turn admission in progress, and the stop is refused as
 		// retryable rather than aimed at a turn it cannot identify. The
 		// unconditional Force Stop (no precondition) never waits.
+		//
+		// tsk-spatial-coach-picnics: a USER stop is never only refused.
+		// Every user stop is remembered (auto-resume stands down after
+		// it), and a turn-conditional user stop that times out on the
+		// lock is accepted and latched (latchUserStop): the turn being
+		// admitted is aborted as it starts.
+		user := isUserInterrupt(ia)
+		if user {
+			a.noteUserStop(m.GetSessionId())
+		}
 		if ia.IfTurnSeq != nil || ia.IfRevision != nil {
 			lock := a.sessionLock(m.GetSessionId())
 			if !lockWithin(lock, a.interruptLockWait()) {
+				if user && ia.IfTurnSeq != nil {
+					return a.latchUserStop(m.GetSessionId(), ia)
+				}
 				return nil, connect.NewError(connect.CodeUnavailable, errText("a turn is being admitted for this session; retry the stop"))
 			}
 			defer lock.Unlock()
@@ -143,6 +156,9 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
 			return nil, err
 		}
+	}
+	if m.GetSend() != nil {
+		a.clearStopIntent(m.GetSessionId()) // the user sent again
 	}
 	if m.GetInterrupt() == nil && m.GetSend() == nil {
 		lock := a.sessionLock(m.GetSessionId())
