@@ -87,7 +87,10 @@ func TestContractEvents_SSEWireSnapshotFirst(t *testing.T) {
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 
+	// Deferred (runs before t.Cleanup's srv.Close): a failed assertion
+	// must still end the SSE response, or srv.Close blocks on it.
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/workspaces/ws-1/contract-events", nil)
 	require.NoError(t, err)
 
@@ -120,8 +123,6 @@ func TestContractEvents_SSEWireSnapshotFirst(t *testing.T) {
 	second := nextDataLine(t, lines)
 	require.Contains(t, second, `"event"`)
 	require.Contains(t, second, `"seq":"8"`, "events follow with their seq (the client discard rule's input)")
-
-	cancel()
 }
 
 // nextDataLine skips blank/heartbeat lines, returning the next data: line.

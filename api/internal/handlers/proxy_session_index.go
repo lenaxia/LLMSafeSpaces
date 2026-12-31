@@ -16,6 +16,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -351,6 +352,10 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 		return
 	}
 	if len(rows) == 0 {
+		// An empty index has no reap candidates: drain the S3 rotation
+		// state and backlog gauges a previous pass left behind.
+		h.state().SetReconcileProbeProgress(ctx, workspaceID, nil)
+		sessionindex.ReconcileBacklog(workspaceID, 0, 0)
 		return
 	}
 
@@ -415,25 +420,60 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 	for _, row := range rows {
 		byInternal[row.InternalID] = row
 	}
+	// #1850: the harness LIST is not a liveness authority — sessions
+	// created through the harness/Act path (exactly the create_session
+	// spawn class) can be live and readable by ID while the list omits
+	// them (#1452). A fresh spawn's row sits at message_count==0 for its
+	// whole (long) first turn, so two list-miss passes reaped LIVE
+	// sessions — the first turn-boundary event then re-registered the
+	// row and the registration seam minted a NEW phrase (the old phrase
+	// dead: sends to it failed, the session re-emitted flagged). Confirm
+	// gone by ID before deleting — the SessionExists precedent: the by-ID
+	// probe is immune to the list-visibility gap. ONLY the probe's
+	// definitive not-found verdict reaps; every other outcome (alive,
+	// transport/5xx error, or a sessionless 2xx answer) keeps the row —
+	// uncertainty never deletes. The probes are scheduled by the S3
+	// rotation (proxy_session_index_probe.go).
+	sched := h.probeSchedule()
+	// A failed harness list leaves remove empty without deciding
+	// anything: the rotation state is kept as it is.
+	listOK := presentSet != nil
+	prevProgress := h.state().GetReconcileProbeProgress(ctx, workspaceID)
+	passAt := time.Now().UnixNano()
+	progress := make(map[string]wsstate.ReconcileProbeProgress, len(remove))
 	for _, id := range remove {
-		// #1850: the harness LIST is not a liveness authority — sessions
-		// created through the harness/Act path (exactly the
-		// create_session spawn class) can be live and readable by ID
-		// while the list omits them (#1452). A fresh spawn's row sits at
-		// message_count==0 for its whole (long) first turn, so two
-		// list-miss passes reaped LIVE sessions — the first
-		// turn-boundary event then re-registered the row and the
-		// registration seam minted a NEW phrase (the old phrase dead:
-		// sends to it failed, the session re-emitted flagged). Confirm
-		// gone by ID before deleting — the SessionExists precedent: the
-		// by-ID probe is immune to the list-visibility gap. ONLY the
-		// probe's definitive not-found verdict reaps; every other
-		// outcome (alive, transport/5xx error, or a sessionless 2xx
-		// answer) keeps the row — uncertainty never deletes.
-		alive, perr := h.probeSessionAliveByID(ctx, workspaceID, id)
-		gone := perr != nil && errors.Is(perr, agent.ErrSessionNotFound)
-		switch {
-		case perr == nil && alive:
+		p := prevProgress[id]
+		if p.QueuedAt == 0 {
+			p.QueuedAt = passAt
+		}
+		progress[id] = p
+	}
+	ordered := orderProbeCandidates(remove, progress)
+	probeCtx, probeCancel := context.WithTimeout(ctx, sched.phase)
+	verdicts := h.probeReapCandidates(probeCtx, workspaceID, ordered, sched)
+	probeCancel()
+	var deferredIDs, budgetIDs, overdueIDs []string
+	var deferredErr error
+	missesChanged := false
+	for _, id := range ordered {
+		r, probed := verdicts[id]
+		p := progress[id]
+		if !probed {
+			// Not reached by the budget or the probe deadline: the row
+			// keeps its place at the head of the rotation and its counter
+			// pinned at threshold (the plan moved it to remove without
+			// persisting its miss state).
+			sessionindex.ReconcileOutcome("reap_probe_budget_deferred")
+			budgetIDs = append(budgetIDs, id)
+			next[id] = reconcileMissThreshold
+			missesChanged = true
+			progress[id] = p
+			continue
+		}
+		p.LastProbedAt = passAt
+		progress[id] = p
+		switch r.verdict {
+		case probeLive:
 			// Live, list-invisible: presence. Keep the row (its phrase
 			// is the session's addressable identity — #1756 §1), reset
 			// the miss counter so the next absence starts a fresh count.
@@ -441,22 +481,28 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 			h.logger.Info("session reconcile: reap vetoed — session live by ID, absent from the harness list (#1452 class)",
 				"workspaceID", workspaceID, "sessionID", id)
 			delete(next, id)
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			delete(progress, id)
+			missesChanged = true
 			continue
-		case gone:
+		case probeGone:
 			// Definitive not-found verdict — fall through to the delete.
 		default:
-			// Indeterminate probe (transport/5xx error, or a sessionless
-			// 2xx answer — reachable: ParseSessionWire answers (session,
-			// nil) with an empty ID for empty 2xx bodies): defer to the
-			// next pass, counter pinned at threshold so the probe
-			// retries (the harness-error-never-reaps rule, applied to
-			// the confirmation itself).
+			// Indeterminate probe (transport/5xx error, the probe
+			// deadline, or a sessionless 2xx answer — reachable:
+			// ParseSessionWire answers (session, nil) with an empty ID
+			// for empty 2xx bodies): defer to the next pass, counter
+			// pinned at threshold so the probe retries (the
+			// harness-error-never-reaps rule, applied to the
+			// confirmation itself).
 			sessionindex.ReconcileOutcome("reap_deferred_probe")
-			h.logger.Warn("session reconcile: reap deferred — by-ID probe indeterminate",
-				"workspaceID", workspaceID, "sessionID", id, "error", perr)
+			p.Deferrals++
+			progress[id] = p
+			deferredIDs = append(deferredIDs, id)
+			if deferredErr == nil {
+				deferredErr = r.err
+			}
 			next[id] = reconcileMissThreshold
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			missesChanged = true
 			continue
 		}
 		if err := h.sessionIndex.DeleteSession(ctx, workspaceID, id); err != nil {
@@ -465,10 +511,11 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 			// the NEXT pass, not two passes later (the plan moved the
 			// row to remove without persisting its miss state).
 			next[id] = reconcileMissThreshold
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			missesChanged = true
 			h.logger.Warn("session reconcile: ghost delete failed", "workspaceID", workspaceID, "sessionID", id, "error", err.Error())
 			continue
 		}
+		delete(progress, id)
 		sessionindex.ReconcileOutcome("reaped")
 		if marks[id] {
 			sessionindex.ReconcileOutcome("reaped_carrier")
@@ -477,6 +524,27 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 		h.logger.Info("session reconcile: reaped ghost index row",
 			"workspaceID", workspaceID, "sessionID", id)
 	}
+	if missesChanged {
+		h.state().SetReconcileMisses(ctx, workspaceID, next)
+	}
+	// Every candidate still in progress is undecided after this pass.
+	oldest := 0
+	for id, p := range progress {
+		p.Passes++
+		progress[id] = p
+		if p.Passes > oldest {
+			oldest = p.Passes
+		}
+		if p.Passes >= sched.alertPasses {
+			sessionindex.ReconcileOutcome("reap_deferred_overdue")
+			overdueIDs = append(overdueIDs, id)
+		}
+	}
+	if listOK {
+		h.state().SetReconcileProbeProgress(ctx, workspaceID, progress)
+		sessionindex.ReconcileBacklog(workspaceID, len(progress), oldest)
+	}
+	h.logReconcileProbeBacklog(workspaceID, deferredIDs, budgetIDs, overdueIDs, deferredErr, sched.alertPasses)
 	// #1850 truthfulness split (review r1's robustness nit): the kept
 	// population is TWO populations with different meanings —
 	// history-bearing rows the guard held for operator review, and

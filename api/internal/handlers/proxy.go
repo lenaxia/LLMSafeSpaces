@@ -55,6 +55,8 @@ const (
 )
 
 type ProxyHandler struct {
+	// contractStream: the /contract-events manager (proxy_contract_stream.go).
+	contractStream contractStreamState
 
 	// User-timezone live push (get_datetime source: browser): set from
 	// app wiring; nil in tests that don't exercise the path.
@@ -94,6 +96,10 @@ type ProxyHandler struct {
 	// the guarded delete/archive, the cleanup guard and the converge pass.
 	// Nil: no guard (tests that don't wire it).
 	orch *orchestrator.Service
+	// reconcileProbeTuning overrides the reconcile pass's probe
+	// scheduler limits (session anti-entropy S3). Zero fields take the
+	// production defaults; only tests set it.
+	reconcileProbeTuning reconcileProbeSchedule
 	// fleetCount is the worker quota's count seam (the board's live
 	// worker census — WorkspaceFleetCount), wired from the board
 	// service at the app assembly. Nil = the worker count reads 0 in

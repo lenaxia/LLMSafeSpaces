@@ -5,6 +5,7 @@ package sessionstate
 
 import (
 	"sync"
+	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
@@ -22,4 +23,20 @@ func (a *Authority) SetSessionTurnForTest(sessionID string, turnID int64) {
 		a.sessions[sessionID] = rec
 	}
 	rec.busy, rec.turnID = true, turnID
+}
+
+// SetStopIntentClockForTest swaps the stop-intent clock (stop_intent.go);
+// the returned func restores it.
+func SetStopIntentClockForTest(now func() time.Time) (restore func()) {
+	old := stopIntentClock
+	stopIntentClock = now
+	return func() { stopIntentClock = old }
+}
+
+// SetLatchedAbortBackoffForTest shortens the latched-abort retry
+// spacing; the returned func restores it.
+func SetLatchedAbortBackoffForTest(d time.Duration) (restore func()) {
+	old := latchedAbortBackoff
+	latchedAbortBackoff = d
+	return func() { latchedAbortBackoff = old }
 }

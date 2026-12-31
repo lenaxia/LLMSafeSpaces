@@ -695,7 +695,7 @@ func (s *StoreIntegrationSuite) TestUpdateTrigger_ReEnableResetsFailures() {
 }
 
 // TestTriggerDisabledReason_PersistsAndClearsOnReEnable pins migration
-// 000075: a platform disable records its reason, the breaker records
+// 000078: a platform disable records its reason, the breaker records
 // consecutive_failures, and re-enabling clears it.
 func (s *StoreIntegrationSuite) TestTriggerDisabledReason_PersistsAndClearsOnReEnable() {
 	ctx := context.Background()

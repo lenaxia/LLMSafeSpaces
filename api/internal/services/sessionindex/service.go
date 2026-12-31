@@ -77,9 +77,15 @@ var sessionIndexEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 // workspace's pass lock and did not run); and S4's reaped_tombstoned (a
 // row the pass hard-cleaned because its session carries a durable
 // tombstone or a legacy death mark — no probe, no history guard).
+// Session anti-entropy S3 adds reap_probe_budget_deferred (a reap
+// candidate the pass's probe budget or probe deadline did not reach; it
+// keeps its place at the head of the rotation) and reap_deferred_overdue
+// (one per pass for every candidate still undecided after
+// reconcileDeferAlertPasses passes: the
+// LLMSafeSpacesSessionReconcileDeferredOverdue alert's input).
 var reconcileOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "session_index_reconcile_outcomes_total",
-	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, kept_orchestrator, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown, pass_tick, pass_gate, pass_skipped_in_flight).",
+	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, kept_orchestrator, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown, pass_tick, pass_gate, pass_skipped_in_flight, reap_probe_budget_deferred, reap_deferred_overdue).",
 }, []string{"outcome"})
 
 // ReconcileOutcome records one convergence disposition (handler-side).
@@ -103,6 +109,51 @@ func EventOutcomeForTest(outcome string) prometheus.Counter {
 // ReconcileOutcomeForTest reads a disposition counter (test assertions).
 func ReconcileOutcomeForTest(outcome string) prometheus.Counter {
 	return reconcileOutcomes.WithLabelValues(outcome)
+}
+
+// reconcileDeferredRows and reconcileOldestDeferredPasses are session
+// anti-entropy S3's backlog gauges, per workspace: the reap candidates a
+// pass left undecided (probe indeterminate, or not reached by the probe
+// budget), and the longest consecutive-pass streak among them. They are
+// the last observation of the replica that ran the workspace's most
+// recent pass; read them with max by (workspace_id). A label is deleted
+// when its backlog drains, when the workspace's index empties, and on
+// every replica at the suspend/terminate cache invalidation, so the
+// series count is bounded by the workspaces that currently have one. Alerts key on the outcome
+// counters instead (additive across replicas).
+var (
+	reconcileDeferredRows = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "session_index_reconcile_deferred_rows",
+		Help: "Session-index reap candidates left undecided by the workspace's last reconcile pass (probe indeterminate or budget-deferred).",
+	}, []string{"workspace_id"})
+	reconcileOldestDeferredPasses = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "session_index_reconcile_oldest_deferred_passes",
+		Help: "The longest run of consecutive reconcile passes any undecided reap candidate of the workspace has waited.",
+	}, []string{"workspace_id"})
+)
+
+// ReconcileBacklog publishes a workspace's undecided-candidate backlog
+// after a pass. A zero backlog deletes the workspace's series.
+func ReconcileBacklog(workspaceID string, deferred, oldestPasses int) {
+	if deferred == 0 {
+		reconcileDeferredRows.DeleteLabelValues(workspaceID)
+		reconcileOldestDeferredPasses.DeleteLabelValues(workspaceID)
+		return
+	}
+	reconcileDeferredRows.WithLabelValues(workspaceID).Set(float64(deferred))
+	reconcileOldestDeferredPasses.WithLabelValues(workspaceID).Set(float64(oldestPasses))
+}
+
+// ReconcileBacklogCollectorsForTest exposes the backlog gauge vectors so
+// tests can assert a workspace's series was withdrawn (reading a label
+// through WithLabelValues would re-create it).
+func ReconcileBacklogCollectorsForTest() []prometheus.Collector {
+	return []prometheus.Collector{reconcileDeferredRows, reconcileOldestDeferredPasses}
+}
+
+// ReconcileBacklogForTest reads a workspace's backlog gauges.
+func ReconcileBacklogForTest(workspaceID string) (deferred, oldestPasses prometheus.Gauge) {
+	return reconcileDeferredRows.WithLabelValues(workspaceID), reconcileOldestDeferredPasses.WithLabelValues(workspaceID)
 }
 
 // Service manages the session_index table with non-blocking writes.
