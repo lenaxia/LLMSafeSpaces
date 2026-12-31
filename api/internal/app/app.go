@@ -246,24 +246,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// for both the handler and the adapter (SetStateStore swaps forward
 	// into the host).
 	resolverHost := handlers.NewResolverHost(k8sClient, cfg.Kubernetes.Namespace)
-	//
-	// V2 delivery (design 0052, OPENCODE_V2_DELIVERY=1): routes outbox
-	// delivery through the V2 admit-and-return prompt endpoint and
-	// history reads/verification through the V2 store. The flag pairs
-	// the adapter option with proxyHandler.SetV2Delivery below — the
-	// two MUST move together (delivery and verification must agree on
-	// the store). Off by default; requires opencode ≥ 1.18.15 (the
-	// V2 queue-drain fixes — the runtime pin's floor).
-	v2Delivery := strings.EqualFold(os.Getenv("OPENCODE_V2_DELIVERY"), "1") || strings.EqualFold(os.Getenv("OPENCODE_V2_DELIVERY"), "true")
-	// Epic 69 US-69.8 (design 0055 M4): the authority flag gates the
-	// outbox's terminus switch to the agentd delivery ledger. Illegal
-	// combination (authority on, V2 off) is a BOOT ERROR — a dual
-	// delivery regime is not maintained (D4).
-	stateAuthority := strings.EqualFold(os.Getenv("AGENTD_STATE_AUTHORITY"), "1") || strings.EqualFold(os.Getenv("AGENTD_STATE_AUTHORITY"), "true")
-	if err := handlers.ValidateDeliveryFlags(stateAuthority, v2Delivery); err != nil {
-		log.Error("FATAL: delivery flag matrix violation", err)
-		os.Exit(1)
-	}
 	// S5 harness-selection plumbing: the Adapter is constructed
 	// PER-WORKSPACE from the CRD via the registry — the HarnessRouter
 	// resolves spec.harness on each call and dispatches to the
@@ -350,16 +332,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var askNotifyStore *asknotify.Service
 
 	if cacheSvc, ok := svc.Cache.(*cache.Service); ok {
-		if v2Delivery {
-			proxyHandler.SetV2Delivery(true)
-		}
-		// Epic 69 US-69.8: the terminus switch — when the authority flag
-		// is on, the outbox delivers via the agentd ledger (POST/poll,
-		// D1-B); the text-scan oracle path is bypassed entirely.
-		if stateAuthority {
-			proxyHandler.SetAgentdTerminus(true)
-		}
-
 		// US-45.2..US-45.8: swap the in-memory state store for a Redis-backed
 		// one so multi-replica deployments share all per-workspace state
 		// (active sessions, deleted tombstones, password cache, workspace
@@ -394,23 +366,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// browser leg, cleared on resolution, expired loudly.
 		askNotifyStore = asknotify.New(cacheSvc.GetClient())
 		proxyHandler.SetAskNotifyStore(askNotifyStore)
-		if v2Delivery {
-			// Design 0052: admission-scale delivery windows. The V1
-			// sync send blocks turn-to-completion (hence 10-minute
-			// bounds); the V2 admit-and-return POST completes in
-			// milliseconds, so the bounds shrink to admission scale —
-			// but the delivery attempt ALSO carries the #1119
-			// promotion-await loop, whose window must fit INSIDE the
-			// budget with margin for the admission POST, the final
-			// verify poll, and bookkeeping. First live traffic
-			// (2026-08-29) showed the hazard of budget == window: the
-			// detached ctx expires mid-loop and surfaces as
-			// "ambiguous: context deadline exceeded" instead of the
-			// promotion-window ambiguity. Set once here, before
-			// Start() spawns the worker.
-			outbox.DeliveryTimeout = handlers.V2PromotionAwaitBudget() + 20*time.Second
-			outbox.LockTTL = 2 * time.Minute
-		}
+		// Design 0052: admission-scale delivery windows (the bounds
+		// every deploy has run since the delivery flags defaulted on).
+		// Set once here, before Start() spawns the worker.
+		outbox.DeliveryTimeout = 50 * time.Second
+		outbox.LockTTL = 2 * time.Minute
 	} else {
 		// M4 (worklog 371): surface the silent fallback to InMemoryStore.
 		// Without this warning, a future refactor that wraps the cache

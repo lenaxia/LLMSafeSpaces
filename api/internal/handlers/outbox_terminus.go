@@ -337,13 +337,3 @@ func pollToCompletion(ctx context.Context, hc *http.Client, base, pw, entryID st
 		}
 	}
 }
-
-// ValidateDeliveryFlags enforces the M4 flag matrix at wiring time (D4:
-// single regime — the illegal combination is a boot error, never a
-// supported dual-delivery mode).
-func ValidateDeliveryFlags(stateAuthority, v2Delivery bool) error {
-	if stateAuthority && !v2Delivery {
-		return fmt.Errorf("AGENTD_STATE_AUTHORITY requires OPENCODE_V2_DELIVERY (design 0055 M4: authority-on with V2-off is an illegal combination — single delivery regime)")
-	}
-	return nil
-}

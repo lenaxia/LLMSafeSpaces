@@ -61,27 +61,6 @@ spec:
               value: {{ .value | quote }}
             {{- end }}
             {{- end }}
-            {{- /* S8 (settings audit F23, 05 §6 #3): the delivery-regime
-                    flags as first-class values (default ON — both live
-                    deploys hand-injected them via extraEnv). An extraEnv
-                    entry of the same name still wins and suppresses this
-                    one (no duplicate env names: strategic-merge upgrades
-                    choke on them). The API refuses authority-on/V2-off at
-                    boot (ValidateDeliveryFlags); the chart refuses to
-                    render it. */}}
-            {{- $v2 := dig "opencodeV2Delivery" true .Values.api }}
-            {{- $authority := dig "agentdStateAuthority" true .Values.api }}
-            {{- if and $authority (not $v2) }}
-            {{- fail "api.agentdStateAuthority requires api.opencodeV2Delivery (design 0055 M4: single delivery regime — ValidateDeliveryFlags rejects authority-on/V2-off at API boot)" }}
-            {{- end }}
-            {{- if not (has "OPENCODE_V2_DELIVERY" $extraEnvNames) }}
-            - name: OPENCODE_V2_DELIVERY
-              value: {{ ternary "1" "0" $v2 | quote }}
-            {{- end }}
-            {{- if not (has "AGENTD_STATE_AUTHORITY" $extraEnvNames) }}
-            - name: AGENTD_STATE_AUTHORITY
-              value: {{ ternary "1" "0" $authority | quote }}
-            {{- end }}
             - name: LLMSAFESPACES_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:

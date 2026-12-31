@@ -67,9 +67,7 @@ func (h *ProxyHandler) StreamEvents(c *gin.Context) {
 	c.Writer.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	if h.agentdTerminus.Load() {
-		h.UsageStream().Open(workspaceID)
-	}
+	h.UsageStream().Open(workspaceID)
 
 	// #901 G7: stream lifecycle visibility. During the 2026-08-16
 	// incident, stream logs only appeared at close and showed heartbeats

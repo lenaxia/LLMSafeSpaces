@@ -27,25 +27,6 @@ namespace:
 api:
   enabled: true
   replicaCount: 2
-  # Delivery-regime flags (S8, settings audit F23 — first-class values;
-  # both live deploys used to hand-inject them via extraEnv). Rendered as
-  # OPENCODE_V2_DELIVERY / AGENTD_STATE_AUTHORITY ("1"/"0") on the API
-  # container — never kubectl set env, which drifts from the release and
-  # reverts on the next upgrade.
-  #   opencodeV2Delivery — V2 inboard delivery (design 0052); requires
-  #     runtime opencode >= 1.18.15.
-  #   agentdStateAuthority — the agentd session-state authority (design
-  #     0055, Epic 69): moves the outbox delivery terminus and
-  #     session-state truth into the pod's ledger. REQUIRES
-  #     opencodeV2Delivery — the chart refuses to render
-  #     authority-on/V2-off and ValidateDeliveryFlags rejects it at API
-  #     boot (M4: single delivery regime). Flip/rollback procedure:
-  #     docs/runbooks/authority-flip.md (drain-or-park first).
-  # An api.extraEnv entry with the same name still wins (and suppresses
-  # the first-class one — no duplicate env names), so existing overlays
-  # keep working unchanged.
-  opencodeV2Delivery: true
-  agentdStateAuthority: true
   # Extra environment variables for the API container. Standard
   # [{name, value}] passthrough (valueFrom is NOT supported — mount
   # secrets via the existing secret mechanisms instead).
@@ -413,10 +394,6 @@ controller:
   # release — bundling them would couple every agentd rollback to an
   # opencode rollforward and hide the validated opencode version inside
   # whichever platform tag built the bundle (design 0053 §5).
-  #
-  # NAMING NOTE: this is unrelated to the API-side OPENCODE_V2_DELIVERY
-  # flag (api.extraEnv above, design 0052 inboard delivery) — a
-  # coincidental name, different subsystem.
   #
   # RENOVATE-FRIENDLY PIN (the normal form): set ONLY the image, in the
   # canonical tag+digest form dependency bots manage natively:

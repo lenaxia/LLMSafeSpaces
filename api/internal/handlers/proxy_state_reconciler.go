@@ -140,7 +140,7 @@ func (h *ProxyHandler) reconcilePass() {
 // Fail-closed: a store error reads as "no live sessions" and retries
 // next tick.
 func (h *ProxyHandler) rearmGatesForLiveSessions(activeWorkspaces []string) {
-	if !h.agentdTerminus.Load() || len(activeWorkspaces) == 0 {
+	if len(activeWorkspaces) == 0 {
 		return
 	}
 	store := h.state()

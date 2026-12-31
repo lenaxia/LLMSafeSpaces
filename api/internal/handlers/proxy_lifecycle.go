@@ -6,7 +6,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +16,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
-	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/session"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/activity"
@@ -51,7 +48,7 @@ func (h *ProxyHandler) Start() error {
 		// #1316: wire the ledger probe BEFORE the watcher starts — an
 		// Active event in the seed window must find it armed, and the
 		// write must happen-before any goroutine that reads it.
-		if h.outbox != nil && h.agentdTerminus.Load() {
+		if h.outbox != nil {
 			h.outbox.SetLedgerProbe(h.outboxLedgerProbe)
 		}
 
@@ -88,7 +85,6 @@ func (h *ProxyHandler) Start() error {
 		// message-loss class). The bridge re-resolves the workspace and
 		// re-checks quota per delivery.
 		if h.outbox != nil {
-			h.outbox.SetVerifier(h.outboxVerify)
 			h.outbox.SetOnDelivered(h.outboxOnDelivered)
 			h.outbox.SetOnStaged(h.outboxOnStaged)
 			wctx, wcancel := context.WithCancel(context.Background())
@@ -253,32 +249,12 @@ func (h *ProxyHandler) GetAllKnownPhases() map[string]string {
 // outboxTick is the outbox delivery scan interval. Var for tests.
 var outboxTick = 1 * time.Second
 
-// V2 promotion-await tunables (#1119). Production observations on
-// opencode 1.18.15: `session.next.prompted` (and the user-text persist)
-// land within ~1s of admission — including for defect-class deaths, which
-// ALSO promote-then-die; a promotion unobserved for V2PromotionWait is a
-// genuinely stranded row (park race), and the ambiguous→verifying→re-admit
-// path is the bounded nudge. Vars for tests.
-var (
-	// V2PromotionWait bounds the admission→promotion await (#1119).
-	// Exported read via V2PromotionAwaitBudget so app wiring can size
-	// outbox.DeliveryTimeout around it (the wait runs INSIDE the
-	// deliverer's detached context).
-	V2PromotionWait = 30 * time.Second
-	v2PromotionPoll = 2 * time.Second
-)
-
-// V2PromotionAwaitBudget reports the current promotion-await window
-// (app wiring sizes the V2 delivery budget = window + margin).
-func V2PromotionAwaitBudget() time.Duration { return V2PromotionWait }
-
-// SetAgentdTerminus switches the outbox deliverer to the agentd ledger
-// (US-69.8, design 0055 M2/M4). It must be called before Start().
-//
-// Parameters:
-//   - enabled: route outboxDeliver through the ABI delivery ledger.
-func (h *ProxyHandler) SetAgentdTerminus(enabled bool) {
-	h.agentdTerminus.Store(enabled)
+// SetAgentdEndpointForTest points the whole ABI-surface resolution (pod
+// IP, port, password) at a test stub.
+func (h *ProxyHandler) SetAgentdEndpointForTest(baseURL, password string) {
+	h.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return baseURL, password, nil
+	}
 }
 
 // SetAgentdPortForTest redirects the ABI-surface port at a test stub
@@ -288,128 +264,22 @@ func (h *ProxyHandler) SetAgentdPortForTest(port int) {
 	h.agentdPortOverride = port
 }
 
-// outboxDeliver bridges the outbox worker to the adapter: detached
-// context and D3 model-selector forwarding (the accepted entry carries
-// the raw selector JSON). Confirmed delivery completes via the outbox's
-// OnDelivered hook (wired in Start) — the SINGLE seam for the
-// cross-cutting events (SSE queue.update/sent, activity, session-index,
-// llm_request usage) on the synchronous, verified, and re-send paths.
+// outboxDeliver bridges the outbox worker to the agentd delivery
+// ledger (design 0055 M2/M4, US-69.8). Confirmed delivery completes via
+// the outbox's OnDelivered hook (wired in Start) — the SINGLE seam for
+// the cross-cutting events (SSE queue.update/sent, activity,
+// session-index, llm_request usage).
 //
-// Two #987 rules:
-//
-//  1. Never re-send unverified: any re-send (Attempts > 0 — a prior
-//     attempt existed) verifies against the transcript first. opencode
-//     persists the user message BEFORE the turn runs, so presence of
-//     the exact text at/after the send window proves the prior attempt
-//     landed and a re-send would duplicate the whole turn (the
-//     sent-once/delivered-3x incident). Subsumes the D3 r2
-//     pre-redelivery tail-25 check with exact cursor-paged coverage.
-//
-//  2. Classify failures: an HTTP status response
-//     (agent.ErrHTTPStatus) means the agent PROCESSED and rejected
-//     the request — definitive, safe to retry. Anything else (timeout
-//     mid-turn, connection cut mid-flight) is outcome-UNKNOWN and wraps
-//     outbox.Ambiguous: the outbox verifies instead of blind-retrying.
+// #1627 ruling (b): the archived gate covers EVERY entry — fresh AND
+// prior-attempt — BEFORE the ledger path. The terminus deliverer
+// re-POSTs when a prior ledger row is failed/not-found
+// (outbox_terminus.go), so a prior-attempt entry gated only after the
+// terminus return would re-deliver into an archived session.
 func (h *ProxyHandler) outboxDeliver(ctx context.Context, workspaceID, sessionID string, e outbox.Entry) error {
-	// #1627 ruling (b), review round 1 finding 1: the terminus regime
-	// gates EVERY entry — fresh AND prior-attempt — BEFORE the ledger
-	// path. The terminus deliverer re-POSTs when a prior ledger row is
-	// failed/not-found (outbox_terminus.go:127-137), so a prior-attempt
-	// entry gated only after the terminus return would re-deliver into
-	// an archived session; airtight read-only beats delivery semantics
-	// (a landed message's ledger row stays findable by the sweeper
-	// paths — this worker never re-drives it).
-	if h.agentdTerminus.Load() {
-		if err := h.archivedDeliveryRefusal(ctx, workspaceID, sessionID); err != nil {
-			return err
-		}
-		return h.agentdTerminusDeliver(ctx, workspaceID, sessionID, e)
+	if err := h.archivedDeliveryRefusal(ctx, workspaceID, sessionID); err != nil {
+		return err
 	}
-	// Non-terminus: a fresh entry (no attempt driven) is gated before
-	// any delivery; entries WITH a prior attempt keep the #987
-	// reconciliation: text that landed completes; text that never
-	// landed is gated before its re-send.
-	if e.Attempts == 0 && e.VerifyAttempts == 0 {
-		if err := h.archivedDeliveryRefusal(ctx, workspaceID, sessionID); err != nil {
-			return err
-		}
-	} else {
-		if h.outboxVerify(ctx, workspaceID, sessionID, e) == outbox.VerdictDelivered {
-			return nil // prior attempt confirmed in the transcript — complete without re-sending
-		}
-		// The prior attempt never landed; a re-send into an archived
-		// session is still a post-archive delivery — refuse it.
-		if err := h.archivedDeliveryRefusal(ctx, workspaceID, sessionID); err != nil {
-			return err
-		}
-	}
-	var model *session.ModelRef
-	if len(e.Model) > 0 {
-		var m session.ModelRef
-		if json.Unmarshal(e.Model, &m) == nil && m.ID != "" {
-			model = &m
-		}
-	}
-	opts := session.SendOpts{Model: model}
-	if h.v2Delivery {
-		// V2 mode (design 0052, OPENCODE_V2_DELIVERY): admission
-		// returns in milliseconds. But admission ≠ delivery (#1119):
-		// the user text persists at PROMOTION, and a defect-class
-		// death (model-resolve failure, park race) consumes or strands
-		// the admitted row with no signal — completing at pickup was
-		// the silent-drop bug (production 10:24Z). The deliverer now
-		// waits for promotion, proven by the persisted text via the
-		// same oracle the #987 verifier uses, before completing. If
-		// the window expires unobserved, the outcome is unknown →
-		// ambiguous → the verifying machinery resolves it: text
-		// present (late promotion) completes; absent-after-window
-		// re-admits (the bounded nudge) — never a blind complete.
-		// V2 has no per-prompt model: the endpoint strips the field
-		// (verified live, 2026-08-29). Apply the entry's model to the
-		// SESSION before admission — the same mechanism the SPA uses.
-		if model != nil {
-			if err := h.adapter.SetSessionModel(ctx, "", workspaceID, sessionID, model); err != nil {
-				if errors.Is(err, agent.ErrHTTPStatus) {
-					return err
-				}
-				return outbox.Ambiguous(err)
-			}
-		}
-		admittedAt := time.Now().UTC()
-		msgID, err := h.adapter.SendAsync(ctx, "", workspaceID, sessionID, e.Text, opts)
-		if err != nil {
-			if errors.Is(err, agent.ErrHTTPStatus) {
-				return err
-			}
-			return outbox.Ambiguous(err)
-		}
-		_ = msgID // correlation key for the events-based fast path (follow-up)
-		verifier, hasVerifier := h.adapter.(deliveryVerifier)
-		deadline := time.Now().UTC().Add(V2PromotionWait)
-		for {
-			if hasVerifier {
-				if delivered, _, verr := verifier.VerifyDelivery(ctx, "", workspaceID, sessionID, e.Text, admittedAt); verr == nil && delivered {
-					return nil // promotion observed — real delivery
-				}
-			}
-			if !time.Now().UTC().Before(deadline) {
-				return outbox.Ambiguous(fmt.Errorf("v2 promotion not observed within %s (admission msg %q)", V2PromotionWait, msgID))
-			}
-			select {
-			case <-ctx.Done():
-				return outbox.Ambiguous(ctx.Err())
-			case <-time.After(v2PromotionPoll):
-			}
-		}
-	}
-	_, err := h.adapter.Send(ctx, "", workspaceID, sessionID, e.Text, opts)
-	if err != nil {
-		if errors.Is(err, agent.ErrHTTPStatus) {
-			return err
-		}
-		return outbox.Ambiguous(err)
-	}
-	return nil
+	return h.agentdTerminusDeliver(ctx, workspaceID, sessionID, e)
 }
 
 // agentdTerminusDeliver is the US-69.8 terminus: resolve the pod's ABI
@@ -424,71 +294,6 @@ func (h *ProxyHandler) agentdTerminusDeliver(ctx context.Context, workspaceID, s
 	return d.deliver(ctx, workspaceID, sessionID, e)
 }
 
-// SetV2Delivery enables V2 admit-and-return outbox delivery (design
-// 0052, OPENCODE_V2_DELIVERY). Must be called before Start(), and the
-// adapter must be constructed with WithV2Store(true) in the same
-// wiring — delivery and verification must agree on the store, or the
-// verifier reports false absence and re-sends (the #987 duplicate
-// class).
-func (h *ProxyHandler) SetV2Delivery(enabled bool) {
-	h.v2Delivery = enabled
-}
-
-// deliveryVerifier is the #987/#1119 ambiguity oracle. Now ALSO on
-// agent.Adapter (promoted 2026-08-29: production adapters are wrapped by
-// systemnotices.Wrap, and this local assertion silently failed against
-// the wrapper — every verification returned inconclusive without
-// touching the network, breaking all V2 delivery for hours). The local
-// interface stays as the compile-time shape contract at the call sites.
-type deliveryVerifier interface {
-	VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (delivered, definitive bool, err error)
-}
-
-// outboxVerify resolves delivery ambiguity against the agent
-// transcript: cursor-paged coverage of the send window (adapter.
-// VerifyDelivery), delivered-proof even while the turn still runs.
-// Inconclusive (agent unreachable, coverage incomplete, or a non-
-// opencode adapter without the verifier) never blocks a re-send
-// attempt by itself — the send's own failure classification re-enters
-// verification.
-func (h *ProxyHandler) outboxVerify(ctx context.Context, workspaceID, sessionID string, e outbox.Entry) outbox.Verdict {
-	v, ok := h.adapter.(deliveryVerifier)
-	if !ok {
-		// Unreachable since VerifyDelivery moved onto agent.Adapter
-		// (wrappers inherit it via embedding) — but the 2026-08-29
-		// incident showed this branch failing SILENTLY for hours, so
-		// it screams if it ever happens again.
-		h.logger.Error("outbox verify: adapter does not implement deliveryVerifier — all verification is inconclusive",
-			fmt.Errorf("adapter %T lacks VerifyDelivery", h.adapter))
-		return outbox.VerdictInconclusive
-	}
-	since := e.LastAttemptAt
-	if since.IsZero() {
-		// Crash-recovered entry: the send started sometime after
-		// accept — AcceptedAt is the safe floor.
-		since = e.AcceptedAt
-	}
-	delivered, definitive, err := v.VerifyDelivery(ctx, "", workspaceID, sessionID, e.Text, since)
-	switch {
-	case err != nil:
-		// #1119 follow-up 2: verify errors were silent in the first
-		// live-traffic incident — seven inconclusive passes against a
-		// healthy agent left no log line. Surface them: an unreachable
-		// or wedged verify path is ops signal, not noise (cadence is
-		// bounded by the verify backoff ladder).
-		h.logger.Warn("outbox verify inconclusive: transport error",
-			"workspaceID", workspaceID, "sessionID", sessionID,
-			"entryID", e.ID, "error", err)
-		return outbox.VerdictInconclusive
-	case delivered:
-		return outbox.VerdictDelivered
-	case definitive:
-		return outbox.VerdictAbsent
-	default:
-		return outbox.VerdictInconclusive
-	}
-}
-
 // outboxOnDelivered is the single confirmed-delivery seam: cross-cutting
 // events (activity, session-index, metering) plus the queue.update/sent
 // SSE that clears the frontend pill deterministically (#987 — the
@@ -497,9 +302,7 @@ func (h *ProxyHandler) outboxOnDelivered(workspaceID, sessionID string, e outbox
 	// US-69.11: a confirmed delivery means a turn may start — arm the
 	// busy-gated usage stream so billing + the state bridge see it. The
 	// gate drops itself after the idle settle window.
-	if h.agentdTerminus.Load() {
-		h.UsageStream().Open(workspaceID)
-	}
+	h.UsageStream().Open(workspaceID)
 	h.postOutboxDeliverSuccess(workspaceID, sessionID, e)
 	h.publishQueueEvent(workspaceID, sessionID, "sent", e.ID, "")
 }

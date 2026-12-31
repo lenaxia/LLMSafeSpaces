@@ -25,8 +25,7 @@ import (
 // typed actions union. The route forwards the union payload verbatim to
 // the pod's Act op (agentd is the sole writer of session mutations); the
 // path's sessionId is authoritative — a body sessionId never overrides
-// it. Behind AGENTD_STATE_AUTHORITY (D4: single regime — when the flag is
-// off the surface does not exist, the legacy routes keep serving).
+// it.
 
 const abiActPath = "/llmsafespaces.abi.v1.HarnessABIService/Act"
 
@@ -39,15 +38,6 @@ func (h *ProxyHandler) SessionAction(c *gin.Context) {
 	// mutating answer/reject vocabulary the REST reply surfaces gate —
 	// an archived session's turn must not take actions either.
 	if h.rejectIfArchived(c, workspaceID, sessionID) {
-		return
-	}
-
-	if !h.agentdTerminus.Load() {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": gin.H{
-			"code":       "not_supported",
-			"capability": "abi.actions",
-			"detail":     "typed actions require AGENTD_STATE_AUTHORITY (design 0055 M4/D4: single delivery regime)",
-		}})
 		return
 	}
 
@@ -226,6 +216,9 @@ func mapConnectError(err error) (int, string) {
 // agentdEndpoint resolves the pod's ABI base URL + password (resume-safe
 // re-resolution semantics, A7 — the terminus's resolve, shared).
 func (h *ProxyHandler) agentdEndpoint(ctx context.Context, workspaceID string) (string, string, error) {
+	if h.agentdEndpointOverride != nil {
+		return h.agentdEndpointOverride(ctx, workspaceID)
+	}
 	pw, err := h.getPassword(ctx, workspaceID)
 	if err != nil {
 		return "", "", err

@@ -125,6 +125,7 @@ func newTestEnvWithBackendAndLogger(t *testing.T, backendHandler http.HandlerFun
 
 	handler, err := NewProxyHandler(k8sMock, log, "default", httpClient, newLenientMockAdapter())
 	require.NoError(t, err)
+	bridgeActToMock(t, handler)
 
 	router := gin.New()
 	proxy := router.Group("/api/v1/workspaces/:id")

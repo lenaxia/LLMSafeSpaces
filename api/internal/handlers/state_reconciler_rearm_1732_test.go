@@ -130,7 +130,6 @@ func Test1732_ApiRoll_ReArmsGateForLiveSessionWithinOnePass(t *testing.T) {
 
 	// The OLD api pod: activity-armed gate, connected.
 	old := start1732RollRig(t, "ws-1732", "10.0.0.1", time.Hour, store)
-	old.handler.SetAgentdTerminus(true)
 	old.handler.outboxOnDelivered("ws-1732", "ses-live", outboxEntry1732("e1"))
 	select {
 	case <-old.fc.connected:
@@ -203,7 +202,6 @@ func start1732NewPod(t *testing.T, wsName, podIP string, store wsstate.Store, fc
 	handler.userBroker = eventbroker.NewUserEventBroker()
 	handler.SetStateStore(store)
 	handler.SetPriorPhaseForTest(wsName, "Active")
-	handler.SetAgentdTerminus(true)
 	t.Cleanup(func() {
 		if t.Failed() {
 			logger.dump(t)
@@ -238,7 +236,6 @@ func outboxEntry1732(id string) outbox.Entry {
 func Test1732_ReArmSparesIdleWorkspaces_D1BHolds(t *testing.T) {
 	store := wsstate.NewInMemoryStore()
 	rig := start1732RollRig(t, "ws-idle", "10.0.0.2", 150*time.Millisecond, store)
-	rig.handler.SetAgentdTerminus(true)
 
 	// No active sessions recorded; let the reconciler run several passes.
 	requireGateSilence(t, rig.fc, "idle workspace (no live sessions) must not gain a gate — D1-B")
@@ -251,7 +248,6 @@ func Test1732_ReArmIsIdempotentForArmedGates(t *testing.T) {
 	store := wsstate.NewInMemoryStore()
 	require.True(t, store.CheckAndAddActiveSession(context.Background(), "ws-armed", "ses-1", 4))
 	rig := start1732RollRig(t, "ws-armed", "10.0.0.3", 150*time.Millisecond, store)
-	rig.handler.SetAgentdTerminus(true)
 	rig.handler.outboxOnDelivered("ws-armed", "ses-1", outboxEntry1732("e1"))
 	select {
 	case <-rig.fc.connected:

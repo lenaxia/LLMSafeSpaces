@@ -218,9 +218,7 @@ func (h *ProxyHandler) postAdapterSuccess(c *gin.Context, workspace *v1.Workspac
 // workspace (adapter write ops may start a turn — billing and the state
 // bridge must see it; the gate drops itself after the idle window).
 func (h *ProxyHandler) adapterEnsureSSEWatch(workspaceID string) {
-	if h.agentdTerminus.Load() {
-		h.UsageStream().Open(workspaceID)
-	}
+	h.UsageStream().Open(workspaceID)
 }
 
 // recordActivityIfTracked records workspace activity for adapter arms

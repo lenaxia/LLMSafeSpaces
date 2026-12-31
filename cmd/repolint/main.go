@@ -509,6 +509,15 @@ func runGinSetMode(root string) int {
 		fmt.Fprintln(os.Stderr, dsRep.String())
 		os.Exit(exitFailures)
 	}
+	rdRep, rdErr := repolint.RetiredDeliveryFlagsCheck(root)
+	if rdErr != nil {
+		fmt.Fprintf(os.Stderr, "retired-delivery-flags check failed: %v\n", rdErr)
+		os.Exit(exitInternal)
+	}
+	if !rdRep.OK() {
+		fmt.Fprintln(os.Stderr, rdRep.String())
+		os.Exit(exitFailures)
+	}
 	rep, err := repolint.GinSetModeCheck(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL  gin.SetMode parallel-race check: %v\n", err)

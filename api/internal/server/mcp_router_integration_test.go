@@ -390,13 +390,11 @@ func mcpPasswordSecret(workspaceID, password string) *corev1.Secret {
 func newMCPRouterFixture(t *testing.T) *mcpFixture {
 	t.Helper()
 
-	// Stub opencode pod: answers the adapter's V1 send with a completed
-	// assistant message, history with an array (the adapter streams a
-	// JSON array), and records the prompt body it received. The fixture
-	// arms the agentd terminus (the contract-stream route), so the pod
-	// stub ALSO serves the ABI Act op (#1372): in the authority regime
-	// the sends arrive as Act send actions, and the stub answers with
-	// the same completed assistant message in the ActionResult shape.
+	// Stub opencode pod: answers history with an array (the adapter
+	// streams a JSON array) and serves the ABI Act op (#1372): the sends
+	// arrive as Act send actions, and the stub answers with a completed
+	// assistant message in the ActionResult shape, recording the prompt
+	// body it received.
 	promptGot := make(chan map[string]any, 8)
 	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -438,15 +436,6 @@ func newMCPRouterFixture(t *testing.T) *mcpFixture {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(res)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			select {
-			case promptGot <- body:
-			default:
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/message"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`[{"info":{"role":"assistant","id":"msg_1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}]`))
@@ -934,25 +923,37 @@ func TestMCPClientQuestionAndPermissionReply(t *testing.T) {
 	f := newMCPRouterFixture(t)
 	ctx := context.Background()
 
-	// 4a (#1302): the fixture arms the terminus flag for the
-	// contract-stream route; these rows are the EPIC-16 ROUTING pins
-	// (route exists, method matches, IDs accepted, auth passes) and run
-	// them under the flag-off regime — the adapter path answers 200
-	// against the stub pod. In the terminus regime an unidentifiable
-	// ask correctly 404s (inputRequestSession), which this assert
-	// forbids BY DESIGN (it pins routing, not resolution semantics);
-	// the terminus reply semantics have their own 15 handler rows.
-	f.proxy.SetAgentdTerminus(false)
-
-	assertRouteResolved(t, func() error {
+	// 4a (#1302): these rows are the EPIC-16 ROUTING pins (route
+	// exists, method matches, IDs accepted, auth passes). The stub pod
+	// lists no pending input, so the handler answers its own typed
+	// "no pending input request" 404 (or the unknown-set 503) — the
+	// reply semantics have their own handler rows. A router-level 404
+	// still fails: only the handler's typed body is admitted.
+	assertInputRouteResolved(t, func() error {
 		return f.client.QuestionReply(ctx, mcpTestWSID, "que_abc123", [][]string{{"yes"}})
 	})
-	assertRouteResolved(t, func() error {
+	assertInputRouteResolved(t, func() error {
 		return f.client.QuestionReject(ctx, mcpTestWSID, "que_abc123")
 	})
-	assertRouteResolved(t, func() error {
+	assertInputRouteResolved(t, func() error {
 		return f.client.PermissionReply(ctx, mcpTestWSID, "per_xyz1", "once", "")
 	})
+}
+
+// assertInputRouteResolved is assertRouteResolved for the input-reply
+// routes: the handler's own typed 404 proves the route resolved.
+func assertInputRouteResolved(t *testing.T, call func() error) {
+	t.Helper()
+	err := call()
+	if err == nil {
+		return
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "API error 404") {
+		assert.Contains(t, msg, "no pending input request", "a 404 must be the handler's typed verdict, never the router's")
+		return
+	}
+	assertRouteResolved(t, func() error { return err })
 }
 
 func assertRouteResolved(t *testing.T, call func() error) {
@@ -1003,7 +1004,7 @@ func (s *mcpFakeFrameSource) Frames() <-chan *abiv1.StreamFrame { return s.frame
 func (s *mcpFakeFrameSource) Err() error                        { return nil }
 
 // armMCPContractStream wires one fixture proxy for the real
-// /contract-events route: the agentd-terminus flag plus the shared
+// /contract-events route: the shared
 // fake-source manager (installed once per process).
 func armMCPContractStream(proxy *handlers.ProxyHandler) {
 	mcpContractOnce.Do(func() {
@@ -1022,7 +1023,6 @@ func armMCPContractStream(proxy *handlers.ProxyHandler) {
 			},
 		)
 	})
-	proxy.SetAgentdTerminus(true)
 	proxy.SetContractStreamManagerForTest(mcpContractMgr)
 }
 

@@ -6,6 +6,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,19 +89,8 @@ func TestPrompt_Files_EmptyText_BlockOnly(t *testing.T) {
 }
 
 func TestPrompt_Files_OutboxE2E_DispatchesComposedText(t *testing.T) {
-	var mu sync.Mutex
-	var sentTexts []string
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			sentTexts = append(sentTexts, firstPartText(t, body))
-			mu.Unlock()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1"},"parts":[{"type":"text","text":"ok"}]}`))
-	}))
+	ledger := &admittingLedger{}
+	backend := httptest.NewServer(ledger)
 	t.Cleanup(backend.Close)
 	env := newE2EEnv(t, backend)
 	mr := miniredis.RunT(t)
@@ -111,10 +101,9 @@ func TestPrompt_Files_OutboxE2E_DispatchesComposedText(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
 
 	require.True(t, env.handler.DeliverOutboxOnceForTest("ws-1", "ses_1"))
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, sentTexts, 1)
-	assert.Equal(t, wantComposedNotes, sentTexts[0])
+	sent := ledger.deliveries()
+	require.Len(t, sent, 1)
+	assert.Equal(t, wantComposedNotes, deliveredText(t, sent[0]))
 }
 
 func TestPrompt_Files_ValidationRejected(t *testing.T) {
@@ -222,27 +211,38 @@ func TestOutbox_Files_RetryRedeliversStoredTextOnceManifest(t *testing.T) {
 	var mu sync.Mutex
 	var sentTexts []string
 	attempt := 0
+	admitted := map[string]bool{}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		key := fmt.Sprint(body["entryId"], "|", body["attempt"])
+		switch r.URL.Path {
+		case abiDeliverPath:
 			mu.Lock()
 			attempt++
 			n := attempt
-			sentTexts = append(sentTexts, firstPartText(t, body))
+			sentTexts = append(sentTexts, deliveredText(t, body))
+			if n > 1 {
+				admitted[key] = true
+			}
 			mu.Unlock()
 			if n == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
+				writeJSONErr(w, "unavailable", "first attempt refused")
 				return
 			}
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
-			return
+			writeJSONBody(w, map[string]any{"state": ledgerStateAdmitted})
+		case abiStatusPath:
+			mu.Lock()
+			ok := admitted[key]
+			mu.Unlock()
+			if !ok {
+				writeJSONErr(w, "not_found", "no ledger row")
+				return
+			}
+			writeJSONBody(w, map[string]any{"state": ledgerStateAdmitted})
+		default:
+			http.NotFound(w, r)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1"},"parts":[{"type":"text","text":"ok"}]}`))
 	}))
 	t.Cleanup(backend.Close)
 	env := newE2EEnv(t, backend)
@@ -399,6 +399,7 @@ func newProxyHandlerForAdapterTestWithDisk(t *testing.T, usedBytes, totalBytes i
 
 	h, err := NewProxyHandler(k8sMock, &testLogger{}, "default", nil, newLenientMockAdapter())
 	require.NoError(t, err)
+	bridgeActToMock(t, h)
 	return h
 }
 

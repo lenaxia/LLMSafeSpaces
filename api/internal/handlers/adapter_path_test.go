@@ -152,45 +152,6 @@ func TestRunParentBackfill_Adapter_Error_ClearsBackfillGate(t *testing.T) {
 		"adapter error must clear the backfill gate so a retry can fire")
 }
 
-// --- autoApprovePermission via adapter (flag-off regime) ---
-//
-// S1 (#1302): under flag-off the headless auto-approve uses the typed
-// adapter method (ReplyPermission, the PermissionReply path) — never the
-// legacy Resolve probe.
-
-func TestAutoApprovePermission_Adapter_HappyPath(t *testing.T) {
-	h := newProxyHandlerForAdapterTest(t)
-	replied := false
-	h.adapter = &mockAdapter{
-		replyPermissionFn: func(_ context.Context, _, _, rid, reply, message string) error {
-			replied = true
-			assert.Equal(t, "per_1", rid)
-			assert.Equal(t, "always", reply)
-			assert.Equal(t, "", message)
-			return nil
-		},
-	}
-
-	h.autoApprovePermission("ws-1", "per_1")
-	assert.True(t, replied, "adapter.ReplyPermission must be called (the typed PermissionReply path)")
-	// The never-Resolve half of the pin is structural: Adapter.Resolve is
-	// DELETED from the interface (zero production callers after the S1
-	// migration) — no caller can reach a legacy probe.
-}
-
-func TestAutoApprovePermission_Adapter_Error_NoPanic(t *testing.T) {
-	h := newProxyHandlerForAdapterTest(t)
-	h.adapter = &mockAdapter{
-		replyPermissionFn: func(_ context.Context, _, _, _, _, _ string) error {
-			return fmt.Errorf("network error")
-		},
-	}
-
-	assert.NotPanics(t, func() {
-		h.autoApprovePermission("ws-1", "per_1")
-	})
-}
-
 // --- emitPendingInputRequests via adapter ---
 //
 // emitPendingInputRequests publishes SSE events via userBroker. Tests
@@ -400,6 +361,7 @@ func newProxyHandlerForAdapterTest(t *testing.T) *ProxyHandler {
 
 	h, err := NewProxyHandler(k8sMock, &testLogger{}, "default", nil, newLenientMockAdapter())
 	require.NoError(t, err)
+	bridgeActToMock(t, h)
 	return h
 }
 
@@ -908,56 +870,6 @@ func TestSendPromptAsync_AdapterPath_SessionNotFound_ReturnsTyped410(t *testing.
 	h.SendPromptAsync(c)
 	assert.Equal(t, http.StatusGone, w.Code,
 		"a definitively-absent target answers the typed gone surface, not the raw 502 (#1889 F2)")
-}
-
-// TestE2E_Adapter_SendPromptAsync_UsesV1SendNotV2Queue is the regression
-// test for #755 (messages disappear). SendPromptAsync must use V1
-// synchronous POST /session/:id/message, NOT the V2 queue endpoint
-// POST /api/session/:id/prompt. On opencode 1.18.10 the V2 queue is
-// admitted but never drained — messages vanish.
-//
-// This test makes three positive assertions that all must hold:
-//  1. The V1 endpoint is hit exactly once.
-//  2. The V2 endpoint is NEVER hit.
-//  3. The HTTP response carries the contract-shaped assistant message
-//     (proving the synchronous Send return value flows back to the client).
-//
-// A revert to adapter.SendAsync (V2) would fail all three: V2 hit >0,
-// V1 hit ==0, and the response body would not contain the assistant
-// message ID returned by the V1 backend.
-func TestE2E_Adapter_SendPromptAsync_UsesV1SendNotV2Queue(t *testing.T) {
-	var v1Hits, v2Hits int
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			v1Hits++
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"info":{"role":"assistant","id":"msg_v1_reply","time":{"created":1786400000000}},"parts":[{"type":"text","text":"V1 reply"}]}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
-			v2Hits++
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"data":{"id":"msg_v2_admit","admittedSeq":1}}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-
-	body := strings.NewReader(`{"parts":[{"type":"text","text":"async hello"}]}`)
-	w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/prompt", body)
-
-	require.Equal(t, http.StatusOK, w.Code, "SendPromptAsync must return 200 via synchronous Send (#755)")
-	assert.Equal(t, 1, v1Hits, "V1 POST /session/:id/message must be called exactly once")
-	assert.Equal(t, 0, v2Hits, "V2 POST /api/session/:id/prompt must NEVER be called (messages vanish, #755)")
-
-	var msg session.Message
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &msg), "response must be the contract-shaped assistant message")
-	assert.Equal(t, "msg_v1_reply", msg.ID, "response must carry the V1 assistant message ID, not a V2 admit receipt")
-	assert.Equal(t, session.MessageAssistant, msg.Type)
-	require.Len(t, msg.Parts, 1)
-	assert.Equal(t, "V1 reply", msg.Parts[0].Text)
 }
 
 // --- DeleteSession adapter path ---
@@ -1564,6 +1476,11 @@ func TestE2E_GetHistory_FirstPage_UsesNativeLimit(t *testing.T) {
 			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
 			return
 		}
+		if !strings.HasSuffix(r.URL.Path, "/message") {
+			// Not transcript traffic (the usage stream's ABI connect).
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Query().Get("limit") != "" {
 			pagedHits++
 			// Native shape: limit=N returns the NEWEST N, ascending.
@@ -1625,6 +1542,11 @@ func TestE2E_GetHistory_BackPage_FallsBackToFull(t *testing.T) {
 			// 1.18.x HTML shell answers it).
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/message") {
+			// Not transcript traffic (the usage stream's ABI connect).
+			http.NotFound(w, r)
 			return
 		}
 		if r.URL.Query().Get("limit") != "" {

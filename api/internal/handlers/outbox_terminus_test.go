@@ -338,19 +338,6 @@ func TestAgentdDeliver_FailedAttemptReArms(t *testing.T) {
 	stub.muxx.Unlock()
 }
 
-// TestFlagMatrix_IllegalComboRejected (M4 + D4): AGENTD_STATE_AUTHORITY on
-// with OPENCODE_V2_DELIVERY off is rejected at wiring time — a dual
-// delivery regime is not maintained.
-func TestFlagMatrix_IllegalComboRejected(t *testing.T) {
-	err := ValidateDeliveryFlags(true, false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "AGENTD_STATE_AUTHORITY")
-
-	require.NoError(t, ValidateDeliveryFlags(true, true))
-	require.NoError(t, ValidateDeliveryFlags(false, true))
-	require.NoError(t, ValidateDeliveryFlags(false, false))
-}
-
 // TestStateMapping_Guard is the issue's `state_mapping_guard` (I10): the
 // guard itself is tested, not the convention — (1) the consumer-side
 // constants ARE the frozen ABI enum names, so schema drift breaks loudly

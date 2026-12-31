@@ -65,7 +65,7 @@ func newActStubPod(t *testing.T, fail bool) *actStubPod {
 	return stub
 }
 
-func newActionsTestEnv(t *testing.T, terminus bool, podURL string) *gin.Engine {
+func newActionsTestEnv(t *testing.T, podURL string) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -94,9 +94,6 @@ func newActionsTestEnv(t *testing.T, terminus bool, podURL string) *gin.Engine {
 	_, err = fakeClientset.CoreV1().Secrets("default").Create(context.Background(), pwSecret, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	if terminus {
-		handler.SetAgentdTerminus(true)
-	}
 	if podURL != "" {
 		// Dial the stub's port instead of the real agentd port.
 		if idx := strings.LastIndex(podURL, ":"); idx >= 0 {
@@ -111,27 +108,9 @@ func newActionsTestEnv(t *testing.T, terminus bool, podURL string) *gin.Engine {
 	return router
 }
 
-func TestSessionAction_FlagOffIsTyped501(t *testing.T) {
-	router := newActionsTestEnv(t, false, "http://127.0.0.1:1")
-
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-act/sessions/s1/actions",
-		strings.NewReader(`{"interrupt":{}}`))
-	router.ServeHTTP(res, req)
-
-	require.Equal(t, http.StatusNotImplemented, res.Code)
-	var body struct {
-		Error struct {
-			Capability string `json:"capability"`
-		} `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
-	assert.Equal(t, "abi.actions", body.Error.Capability, "D4: the surface does not exist off-regime")
-}
-
 func TestSessionAction_ForwardsUnionWithPathSessionID(t *testing.T) {
 	stub := newActStubPod(t, false)
-	router := newActionsTestEnv(t, true, stub.server.URL)
+	router := newActionsTestEnv(t, stub.server.URL)
 
 	res := httptest.NewRecorder()
 	// The body's sessionId must NOT win over the path (the path is
@@ -158,7 +137,7 @@ func TestSessionAction_ForwardsUnionWithPathSessionID(t *testing.T) {
 
 func TestSessionAction_NotSupportedMapsTo501(t *testing.T) {
 	stub := newActStubPod(t, true)
-	router := newActionsTestEnv(t, true, stub.server.URL)
+	router := newActionsTestEnv(t, stub.server.URL)
 
 	res := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-act/sessions/s1/actions",
@@ -171,7 +150,7 @@ func TestSessionAction_NotSupportedMapsTo501(t *testing.T) {
 
 func TestSessionAction_NonObjectBodyIs400(t *testing.T) {
 	stub := newActStubPod(t, false)
-	router := newActionsTestEnv(t, true, stub.server.URL)
+	router := newActionsTestEnv(t, stub.server.URL)
 
 	res := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-act/sessions/s1/actions",
