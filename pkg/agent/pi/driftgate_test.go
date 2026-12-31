@@ -423,9 +423,10 @@ func goldenScenarioOps(ft *fixtureTransport, calls []fixtureCall) []goldenComman
 		"SendAsync.queue.followUp", "SendAsync.queue.entries",
 		"SetSessionModel.set_model",
 		// Abort drains the queue FIRST (clear_queue), then aborts the
-		// in-flight run, then re-queues the drained texts (adapter.go
-		// Abort) — labels follow the wire order.
-		"Abort.clear_queue", "Abort.abort", "Abort.requeue",
+		// in-flight run, drains again (a message that raced the abort),
+		// then re-queues the drained texts in order (adapter.go Abort) —
+		// labels follow the wire order.
+		"Abort.clear_queue", "Abort.abort", "Abort.clear_queue_late", "Abort.requeue",
 		"RenameSession.set_session_name", "ListAvailableModels.get_available_models",
 		"CreateSession.set_session_name", "CreateSession.state",
 		// The seam arm's compaction verb (#2222): one compact command

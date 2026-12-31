@@ -43,6 +43,7 @@ var sessionStateMetrics = struct {
 	leaseGatherFails       prometheus.Counter
 	orphanPartsAborted     prometheus.Counter
 	answerBudgetExceeded   prometheus.Counter
+	stopLatchAbortFails    prometheus.Counter
 	permissionAsksDenied   prometheus.Counter
 	durableAsks            *prometheus.CounterVec
 	boardTurnEndsPublished prometheus.Counter
@@ -124,6 +125,10 @@ var sessionStateMetrics = struct {
 	answerBudgetExceeded: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_answer_budget_exceeded_total",
 		Help: "Answer forwards that exceeded their 5s deadline budget (#1396) — every count is a would-be multi-minute hang surfaced as a typed retryable DeadlineExceeded instead.",
+	}),
+	stopLatchAbortFails: promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_stop_latch_abort_failures_total",
+		Help: "Latched user stops whose abort failed every attempt (tsk-spatial-coach-picnics) — every count is a Stop that answered success while the turn may still be running.",
 	}),
 	durableAsks: promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsafespaces_durable_asks_total",
@@ -283,6 +288,27 @@ var answerBudgetLast = struct {
 	mu sync.Mutex
 	m  map[string]int64
 }{m: map[string]int64{}}
+
+// stopLatchAbortLast carries the last cumulative latched-abort failure
+// count per workspace — same delta convention as answerBudgetLast.
+var stopLatchAbortLast = struct {
+	mu sync.Mutex
+	m  map[string]int64
+}{m: map[string]int64{}}
+
+func stopLatchAbortDelta(workspaceID string, cumulative int64) int64 {
+	stopLatchAbortLast.mu.Lock()
+	defer stopLatchAbortLast.mu.Unlock()
+	prev, seen := stopLatchAbortLast.m[workspaceID]
+	stopLatchAbortLast.m[workspaceID] = cumulative
+	if !seen {
+		return cumulative
+	}
+	if cumulative < prev {
+		return 0 // baseline reset after authority recreation: no double count
+	}
+	return cumulative - prev
+}
 
 func answerBudgetDelta(workspaceID string, cumulative int64) int64 {
 	answerBudgetLast.mu.Lock()
@@ -450,6 +476,10 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 	// authority exposes the cumulative; the scrape is periodic).
 	if d := answerBudgetDelta(workspaceID, m.AnswerBudgetExceeded); d > 0 {
 		sessionStateMetrics.answerBudgetExceeded.Add(float64(d))
+	}
+	// tsk-spatial-coach-picnics: latched stops whose abort failed.
+	if d := stopLatchAbortDelta(workspaceID, m.StopLatchAbortFailures); d > 0 {
+		sessionStateMetrics.stopLatchAbortFails.Add(float64(d))
 	}
 	// Design 0081 §3C: durable-ask outcomes — same delta convention.
 	for _, o := range []struct {
