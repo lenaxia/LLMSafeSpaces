@@ -100,6 +100,24 @@
  *           Pinned by NoEscalationWhileWaitingOnEvent (its no-clear
  *           clause), EventWaitWellFormed (a verdict leaves no wait) and
  *           EventWaitAgingResumes (born-red: NEG_ReviewerEventWaitReaped).
+ *
+ * The 2026-12-30 phantom-reap-of-a-waiter class:
+ *
+ *   IC-PW   a reviewer idled on CI (a declared event-wait) past the #1966
+ *           worker retainer's 1h grace; the retainer hard-deleted its
+ *           session (and the session_index row), and the phantom reap
+ *           struck the LIVE claim. THE FIXES: the retainer never deletes a
+ *           session a live claim names (below this model's grain: sessGone
+ *           is the environment's verdict, whatever deleted the session);
+ *           and a dead-session reap of a claim whose event-wait is still
+ *           ACTIVE releases it WITHOUT a strike (the session is gone, so
+ *           the claim is not held - nobody can finish it - but losing it
+ *           while waiting by design is not a failed attempt):
+ *           pkg/board/phantom_reap.go, resume_reconcile.go. PhantomReap
+ *           (implementer claims) and ReviewerReap's dead-session leg.
+ *           Pinned by NoStrikeForReapWhileWaitingOnEvent (born-red:
+ *           NEG_PhantomReapStrikesEventWaiter /
+ *           NEG_ReviewerReapStrikesEventWaiter).
  ***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -128,10 +146,17 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           ReviewRoundCap,   \* EngineConfig.ReviewRoundCap: the fail verdict
                             \* reaching this many rounds lands failed
           \* --- the 2026-12-29 reviewer event-wait class (IC-RW) ----------
-          ReviewerEventWaitHold \* the reviewer reap arms hold an ACTIVE
+          ReviewerEventWaitHold, \* the reviewer reap arms hold an ACTIVE
                             \* reviewer event-wait (FALSE = the reaper takes
                             \* the idle waiting reviewer:
                             \* NEG_ReviewerEventWaitReaped)
+          \* --- the 2026-12-30 phantom-reap-of-a-waiter class (IC-PW) ----
+          PhantomLossNoStrike,  \* the implementer phantom reap of an
+                            \* active-wait claim costs no strike (FALSE =
+                            \* the pre-fix reap: NEG_PhantomReapStrikesEventWaiter)
+          ReviewerLossNoStrike  \* the reviewer dead-session reap of an
+                            \* active-wait claim costs no strike (FALSE =
+                            \* the pre-fix reap: NEG_ReviewerReapStrikesEventWaiter)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -572,6 +597,10 @@ FailRequeue(s, w) == /\ ReviewerFailing(s, w)
 \* check keeps a waiting reviewer whose session lives (resume_reconcile.go's
 \* stage-agnostic predicate); a dead session is reaped whether or not it
 \* waits; the bound is the lease sweep's (Tick releases an expired wait).
+\* IC-PW (2026-12-30, tsk-thematic-cathedral-squeals): the dead-session
+\* reap of a reviewer whose wait is still ACTIVE costs no strike
+\* (ReviewerLossNoStrike) - the session was lost while waiting by design
+\* (the incident: the worker retainer deleted it mid-CI-wait).
 ReviewerReap(s) == /\ ~suspended
                    /\ ~pressured   \* the backpressure hold freezes reviewer claims too
                    /\ stage[s] = "in_review"
@@ -583,7 +612,8 @@ ReviewerReap(s) == /\ ~suspended
                    /\ claim'    = [claim EXCEPT ![s] = NoClaim]
                    /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                    /\ failures' = [failures EXCEPT ![s] =
-                                      IF RefusedVerdictNoStrike /\ answered[s] # "none"
+                                      IF \/ RefusedVerdictNoStrike /\ answered[s] # "none"
+                                         \/ ReviewerLossNoStrike /\ sessGone[s] /\ WaitActive(s)
                                       THEN @ ELSE @ + 1]
                    /\ answered' = [answered EXCEPT ![s] = "none"]
                    /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
@@ -923,6 +953,38 @@ WaitExpire(s) == /\ ~suspended
                  /\ UNCHANGED << pressured, memBlind, stage, claim, attempts, cooldown, crit, evidence, now,
                                  nextToken, slotInUse, sessGone, suspended, suspByHeuristic, working, failures, answered, rounds, requeuedAt >>
 
+\* --- the 2026-12-30 machinery: the phantom reap (IC-PW) -------------------
+
+\* THE PHANTOM REAP (pkg/board/phantom_reap.go): a LIVE (unlapsed) claim
+\* whose holder session no longer resolves (sessGone - the session the
+\* #1966 retainer deleted, or a refresh-killed ghost) is reaped; the row
+\* stays in_progress and re-enters the pool through Reclaim. It skips a
+\* frozen workspace and a parked row (pending_input). A dead session is
+\* reaped whether or not it waits (nobody can finish the claim). The reap
+\* is a #1813 strike - EXCEPT, with the fix (PhantomLossNoStrike), when the
+\* claim's event-wait was still ACTIVE: released without a strike (reason
+\* session_lost_while_waiting). The reviewer's dead-session reap is
+\* ReviewerReap above, under its own knob. The chain check's twin
+\* (resume_reconcile.go) is pinned by the PG test
+\* TestResumeReconcile_GoneSessionActiveWait_ReleasedWithoutStrike; the
+\* model's Resume is the suspend-edge reap (see its scope note).
+PhantomReap(s) == /\ ~suspended
+                  /\ stage[s] = "in_progress"
+                  /\ ~IsNoClaim(claim[s])
+                  /\ claim[s].role = "implementer"
+                  /\ claim[s].expiry \geq now
+                  /\ sessGone[s]
+                  /\ ~escalated[s]
+                  /\ claim'     = [claim EXCEPT ![s] = NoClaim]
+                  /\ slotInUse' = slotInUse - 1
+                  /\ sessGone'  = [sessGone EXCEPT ![s] = FALSE]
+                  /\ working'   = [working EXCEPT ![s] = FALSE]
+                  /\ waitUntil' = [waitUntil EXCEPT ![s] = 0]
+                  /\ failures'  = [failures EXCEPT ![s] =
+                                       IF PhantomLossNoStrike /\ WaitActive(s) THEN @ ELSE @ + 1]
+                  /\ UNCHANGED << pressured, memBlind, stage, attempts, cooldown, crit, evidence, now,
+                                  nextToken, suspended, suspByHeuristic, escalated, answered, rounds, requeuedAt >>
+
 \* The owner answers the question (keep going): the flag clears, the
 \* claim untouched - the row re-enters the ladder at its next lapse.
 OwnerResolve(s) == /\ escalated[s]
@@ -949,6 +1011,7 @@ Next == \/ EngineClaim
         \/ \E s \in Story : Wedge(s)
         \/ \E s \in Story : ReviewerReap(s)
         \/ \E s \in Story : EventFires(s) \/ StuckTurn(s) \/ WaitExpire(s) \/ OwnerResolve(s)
+        \/ \E s \in Story : PhantomReap(s)
         \/ Tick
         \/ RefreshKill
         \/ SuspendIdle
@@ -1242,6 +1305,21 @@ RequeuePriority ==
 \* reviewer for a strike reddens this (born-red NEG_RefusedVerdictStrike).
 RefusedVerdictNeverCostsAStrike ==
     [][ \A s \in Story : answered[s] # "none" => failures'[s] \leq failures[s] ]_vars
+
+\* --- the 2026-12-30 invariants (the phantom-reap-of-a-waiter class, IC-PW) -
+
+\* IC-PW1 (the incident): a reap of a claim whose event-wait is ACTIVE
+\* never costs the story a strike - the dead-session reaps release it
+\* (nobody can finish it) without billing the loss of a session that
+\* idled by design. Charging the implementer phantom reap reddens this
+\* (born-red NEG_PhantomReapStrikesEventWaiter: claim, declare, the
+\* session gone, the reap strikes); charging the reviewer's dead-session
+\* reap reddens it too (born-red NEG_ReviewerReapStrikesEventWaiter: the
+\* incident's reviewer on CI).
+\* (The quantifier sits INSIDE the box so TLC names the property in a
+\* counterexample - the negatives lane matches the violation by name.)
+NoStrikeForReapWhileWaitingOnEvent ==
+    [][ \A s \in Story : WaitActive(s) => failures'[s] \leq failures[s] ]_vars
 
 -----------------------------------------------------------------------------
 
