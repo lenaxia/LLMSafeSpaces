@@ -675,6 +675,9 @@ func (a piAdmitter) admitAcceptedPastSettle(admitCtx context.Context, sessionID,
 	id := ""
 	if msgs, err := a.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID); err == nil {
 		id = piMatchAdmittedEntry(msgs, a.seam.deliveries, sessionID, messageID, text, since)
+	} else if a.seam.log != nil {
+		a.seam.log.Warn("sessionstate: pi admit — session file read failed; admitting the accepted prompt without a correlation id",
+			zap.String("session", sessionID), zap.String("message", messageID), zap.Error(err))
 	}
 	if a.seam.log != nil {
 		a.seam.log.Info("sessionstate: pi admit — prompt accepted, the turn outlived the admission deadline; admitted (the turn stays tracked and stoppable)",

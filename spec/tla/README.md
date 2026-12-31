@@ -790,6 +790,24 @@ Pins: `pkg/agent/pi/abort_requeue_test.go`,
 `cmd/workspace-agentd/pi_abort_requeue_test.go`, `pi_queue_hold_test.go`,
 `sessionstate/held_admission_test.go`, `queued_window_suite_test.go`.
 
+### Scope note: settle expiry after a started prompt (tsk-rested-sodium-pricks, PR #2776, 2026-12-31)
+
+When the admission's settle wait outlives the Admit deadline after pi answered
+`started` (or a deduped repeat of a started forward), the agentd row now
+reaches **ADMITTED**, not FAILED: pi has persisted the user entry, so the
+prompt is delivered. This conforms the code to the model's existing
+abstraction (queued until the boundary lands it, then delivered; no third
+state); no invariant changes.
+
+Out of the model's scope, pinned by tests:
+
+- the correlation-id read from the session file, on its own budget;
+- an attempt+1 re-arm deduping onto the admitted row (`admittedAnywhere`);
+- Stop reaching the live turn once the admission lock is released.
+
+Pin: `cmd/workspace-agentd/admit_outlives_deadline_pi_test.go`
+(`TestPiAdmitOutlivingAdmissionDeadlineIsDeliveredAndSupervised`).
+
 ### The four findings the checker forced out
 
 1. **The retry-starvation theorem (the model proved it before the fix):**
