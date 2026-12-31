@@ -25,6 +25,12 @@ None.
 - `go test -run 'TestStartAuthorityLoops|TestAuthorityLoop|TestProductionAuthorityLoopStarters|TestStartupInventory' ./cmd/workspace-agentd/`: ok.
 - Red demo: I swapped each of the five production starters (reseed, watchdog, publisher, zombie sweeper, zombie gate) for a no-op in turn. Each swap made `TestAuthorityLoopsCallSitesPinned` fail. Deleting the sidecar `startAuthorityLoops` call also made it fail.
 
+## Post-merge fix (review r2, 2026-12-30)
+Merging origin/main brought in `topology_loop_parity_test.go` (#2688 guard). Its red demo looked up `sidecarAuthorityLoopStarters`, which this PR deletes. Its walker did not descend into `startAuthorityLoops` either, so `TestTopologyLoopParity` was red too: stale exceptions for the publisher and the zombie sweeper, and a reseed asymmetry. Test-only fix:
+- The walker expands `startAuthorityLoops`. It resolves the topology argument (`topologySingleContainer`, or `sidecarTopology(piWorkspace)` for the leg being built), drops the `authorityLoopTable` rows whose `skip` names that topology, and walks each row's `start` with `s` bound to `productionAuthorityLoopStarters`. If it cannot resolve a shape, the walk fails instead of under-counting.
+- The red demo now targets the new table with two mutations: publisher swapped out of `productionAuthorityLoopStarters`, and the pre-#2688 shape (a `topologySidecarOpencode` skip on the publisher row). In both, the walk flags `startBoardPresencePublisher` missing from sidecar-opencode.
+- Born-red check: adding that skip to `authority_loops.go` itself turned `TestTopologyLoopParity` red. I reverted it. No production change.
+
 ## Next Steps
 The three GAP follow-up stories above.
 
@@ -36,5 +42,6 @@ The three GAP follow-up stories above.
 - `cmd/workspace-agentd/sidecar_mode.go`
 - `cmd/workspace-agentd/sidecar_eventbus.go`
 - `cmd/workspace-agentd/sidecar_presence_publisher_test.go` (deleted)
+- `cmd/workspace-agentd/topology_loop_parity_test.go` (walker expands the shared table; red demo re-targeted)
 - `CHANGELOG.md`
 - `worklogs/NNNN_2026-12-29_shared-authority-loops.md`
