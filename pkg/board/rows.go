@@ -907,9 +907,31 @@ type PressureSample struct {
 	// recovering band, and the reason text names this mark. Zero on
 	// pre-2026-12-27 reporters (the text then names the band without
 	// a number — never a fabricated one).
-	MemReopenBytes uint64    `json:"mem_reopen_bytes,omitempty"`
-	At             time.Time `json:"at"`
+	MemReopenBytes uint64 `json:"mem_reopen_bytes,omitempty"`
+	// MemSourceUnavailable is the reporter's FAIL-LOUD state (2026-12-28
+	// sidecar cgroup fix): agentd could not read the workspace's memory
+	// (sidecar: the supervisor's control socket did not answer cgroup
+	// metrics; single-container: no cgroup v2 and no /proc/meminfo). The
+	// engine treats it CONSERVATIVELY — admission defers exactly as below
+	// the floor (sampleAdmissionVerdict), never "no pressure": a blind
+	// reporter must not admit unbounded spawns (the TLA+ model's
+	// NoMintWhileMemoryBlind; NEG_BlindSourceAdmits). The reporter also
+	// sets SpawnDefer, so an engine predating the field defers too.
+	MemSourceUnavailable bool `json:"mem_source_unavailable,omitempty"`
+	// MemSource / MemSourceReason name the reporter's memory source
+	// (local_cgroup | control_socket) and, while unavailable, why.
+	MemSource       string    `json:"mem_source,omitempty"`
+	MemSourceReason string    `json:"mem_source_reason,omitempty"`
+	At              time.Time `json:"at"`
 }
+
+// MemoryBlind reports the fail-loud state (the reporter cannot see the
+// workspace's memory) — a deferral, never an open guard.
+func (p PressureSample) MemoryBlind() bool { return p.MemSourceUnavailable }
+
+// MemoryDeferred is the memory guard's admission verdict: below the
+// floor (SpawnDefer) OR blind (MemSourceUnavailable).
+func (p PressureSample) MemoryDeferred() bool { return p.SpawnDefer || p.MemSourceUnavailable }
 
 // Pressured reports whether the sample trips any dimension.
 func (p PressureSample) Pressured() bool { return p.CPU || p.Memory || p.Disk }
@@ -947,6 +969,17 @@ func (p PressureSample) Summary() string {
 // 2.4 GiB" read as a contradiction for 17 minutes. The recovering band
 // now names the mark admission reopens above.
 func (p PressureSample) SpawnAdmissionReason() string {
+	if p.MemSourceUnavailable {
+		src := p.MemSource
+		if src == "" {
+			src = "unknown source"
+		}
+		r := "memory guard: memory source unavailable (" + src
+		if p.MemSourceReason != "" {
+			r += ": " + p.MemSourceReason
+		}
+		return r + ") — admission deferred conservatively until the reporter can read the workspace's memory (a blind reporter is never read as no pressure)"
+	}
 	if !p.SpawnDefer {
 		return ""
 	}
@@ -965,7 +998,7 @@ func (p PressureSample) SpawnAdmissionReason() string {
 // SpawnRecovering reports the guard's recovering band: deferring while
 // available is already at/above the floor (the hysteresis hold).
 func (p PressureSample) SpawnRecovering() bool {
-	return p.SpawnDefer && p.MemFloorBytes > 0 && p.MemAvailBytes >= p.MemFloorBytes
+	return p.SpawnDefer && !p.MemSourceUnavailable && p.MemFloorBytes > 0 && p.MemAvailBytes >= p.MemFloorBytes
 }
 
 // humanBytes renders a byte count at GiB/MiB/KiB scale for the guard's
