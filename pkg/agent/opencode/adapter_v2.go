@@ -7,12 +7,8 @@ package opencode
 // Adapter's generation-dispatched V2 arms (the 0.44.34 port lane,
 // story 2).
 //
-// V2 is the delivery path that persists to the V2 store
-// (GET /api/session/:id/message) and uses session.next.* SSE events.
-// On opencode 1.18.15, the V2 session runner does NOT include MCP
-// tools in the model's function definitions — use AdapterV1 for
-// MCP-tooled delivery. This adapter exists for V2-native consumers
-// (the outbox terminus path when V2 delivery is explicitly enabled).
+// V2 is the store at GET /api/session/:id/message, with the
+// session.next.* SSE events.
 //
 // The shared Adapter's five interactive verbs (create, by-ID resolve,
 // list, history, sync send) now DISPATCH by the resolved client's

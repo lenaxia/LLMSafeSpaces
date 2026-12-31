@@ -32,9 +32,7 @@ func Register() {
 // byte-identical to the wrapper's wire (LEG 3), so 1.x pins are
 // unchanged.
 //
-// AdapterV1/AdapterV2 remain for callers that genuinely know their
-// store a priori; the registry is not one (the pin gate's registry
-// row pins this — pin_gate_test.go).
+// The pin gate's registry row pins this (pin_gate_test.go).
 func RegisterAdapter() {
 	agent.RegisterAdapter(agent.AgentTypeOpenCode, func(deps agent.AdapterFactoryDeps) (agent.Adapter, error) {
 		return NewAdapter(

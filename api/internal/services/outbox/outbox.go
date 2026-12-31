@@ -293,17 +293,17 @@ func (s *Service) SetOnDelivered(h DeliveredHook) { s.onDelivered = h }
 // SetOnStaged wires the picked-up-for-delivery hook. Call before Run.
 func (s *Service) SetOnStaged(h StagedHook) { s.onStaged = h }
 
-// lastErrUnverifiable marks entries parked after MaxVerifyAttempts of
-// inconclusive verification while the agent was unreachable — the
-// suspend/resume casualty class. SweepWorkspaceUnverifiable re-arms
-// exactly these.
+// lastErrUnverifiable marks entries the retired transcript verifier
+// parked as unverifiable while the agent was unreachable (no new ones
+// are minted). SweepWorkspaceUnverifiable re-arms exactly these.
 const lastErrUnverifiable = "delivery unverifiable: agent unreachable"
 
 // SweepWorkspaceUnverifiable re-arms parked unverifiable error entries
 // for one workspace's sessions: StatusError → StatusVerifying with a
-// fresh verify window (VerifyAttempts reset, due immediately). The
-// verify-first path (#987) then either confirms delivery (entry removed,
-// no duplicate send) or resumes bounded verification. Entries parked for
+// fresh window (VerifyAttempts reset, due immediately). The verifying
+// pass then returns each to pending with its attempt counted, and the
+// ledger deliverer resolves that attempt's row before any re-POST, so an
+// admitted delivery completes instead of re-sending. Entries parked for
 // any other reason stay parked. Returns the number of re-armed entries.
 //
 // Called on the Active phase transition (proxy onPhaseChange): a resume

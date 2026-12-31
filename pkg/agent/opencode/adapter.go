@@ -73,11 +73,6 @@ type Adapter struct {
 	port    int
 	differ  *filediff.Producer // nil on the API side; set by agentd-side construction
 	runtime *OpenCodeAgent     // delegates Type/ValidateCredentials/FormatProviderConfig
-	// verifyOnce lazily builds the dedicated delivery-verify HTTP
-	// client (#1119 follow-up 2): fresh connections per request and
-	// hard per-request bounds, immune to shared-pool wedges.
-	verifyOnce    sync.Once
-	verifyHTTPCli *http.Client
 	// capsCache holds positive capability classifications per workspace
 	// endpoint (see capabilities.go). sync.Map: written once per
 	// workspace endpoint, read on every model-ref send.

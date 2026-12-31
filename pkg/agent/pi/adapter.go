@@ -832,7 +832,7 @@ func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID
 // the fleet was hottest (b7 busy-samples.log: the 503 gate flapping
 // across the idle window). The file IS the store (scoping §1.4): this
 // read never spawns, never attaches, never evicts — it answers from
-// bytes on the PVC like CountMessages and VerifyDelivery already do,
+// bytes on the PVC like CountMessages already does,
 // through the same active-branch translation the live path uses
 // (file-derived and RPC-derived history agree by construction).
 func (a *Adapter) GetHistoryFromFile(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {

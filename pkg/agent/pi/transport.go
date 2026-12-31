@@ -73,7 +73,7 @@ type Transport interface {
 	ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error)
 
 	// OpenSessionFile opens one persisted .jsonl for reading. This is
-	// the VerifyDelivery / CountMessages / title-scan path and works
+	// the CountMessages / title-scan path and works
 	// while pi is down. An absent session file surfaces an error
 	// wrapping agent.ErrSessionNotFound.
 	OpenSessionFile(ctx context.Context, userID, workspaceID, sessionID string) (io.ReadCloser, error)

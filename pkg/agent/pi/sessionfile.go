@@ -6,8 +6,8 @@ package pi
 // sessionfile.go — the persisted-JSONL layer. pi's session store IS
 // the .jsonl file ("Sessions can be removed by deleting their .jsonl
 // files", session-format.md; the format is documented with a parsing
-// example), so VerifyDelivery (#987/#1119) and CountMessages (#1481)
-// answer by scanning the file — which works while pi is down, the
+// example), so CountMessages (#1481) and ListSessions answer by
+// scanning the file — which works while pi is down, the
 // property the acceptance criteria pin.
 //
 // Every scan is streaming (json.Decoder over the reader — no full-file
@@ -52,7 +52,7 @@ type sessionFileSummary struct {
 }
 
 // scanSessionFile streams one .jsonl into a summary. r is consumed to
-// EOF (the VerifyDelivery absence proof needs the whole file).
+// EOF (counts and the active branch need the whole file).
 func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 	sum := &sessionFileSummary{}
 	br := bufio.NewReaderSize(r, 64*1024)
