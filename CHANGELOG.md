@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Board, a reviewer's fail verdict re-queues the story to backlog**
+  (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
+  story in_review → in_progress with a fresh implementer claim, and #2720 made
+  that claim exempt from the slot gate, so a project could run over its
+  `worker_slots`. Now:
+  - the fail verdict ends the reviewer's claim and moves the story to backlog.
+    Nothing is minted, so #2720's slot-gate exemption and board_health's
+    `verdict_bounces` column are removed. A refused verdict still costs no
+    strike, and the verdict response still says why it was refused;
+  - dispatch picks re-queued stories ahead of never-started stories in the
+    same project, first-in first-out (`requeued_at`, an ordering key in the
+    candidate query, not a priority field). Fair share between projects is
+    unchanged, and the claim passes every normal gate;
+  - the next claim resumes the previous implementer's session when it is
+    still alive; otherwise it spawns a fresh worker. It never waits for that
+    session. The latest fail findings lead the worker's turn and charter;
+  - a requeue is not a failure (`failure_count` unchanged) and the next claim
+    uses no attempt. A per-story review-round cap (`board.reviewRoundCap`,
+    default 5) ends the loop: the round that reaches it fails the story for a
+    human ("review-round cap reached"). `rearm` resets the count;
+  - if the implementer's turn is still running when the fail verdict lands,
+    it gets the pause-mode abort and a HALT before the story moves;
+  - RC2's closed-unmerged drift re-entry re-queues the same way, and the
+    dead-implementer fallback is gone (a fresh spawn is the normal path);
+  - migration `000074_board_fail_requeue` adds `tasks.requeued_at` and
+    `tasks.review_rounds`;
+  - design 0082 drops the bounce and the drift re-entry from the continuation
+    class (§13.7); TLA+: SprintBoard's fail transition is in_review → backlog
+    (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
+    neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
+
 ### Fixed
 
 - **A worker that had just answered its lease nudge was reaped as a stale

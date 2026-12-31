@@ -202,3 +202,37 @@ func (s *BoardSuite) TestPin_ClaimReaped_TypedAnswer() {
 	require.NotEqual(s.T(), board.GuardClaimReaped, g.Code, "an unrelated token is not a reaped claim: %s", g.Detail)
 	require.False(s.T(), strings.Contains(g.Detail, "reaped at"))
 }
+
+// TestPin_ClaimReaped_NotForVerdictRequeue — the #2730 fail-verdict re-queue
+// ends claims without a platform reap (it stamps no token fingerprint): the
+// implementer's and the reviewer's stale tokens keep the ordinary refusal
+// classes, never claim_reaped.
+func (s *BoardSuite) TestPin_ClaimReaped_NotForVerdictRequeue() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 1)
+	e := s.seedEpic(p, board.EpicActive)
+	r := s.newRequeueRig(s.cfg)
+	s.setStagePersonas(r.svc, p, map[string]board.PersonaConfig{"in_review": reviewerCfg()})
+	a := s.seedTask(e, "requeued-by-verdict", nil, false)
+
+	c := r.claimNext(s, ws)
+	s.Require().Equal(a.ID, c.TaskID)
+	_, err := r.svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", a.ShortID,
+		board.StageInReview, "https://evidence.example/"+a.ShortID, "")
+	s.Require().NoError(err)
+	tok, _ := s.claimPersona(a.ID)
+	s.Require().NotNil(tok)
+	v := s.failWith(r, a, *tok, "pkg/x.go:1 finding")
+	s.Require().Equal(board.StageBacklog, v.Transition)
+
+	for who, actor := range map[string]board.Actor{
+		"implementer": s.agent(c.Assignee, c.ClaimToken),
+		"reviewer":    s.agent("reviewer", *tok),
+	} {
+		_, err := r.svc.MoveStage(ctx, actor, "", a.ShortID, board.StageInReview, "https://evidence.example/stale", "")
+		var g *board.GuardError
+		s.Require().True(errors.As(err, &g), "%s: a guard error, got %v", who, err)
+		s.Require().NotEqual(board.GuardClaimReaped, g.Code, "%s: a verdict re-queue is not a reap: %s", who, g.Detail)
+	}
+}
