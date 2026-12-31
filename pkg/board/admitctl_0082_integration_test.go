@@ -794,9 +794,10 @@ func projectSlotsRow(h *board.Health, projectID string) *board.HealthProjectSlot
 }
 
 // The flat health shape (review round 2): under flat the slot gate reads
-// admitted_in_use − verdict_bounces ≤ worker_slots, with M7's overshoot
-// reported beside it as continuation_in_use. A fail-verdict bounce at a
-// full project (main's slot-gate-exempt mint) keeps the gate healthy; a
+// admitted_in_use ≤ worker_slots, with M7's overshoot reported beside it
+// as continuation_in_use. A fail verdict at a full project re-queues the
+// story to backlog (#2730: no mint, no exemption) and the gate stays
+// healthy; a
 // coupling resume above the dial is reported, not flagged; a second
 // gated claim written past the gate fires the typed violation carrying
 // admitted_in_use; under legacy the class fields are omitted. Red under
@@ -806,7 +807,7 @@ func (s *BoardSuite) TestAdmit0082_FlatSlotGateHealth() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
 
-	// (a) A fail-verdict bounce at a full project.
+	// (a) A fail verdict at a full project re-queues to backlog.
 	pb := s.seedProject(ws, 1)
 	eb := s.seedEpic(pb, board.EpicActive)
 	s.wideQuantum(eb)
@@ -822,7 +823,8 @@ func (s *BoardSuite) TestAdmit0082_FlatSlotGateHealth() {
 		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0"}},
 	}, "")
 	s.Require().NoError(err)
-	s.Require().True(v.Applied, "the verdict bounce keeps main's slot-gate exemption under flat")
+	s.Require().True(v.Applied, "the fail verdict applies at a full project")
+	s.Require().Equal(board.StageBacklog, s.rawTask(x.ID).Stage, "the fail verdict re-queues to backlog (#2730)")
 
 	// (b) A coupling resume above the dial (M7).
 	pc := s.seedProject(ws, 1)
@@ -844,12 +846,11 @@ func (s *BoardSuite) TestAdmit0082_FlatSlotGateHealth() {
 
 	h, err := s.svc.BoardHealth(ctx, testUser)
 	s.Require().NoError(err)
-	s.True(h.SlotGate.OK, "a verdict bounce and an M7 overshoot are not violations under flat: %+v", h.SlotGate.Violations)
+	s.True(h.SlotGate.OK, "a re-queued fail verdict and an M7 overshoot are not violations under flat: %+v", h.SlotGate.Violations)
 	rb := projectSlotsRow(h, pb.ID)
 	s.Require().NotNil(rb)
-	s.Equal(2, rb.InUse)
-	s.Equal(2, rb.AdmittedInUse, "the bounce mints an admitted claim")
-	s.Equal(1, rb.VerdictBounces, "the subtraction term")
+	s.Equal(1, rb.InUse, "the re-queue minted nothing")
+	s.Equal(1, rb.AdmittedInUse)
 	s.Equal(0, rb.ContinuationInUse)
 	rc := projectSlotsRow(h, pc.ID)
 	s.Require().NotNil(rc)

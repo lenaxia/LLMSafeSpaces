@@ -106,7 +106,7 @@ func (s *Service) flatAdmission(ctx context.Context) bool {
 
 // --- Seat classes ------------------------------------------------------------
 
-// The claim_admission classes (migration 000074; NULL reads as admitted).
+// The claim_admission classes (migration 000077; NULL reads as admitted).
 const (
 	ClaimAdmitted     = "admitted"
 	ClaimContinuation = "continuation"
@@ -1124,7 +1124,7 @@ func (s *Service) driveOwnerStep(ctx context.Context, owner, restrictWS string, 
 		return driveStep{}, err
 	}
 	s.afterEviction(ctx, r.evicted)
-	s.spawnAfter(ctx, r.claim)
+	s.dispatchClaim(ctx, r.claim, r.claim.Assignee)
 	r.claim.Task = s.mustTask(ctx, r.claim.TaskID)
 	return driveStep{status: "granted", claim: r.claim}, nil
 }

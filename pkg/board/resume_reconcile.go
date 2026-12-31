@@ -53,29 +53,95 @@ import (
 //	           - a FRESH presence row in a WORKING state
 //	             (mid_turn/suspended_ask — a turn attestation IS a live
 //	             process; the #2100 ruling), OR
+//	           - THE SAME-GENERATION LEG: a non-dead presence row for
+//	             the session published under the harness generation
+//	             (one run of the supervised opencode/pi child) that is
+//	             STILL the workspace's live channel generation (fresh
+//	             channel beat), where that generation started at or
+//	             before the claim mint (the child that hosted the claim
+//	             has not been restarted since — migration 000076), OR
 //	           - membership in the workspace's LIVE session set
 //	             (SessionLiveSource — the pod's own process registry:
 //	             the wsstate ACTIVE set, admission + TTL + the
-//	         boot-epoch converge pass, so a refresh-killed session's
+//	             boot-epoch converge pass, so a refresh-killed session's
 //	             stale entry is cleared by evidence, not by hope).
 //
 // Session-index EXISTENCE is deliberately NOT evidence: that is the
 // exact vouch the incident defeated (the charter's "not session-
-// existence alone"). Fresh idle/unknown presence beats are likewise NOT
-// evidence: the boot reseed publishes unknown/idle beats for every
-// historical session from the SAME live agentd, so a fresh non-working
-// row attests the POD, never the SESSION. An ARMED sentinel (nudge_id
+// existence alone"). A fresh idle/unknown presence row ON ITS OWN is
+// likewise NOT evidence: the boot reseed publishes unknown/idle rows for
+// every historical session from the SAME live agentd, so a non-working
+// row alone attests the POD, never the SESSION. The same-generation leg
+// is what makes a non-working row evidence: it is honored only when the
+// harness child has NOT restarted since the claim, so a reseed's rows
+// (stamped with a generation that postdates the mint) never qualify. An ARMED sentinel (nudge_id
 // set) is skipped — the ladder owns that episode (no second writer on a
 // row the quiet arms are actively converging). A frozen workspace is
 // skipped — the freeze owns it (the phantom reap's own posture).
 //
+// THE LIVENESS SOURCE FOR AGENTD-SPAWNED BOARD WORKERS
+// (tsk-olive-drifter-verifies, found root-causing the 0.44.81 reaps):
+// wsstate ACTIVE admission happens only on the USER proxy path
+// (api/internal/handlers/proxy_connections.go checkAndAddActiveSession),
+// so a board worker agentd spawned is never in LiveSessions once its
+// turn is idle — in either agentd mode (main and sidecar). The wsstate
+// ACTIVE set is the BUSY/concurrency set: it gates maxSessions turn
+// admission (opencode's SQLite must never run two turns of one session),
+// and the reconcile's present-but-idle clear evicts every session the
+// pod reports idle. Admitting workers on their board API calls
+// (heartbeat/wait/move) was rejected: it would charge idle workers
+// against the user's turn slots, the idle clear would evict them within
+// one reconcile tick anyway, and a worker that stops calling (the very
+// case at issue) would still go dark. The chosen source is the
+// same-generation leg above, which needs no admission at all:
+//
+//	evidence(claim) = the session's presence row (state <> dead) carries
+//	  the harness generation of the workspace's CURRENT channel beat
+//	  (fresh within PresenceChannelStaleAfter), and that generation's
+//	  start (rendered in the store's clock: write time minus the
+//	  reported generation age) is at or before the claim mint
+//	  (last_progress_at — set only by mints).
+//
+// WHY THE HARNESS GENERATION, NOT THE AGENTD PROCESS (review r1): the
+// worker's turn runs in the supervised child, and the boundary that
+// kills it is the child's. An opencode respawn or a workspace-container
+// restart inside one agentd process fires Reseed(GenerationChange),
+// which re-publishes fresh non-dead rows for every historical session —
+// keyed on the agentd process, those rows would vouch the killed
+// workers' claims forever. Conversely a sidecar-only agentd restart
+// leaves the child (and its workers) running; keyed on the agentd
+// process it would false-reap them. The generation is therefore minted
+// where the child is observed: single-container mode mints a fresh id
+// on every child start (managedProcess.onChildStarted); sidecar mode
+// derives it from the supervisor's status (supervisor boot id, child
+// PID, restart epoch, child start time), so a restarted sidecar
+// re-derives the SAME generation and start instant for the same child.
+// Until a generation is observed the publisher sends none (no evidence).
+//
+// So an idle-but-alive worker with no declared wait (a turn that forgot
+// board_wait, a long pause) holds its claim for as long as the child
+// that hosted the claim keeps running — the quiet-wake ladder owns
+// waking it — while a refresh-killed worker still converges: the new
+// generation starts after the mint, so every row it re-publishes (the
+// reseed) is not evidence, and the mint-age grace reaps it as before. A
+// publisher without the fields writes NULLs, which are no evidence (the
+// pre-fix behavior). A session DELETED in the same generation keeps its
+// last row; the phantom reap (which runs first and keys on the
+// session's death mark) owns that claim. THE HOLD'S BOUND: unlike the
+// event-wait hold there is no max-wait clock — the hold lasts exactly as
+// long as the evidence (the child keeps running and the channel keeps
+// beating); the lease TTL and the quiet-wake ladder own the episode
+// meanwhile (spec/tla/README.md's scope note).
+//
 // WHAT THIS ARM IS NOT: it is not the wake machinery. A session that is
-// LIVE (in the set) but idle between turns is the quiet-wake's
-// constituency — its claim is NEVER reaped here; the chain holds (the
-// session can continue the claim). The known fault window is the
-// SessionLiveSource's own TTL: a live-but-idle session past the ACTIVE
-// set's recovery window with no working presence and no armed sentinel
-// has no live evidence and converges here — depose-or-lapse with the
+// LIVE (in the set, or vouched by the same-generation leg) but idle between
+// turns is the quiet-wake's constituency — its claim is NEVER reaped
+// here; the chain holds (the session can continue the claim). The
+// remaining fault window is a live-but-idle session with NO
+// same-generation evidence (the presence publisher off, an agentd image
+// that predates the generation fields, a dark channel) past the ACTIVE set's recovery
+// window with no working presence and no armed sentinel: it has no live
+// evidence and converges here — depose-or-lapse with the
 // work preserved on the workspace (the deliverable rides the tree; the
 // row re-feeds through the ordinary machinery). That is the honest
 // no-live-evidence posture, the same one the live-vs-restored read-edge
@@ -191,6 +257,29 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 				                              AND lower(si2.short_id) = lower(t.assignee_session)))
 				  AND sp.state IN ('mid_turn','suspended_ask')
 				  AND sp.published_at > now() - make_interval(secs=>$2::float8)
+			),
+			-- THE SAME-GENERATION LEG (tsk-olive-drifter-verifies): the
+			-- session's row was published under the harness generation (one
+			-- run of the supervised opencode/pi child) that is STILL the
+			-- workspace's live channel generation (fresh beat), and that
+			-- generation started at or before the claim mint — the child
+			-- that hosted the claim is still the running child. Any state
+			-- but dead (an idle row publishes once and then ages; the
+			-- channel beat is the ongoing attestation).
+			EXISTS (
+				SELECT 1 FROM session_presence sp
+				JOIN presence_channels pc ON pc.workspace_id = sp.workspace_id
+				WHERE sp.workspace_id = p.target_workspace_id
+				  AND (sp.session_id = t.assignee_session
+				       OR sp.session_id IN (SELECT si3.session_id FROM session_index si3
+				                            WHERE si3.workspace_id = p.target_workspace_id::text
+				                              AND lower(si3.short_id) = lower(t.assignee_session)))
+				  AND sp.state <> 'dead'
+				  AND sp.harness_generation IS NOT NULL
+				  AND sp.harness_generation = pc.harness_generation
+				  AND pc.harness_generation_started_at IS NOT NULL
+				  AND pc.harness_generation_started_at <= COALESCE(t.last_progress_at, t.stage_entered_at)
+				  AND pc.last_beat_at > now() - make_interval(secs=>$3::float8)
 			)
 		FROM tasks t
 		JOIN projects p ON p.id = t.project_id
@@ -231,22 +320,24 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		                        AND (si.session_id = t.assignee_session
 		                             OR lower(si.short_id) = lower(t.assignee_session))))
 		  AND p.target_workspace_id IS NOT NULL`,
-		grace.Seconds(), fresh)
+		grace.Seconds(), fresh, s.cfg.presenceChannelStaleAfterOrDefault().Seconds())
 	if err != nil {
 		return 0, resumed, err
 	}
 	var candidates []resumeVictim
-	workingPresence := map[string]bool{} // task id → the assignee showed a fresh working-state row
+	// task id → the assignee showed claim-directed presence evidence: a
+	// fresh working-state row OR the same-generation leg.
+	presenceVouched := map[string]bool{}
 	for rows.Next() {
 		var v resumeVictim
-		var working bool
+		var working, sameGen bool
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee,
-			&v.ws, &v.stage, &v.mintAgeSecs, &working); err != nil {
+			&v.ws, &v.stage, &v.mintAgeSecs, &working, &sameGen); err != nil {
 			rows.Close()
 			return 0, resumed, err
 		}
 		candidates = append(candidates, v)
-		workingPresence[v.id] = working
+		presenceVouched[v.id] = working || sameGen
 	}
 	rows.Close()
 
@@ -264,8 +355,8 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		if frozen[v.ws] {
 			continue // the freeze owns the episode (the phantom posture)
 		}
-		if workingPresence[v.id] {
-			continue // claim-directed evidence: a fresh working-state attestation
+		if presenceVouched[v.id] {
+			continue // claim-directed evidence: a working-state attestation or the same-generation leg
 		}
 		live, ok := liveByWS[v.ws]
 		if !ok {
@@ -333,6 +424,16 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
 		}
+		// tsk-thematic-cathedral-squeals: a claim that reaches this write
+		// with wait_on='event' has lost its session (the hold above keeps
+		// every event-waiter whose session still exists). If the wait was
+		// still ACTIVE the holder idled by design: released, no strike.
+		waiting, waitReason, err := eventWaitActiveTx(ctx, tx, v.id, s.cfg.eventWaitMaxOrDefault())
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		noStrike := answered || waiting
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
@@ -351,7 +452,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			                        AND si.deleted_at IS NULL
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -362,18 +463,25 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		}
 		failuresAfter := v.failures + 1
 		reason := reclaimReasonFor(answered, ReclaimReasonStaleLease)
-		if answered {
+		if waiting && !answered {
+			reason = ReclaimReasonSessionLostWhileWaiting
+		}
+		if noStrike {
 			failuresAfter = v.failures
 		}
+		payload := map[string]any{"task_id": v.id, "stage": v.stage,
+			"reason":              reason,
+			"assignee":            v.assignee,
+			"mint_age_seconds":    int64(v.mintAge().Seconds()),
+			"failure_count":       failuresAfter,
+			"verdict_answered":    answered,
+			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
+		if waiting {
+			payload["waiting_on"] = waitReason
+			payload["detail"] = sessionLostWhileWaitingReason(waitReason)
+		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:resume:"+v.id+":"+v.episode,
-			"reclaim", "task", v.id, sys,
-			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":              reason,
-				"assignee":            v.assignee,
-				"mint_age_seconds":    int64(v.mintAge().Seconds()),
-				"failure_count":       failuresAfter,
-				"verdict_answered":    answered,
-				"last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
+			"reclaim", "task", v.id, sys, payload)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -388,6 +496,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		staleLeaseReaps.Inc()
 		if answered {
 			verdictAnsweredReleases.Inc()
+		}
+		if waiting && !answered {
+			slog.WarnContext(ctx, "board: stale lease released without a strike — "+sessionLostWhileWaitingReason(waitReason),
+				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
+				"workspace_id", v.ws, "assignee", v.assignee, "failure_count", failuresAfter)
+			applied++
+			wsReaped[v.ws]++
+			continue
 		}
 		slog.WarnContext(ctx, "board: stale lease reaped — the lease→session→claim-token chain is broken (the owning session shows no live-process evidence; the dispatch re-feeds)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,

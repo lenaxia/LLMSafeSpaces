@@ -1296,7 +1296,6 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	rows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
 		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
 		FROM projects p WHERE p.user_id = $1 AND p.status = 'active'
@@ -1308,7 +1307,7 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	for rows.Next() {
 		var ps HealthProjectSlots
 		var admitted int
-		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &ps.VerdictBounces, &admitted); err != nil {
+		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &admitted); err != nil {
 			return err
 		}
 		ps.setAdmissionClasses(s.flatAdmission(ctx), admitted)
@@ -1506,7 +1505,6 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	srows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+verdictBounceClaimWhere+`),
 		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
 		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
 		FROM projects p WHERE p.target_workspace_id = $1::uuid AND p.status = 'active'
@@ -1517,7 +1515,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	for srows.Next() {
 		var ps HealthProjectSlots
 		var admitted int
-		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &ps.VerdictBounces, &admitted); err != nil {
+		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &admitted); err != nil {
 			srows.Close()
 			return nil, err
 		}

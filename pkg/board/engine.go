@@ -72,16 +72,24 @@ const eligibleProjectsSQL = `
 // candidateSQL picks the ready-set winner in the locked project.
 //
 // CLAIM ORDER LIVES HERE — THE ONE PLACE (#1747 final ruling): claim
-// order is deterministic FIFO (creation order) over the ready set, the
-// ONLY ordering rule. No priority field, no position field, no ordering
-// tool exists; a future ordering lever changes this ORDER BY alone. The
-// DRR predicates (deficit < quantum; the project's min-vft selection
-// above) are engine-internal EPIC fairness, not an ordering lever.
+// order is deterministic FIFO over the ready set. No priority field, no
+// position field, no ordering tool exists; a future ordering lever
+// changes this ORDER BY alone. The one refinement (owner decision
+// 2026-12-30, tsk-torrid-pulley-types — requeue.go): a story a fail
+// verdict (or RC2's closed-unmerged re-entry) RE-QUEUED sorts ahead of
+// never-started backlog, FIFO among the re-queued by requeued_at. It is
+// an ordering KEY inside this one project's candidate selection, set
+// only by the engine, never a priority field (#1747 / design 0082 Q7
+// stand); cross-project fairness (eligibleProjectsSQL above) is
+// unchanged, and the per-story review-round cap bounds how often a story
+// can re-enter, so never-started stories cannot starve. The DRR
+// predicates (deficit < quantum; the project's min-vft selection above)
+// are engine-internal EPIC fairness, not an ordering lever.
 // Paused rows (task-level) never qualify; the epic must be active and
 // the project unpaused. kind='story' only (§7): wrap-up rows are
 // engine-driven claims, NEVER served to worker spawns.
 const candidateSQL = `
-	SELECT t.id, t.attempts FROM tasks t
+	SELECT t.id, t.attempts, t.requeued_at IS NOT NULL, COALESCE(t.implementer_session, '') FROM tasks t
 	JOIN epics e ON e.id = t.epic_id AND e.status = 'active'
 	WHERE t.project_id = $1::uuid
 	  AND t.kind = 'story'
@@ -89,8 +97,36 @@ const candidateSQL = `
 	  AND NOT t.pending_input
 	  AND (t.cooldown_until IS NULL OR t.cooldown_until < now())
 	  AND e.deficit < e.quantum
-	ORDER BY t.created_at ASC, t.id ASC
+	ORDER BY (t.requeued_at IS NULL), COALESCE(t.requeued_at, t.created_at) ASC, t.id ASC
 	LIMIT 1 FOR UPDATE OF t SKIP LOCKED`
+
+// claimMintSQL is the story-claim grant both mint sites (claimOnce,
+// TaskStart) run. attempts has exactly ONE increment site on the claim
+// path: here — and a RE-QUEUED row's claim consumes none (requeue.go: a
+// review round is attempts-neutral, claim_incremented_attempts=false, the
+// review-round cap bounds the loop). $3 is the implementer-affinity
+// identity (NULL = a fresh spawn stamps the assignee): the affinity claim
+// is stamped IN the mint, never a token-less in_progress row (the bounce
+// discipline). requeued_at clears with the mint.
+const claimMintSQL = `
+		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
+			claim_token=gen_random_uuid(), assignee_session=$3, implementer_session=NULL, claim_persona=NULL,
+			claim_admission='admitted', admission_queued_at=NULL,
+			lease_expires_at=now()+make_interval(secs=>$2::float8),
+			last_progress_at=now(), attempts=t.attempts + CASE WHEN t.requeued_at IS NULL THEN 1 ELSE 0 END,
+			claim_incremented_attempts=(t.requeued_at IS NULL),
+			requeued_at=NULL,
+			-- the claim mint RESETS the lease-episode slots: a prior
+			-- episode's nudge/heartbeat evidence must never inherit into
+			-- the fresh claim (the review's stale-slot finding). The
+			-- typed wait clears with the mint too (migration 000060:
+			-- every mint clears wait_on/wait_reason — episode state).
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
+			wait_on=NULL, wait_reason=NULL
+		WHERE t.id=$1 AND t.stage='backlog'
+		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
+		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
+		          t.lease_expires_at, t.attempts, t.review_rounds`
 
 // ClaimNext is the dispatch-engine entry (worker surface; engine-internal
 // per ruling R9 — the dispatch path claims-then-spawns). Caller-workspace
@@ -324,7 +360,10 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 
 	// The escalation check mirrors the claim (pre-increment attempts >= N).
-	if cur.Attempts >= s.cfg.AttemptsCap {
+	// A re-queued row's claim consumes no attempt, so it is exempt: its
+	// loop is bounded by the review-round cap (requeue.go).
+	requeued := cur.RequeuedAt != nil
+	if !requeued && cur.Attempts >= s.cfg.AttemptsCap {
 		// Salvage-prefer terminal (§5.2): the manual dispatch's
 		// exhaustion arm rides the SAME shared policy as claimOnce —
 		// probe the seam under the row lock; differing salvage facts
@@ -388,29 +427,16 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		return &Claim{TaskID: t.ID, Escalated: true, Task: et}, nil
 	}
 
+	var affinity string
+	if requeued && s.implementerAffinity(ctx, txQ{tx}, p.TargetWorkspaceID, cur.ImplementerSession) {
+		affinity = cur.ImplementerSession
+	}
 	var c Claim
 	var lease time.Time
-	var attemptsDone int
-	if err := tx.QueryRow(ctx, `
-		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
-			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-			claim_admission='admitted', admission_queued_at=NULL,
-			lease_expires_at=now()+make_interval(secs=>$2::float8),
-			last_progress_at=now(), attempts=attempts+1,
-			claim_incremented_attempts=true,
-			-- the claim mint RESETS the lease-episode slots: a prior
-			-- episode's nudge/heartbeat evidence must never inherit into
-			-- the fresh claim (the review's stale-slot finding). The
-			-- typed wait clears with the mint too (migration 000060:
-			-- every mint clears wait_on/wait_reason — episode state).
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-			wait_on=NULL, wait_reason=NULL
-		WHERE t.id=$1 AND t.stage='backlog'
-		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
-		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
-		          t.lease_expires_at, t.attempts`,
-		t.ID, s.cfg.LeaseDuration.Seconds()).
-		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+	var attemptsDone, roundsDone int
+	if err := tx.QueryRow(ctx, claimMintSQL,
+		t.ID, s.cfg.LeaseDuration.Seconds(), nilIfEmpty(affinity)).
+		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone, &roundsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
 			// finding): a DONE/FAILED row never mints a worker. The
@@ -423,7 +449,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		return nil, err
 	}
 	c.LeaseExpiresAt = lease
-	c.Assignee = "" // stamped at spawn (R9)
+	c.Assignee = affinity // "" = stamped at spawn (R9)
 	if _, err := tx.Exec(ctx, `
 		UPDATE epics SET vft=vft+1, deficit=deficit+1
 		WHERE id=(SELECT epic_id FROM tasks WHERE id=$1)`, t.ID); err != nil {
@@ -435,17 +461,17 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	evtID := requestID
 	if evtID == "" {
-		evtID = engineEventID("task_start", t.ID, attemptsDone)
+		evtID = claimEventID("task_start", t.ID, attemptsDone, roundsDone, requeued)
 	}
 	evt, err := recordEventTx(ctx, tx, p.ID, evtID, "task_start", "task", t.ID,
-		actor, map[string]any{"task_id": t.ID, "attempts": attemptsDone})
+		actor, withClaimNote(map[string]any{"task_id": t.ID, "attempts": attemptsDone}, requeued, affinity))
 	if err != nil {
 		return nil, err
 	}
 	if err := s.commitPublishing(ctx, tx, evt); err != nil {
 		return nil, err
 	}
-	s.spawnAfter(ctx, &c)
+	s.dispatchClaim(ctx, &c, affinity)
 	c.Task = s.mustTask(ctx, t.ID)
 	// #1922 (review round 2, finding 4): the task copy resolves AFTER
 	// the spawn launch, so a sync/fast spawner's stamp is already on the
@@ -457,10 +483,25 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	return &c, nil
 }
 
-// engineEventID builds a deterministic system event id (grant episodes are
-// unique by task+attempts; replays are inert by the (project_id, id) PK).
+// engineEventID builds a deterministic system event id (attempt-consuming
+// grant episodes are unique by task+attempts; a re-queued grant consumes
+// none — claimEventID adds the review round; replays are inert by the
+// (project_id, id) PK).
 func engineEventID(action, taskID string, attempts int) string {
 	return "engine:" + action + ":" + taskID + ":" + itoa(attempts)
+}
+
+// claimEventID is the grant event's id. A re-queued row's claim consumes
+// no attempt (requeue.go), so task+attempts no longer names the episode:
+// it would repeat the id of the claim that set that attempts value and
+// ON CONFLICT DO NOTHING would drop the event. The review round names a
+// re-queued claim's episode instead (each requeue increments it once).
+func claimEventID(action, taskID string, attempts, reviewRounds int, requeued bool) string {
+	id := engineEventID(action, taskID, attempts)
+	if requeued {
+		id += ":r" + itoa(reviewRounds)
+	}
+	return id
 }
 
 // fpClaimPreMint is the claim arbitration's fault seam (the kill-test
@@ -544,9 +585,10 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		}
 	}
 
-	var taskID string
+	var taskID, implementer string
 	var attempts int
-	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts); err != nil {
+	var requeued bool
+	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts, &requeued, &implementer); err != nil {
 		if err == pgx.ErrNoRows {
 			// Locked the project, no candidate: project-level emptiness.
 			return nil, "project_empty", projectID, nil
@@ -600,7 +642,10 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	// attempt (pre-increment attempts >= N) grants nothing — the task
 	// lands pending_input/escalated instead (§4.4). No lease, no token,
 	// no spawn; attempts stay at N.
-	if attempts >= s.cfg.AttemptsCap {
+	// A re-queued candidate is exempt, exactly as in TaskStart: its claim
+	// consumes no attempt, and the review-round cap (requeue.go) bounds
+	// its loop — the attempts cap must not end a review loop.
+	if !requeued && attempts >= s.cfg.AttemptsCap {
 		claim, status, err := s.escalateAtCapTx(ctx, tx, projectID, taskID, attempts)
 		if err != nil {
 			return nil, "", "", err
@@ -608,7 +653,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		return claim, status, projectID, nil
 	}
 
-	cp, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID)
+	cp, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID, requeued, targetWS, implementer)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -646,9 +691,11 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		}})
 	}
 
-	// R9 fresh-per-task: claim-then-spawn, AFTER commit. A spawn failure
-	// never revokes the claim — the lease-lapse path heals.
-	s.spawnAfter(ctx, &c)
+	// R9 fresh-per-task: claim-then-spawn, AFTER commit (or, for a
+	// re-queued row with affinity, the re-dispatch to its previous
+	// implementer). A spawn failure never revokes the claim — the
+	// lease-lapse path heals.
+	s.dispatchClaim(ctx, &c, c.Assignee)
 	c.Task = s.mustTask(ctx, taskID)
 	return &c, "granted", c.ProjectID, nil
 }
@@ -727,40 +774,31 @@ func (s *Service) escalateAtCapTx(ctx context.Context, tx pgx.Tx, projectID, tas
 	return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", nil
 }
 
-// grantCandidateTx mints the drive's claim on the locked candidate (the
-// ONE attempts increment on the claim path) and records its event. A
-// nil claim is the raced-away candidate (project_empty).
-func (s *Service) grantCandidateTx(ctx context.Context, tx pgx.Tx, taskID, workerID string) (*Claim, Event, error) {
+// grantCandidateTx mints the drive's claim on the locked candidate
+// (claimMintSQL — attempts' ONE increment site on the claim path) and
+// records its event. A nil claim is the raced-away candidate
+// (project_empty). The returned claim's Assignee is the implementer
+// affinity of a re-queued row ("" = stamped at spawn); the caller passes
+// it to dispatchClaim after commit.
+func (s *Service) grantCandidateTx(ctx context.Context, tx pgx.Tx, taskID, workerID string, requeued bool, targetWS, implementer string) (*Claim, Event, error) {
 	sysActor := Actor{Kind: ActorSystem, Surface: "engine"}
-	// The grant: one statement, one arbiter (D8-class). attempts has
-	// exactly ONE increment site on the claim path: here. The assignee is
-	// NULL at claim time — the fresh session's identity is minted at
-	// SPAWN (ruling R9 + design §4.4: "assignee_session is that fresh
-	// session's identity, minted at spawn"); the spawn stamps it and
-	// re-arms the lease from stamp time, so spawn latency never burns the
-	// worker's lease window (r1-C4).
+	// The grant: one statement, one arbiter (D8-class) — claimMintSQL,
+	// attempts' ONE increment site. The assignee is NULL at claim time —
+	// the fresh session's identity is minted at SPAWN (ruling R9 + design
+	// §4.4); the spawn stamps it and re-arms the lease from stamp time,
+	// so spawn latency never burns the worker's lease window (r1-C4). A
+	// re-queued row with implementer affinity is the one exception: the
+	// previous implementer is stamped in the mint and re-dispatched.
+	var affinity string
+	if requeued && s.implementerAffinity(ctx, txQ{tx}, targetWS, implementer) {
+		affinity = implementer
+	}
 	var c Claim
 	var lease time.Time
-	var attemptsDone int
-	if err := tx.QueryRow(ctx, `
-		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
-			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-			claim_admission='admitted', admission_queued_at=NULL,
-			lease_expires_at=now()+make_interval(secs=>$2::float8),
-			last_progress_at=now(), attempts=attempts+1,
-			claim_incremented_attempts=true,
-			-- the claim mint RESETS the lease-episode slots: a prior
-			-- episode's nudge/heartbeat evidence must never inherit into
-			-- the fresh claim (the review's stale-slot finding). The
-			-- typed wait clears with the mint too (migration 000060).
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-			wait_on=NULL, wait_reason=NULL
-		WHERE t.id=$1 AND t.stage='backlog'
-		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
-		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
-		          t.lease_expires_at, t.attempts`,
-		taskID, s.cfg.LeaseDuration.Seconds()).
-		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+	var attemptsDone, roundsDone int
+	if err := tx.QueryRow(ctx, claimMintSQL,
+		taskID, s.cfg.LeaseDuration.Seconds(), nilIfEmpty(affinity)).
+		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone, &roundsDone); err != nil {
 		if err == pgx.ErrNoRows {
 			// The claim-time stage re-check (the 2026-12-14 dispatch-race
 			// finding): a DONE/FAILED row never mints a worker, however
@@ -775,7 +813,7 @@ func (s *Service) grantCandidateTx(ctx context.Context, tx pgx.Tx, taskID, worke
 		return nil, Event{}, err
 	}
 	c.LeaseExpiresAt = lease
-	c.Assignee = "" // stamped at spawn
+	c.Assignee = affinity // "" = stamped at spawn
 
 	// DRR: unit cost per claim keeps vft globally comparable (it is simply
 	// claims served); the deficit consumes the round allowance.
@@ -787,8 +825,8 @@ func (s *Service) grantCandidateTx(ctx context.Context, tx pgx.Tx, taskID, worke
 	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
 		return nil, Event{}, err
 	}
-	evt, err := recordEventTx(ctx, tx, c.ProjectID, engineEventID("claim", taskID, attemptsDone), "claim",
-		"task", taskID, sysActor, map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone})
+	evt, err := recordEventTx(ctx, tx, c.ProjectID, claimEventID("claim", taskID, attemptsDone, roundsDone, requeued), "claim",
+		"task", taskID, sysActor, withClaimNote(map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone}, requeued, affinity))
 	if err != nil {
 		return nil, Event{}, err
 	}
@@ -878,15 +916,18 @@ func (s *Service) claimInProject(ctx context.Context, tx pgx.Tx, projectID, work
 		return projectClaimResult{}, err
 	}
 
-	var taskID string
+	var taskID, implementer string
 	var attempts int
-	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts); err != nil {
+	var requeued bool
+	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts, &requeued, &implementer); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return projectClaimResult{status: "project_empty"}, nil
 		}
 		return projectClaimResult{}, err
 	}
-	if attempts >= s.cfg.AttemptsCap {
+	// A re-queued candidate is exempt from the attempts cap (claimOnce's
+	// rule): the review-round cap bounds its loop.
+	if !requeued && attempts >= s.cfg.AttemptsCap {
 		// MF-E: the escalation commits with NO eviction in its tx.
 		c, status, err := s.escalateAtCapTx(ctx, tx, projectID, taskID, attempts)
 		if err != nil {
@@ -900,7 +941,7 @@ func (s *Service) claimInProject(ctx context.Context, tx pgx.Tx, projectID, work
 		}
 		return projectClaimResult{}, err
 	}
-	c, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID)
+	c, evt, err := s.grantCandidateTx(ctx, tx, taskID, workerID, requeued, workspaceID, implementer)
 	if err != nil {
 		return projectClaimResult{}, err
 	}
