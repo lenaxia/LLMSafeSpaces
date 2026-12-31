@@ -46,7 +46,56 @@ type memoryPressureMonitor struct {
 	readMax     func() (int64, error)
 	// warnOnce ensures the cgroup-v2-unavailable warning is logged exactly
 	// once per monitor lifetime rather than on every 60s poll tick.
+	// (Local source only — see sourceLabel.)
 	warnOnce sync.Once
+	// sourceLabel names the memory source (memory_source.go labels).
+	// Empty = the local cgroup (single-container: the pre-existing
+	// warnOnce discipline — a cgroup v1 host never heals). The sidecar's
+	// control-socket monitor sets it: there a failure is usually
+	// TRANSIENT (the boot check runs before the supervisor listens) and
+	// a persistent one must not stay silent, so the monitor logs every
+	// TRANSITION (Warn on entry to unavailable, Info on recovery)
+	// instead of consuming one warning forever, and the warning names
+	// the socket — never the misleading "memory.current unreadable"
+	// (2026-12-28 canary finding).
+	sourceLabel string
+	// unavailable is the last check's blind state (statusz
+	// memory_source_unavailable; the transition logger's latch).
+	unavailable bool
+	// checked is false until the first check completed.
+	checked bool
+}
+
+// sourceUnavailable reports whether the last check could not read the
+// memory source (statusz memory_source_unavailable).
+func (m *memoryPressureMonitor) sourceUnavailable() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.checked && m.unavailable
+}
+
+// noteSource records the check's source state and logs a socket
+// source's transitions (see sourceLabel).
+func (m *memoryPressureMonitor) noteSource(ok bool, err error) {
+	m.mu.Lock()
+	was, first := m.unavailable, !m.checked
+	m.unavailable, m.checked = !ok, true
+	m.mu.Unlock()
+	label := m.sourceLabel
+	if label == "" {
+		label = memorySourceLocal
+	}
+	recordMemorySourceAvailable(label, ok)
+	if m.sourceLabel == "" {
+		return
+	}
+	switch {
+	case !ok && (first || !was):
+		log.Warn("memory pressure monitor: memory source unavailable ("+m.sourceLabel+": the workspace container's cgroup via the supervisor's control socket) — pressure warnings and the workspace_memory_bytes gauge are paused until it answers; a boot-time miss before the supervisor listens heals on the next check",
+			zap.Error(err))
+	case ok && was:
+		log.Info("memory pressure monitor: memory source recovered (" + m.sourceLabel + ")")
+	}
 }
 
 func newMemoryPressureMonitor() *memoryPressureMonitor {
@@ -81,7 +130,14 @@ func (m *memoryPressureMonitor) snapshot() (pressure bool, usedBytes, maxBytes i
 // a pod redeploy on a cgroup v2 host to fix.
 func (m *memoryPressureMonitor) check() bool {
 	used, err := m.readCurrent()
+	if err == nil && used <= 0 && m.sourceLabel != "" {
+		err = errMemorySourceUnavailable // the supervisor's {} envelope: no cgroup read
+	}
 	if err != nil {
+		m.noteSource(false, err)
+		if m.sourceLabel != "" {
+			return false
+		}
 		m.warnOnce.Do(func() {
 			log.Warn("memory pressure monitor: cgroup v2 memory.current unreadable — pressure warnings, workspace_memory_bytes gauge, and OOM-limit detection will be unavailable. cgroup v2 is a documented hard requirement (see helm/values.yaml workspace.cgroupV2Required).",
 				zap.Error(err))
@@ -89,7 +145,13 @@ func (m *memoryPressureMonitor) check() bool {
 		return false
 	}
 	max, err := m.readMax()
+	m.noteSource(err == nil, err)
 	if err != nil || max <= 0 {
+		if m.sourceLabel != "" {
+			// The socket source's max miss is owned by the transition
+			// logger above; an unlimited workspace is not a cgroup-v2 fault.
+			return false
+		}
 		m.warnOnce.Do(func() {
 			reason := "cgroup v2 memory.max unreadable"
 			if err == nil {
