@@ -15335,6 +15335,9 @@ components:
         recovering:
           type: boolean
           description: The memory guard's hysteresis band — available above the floor, below the release mark
+        memory_source_unavailable:
+          type: boolean
+          description: The reporter cannot read the workspace's memory (fail-loud state) — admission defers conservatively, never read as no pressure
         cpu:
           type: number
           description: CPU utilization fraction (0..1) from the latest sample
