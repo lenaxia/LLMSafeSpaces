@@ -896,17 +896,37 @@ func validateMCPServerCreate(req *types.CreateMCPServerRequest) error {
 	if err := validateMCPServerFields(req.Transport, req.URL, req.Command); err != nil {
 		return err
 	}
-	if !types.ValidMCPServerName(req.Name) {
-		return fmt.Errorf("invalid name: must match [a-zA-Z0-9][a-zA-Z0-9_-]{0,62}")
+	if err := validateMCPServerName(req.Name); err != nil {
+		return err
 	}
 	return validateEnvHeaders(req.Env, req.Headers)
+}
+
+// mcpServerNameMaxLen keeps the pre-#2759 width bound; the charset is
+// validation.ValidateSecretName's (the rule agentd's materializer applies).
+const mcpServerNameMaxLen = 63
+
+// validateMCPServerName enforces the one MCP server name rule (#2759): the
+// shared validation.ValidateSecretName charset — lowercase only — so a name
+// the API accepts is never silently skipped by agentd's materializer. The DB
+// CHECK (migration 000076) encodes the same set.
+func validateMCPServerName(name string) error {
+	if err := validation.ValidateSecretName(name); err != nil {
+		return fmt.Errorf("invalid name: %v (allowed: lowercase a-z, 0-9, dots, underscores, hyphens; must not start with a dot or hyphen; at most %d characters)", err, mcpServerNameMaxLen)
+	}
+	if len(name) > mcpServerNameMaxLen {
+		return fmt.Errorf("invalid name: length %d exceeds maximum of %d (allowed: lowercase a-z, 0-9, dots, underscores, hyphens)", len(name), mcpServerNameMaxLen)
+	}
+	return nil
 }
 
 // validateMCPServerUpdate validates the mutable fields of an update request.
 // Called from update() to prevent SSRF/injection bypass via the PUT path.
 func validateMCPServerUpdate(req *types.UpdateMCPServerRequest) error {
-	if req.Name != nil && *req.Name != "" && !types.ValidMCPServerName(*req.Name) {
-		return fmt.Errorf("invalid name: must match [a-zA-Z0-9][a-zA-Z0-9_-]{0,62}")
+	if req.Name != nil && *req.Name != "" {
+		if err := validateMCPServerName(*req.Name); err != nil {
+			return err
+		}
 	}
 	if req.URL != nil && *req.URL != "" {
 		if verr := validateMCPURL(*req.URL); verr != nil {

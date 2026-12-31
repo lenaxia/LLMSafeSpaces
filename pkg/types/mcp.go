@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -31,13 +30,6 @@ const (
 
 // PlatformMcpOwnerID is the owner_id literal for platform-admin-scoped rows.
 const PlatformMcpOwnerID = "_platform"
-
-// mcpServerNameRe bounds mcp_servers.name — it doubles as the opencode mcp config
-// key and must be a safe JSON object key. The DB CHECK enforces the same set.
-var mcpServerNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
-
-// ValidMCPServerName reports whether name is an acceptable server name.
-func ValidMCPServerName(name string) bool { return mcpServerNameRe.MatchString(name) }
 
 // ValidMCPServerTransport reports whether t is a supported transport.
 func ValidMCPServerTransport(t string) bool {

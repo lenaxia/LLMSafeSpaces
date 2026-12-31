@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/lenaxia/llmsafespaces/pkg/validation"
 )
 
 // InjectedSecret is a single secret entry in the legacy secrets.json /
@@ -542,7 +544,11 @@ func (s *SecretService) buildUserSecretEntries(ctx context.Context, ownerUserID,
 // one server are audited and skipped — a single corrupted ciphertext
 // does not block delivery of the others (D4: additive composition).
 // With dek==nil user-scope servers are skipped with
-// "mcp_skipped_no_session" (D13).
+// "mcp_skipped_no_session" (D13). A server whose name fails the shared
+// validation.ValidateSecretName rule — the exact check agentd's
+// materializer applies, which would otherwise skip the entry visible
+// only in the pod log (#2759) — is skipped here with "mcp_name_invalid"
+// so the skip is visible from the console/DB.
 func (s *SecretService) buildMCPEntries(ctx context.Context, ownerUserID, workspaceID string, servers []MCPServerBindingRow, dek []byte) []BatchEntry {
 	if len(servers) == 0 {
 		return nil
@@ -552,6 +558,11 @@ func (s *SecretService) buildMCPEntries(ctx context.Context, ownerUserID, worksp
 
 	var out []BatchEntry
 	for _, srv := range servers {
+		if err := validation.ValidateSecretName(srv.Name); err != nil {
+			s.audit(ctx, ownerUserID, "mcp_name_invalid", &srv.ServerID, &workspaceID,
+				map[string]string{"name": srv.Name, "ownerType": srv.OwnerType, "error": err.Error()})
+			continue
+		}
 		var plaintext []byte
 		switch srv.OwnerType {
 		case "admin":

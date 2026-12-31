@@ -437,6 +437,54 @@ func TestBuildWorkspaceBatch_UserScopeMCPNoDEK_SkippedWithAudit(t *testing.T) {
 	assert.Contains(t, auditActions(env.secrets), "mcp_skipped_no_session")
 }
 
+// TestBuildWorkspaceBatch_InvalidMCPName_SkippedWithAudit (#2759): a
+// server whose name fails validation.ValidateSecretName (e.g. a
+// pre-migration mixed-case row) would be silently skipped by agentd's
+// materializer, visible only in the pod log. The builder skips it
+// platform-side with an mcp_name_invalid audit row instead, and still
+// delivers the valid sibling.
+func TestBuildWorkspaceBatch_InvalidMCPName_SkippedWithAudit(t *testing.T) {
+	svc, env, _ := setupBuilder(t)
+	env.creds = &mockCredentialStore{
+		bindings: []CredentialBinding{env.adminCred},
+		mcpRows: []MCPServerBindingRow{
+			{ServerID: "srv-bad", Name: "LiteLLM", Transport: "stdio", Command: "npx",
+				Args: []string{}, Ciphertext: []byte("never-decrypted"), OwnerType: "admin", KeyVersion: 1, Version: 1},
+		},
+	}
+	svc.store = env.store()
+
+	resetAudit(env.secrets)
+	batch, _, err := svc.BuildWorkspaceBatch(context.Background(), "user-1", "ws-1")
+	require.NoError(t, err)
+
+	_, ok := findEntry(batch, SecretTypeMcpServer, "LiteLLM")
+	assert.False(t, ok, "an invalid-named server is never delivered")
+
+	env.secrets.mu.Lock()
+	defer env.secrets.mu.Unlock()
+	var found bool
+	for _, a := range env.secrets.audit {
+		if a.Action != "mcp_name_invalid" {
+			continue
+		}
+		found = true
+		require.NotNil(t, a.SecretID)
+		assert.Equal(t, "srv-bad", *a.SecretID)
+		require.NotNil(t, a.WorkspaceID)
+		assert.Equal(t, "ws-1", *a.WorkspaceID)
+		var meta map[string]string
+		require.NoError(t, json.Unmarshal(a.Metadata, &meta))
+		assert.Equal(t, "LiteLLM", meta["name"])
+		assert.Equal(t, "admin", meta["ownerType"])
+		assert.Contains(t, meta["error"], "lowercase")
+	}
+	assert.True(t, found, "the skip writes an mcp_name_invalid audit row")
+	for _, a := range env.secrets.audit {
+		assert.NotEqual(t, "mcp_decrypt_failed", a.Action, "the name gate runs before any decrypt")
+	}
+}
+
 // TestBuildWorkspaceBatch_NeedsNoSessionIdentity is the design-0052 §4.1
 // pin: the builder produces the same batch for the same state whether
 // or not a session ever existed — construction reads no session
