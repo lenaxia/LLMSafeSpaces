@@ -46,6 +46,14 @@ type EngineConfig struct {
 	// (pre-increment attempts >= N) escalates to pending_input instead of
 	// granting. Default 3.
 	AttemptsCap int
+	// ReviewRoundCap bounds the fail-verdict review loop per story
+	// (requeue.go): a fail verdict re-queues the story to backlog
+	// without a strike and without an attempt, so this cap is what ends
+	// an endless backlog -> claim -> review -> fail loop. The fail verdict
+	// that brings review_rounds to the cap lands the story failed
+	// (pending_origin='escalated', "review-round cap reached") instead
+	// of re-queuing. Default 5; <=0 clamps to the default at use.
+	ReviewRoundCap int
 	// LeaseDuration is how long a claim holds without progress evidence
 	// (#1685 semantics: elapsed time is not liveness). Default 45m
 	// (000050: wall-clock is the DEATH detector, not the liveness
@@ -389,6 +397,7 @@ type EngineConfig struct {
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
 		AttemptsCap:             3,
+		ReviewRoundCap:          ReviewRoundCapDefault,
 		FailureBackoff:          time.Minute,
 		LeaseDuration:           45 * time.Minute,
 		NudgeMeasureWindow:      10 * time.Minute,

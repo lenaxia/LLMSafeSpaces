@@ -198,6 +198,12 @@ func startSupervisorStatusPollerWithInterval(ctx context.Context, wg *sync.WaitG
 				return
 			}
 			store.set(st)
+			if onGeneration != nil {
+				// The presence generation (presence_generation.go): the
+				// production poller (the one wired with a generation
+				// consumer) is the sidecar's only view of the child.
+				presenceGeneration.observeSupervisor(st)
+			}
 			containerRestarted := boots.observe(st.SupervisorBootID)
 			if onGeneration != nil && st.ChildPID != 0 && gen.observeBoot(st.SupervisorBootID, st.ChildPID, st.Restarts) {
 				onGeneration(st.ChildPID)

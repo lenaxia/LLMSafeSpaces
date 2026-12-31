@@ -265,8 +265,9 @@ func (s *BoardSuite) TestCriteriaMet_1946_ClosedUnmergedDriftClearsProvenance() 
 		return task, c.ShortID
 	}
 
-	// Branch 1 — recorded identity: the re-claim-class drift mint
-	// (→in_progress) is a worker-class claim.
+	// Branch 1 — recorded identity: the drift re-entry re-queues to
+	// backlog (tsk-torrid-pulley-types) and the persona claim ends with it;
+	// the next claim is a worker-class claim.
 	task1, short1 := seedPersonaClaimed("drift-reclaim")
 	s.drift.set(7, board.PRState{Closed: true, URL: "https://git.example/pr/7"})
 	respawning := board.NewReconciler(s.pool, s.cfg,
@@ -277,10 +278,15 @@ func (s *BoardSuite) TestCriteriaMet_1946_ClosedUnmergedDriftClearsProvenance() 
 	s.Require().NoError(err)
 	s.Require().Equal(1, res.DriftReentry)
 	token, persona := s.claimPersona(task1.ID)
-	s.Require().NotNil(token, "the drift re-claim mints a fresh worker token")
-	s.Require().Nil(persona, "the drift mint is worker-class: no persona provenance")
+	s.Require().Nil(token, "the drift re-entry mints nothing: the persona claim ended with the requeue")
+	s.Require().Nil(persona, "no persona provenance survives the requeue")
+	c := s.claimOrFail(ws)
+	s.Require().Equal(task1.ID, c.TaskID)
+	token, persona = s.claimPersona(task1.ID)
+	s.Require().NotNil(token)
+	s.Require().Nil(persona, "the re-queued story's claim is worker-class: no persona provenance")
 
-	// And that drifted worker cannot self-certify with its token.
+	// And that worker cannot self-certify with its token.
 	_, err = s.svc.SetCriteriaMet(context.Background(), s.agent("impl", *token), "", short1, board.CriteriaCheck{Index: 0, Met: true}, "")
 	require.Error(s.T(), err)
 

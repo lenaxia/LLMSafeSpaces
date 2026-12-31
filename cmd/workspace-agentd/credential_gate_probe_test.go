@@ -172,6 +172,12 @@ func (t *credentialGateProbePiTransport) Events(ctx context.Context) (<-chan pi.
 	return ch, nil
 }
 
+// EventsNoAttach mirrors Events (the probe transport spawns nothing —
+// the monitoring surface of the SessionClient contract).
+func (t *credentialGateProbePiTransport) EventsNoAttach(ctx context.Context) (<-chan pi.EventRecord, error) {
+	return t.Events(ctx)
+}
+
 // credentialGateProbePrompter is the opencode-side half of the same
 // reusable harness: a turnResumePrompter that records every
 // ResumeTurn call into the probe as a fire. The pi twin of
