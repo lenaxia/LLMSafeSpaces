@@ -160,6 +160,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ledger row, which re-delivers it once. New `pi.Adapter.AbortHold` /
     `Requeue` for a RESUME-carried hold (design 0082 §4.7).
 
+### Removed
+
+- **Dead code from the 2026-12-31 code dive** (tsk-marble-sturgeon-covers).
+  No behaviour change; none of this ran in production:
+  - the pending-org cleanup cron (`PendingOrgCleaner`, built whenever Stripe
+    was configured but never started since self-service org creation was
+    removed), with `ListPendingOrgsOlderThan` and `HardDeleteOrg`;
+  - the V1 `SecretProvider` interface and `PostgresSecretProvider` with its
+    context helpers;
+  - the deprecated `AdminKeyDeriver` type (US-50.2's one-release shim);
+  - the opencode `filediff` producer and `WithFileDiffProducer` (never
+    wired, so `CapDiff` was never advertised and no FileChange parts were
+    produced from `patch` parts);
+  - the in-memory `dbKeyStoreAdapter` / `dbSecretStoreAdapter` move from a
+    production file to `api/internal/app/secrets_adapters_memory_test.go`.
+
+  The removed names are pinned in `pkg/repolint/deleted_symbols.go`.
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed

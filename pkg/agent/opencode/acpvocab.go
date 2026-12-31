@@ -425,8 +425,7 @@ func AcpToolCallFromNative(t *ocTool) *AcpToolCall {
 
 // unifiedPatch renders a minimal unified diff for an old->new text
 // replacement (one hunk, full content). Deterministic; used only for
-// vocabulary-carried diffs — the authoritative FileChange patches for
-// history remain the filediff producer's (git-based). Blank lines are
+// vocabulary-carried diffs. Blank lines are
 // rendered as bare -/+ lines (they count in the hunk header), and a
 // missing trailing newline is marked with the standard "\ No newline
 // at end of file" sentinel so "a\nb" and "a\nb\n" do not render

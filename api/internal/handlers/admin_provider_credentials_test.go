@@ -124,7 +124,7 @@ func (f *fakeCredentialStore) DeleteCredential(_ context.Context, ownerType, own
 func newFakeAdminCredStore() *fakeCredentialStore { return newFakeCredentialStore() }
 
 // mustStaticProv wraps a raw 32-byte key as a RootKeyProvider for handler
-// tests (US-50.2: replaces the old AdminKeyDeriver callback).
+// tests (US-50.2: replaces the old admin key-deriver callback).
 func mustStaticProv(key []byte) secrets.RootKeyProvider {
 	if key == nil {
 		return nil

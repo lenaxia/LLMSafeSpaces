@@ -1574,9 +1574,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		}
 		// #1372: the synchronous send wire — the adapter's V1 message
 		// route, parts + the per-prompt model OBJECT form (the shared
-		// MessageModelOverrideWire seam; the differ enrichment stays
-		// dead in production on both paths — WithFileDiffProducer has
-		// zero production callers).
+		// MessageModelOverrideWire seam).
 		body := map[string]any{
 			"parts": []map[string]any{{"type": "text", "text": withDiskNotice(sa.GetText())}},
 		}

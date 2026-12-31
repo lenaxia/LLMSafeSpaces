@@ -6,7 +6,7 @@ package workflows
 // Epic 64: Workflow engine — reconciler + scheduler running in the API server.
 //
 // The API already has the pgxpool, K8s client, and HTTP connectivity to workspace
-// pods. Background goroutines (jwtSessionJanitor, pendingOrgCleaner) are the
+// pods. Background goroutines (jwtSessionJanitor) are the
 // established pattern. FOR UPDATE SKIP LOCKED provides multi-replica safety
 // using FOR UPDATE SKIP LOCKED (no leader election needed).
 

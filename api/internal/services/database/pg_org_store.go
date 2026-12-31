@@ -11,21 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database/pgarray"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
-
-// PendingOrgCleanup describes a pending_activation org eligible for the cleanup
-// cron. StripeCustomerID lets the cron verify checkout state with Stripe before
-// deleting.
-type PendingOrgCleanup struct {
-	OrgID            string
-	Slug             string
-	CreatedAt        time.Time
-	StripeCustomerID string
-}
 
 // OrgStore is the data-access interface for organizations and their memberships.
 type OrgStore interface {
@@ -988,74 +977,6 @@ func (s *PgOrgStore) DeleteStripeEvent(ctx context.Context, eventID string) erro
 		return fmt.Errorf("delete stripe event: %w", err)
 	}
 	return nil
-}
-
-func (s *PgOrgStore) ListPendingOrgsOlderThan(ctx context.Context, maxAge time.Duration) ([]PendingOrgCleanup, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT o.id, o.slug, o.created_at,
-		        COALESCE(b.external_customer_id, '') AS customer_id
-		 FROM organizations o
-		 LEFT JOIN billing_accounts b
-		   ON b.owner_id = o.id AND b.owner_type = 'org' AND b.provider = 'stripe'
-		 WHERE o.status = 'pending_activation'
-		   AND o.deleted_at IS NULL
-		   AND o.created_at < NOW() - make_interval(secs => $1)`,
-		int(maxAge.Seconds()),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list pending orgs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []PendingOrgCleanup
-	for rows.Next() {
-		var p PendingOrgCleanup
-		if err := rows.Scan(&p.OrgID, &p.Slug, &p.CreatedAt, &p.StripeCustomerID); err != nil {
-			return nil, fmt.Errorf("scan pending org: %w", err)
-		}
-		out = append(out, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate pending orgs: %w", err)
-	}
-	return out, nil
-}
-
-func (s *PgOrgStore) HardDeleteOrg(ctx context.Context, orgID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE workspaces SET org_id = NULL WHERE org_id = $1`, orgID,
-	); err != nil {
-		return fmt.Errorf("null workspace org_id: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM provider_credentials WHERE owner_type = 'org' AND owner_id = $1`, orgID,
-	); err != nil {
-		return fmt.Errorf("delete org provider credentials: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM billing_accounts WHERE owner_id = $1 AND owner_type = 'org'`, orgID,
-	); err != nil {
-		return fmt.Errorf("delete org billing accounts: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM organizations WHERE id = $1`, orgID,
-	); err != nil {
-		return fmt.Errorf("delete organization: %w", err)
-	}
-
-	committed = true
-	return tx.Commit()
 }
 
 func (s *PgOrgStore) SetBillingAccountSubscription(ctx context.Context, ownerID, ownerType, provider, subscriptionID string) error {

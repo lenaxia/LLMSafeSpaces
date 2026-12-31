@@ -20,8 +20,8 @@
 //     re-prefix) but the function doc strings do not bake them into
 //     the contract's vocabulary.
 //   - Diffs are unified-diff text. opencode's `patch` part carries
-//     only file paths; FileChange parts are produced separately via
-//     filediff.Producer from `git diff` on the PVC.
+//     only file paths and is dropped (no git-diff producer is wired,
+//     so history carries no FileChange parts from patch parts).
 
 package opencode
 
@@ -188,7 +188,7 @@ type ocPart struct {
 	FileURL  string `json:"url,omitempty"`
 	FileURI  string `json:"uri,omitempty"`
 
-	// patch (file paths only — diff text comes from filediff):
+	// patch (file paths only; collected, never rendered):
 	Files []string `json:"files,omitempty"`
 
 	// Custom pass-through:
@@ -343,13 +343,11 @@ type ocFlatToolTime struct {
 
 // translateMessage converts one opencode wire message to a platform
 // session.Message. File paths from `patch` parts are collected and
-// returned so the caller can run filediff.Producer against them to
-// produce FileChange parts (the function itself does no I/O).
+// returned alongside (the function itself does no I/O).
 //
 // opencode-specific parts dropped:
 //   - step-start, step-finish: turn-boundary markers, no content
-//   - patch: file paths only; translated to FileChange parts by the
-//     caller via filediff (the paths come back in changedFiles)
+//   - patch: file paths only (the paths come back in changedFiles)
 //
 // opencode-specific parts kept:
 //   - text → PartText
@@ -358,12 +356,10 @@ type ocFlatToolTime struct {
 //   - custom → PartCustom (pressure-relief valve, preserved verbatim)
 //
 // changedFiles is nil/empty when the message had no patch part or the
-// patch listed no files. Duplicate paths are de-duplicated to keep
-// filediff's input clean.
+// patch listed no files. Duplicate paths are de-duplicated.
 // translatePart translates one wire part into a contract Part.
 // Returns (zero Part, changedFiles) for parts with no contract rendering
-// (step boundaries yield nothing; patch yields its file list for the
-// filediff producer). Shared by history translation and the US-65.8
+// (step boundaries yield nothing; patch yields its file list). Shared by history translation and the US-65.8
 // client-event bridge.
 func translatePart(p ocPart) (session.Part, []string) {
 	switch p.Type {
@@ -493,8 +489,7 @@ func translateMessage(m ocMessage) (session.Message, []string) {
 
 	// Translate parts. step-start/step-finish are skipped (turn
 	// boundary markers carry no renderable content). patch parts
-	// contribute their file list to changedFiles; the caller turns
-	// those into FileChange parts via filediff.
+	// contribute their file list to changedFiles.
 	parts := make([]session.Part, 0, len(m.Parts))
 	seen := map[string]struct{}{}
 	var changedFiles []string
@@ -723,9 +718,7 @@ func translateSessionStatus(raw json.RawMessage) session.Status {
 // ParseHistoryWire is the testable boundary: bytes in, contract out.
 // Used by Adapter.GetHistory after the HTTP round-trip. Returns the
 // translated messages AND a parallel slice of changed-file path lists
-// (one entry per message; nil for messages with no patch part). The
-// caller uses the changed-files to produce FileChange parts via
-// filediff.Producer.
+// (one entry per message; nil for messages with no patch part).
 //
 // Exported for the package's own test consumers (translate_test.go,
 // adapter_test.go).

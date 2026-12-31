@@ -29,7 +29,7 @@ import (
 
 // ---- Failure mode 1: Round-trip compatibility (ciphertext not orphaned) ----
 //
-// A ciphertext encrypted by the OLD code path (AdminKeyDeriver + EncryptSecret)
+// A ciphertext encrypted by the OLD code path (legacy admin key-deriver + EncryptSecret)
 // must decrypt under the NEW code path (provider.Decrypt). Uses a fixed master
 // key and fixed plaintext for determinism. If any fails, the refactor has
 // orphaned production data — do not merge.
