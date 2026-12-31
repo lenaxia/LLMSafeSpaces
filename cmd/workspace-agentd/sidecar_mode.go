@@ -274,8 +274,13 @@ func runSidecarCommand(_ []string) int {
 		// supervisor detects the interrupted turn from the durable
 		// session tail and fires the same bounded re-prompt. Same
 		// kill-switch, same bounds (turn_resume_pi.go).
+		// tsk-spatial-coach-picnics: a user Stop holds the resume off.
+		var stopHold func(string) bool
+		if sidecarAuthority != nil {
+			stopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "pi") }
+		}
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
+			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)
 		}
 		// The release-on-archive wiring (pi_fleet_release.go — the
 		// idle-child attach leak fix): the archived set's arrival at
@@ -305,6 +310,7 @@ func runSidecarCommand(_ []string) int {
 			sup := newTurnResumeSupervisor(client)
 			if sidecarAuthority != nil {
 				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+				sup.userStopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "opencode") }
 			}
 			deps.sseTracker.onTurnEvent = sup.Observe
 		}
