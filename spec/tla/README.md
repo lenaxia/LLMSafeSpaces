@@ -1275,6 +1275,31 @@ at 0 again and its early spawn can reuse the PID. The cut turn then never gets
 `MC_TurnLifecycle`'s state count is unchanged, because with `"boot_id"` the action is
 the old `Restart`.
 
+**Outside the model: the stop latch and the post-Stop resume hold
+(tsk-spatial-coach-picnics, 2026-12-31).** The model's W1 interrupt always gets the
+admission lock. Production waits for it for at most `InterruptLockWait` (3 s). A USER
+stop that times out used to be refused 502 and forgotten, and the #1732 pi resume then
+started a turn that ran for 2 h 45 min. `sessionstate/stop_intent.go` adds two
+behaviours this module does not represent:
+- **The latch.** A turn-conditional USER stop that times out on the lock is accepted.
+  If its `if_turn` is in flight, it is aborted at once; that is `DeliverStop` with
+  `StopPass` and no lock wait. If another turn is in flight, the stop is refused
+  `stale_turn`, as `~StopPass` is. If nothing is in flight, it is latched, and the next
+  turn to go busy, the one whose admission held the lock, is aborted once. The latch
+  lasts 5 minutes and is cleared by a new send. **That last arm deliberately kills a
+  turn other than `if_turn`, so it is an owner-directed exception to `NoStaleUserAbort`
+  (I-A2).** It covers only a turn started by input sent before the stop (normally the
+  admission that held the lock), never a turn from a later send: a new send clears the
+  latch before its ledger write. R4's trace (a delayed Stop killing a #1732 resume) stays excluded,
+  because #1732 cannot fire while the latch holds (next item). Modeling the arm needs an
+  admission-in-progress state and a weakened I-A2 scoped to "input sent before the stop".
+  That is not done; this note is the scope boundary.
+- **The resume hold.** #1732 (`InfraResume`, and the pi scan twin) does not fire while
+  a latch is pending or within 10 minutes of any USER stop. It only removes
+  `InfraResume` transitions, and no safety invariant depends on #1732 firing.
+  `RecoveredInputProgress` concerns `AnswerResume`, which the hold does not gate, so
+  the checked properties are unaffected.
+
 ## ImageBuildLifecycle.tla — the image factory's provider-agnostic build lifecycle
 
 The formal leg of the image-factory provider design (`01-design.md` §7,

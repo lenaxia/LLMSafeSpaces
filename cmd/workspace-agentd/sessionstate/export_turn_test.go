@@ -32,3 +32,11 @@ func SetStopIntentClockForTest(now func() time.Time) (restore func()) {
 	stopIntentClock = now
 	return func() { stopIntentClock = old }
 }
+
+// SetLatchedAbortBackoffForTest shortens the latched-abort retry
+// spacing; the returned func restores it.
+func SetLatchedAbortBackoffForTest(d time.Duration) (restore func()) {
+	old := latchedAbortBackoff
+	latchedAbortBackoff = d
+	return func() { latchedAbortBackoff = old }
+}

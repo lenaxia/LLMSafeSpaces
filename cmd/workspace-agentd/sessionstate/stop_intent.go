@@ -58,6 +58,11 @@ var (
 	UserStopResumeWindow = 10 * time.Minute
 	// latchedAbortBudget bounds the harness abort a latch fires.
 	latchedAbortBudget = 30 * time.Second
+	// latchedAbortAttempts / latchedAbortBackoff bound the retries of a
+	// failed latched abort (the turn is live and the user believes it
+	// stopped — one transient failure must not leave it running).
+	latchedAbortAttempts = 3
+	latchedAbortBackoff  = time.Second
 )
 
 // stopIntentClock is the clock seam (tests).
@@ -189,19 +194,32 @@ func (a *Authority) fireLatchedAbort(sessionID string) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), latchedAbortBudget)
-		defer cancel()
-		_, err := a.cfg.Actor.Act(ctx, sessionID, &abiv1.ActionRequest{
-			SessionId: sessionID,
-			Action: &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{
-				Reason: abiv1.InterruptReason_INTERRUPT_REASON_USER,
-			}},
-		})
-		if err != nil {
-			a.logger.Warn("sessionstate: latched user stop's abort failed", zap.String("session", sessionID), zap.Error(err))
-			return
+		var err error
+		for i := 0; i < latchedAbortAttempts; i++ {
+			if i > 0 {
+				time.Sleep(latchedAbortBackoff)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), latchedAbortBudget)
+			_, err = a.cfg.Actor.Act(ctx, sessionID, &abiv1.ActionRequest{
+				SessionId: sessionID,
+				Action: &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{
+					Reason: abiv1.InterruptReason_INTERRUPT_REASON_USER,
+				}},
+			})
+			cancel()
+			if err == nil {
+				a.forgetSessionAsks(sessionID)
+				return
+			}
 		}
-		a.forgetSessionAsks(sessionID)
+		// The stop already answered 200: this counter (Metrics →
+		// llmsafespaces_stop_latch_abort_failures_total) and the ERROR
+		// are the only places the failure shows. The resume hold stays.
+		a.mu.Lock()
+		a.stopLatchAbortFails++
+		a.mu.Unlock()
+		a.logger.Error("sessionstate: latched user stop's abort failed — the turn the user stopped may still be running",
+			zap.String("session", sessionID), zap.Int("attempts", latchedAbortAttempts), zap.Error(err))
 	}()
 }
 

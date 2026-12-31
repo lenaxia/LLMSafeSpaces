@@ -2,6 +2,7 @@ package sessionstate_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -246,4 +247,92 @@ func TestStopLatch_ActSendClearsTheLatch(t *testing.T) {
 		Action:    &abiv1.ActionRequest_Send{Send: &abiv1.SendAction{Text: "again"}},
 	}))
 	require.False(t, a.UserStopHold("s1", "test"))
+}
+
+// failingInterruptActor fails the first failN interrupts.
+type failingInterruptActor struct {
+	mu    sync.Mutex
+	failN int
+	calls int
+}
+
+func (f *failingInterruptActor) Act(_ context.Context, _ string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if req.GetInterrupt() != nil {
+		f.calls++
+		if f.calls <= f.failN {
+			return nil, errors.New("harness abort refused")
+		}
+	}
+	return verbResult(verbOf(req), req), nil
+}
+
+func (f *failingInterruptActor) interruptCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func latchWithActor(t *testing.T, actor sessionstate.Actor) *sessionstate.Authority {
+	t.Helper()
+	t.Cleanup(sessionstate.SetLatchedAbortBackoffForTest(time.Millisecond))
+	admitter := newBlockingAdmitter()
+	a := actionsAuthority(t, actor, allActions(), admitter, func(c *sessionstate.Config) {
+		c.InterruptLockWait = 30 * time.Millisecond
+	})
+	t.Cleanup(func() { close(admitter.release) })
+	_, h := a.Handler()
+	c := newAuthedServer(t, h)
+	_, err := c.Deliver(context.Background(), connect.NewRequest(&abiv1.DeliveryRequest{
+		SessionId: "s1", EntryId: "e-1", Attempt: 1,
+		Parts: []*abiv1.DeliveryPart{{Part: &abiv1.DeliveryPart_Text{Text: "hello"}}},
+	}))
+	require.NoError(t, err)
+	awaitAdmission(t, admitter)
+	_, err = c.Act(context.Background(), connect.NewRequest(userStop(1)))
+	require.NoError(t, err)
+	a.IngestForTest(busy("s1"))
+	return a
+}
+
+// The stop already answered 200, so a latched abort that fails every
+// attempt must surface (the Metrics counter behind
+// llmsafespaces_stop_latch_abort_failures_total), and the resume hold
+// stays on.
+func TestStopLatch_AbortFailureSurfaces(t *testing.T) {
+	withStopClock(t)
+	actor := &failingInterruptActor{failN: 100}
+	a := latchWithActor(t, actor)
+	require.Eventually(t, func() bool { return a.Metrics().StopLatchAbortFailures == 1 }, 3*time.Second, 5*time.Millisecond,
+		"a latched abort that failed every attempt must be counted")
+	require.Equal(t, 3, actor.interruptCalls(), "the latched abort is retried, bounded")
+	require.True(t, a.UserStopHold("s1", "test"), "a failed abort never re-opens auto-resume")
+}
+
+// A transient failure is retried and the abort lands: nothing counted.
+func TestStopLatch_AbortRetriesATransientFailure(t *testing.T) {
+	withStopClock(t)
+	actor := &failingInterruptActor{failN: 1}
+	a := latchWithActor(t, actor)
+	require.Eventually(t, func() bool { return actor.interruptCalls() == 2 }, 3*time.Second, 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	require.Zero(t, a.Metrics().StopLatchAbortFailures)
+}
+
+// A compaction going busy is not the admitted turn: the latch waits for
+// the real turn.
+func TestStopLatch_CompactionDoesNotConsumeTheLatch(t *testing.T) {
+	withStopClock(t)
+	a, actor, admitter, act, deliver := stopLatchRig(t)
+	deliver("e-1", 1)
+	awaitAdmission(t, admitter)
+	require.NoError(t, act(context.Background(), userStop(1)))
+	a.IngestForTest(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_COMPACTING})
+	time.Sleep(50 * time.Millisecond)
+	require.Zero(t, actor.interrupts(), "a compaction is not aborted by the latch")
+	a.IngestForTest(idle("s1"))
+	a.IngestForTest(busy("s1"))
+	require.Eventually(t, func() bool { return actor.interrupts() == 1 }, 2*time.Second, 5*time.Millisecond,
+		"the latch still aborts the admitted turn")
 }

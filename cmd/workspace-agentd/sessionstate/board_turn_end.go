@@ -64,7 +64,8 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	// tsk-spatial-coach-picnics: a turn going live under a latched user
 	// stop is aborted (stop_intent.go).
 	if sid != "" && !wasBusy {
-		if rec := a.sessions[sid]; rec != nil && rec.busy {
+		// A compaction is not a turn: the latch waits for the next one.
+		if rec := a.sessions[sid]; rec != nil && rec.busy && rec.status != abiv1.SessionStatus_SESSION_STATUS_COMPACTING {
 			a.applyStopLatchLocked(sid)
 		}
 	}
