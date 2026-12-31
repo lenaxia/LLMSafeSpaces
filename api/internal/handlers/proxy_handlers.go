@@ -816,6 +816,14 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 // session-index row, plus the tombstone and the SSE deleted event on
 // both streams. Callers own workspace resolution/authorization and
 // error mapping.
+//
+// A ghost row (the index still holds it, the harness answers the
+// definitive not-found) is already gone agent-side: the delete goes on
+// to the tombstone and the row removal and succeeds. Without an index
+// row the not-found verdict is returned as is (a mistyped or foreign id
+// keeps its absence answer and is never tombstoned). An indeterminate
+// agent answer (timeout, 5xx, harness down) always fails the delete and
+// tombstones nothing.
 func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	var err error
 	if h.agentdTerminus.Load() {
@@ -824,11 +832,36 @@ func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessi
 		err = h.adapter.DeleteSession(ctx, "", workspaceID, sessionID)
 	}
 	if err != nil {
-		return err
+		if !sessionDeleteAbsent(err) || !h.sessionIndexed(ctx, workspaceID, sessionID) {
+			return err
+		}
+		h.logger.Info("HardDeleteSession: the harness no longer has the session; tombstoning the ghost row",
+			"workspaceID", workspaceID, "sessionID", sessionID, "agentError", err.Error())
 	}
 	// S4: done only after the durable tombstone committed — a DB fault
 	// in the effects tail is the caller's error, never a silent done.
 	return h.ApplySessionDeleteEffects(ctx, workspaceID, sessionID)
+}
+
+// sessionIndexed reports whether the workspace's session index holds a
+// row for the harness id. A failed lookup answers false: the caller
+// then keeps the agent's error and the delete fails retryably.
+func (h *ProxyHandler) sessionIndexed(ctx context.Context, workspaceID, sessionID string) bool {
+	if h.sessionIndex == nil {
+		return false
+	}
+	rows, err := h.sessionIndex.ListByWorkspace(ctx, workspaceID)
+	if err != nil {
+		h.logger.Warn("HardDeleteSession: index lookup failed; the ghost delete is not applied",
+			"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+		return false
+	}
+	for _, row := range rows {
+		if row.InternalID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplySessionDeleteEffects is the platform's delete-broadcast tail
