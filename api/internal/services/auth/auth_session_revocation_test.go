@@ -410,11 +410,15 @@ func TestSessionRevokedByEpoch(t *testing.T) {
 	assert.False(t, svc.sessionRevokedByEpoch(jwtWith(`{"iat_ms":1}`), &types.User{ID: revUserID}), "no epoch, nothing revoked")
 }
 
-// OptionalAuthMiddleware treats a revoked session as anonymous.
+// OptionalAuthMiddleware treats a revoked session as anonymous. The cache
+// fails during the revocation so no Redis marker exists: only the epoch
+// can reject the token.
 func TestOptionalAuthMiddleware_RevokedSession_TreatedAsAnon(t *testing.T) {
-	svc, _, _ := newRevocationSvc(t)
+	svc, _, cache := newRevocationSvc(t)
 	tok := login(t, svc, revPassword)
+	cache.fail(errors.New("redis: connection refused"))
 	require.NoError(t, svc.RevokeAllUserSessions(context.Background(), revUserID))
+	require.Zero(t, cache.revokedMarkers())
 
 	router := gin.New()
 	router.Use(svc.OptionalAuthMiddleware())
