@@ -1,7 +1,10 @@
 // Copyright (C) 2026 Michael Kao
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package agentmessage implements the v1 agent-message provenance
+// Package agentmessage implements the agent-message provenance envelope:
+// the v2 origin envelope every platform-written user-role message
+// carries (envelope.go — Stamp, ParseEnvelope; tsk-outland-yoke-covers)
+// and, below, the original v1 agent-message provenance
 // sentinel contract (issue #1465): inter-session messages delivered by
 // the agentd send_message tool carry a machine-detectable origin marker
 // so frontends and receiving agents can distinguish agent traffic from
@@ -83,9 +86,11 @@ const (
 	ModeSelfDeclared = "self-declared"
 )
 
-// Compose prepends a v1 sentinel carrying from to message, stripping
-// any existing leading v1 sentinel first (idempotent re-sends). The
-// JSON encoding keeps the sentinel a single line for any origin value.
+// Compose stamps message as an agent-to-agent send (origin
+// agent_message) carrying from — since tsk-outland-yoke-covers it emits
+// the v2 envelope (the v1 keys ride inside it; Parse reads both). Any
+// existing leading v1/v2 envelope is stripped first (idempotent
+// re-sends). fromSession and mode stay mandatory.
 func Compose(message string, from Origin) (string, error) {
 	if strings.TrimSpace(from.FromSession) == "" {
 		return "", fmt.Errorf("%w", ErrEmptyFromSession)
@@ -93,12 +98,18 @@ func Compose(message string, from Origin) (string, error) {
 	if from.Mode == "" {
 		return "", fmt.Errorf("%w: mode is required", ErrEmptyFromSession)
 	}
-	payload, err := json.Marshal(from)
-	if err != nil {
-		return "", fmt.Errorf("agent-message-v1: encode origin: %w", err)
-	}
-	return sentinelPrefix + string(payload) + sentinelSuffix + "\n" + stripLeadingSentinel(message), nil
+	return Stamp(message, Envelope{
+		Origin:      OriginAgentMessage,
+		Component:   ComponentSendMessage,
+		FromSession: from.FromSession,
+		Workspace:   from.Workspace,
+		Mode:        from.Mode,
+	})
 }
+
+// ComponentSendMessage is Compose's component (the agentd send_message
+// tool — the only agent-to-agent writer).
+const ComponentSendMessage = "agentd.send_message"
 
 // Parse detects a leading v1 sentinel line and returns the origin,
 // whether one was found, and the message text with the sentinel line
@@ -109,7 +120,18 @@ func Compose(message string, from Origin) (string, error) {
 // unparseable sentinel. Known keys are matched CASE-SENSITIVELY and
 // type-strictly (parity with the TS port, locked by shared fixtures);
 // unknown keys are tolerated (additive-only contract).
+//
+// A v2 envelope that carries a fromSession parses here too (the
+// agent_message origin Compose writes); a v2 envelope without one —
+// a platform writer — is found=false (use ParseEnvelope).
 func Parse(text string) (Origin, bool, string) {
+	if strings.HasPrefix(text, sentinelPrefixV2) {
+		env, found, rest := ParseEnvelope(text)
+		if !found || strings.TrimSpace(env.FromSession) == "" {
+			return Origin{}, false, text
+		}
+		return Origin{FromSession: env.FromSession, Workspace: env.Workspace, Mode: env.Mode}, true, rest
+	}
 	if !strings.HasPrefix(text, sentinelPrefix) {
 		return Origin{}, false, text
 	}
@@ -160,13 +182,4 @@ func decodeOrigin(payload []byte) (Origin, bool) {
 		}
 	}
 	return origin, true
-}
-
-// stripLeadingSentinel removes a leading v1 sentinel line (and its
-// newline) so Compose never stacks sentinels.
-func stripLeadingSentinel(message string) string {
-	if _, found, rest := Parse(message); found {
-		return rest
-	}
-	return message
 }

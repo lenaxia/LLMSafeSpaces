@@ -20,6 +20,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // TestQuietWakeReasonCrossesTheBusPayload: the bus-first nudger leg
@@ -42,11 +43,14 @@ func TestQuietWakeText_ContinueProseAndSentinel(t *testing.T) {
 
 	lines := strings.SplitN(text, "\n", 2)
 	require.Len(t, lines, 2, "sentinel line + prose")
-	require.True(t, strings.HasPrefix(lines[0], "<!-- lsp:agent-message-v1 {"), "v1 prefix")
-	payload := strings.TrimSuffix(strings.TrimPrefix(lines[0], "<!-- lsp:agent-message-v1 "), " -->")
+	require.True(t, strings.HasPrefix(lines[0], "<!-- lsp:agent-message-v2 {"), "v2 prefix")
+	env, found, _ := agentmessage.ParseEnvelope(text)
+	require.True(t, found)
+	assert.Equal(t, agentmessage.OriginBoardNudge, env.Origin)
+	assert.Equal(t, "lease-nudge", env.Mode, "the quiet wake rides the SAME lease-nudge mode (additive Reason, the grammar's forward compatibility)")
+	payload := strings.TrimSuffix(strings.TrimPrefix(lines[0], "<!-- lsp:agent-message-v2 "), " -->")
 	var sent leaseNudgeSentinel
 	require.NoError(t, json.Unmarshal([]byte(payload), &sent))
-	assert.Equal(t, "lease-nudge", sent.Mode, "the quiet wake rides the SAME lease-nudge mode (additive Reason, the grammar's forward compatibility)")
 	assert.Equal(t, "tsk-idle-worker", sent.TaskID)
 	assert.Equal(t, "nudge-qw-1", sent.NudgeID)
 

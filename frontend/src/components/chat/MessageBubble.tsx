@@ -5,6 +5,7 @@ import { cn } from "../../lib/utils";
 import { MessagePart as MessagePartComponent } from "./MessagePart";
 import { Copy, Check } from "lucide-react";
 import { useNow } from "../../hooks/useNow";
+import { stripMessageEnvelope } from "../../lib/agentMessage";
 
 interface Props {
   message: Message;
@@ -53,7 +54,9 @@ export function toolInputText(input: unknown): string {
 export function extractMessageText(parts: MessagePart[]): string {
   return parts
     .map((part) => {
-      if (part.type === "text" && part.text) return part.text;
+      // The leading origin envelope (tsk-outland-yoke-covers) is platform
+      // metadata, never copied prose.
+      if (part.type === "text" && part.text) return stripMessageEnvelope(part.text);
       if ((part.type === "thinking" || part.type === "reasoning") && part.text) return `[Thinking]\n${part.text}`;
       if ((part.type === "tool_use" || part.type === "tool_call") && part.text) {
         const error = part.toolError ? `\nError: ${part.toolError}` : "";
@@ -171,7 +174,7 @@ export function MessageBubble({ message, isStreaming, modelName }: Props) {
         )}
       >
         {message.parts.map((part, i) => (
-          <MessagePartComponent key={i} part={part} isUser={isUser} isStreaming={isStreaming} />
+          <MessagePartComponent key={i} part={part} isUser={isUser} isStreaming={isStreaming} createdAt={message.createdAt} />
         ))}
 
         {/* B2 (§2.9): the turn-failure envelope renders AFTER the parts —

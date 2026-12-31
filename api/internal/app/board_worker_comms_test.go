@@ -326,10 +326,10 @@ func TestBoardWorkerComms_Messenger_HaltAndResume_RideV1Detached(t *testing.T) {
 	assert.Equal(t, 2, v1, "both directives must land on V1 POST /session/:id/message")
 	assert.Equal(t, 0, v2, "no directive may touch the dead V2 route (#755)")
 	require.Len(t, texts, 2)
-	assert.Contains(t, texts[0], "lsp:agent-message-v1", "#2046: the directive carries the sentinel")
+	assert.Contains(t, texts[0], "lsp:agent-message-v2", "#2046: the directive carries the sentinel")
 	assert.Contains(t, texts[0], "BOARD PAUSE DIRECTIVE", "the halt text must carry the pause contract")
 	assert.Contains(t, texts[0], wireShortID)
-	assert.Contains(t, texts[1], "lsp:agent-message-v1", "#2046: the directive carries the sentinel")
+	assert.Contains(t, texts[1], "lsp:agent-message-v2", "#2046: the directive carries the sentinel")
 	assert.Contains(t, texts[1], "BOARD RESUME DIRECTIVE", "the resume text must carry the resume contract")
 	assert.Contains(t, texts[1], wireShortID)
 }

@@ -16,6 +16,7 @@ package systemnotices
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // Level is a disk-pressure tier.
@@ -220,12 +222,29 @@ func (n *noticingAdapter) InvalidatePassword(workspaceID string) {
 	}
 }
 
+// Send / SendAsync are the proxy handler's adapter send chokepoint (the
+// outbox worker's V1/V2 delivery and the sync sends ride this wrapper;
+// the board's sends ride the bare router and log at
+// boardResolvingSender.Send instead): each logs the message's envelope
+// (origin, component, event_id, outbox_id, queued_at) at info before
+// forwarding (tsk-outland-yoke-covers).
 func (n *noticingAdapter) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	logSend(ctx, "send", workspaceID, sessionID, text)
+	//lsp:prompt-passthrough the wrapper forwards its caller's (already stamped) text; withNotice inserts after the envelope
 	return n.Adapter.Send(ctx, userID, workspaceID, sessionID, n.withNotice(ctx, workspaceID, text), opts)
 }
 
 func (n *noticingAdapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error) {
+	logSend(ctx, "send_async", workspaceID, sessionID, text)
+	//lsp:prompt-passthrough the wrapper forwards its caller's (already stamped) text; withNotice inserts after the envelope
 	return n.Adapter.SendAsync(ctx, userID, workspaceID, sessionID, n.withNotice(ctx, workspaceID, text), opts)
+}
+
+// logSend is the send-path info line: the envelope's fields plus the
+// target, never the message body.
+func logSend(ctx context.Context, op, workspaceID, sessionID, text string) {
+	attrs := append([]any{"op", op, "workspace", workspaceID, "session", sessionID}, agentmessage.LogAttrs(text)...)
+	slog.InfoContext(ctx, "prompt send", attrs...)
 }
 
 // withNotice prepends the notice when the workspace is at/above the
@@ -252,7 +271,7 @@ func (n *noticingAdapter) withNotice(ctx context.Context, workspaceID, text stri
 	if notice == "" {
 		return text
 	}
-	return notice + "\n\n" + text
+	return agentmessage.InsertAfterEnvelope(text, notice)
 }
 
 // usageIsStale reports whether a disk reading is older than the

@@ -575,6 +575,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if a.seam.bootstrapFeed != nil {
 		a.seam.bootstrapFeed(ctx, sessionID)
 	}
+	//lsp:prompt-passthrough the delivery ledger's admission: the entry text was stamped by its writer (the API's outbox accept, an agentd writer) — forwarded verbatim
 	msg, disposition, err := a.seam.adapter.SendForDelivery(ctx, "", "", sessionID, base, opts)
 	if err != nil {
 		// Send failed — but the record is written EITHER WAY (the
@@ -862,6 +863,7 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 		if o.seam.bootstrapFeed != nil {
 			o.seam.bootstrapFeed(ctx, sessionID)
 		}
+		//lsp:prompt-passthrough the ABI Act send: the API's actSend stamped the text (origin user) — forwarded verbatim
 		m, err := o.seam.adapter.Send(ctx, "", "", sessionID, withDiskNotice(act.Send.GetText()), session.SendOpts{
 			Model: modelRefFromABI(act.Send.GetModel()),
 		})

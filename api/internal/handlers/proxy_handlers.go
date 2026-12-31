@@ -158,14 +158,24 @@ func (h *ProxyHandler) SendMessage(c *gin.Context) {
 	// #1372 (S1): the write goes through agentd Act in the authority
 	// regime (serializing against outbox deliveries pod-side via the
 	// session single-flight); flag-off keeps the adapter call.
+	stamped, serr := userPromptStamp(c, text, componentSendMessage, "")
+	if serr != nil {
+		h.logger.Error("SendMessage: origin stamp failed", serr, "workspaceID", wid, "sessionID", sid)
+		if sid != "" {
+			h.removeActiveSession(c.Request.Context(), wid, sid)
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to send message"})
+		return
+	}
+	h.logPromptSend("SendMessage", wid, sid, stamped)
 	var msg *session.Message
 	var sendErr error
 	sendLog := "SendMessage: adapter failed"
 	if h.agentdTerminus.Load() {
 		sendLog = "SendMessage: Act failed"
-		msg, sendErr = h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
+		msg, sendErr = h.actSend(c.Request.Context(), wid, sid, stamped, modelOverride)
 	} else {
-		msg, sendErr = h.adapter.Send(c.Request.Context(), "", wid, sid, text, session.SendOpts{
+		msg, sendErr = h.adapter.Send(c.Request.Context(), "", wid, sid, stamped, session.SendOpts{
 			Model: modelOverride,
 		})
 	}
@@ -302,7 +312,7 @@ func (h *ProxyHandler) SendPromptAsync(c *gin.Context) {
 			modelJSON, _ = json.Marshal(modelOverride)
 		}
 
-		e, err := h.outbox.Accept(c.Request.Context(), wid, sid, userID, cmid, text, modelJSON)
+		e, err := h.outbox.AcceptStamped(c.Request.Context(), wid, sid, userID, cmid, text, modelJSON, userEnvelope(c, componentOutboxPrompt))
 		if err != nil {
 			var dup *outbox.Duplicate
 			if errors.As(err, &dup) {
@@ -319,6 +329,7 @@ func (h *ProxyHandler) SendPromptAsync(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to accept message"})
 			return
 		}
+		h.logPromptSend("SendPromptAsync: accepted", wid, sid, e.Text)
 		c.JSON(http.StatusAccepted, gin.H{
 			"messageID":       e.ID,
 			"clientMessageID": e.ClientMessageID,
@@ -1147,7 +1158,7 @@ func (h *ProxyHandler) EnqueueMessage(c *gin.Context) {
 		h.adapterEnsureSSEWatch(wid)
 		userID, _ := extractAuth(c)
 		var modelJSON json.RawMessage
-		e, err := h.outbox.Accept(c.Request.Context(), wid, sid, userID, req.ClientMessageID, req.Text, modelJSON)
+		e, err := h.outbox.AcceptStamped(c.Request.Context(), wid, sid, userID, req.ClientMessageID, req.Text, modelJSON, userEnvelope(c, componentOutboxEnqueue))
 		if err != nil {
 			var dup *outbox.Duplicate
 			if errors.As(err, &dup) {
@@ -1161,6 +1172,7 @@ func (h *ProxyHandler) EnqueueMessage(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to enqueue"})
 			return
 		}
+		h.logPromptSend("EnqueueMessage: accepted", wid, sid, e.Text)
 		c.JSON(http.StatusAccepted, gin.H{"messageID": e.ID, "status": "queued"})
 		return
 	}
@@ -1209,14 +1221,24 @@ func (h *ProxyHandler) syncSend(c *gin.Context, wid, sid, text string, modelOver
 
 	// #1372 (S1): no carve-outs for the fallback — the sync send rides
 	// Act in the authority regime too.
+	stamped, serr := userPromptStamp(c, text, componentSyncSend, "")
+	if serr != nil {
+		h.logger.Error("syncSend: origin stamp failed", serr, "workspaceID", wid, "sessionID", sid)
+		if sid != "" {
+			h.removeActiveSession(c.Request.Context(), wid, sid)
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to send message"})
+		return
+	}
+	h.logPromptSend("syncSend", wid, sid, stamped)
 	var msg *session.Message
 	var err error
 	syncLog := "syncSend: adapter failed"
 	if h.agentdTerminus.Load() {
 		syncLog = "syncSend: Act failed"
-		msg, err = h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
+		msg, err = h.actSend(c.Request.Context(), wid, sid, stamped, modelOverride)
 	} else {
-		msg, err = h.adapter.Send(c.Request.Context(), "", wid, sid, text, session.SendOpts{
+		msg, err = h.adapter.Send(c.Request.Context(), "", wid, sid, stamped, session.SendOpts{
 			Model: modelOverride,
 		})
 	}

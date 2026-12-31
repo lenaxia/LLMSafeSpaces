@@ -269,7 +269,7 @@ func TestSuppressionTrackerUnit(t *testing.T) {
 // ---- §4.5 compose ----
 
 func TestComposeSettleNotification(t *testing.T) {
-	body, err := composeSettleNotification("crimson-finch-glides", "Fix the pump", subscriptionEventIdle)
+	body, err := composeSettleNotification("crimson-finch-glides", "Fix the pump", subscriptionEventIdle, time.Time{})
 	require.NoError(t, err)
 
 	origin, found, text := agentmessage.Parse(body)
@@ -280,7 +280,7 @@ func TestComposeSettleNotification(t *testing.T) {
 	assert.Contains(t, text, `session crimson-finch-glides ("Fix the pump") is now idle — its turn is complete.`)
 	assert.Contains(t, text, "No reply required unless you want to act on it.")
 
-	errBody, err := composeSettleNotification("amber-wolf-runs", "Investigate flake", subscriptionEventError)
+	errBody, err := composeSettleNotification("amber-wolf-runs", "Investigate flake", subscriptionEventError, time.Time{})
 	require.NoError(t, err)
 	_, found, errText := agentmessage.Parse(errBody)
 	require.True(t, found)
@@ -288,18 +288,18 @@ func TestComposeSettleNotification(t *testing.T) {
 	assert.NotContains(t, errText, "is now idle", "the ERROR wording is distinct")
 
 	// Degenerate title: no empty parenthetical.
-	bare, err := composeSettleNotification("solo-heron-waits", "", subscriptionEventIdle)
+	bare, err := composeSettleNotification("solo-heron-waits", "", subscriptionEventIdle, time.Time{})
 	require.NoError(t, err)
 	assert.NotContains(t, bare, `("")`)
 	assert.Contains(t, bare, "session solo-heron-waits is now idle")
 
 	// Compose is idempotent (the sentinel contract): a re-compose of a
 	// composed body never stacks sentinels.
-	double, err := composeSettleNotification("solo-heron-waits", "", subscriptionEventIdle)
+	double, err := composeSettleNotification("solo-heron-waits", "", subscriptionEventIdle, time.Time{})
 	require.NoError(t, err)
 	_, found, _ = agentmessage.Parse(double)
 	require.True(t, found)
-	assert.Equal(t, 1, strings.Count(double, "lsp:agent-message-v1"))
+	assert.Equal(t, 1, strings.Count(double, "lsp:agent-message-v2"))
 }
 
 // ---- §4.5 delivery: the detached vehicle ----

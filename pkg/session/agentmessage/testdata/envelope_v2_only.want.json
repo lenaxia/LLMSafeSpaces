@@ -1,0 +1,9 @@
+{
+  "envelope": {
+    "version": 2,
+    "origin": "board_nudge",
+    "component": "api.board_liveness"
+  },
+  "found": true,
+  "text": ""
+}

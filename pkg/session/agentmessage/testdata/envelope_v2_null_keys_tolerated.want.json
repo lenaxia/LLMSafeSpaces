@@ -1,0 +1,8 @@
+{
+  "envelope": {
+    "version": 2,
+    "origin": "auto_resume"
+  },
+  "found": true,
+  "text": "Explicit null known keys read as absent."
+}

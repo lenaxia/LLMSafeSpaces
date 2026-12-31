@@ -39,6 +39,7 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // --- Unit: the sentinel message ---------------------------------------------
@@ -50,13 +51,20 @@ func TestLeaseNudgeText_SentinelGrammarAndProse(t *testing.T) {
 	lines := strings.SplitN(text, "\n", 2)
 	require.Len(t, lines, 2, "sentinel line + prose")
 
-	// The v1 marker line: prefix, one-line JSON, suffix.
-	require.True(t, strings.HasPrefix(lines[0], "<!-- lsp:agent-message-v1 {"), "v1 prefix")
-	require.True(t, strings.HasSuffix(lines[0], " -->"), "v1 suffix")
-	payload := strings.TrimSuffix(strings.TrimPrefix(lines[0], "<!-- lsp:agent-message-v1 "), " -->")
+	// The v2 envelope line: prefix, one-line JSON, suffix — origin
+	// board_nudge, the nudge id as eventId (tsk-outland-yoke-covers).
+	require.True(t, strings.HasPrefix(lines[0], "<!-- lsp:agent-message-v2 {"), "v2 prefix")
+	require.True(t, strings.HasSuffix(lines[0], " -->"), "v2 suffix")
+	env, found, _ := agentmessage.ParseEnvelope(text)
+	require.True(t, found)
+	assert.Equal(t, agentmessage.OriginBoardNudge, env.Origin)
+	assert.Equal(t, "nudge-1234", env.EventID)
+	assert.Equal(t, "lease-nudge", env.Mode)
+	assert.NotEmpty(t, env.Component)
+	assert.False(t, env.QueuedAtTime().IsZero())
+	payload := strings.TrimSuffix(strings.TrimPrefix(lines[0], "<!-- lsp:agent-message-v2 "), " -->")
 	var sent leaseNudgeSentinel
 	require.NoError(t, json.Unmarshal([]byte(payload), &sent))
-	assert.Equal(t, "lease-nudge", sent.Mode)
 	assert.Equal(t, "tsk-quiet-worker", sent.TaskID)
 	assert.Equal(t, "nudge-1234", sent.NudgeID)
 	assert.Equal(t, "respond|advance|fail", sent.Expects)

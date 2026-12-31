@@ -1,0 +1,5 @@
+{
+  "envelope": null,
+  "found": false,
+  "text": "<!-- lsp:agent-message-v2 {\"component\":\"api.board_wake_worker\"} -->\nA v2 envelope without origin is malformed — plain text."
+}

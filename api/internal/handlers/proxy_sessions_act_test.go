@@ -27,6 +27,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -290,7 +291,8 @@ func TestSessionsAct_SendMessage_ActPayloadAndResponse(t *testing.T) {
 	assert.Equal(t, "ses_1", payload["sessionId"])
 	send, ok := payload["send"].(map[string]any)
 	require.True(t, ok, "payload carries the send arm: %v", payload)
-	assert.Equal(t, "hello", send["text"])
+	assert.Equal(t, "hello", agentmessage.StripEnvelope(send["text"].(string)))
+	assertUserOrigin(t, send["text"].(string), componentSendMessage)
 	model, ok := send["model"].(map[string]any)
 	require.True(t, ok, "the per-prompt selector rides the action: %v", send)
 	assert.Equal(t, "glm-5.3", model["id"])
@@ -543,7 +545,8 @@ func TestSessionsAct_SyncSendFallback_RoutesThroughAct(t *testing.T) {
 	assert.Equal(t, "ses_1", payload["sessionId"])
 	send, ok := payload["send"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "hello", send["text"])
+	assert.Equal(t, "hello", agentmessage.StripEnvelope(send["text"].(string)))
+	assertUserOrigin(t, send["text"].(string), componentSyncSend)
 }
 
 // --- helpers -------------------------------------------------------------

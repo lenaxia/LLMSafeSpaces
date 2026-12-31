@@ -613,9 +613,9 @@ func TestBoardSubscriptionMatcher_ProgressNeverWakes(t *testing.T) {
 	h.sender.mu.Lock()
 	text := h.sender.inbox["ses-alpha"][0]
 	h.sender.mu.Unlock()
-	assert.True(t, strings.HasPrefix(text, "<!-- lsp:agent-message-v1 {"), "the v1 sentinel prefix")
+	assert.True(t, strings.HasPrefix(text, "<!-- lsp:agent-message-v2 {"), "the v2 envelope prefix")
 	var payload map[string]any
-	line := strings.SplitN(strings.TrimSuffix(strings.Split(text, "\n")[0], " -->"), "<!-- lsp:agent-message-v1 ", 2)
+	line := strings.SplitN(strings.TrimSuffix(strings.Split(text, "\n")[0], " -->"), "<!-- lsp:agent-message-v2 ", 2)
 	require.NoError(t, json.Unmarshal([]byte(line[1]), &payload))
 	assert.Equal(t, "board-wake", payload["mode"])
 	assert.Equal(t, "task", payload["entity"])

@@ -82,7 +82,11 @@ func newBoardWakeRestorer(phases boardWorkspacePhases, activator boardWorkspaceA
 }
 
 // recoverNudge is the nudger's classify-on-failure leg. err is the
-// FIRST delivery attempt's outcome; text is the sentinel to (re)deliver.
+// FIRST delivery attempt's outcome; text is the sentinel to (re)deliver
+// (the caller's composed, enveloped message — re-sent verbatim, so the
+// original origin and queuedAt survive the resume-to-deliver leg).
+//
+//lsp:prompt-sink text
 func (r *boardWakeRestorer) recoverNudge(ctx context.Context, what string, sender boardV1Sender,
 	userID, workspaceID, sessionID, text string, err error) error {
 	if err == nil || r == nil {

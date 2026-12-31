@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,7 +76,7 @@ func TestE2E_PromptFilesGoldenBytes(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			require.Len(t, dispatched, before+1, "exactly one dispatch per prompt")
-			assert.Equal(t, want, dispatched[before], "dispatched prompt must byte-match golden fixture %s", name)
+			assert.Equal(t, want, agentmessage.StripEnvelope(dispatched[before]), "dispatched prompt must byte-match golden fixture %s", name)
 		})
 	}
 }

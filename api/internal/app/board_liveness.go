@@ -70,7 +70,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"expvar"
 	"fmt"
@@ -86,6 +85,7 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
@@ -403,32 +403,38 @@ func (h *boardLivenessHub) ObserveAssignees(sweepCtx context.Context, sess board
 	return out
 }
 
-// leaseNudgeSentinel is the additive agentmessage-v1 payload the
-// sentinel carries (the grammar's unknown-key forward-compatibility
-// makes this a legal v1 extension; parsers that don't know the keys
-// read the message as plain text — exactly the prose fallback the
-// design wants for grammar-ignorant workers).
+// leaseNudgeSentinel is the writer-specific payload the envelope
+// carries after its known keys (mode rides the envelope's own mode key,
+// the nudge id its eventId; parsers that don't know these keys read the
+// message as plain text — exactly the prose fallback the design wants
+// for grammar-ignorant workers).
 type leaseNudgeSentinel struct {
-	Mode    string `json:"mode"`
 	TaskID  string `json:"taskId"`
 	NudgeID string `json:"nudgeId"`
 	Expects string `json:"expects"`
 }
 
-// agentMessageSentinelLine renders the lsp:agent-message-v1 marker line
-// carrying payload — THE one sentinel composer (#2046: single-owned
-// message format; leaseNudgeText and the directive texts are its two
-// callers). Byte shape: prefix + one-line JSON + suffix + newline; the
-// JSON encoding keeps any payload single-line. These payloads are plain
-// structs — marshal cannot fail, and on impossible failure the line
-// degrades to an empty prefix (prose stays deliverable, parsers see
-// plain text — the format's documented fallback).
-func agentMessageSentinelLine(payload any) string {
-	b, err := json.Marshal(payload)
+// agentMessageSentinelLine renders the lsp:agent-message-v2 envelope
+// line for env carrying payload after the known keys — THE one API-side
+// sentinel composer (#2046: single-owned message format; leaseNudgeText,
+// the directive texts and composeBoardWake are its callers), a thin
+// wrapper over agentmessage.SentinelLine (tsk-outland-yoke-covers: the
+// origin is structured and REQUIRED). Byte shape: prefix + one-line JSON
+// + suffix + newline. On an impossible failure (an unregistered origin,
+// an unencodable payload — the callers pass constants and plain structs)
+// the line degrades to empty: the prose stays deliverable, parsers see
+// plain text — the format's documented fallback — and the failure logs.
+//
+//lsp:prompt-composer
+func agentMessageSentinelLine(env agentmessage.Envelope, payload any) string {
+	env.Extra = payload
+	line, err := agentmessage.SentinelLine(env)
 	if err != nil {
+		slog.Error("board: agent-message envelope compose failed (prose delivered without it)",
+			"origin", env.Origin, "component", env.Component, "err", err.Error())
 		return ""
 	}
-	return "<!-- lsp:agent-message-v1 " + string(b) + " -->\n"
+	return line
 }
 
 // leaseNudgeText composes the sentinel message: the v1 marker line
@@ -436,9 +442,15 @@ func agentMessageSentinelLine(payload any) string {
 // nudge contract (item 6 amendment, owner ruling 2026-10-28: respond
 // via board_heartbeat FIRST, then continue / advance / declare
 // failure; NEVER a restart).
+//
+//lsp:prompt-composer
 func leaseNudgeText(shortID string, p board.NudgePayload) string {
-	text := agentMessageSentinelLine(leaseNudgeSentinel{
-		Mode:    "lease-nudge",
+	text := agentMessageSentinelLine(agentmessage.Envelope{
+		Origin:    agentmessage.OriginBoardNudge,
+		Component: componentLeaseNudge,
+		EventID:   p.NudgeID,
+		Mode:      leaseNudgeMode,
+	}, leaseNudgeSentinel{
 		TaskID:  shortID,
 		NudgeID: p.NudgeID,
 		Expects: "respond|advance|fail",
@@ -467,6 +479,13 @@ func leaseNudgeText(shortID string, p board.NudgePayload) string {
 		"Do NOT restart — assess your current state.", shortID)
 	return b.String()
 }
+
+// The lease nudge's envelope constants: the v1-era mode value (kept —
+// worker-side parsers key on it) and the component naming the writer.
+const (
+	leaseNudgeMode      = "lease-nudge"
+	componentLeaseNudge = "api.board_liveness.lease_nudge"
+)
 
 // newBoardNudger builds the production NudgeSender: resolve the task's
 // scope, then deliver — over the WORKSPACE EVENT BUS first when armed

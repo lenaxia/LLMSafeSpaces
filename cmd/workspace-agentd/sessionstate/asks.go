@@ -41,6 +41,7 @@ package sessionstate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -335,6 +336,32 @@ func (a *Authority) resurfaceRecoveredLocked(keep map[string]*abiv1.InputRequest
 	}
 }
 
+// recoveredAnswerPrompt is recoveredAnswerText behind its origin
+// envelope (StampRecoveredAnswer). The stamped text is what persists
+// (markAnswered) and what a re-drive re-sends verbatim — the ORIGINAL
+// queuedAt survives reseeds.
+func (a *Authority) recoveredAnswerPrompt(sid string, in *abiv1.InputRequest, ans *abiv1.AnswerInputAction) (string, error) {
+	return a.StampRecoveredAnswer(sid, in.GetId(), recoveredAnswerText(in, ans))
+}
+
+// ErrNoAnswerEnvelope refuses a recovered answer when no envelope seam is
+// wired: an unattributed "Continue from where you left off…" is exactly
+// the message tsk-outland-yoke-covers exists to prevent, so the answer is
+// refused (the card stays answerable) rather than sent bare.
+var ErrNoAnswerEnvelope = errors.New("sessionstate: no AnswerEnvelope wired — a recovered answer is never sent without its origin envelope")
+
+// StampRecoveredAnswer runs the configured AnswerEnvelope seam (origin
+// ask_answer, the ask id as eventId) over a recovered answer's resume
+// text. Exported so the production wiring (package main's
+// newStateAuthority) is testable end to end; a nil seam is
+// ErrNoAnswerEnvelope.
+func (a *Authority) StampRecoveredAnswer(sessionID, inputID, text string) (string, error) {
+	if a.cfg.AnswerEnvelope == nil {
+		return "", ErrNoAnswerEnvelope
+	}
+	return a.cfg.AnswerEnvelope(sessionID, inputID, text)
+}
+
 // recoveredAnswerText renders the resume prompt that carries a recovered
 // ask's answer to the harness (the ask itself no longer exists there).
 func recoveredAnswerText(in *abiv1.InputRequest, ans *abiv1.AnswerInputAction) string {
@@ -379,7 +406,10 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 	if a.cfg.AnswerResumer == nil {
 		return nil, notSupported("abi.actions.answer_recovered", "no resume seam wired for recovered asks")
 	}
-	text := recoveredAnswerText(in, ans)
+	text, err := a.recoveredAnswerPrompt(sid, in, ans)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
 	// TurnLifecycle W1 (#2572, review r4): the resume ADMITS a turn, so it
 	// takes the session admission lock (bounded by the answer budget) and
 	// holds it through the resume. The lost-input reaper holds the same
@@ -415,6 +445,7 @@ func (a *Authority) answerRecovered(ctx context.Context, sid string, in *abiv1.I
 	// classified the same way (typed, retryable, counted).
 	rctx, cancel := context.WithTimeout(ctx, a.answerBudget())
 	defer cancel()
+	//lsp:prompt-passthrough the text is cfg.AnswerEnvelope's stamp (package main wires agentmessage.Stamp, origin ask_answer — the module seal bars the import here)
 	if err := a.cfg.AnswerResumer(rctx, sid, RecoveredAnswerResumeID(in.GetId()), text); err != nil {
 		// The row keeps the answer; the next reseed re-drives it.
 		if ctx.Err() != nil {
@@ -503,6 +534,7 @@ func (a *Authority) redriveAnsweredResumes(ctx context.Context) {
 			continue
 		}
 		rctx, cancel := context.WithTimeout(ctx, a.answerBudget())
+		//lsp:prompt-passthrough the persisted answer prompt (recoveredAnswerPrompt's stamped text) re-sent verbatim — the original origin and queuedAt survive the reseed
 		err := a.cfg.AnswerResumer(rctx, p.sid, RecoveredAnswerResumeID(p.id), p.text)
 		cancel()
 		lock.Unlock()

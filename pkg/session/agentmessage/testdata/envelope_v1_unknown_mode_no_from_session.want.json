@@ -1,0 +1,5 @@
+{
+  "envelope": null,
+  "found": false,
+  "text": "<!-- lsp:agent-message-v1 {\"mode\":\"something\"} -->\nA v1 line with neither fromSession nor a legacy platform mode stays plain text."
+}

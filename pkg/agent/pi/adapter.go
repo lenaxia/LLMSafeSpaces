@@ -538,6 +538,7 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 		}
 		return nil
 	}
+	//lsp:prompt-passthrough the drained queue entries re-posted verbatim — each keeps its ORIGINAL origin envelope and queuedAt (tsk-outland-yoke-covers)
 	if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
 		return errors.Join(err, rerr)
 	}
@@ -557,6 +558,7 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 func (a *Adapter) AbortHold(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
 	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
 	if err != nil {
+		//lsp:prompt-passthrough the drained queue entries re-posted verbatim — each keeps its ORIGINAL origin envelope and queuedAt
 		if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
 			return nil, errors.Join(err, rerr)
 		}

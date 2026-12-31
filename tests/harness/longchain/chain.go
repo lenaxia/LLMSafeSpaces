@@ -414,6 +414,7 @@ func (d *ChainDriver) driveTurn(ctx context.Context, runID string, acct *BudgetA
 	defer cancel()
 
 	prompt := d.cfg.TurnPrompt(index, d.cfg.Turns, d.cfg.ChainID)
+	//lsp:prompt-passthrough the endurance test harness plays the user against a scripted chain — no production writer routes here
 	msg, sendErr := d.harness.Send(turnCtx, d.cfg.UserID, d.cfg.WorkspaceID, d.chainSession, prompt,
 		session.SendOpts{DedupKey: fmt.Sprintf("%s:turn:%d", d.cfg.ChainID, index)})
 

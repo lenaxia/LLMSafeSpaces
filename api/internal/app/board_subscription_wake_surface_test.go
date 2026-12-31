@@ -1262,7 +1262,7 @@ type parsedWakeSentinel struct {
 // json.Unmarshal'd and field-asserted).
 func parseWakeBody(t *testing.T, text string) (parsedWakeSentinel, string) {
 	t.Helper()
-	const marker = "<!-- lsp:agent-message-v1 "
+	const marker = "<!-- lsp:agent-message-v2 "
 	i := strings.Index(text, marker)
 	require.GreaterOrEqual(t, i, 0, "the body carries the agentmessage-v1 sentinel line")
 	j := strings.Index(text, " -->")

@@ -235,6 +235,14 @@ type Config struct {
 	// recovered asks are still re-surfaced but answering them is refused
 	// (NotSupported) rather than silently dropped.
 	AnswerResumer func(ctx context.Context, sessionID, resumeID, text string) error
+	// AnswerEnvelope stamps a recovered answer's resume prompt with its
+	// origin envelope (tsk-outland-yoke-covers: origin ask_answer, the
+	// ask id as eventId) BEFORE it persists — so a re-drive re-sends the
+	// same bytes and the original queuedAt survives. Wired by package
+	// main (agentmessage.Stamp; the module seal keeps that import out of
+	// sessionstate). Nil refuses recovered answers (ErrNoAnswerEnvelope) —
+	// never a bare, unattributed resume.
+	AnswerEnvelope func(sessionID, inputID, text string) (string, error)
 	// LostAskConfirmSweeps / LostAskConfirmSpan / LostAskRegistrationGrace
 	// bound the lost-input reaper (TurnLifecycle.tla A3; 221's tail-part-
 	// age check): a durable ask is reaped only after it was absent from

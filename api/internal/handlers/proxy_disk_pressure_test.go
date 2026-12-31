@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 )
 
 // --- diskPressureLevelForRatio boundary tests ---
@@ -144,6 +145,7 @@ func TestSendMessage_DiskPressure_HandlerNeverInjects(t *testing.T) {
 		strings.NewReader(`{"parts":[{"type":"text","text":"hi"}]}`))
 	require.Equal(t, http.StatusOK, w.Code)
 
-	assert.Equal(t, "hi", sent,
-		"injection belongs to the noticingAdapter decorator; the handler must pass text verbatim")
+	assert.Equal(t, "hi", agentmessage.StripEnvelope(sent),
+		"injection belongs to the noticingAdapter decorator; the handler passes the text verbatim behind its origin envelope")
+	assertUserOrigin(t, sent, componentSendMessage)
 }

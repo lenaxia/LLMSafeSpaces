@@ -63,6 +63,7 @@ import (
 	"time"
 
 	"github.com/go-redis/redis/v8"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -441,7 +442,27 @@ return redis.call("llen", KEYS[1])
 // class D3 exists to kill; round-1 finding 3). Returns the accepted
 // entry (status pending). A Duplicate return carries the original ID —
 // callers should respond 200 with it, not an error.
+//
+// Accept stores text VERBATIM (no origin envelope) — production accepts
+// go through AcceptStamped; the promptorigin lint flags a bare Accept
+// at a production call site.
 func (s *Service) Accept(ctx context.Context, workspaceID, sessionID, userID, clientMessageID, text string, model json.RawMessage) (*Entry, error) {
+	return s.accept(ctx, workspaceID, sessionID, userID, clientMessageID, text, model, nil)
+}
+
+// AcceptStamped is Accept for a production send: the stored text is
+// stamped with env's v2 envelope (tsk-outland-yoke-covers) carrying the
+// entry's own id as outboxId and its acceptance time as queuedAt, so the
+// message names its origin (origin user + the client for a human's send)
+// in the transcript, the queued time survives every redelivery (the
+// worker forwards e.Text verbatim — the verifier matches the same
+// bytes), and a late run shows "queued X, ran Y". env.Origin and
+// env.Component are required (agentmessage.Stamp refuses otherwise).
+func (s *Service) AcceptStamped(ctx context.Context, workspaceID, sessionID, userID, clientMessageID, text string, model json.RawMessage, env agentmessage.Envelope) (*Entry, error) {
+	return s.accept(ctx, workspaceID, sessionID, userID, clientMessageID, text, model, &env)
+}
+
+func (s *Service) accept(ctx context.Context, workspaceID, sessionID, userID, clientMessageID, text string, model json.RawMessage, env *agentmessage.Envelope) (*Entry, error) {
 	if clientMessageID != "" {
 		// Fast-path the duplicate check (marker value = original ID);
 		// the authoritative marker write happens AFTER the push below.
@@ -457,6 +478,15 @@ func (s *Service) Accept(ctx context.Context, workspaceID, sessionID, userID, cl
 		Model:           model,
 		AcceptedAt:      time.Now().UTC(),
 		Status:          StatusPending,
+	}
+	if env != nil {
+		env.OutboxID = e.ID
+		env.QueuedAt = e.AcceptedAt
+		stamped, err := agentmessage.Stamp(text, *env)
+		if err != nil {
+			return nil, fmt.Errorf("outbox stamp: %w", err) // no marker
+		}
+		e.Text = stamped
 	}
 	b, err := json.Marshal(e)
 	if err != nil {

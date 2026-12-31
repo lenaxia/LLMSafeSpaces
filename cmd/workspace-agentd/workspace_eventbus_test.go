@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
@@ -156,8 +157,14 @@ func TestSubscriptionEventsFromTopics(t *testing.T) {
 // the reviewer's correctness finding (a bus-first quiet wake that
 // rendered the heartbeat prose, teaching a turn-idle holder to
 // heartbeat-orbit) is exactly the drift this pin forbids.
+//
+// tsk-outland-yoke-covers: the marker is the v2 envelope — origin
+// board_nudge, the nudge id as eventId, queuedAt the bus event's time.
+// Its component is the ONE deliberate difference from the API leg (the
+// envelope names the code site that wrote the message).
 func TestComposeLeaseNudgeParity(t *testing.T) {
-	marker := `<!-- lsp:agent-message-v1 {"mode":"lease-nudge","taskId":"tsk-crimson-finch-blooms","nudgeId":"ndg-7","expects":"respond|advance|fail"} -->` + "\n"
+	at := time.Date(2026, 12, 31, 9, 33, 0, 0, time.UTC)
+	marker := `<!-- lsp:agent-message-v2 {"origin":"board_nudge","component":"agentd.workspace_eventbus.lease_nudge","eventId":"ndg-7","queuedAt":"2026-12-31T09:33:00.000Z","mode":"lease-nudge","taskId":"tsk-crimson-finch-blooms","nudgeId":"ndg-7","expects":"respond|advance|fail"} -->` + "\n"
 
 	// The default arm: the heartbeat RESPOND-first prose — also what
 	// an UNKNOWN reason renders (the rolling-deploy tolerance).
@@ -167,10 +174,10 @@ func TestComposeLeaseNudgeParity(t *testing.T) {
 		"Then: continue working if there is more work to do; otherwise move your task to its next stage " +
 		"(board_move_stage with your claimToken), or declare it failed with a reason if you cannot complete it. " +
 		"Do NOT restart — assess your current state."
-	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", ""))
-	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "heartbeat_lapse"),
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "", at))
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "heartbeat_lapse", at),
 		"the ladder's own heartbeat arm renders the RESPOND-first prose")
-	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "somenewarm"),
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "somenewarm", at),
 		"an unknown arm degrades to the heartbeat prose, never a fabricated quiet arm")
 
 	// The quiet-threshold wake's arm: the CONTINUE prose.
@@ -179,7 +186,7 @@ func TestComposeLeaseNudgeParity(t *testing.T) {
 		"If there is more work, keep working; if the work is done, move the stage (board_move_stage with your claimToken); " +
 		"if you cannot complete it, declare it failed with a reason; if you are waiting on an external event or a user decision, say so (board_wait) " +
 		"so the board parks the row instead of waking it again."
-	assert.Equal(t, marker+quietProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", eventbus.QuietWakeReason))
+	assert.Equal(t, marker+quietProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", eventbus.QuietWakeReason, at))
 }
 
 // TestQuietWakeReasonLiteralMatchesBoard: pkg/eventbus's

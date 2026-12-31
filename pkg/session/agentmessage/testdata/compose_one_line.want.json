@@ -1,1 +1,1 @@
-"<!-- lsp:agent-message-v1 {\"fromSession\":\"ses_f4965f03dffetQIEh2NbI526fv\",\"mode\":\"injected\"} -->\nStatus update: the parser port is done, starting the vitest run."
+"<!-- lsp:agent-message-v2 {\"origin\":\"agent_message\",\"component\":\"agentd.send_message\",\"queuedAt\":\"2026-12-31T09:33:00.000Z\",\"fromSession\":\"ses_f4965f03dffetQIEh2NbI526fv\",\"mode\":\"injected\"} -->\nStatus update: the parser port is done, starting the vitest run."

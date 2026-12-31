@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -299,7 +300,11 @@ func TestExecAgentNode_DedupeKeyGolden(t *testing.T) {
 	part, ok := parts[0].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "text", part["type"])
-	require.Equal(t, "summarize kv", part["text"])
+	require.Equal(t, "summarize kv", agentmessage.StripEnvelope(part["text"].(string)))
+	env, found, _ := agentmessage.ParseEnvelope(part["text"].(string))
+	require.True(t, found, "the workflow prompt carries its origin envelope")
+	require.Equal(t, agentmessage.OriginWorkflow, env.Origin)
+	require.Equal(t, "run-1", env.EventID)
 }
 
 // TestExecAgentNode_RetryRepostsSameKey is the #1327 core regression:

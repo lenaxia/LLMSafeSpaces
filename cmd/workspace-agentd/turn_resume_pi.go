@@ -441,7 +441,9 @@ func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	if s.seam.bootstrapFeed != nil {
 		s.seam.bootstrapFeed(promptCtx, sessionID)
 	}
-	if _, err := s.seam.adapter.SendAsync(promptCtx, "", "", sessionID, TurnResumeText, session.SendOpts{}); err != nil {
+	resumeText := turnResumePrompt(componentTurnResumePi, "")
+	logPromptWrite(resumeText, sessionID)
+	if _, err := s.seam.adapter.SendAsync(promptCtx, "", "", sessionID, resumeText, session.SendOpts{}); err != nil {
 		s.notePromptFailure(sessionID, err)
 		return
 	}

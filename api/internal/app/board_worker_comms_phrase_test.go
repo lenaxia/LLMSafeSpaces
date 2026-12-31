@@ -313,9 +313,9 @@ func TestBoardWorkerComms_PhraseResolution_DirectivesResolveToo(t *testing.T) {
 	assert.Equal(t, []string{implRaw, implRaw}, posted,
 		"every directive must be posted to the RAW id — the phrase never reaches the route")
 	require.Len(t, texts, 2)
-	assert.Contains(t, texts[0], "lsp:agent-message-v1", "#2046: the directive carries the sentinel")
+	assert.Contains(t, texts[0], "lsp:agent-message-v2", "#2046: the directive carries the sentinel")
 	assert.Contains(t, texts[0], "BOARD PAUSE DIRECTIVE")
-	assert.Contains(t, texts[1], "lsp:agent-message-v1")
+	assert.Contains(t, texts[1], "lsp:agent-message-v2")
 	assert.Contains(t, texts[1], "BOARD RESUME DIRECTIVE")
 }
 

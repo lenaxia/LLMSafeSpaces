@@ -1,0 +1,3 @@
+{
+  "text": "<!-- lsp:agent-message-v1 {\"mode\":\"lease-nudge\",\"taskId\":\"tsk-a\",\"nudgeId\":\"n1\",\"expects\":\"respond|advance|fail\"} -->\nA pre-v2 platform line (no fromSession) badges by its legacy mode."
+}

@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { messagesApi } from "../api/messages";
 import { ApiClientError } from "../api/client";
+import { stripMessageEnvelope } from "../lib/agentMessage";
 
 export type QueuedMessage = {
   id: string;
@@ -77,7 +78,9 @@ export function useMessageQueue(
           .filter((m) => !existingIds.has(m.id))
           .map((m) => ({
             id: m.id,
-            text: m.text,
+            // The server stores the stamped text (the v2 origin
+            // envelope, tsk-outland-yoke-covers) — the pill shows prose.
+            text: stripMessageEnvelope(m.text),
             // Unknown/missing statuses degrade to pending (a server that
             // predates the status field still reports plain queued
             // entries — they must stay visible).
@@ -140,7 +143,7 @@ export function useMessageQueue(
   const removeFirstByText = useCallback((text: string) => {
     setQueuedMessages((prev) => {
       const idx = prev.findIndex(
-        (m) => m.sessionId === sessionId && m.status === "pending" && m.text === text,
+        (m) => m.sessionId === sessionId && m.status === "pending" && m.text === stripMessageEnvelope(text),
       );
       if (idx < 0) return prev;
       return prev.filter((_, i) => i !== idx);

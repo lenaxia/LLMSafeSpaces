@@ -35,6 +35,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/lenaxia/llmsafespaces/pkg/version"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -614,6 +615,7 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// ask's answer.
 		AskToolFinished: askToolFinishedFrom(client),
 		AnswerResumer:   client.ResumeTurn,
+		AnswerEnvelope:  recoveredAnswerEnvelope,
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
 		// the nudge — events completing the stalled row's turn promote or
 		// turn-end it; a still-missing promotion escalates via the
@@ -881,7 +883,7 @@ func withDiskNotice(text string) string {
 	if notice == "" {
 		return text
 	}
-	return notice + "\n\n" + text
+	return agentmessage.InsertAfterEnvelope(text, notice)
 }
 
 // opencodeAdmitter is the US-69.7 admission seam implementation: POST the
@@ -1564,6 +1566,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if wire, ok := opencode.MessageModelOverrideWire(modelRefFromABI(sa.GetModel())); ok {
 				model = wire["providerID"] + "/" + wire["modelID"]
 			}
+			//lsp:prompt-passthrough the ABI Act send: the API's actSend stamped the text (origin user) — forwarded verbatim
 			res, err := o.seamV2().SessionSend(ctx, sessionID, withDiskNotice(sa.GetText()), model, nil)
 			if err != nil {
 				return nil, seamErrToConnect(err)
@@ -2162,4 +2165,22 @@ func askToolFinishedFrom(client *OpenCodeClient) func(ctx context.Context, sessi
 		}
 		return part.State.Status == "completed", nil
 	}
+}
+
+// recoveredAnswerEnvelope is sessionstate's AnswerEnvelope seam: the
+// recovered ask's answer prompt behind its v2 envelope (origin
+// ask_answer, the ask id as eventId, queuedAt the answer's time).
+//
+//lsp:prompt-composer
+func recoveredAnswerEnvelope(sessionID, inputID, text string) (string, error) {
+	stamped, err := agentmessage.Stamp(text, agentmessage.Envelope{
+		Origin:    agentmessage.OriginAskAnswer,
+		Component: "agentd.sessionstate.answer_recovered",
+		EventID:   inputID,
+	})
+	if err != nil {
+		return "", err
+	}
+	logPromptWrite(stamped, sessionID)
+	return stamped, nil
 }

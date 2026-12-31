@@ -29,6 +29,7 @@ import (
 	agentoc "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -704,7 +705,7 @@ func TestSendMessage_AdapterPath_ReturnsContractMessage(t *testing.T) {
 	h := newProxyHandlerForAdapterTest(t)
 	h.adapter = &mockAdapter{
 		sendFn: func(_ context.Context, _, _, _, text string, _ session.SendOpts) (*session.Message, error) {
-			assert.Equal(t, "hello world", text)
+			assert.Equal(t, "hello world", agentmessage.StripEnvelope(text))
 			return &session.Message{
 				ID:   "msg_1",
 				Type: session.MessageAssistant,
@@ -834,7 +835,7 @@ func TestSendPromptAsync_AdapterPath_ReturnsMessageID(t *testing.T) {
 	h.adapter = &mockAdapter{
 		sendFn: func(_ context.Context, _, _, _, text string, _ session.SendOpts) (*session.Message, error) {
 			called = true
-			assert.Equal(t, "hello async", text)
+			assert.Equal(t, "hello async", agentmessage.StripEnvelope(text))
 			return &session.Message{ID: "msg_async_1", Type: session.MessageAssistant}, nil
 		},
 	}

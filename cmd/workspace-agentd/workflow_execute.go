@@ -30,6 +30,7 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/workflows/scriptwrap"
 )
@@ -526,6 +527,14 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 		_ = json.Unmarshal(req.Input, &input)
 		prompt = renderTemplateRefs(prompt, input)
 	}
+	// The harness-bound prompt carries its v2 envelope (the board
+	// charter, a trigger's routine fire, or a workflow agent node — the
+	// request's node id tells which); the result echoes the raw prompt.
+	stampedPrompt, serr := workflowPromptEnvelope(req, prompt)
+	if serr != nil {
+		writeWorkflowError(w, http.StatusInternalServerError, "prompt_envelope_failed", serr.Error())
+		return
+	}
 
 	// Model pre-flight (tsk-cloven-loggia-thirsts, the 2026-12-13
 	// incident + its design-review refinement — FIRST in the pre-mint
@@ -702,8 +711,9 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// teardown); the production spawner is the only issuer
 	// (session: "new").
 	if req.NodeID == "board-worker" {
+		logPromptWrite(stampedPrompt, sessionID)
 		//nolint:gosec,contextcheck // G118: deliberate — the charter delivery outlives the spawn request BY DESIGN (the request context dies with the early envelope; the bound lives in the helper); a delivery failure is the lease-lapse heal's case
-		go dispatchAgentMessageDetached(password, sessionID, data.Agent, prompt, req.WorkflowID, req.NodeID, req.RunID)
+		go dispatchAgentMessageDetached(password, sessionID, data.Agent, stampedPrompt, req.WorkflowID, req.NodeID, req.RunID)
 		writeWorkflowSuccessSession(w, map[string]any{
 			"session_id": sessionID,
 			"dispatched": true,
@@ -749,7 +759,8 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// identity, the arm holds the wire. On pi the turn rides the
 	// adapter's create → send → settle → history flow.
 	dedupeKey := workflowAgentMessageKey(req.WorkflowID, req.NodeID, req.RunID)
-	turn, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, data.Agent, dedupeKey)
+	logPromptWrite(stampedPrompt, sessionID)
+	turn, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, stampedPrompt, data.Agent, dedupeKey)
 	if err != nil {
 		if errors.Is(err, agent.ErrSessionNotFound) {
 			// The session is GONE — reporting an id would assert a
@@ -1110,6 +1121,8 @@ func parseModelRefWire(model string) agent.ModelRefWire {
 // the spawn already succeeded, the worker self-directs, and a worker
 // that never started is the lease-lapse heal's case, not this
 // goroutine's.
+//
+//lsp:prompt-sink prompt
 func dispatchAgentMessageDetached(password, sessionID, agentName, prompt, workflowID, nodeID, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
@@ -1257,4 +1270,28 @@ func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool
 	currentSessionShortIDs().forget(sessionID)
 	notifyOpencodeSessionDeleted()
 	return true
+}
+
+// workflowPromptEnvelope stamps a workflow-dispatched prompt with its
+// origin (tsk-outland-yoke-covers): the board spawner's charter
+// (node "board-worker" → board_charter), a trigger's routine fire
+// (node "routine-agent" → trigger, the fire id as eventId), or a
+// workflow agent node (→ workflow, the run id as eventId).
+//
+//lsp:prompt-composer
+func workflowPromptEnvelope(req *workflowExecuteRequest, prompt string) (string, error) {
+	env := agentmessage.Envelope{
+		Origin:    agentmessage.OriginWorkflow,
+		Component: "agentd.workflow_execute",
+		EventID:   req.RunID,
+	}
+	switch req.NodeID {
+	case "board-worker":
+		env.Origin = agentmessage.OriginBoardCharter
+		env.Component = "agentd.workflow_execute.board_charter"
+	case "routine-agent":
+		env.Origin = agentmessage.OriginTrigger
+		env.Component = "agentd.workflow_execute.routine"
+	}
+	return agentmessage.Stamp(prompt, env)
 }

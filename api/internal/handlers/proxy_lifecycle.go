@@ -376,6 +376,7 @@ func (h *ProxyHandler) outboxDeliver(ctx context.Context, workspaceID, sessionID
 			}
 		}
 		admittedAt := time.Now().UTC()
+		//lsp:prompt-passthrough the outbox worker: e.Text was stamped at accept (origin user, outboxId, queuedAt) — forwarded verbatim
 		msgID, err := h.adapter.SendAsync(ctx, "", workspaceID, sessionID, e.Text, opts)
 		if err != nil {
 			if errors.Is(err, agent.ErrHTTPStatus) {
@@ -402,6 +403,7 @@ func (h *ProxyHandler) outboxDeliver(ctx context.Context, workspaceID, sessionID
 			}
 		}
 	}
+	//lsp:prompt-passthrough the outbox worker: e.Text was stamped at accept (origin user, outboxId, queuedAt) — forwarded verbatim
 	_, err := h.adapter.Send(ctx, "", workspaceID, sessionID, e.Text, opts)
 	if err != nil {
 		if errors.Is(err, agent.ErrHTTPStatus) {
@@ -416,6 +418,7 @@ func (h *ProxyHandler) outboxDeliver(ctx context.Context, workspaceID, sessionID
 // surface with the proxy's resume-safe semantics, then POST/poll the
 // ledger (the deliverer implements the I10 mapping).
 func (h *ProxyHandler) agentdTerminusDeliver(ctx context.Context, workspaceID, sessionID string, e outbox.Entry) error {
+	h.logPromptSend("outbox: agentd terminus deliver", workspaceID, sessionID, e.Text)
 	d := &agentdDeliverer{
 		resolve: func(ctx context.Context, ws, ses string) (string, string, error) {
 			return h.agentdEndpoint(ctx, ws)
