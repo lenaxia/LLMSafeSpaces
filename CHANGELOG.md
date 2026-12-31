@@ -125,8 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never answered them, nothing killed it, and the turn kept running. The
   admin force-abort only cleared the API's busy marker: agentd still showed
   the turn in flight and the child kept running. Now:
-  - On pi, if the abort does not complete and the turn does not go idle
-    within the stop bound (`LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default
+  - On pi, if the abort does not complete or the turn does not go idle
+    (the bridge's status says it is still busy) within the stop bound (`LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default
     10 s), agentd kills the session's child: SIGTERM, a 2 s grace, then
     SIGKILL, along with the tool processes the child started. The session
     file is kept, and a fresh child resumes from it. agentd's live state

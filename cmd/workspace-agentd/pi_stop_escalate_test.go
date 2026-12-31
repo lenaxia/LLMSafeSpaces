@@ -272,3 +272,40 @@ func TestPiBridgeKill_NoLiveChild_Idempotent(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
 	require.JSONEq(t, `{"ok":true,"sessionID":"nochild","killed":false}`, string(raw))
 }
+
+// The child answers the abort but its turn never settles (the bridge
+// aggregator still reports it busy): at the bound the idle check fails
+// and the child is killed. The idle check reads the aggregator, never
+// the child.
+func TestPiStop_AbortAnsweredTurnStillBusy_KilledAtBound(t *testing.T) {
+	piStopFastEscalation(t)
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+	const pw = "pi-auth-pin-pw"
+	sid := "stopbusy"
+	piAuthSessionFile(t, fixture, sid)
+	piFakeWriteFile(filepath.Join(fixture, "script"), sid+".script", `{"type":"agent_start"}`+"\n")
+
+	sendDone := make(chan struct{})
+	go func() {
+		defer close(sendDone)
+		_, _ = piAuthAct(t, base, pw, sid, "a turn that never settles")
+	}()
+	require.Eventually(t, func() bool {
+		v := authority.State().Sessions[sid]
+		return v != nil && v.Busy
+	}, 10*time.Second, 20*time.Millisecond)
+
+	start := time.Now()
+	code, res := piStopAct(t, base, pw, sid, map[string]any{"reason": "INTERRUPT_REASON_USER"})
+	require.Equal(t, http.StatusOK, code, "%v", res)
+	require.Equal(t, "INTERRUPT_OUTCOME_KILLED", piStopOutcome(res))
+	require.GreaterOrEqual(t, time.Since(start), time.Second, "the idle check waits out the bound first")
+	require.Equal(t, 1, piAbortCountCmds(fixture, sid, "abort"), "the cooperative abort was tried")
+	require.Zero(t, piAbortCountCmds(fixture, sid, "get_state"), "the idle check never addresses the child")
+	select {
+	case <-sendDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send waiting on the killed turn never returned")
+	}
+}

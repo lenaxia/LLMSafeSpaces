@@ -33,7 +33,8 @@ logged and counted.
 1. `pkg/agent/pi/abort_escalate.go`: `AbortEscalating(ctx, …, force)` and `ChildKiller` (an
    optional Transport capability, implemented by the loopback and pod transports through
    `POST /v1/pi/sessions/{id}/kill`).
-   - The cooperative abort plus a get_state idle check run under `WithStopEscalation` (default
+   - The cooperative abort plus an idle check (the bridge aggregator's busy verdict off
+     `/v1/pi/status`, never an RPC to the child) run under `WithStopEscalation` (default
      10 s; env `LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`).
    - On an unanswered or still-streaming turn, the child is killed and the drained queue is
      re-queued into the fresh child. Pause-mode aborts do not re-queue.
@@ -106,6 +107,18 @@ logged and counted.
   session with no marker, the unreachable-agentd fallback, the agentd-error fallback, and the 404
   when neither has anything to stop. `proxy_sessions_act_test.go` covers force forwarding and the
   outcome reports.
+
+## Review round 3
+
+- Rebased on main; `mcp_seam_pi_test.go` takes main's #2777 time-bomb fix (this PR's hunk dropped).
+- The first idle check was a `get_state` to the child. When a child dies right after answering
+  the abort, that call waited for the respawn, so held rows' re-drives reached the fresh child
+  ahead of the re-queue, and `TestPiAbort_ChildRestartBetweenDrainAndRequeue` duplicated a message
+  4 times in 8 runs (main: 0 in 8). The check now reads the aggregator's busy verdict
+  (`SessionBusyReader`, `GET /v1/pi/status`) and runs between the abort and the second drain. That
+  test passes 8 of 8, and the stop suite passes 3x under `-race`. New pin
+  `TestPiStop_AbortAnsweredTurnStillBusy_KilledAtBound`: the abort is answered, the turn stays
+  busy, and the child is killed at the bound with no `get_state` sent to the child.
 
 ## Residual
 

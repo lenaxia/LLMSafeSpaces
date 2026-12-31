@@ -475,6 +475,18 @@ func (t *PodTransport) KillSession(ctx context.Context, userID, workspaceID, ses
 
 var _ ChildKiller = (*PodTransport)(nil)
 
+// SessionBusy is the bridge aggregator's busy verdict for the session
+// (the stop escalation's idle check — no child RPC).
+func (t *PodTransport) SessionBusy(ctx context.Context, userID, workspaceID, sessionID string) (bool, error) {
+	tgt, err := t.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return false, err
+	}
+	return sessionBusyFromStatus(ctx, tgt, t.client, sessionID)
+}
+
+var _ SessionBusyReader = (*PodTransport)(nil)
+
 // --- SessionClient ---------------------------------------------------------
 
 // bridgeSessionClient is the bridge RPC client over one resolved

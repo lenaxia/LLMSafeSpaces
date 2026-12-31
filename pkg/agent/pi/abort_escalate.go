@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"go.uber.org/zap"
@@ -49,6 +50,25 @@ import (
 // only.
 type ChildKiller interface {
 	KillSession(ctx context.Context, userID, workspaceID, sessionID string) error
+}
+
+// SessionBusyReader is the optional Transport capability the idle check
+// prefers: the bridge aggregator's live busy verdict for the session
+// (GET /v1/pi/status). It never addresses the child: a child that died
+// right after answering the abort is not waited for (a get_state would
+// block on its respawn and delay the re-queue behind held re-drives).
+type SessionBusyReader interface {
+	SessionBusy(ctx context.Context, userID, workspaceID, sessionID string) (bool, error)
+}
+
+// sessionBusyFromStatus reads one session's busy verdict off the
+// bridge's status route.
+func sessionBusyFromStatus(ctx context.Context, tgt target, client *http.Client, sessionID string) (bool, error) {
+	var body piStatusBody
+	if err := tgt.call(ctx, client, http.MethodGet, "/v1/pi/status", nil, &body); err != nil {
+		return false, err
+	}
+	return body.Sessions[sessionID] == "busy", nil
 }
 
 // AbortOutcome is what AbortEscalating did.
@@ -75,7 +95,7 @@ var (
 	// runs before the kill (a healthy child answers in milliseconds; a
 	// wedged one must not delay the kill).
 	forceDrainBudget = 2 * time.Second
-	// idlePollInterval spaces the post-abort get_state checks.
+	// idlePollInterval spaces the post-abort idle checks.
 	idlePollInterval = 200 * time.Millisecond
 )
 
@@ -132,10 +152,7 @@ func (a *Adapter) AbortEscalating(ctx context.Context, userID, workspaceID, sess
 
 	bound := a.stopBound()
 	cctx, cancel := context.WithTimeout(ctx, bound)
-	held, err := a.abortAndDrain(cctx, userID, workspaceID, sessionID)
-	if err == nil {
-		err = a.awaitIdle(cctx, userID, workspaceID, sessionID)
-	}
+	held, err := a.abortAndDrain(cctx, userID, workspaceID, sessionID, true)
 	cancel()
 	if err == nil {
 		if requeue {
@@ -221,24 +238,35 @@ func (a *Adapter) bestEffortDrain(ctx context.Context, userID, workspaceID, sess
 	return held
 }
 
-// awaitIdle confirms the aborted turn reached idle: get_state reports
-// no streaming turn. It polls until the context's bound. A get_state
-// the child answers with an error proves nothing either way and is
-// accepted (the abort itself answered); only an unanswered poll, or a
-// turn still streaming at the bound, fails the abort.
+// awaitIdle confirms the aborted turn reached idle, polling until the
+// context's bound. With a SessionBusyReader transport the verdict is the
+// bridge aggregator's (no child RPC); otherwise get_state's isStreaming.
+// A read that errors without the bound passing proves nothing either
+// way and is accepted (the abort itself answered); only an unanswered
+// read, or a turn still running at the bound, fails the abort.
 func (a *Adapter) awaitIdle(ctx context.Context, userID, workspaceID, sessionID string) error {
-	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
-	if err != nil {
-		return &attachError{err}
+	busy := func() (bool, error) {
+		if r, ok := a.transport.(SessionBusyReader); ok {
+			return r.SessionBusy(ctx, userID, workspaceID, sessionID)
+		}
+		c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
+		if err != nil {
+			return false, err
+		}
+		st, err := a.state(ctx, c)
+		if err != nil {
+			return false, err
+		}
+		return st.IsStreaming, nil
 	}
 	for {
-		st, err := a.state(ctx, c)
+		running, err := busy()
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return fmt.Errorf("pi abort: get_state unanswered: %w", err)
+			return fmt.Errorf("pi abort: idle check unanswered: %w", err)
 		case err != nil:
 			return nil
-		case !st.IsStreaming:
+		case !running:
 			return nil
 		}
 		select {

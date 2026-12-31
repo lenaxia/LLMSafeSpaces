@@ -284,6 +284,14 @@ func (t *loopbackTransport) KillSession(ctx context.Context, userID, workspaceID
 
 var _ ChildKiller = (*loopbackTransport)(nil)
 
+// SessionBusy is the bridge aggregator's busy verdict for the session
+// (the stop escalation's idle check — no child RPC).
+func (t *loopbackTransport) SessionBusy(ctx context.Context, _, _, sessionID string) (bool, error) {
+	return sessionBusyFromStatus(ctx, t.tgt, t.client, sessionID)
+}
+
+var _ SessionBusyReader = (*loopbackTransport)(nil)
+
 // --- SeamClient: session lifecycle ---------------------------------------
 
 // SessionCreate spawns a pinned child with a platform-minted id and

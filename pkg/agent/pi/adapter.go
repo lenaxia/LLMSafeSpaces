@@ -550,7 +550,7 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 // hold: the drained messages are restored here and the error returned
 // with no held messages.
 func (a *Adapter) AbortHold(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
-	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
+	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID, false)
 	if err != nil {
 		if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
 			return nil, errors.Join(err, rerr)
@@ -564,7 +564,13 @@ func (a *Adapter) AbortHold(ctx context.Context, userID, workspaceID, sessionID 
 // drained messages in pi's order (steering before follow-up, each in
 // queue order; the first drain before the second). On an abort
 // failure it returns the first drain together with the error.
-func (a *Adapter) abortAndDrain(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
+//
+// idleCheck (the stop escalation, abort_escalate.go) confirms the
+// aborted turn reached idle before the second drain. It runs there, not
+// after the drain, so the drain and the re-queue stay back to back: a
+// child that restarted after the abort gets its re-queue before a held
+// row's re-drive can land a second copy.
+func (a *Adapter) abortAndDrain(ctx context.Context, userID, workspaceID, sessionID string, idleCheck bool) ([]string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, &attachError{err}
 	}
@@ -582,6 +588,11 @@ func (a *Adapter) abortAndDrain(ctx context.Context, userID, workspaceID, sessio
 	}
 	if _, aerr := call(ctx, c, cmdAbort()); aerr != nil {
 		return held, aerr
+	}
+	if idleCheck {
+		if ierr := a.awaitIdle(ctx, userID, workspaceID, sessionID); ierr != nil {
+			return held, ierr
+		}
 	}
 	late, qerr := a.drainQueue(ctx, c)
 	if qerr != nil {
