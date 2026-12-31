@@ -2641,6 +2641,12 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// tsk-torrid-sapling-kicks: the harness enabled-set read
 		// fallback (a configured pi silently hidden from pickers).
 		"LLMSafeSpacesHarnessEnabledReadFallback",
+		// Session anti-entropy S3: session-index reap candidates
+		// undecided past K passes, and deferring-while-reaping-nothing
+		// (the 74/75 signature). Expressions pinned by promtool
+		// scenarios in tests/alerts_promtool_test.yaml.
+		"LLMSafeSpacesSessionReconcileDeferredOverdue",
+		"LLMSafeSpacesSessionReconcileDeferredReapedFlat",
 		// #2141: the aged-arg poison-posture alert — the drift
 		// detector's standing guard (expr/shape pinned by
 		// TestAgedArgRecentToolCalls_DriftAlertRenders in

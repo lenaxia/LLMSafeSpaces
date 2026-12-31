@@ -349,6 +349,16 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
 		}
+		// tsk-thematic-cathedral-squeals: a claim that reaches this write
+		// with wait_on='event' has lost its session (the hold above keeps
+		// every event-waiter whose session still exists). If the wait was
+		// still ACTIVE the holder idled by design: released, no strike.
+		waiting, waitReason, err := eventWaitActiveTx(ctx, tx, v.id, s.cfg.eventWaitMaxOrDefault())
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		noStrike := answered || waiting
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
@@ -370,7 +380,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			                        AND si.deleted_at IS NULL
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered,
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike,
 			v.token, v.episode, grace.Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
@@ -382,20 +392,27 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		}
 		failuresAfter := v.failures + 1
 		reason := reclaimReasonFor(answered, ReclaimReasonStaleLease)
-		if answered {
+		if waiting && !answered {
+			reason = ReclaimReasonSessionLostWhileWaiting
+		}
+		if noStrike {
 			failuresAfter = v.failures
 		}
+		payload := map[string]any{"task_id": v.id, "stage": v.stage,
+			"reason":              reason,
+			"assignee":            v.assignee,
+			"mint_age_seconds":    int64(v.mintAge().Seconds()),
+			"failure_count":       failuresAfter,
+			"verdict_answered":    answered,
+			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
+		// the reaped worker's typed answer keys on it (claim_reaped.go)
+		payload[claimTokenFingerprintKey] = claimTokenFingerprint(v.token)
+		if waiting {
+			payload["waiting_on"] = waitReason
+			payload["detail"] = sessionLostWhileWaitingReason(waitReason)
+		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:resume:"+v.id+":"+v.episode,
-			"reclaim", "task", v.id, sys,
-			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":           reason,
-				"assignee":         v.assignee,
-				"mint_age_seconds": int64(v.mintAge().Seconds()),
-				"failure_count":    failuresAfter,
-				"verdict_answered": answered,
-				// the reaped worker's typed answer keys on it (claim_reaped.go)
-				claimTokenFingerprintKey: claimTokenFingerprint(v.token),
-				"last_attempt_failed":    !answered, "last_failure_at": time.Now().UTC()})
+			"reclaim", "task", v.id, sys, payload)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -410,6 +427,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		staleLeaseReaps.Inc()
 		if answered {
 			verdictAnsweredReleases.Inc()
+		}
+		if waiting && !answered {
+			slog.WarnContext(ctx, "board: stale lease released without a strike — "+sessionLostWhileWaitingReason(waitReason),
+				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
+				"workspace_id", v.ws, "assignee", v.assignee, "failure_count", failuresAfter)
+			applied++
+			wsReaped[v.ws]++
+			continue
 		}
 		slog.WarnContext(ctx, "board: stale lease reaped — the lease→session→claim-token chain is broken (the owning session shows no live-process evidence; the dispatch re-feeds)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
