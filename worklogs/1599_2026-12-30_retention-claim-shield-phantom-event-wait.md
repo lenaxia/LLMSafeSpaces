@@ -153,7 +153,7 @@ None.
 - `spec/tla/models.tsv`
 - `spec/tla/negatives.tsv`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-30_retention-claim-shield-phantom-event-wait.md`
+- `worklogs/1599_2026-12-30_retention-claim-shield-phantom-event-wait.md`
 
 ---
 
