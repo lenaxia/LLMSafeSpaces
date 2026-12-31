@@ -320,6 +320,7 @@ func buildStatuszHandler(
 
 		// US-44.5: surface memory pressure state.
 		pressure, _, _ := pressureMon.snapshot()
+		memBlind := pressureMon.sourceUnavailable()
 
 		// US-70.1 (design 0057 I4/I10): terminal spawn verification +
 		// loud degradation, relayed from the supervisor (nil = not in
@@ -358,25 +359,26 @@ func buildStatuszHandler(
 			// the slice above is the swallowed empty result. Pointer
 			// so older pods (which never set it) stay interpretable
 			// as "no signal" by API readers, never as false.
-			SessionsOK:          &sessionsOK,
-			LastError:           "",
-			AgentType:           "opencode", // opencode path only; the pi branch renders buildPiStatuszHandler
-			AgentVersion:        version,
-			UptimeSeconds:       int(time.Since(startedAt).Seconds()),
-			Disk:                sys.disk(),
-			Memory:              sys.memory(),
-			CPU:                 sys.cpu(),
-			RelayFreeModels:     RelayFreeModelsState(),
-			OldestBusySeconds:   oldest,
-			BusyAges:            ages,
-			LastProgressSeconds: lastProgress,
-			Context:             contextUsage,
-			MemoryPressure:      pressure,
-			Warnings:            modelResolutionWarnings(modelWarnPath),
-			SpawnedRev:          spawnedRev,
-			Degraded:            degraded,
-			Relay:               relay,
-			Supervisor:          supervisor,
+			SessionsOK:              &sessionsOK,
+			LastError:               "",
+			AgentType:               "opencode", // opencode path only; the pi branch renders buildPiStatuszHandler
+			AgentVersion:            version,
+			UptimeSeconds:           int(time.Since(startedAt).Seconds()),
+			Disk:                    sys.disk(),
+			Memory:                  sys.memory(),
+			CPU:                     sys.cpu(),
+			RelayFreeModels:         RelayFreeModelsState(),
+			OldestBusySeconds:       oldest,
+			BusyAges:                ages,
+			LastProgressSeconds:     lastProgress,
+			Context:                 contextUsage,
+			MemoryPressure:          pressure,
+			MemorySourceUnavailable: memBlind,
+			Warnings:                modelResolutionWarnings(modelWarnPath),
+			SpawnedRev:              spawnedRev,
+			Degraded:                degraded,
+			Relay:                   relay,
+			Supervisor:              supervisor,
 		}
 		// Am. 3b: the landed-where-read invariant — wired by
 		// wireHTTPServers from the runtime writer (harness-keyed at the
