@@ -89,15 +89,15 @@ func ZeroValueVar(ctx context.Context, a Adapter, halt bool) {
 	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{}) // want `carries no origin`
 }
 
-// wrapper is itself a sink (Send's shape): forwarding its own text
+// Wrapper is itself a sink (Send's shape): forwarding its own text
 // parameter is a classified pass-through hop, no annotation needed.
-type wrapper struct{ inner Adapter }
+type Wrapper struct{ inner Adapter }
 
-func (w *wrapper) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+func (w *Wrapper) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
 	return w.inner.Send(ctx, userID, workspaceID, sessionID, text, opts)
 }
 
-func (w *wrapper) SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error) {
+func (w *Wrapper) SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error) {
 	return w.inner.SendAsync(ctx, userID, workspaceID, sessionID, "prefix "+text, opts) // want `carries no origin`
 }
 
