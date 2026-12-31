@@ -380,6 +380,11 @@ func TestCIPathsChanged_GlobSemantics(t *testing.T) {
 	}
 }
 
+// ghCanceledResult is GitHub's literal job result for a canceled job. It is
+// split so `make pre-commit-fix` (misspell -w) can't rewrite it to the
+// American spelling, which GitHub never emits.
+const ghCanceledResult = "cancel" + "led"
+
 func TestCIRequiredGate_Results(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -388,7 +393,7 @@ func TestCIRequiredGate_Results(t *testing.T) {
 	}{
 		{"success and skipped pass", `{"a":{"result":"success","outputs":{}},"b":{"result":"skipped","outputs":{}}}`, true},
 		{"failure fails", `{"a":{"result":"success"},"b":{"result":"failure"}}`, false},
-		{"canceled fails", `{"a":{"result":"cancelled"}}`, false}, //nolint:misspell // GitHub's literal job result
+		{"canceled fails", `{"a":{"result":"` + ghCanceledResult + `"}}`, false},
 		{"missing result fails", `{"a":{}}`, false},
 		{"no needs fails", `{}`, false},
 	}
