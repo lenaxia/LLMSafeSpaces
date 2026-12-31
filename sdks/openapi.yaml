@@ -14829,6 +14829,17 @@ components:
         waiting_detail:
           type: string
           description: 'Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap: 8 live claims of cap 8 (counted across all the owner''s workspaces)". Absent when waiting_on is absent.'
+        waiting_reasons:
+          type: array
+          description: "Informational (design 0082 §4.8, S1) — EVERY gate that currently blocks a ready-shaped backlog row, structural and capacity together (waiting_on keeps its single first-match value unchanged). Codes: the structural waiting_on codes (all that match), project_slots (the project is at worker_slots), concurrency_limit (owner and/or instance cap — one entry each), worker_cap, memory_guard, backpressure. Capacity details name the holders, e.g. \"owner at 12/12: 091fa3f6 ×11, aacdc929 ×1 (…)\", \"project at 1/1: tsk-…\", \"workspace fleet 25/25: <project> ×N\". Absent when nothing blocks the row."
+          items:
+            type: object
+            required: [code]
+            properties:
+              code:
+                type: string
+              detail:
+                type: string
         waitOn:
           type: string
           enum: [user, event]

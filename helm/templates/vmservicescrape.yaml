@@ -1,0 +1,41 @@
+{{- /*
+  Design 0082 S1: the API's /metrics scraped by a VictoriaMetrics
+  vmagent through the operator's NATIVE kind. Independent of
+  monitoring.enabled on purpose: the ServiceMonitor path
+  (servicemonitor.yaml) needs the monitoring.coreos.com CRDs, which a
+  VictoriaMetrics-only cluster may not install (the vm-operator converts
+  ServiceMonitors only when those CRDs exist). One scrape path at a
+  time: both on would scrape the API twice.
+*/}}
+{{- if .Values.monitoring.vmServiceScrape.api.enabled }}
+{{- if and .Values.monitoring.enabled .Values.monitoring.serviceMonitors.enabled }}
+{{- fail "monitoring.vmServiceScrape.api.enabled and the API ServiceMonitor (monitoring.enabled + monitoring.serviceMonitors.enabled) would scrape the API twice; enable one" }}
+{{- end }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-api
+  namespace: {{ default .Release.Namespace .Values.monitoring.vmServiceScrape.api.namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+    {{- with .Values.monitoring.vmServiceScrape.api.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "llmsafespaces.api.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.monitoring.vmServiceScrape.api.interval }}
+      scrapeTimeout: {{ .Values.monitoring.vmServiceScrape.api.scrapeTimeout }}
+      {{- with .Values.monitoring.vmServiceScrape.api.bearerTokenSecret }}
+      bearerTokenSecret:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+{{- end }}

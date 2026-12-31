@@ -324,6 +324,17 @@ type Task struct {
 	// of cap 8 (counted across all the owner's workspaces)". Empty when
 	// WaitingOn is empty or carries its own note (backpressure).
 	WaitingDetail string `json:"waiting_detail,omitempty"`
+	// WaitingReasons (derived, informational — design 0082 §4.8, S1)
+	// lists EVERY gate that currently blocks a ready-shaped backlog row,
+	// structural and capacity together: the structural codes above (all
+	// that match, not only the first), "project_slots" (the project is
+	// at worker_slots), "concurrency_limit" (owner and/or instance cap),
+	// "worker_cap", "memory_guard", "backpressure". Capacity details
+	// name the holders, e.g. "owner at 12/12: 091fa3f6 ×11, aacdc929
+	// ×1 (…)" or "project at 1/1: tsk-…". WaitingOn/WaitingDetail keep
+	// their single first-match value unchanged (wire compatibility).
+	// Absent when nothing blocks the row.
+	WaitingReasons []WaitingReason `json:"waiting_reasons,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure   string    `json:"backpressure,omitempty"`
 	StageEnteredAt time.Time `json:"stage_entered_at"`

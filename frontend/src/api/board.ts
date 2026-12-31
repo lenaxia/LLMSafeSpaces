@@ -115,6 +115,11 @@ export interface BoardTask {
    * live-claim count behind concurrency_limit, or the epic's status
    * behind epic_draft. */
   waiting_detail?: string;
+  /** Design 0082 §4.8: EVERY gate blocking a ready-shaped backlog row,
+   * holders named ("owner at 12/12: 091fa3f6 ×11, aacdc929 ×1 (…)",
+   * "project at 1/1: tsk-…"); waiting_on keeps its single first-match
+   * value. */
+  waiting_reasons?: { code: string; detail?: string }[];
   /** Typed wait (claim-wait lifecycle, migration 000060): the wait
    * TYPE — 'user' (dress on the pending_input flag) or 'event' (the
    * declarative park: flag stays false, the platform owns resolution).

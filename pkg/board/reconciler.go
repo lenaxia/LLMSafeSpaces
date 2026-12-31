@@ -381,6 +381,15 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.Dispatched = dispatched
 
+	// --- design 0082 S1: the seat census + starvation gauges ------------
+	// AFTER the drive, so a story the drive just served is not counted
+	// starved. Read-only and best-effort: a failed census logs and keeps
+	// the previous values; it never aborts the sweep.
+	if err := s.RefreshAdmissionGauges(ctx); err != nil {
+		slog.WarnContext(ctx, "board: admission gauge refresh failed (previous values kept)",
+			"error", err.Error())
+	}
+
 	// --- RC2: external-truth drift (event-fed) --------------------------
 	if err := s.failAt(ctx, fpRC2Pre); err != nil {
 		return res, err

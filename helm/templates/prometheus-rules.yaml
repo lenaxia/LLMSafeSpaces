@@ -547,6 +547,31 @@ spec:
               "harness enabled-set read failed" API log line; GET /api/v1/harnesses reports
               fallback=true with the read error while this persists.
 
+        # Design 0082 §4.8 / S1 (the 2026-12-29 incident: a release
+        # blocker sat ready 40+ min in an empty 1-slot project while the
+        # per-owner claim cap was full across workspaces). The gauge
+        # counts ready stories waiting longer than N (default 15m) while
+        # their OWN project has free slots — a cap outside the project
+        # holds the seat. Every API replica runs the sweep and reports
+        # the same census, hence max by workspace. Fires within N + 5m.
+        - alert: LLMSafeSpacesBoardReadyStoryStarved
+          expr: |
+            max by (workspace) (llmsafespaces_board_ready_starved_stories{job=~"{{ $apiJob }}"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: board
+          annotations:
+            summary: "Board stories ready but starved while their project has free slots"
+            description: >-
+              {{ `{{ $value }}` }} ready board story(ies) targeting workspace {{ `{{ $labels.workspace }}` }}
+              have waited longer than 15m while their own project has free worker slots:
+              a cap outside the project (the per-owner or per-instance claim cap, the
+              workspace fleet, the memory guard) is holding the seat. The story's
+              waiting_reasons (board_read / GET .../tasks/:id) name every blocking gate
+              and who holds the seats; llmsafespaces_board_claims_in_flight breaks the
+              live claims down by owner, workspace and project.
+
         {{- /* Session anti-entropy S3 (root-cause report 01 §1.2, §5 S3):
               the session-index reconcile pass's undecided reap
               candidates. Overdue: a row the pass has left undecided (by-ID

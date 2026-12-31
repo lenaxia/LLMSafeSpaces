@@ -20,6 +20,15 @@ The chart ships three observability surfaces, all gated by `monitoring.enabled` 
 
 This chart does NOT deploy Grafana or Prometheus itself. Operators must have a working kube-prometheus-stack (or compatible) installation that scrapes ServiceMonitors and a working Grafana with a dashboard sidecar that watches ConfigMaps with the `grafana_dashboard` label.
 
+### VictoriaMetrics without the monitoring.coreos.com CRDs (design 0082 S1)
+
+A VictoriaMetrics vmagent scrapes ServiceMonitors only when the `monitoring.coreos.com` CRDs are installed (the vm-operator converts them; the `victoria-metrics-k8s-stack` chart leaves `prometheus-operator-crds.enabled: false` by default). Without those CRDs nothing here can be applied, and no API metric (`llmsafespaces_board_*`, `board_lease_renewals_total`, …) reaches the TSDB. Two ways to scrape the API:
+
+1. **Install the CRDs** (`prometheus-operator-crds.enabled: true` in the VictoriaMetrics stack) and set `monitoring.enabled: true` here. The vm-operator converts the ServiceMonitors and the PrometheusRule (alerts included) into VMServiceScrape/VMRule.
+2. **Scrape the API only:** set `monitoring.vmServiceScrape.api.enabled: true` (independent of `monitoring.enabled`). The chart renders a native `VMServiceScrape` for the API Service (`port: http`, `path: /metrics`). The job label is the Service name (`<release>-api`), so the dashboards' and alerts' `{job=~"<release>-api.*"}` matchers hold. This path ships no alert rules; alerts still need option 1 (or VMRules).
+
+The chart refuses to render with both the API ServiceMonitor and the VMServiceScrape enabled (a double scrape).
+
 ---
 
 ## Multi-replica Grafana sidecar provisioning race

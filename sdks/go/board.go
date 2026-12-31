@@ -83,6 +83,13 @@ type BoardAcceptanceCriterion struct {
 	Met  bool   `json:"met"`
 }
 
+// BoardWaitingReason is one BoardTask.WaitingReasons entry: a waiting
+// code and its detail (design 0082 §4.8).
+type BoardWaitingReason struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // BoardTask is a story row (wire/API term: "task"), including the
 // dispatch state the health panel surfaces (attempts, lease,
 // blocked-by).
@@ -105,7 +112,11 @@ type BoardTask struct {
 	Paused        bool   `json:"paused"`
 	WaitingOn     string `json:"waiting_on,omitempty"`
 	WaitingDetail string `json:"waiting_detail,omitempty"`
-	Backpressure  string `json:"backpressure,omitempty"`
+	// WaitingReasons (design 0082 §4.8) lists every gate blocking a
+	// ready-shaped backlog row, holders named; WaitingOn keeps its single
+	// first-match value.
+	WaitingReasons []BoardWaitingReason `json:"waiting_reasons,omitempty"`
+	Backpressure   string               `json:"backpressure,omitempty"`
 	// PendingInputExit (derived, informational — the pending-input
 	// self-freeze usability fix, tsk-smooth-myriad-remembers): when the
 	// pending_input flag is set, the read edge names the clear paths

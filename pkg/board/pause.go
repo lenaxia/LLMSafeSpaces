@@ -419,29 +419,12 @@ const (
 // also had its cooldown comparison inverted (a row still IN cooldown
 // read as ready); the cooldown arm here is the corrected form.
 func taskWaitingGate(t *Task, p *Project, epicStatus string, now time.Time) (eligible bool, code, detail string) {
-	if t.Stage != StageBacklog || t.IsBlocked || t.Paused || t.PendingInput || t.Kind == TaskKindWrapup {
-		return false, "", ""
-	}
+	shaped, reasons := waitingStructural(t, p, epicStatus, now)
 	switch {
-	case p.Status != ProjectActive:
-		return false, WaitingProjectInactive, "the project is " + p.Status + " — only active projects are claimed"
-	case p.Paused:
-		return false, WaitingProjectPaused, "the project is paused — resume it to resume claims"
-	}
-	switch epicStatus {
-	case "", EpicActive:
-	case EpicDraft:
-		return false, WaitingEpicDraft, "the epic is a draft — activate it (or task_start the story) to claim"
-	case EpicPaused:
-		return false, WaitingEpicPaused, "the epic is paused — resume it to resume claims"
-	default:
-		return false, WaitingEpicInactive, "the epic is " + epicStatus + " — only active epics are claimed"
-	}
-	if t.CooldownUntil != nil && t.CooldownUntil.After(now) {
-		return false, WaitingCooldown, "retry backoff until " + t.CooldownUntil.UTC().Format(time.RFC3339)
-	}
-	if p.SlotCooldownUntil != nil && p.SlotCooldownUntil.After(now) {
-		return false, WaitingSlotCooldown, "the project's slots are throttled until " + p.SlotCooldownUntil.UTC().Format(time.RFC3339)
+	case !shaped:
+		return false, "", ""
+	case len(reasons) > 0:
+		return false, reasons[0].Code, reasons[0].Detail
 	}
 	return true, "", ""
 }
@@ -474,25 +457,63 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 	if b == nil {
 		b = s.modelBatchFor(p)
 	}
-	t.WaitingOn, t.WaitingDetail = "", ""
+	t.WaitingOn, t.WaitingDetail, t.WaitingReasons = "", "", nil
 	epicStatus := ""
 	if t.Stage == StageBacklog {
 		epicStatus = b.epicStatus(ctx, s, t.EpicID)
 	}
-	ready, code, detail := taskWaitingGate(t, p, epicStatus, time.Now())
-	if code != "" {
-		t.WaitingOn, t.WaitingDetail = code, detail
+	shaped, structural := waitingStructural(t, p, epicStatus, time.Now())
+	ready := shaped && len(structural) == 0
+	if !shaped {
+		s.decorateTaskPressure(t, p.TargetWorkspaceID, false)
+		s.decorateTaskModel(ctx, t, b)
+		return p
 	}
+	// waiting_on / waiting_detail: today's single first-match value,
+	// byte for byte (design 0082 §4.8) — the structural gate first, else
+	// the owner/instance cap, else the workspace fleet, then the
+	// pressure arms below.
+	if !ready {
+		t.WaitingOn, t.WaitingDetail = structural[0].Code, structural[0].Detail
+	}
+	cs := b.concurrencyCached(ctx, s, p)
+	fleet := b.fleetCached(ctx, s, p.TargetWorkspaceID)
+	fleetCap := s.cfg.workerCapOrDefault()
 	if ready {
-		if capCode, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
+		if capCode, capDetail := concurrencyWaiting(cs, s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
 			t.WaitingOn, t.WaitingDetail = capCode, capDetail
-		} else if s.workspaceFleetAtCap(ctx, p.TargetWorkspaceID) {
+		} else if fleet.ok && fleet.n >= fleetCap {
 			// #2265 M2: the workspace fleet cap — the row is ready, the
 			// workspace is full (the worker_cap note's class).
-			t.WaitingOn = "worker_cap"
+			t.WaitingOn = WaitingWorkerCap
 		}
 	}
 	s.decorateTaskPressure(t, p.TargetWorkspaceID, ready)
+
+	// waiting_reasons (design 0082 §4.8, S1): EVERY gate that blocks the
+	// row, structural and capacity together, holders named.
+	reasons := append([]WaitingReason{}, structural...)
+	if holders, ok := b.slotHoldersCached(ctx, s, p.ID); ok {
+		if r, full := projectSlotsReason(p.WorkerSlots, holders); full {
+			reasons = append(reasons, r)
+		}
+	}
+	var ownerHolders []waitingHolder
+	if cs.UserAtCap {
+		ownerHolders = b.ownerHoldersCached(ctx, s, p.UserID)
+	}
+	reasons = append(reasons, capReasons(cs, s.cfg.UserClaimCap, s.cfg.GlobalClaimCap, ownerHolders,
+		fleet.n, fleetCap, fleet.holders, fleet.ok)...)
+	// The pressure arms judged as if the row were otherwise claimable
+	// (a scratch row: the real row's waiting_on is already settled).
+	var scratch Task
+	s.decorateTaskPressure(&scratch, p.TargetWorkspaceID, true)
+	if scratch.WaitingOn != "" {
+		reasons = append(reasons, WaitingReason{scratch.WaitingOn, scratch.Backpressure})
+	}
+	if len(reasons) > 0 {
+		t.WaitingReasons = reasons
+	}
 	// #2307 §7.1: the read-edge model render — the resolved chain
 	// ({model, source}) + the live-catalog stale advisory, re-derived
 	// here where the project row is already at hand (p resolved above;
@@ -557,20 +578,6 @@ func (s *Service) decorateTaskPressure(t *Task, workspaceID string, ready bool) 
 			}
 		}
 	}
-}
-
-// workspaceFleetAtCap answers the M2 read-side question for one target
-// workspace: is the fleet count (claimed rows, reviewers included) at
-// the cap? A census failure answers FALSE (a lying waiting_on is worse
-// than none — the concurrencyFor posture).
-func (s *Service) workspaceFleetAtCap(ctx context.Context, workspaceID string) bool {
-	n, err := s.WorkspaceFleetCount(ctx, workspaceID)
-	if err != nil {
-		slog.WarnContext(ctx, "board: workspace fleet census failed (worker_cap note suppressed)",
-			"error", err.Error())
-		return false
-	}
-	return n >= s.cfg.workerCapOrDefault()
 }
 
 // WorkspaceFleetCount is the workspace's live worker census (the
