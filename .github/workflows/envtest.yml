@@ -158,6 +158,15 @@ jobs:
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
 
+      # Coverage audit S6 (gap 5): the agentd-sidecar pod-spec admission
+      # pins (enabled, disabled, secret-backed env), the US-4b mount
+      # topology and the build-cache PVC render were written behind
+      # //go:build envtest and no step ran them (the #820 drift class
+      # above). tests/ghaworkflows/integration_selection_test.go now fails
+      # when an envtest-tagged test matches no step in this file.
+      - name: Run envtest pod-spec admission tests (agentd sidecar, US-4b mounts, build cache)
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run 'TestEnvtestAgentdSidecar|TestEnvtestUS4B|TestEnvtestBuildCache' -v
+
       # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
       # under rbac.scope=cluster. Applies the chart's rendered RBAC to a
       # real RBAC-authorizing apiserver and, as the controller SA: the

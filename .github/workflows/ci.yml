@@ -656,6 +656,60 @@ jobs:
           TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
         run: go test -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
 
+  # Coverage audit S6 (gap 5): tests/harness/README calls
+  # `make harness-behavior-tier1` the per-PR battery, but no workflow ran
+  # it, so its two `-tags integration` legs (tests/harness/sendsettle, the
+  # send/settle failure taxonomy, and tests/harness/metaaction) never ran
+  # in CI. The postgres service lets the battery's questioncallback leg run
+  # for real instead of skipping. tests/ghaworkflows/integration_selection_test.go
+  # fails when a tagged test has no lane like this one.
+  harness-behavior-tier1:
+    name: Harness behavior tier 1 (make harness-behavior-tier1)
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: llmsafespaces_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+      LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Run DB migrations
+        run: |
+          go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+          migrate -path api/migrations -database "${TEST_DATABASE_URL}" up
+
+      - name: make harness-behavior-tier1
+        run: make harness-behavior-tier1 GOTEST="go test -v"
+
+      - name: Upload harness artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-tier1-artifacts
+          path: tests/harness/**/artifacts/
+          if-no-files-found: ignore
+
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04 and the

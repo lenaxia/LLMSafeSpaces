@@ -1,0 +1,22 @@
+# Fixture for TestIntegrationSelection_FixtureOrphanIsReported.
+name: fixture
+on: [push]
+jobs:
+  integ:
+    runs-on: ubuntu-latest
+    steps:
+      - name: selected legs
+        run: |
+          go test -tags integration -count=1 \
+            -run 'TestSelectedByRun|TestSuiteA/(TestInRun)' ./pkg/a/
+      - name: skip leg
+        run: go test -tags integration -skip '^TestSkippedByItsOnlyLane$|^TestSuiteD$/^TestDropped$' ./pkg/d/
+      - name: multi-runner leg
+        run: go test -tags integration -run '^TestSuiteEConstrained$' ./pkg/e/
+      - name: make leg
+        run: make fixture-envtest
+  off:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: go test -tags envtest ./pkg/b/

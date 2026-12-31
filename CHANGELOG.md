@@ -275,6 +275,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name in the log. A handler that imports a `database/sql` subpackage now
   also triggers the lane, matching the gate's own pin.
 
+- CI guard for never-run tests (`tests/ghaworkflows/integration_selection_test.go`).
+  It fails when an `integration`- or `envtest`-tagged test matches no
+  workflow `go test -tags … -run … [-skip …]` selector (directly or through a
+  Makefile target a workflow calls). Tests that cannot run in CI go on an
+  allowlist with the reason. New `ci.yml` job `harness-behavior-tier1`
+  runs `make harness-behavior-tier1`, which no workflow called before; its
+  send/settle failure-taxonomy and meta-action suites now run on every PR.
+  The populated-migration up/down pins, two board-manager handler pins and
+  the agentd-sidecar / US-4b / build-cache envtests also get CI steps.
+
 - `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
   `-short` lane): builds the loop set of each agentd topology
   (single-container `main()`, sidecar-opencode, sidecar-pi) from source
