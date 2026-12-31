@@ -54,6 +54,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (timeout, 5xx, harness down) still fails the delete and leaves the
   row with no tombstone. An id the index does not hold keeps its not-found
   answer. Live deletes are unchanged.
+- **A question form showed up read-only, and busy/streaming were dead on
+  a second tab or device** (tsk-senior-yacht-speeds). The API holds one
+  pod contract stream per workspace and only the first subscriber got
+  its snapshot. Anyone who joined after that got deltas first, and the
+  browser dropped and rejoined the same held stream forever, so its view
+  never seeded (in prod only 4 of 166 connections started with a
+  snapshot). Now a subscriber that joins a seeded stream makes the API
+  reconnect upstream. The new snapshot goes to every subscriber, and
+  joiners get no deltas until they have one. Joiners arriving together
+  share a single reconnect. The browser also backs off delta-first
+  reconnects (250ms doubling to 30s) and logs
+  `contract-stream.unseeded` after 5 tries.
 
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
