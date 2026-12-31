@@ -175,7 +175,9 @@ describe("ChatPage user-message history wiring", () => {
       expect(screen.queryByTestId("workspace-readiness-panel")).not.toBeInTheDocument();
       expect(messagesApi.getHistoryPage).toHaveBeenCalled();
     }, { timeout: 5_000 });
-    await (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mock.results[0].value;
+    const historyCall = (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mock.results[0];
+    expect(historyCall).toBeDefined();
+    await historyCall!.value;
     await waitFor(() => expect(screen.getByPlaceholderText("Type a message...")).not.toBeDisabled());
 
     // With no history, Up/Down can't navigate. We verify the textarea is
