@@ -114,58 +114,6 @@ func TestE2E_Adapter_ListSessions_FullPipeline(t *testing.T) {
 	assert.Equal(t, session.StatusBusy, sessions[1].Status)
 }
 
-func TestE2E_Adapter_CreateSession_FullPipeline(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/session" {
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"id":"ses_new","title":"New","status":{"type":"idle"}}`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-	w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions", strings.NewReader(`{}`))
-
-	require.Equal(t, http.StatusOK, w.Code)
-	var s session.Session
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &s))
-	assert.Equal(t, "ses_new", s.ID)
-	assert.Equal(t, "New", s.Title)
-}
-
-func TestE2E_Adapter_SendMessage_FullPipeline(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/message") {
-			// Read the request body to verify text extraction.
-			body, _ := io.ReadAll(r.Body)
-			assert.Contains(t, string(body), "hello world")
-
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{
-				"info": {"role":"assistant","id":"msg_reply"},
-				"parts": [{"type":"text","text":"I received your message"}]
-			}`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-	body := strings.NewReader(`{"parts":[{"type":"text","text":"hello world"}]}`)
-	w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/message", body)
-
-	require.Equal(t, http.StatusOK, w.Code)
-	var msg session.Message
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &msg))
-	assert.Equal(t, "msg_reply", msg.ID)
-	assert.Equal(t, session.MessageAssistant, msg.Type)
-	require.Len(t, msg.Parts, 1)
-	assert.Equal(t, "I received your message", msg.Parts[0].Text)
-}
-
 func TestE2E_Adapter_SendMessage_Error_IncludesCredentialHint(t *testing.T) {
 	// When adapter.Send fails AND credentials are stale, the error
 	// response must include the needsRefresh hint (same as legacy path).
@@ -380,46 +328,6 @@ func TestE2E_Adapter_GetHistory_EmptySession_ReturnsArrayNotNull(t *testing.T) {
 		"empty adapter history must serialize as JSON array '[]', not 'null' (frontend .filter crash)")
 }
 
-// TestE2E_Adapter_AbortSession_UsesV1AbortNotV2Interrupt is the regression
-// test for the V2 interrupt removal in opencode 1.18.10. The entire v2/
-// route group was deleted from opencode 1.18.10 — the V2 interrupt
-// endpoint (POST /api/session/:id/interrupt) returns 204 from a catch-all
-// stub but does nothing. AbortSession must use the V1 /abort endpoint
-// (POST /session/:id/abort) which actually stops the in-flight turn.
-//
-// Verified live on opencode 1.18.10: V2 interrupt returned 204 but a
-// long V1 turn kept running; V1 /abort returned 200 and the session
-// transitioned to idle within 3s.
-//
-// This test asserts:
-//  1. V1 /abort endpoint is hit exactly once.
-//  2. V2 /interrupt endpoint is NEVER hit.
-//
-// A revert to InterruptV2 would fail both assertions.
-func TestE2E_Adapter_AbortSession_UsesV1AbortNotV2Interrupt(t *testing.T) {
-	var v1AbortHits, v2InterruptHits int
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/abort"):
-			v1AbortHits++
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/interrupt"):
-			v2InterruptHits++
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-	w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/abort", nil)
-
-	assert.Equal(t, http.StatusNoContent, w.Code, "AbortSession must return 204")
-	assert.Equal(t, 1, v1AbortHits, "V1 POST /session/:id/abort must be called exactly once")
-	assert.Equal(t, 0, v2InterruptHits, "V2 POST /api/session/:id/interrupt must NEVER be called (endpoint removed in 1.18.10)")
-}
-
 // --- E2E test environment ---
 
 type e2eEnv struct {
@@ -466,6 +374,11 @@ func newE2EEnv(t *testing.T, backend *httptest.Server) *e2eEnv {
 	)
 	handler.adapter = adapter
 	require.NotNil(t, handler.adapter, "adapter must be wired")
+	// The session writes ride agentd Act: the same stub backend serves
+	// the ABI surface.
+	handler.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return backend.URL, "test-pw", nil
+	}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -507,118 +420,3 @@ func extractPort(t *testing.T, url string) int {
 
 // Ensure wsstate import stays alive (used in proxy_handler construction).
 var _ = wsstate.NewInMemoryStore
-
-// TestE2E_Adapter_SendPromptAsync_ModelForwarding is the full-pipeline pin
-// for per-prompt model forwarding (PR #909 review round): a request body
-// carrying {"model":{"modelID","providerID"}} must arrive at the opencode
-// backend as the OBJECT {"model":{"modelID","providerID"}} — through the
-// REAL handler → extractPromptModel → SendOpts → adapter → modelOverride
-// chain. opencode 1.18.10's POST /session/{id}/message schema requires the
-// object (a "providerID/modelID" string fails decode — the 2026-08-17
-// all-sessions-502 regression). Field-mapping mistakes at any seam (e.g.
-// swapped modelID/providerID) are only catchable here, not in the
-// seam-isolated unit tests.
-func TestE2E_Adapter_SendPromptAsync_ModelForwarding(t *testing.T) {
-	var gotBodies []map[string]any
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			var body map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			gotBodies = append(gotBodies, body)
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"info":{"role":"assistant","id":"msg_fwd_1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-
-	t.Run("qualified override reaches backend verbatim", func(t *testing.T) {
-		gotBodies = nil
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/prompt",
-			strings.NewReader(`{"model":{"modelID":"glm-5.3","providerID":"thekaocloud"},"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		require.Len(t, gotBodies, 1)
-		m, ok := gotBodies[0]["model"].(map[string]any)
-		require.True(t, ok, "backend model must be the object wire form (opencode 1.18.10 schema)")
-		assert.Equal(t, "glm-5.3", m["modelID"])
-		assert.Equal(t, "thekaocloud", m["providerID"],
-			"full pipeline must deliver the object selector to opencode, fields unswapped")
-	})
-
-	t.Run("no selector sends no model key", func(t *testing.T) {
-		gotBodies = nil
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/prompt",
-			strings.NewReader(`{"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		require.Len(t, gotBodies, 1)
-		_, present := gotBodies[0]["model"]
-		assert.False(t, present, "absent selector must omit the model key (session default)")
-	})
-
-	t.Run("malformed selector degrades to session default", func(t *testing.T) {
-		gotBodies = nil
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/prompt",
-			strings.NewReader(`{"model":{"providerID":"thekaocloud"},"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		require.Len(t, gotBodies, 1)
-		_, present := gotBodies[0]["model"]
-		assert.False(t, present, "empty modelID must degrade to default, not fail the prompt")
-	})
-}
-
-// TestE2E_Adapter_SendMessage_ModelForwarding is the /message leg of the
-// full-pipeline forwarding pin (review round 2): the SDK-documented
-// synchronous path must deliver the object selector to opencode just
-// like /prompt — including the unhappy degrade paths, symmetric with the
-// /prompt leg.
-func TestE2E_Adapter_SendMessage_ModelForwarding(t *testing.T) {
-	var gotModel any
-	var modelPresent bool
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			var body map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			gotModel, modelPresent = body["model"]
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"info":{"role":"assistant","id":"msg_mf_1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-
-	t.Run("qualified override reaches backend as object", func(t *testing.T) {
-		gotModel, modelPresent = nil, false
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/message",
-			strings.NewReader(`{"model":{"modelID":"glm-5.3","providerID":"thekaocloud"},"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.True(t, modelPresent, "/message must forward the selector to the backend")
-		m, ok := gotModel.(map[string]any)
-		require.True(t, ok, "backend model must be the object wire form (opencode 1.18.10 schema)")
-		assert.Equal(t, "glm-5.3", m["modelID"])
-		assert.Equal(t, "thekaocloud", m["providerID"])
-	})
-
-	t.Run("no selector sends no model key", func(t *testing.T) {
-		gotModel, modelPresent = nil, false
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/message",
-			strings.NewReader(`{"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.False(t, modelPresent, "absent selector must omit the model key (session default)")
-	})
-
-	t.Run("malformed selector degrades to session default", func(t *testing.T) {
-		gotModel, modelPresent = nil, false
-		w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/message",
-			strings.NewReader(`{"model":{"providerID":"thekaocloud"},"parts":[{"type":"text","text":"hi"}]}`))
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.False(t, modelPresent, "empty modelID must degrade to default, not fail the message")
-	})
-}

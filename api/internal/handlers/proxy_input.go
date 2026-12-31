@@ -101,39 +101,28 @@ func (h *ProxyHandler) QuestionReply(c *gin.Context) {
 		return
 	}
 	// 4a (#1302 S1): writes go through agentd Act — the API makes zero
-	// mutating harness calls in the authority regime.
-	if h.agentdTerminus.Load() {
-		sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
-		if !resolvable {
-			if unknownSet {
-				c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
-				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
-				return
-			}
-			c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
+	// mutating harness calls.
+	sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
+	if !resolvable {
+		if unknownSet {
+			c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
 			return
 		}
-		// Flatten every answer group — a silent Answers[1:] drop is
-		// data loss (the flag-off path posts all arrays; r3 carried).
-		opts := make([]string, 0, len(payload.Answers))
-		for _, group := range payload.Answers {
-			opts = append(opts, group...)
-		}
-		action := map[string]any{"optionIds": opts}
-		if !h.actAnswerInput(c, wid, sessionID, requestID, action) {
-			return
-		}
-		h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindQuestion, inbox.StatusAnswered)
-		h.postAdapterSuccess(c, workspace, wid, "", true)
-		c.Status(http.StatusOK)
+		c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
 		return
 	}
-	if err := h.adapter.AnswerQuestion(c.Request.Context(), "", wid, requestID, payload.Answers); err != nil {
-		h.logger.Error("QuestionReply: adapter failed", err, "workspaceID", wid, "requestID", requestID)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to answer question"})
+	// Flatten every answer group — a silent Answers[1:] drop is
+	// data loss (r3 carried).
+	opts := make([]string, 0, len(payload.Answers))
+	for _, group := range payload.Answers {
+		opts = append(opts, group...)
+	}
+	action := map[string]any{"optionIds": opts}
+	if !h.actAnswerInput(c, wid, sessionID, requestID, action) {
 		return
 	}
-	h.resolveInboxOnProxySuccess(c, wid, "", requestID, inbox.KindQuestion, inbox.StatusAnswered)
+	h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindQuestion, inbox.StatusAnswered)
 	h.postAdapterSuccess(c, workspace, wid, "", true)
 	c.Status(http.StatusOK)
 }
@@ -165,31 +154,20 @@ func (h *ProxyHandler) QuestionReject(c *gin.Context) {
 	}
 	// 4a D1: question reject is the dismiss exit — reply="reject" rides
 	// the action vocabulary; agentd routes question-reject-first.
-	if h.agentdTerminus.Load() {
-		sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
-		if !resolvable {
-			if unknownSet {
-				c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
-				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
-				return
-			}
-			c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
+	sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
+	if !resolvable {
+		if unknownSet {
+			c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
 			return
 		}
-		if !h.actAnswerInput(c, wid, sessionID, requestID, map[string]any{"reply": "reject"}) {
-			return
-		}
-		h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindQuestion, inbox.StatusDismissed)
-		h.postAdapterSuccess(c, workspace, wid, "", true)
-		c.Status(http.StatusOK)
+		c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
 		return
 	}
-	if err := h.adapter.RejectInput(c.Request.Context(), "", wid, requestID); err != nil {
-		h.logger.Error("QuestionReject: adapter failed", err, "workspaceID", wid, "requestID", requestID)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to reject question"})
+	if !h.actAnswerInput(c, wid, sessionID, requestID, map[string]any{"reply": "reject"}) {
 		return
 	}
-	h.resolveInboxOnProxySuccess(c, wid, "", requestID, inbox.KindQuestion, inbox.StatusDismissed)
+	h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindQuestion, inbox.StatusDismissed)
 	h.postAdapterSuccess(c, workspace, wid, "", true)
 	c.Status(http.StatusOK)
 }
@@ -263,39 +241,28 @@ func (h *ProxyHandler) PermissionReply(c *gin.Context) {
 	}
 	// 4a (#1302 S1 + D2): the permission vocabulary and the deny
 	// feedback ride AnswerInputAction.reply/message through Act.
-	if h.agentdTerminus.Load() {
-		sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
-		if !resolvable {
-			if unknownSet {
-				c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
-				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
-				return
-			}
-			c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
+	sessionID, resolvable, unknownSet := h.inputRequestSession(c.Request.Context(), wid, requestID)
+	if !resolvable {
+		if unknownSet {
+			c.Header("Retry-After", fmt.Sprintf("%d", retryAfterSec))
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "input pending set unknown"})
 			return
 		}
-		action := map[string]any{"reply": payload.Reply}
-		if payload.Message != "" {
-			action["message"] = payload.Message
-		}
-		if !h.actAnswerInput(c, wid, sessionID, requestID, action) {
-			return
-		}
-		disposition := inbox.StatusAnswered
-		if payload.Reply == "reject" {
-			disposition = inbox.StatusDismissed
-		}
-		h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindPermission, disposition)
-		h.postAdapterSuccess(c, workspace, wid, "", true)
-		c.Status(http.StatusOK)
+		c.JSON(http.StatusNotFound, gin.H{"error": "no pending input request"})
 		return
 	}
-	if err := h.adapter.ReplyPermission(c.Request.Context(), "", wid, requestID, payload.Reply, payload.Message); err != nil {
-		h.logger.Error("PermissionReply: adapter failed", err, "workspaceID", wid, "requestID", requestID)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to answer permission"})
+	action := map[string]any{"reply": payload.Reply}
+	if payload.Message != "" {
+		action["message"] = payload.Message
+	}
+	if !h.actAnswerInput(c, wid, sessionID, requestID, action) {
 		return
 	}
-	h.resolveInboxOnProxySuccess(c, wid, "", requestID, inbox.KindPermission, inbox.StatusAnswered)
+	disposition := inbox.StatusAnswered
+	if payload.Reply == "reject" {
+		disposition = inbox.StatusDismissed
+	}
+	h.resolveInboxOnProxySuccess(c, wid, sessionID, requestID, inbox.KindPermission, disposition)
 	h.postAdapterSuccess(c, workspace, wid, "", true)
 	c.Status(http.StatusOK)
 }
@@ -344,8 +311,8 @@ func (h *ProxyHandler) tryLateAnswer(c *gin.Context, workspaceID, requestID stri
 }
 
 // actAnswerInput forwards one AnswerInputAction to the pod's Act op —
-// the #1302/4a S1 shape: the API makes ZERO mutating harness calls in
-// the authority regime; agentd is the sole writer. Payload keys are
+// the #1302/4a S1 shape: the API makes ZERO mutating harness calls;
+// agentd is the sole writer. Payload keys are
 // protojson camelCase over the bare Connect-JSON body (abiAct).
 func (h *ProxyHandler) actAnswerInput(c *gin.Context, workspace, sessionID, requestID string, action map[string]any) bool {
 	if err := h.actAnswerInputCtx(c.Request.Context(), workspace, sessionID, requestID, action); err != nil {

@@ -15,12 +15,11 @@ import (
 )
 
 // proxy_sessions_act.go — #1372 (epic-71 / s1-sessions): the
-// sessions-cluster write core. In the authority regime the five session
-// writes (create/send/abort/delete/rename) ride agentd's Act op — the
+// sessions-cluster write core. The five session writes (create/send/abort/delete/rename) ride agentd's Act op — the
 // same terminus transport discipline as actAnswerInputCtx (S1: the API
 // makes ZERO mutating harness calls; agentd is the sole writer, and the
 // action serializes against delivery via the pod's per-session
-// single-flight). Flag-off keeps the typed adapter methods.
+// single-flight).
 //
 // Payload keys are protojson camelCase over the bare Connect-JSON body
 // (abiAct); the result decodes as an ActionResult via protojson.

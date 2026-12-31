@@ -162,10 +162,8 @@ func (h *ProxyHandler) onPhaseChange(workspace *v1.Workspace) {
 			// workspace's parked error entries against the ledger on the
 			// same transition — a resume is when an unreachable
 			// (probe-failing) pod becomes reachable and stranded
-			// admissions resolve. Gated on the terminus regime (the
-			// probe is wired iff the ledger is the delivery truth
-			// source) — deliberately independent of the adapter gate.
-			if h.outbox != nil && h.agentdTerminus.Load() {
+			// admissions resolve.
+			if h.outbox != nil {
 				wsName := workspace.Name
 				go func() {
 					sctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 30*time.Second)

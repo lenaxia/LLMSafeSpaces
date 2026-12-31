@@ -182,7 +182,6 @@ func requireGateConnect(t *testing.T, fc *gateTestClient, what string) {
 // while sends succeeded.
 func Test902_E2E_SeedWithPersistedPriorArmsGateAndBridgesEvents(t *testing.T) {
 	handler, fc := startFullWiring(t, "ws-902e2e", "10.0.0.1", "Active", time.Hour, nil)
-	handler.SetAgentdTerminus(true)
 
 	// US-69.11: gates are ACTIVITY-gated — the outbox's confirmed
 	// delivery (a turn may start) is the arming trigger; a seed with
@@ -234,7 +233,6 @@ func Test902_E2E_SeedWithPersistedPriorArmsGateAndBridgesEvents(t *testing.T) {
 // zero pod streams across API deploys.
 func Test902_E2E_ReconcilerDoesNotReArmIdleGates(t *testing.T) {
 	handler, fc := startFullWiring(t, "ws-902heal", "10.0.0.1", "Active", 100*time.Millisecond, nil)
-	handler.SetAgentdTerminus(true)
 
 	handler.outboxOnDelivered("ws-902heal", "ses-x", outbox.Entry{ID: "e1"})
 	requireGateConnect(t, fc, "initial gate (activity-armed)")
@@ -253,7 +251,6 @@ func Test902_E2E_ReconcilerDoesNotReArmIdleGates(t *testing.T) {
 func Test902_E2E_ArmWhileUnresolvableThenRecovers(t *testing.T) {
 	ipReady := make(chan struct{})
 	handler, fc := startFullWiring(t, "ws-902ip", "", "Active", time.Hour, ipReady)
-	handler.SetAgentdTerminus(true)
 	handler.outboxOnDelivered("ws-902ip", "ses-x", outbox.Entry{ID: "e1"})
 
 	// Armed but cannot connect yet.

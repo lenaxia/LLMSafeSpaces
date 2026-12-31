@@ -163,19 +163,6 @@ type ProxyHandler struct {
 	// Active. Set via SetVersionSyncCallback before Start().
 	versionSyncCb workspace.VersionSyncCallback
 
-	// v2Delivery routes outbox delivery through the V2 admit-and-return
-	// prompt endpoint (design 0052, OPENCODE_V2_DELIVERY). When on, the
-	// adapter MUST also read the V2 store (WithV2Store) — delivery
-	// completes at admission instead of turn completion.
-	v2Delivery bool
-	// agentdTerminus (US-69.8): the outbox delivers via the pod's ABI
-	// delivery ledger instead of the adapter + verify oracle. Atomic:
-	// the state reconciler's #1732 re-arm pass reads it from its own
-	// goroutine while tests flip it after Start() (the field predates
-	// any background reader; #1732 added the first — keeping the flag
-	// lock-free beats threading it through every reader).
-	agentdTerminus atomic.Bool
-
 	// Usage billing sinks (SetUsageBilling; guarded by usageBillingMu).
 	usageBillingMu sync.Mutex
 	usageInference func(modelID, providerID string, inputTokens, outputTokens int64, costDollars float64)
@@ -237,7 +224,7 @@ type ProxyHandler struct {
 	// (fallback to statusz on store/channel failure), the watcher runs,
 	// and the usagestream gate's session-status bridge demotes to
 	// billing/context/title/agent-death; off, every one of those runs
-	// today's path byte-for-byte. Atomic in the agentdTerminus style:
+	// today's path byte-for-byte. Atomic:
 	// background goroutines (the watcher) read it while tests flip it
 	// after construction.
 	ladderV3 atomic.Bool
@@ -313,6 +300,9 @@ type ProxyHandler struct {
 	// agentdPortOverride redirects the ABI-surface port (terminus +
 	// actions) at a test stub; zero → agentd.AgentdPort.
 	agentdPortOverride int
+	// agentdEndpointOverride replaces the whole ABI-surface resolution
+	// (pod IP, port, password) with a test stub; nil in production.
+	agentdEndpointOverride func(ctx context.Context, workspaceID string) (baseURL, password string, err error)
 }
 
 func NewProxyHandler(

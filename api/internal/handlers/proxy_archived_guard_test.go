@@ -205,12 +205,11 @@ func TestOutboxDeliver_ArchivedSession_TerminalRefusal(t *testing.T) {
 
 // --- review round 1+2 findings: the remaining write surfaces ---
 
-// Finding 1: the terminus regime gates EVERY entry — prior-attempt
+// Finding 1: the deliverer gates EVERY entry — prior-attempt
 // entries must refuse BEFORE the ledger path re-POSTs (outbox_terminus
 // re-admits when the prior row is failed/not-found).
-func TestOutboxDeliver_TerminusMode_PriorAttemptArchived_Refused(t *testing.T) {
+func TestOutboxDeliver_PriorAttemptArchived_Refused(t *testing.T) {
 	h := newProxyHandlerForAdapterTest(t)
-	h.SetAgentdTerminus(true)
 	si := newMockSessionIndex()
 	require.NoError(t, si.SetArchived(context.Background(), "ws-1", "ses_1", true))
 	h.sessionIndex = si
@@ -221,12 +220,11 @@ func TestOutboxDeliver_TerminusMode_PriorAttemptArchived_Refused(t *testing.T) {
 	})
 	require.Error(t, err)
 	var terminal *outbox.TerminalDeliveryError
-	require.ErrorAs(t, err, &terminal, "the terminus regime must refuse archived sessions for prior-attempt entries too: %v", err)
+	require.ErrorAs(t, err, &terminal, "the deliverer must refuse archived sessions for prior-attempt entries too: %v", err)
 }
 
-func TestOutboxDeliver_TerminusMode_FreshEntryArchived_Refused(t *testing.T) {
+func TestOutboxDeliver_FreshEntryArchived_Refused(t *testing.T) {
 	h := newProxyHandlerForAdapterTest(t)
-	h.SetAgentdTerminus(true)
 	si := newMockSessionIndex()
 	require.NoError(t, si.SetArchived(context.Background(), "ws-1", "ses_1", true))
 	h.sessionIndex = si
@@ -428,31 +426,6 @@ func TestAutoApprovePermission_ArchivedSkips_FailOpenProceeds(t *testing.T) {
 	})
 }
 
-// Missing test 3: the non-terminus prior-attempt refusal — the branch
-// the reviewer proved unpinned by mutation. The sendFn must never fire.
-func TestOutboxDeliver_NonTerminus_PriorAttemptArchived_Refused(t *testing.T) {
-	h := newProxyHandlerForAdapterTest(t)
-	si := newMockSessionIndex()
-	require.NoError(t, si.SetArchived(context.Background(), "ws-1", "ses_1", true))
-	h.sessionIndex = si
-	sendCalled := false
-	h.adapter = &mockAdapter{
-		sendFn: func(_ context.Context, _, _, _, _ string, _ session.SendOpts) (*session.Message, error) {
-			sendCalled = true
-			return &session.Message{ID: "m"}, nil
-		},
-	}
-
-	err := h.outboxDeliver(context.Background(), "ws-1", "ses_1", outbox.Entry{
-		Text:     "prior attempt existed",
-		Attempts: 1,
-	})
-	require.Error(t, err)
-	var terminal *outbox.TerminalDeliveryError
-	require.ErrorAs(t, err, &terminal, "not-delivered prior attempts must terminally refuse, not re-send: %v", err)
-	assert.False(t, sendCalled)
-}
-
 // Missing test 4 (finding A disposition): reject/dismiss are GATED on
 // the live arm like their PermissionReply sibling.
 func TestQuestionReject_LiveAsk_ArchivedSession_Rejected409(t *testing.T) {
@@ -551,7 +524,6 @@ func TestDismissInboxRecord_LiveAsk_ArchivedSession_Rejected409(t *testing.T) {
 // sessions must not take actions.
 func TestSessionAction_ArchivedSession_Rejected409_NoActCall(t *testing.T) {
 	h := newProxyHandlerForAdapterTest(t)
-	h.SetAgentdTerminus(true)
 	si := newMockSessionIndex()
 	require.NoError(t, si.SetArchived(context.Background(), "ws-1", "ses_1", true))
 	h.sessionIndex = si

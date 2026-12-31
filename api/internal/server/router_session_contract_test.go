@@ -19,6 +19,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -106,11 +107,6 @@ func (a *sessionContractAdapter) ListSessions(_ context.Context, _, _ string) ([
 	return []session.Session{*contractSession()}, nil
 }
 
-func (a *sessionContractAdapter) Send(_ context.Context, _, _, _, _ string, _ session.SendOpts) (*session.Message, error) {
-	msgs := contractMessages()
-	return &msgs[1], nil
-}
-
 func (a *sessionContractAdapter) GetHistory(_ context.Context, _, _, _ string) ([]session.Message, error) {
 	return contractMessages(), nil
 }
@@ -119,10 +115,43 @@ func (a *sessionContractAdapter) GetHistoryPage(_ context.Context, _, _, _ strin
 	return contractMessages(), nil
 }
 
-func (a *sessionContractAdapter) Abort(_ context.Context, _, _, _ string) error   { return nil }
 func (a *sessionContractAdapter) Release(_ context.Context, _, _, _ string) error { return nil }
 
-func (a *sessionContractAdapter) DeleteSession(_ context.Context, _, _, _ string) error { return nil }
+// contractActPod is the pod's agentd Act op for the session writes: a
+// send answers the contract assistant message (contractMessages()[1]) in
+// the ABI ActionResult shape; interrupt and delete answer empty results.
+func contractActPod(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if _, ok := body["send"]; ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sessionId": contractSID,
+				"send": map[string]any{"message": map[string]any{
+					"id": "msg_a1", "sessionId": contractSID, "type": "MESSAGE_TYPE_ASSISTANT",
+					"createdAt": "2026-09-15T09:00:00Z",
+					"parts": []map[string]any{
+						{"id": "p1", "type": "PART_TYPE_TEXT", "text": "working"},
+						{"id": "p2", "type": "PART_TYPE_TOOL", "tool": map[string]any{
+							"callId": "call_1", "name": "bash",
+							"input": base64.StdEncoding.EncodeToString([]byte(`{"command":"ls"}`)),
+							"state": map[string]any{"status": "TOOL_STATUS_COMPLETED"},
+						}},
+						{"id": "p3", "type": "PART_TYPE_FILE_CHANGE", "fileChange": map[string]any{
+							"path": "a.txt", "status": "CHANGE_STATUS_ADDED", "patch": "--- /dev/null\n+++ b/a.txt\n",
+						}},
+					},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessionId": body["sessionId"]})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
 
 func (a *sessionContractAdapter) ListPending(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 	return []session.InputRequest{
@@ -194,6 +223,7 @@ func newSessionContractEnv(t *testing.T) *httptest.Server {
 	require.NoError(t, err)
 	mr := miniredis.RunT(t)
 	proxy.SetOutboxForTest(outbox.New(redis.NewClient(&redis.Options{Addr: mr.Addr()})))
+	proxy.SetAgentdEndpointForTest(contractActPod(t).URL, "pw")
 
 	auth := &imocks.MockAuthMiddlewareService{}
 	auth.On("AuthMiddleware").Return(ginHandlerSettingUserID(contractUID))

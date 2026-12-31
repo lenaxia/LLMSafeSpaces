@@ -155,6 +155,11 @@ func TestContract_ProxyRoutesSendBasicAuth(t *testing.T) {
 		nil,
 		agentoc.WithAdapterHTTPClient(httpClient),
 	))
+	// The session writes ride agentd Act: point the ABI surface at the
+	// same auth-recording backend (the Act POST carries Basic auth too).
+	handler.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return srv.URL, "contract-pw", nil
+	}
 
 	// Set up workspace + password
 	wsName := "ws-contract"

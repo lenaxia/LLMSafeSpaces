@@ -1525,7 +1525,6 @@ paths:
         One upstream pod connection per workspace while subscribers are
         attached; reconnect delivers a fresh snapshot. A named
         `event: resync` means frames were dropped — re-subscribe.
-        Requires AGENTD_STATE_AUTHORITY (501 otherwise).
       operationId: contractEvents
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -1534,8 +1533,6 @@ paths:
           description: text/event-stream of ABI StreamFrames
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "501":
-          description: Requires AGENTD_STATE_AUTHORITY (D4 single regime)
   /workspaces/{id}/sessions/{sessionId}/actions:
     post:
       tags: [sessions]
@@ -1546,9 +1543,8 @@ paths:
         `{"switchAgent":{"agentId":...}}`,
         `{"answerQuestion":{"inputId":...,"optionIds":[...],"customText":...}}`,
         `{"compact":{}}`. The path's sessionId is authoritative over any body
-        value. Requires AGENTD_STATE_AUTHORITY (501 with a not_supported
-        capability body otherwise); actions the pod's capability report does
-        not declare return 501 not_supported.
+        value. Actions the pod's capability report does not declare return
+        501 not_supported.
       operationId: sessionAction
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -1573,7 +1569,7 @@ paths:
         "429":
           description: Per-session rate limit exceeded
         "501":
-          description: Flag off (requires AGENTD_STATE_AUTHORITY) or the action is not declared in the pod's capability report
+          description: The action is not declared in the pod's capability report
   /workspaces/{id}/sessions/{sessionId}/queue:
     post:
       tags: [sessions]
@@ -9820,9 +9816,9 @@ paths:
   /admin/authority/park:
     post:
       tags: [admin]
-      summary: Park a workspace's in-flight outbox entries (authority flip gate)
+      summary: Park a workspace's in-flight outbox entries (drain gate)
       description: |
-        US-69.13 (design 0055 M4): the drain-before-flip hold. Moves the
+        US-69.13 (design 0055 M4): the drain-before-change hold. Moves the
         workspace's pending/delivering/verifying outbox entries to a parked
         state carrying an explicit mode_transition reason — visible in the
         queue, never auto-re-sent. Idempotent.
@@ -9860,11 +9856,11 @@ paths:
   /admin/authority/unpark:
     post:
       tags: [admin]
-      summary: Re-arm a workspace's mode_transition parks (authority rollback drain)
+      summary: Re-arm a workspace's mode_transition parks (release the drain)
       description: |
-        The rollback's ledger back-drain: re-arms exactly the entries parked
-        with the mode_transition reason back to pending. Genuine error
-        entries are never re-armed.
+        Re-arms exactly the entries parked with the mode_transition reason
+        back to pending; the outbox delivers them through the ledger.
+        Genuine error entries are never re-armed.
       operationId: adminAuthorityUnpark
       requestBody:
         required: true
@@ -9897,11 +9893,11 @@ paths:
   /admin/authority/inflight/{workspaceId}:
     get:
       tags: [admin]
-      summary: The pod's unresolved ledger delivery count (flip drain signal)
+      summary: The pod's unresolved ledger delivery count (drain signal)
       description: |
         ledgered + admitted + stalled rows, read from the pod's statusz
-        (ledger_in_flight). The flip gate waits for zero or parks before
-        changing the authority flag.
+        (ledger_in_flight). The park drill waits for zero or parks before
+        a disruptive change (docs/runbooks/outbox-park.md).
       operationId: adminAuthorityInFlight
       parameters:
         - name: workspaceId

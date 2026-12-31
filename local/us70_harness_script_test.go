@@ -1136,19 +1136,14 @@ if env_absent_from_child w "SD_X="; then echo absent; else echo not-absent; fi`
 func TestUS70ReconcileInterval_WorkflowLockstep(t *testing.T) {
 	// The reconcile interval rides ONE --set flag per workflow (name and
 	// value together — helm's mergeMaps CLOBBERS list entries across
-	// separate --set flags), and the index differs by workflow because
-	// the surrounding extraEnv layout differs:
-	//   - nightly: the chart default is extraEnv: [] (helm/values.yaml),
-	//     so the interval is the ONLY entry and MUST ride index 0 — a
-	//     sparse [2] against the empty default renders nulls at 0/1 and
-	//     the api-deployment template nil-pointers (the nightly was red
-	//     for 8+ days on exactly that).
-	//   - pool: indexes 0/1 are the V2 delivery flags (OPENCODE_V2_DELIVERY
-	//     / AGENTD_STATE_AUTHORITY — the pool runs the V2 regime densely,
-	//     cf. local/authority-flip.sh), so the interval rides index 2.
+	// separate --set flags). The chart default is extraEnv: []
+	// (helm/values.yaml), so the interval is the ONLY entry and MUST ride
+	// index 0 — a sparse [2] against the empty default renders nulls at
+	// 0/1 and the api-deployment template nil-pointers (the nightly was
+	// red for 8+ days on exactly that).
 	workflowSet := map[string]string{
 		filepath.Join("..", ".github", "workflows", "e2e-nightly.yml"): `--set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s"`,
-		us70PoolWorkflow: `--set "api.extraEnv[2].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[2].value=5s"`,
+		us70PoolWorkflow: `--set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s"`,
 	}
 	for wf, helmSet := range workflowSet {
 		src := mustRead(t, wf)
@@ -1189,7 +1184,7 @@ func TestUS69EvidenceLegScript(t *testing.T) {
 	}
 	// The test binary's cwd is this package dir; the scripts sit in the
 	// same directory.
-	for _, script := range []string{"us-69-evidence-leg.sh", "authority-flip.sh"} {
+	for _, script := range []string{"us-69-evidence-leg.sh", "outbox-park.sh"} {
 		t.Run(script, func(t *testing.T) {
 			out, err := exec.Command("bash", "-n", script).CombinedOutput()
 			if err != nil {
@@ -1205,7 +1200,7 @@ func TestUS69EvidenceLegScript(t *testing.T) {
 	for _, want := range []string{
 		"local/lib/us70-common.sh",
 		"local/spike-admission-id.sh",
-		"local/authority-flip.sh",
+		"local/outbox-park.sh",
 		"set -euo pipefail",
 	} {
 		if !strings.Contains(text, want) {

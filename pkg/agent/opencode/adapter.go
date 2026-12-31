@@ -575,14 +575,9 @@ func (a *Adapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID,
 	// the board bounce re-dispatch rode it and every bounce fell back
 	// to a fresh spawn (fixed: the board seams deliver via the V1 Send
 	// now; see api/internal/app/board_worker_comms.go). The LIVE
-	// delivery path is Send (V1 /session/:id/message). Remaining
-	// production callers, kept intentionally:
-	//   - api/internal/handlers/proxy_lifecycle.go — the
-	//     OPENCODE_V2_DELIVERY outbox regime, gated OFF by default and
-	//     requiring opencode ≥ 1.18.15 (where the V2 queue drains);
-	//   - pkg/agent/systemnotices — the pass-through wrapper, reachable
-	//     only through that regime.
-	// Do NOT add new callers on the 1.18.x floor.
+	// delivery path is Send (V1 /session/:id/message); the outbox
+	// delivers through the agentd ledger. The only remaining caller is
+	// the pkg/agent/systemnotices pass-through. Do NOT add new callers.
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return "", err

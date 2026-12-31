@@ -228,7 +228,6 @@ The chart exposes ~150 documented values. Highlights:
 | `controller.leaderElection.enabled` | `true` | Use leader election for HA controller |
 | `frontend.enabled` | `true` | Deploy the web UI (requires `api.config.security.allowedOrigins`) |
 | `api.config.security.allowedOrigins` | `[]` | CORS origins; must list the UI's origin when `frontend.enabled` (render fails otherwise) |
-| `api.opencodeV2Delivery` / `api.agentdStateAuthority` | `true` / `true` | Delivery-regime flags (`OPENCODE_V2_DELIVERY` / `AGENTD_STATE_AUTHORITY`); authority requires V2 |
 | `mcp.enabled` | `false` | Deploy the MCP server |
 | `controller.workspaceEventbusAddr` | `""` | Workspace event bus Redis; arms the controller AND the API halves |
 | `board.presenceV2` | `true` | Board evidence-transport switch; reaches the API and every workspace pod's agentd |

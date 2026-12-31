@@ -40,7 +40,7 @@ func livePermission(id, ses string) []session.InputRequest {
 func TestInputResolved_AbsenceResolve_NoRecord_PublishesPermissionEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_norec", "ses_incident"), nil
 		},
@@ -65,7 +65,7 @@ func TestInputResolved_AbsenceResolve_NoRecord_PublishesPermissionEvent(t *testi
 func TestInputResolved_AbsenceResolve_NoRecord_PublishesQuestionEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_norec", "ses_q"), nil
 		},
@@ -85,7 +85,7 @@ func TestInputResolved_AbsenceResolve_NoRecord_PublishesQuestionEvent(t *testing
 func TestInputResolved_Reject_NoRecord_PublishesDismissedEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_dismiss", "ses_d"), nil
 		},
@@ -102,23 +102,15 @@ func TestInputResolved_Reject_NoRecord_PublishesDismissedEvent(t *testing.T) {
 	assert.Equal(t, "dismissed", reason["reason"])
 }
 
-// TestInputResolved_AdapterPath_NoRecord_PublishesEvent — the flag-off
-// regime's live reply publishes too: the record is an accelerator, not
-// a precondition.
-func TestInputResolved_AdapterPath_NoRecord_PublishesEvent(t *testing.T) {
+// TestInputResolved_LiveAsk_NoRecord_PublishesEvent — a live reply with
+// no inbox record publishes too: the record is an accelerator, not a
+// precondition.
+func TestInputResolved_LiveAsk_NoRecord_PublishesEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
 		podURL: stub.server.URL,
-		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-			return nil, nil
-		},
+		listFn: livePending("per_adapter"),
 	})
-	env.handler.adapter = &mockAdapter{
-		listPendingFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-			return nil, nil
-		},
-		replyPermissionFn: func(_ context.Context, _, _, _, _, _ string) error { return nil },
-	}
 	userSub, _ := env.handler.userBroker.SubscribeUser("user-1")
 	defer env.handler.userBroker.UnsubscribeUser("user-1", userSub)
 
@@ -136,7 +128,7 @@ func TestInputResolved_AdapterPath_NoRecord_PublishesEvent(t *testing.T) {
 func TestInputResolved_OwnerUnknown_PublishesToAuthenticatedClicker(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_noowner", "ses_o"), nil
 		},
@@ -168,7 +160,7 @@ func TestInputResolved_SecondClickAfterResolution_Idempotent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	live := true
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			if live {
 				return livePermission("per_twice", "ses_t"), nil
@@ -205,7 +197,7 @@ func TestInputResolved_SecondClickAfterResolution_Idempotent(t *testing.T) {
 func TestInputResolved_SessionAction_NoRecord_DegradesToQuestionEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, nil
 		},
@@ -250,7 +242,7 @@ func replyPermissionDirect(t *testing.T, env *inputActEnv, requestID, userID str
 func TestInputResolved_DualTarget_OwnerAndClickerEachGetOneEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_dual", "ses_d"), nil
 		},
@@ -274,7 +266,7 @@ func TestInputResolved_DualTarget_OwnerAndClickerEachGetOneEvent(t *testing.T) {
 func TestInputResolved_DualTarget_OwnerEqualsClicker_DedupesToOneEvent(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_same", "ses_s"), nil
 		},
@@ -292,7 +284,7 @@ func TestInputResolved_DualTarget_OwnerEqualsClicker_DedupesToOneEvent(t *testin
 func TestInputResolved_NoTargets_WarnsAndPublishesNothing(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_none", "ses_n"), nil
 		},
@@ -308,7 +300,7 @@ func TestInputResolved_NoTargets_WarnsAndPublishesNothing(t *testing.T) {
 func TestInputResolved_LookupPendingError_StillPublishes_RecordUntouched(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_redis", "ses_r"), nil
 		},
@@ -343,7 +335,7 @@ func TestInputResolved_LookupPendingError_StillPublishes_RecordUntouched(t *test
 func TestInputResolved_ActFailure_NoEventRecordUntouched(t *testing.T) {
 	stub := newAnswerActStubPod(t, "not_found")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return livePermission("per_fail", "ses_f"), nil
 		},

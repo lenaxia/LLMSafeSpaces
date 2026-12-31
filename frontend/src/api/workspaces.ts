@@ -178,8 +178,8 @@ export const workspacesApi = {
   // discriminator `type` field is NOT part of the wire contract: the
   // protojson decoder discards it and the oneof stays unset → guaranteed
   // "action.unknown" 501. The pod's Act op executes under the session's
-  // single-flight lock; off-regime (authority flag off) the API answers
-  // 501 with the capability detail.
+  // single-flight lock; an action the pod does not declare answers 501
+  // with the capability detail.
   sessionAction: (workspaceId: string, sessionId: string, action: SessionAction) =>
     api.post<Record<string, unknown>>(`/workspaces/${workspaceId}/sessions/${sessionId}/actions`, action),
   markSessionSeen: (workspaceId: string, sessionId: string) =>

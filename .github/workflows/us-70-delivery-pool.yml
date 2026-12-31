@@ -362,13 +362,6 @@ jobs:
           # AC-1 would boot against 500s. The seam is armed AFTER the
           # delivery suite (see the "Arm fault seam" step) via
           # kubectl set env on a fresh API process.
-          # V2 flip (#1244 goal): the pool runs the V2 delivery regime —
-          # the outbox/authority stack only wires under OPENCODE_V2_DELIVERY
-          # (app.go:231+); without it Park/Unpark/inflight 503 ("outbox not
-          # configured") and the entire authority architecture is dormant.
-          # api.extraEnv indexes 0/1 are OWNED by these flags — exactly the
-          # layout local/authority-flip.sh's helm step assumes; the reconcile
-          # interval rides index 2.
           helm upgrade --install llmsafespaces helm \
             -n $NS --create-namespace \
             --set api.image.repository=${API_REPO:-llmsafespaces/api} \
@@ -403,9 +396,7 @@ jobs:
             --set "controller.piDelivery.binarySHA256Arm64=${{ env.PI_BINARY_SHA }}" \
             --set controller.agentdSidecar.enabled=true \
             --set networkPolicy.allowRelayRouterEgress=true \
-            --set "api.extraEnv[0].name=OPENCODE_V2_DELIVERY,api.extraEnv[0].value=1" \
-            --set "api.extraEnv[1].name=AGENTD_STATE_AUTHORITY,api.extraEnv[1].value=1" \
-            --set "api.extraEnv[2].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[2].value=5s" \
+            --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 15m
 
       - name: Pin the Workspace architecture default to the kind node arch (#2538)
@@ -532,9 +523,8 @@ jobs:
 
       - name: Run epic71/s1-sessions rows (sessions-cluster writes through Act)
         if: ${{ always() }}
-        # #1372 (epic-71 / s1-sessions) merge-gate rows: the pool arms
-        # AGENTD_STATE_AUTHORITY, so the platform sessions routes here ARE
-        # the Act path — happy sync send, abort preempting an in-flight
+        # #1372 (epic-71 / s1-sessions) merge-gate rows: the platform
+        # sessions routes ARE the Act path — happy sync send, abort preempting an in-flight
         # turn, agent-side rename/delete truth, and the pinned unhappy
         # 502 bodies. SEAM-INERT — runs before the fault seam arms (pin:
         # epic71_s1_sessions_script_test).

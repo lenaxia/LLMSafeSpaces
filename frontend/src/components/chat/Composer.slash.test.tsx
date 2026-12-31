@@ -217,7 +217,7 @@ describe("Composer slash commands (#1496 part 1)", () => {
     // because the client constructs Error from the raw body.error value.
     // Construct the real shape; the notice must render the detail.
     const { ApiClientError } = await import("../../api/client");
-    const realBody = { error: { code: "not_supported", capability: "abi.actions", detail: "typed actions require AGENTD_STATE_AUTHORITY (design 0055 M4/D4: single delivery regime)" } } as never;
+    const realBody = { error: { code: "not_supported", capability: "abi.actions", detail: "the pod does not declare the compact action" } } as never;
     sessionAction.mockRejectedValueOnce(new ApiClientError(501, realBody));
     renderComposer();
     const box = await typeIn("/co");
@@ -225,7 +225,7 @@ describe("Composer slash commands (#1496 part 1)", () => {
     await waitFor(() => expect(screen.getByTestId("command-notice")).toBeTruthy());
     const notice = screen.getByTestId("command-notice");
     expect(notice.getAttribute("aria-label")).toBe("command-error-notice");
-    expect(notice.textContent).toContain("AGENTD_STATE_AUTHORITY");
+    expect(notice.textContent).toContain("does not declare the compact action");
     expect(notice.textContent).toContain("abi.actions");
     expect(notice.textContent).not.toContain("[object Object]");
   });
