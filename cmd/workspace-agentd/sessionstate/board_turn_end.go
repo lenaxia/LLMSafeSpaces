@@ -61,6 +61,13 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	}
 	a.liftFoldDeadLocked(evt)
 	a.applyLocked(evt)
+	// tsk-spatial-coach-picnics: a turn going live under a latched user
+	// stop is aborted (stop_intent.go).
+	if sid != "" && !wasBusy {
+		if rec := a.sessions[sid]; rec != nil && rec.busy {
+			a.applyStopLatchLocked(sid)
+		}
+	}
 	// Design 0081 §3C: a HARNESS-attested resolution (answered, replied,
 	// canceled) forgets the durable ask; a synthetic absence-resolve
 	// (the lease diff, resolveByAbsence) never does — absence is what a

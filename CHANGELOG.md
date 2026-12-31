@@ -42,6 +42,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A Stop pressed while a turn was being admitted was refused, then
+  auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
+  session the owner's Stop got a 502 ("a turn is being admitted for this
+  session; retry the stop"). Four seconds later the pi turn auto-resume
+  started a turn that ran for 2 h 45 min. agentd now remembers the user's
+  Stop:
+  - A user Stop that cannot take the admission lock in time is accepted
+    (200) and latched. If the turn it named is live, it is aborted at once.
+    Otherwise the turn being admitted is aborted as soon as the harness
+    reports it busy. The latch aborts one turn, expires after 5 minutes,
+    and clears on the next new send. A stop aimed at a turn that already
+    ended still gets the 409.
+  - Auto-resume (pi and opencode) never starts a turn while a stop is
+    latched, or within 10 minutes of any user Stop on the session. The
+    first suppression is logged once. On pi, the tail the user stopped
+    stays settled after the window ends; only a new turn can be resumed.
+  - The chat's queue shows "Waiting for the running turn — sends when it
+    finishes" on a message queued behind a delivery in flight. The server
+    already reported this (`blockedByInFlight`); the UI did not show it.
+
 - **A question form showed up read-only, and busy/streaming were dead on
   a second tab or device** (tsk-senior-yacht-speeds). The API holds one
   pod contract stream per workspace and only the first subscriber got

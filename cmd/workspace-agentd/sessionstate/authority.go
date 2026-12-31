@@ -434,6 +434,11 @@ type Authority struct {
 	sessionLocks   map[string]*sync.Mutex
 	sessionLocksMu sync.Mutex
 
+	// stopIntents is the per-session user-Stop memory (stop_intent.go):
+	// the latched stop and the recent-stop window auto-resume honors.
+	// a.mu-guarded.
+	stopIntents map[string]*stopIntent
+
 	droppedEvents     int64
 	parserFailures    int64
 	panicsContained   atomic.Int64 // no lock: the reseed flush parses UNDER a.mu; reads go through .Load()
