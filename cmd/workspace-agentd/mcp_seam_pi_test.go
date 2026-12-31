@@ -289,8 +289,12 @@ func TestMCPSessionMetadata_PiHarness_TimestampsMilli(t *testing.T) {
 		known.Format(time.RFC3339), created.Format(time.RFC3339))
 	age, err := time.ParseDuration(doc.Sessions[0].Age)
 	require.NoError(t, err, "age must be a duration: %q", doc.Sessions[0].Age)
-	require.Less(t, age, 30*24*time.Hour,
-		"age must track the persisted instant (~days), never the ~56-year 1970 misread")
+	// The pin is against the 1970 misread (~56 years), not against the
+	// calendar: pinKnownInstant is a fixed date, so a "< 30 days" bound
+	// expired on 2026-12-31. Assert the age matches the planted instant.
+	want := time.Since(pinKnownInstant)
+	require.InDelta(t, want.Seconds(), age.Seconds(), 3600,
+		"age must track the persisted instant (%s), never the ~56-year 1970 misread", want)
 	_ = srv
 }
 
