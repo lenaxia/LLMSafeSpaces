@@ -301,6 +301,8 @@ func main() {
 		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
 		// input is resumed by the answer, never by the blind auto-resume.
 		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+		// tsk-spatial-coach-picnics: a user Stop holds auto-resume off.
+		turnResumeSup.userStopHold = func(sid string) bool { return stateAuthority.UserStopHold(sid, "opencode") }
 	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
@@ -647,6 +649,7 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 	// reset, authority reseed, and #1632 r1's episode re-arm) — wire it
 	// unconditionally; each consumer is nil-guarded.
 	proc.onChildStarted = func() {
+		presenceGeneration.childStarted(time.Now())
 		if sseTracker != nil {
 			sseTracker.onOpencodeGenerationStart()
 		}

@@ -489,6 +489,8 @@ var topologyLoopExceptions = map[string]loopException{
 		reason: "the supervisor link (generation boundaries, crash attribution) exists only when a supervise-* process owns the child"},
 	"startStagingSweeper": {in: onlySidecar,
 		reason: "design 0060: the upload stager (budgeted staging on the shared tmpfs + the control-socket upload_apply seam) is built only in buildSidecarDeps; single-container mode wires no stager, so there is no staging dir to sweep"},
+	"startSidecarBoardPressureReporter": {in: onlySidecar,
+		reason: "#2694: the sidecar's container cgroup is not the workspace's, so its resource-pressure reporter reads the workspace container's memory over the control socket; single-container mode runs boardPressureLoop on the local cgroup"},
 	"installAdmissionWatchRestartSidecar": {in: onlySidecar,
 		reason: "the sidecar's admission-watch fire trigger goes over the control socket; single-container mode uses installAdmissionWatchRestart"},
 
@@ -502,7 +504,7 @@ var topologyLoopExceptions = map[string]loopException{
 	"watchAgentConfigForChanges": {in: onlySingle,
 		reason: "in sidecar mode supervise-opencode watches the agent config (it owns the restart)"},
 	"boardPressureLoop": {in: onlySingle,
-		reason: "KNOWN GAP (#2694): reads the local cgroup, which in the sidecar is the sidecar container's, not the workspace's; starting it as-is brings back the 2026-12-27 page-cache false spawn_defer"},
+		reason: "reads the local cgroup (the workspace's own in single-container mode); the sidecar's twin is startSidecarBoardPressureReporter, which reads the workspace container's memory over the control socket"},
 	"startRelayLiveness": {in: onlySingle,
 		reason: "KNOWN GAP (#2694): changes healthz and CRD conditions on every sidecar pod, and its first-Present legacy scrub can't run on the sidecar's read-only /workspace"},
 	"startBootTurnReplay": {in: onlySingle,
