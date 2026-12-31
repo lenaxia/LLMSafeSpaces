@@ -266,7 +266,17 @@ type Task struct {
 	LastProgressAt   *time.Time `json:"last_progress_at,omitempty"`
 	Attempts         int        `json:"attempts"`
 	ClaimIncremented bool       `json:"claim_incremented_attempts"`
-	CooldownUntil    *time.Time `json:"cooldown_until,omitempty"`
+	// RequeuedAt is set while the row sits in backlog after a fail
+	// verdict (or RC2's closed-unmerged re-entry) re-queued it
+	// (requeue.go): dispatch picks such rows ahead of never-started
+	// backlog in the same project, FIFO by this key. Cleared by the
+	// next claim mint.
+	RequeuedAt *time.Time `json:"requeuedAt,omitempty"`
+	// ReviewRounds counts the story's fail-verdict review rounds; at
+	// EngineConfig.ReviewRoundCap the story fails (needs a human)
+	// instead of re-queuing. rearm resets it.
+	ReviewRounds  int        `json:"reviewRounds"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
 	// Typed wait (claim-wait lifecycle, migration 000060): waitOn is
 	// the wait TYPE — 'user' (dress on the 000050 pending_input flag;
 	// byte-identical semantics) or 'event' (the new worker-anchored
@@ -471,26 +481,22 @@ type HealthReclaim struct {
 // accounting reads OVER the project's worker_slots (the slot-gate ruling's
 // typed violation row).
 type HealthSlotViolation struct {
-	ProjectID      string `json:"project_id"`
-	ShortID        string `json:"short_id"`
-	InUse          int    `json:"in_use"`
-	WorkerSlots    int    `json:"worker_slots"`
-	VerdictBounces int    `json:"verdict_bounces"`
+	ProjectID   string `json:"project_id"`
+	ShortID     string `json:"short_id"`
+	InUse       int    `json:"in_use"`
+	WorkerSlots int    `json:"worker_slots"`
 	// AdmittedInUse is set under the flat admission policy only (design
-	// 0082 §4.2: the invariant is admitted_in_use − verdict_bounces ≤
-	// worker_slots).
+	// 0082 §4.2: the invariant is admitted_in_use ≤ worker_slots).
 	AdmittedInUse int `json:"admitted_in_use,omitempty"`
 }
 
 // HealthSlotGate is the slot gate's typed board_health condition (the
 // 2026-12-13 slot-gate ruling): ok:true with an empty violations list
-// is the only healthy shape. The GATED claims exceeding worker_slots
-// (in_use - verdict_bounces > worker_slots) is impossible by
-// construction (the gate binds at every gated claim-mint site,
-// slots.go; the fail-verdict bounce is the one exempt mint — the
-// 2026-12-29 ruling), so a non-empty violations list is a LOUD
-// regression — the accounting drifted from the gate — never a silent
-// drift the panel shrugs off.
+// is the only healthy shape. in_use > worker_slots is impossible by
+// construction (the gate binds at every claim-mint site, slots.go; no
+// mint is exempt — the fail verdict re-queues to backlog), so a
+// non-empty violations list is a LOUD regression — the accounting
+// drifted from the gate — never a silent drift the panel shrugs off.
 type HealthSlotGate struct {
 	OK         bool                  `json:"ok"`
 	Violations []HealthSlotViolation `json:"violations"`
@@ -503,11 +509,6 @@ type HealthProjectSlots struct {
 	ShortID     string `json:"short_id"`
 	WorkerSlots int    `json:"worker_slots"`
 	InUse       int    `json:"in_use"`
-	// VerdictBounces is the subset of in_use minted by an applied
-	// fail-verdict bounce — the slot-gate-EXEMPT claims (the 2026-12-29
-	// ruling, slots.go). in_use may exceed worker_slots by at most this
-	// many; the gated claims (in_use - verdict_bounces) never do.
-	VerdictBounces int `json:"verdict_bounces"`
 	// AdmittedInUse / ContinuationInUse split in_use by seat class under
 	// the flat admission policy (design 0082 §4.2; the continuation is the
 	// coupling resume, M7); omitted under legacy.
@@ -943,9 +944,31 @@ type PressureSample struct {
 	// recovering band, and the reason text names this mark. Zero on
 	// pre-2026-12-27 reporters (the text then names the band without
 	// a number — never a fabricated one).
-	MemReopenBytes uint64    `json:"mem_reopen_bytes,omitempty"`
-	At             time.Time `json:"at"`
+	MemReopenBytes uint64 `json:"mem_reopen_bytes,omitempty"`
+	// MemSourceUnavailable is the reporter's FAIL-LOUD state (2026-12-28
+	// sidecar cgroup fix): agentd could not read the workspace's memory
+	// (sidecar: the supervisor's control socket did not answer cgroup
+	// metrics; single-container: no cgroup v2 and no /proc/meminfo). The
+	// engine treats it CONSERVATIVELY — admission defers exactly as below
+	// the floor (sampleAdmissionVerdict), never "no pressure": a blind
+	// reporter must not admit unbounded spawns (the TLA+ model's
+	// NoMintWhileMemoryBlind; NEG_BlindSourceAdmits). The reporter also
+	// sets SpawnDefer, so an engine predating the field defers too.
+	MemSourceUnavailable bool `json:"mem_source_unavailable,omitempty"`
+	// MemSource / MemSourceReason name the reporter's memory source
+	// (local_cgroup | control_socket) and, while unavailable, why.
+	MemSource       string    `json:"mem_source,omitempty"`
+	MemSourceReason string    `json:"mem_source_reason,omitempty"`
+	At              time.Time `json:"at"`
 }
+
+// MemoryBlind reports the fail-loud state (the reporter cannot see the
+// workspace's memory) — a deferral, never an open guard.
+func (p PressureSample) MemoryBlind() bool { return p.MemSourceUnavailable }
+
+// MemoryDeferred is the memory guard's admission verdict: below the
+// floor (SpawnDefer) OR blind (MemSourceUnavailable).
+func (p PressureSample) MemoryDeferred() bool { return p.SpawnDefer || p.MemSourceUnavailable }
 
 // Pressured reports whether the sample trips any dimension.
 func (p PressureSample) Pressured() bool { return p.CPU || p.Memory || p.Disk }
@@ -983,6 +1006,17 @@ func (p PressureSample) Summary() string {
 // 2.4 GiB" read as a contradiction for 17 minutes. The recovering band
 // now names the mark admission reopens above.
 func (p PressureSample) SpawnAdmissionReason() string {
+	if p.MemSourceUnavailable {
+		src := p.MemSource
+		if src == "" {
+			src = "unknown source"
+		}
+		r := "memory guard: memory source unavailable (" + src
+		if p.MemSourceReason != "" {
+			r += ": " + p.MemSourceReason
+		}
+		return r + ") — admission deferred conservatively until the reporter can read the workspace's memory (a blind reporter is never read as no pressure)"
+	}
 	if !p.SpawnDefer {
 		return ""
 	}
@@ -1001,7 +1035,7 @@ func (p PressureSample) SpawnAdmissionReason() string {
 // SpawnRecovering reports the guard's recovering band: deferring while
 // available is already at/above the floor (the hysteresis hold).
 func (p PressureSample) SpawnRecovering() bool {
-	return p.SpawnDefer && p.MemFloorBytes > 0 && p.MemAvailBytes >= p.MemFloorBytes
+	return p.SpawnDefer && !p.MemSourceUnavailable && p.MemFloorBytes > 0 && p.MemAvailBytes >= p.MemFloorBytes
 }
 
 // humanBytes renders a byte count at GiB/MiB/KiB scale for the guard's

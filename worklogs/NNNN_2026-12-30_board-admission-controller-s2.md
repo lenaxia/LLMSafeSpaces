@@ -22,7 +22,7 @@ level, the empty-project exclusion and the policy setting. Legacy stays decision
 
 ## Work Completed
 
-- **Migration 000074** (`tasks.claim_admission`, `admission_queued_at` + the one-representation
+- **Migration 000077** (`tasks.claim_admission`, `admission_queued_at` + the one-representation
   CHECK).
 - **`pkg/board/admitctl.go`**: policy read, owner lock, census, `admitTx` (Admit),
   `allocShares`/`unfairSibling` (the MF-1 belt), `DriveOwner`/`driveOwners`, the mint-site
@@ -81,7 +81,7 @@ verdict bounce and the drift re-entry are main's under both policies.
   revision 2).
 - The victim predicate excludes effectively paused rows (§8.2.17) although the census pause term
   is S2b's.
-- Migration numbered 000074 (gap-free on main today); open PRs #2709/#2717 also use 000074.
+- Migration first numbered 000074; renumbered to 000077 (main's next free number) when merging main, which took 000074–000076.
 
 ## Next
 

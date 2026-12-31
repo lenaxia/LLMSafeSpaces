@@ -1,4 +1,4 @@
--- 000075: the board admission controller's round-robin cursor (design
+-- 000078: the board admission controller's round-robin cursor (design
 -- 0082 §4.3/§4.4.3, story S3; the `hierarchical` policy).
 --
 -- One row per tree node (owner, workspace, project): when the node last

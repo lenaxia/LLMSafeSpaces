@@ -17,8 +17,8 @@ oversubscribed floors take turns. `legacy` stays the default; `flat` is unchange
 
 ## Work Completed
 
-- **Migration 000075** `board_admission_last` (node_kind, node_id, last_admitted_at): the
-  round-robin cursor (§4.3). S2 shipped migration 000074 without it, so it lands here.
+- **Migration 000078** `board_admission_last` (node_kind, node_id, last_admitted_at): the
+  round-robin cursor (§4.3). S2 shipped migration 000077 (renumbered from 000074) without it, so it lands here.
 - **`pkg/board/admitctl_share.go`**:
   - `allocShares`: §4.4.1 weighted max-min with floors (moved from `admitctl.go`, unchanged).
   - `shareTree`: one decision's shares from the single census. Default weights (§4.1):

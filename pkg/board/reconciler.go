@@ -1973,24 +1973,36 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	pressureHeld := s.pressureHoldSnapshot(time.Now())
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
-			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind
+			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind,
+			-- tsk-tonal-sitar-generates: the reviewer's typed event-wait
+			-- (the rc1Reclaims scan's facts verbatim — the wait_declared
+			-- row is the clock, expiry judged in this now() domain, a
+			-- missing declaration is EXPIRED).
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$1::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
-		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`)
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
+		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`,
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return out, err
 	}
-	type lapseVictim struct {
-		id, project, episode string
-		failures             int32
-		shortID, assignee    string
-		ws                   string
-		kind                 string
-	}
-	var lapses []lapseVictim
+	var lapses []reviewLapseVictim
 	for rows.Next() {
-		var v lapseVictim
-		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind); err != nil {
+		var v reviewLapseVictim
+		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -2070,6 +2082,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				persona = s.stagePersona(ctx, p, StageInReview)
 			}
 		}
+		// tsk-tonal-sitar-generates: a reviewer's ACTIVE event-wait (it
+		// declared board_wait{waitOn:event} on the PR's CI) is held — the
+		// implementer arm's applyEventWaitHold twin, after the freeze and
+		// the backpressure hold (the same composition order). Past
+		// EventWaitMax the wait expires and the lapse below RELEASES the
+		// claim (reviewerWaitExpiredTx's audit rides its transaction).
+		// A removed persona config still converges below (the mechanism
+		// left — no wait holds a claim it no longer owns).
+		if persona != nil && v.eventWait && !v.waitExpired {
+			held, err := s.holdReviewerEventWait(ctx, v)
+			if err != nil {
+				return out, err
+			}
+			if held {
+				out.applied++
+			}
+			continue
+		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
 			return out, err
@@ -2097,6 +2127,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				return out, err
 			}
 			pending := []Event{evt}
+			wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+			if werr != nil {
+				_ = tx.Rollback(ctx)
+				return out, werr
+			}
+			pending = append(pending, wevts...)
 			// S8: the config-removal lapse ends the reviewer's claim too
 			// — the deposed persona session is aborted post-commit.
 			d, aevt, ok, derr := s.deposeTx(ctx, tx, v.project, v.id, v.episode, v.assignee,
@@ -2185,6 +2221,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			return out, err
 		}
 		pending := []Event{evt}
+		wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+		if werr != nil {
+			_ = tx.Rollback(ctx)
+			return out, werr
+		}
+		pending = append(pending, wevts...)
 		// S8: the persona lapse is the in_review twin of RC1's reclaim —
 		// the deposed reviewer session is aborted post-commit, its
 		// deposal audit-logged beside the lapse.
@@ -2982,22 +3024,22 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				}
 			}
 		case pr.Closed:
-			// Closed-unmerged: the one enumerated backward drift —
-			// in_progress with re-claim semantics for the recorded
-			// assignee (fresh token+lease, flag=false). A row with no
-			// recorded identity lands backlog (never a token-less
-			// in_progress row).
+			// Closed-unmerged: the story's PR was closed without merging —
+			// the work is not done. Since tsk-torrid-pulley-types (owner
+			// decision 2026-12-30) the row RE-QUEUES to backlog exactly
+			// like a fail verdict (requeue.go: requeued_at ordering key,
+			// the review-round cap, implementer affinity at the next
+			// claim). Nothing is minted here, so there is no gate to pass
+			// and no continuation to account: the next claim goes through
+			// the normal dispatch gates.
 			tx, err := s.store.pool.Begin(ctx)
 			if err != nil {
 				return done, review, reentry, err
 			}
 			// The effective-pause gate (story-pause candidacy, the
-			// 2026-12-14 finding): a paused row — itself, epic, or
-			// project — keeps NO claim candidacy; the re-entry mint IS a
-			// claim mint. It re-enters when it resumes (the loop-head
-			// skip read the pre-tx snapshot; this re-reads at write
-			// time, and the mint's own AND NOT paused closes the
-			// resolve→mint race).
+			// 2026-12-14 finding): a paused row re-enters when it resumes
+			// (the loop-head skip read the pre-tx snapshot; this re-reads
+			// at write time).
 			if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
 				_ = tx.Rollback(ctx)
 				return done, review, reentry, perr
@@ -3005,148 +3047,55 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				_ = tx.Rollback(ctx)
 				continue
 			}
-			var affected bool
-			var newToken string
-			// A recorded identity consumes the re-spawn semantics (the
-			// fresh worker receives the token in its charter); no identity
-			// lands backlog (never a token-less in_progress row).
-			if t.AssigneeSession != "" {
-				// SLOT GATE (slots.go): the re-entry mint is a story-claim
-				// mint. Blocked ⇒ skip this sweep — the row stays in_review
-				// tokenless and the next sweep converges (the persona re-arm's
-				// own shape). Decision logged, never silent.
-				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
-				if gerr != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, gerr
-				}
-				if blocked {
-					_ = tx.Rollback(ctx)
-					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
-						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
-					continue
-				}
-				newToken = uuidNew()
-				// S8 review round 3 (the capture-point guard, the
-				// re-entry twin of drift-done's): the deposal asserts the
-				// OUT-of-transaction snapshot's identity — so when the
-				// snapshot held a live claim, the mint requires the row to
-				// STILL hold that exact token. A raced re-claim/verdict in
-				// the window misses (affected=false): nobody deposed this
-				// sweep; the next sweep converges against the fresh claim.
-				// S8 review round 4 (Finding 1, the symmetric arm): a
-				// tokenless snapshot defends itself with claim_token IS
-				// NULL — drift-done's discipline, so the record's "gains
-				// the same predicate" holds for BOTH arms, and a future
-				// writer that ever lands a committed tokenless
-				// in_review row cannot be silently superseded by a
-				// stage-only mint (unreachable today: every
-				// claim-clearing write on an in_review row moves the
-				// stage in the same statement — validated by the
-				// round-3 skeptical pass).
-				claimPredicate := " AND claim_token IS NULL"
-				claimArgs := []any{t.ID, newToken, s.cfg.LeaseDuration.Seconds()}
-				if t.ClaimToken != "" {
-					claimPredicate = " AND claim_token=$4"
-					claimArgs = append(claimArgs, t.ClaimToken)
-				}
-				tag, err := tx.Exec(ctx, `
-					UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
-						claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
-						claim_admission='admitted', admission_queued_at=NULL,
-						last_progress_at=now(), assignee_session=NULL,
-						claim_incremented_attempts=false, claim_persona=NULL,
-						-- The re-entry lands a NEW lease episode: resolve the
-						-- flag with the move (paired form — a drift_review
-						-- park reaching closed-unmerged must not violate
-						-- tasks_pending_input_set, review round 2 finding 4)
-						-- and reset the episode evidence slots (the typed
-						-- wait clears with the mint).
-						pending_input=false, pending_origin=NULL,
-						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review' AND NOT paused`+claimPredicate, claimArgs...)
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				affected = tag.RowsAffected() > 0
-			} else {
-				// #1946: the no-identity landing keeps claim_token
-				// (pre-existing) but drops the persona provenance —
-				// claim_persona rides ONLY a live persona claim. Stage-
-				// only predicate BY #1946's pinned design: this landing's
-				// target class is the zombie-token row (claim held,
-				// assignee gone) — it must land and KEEP the token
-				// (the 1946 pin's explicit retention semantics), and no
-				// live-claim race survives it anyway (every claim mint
-				// moves the stage, so the stage predicate is the live-
-				// claim guard here). S8 needs no arm: deposeTaskTx is
-				// assignee-gated — no session to abort on this branch.
-				tag, err := tx.Exec(ctx, `
-					UPDATE tasks SET stage='backlog', stage_entered_at=now(), claim_persona=NULL,
-						-- Paired-form flag resolution + episode reset (the
-						-- backlog twin of finding 4: a no-identity parked
-						-- row lands backlog flag-free, never a constraint
-						-- violation that poisons the sweep). The typed
-						-- wait clears with the move.
-						pending_input=false, pending_origin=NULL,
-						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review'`, t.ID)
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				affected = tag.RowsAffected() > 0
+			// The capture-point guard (S8 review rounds 3-4): the write
+			// asserts the OUT-of-transaction snapshot's claim — the exact
+			// token when the snapshot held one, claim_token IS NULL when
+			// tokenless. A raced re-claim/verdict in the window misses
+			// (GuardStage): nobody is deposed this sweep; the next sweep
+			// converges against the fresh row.
+			var expect *string
+			if t.ClaimToken != "" {
+				tok := t.ClaimToken
+				expect = &tok
 			}
-			if affected {
-				to := StageInProgress
-				if newToken == "" {
-					to = StageBacklog
+			to, n, rerr := s.requeueStoryTx(ctx, tx, t, sys, pr.URL, expect, requeueReasonDriftReopen)
+			if rerr != nil {
+				_ = tx.Rollback(ctx)
+				var guard *GuardError
+				if errors.As(rerr, &guard) {
+					continue // raced away: the next sweep converges
 				}
-				if err := writeTransition(ctx, txQ{tx}, t.ID, StageInReview, to, pr.URL, sys); err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				evt, err := recordEventTx(ctx, tx, t.ProjectID, "reconciler:drift_reentry:"+t.ID, "drift_reentry",
-					"task", t.ID, sys, map[string]any{"task_id": t.ID, "pr": prNum})
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				// S8: the re-entry's fresh mint supersedes the claim the
-				// in_review row held (external truth deposed the reviewer) —
-				// deposed on the PRE-mint task snapshot, aborted post-commit.
-				reentryDeposed, reentryAbortEvt, reentryOK, derr := s.deposeTaskTx(ctx, tx, t,
-					"reconciler:drift_reentry:"+t.ID)
-				if derr != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, derr
-				}
-				publish := []Event{evt}
-				if reentryOK {
-					publish = append(publish, reentryAbortEvt)
-				}
-				reentry++
-				if err := s.commitPublishing(ctx, tx, publish...); err != nil {
-					return done, review, reentry, err
-				}
-				if reentryOK {
-					s.abortDeposed(ctx, reentryDeposed)
-				}
-			} else {
-				if err := tx.Commit(ctx); err != nil {
-					return done, review, reentry, err
-				}
+				return done, review, reentry, rerr
 			}
-			if newToken != "" && affected {
-				// After commit: the re-spawn delivers the token to a fresh
-				// worker (merged doc: no nudges to dead sessions). Gated
-				// on affected — a capture-point miss must not spawn a
-				// worker for a token that never landed (the guarded
-				// stamp would abort it as stillborn).
-				s.spawnFor(ctx, t.ID, newToken)
+			evt, err := recordEventTx(ctx, tx, t.ProjectID, "reconciler:drift_reentry:"+t.ID, "drift_reentry",
+				"task", t.ID, sys, map[string]any{"task_id": t.ID, "pr": prNum, "resulting_stage": to})
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, err
+			}
+			// S8: external truth ended the claim the in_review row held
+			// (the reviewer's) — deposed on the PRE-write snapshot,
+			// aborted post-commit.
+			reentryDeposed, reentryAbortEvt, reentryOK, derr := s.deposeTaskTx(ctx, tx, t,
+				"reconciler:drift_reentry:"+t.ID)
+			if derr != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, derr
+			}
+			publish := append([]Event{evt}, n.events...)
+			if reentryOK {
+				publish = append(publish, reentryAbortEvt)
+			}
+			reentry++
+			if err := s.commitPublishing(ctx, tx, publish...); err != nil {
+				return done, review, reentry, err
+			}
+			if reentryOK {
+				s.abortDeposed(ctx, reentryDeposed)
+			}
+			s.archiveSessions(ctx, n.archives)
+			for _, pid := range n.pokeProjects {
+				s.pokeDrive(pid)
 			}
 		}
 	}

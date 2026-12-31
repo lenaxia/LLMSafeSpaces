@@ -1,4 +1,4 @@
--- 000074: the board admission controller's columns (design 0082 §4.3, S2).
+-- 000077: the board admission controller's columns (design 0082 §4.3, S2).
 --
 -- claim_admission is the seat class of a story claim: 'admitted' (a mint
 -- through the count caps), 'continuation' (the coupling resume, M7 — the

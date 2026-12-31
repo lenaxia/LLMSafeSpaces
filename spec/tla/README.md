@@ -5,13 +5,14 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 474,765 distinct | 17 safety invariants + 10 transition-safety properties + 1 liveness property; 4 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_VerdictBounceGated.cfg`, `NEG_RefusedVerdictStrike.cfg`) that must keep failing |
+| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 8 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `RequeueFairness.tla` | 448 distinct | 4 safety invariants + 1 action property + 2 liveness properties (the fail-verdict requeue's ordering in both directions); 1 counterexample regression (`NEG_RequeueUncapped.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
 
@@ -26,8 +27,11 @@ java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
-java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv)
-java -cp tla2tools.jar tlc2.TLC -config NEG_VerdictBounceGated.cfg SprintBoard                 # EXPECTED to fail (also NEG_RefusedVerdictStrike)
+java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
+java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
+java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoardRequeue.cfg SprintBoard                  # the requeue liveness leg
+java -cp tla2tools.jar tlc2.TLC -config NEG_RequeueNeverRepicked.cfg SprintBoard               # EXPECTED to fail (also NEG_RefusedVerdictStrike)
+java -cp tla2tools.jar tlc2.TLC -config MC_RequeueFairness.cfg RequeueFairness                 # also NEG_RequeueUncapped (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
 ```
@@ -65,7 +69,8 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 474,765 | 620,000 | 660,000 |
+  | `MC_SprintBoard` | 1,402,083 | 1,830,000 | 1,580,000 |
+  | `MC_SprintBoardRequeue` | 177,188 | 231,000 | 157,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -74,8 +79,10 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycle_Push` | 1,088,218 | 1,420,000 | 100 |
   | `MC_ImageBuildLifecycleLive_Poll` | 1,264 | 1,700 | 100 |
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
+  | `MC_WorkspaceLifecycle` | 2,021 | 2,700 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
   | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
+  | `MC_RequeueFairness` | 448 | 600 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -91,7 +98,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 329,100,
+    exists to prevent (~2× the current prune count: SprintBoard 786,878 / SprintBoardRequeue 78,370,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -105,6 +112,62 @@ machine-checked in CI:
   way (every `NEG_*.cfg` needs a row; every row a live cfg, module,
   `CONSTRAINT`, and the pinned property listed in the cfg). `Buggy_*.cfg`
   files stay outside the lane (hand-run, one invariant at a time).
+
+### Per-model budgets and workers
+
+Every TLC run is wrapped in `timeout <budget>`. A run that exceeds its budget
+exits 124 and fails the lane (`WALL-CLOCK BUDGET EXCEEDED: <config> ran past
+its N s budget`). The budget is a wall-clock guard only. The state-space
+checks (`distinct`, `max_distinct`, `max_prunes`) are the same under any
+budget.
+
+- **Default: 600 s** (`TLA_MODEL_TIMEOUT_SECS`). A config without a row in
+  `spec/tla/timeouts.tsv` runs under it.
+- **Per-config override:** a `timeouts.tsv` row (`config timeout_secs`) sets
+  one config's budget, for `MC_*.cfg` and `NEG_*.cfg` alike. The env var only
+  changes the default; a row always wins. The table is validated before any
+  model runs: positive integers, two columns, no duplicates, no rows for
+  configs that do not exist. The current overrides:
+
+  | Config | Budget | Why |
+  |---|---|---|
+  | `MC_SprintBoard` | 1800 s | The largest model, and it is still growing: 474,765 distinct took 343 s on one CI worker; #2689 took it to 633,005 (536 s); #2716's reap split takes it past 1,000,000 |
+
+- **The CI job's `timeout-minutes` (60)** covers the largest budget plus the
+  rest of the lane (about 7 min on the 4-core runner). Otherwise a model
+  inside its budget could be killed by the job timeout, which has no
+  per-model message. `TestTimeoutsTSV_JobTimeoutCoversLargestBudget` pins
+  `timeout-minutes × 60 ≥ largest budget + 600`. Raise the job timeout in the
+  same PR as a budget.
+
+**Workers.** `MC_*.cfg` runs pass `-workers $TLA_WORKERS` (default `auto`,
+one TLC worker per core; the GitHub runner has 4). `NEG_*.cfg` runs always
+use `-workers 1`. TLC stops at the first violation it reaches, and a NEG
+config checks several properties. With N workers, which violating state is
+reached first is a race, so "exactly the pinned property" could flip between
+runs. The NEG runs are short anyway (the longest is about 45 s).
+
+Multiple workers keep the lane's exact pins exact. Distinct and generated
+counts are properties of the explored graph, not of the thread schedule.
+Verified 2026-12-30, `-workers 1` against `-workers 4`, same jar, same configs:
+
+| Config | `-workers 1` | `-workers 4` |
+|---|---|---|
+| `MC_SprintBoard` (main) | 474,765 distinct / 3,106,510 generated | identical |
+| `MC_SprintBoard` (#2716 resolved WIP, the procGone/sessDeleted split) | 1,081,143 distinct / 7,554,769 generated, 1,215 s (partly sharing the pod's 4 cores) | identical, 431 s on an idle 4-core pod |
+| all other 12 `MC_*.cfg` (incl. the liveness configs) | the `models.tsv` counts | identical (full lane: LANE PASS) |
+
+One number is not exact under N workers: the `StateConstraint` coverage
+counters (`fires:evals`, the prune check's input). Under N workers they
+depend on the thread schedule and move by a few hundredths of a percent, in
+either direction (single-worker runs reproduce CI's numbers exactly). In the
+verification above, SprintBoard's prune count read 329,100 with 1 worker and
+328,956 with 4 (−144, −0.04%), and #2716's WIP read 680,526 and 680,433;
+SessionPropagation read 73,109 and 73,106;
+every other model's prune count was unchanged. The prune check is an upper
+bound with about 2× headroom (SprintBoard's allowance is 660,000), not a
+pin, so a deviation that size cannot change its verdict. To reproduce the
+exact single-worker coverage numbers, run with `TLA_WORKERS=1`.
 
 
 ### The checker jar (vendored, immutable)
@@ -138,9 +201,9 @@ bytes, MIT — `vendor/LICENSE-tla2tools`). It is committed, not downloaded:
 ## SprintBoard.tla — the orchestration engine
 
 **Scope (design 0082 S2):** the model verifies the `legacy` admission policy (the default): the
-per-project slot gate and the fail-verdict bounce exemption. The `flat` policy
+per-project slot gate and the fail verdict's re-queue to backlog. The `flat` policy
 (`pkg/board/admitctl.go`: the per-owner lock, the single census, the accounted coupling resume,
-queued re-admissions) is owner-scoped and outside this per-project model; the fail-verdict bounce
+queued re-admissions) is owner-scoped and outside this per-project model; the fail-verdict re-queue
 and the drift re-entry keep the behavior modeled here under both policies. It is pinned by the PG suite (`pkg/board/admitctl_0082_integration_test.go`)
 until the owner-scoped `BoardAdmission` model of design 0082 §8.1 (story S6) lands.
 
@@ -148,7 +211,7 @@ Models the engine as built: the stage machine (`backlog → in_progress →
 in_review → done`, with `failed` as the attempts-exhaustion terminus),
 claim-then-spawn with FIFO ready-set selection, claim tokens with leases and
 heartbeats, the reviewer verdicts (approve requires ALL criteria + evidence —
-the Done guard; fail bounces or escalates), rearm, dependency edges, and
+the Done guard; fail re-queues to backlog or, at the review-round cap, fails), rearm, dependency edges, and
 cooldowns. The 2026-12-15 extension adds the slot machinery: the occupancy
 counter against `worker_slots`, the refresh-kill that orphans a lease from
 its session, the idle-suspend heuristic with its board-state veto (and the
@@ -200,7 +263,7 @@ the whole chain:
   releases one — ToReview releases the implementer's slot at review entry,
   and the Tick sweep and the Resume reap release each swept IMPLEMENTER
   lease's slot (the reviewer claim holds NO slot, so its clears — Approve,
-  both Fail arms — touch no slot arithmetic; the bounced row re-claims
+  both Fail arms — touch no slot arithmetic; the re-queued row re-claims
   THROUGH the gate).
   The reviewer mint is NOT gated and consumes NO slot: per #2339's decided
   ruling (`pkg/board/slots.go:27-31`, deliverable 3) reviewer claims are
@@ -245,6 +308,27 @@ the whole chain:
   `DeadLease`. The hold is pinned by the PG integration tests
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
+  TLC can check the hold.
+  **Scope note (2026-12-29, #2717): the same-generation leg is NOT modeled
+  either.** Production also holds a claim whose session has a non-dead
+  presence row published under the harness generation (one run of the
+  supervised opencode/pi child) that is still the workspace's live channel
+  generation, when that generation started at or before the claim mint
+  (migration `000076`). This is how an idle agentd-spawned worker with no
+  declared wait survives: such workers are never in the wsstate ACTIVE set.
+  The model's `sessGone` already reads as "the process that hosted the claim
+  is gone". In production that is a generation change, which this leg treats
+  as no evidence, so the model's `Resume` reaps exactly the claims the leg
+  stops holding. The divergence is the interval while the generation is live
+  and the session idle. There, production holds and the model has no state
+  to express it. Unlike the event-wait hold there is no max-wait clock: the
+  hold lasts exactly as long as the evidence (the child keeps running and
+  the channel keeps beating), with the lease TTL and the quiet-wake ladder
+  owning the episode meanwhile. Pinned by the PG integration tests
+  `TestResumeReconcile_SameGenerationIdleWorkerHeld_RefreshKilledReaped`,
+  `TestResumeReconcile_SameGeneration_InGenerationReseedDoesNotVouch` and
+  `TestResumeReconcile_SameGenerationLeg_DegradedShapesAreNoEvidence`. The
+  same `sessGone` split would let TLC check it.
   TLC can check the hold. The hold's release by the wake's dead-subscriber
   verdict (`pkg/board/dead_subscriber.go`: a provable wake 404 or
   session-index miss clears `wait_on`, so the next sweep reaps) is unmodeled
@@ -392,6 +476,27 @@ Coverage: `PressureStart` 29,835:34,069 (every pressured state is new; the
 state space grows from 65,861 to 98,769), `PressureClear` 0:32,968 (clearing
 always lands on an already-reachable unpressured state).
 
+**The blind memory source (IC-MB, 2026-12-28, the 0.44.80 sidecar canary).**
+`memBlind` models a workspace whose pressure reporter cannot read the
+workspace's memory (agentd `memory_source.go`: the sidecar's control-socket
+source down, or no cgroup/meminfo). The sample then carries
+`mem_source_unavailable` and the engine DEFERS (`PressureSample.MemoryDeferred`)
+— never "no pressure". `AdmissionGated == pressured \/ (BlindSourceDefers /\ memBlind)`
+gates every mint (`EngineClaim`, `Reclaim`, `ReviewerClaim`);
+`MemSourceLost`/`MemSourceRestored` are the environment.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `NoMintWhileMemoryBlind` | invariant | **IC-MB1**: while blind, no claim of any kind is enabled. Born-red: `NEG_BlindSourceAdmits.cfg` (`BlindSourceDefers = FALSE`, the pre-fix silence read as open — "blind source admits unbounded spawns") must violate exactly this invariant |
+
+Blind and pressured are explored as alternating (non-overlapping) deferral
+causes: both gate admission identically and a blind reporter has no memory
+figures to latch pressure on, so the overlap adds no admission behavior —
+only ~1.7× states and a liveness tableau past the lane's 600 s guard. The
+liveness promise (`ResumeUnstarves`) additionally assumes
+`WF_vars(MemSourceRestored)`: a permanently blind workspace defers forever by
+design. The state space grows from 193,089 to 257,437 distinct.
+
 **Composition with the session-activity veto (#2554, IC-WL).** The two
 freezes are conjuncts of ONE sweep predicate:
 `Cleared(s) == Lapsed(s) /\ ~working[s] /\ ~pressured`. `Wedge(s)` is
@@ -437,7 +542,7 @@ wait escalates "wait expired" (the owner question, claim held).
 
 | Check | Kind | The production property it pins |
 |---|---|---|
-| `EventWaitWellFormed` | invariant | **IC-EW0**: a wait / a park lives only on a live implementer claim of an in_progress row; the deadline never exceeds `now + MaxWait`; never both waiting and parked |
+| `EventWaitWellFormed` | invariant | **IC-EW0**: a wait / a park lives only on a live implementer claim of an in_progress row (IC-RW: a wait also on a reviewer's in_review claim); the deadline never exceeds `now + MaxWait`; never both waiting and parked |
 | `NoEscalationWhileWaitingOnEvent` | transition property | **IC-EW1** (the incident): while the wait is ACTIVE no step parks the row (stuck_turn), fails it (wedge), or lapses its claim (the sweep's clear). The worker's own advance and the resume-time reap of a dead session stay open |
 | `EventWaitExpiryEscalates` | invariant | **IC-EW2**: a lease-due expired wait can always be escalated "wait expired" (outside the suspension/pressure freezes) — the bound still escalates |
 | `EventWaitAgingResumes` | transition property | **IC-EW3**: the hold is wait-scoped — a lapsed non-working claim whose wait is not active is cleared by the next sweep, never renewed by the hold |
@@ -461,51 +566,188 @@ New state: `failures` (the #1813 failure_count a reaper charges — the persona
 re-arm stops at the cap, so `ReviewerClaim` is guarded `failures < MaxAttempts`)
 and `answered` (the live reviewer claim's verdict was RECORDED but REFUSED:
 `"none" | "fail" | "approve"` — production's `claimRef` marker, the token hash
-on the `review_verdict` event); the claim record gains `bounce` (minted by an
-applied fail-verdict bounce — the slot-gate-exempt claim; production's
-`verdict_bounces` health column). Two new constants: `BounceSlotExempt` (the
-ruling) and `RefusedVerdictNoStrike` (the reaper exemption). The old `Fail`
-split into `FailTerminus` (the cap), `FailBounce` (the verdict's own mint of
-the implementer claim — production mints in the verdict transaction; gated
-by `BounceGateOpen == BounceSlotExempt \/ slotInUse < WorkerSlots`) and
-`FailRefused` (the gated bounce's recorded refusal); `ApproveRefused` is the
-Done guard's recorded refusal; `ReviewerReap(s)` is the stale-lease reaper on
-a reviewer claim whose session is gone or which already answered (idle after
-its verdict), charging a strike unless `RefusedVerdictNoStrike` and the claim
-answered. The per-episode failure counter itself is `FailureAccounting.tla`'s
-jurisdiction: its review-stage extension composes the same answered gate into the
-reclaim arms' accounting (`AnsweredNeverStrikes`, born-red `NEG_AnsweredStrike`),
-so this module's `ReviewerReap` is the orchestration-level view of those arms.
+on the `review_verdict` event). `RefusedVerdictNoStrike` is the reaper
+exemption. `ApproveRefused` is the Done guard's recorded refusal;
+`ReviewerReap(s)` is the stale-lease reaper on a reviewer claim whose session
+is gone or which already answered (idle after its verdict), charging a strike
+unless `RefusedVerdictNoStrike` and the claim answered. The per-episode failure
+counter itself is `FailureAccounting.tla`'s jurisdiction: its review-stage
+extension composes the same answered gate into the reclaim arms' accounting
+(`AnsweredNeverStrikes`, born-red `NEG_AnsweredStrike`), so this module's
+`ReviewerReap` is the orchestration-level view of those arms.
+
+The 2026-12-29 fix also made the fail-verdict bounce slot-gate exempt
+(`BounceSlotExempt`, the claim's `bounce` field, `FailBounce`/`FailRefused`,
+`BounceOvershootBounded`, born-red `NEG_VerdictBounceGated`). That half is
+**replaced** by the 2026-12-30 requeue below and its model state is gone.
 
 | Check | Kind | The production property it pins |
 |---|---|---|
-| `SlotSanity` (restated) | invariant | the GATED story claims never exceed `worker_slots` (`in_use - verdict_bounces <= worker_slots` — the health panel's condition) |
-| `BounceOvershootBounded` | invariant | the overshoot is exactly the bounce claims; with the bounce gated there is none. Normal dispatch stays gated: `NoClaimWhenFull` is unchanged (EngineClaim/Reclaim count the bounce claims) |
-| `FailVerdictNeverRefused` | invariant | **IC-RV1** (the ruling): with the exemption a valid fail verdict always bounces |
+| `SlotSanity` | invariant | the story claims never exceed `worker_slots` (no exempt claim exists any more: the health panel's `in_use <= worker_slots`) |
+| `FailVerdictNeverRefused` | invariant | **IC-RV1**: a valid fail verdict always applies (it re-queues; nothing can refuse it but a pause, which the model does not reach in review) |
 | `ValidFailNeverCostsAStrike` | transition property | **IC-RV2** (the incident): no step raises `failures` on a row whose live reviewer claim answered `"fail"` |
 | `RefusedVerdictNeverCostsAStrike` | transition property | **IC-RV3** (the second instance): the same for ANY recorded refusal — the Done guard's refused approve included |
 
-Born-red, lane-enforced: `NEG_VerdictBounceGated` (`BounceSlotExempt =
-FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-fix world) violates
-`ValidFailNeverCostsAStrike`; `NEG_RefusedVerdictStrike` (the bounce exempt,
-the reaper exemption disarmed) violates `RefusedVerdictNeverCostsAStrike` —
-the slot-gate fix alone does not close the class.
+Born-red, lane-enforced: `NEG_RefusedVerdictStrike` (the reaper exemption
+disarmed) violates `RefusedVerdictNeverCostsAStrike`.
 
-Coverage (474,765 distinct, depth 29, `fires:evals`): `FailBounce` 846:89,600 ·
-`FailTerminus` 704:5,936 · `ApproveRefused` 3,186:54,474 · `ReviewerReap`
-12,327:116,064 · `FailRefused` **0:0** — with `BounceSlotExempt = TRUE` the gated
-refusal is never enabled (that IS `FailVerdictNeverRefused`; the arm is live in
-`NEG_VerdictBounceGated`, whose trace fires it). (Model accounting note:
-`FailBounce` consumes an attempt — it IS the re-claim the pre-extension model
-routed through `Reclaim`, and `FailTerminus` needs the counter to move;
-production keeps attempts unchanged on a bounce.)
+### The 2026-12-30 fail-verdict requeue (IC-RQ, tsk-torrid-pulley-types)
 
-Coverage at the event-wait extension (193,089 distinct, depth 30 — superseded by the refused-verdict extension's 474,765 below): `DeclareEventWait` 5,877:21,120 ·
+The owner's simplification: a fail verdict no longer mints an implementer
+claim. It ends the reviewer's claim and **re-queues the story to backlog**
+(`pkg/board/requeue.go`), where dispatch picks it **ahead of never-started
+backlog, FIFO among the re-queued** (`candidateSQL`'s ORDER BY
+`(requeued_at IS NULL), COALESCE(requeued_at, created_at), id` — an ordering
+key inside one project's candidate selection, not a priority field), through
+the normal slot gate. A per-story review-round cap ends the loop.
+
+New state: `rounds` (`tasks.review_rounds`) and `requeuedAt` (`tasks.requeued_at`
+as an order key; 0 = never re-queued, else the `nextToken` clock at the
+requeue, so FIFO among re-queued rows is the key order). Two constants:
+`ReviewRoundCap` (the cap) and `RequeueClaimable` (the candidate set includes
+re-queued rows — `FALSE` is the NEG). The old fail arms become
+`FailRequeue` (in_review → backlog, the reviewer claim ended, nothing minted,
+`rounds + 1`, `requeuedAt` stamped) and `RoundCapTerminus` (the fail verdict
+that reaches the cap lands `failed`). `EngineClaim` picks the
+`OrderedBefore`-least `Candidate` and clears `requeuedAt`; a re-queued row's
+claim consumes no attempt (production: `claim_incremented_attempts=false`).
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `RequeuePriority` | action property (both configs) | a backlog row is claimed only if no other candidate orders before it: re-queued rows first, FIFO by `requeued_at`, then never-started rows by id |
+| `RequeuedEventuallyRepicked` | liveness (`MC_SprintBoardRequeue`) | a re-queued story that keeps seeing a free seat is eventually claimed again — the requeue is not a parking lot |
+| `SlotSanity`, `NoClaimWhenFull` | invariants | the requeue mints nothing, and the re-queued row's claim passes the gate: no overshoot |
+
+`RequeuedEventuallyRepicked` is checked on its own config, `MC_SprintBoardRequeue`
+(2 stories, 106,402 distinct): its per-story liveness branches multiply TLC's
+tableau work on the 3-story `MC_SprintBoard` space past the lane's per-model
+wall clock, and two stories are enough for a re-queued story to wait behind
+or ahead of a never-started one. Born-red, lane-enforced:
+`NEG_RequeueNeverRepicked` (`RequeueClaimable = FALSE`): story 1 fails review,
+re-queues, and is never claimed again while the seat stays free.
+
+Coverage (`MC_SprintBoard`, 871,579 distinct with the reviewer event-wait
+extension, `fires:evals`): `FailRequeue` 3,760:239,232 · `RoundCapTerminus`
+240:2,560 · `EngineClaim` 1,914:33,313 · `ApproveRefused` 4,335:211,568 ·
+`ReviewerReap` 18,447:237,304 · `DeclareEventWait` 37,116:147,428. (Production keeps attempts unchanged across a review round; so
+does the model now — the re-queued claim consumes no attempt, and the round
+cap, not the attempts cap, ends the loop.)
+
+The other direction — a never-started story is not starved by requeues that
+always sort ahead of it — needs an **unbounded** requeue loop, and this
+model's token bound (`nextToken < 7`) cuts every loop short, so it is
+unexpressible here. `RequeueFairness.tla` checks both directions on a model
+with no clock and no counter, where the loop is a real cycle.
+
+Coverage at the event-wait extension (193,089 distinct, depth 30 — superseded by the refused-verdict extension's 474,765, then the requeue and the reviewer event-wait's 871,579): `DeclareEventWait` 5,877:21,120 ·
 `StuckTurn` 620:1,926 · `WaitExpire` 1,034:3,996 · `EventFires` 0:84,924 and
 `OwnerResolve` 0:12,204 (each lands on a state reachable otherwise — the
 never-declared / never-parked twin — so they add no fingerprints; they are
 evaluated everywhere and keep the exits honest). `PressureClear` stays
 0:64,398 as before.
+
+### The 2026-12-29 reviewer event-wait extension (IC-RW, tsk-tonal-sitar-generates)
+
+The incident (091fa3f6, v0.44.82): a reviewer on an `in_review` claim waited
+for CI and went idle; `board_wait` refused event-waits outside `in_progress`,
+so the stale-lease chain check reaped the reviewer 300 s after its claim clock
+(+1 strike) and every replacement reviewer hit the same wall up to the cap.
+The fix lets the reviewer declare `board_wait{waitOn:event}` on its in_review
+claim (`pkg/board/wait.go`), holds it in the persona lapse pass
+(`holdReviewerEventWait`) and the chain check (stage-agnostic), releases it
+past `EventWaitMax` (the in_review terminus is a release, never the owner
+question — the flag's exits would move the story without a verdict), and
+clears it on the reviewer's verdict, applied or refused (`verdict.go`
+`clearVerdictWaitTx`).
+
+- **`DeclareEventWait(s, w)`** gains the reviewer arm (stage `in_review`, role
+  `reviewer`, before its verdict — production also admits a re-declaration
+  after a refused verdict, which the same hold covers).
+- **The lease sweep** — `Cleared` keys on `WaitHeld(s)`: the implementer's
+  `Sheltered(s)`, or for a reviewer claim `ReviewerWaitHeld(s)` (its own knob
+  `ReviewerEventWaitHold`, so the ladder's negatives stay specific). Past the
+  deadline the sweep clears the reviewer claim (the bound;
+  `EventWaitAgingResumes` is role-agnostic).
+- **`ReviewerReap(s)`** — an event-waiting reviewer idles by design (no live
+  process: the chain check's premise), so it is reapable exactly when the
+  hold is disarmed (`WaitDeclared(s) /\ ~ReviewerEventWaitHold`); a dead
+  session is reaped either way.
+- **The verdict clears the wait** — every verdict action (`Approve`,
+  `ApproveRefused`, `FailRequeue`, `RoundCapTerminus`) resets
+  `waitUntil`, and so does `ReviewerReap`.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `EventWaitWellFormed` (extended) | invariant | **IC-RW0**: a wait lives on an in_progress implementer claim OR an in_review reviewer claim (a park only on the former); a recorded verdict leaves no wait (`answered # "none" => ~WaitDeclared`) — dropping the clear from `ApproveRefused` reddens it |
+| `NoEscalationWhileWaitingOnEvent` (4th clause) | transition property | **IC-RW1** (the incident): no step ends an active-wait claim in place (same stage) while its session lives — the reap arm's hold |
+| `EventWaitAgingResumes` | transition property | **IC-RW2**: the reviewer's hold is wait-scoped too — past the deadline the sweep releases the claim |
+
+Born-red, lane-enforced: `NEG_ReviewerEventWaitReaped`
+(`ReviewerEventWaitHold = FALSE`) violates `NoEscalationWhileWaitingOnEvent`
+(the incident's trace, in the NEG table below). State space: 474,765 →
+833,277 distinct at main (the in_review rows' wait deadline × the reviewer's
+held lease); composed with the fail-verdict requeue (IC-RQ) it is 871,579
+(`MC_SprintBoard`) and 106,402 (`MC_SprintBoardRequeue`); the bounds are
+raised with it (`models.tsv`).
+
+### The 2026-12-30 phantom-reap-of-a-waiter extension (IC-PW, tsk-thematic-cathedral-squeals)
+
+The incident chain: a reviewer idled on CI (a declared event-wait) past the
+#1966 worker retainer's 1h grace. The retainer hard-deleted its session (the
+oldest past the 50-per-workspace cap) and the session_index row with it. The
+phantom reap then struck the live claim.
+
+The primary fix is the retainer's claim shield: it never deletes a session a
+live claim names (design 0082 §12 Q8 condition 2). That is below this model's
+grain: `sessGone` is the environment's verdict, whatever deleted the session.
+The belt is modelled. A claim whose session is definitively gone is NOT held
+(nobody can finish it, and holding it to `EventWaitMax` would stall the story
+for a day). #2727's "a dead session is reaped" rule stands. When the claim's
+wait was still ACTIVE, the reap releases it WITHOUT a strike (reason
+`session_lost_while_waiting`; `phantom_reap.go`, `resume_reconcile.go`).
+
+- **`PhantomReap(s)`** (new): a live, unlapsed implementer claim whose session
+  is gone is reaped (outside the suspension freeze and the owner park); a
+  strike unless `PhantomLossNoStrike /\ WaitActive(s)`.
+- **`ReviewerReap(s)`**: the dead-session reap costs no strike when the
+  reviewer's wait is active (`ReviewerLossNoStrike`).
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `NoStrikeForReapWhileWaitingOnEvent` | transition property | **IC-PW1** (the incident): no step raises `failures` on a row whose event-wait is ACTIVE — a reap of a waiting claim releases it without billing the story |
+
+Born-red, lane-enforced: `NEG_PhantomReapStrikesEventWaiter`
+(`PhantomLossNoStrike = FALSE`: EngineClaim → DeclareEventWait → RefreshKill
+→ **PhantomReap** strikes) and its reviewer twin
+`NEG_ReviewerReapStrikesEventWaiter` (`ReviewerLossNoStrike = FALSE`:
+EngineClaim → ToReview → ReviewerClaim → DeclareEventWait → RefreshKill →
+**ReviewerReap** strikes, the incident's exact shape) both violate
+`NoStrikeForReapWhileWaitingOnEvent`.
+
+State space, composed with the fail-verdict requeue (IC-RQ): `MC_SprintBoard`
+871,579 → 1,051,566 distinct and `MC_SprintBoardRequeue` 106,402 → 132,934
+(the implementer strike counter now moves on the phantom reap's struck
+branch). With the lane's flags (`-coverage 1`, `-workers auto`), the
+`MC_SprintBoard` run took 1,218 s on a 16-core arm64 host, inside its
+1,800 s budget (`timeouts.tsv`).
+
+Scope: the model's `Resume` remains the suspend-edge reap (its scope note).
+The chain check's twin release is pinned by
+`TestResumeReconcile_GoneSessionActiveWait_ReleasedWithoutStrike`, and the
+retainer's shield by
+`TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession`.
+
+With the blind-memory-source extension (IC-MB, `memBlind`) composed on top
+(and IC-PW's no-strike release), the model is **1,402,083 distinct**
+(`MC_SprintBoard`, depth 29; the constraint pruning 786,878 candidates,
+`10,101,029:10,887,907`) and 177,188 (`MC_SprintBoardRequeue`, 78,370
+pruned). The extensions are independent: `memBlind` gates only the claim
+mints (`AdmissionGated`; the requeue's `SeatOpen` counts a blind instant
+as no open seat, like backpressure); the reviewer event-wait hold gates
+only the reap arms and the lease sweep; IC-PW's no-strike release changes
+only a reap's `failures` arithmetic, and a released row re-enters through
+the gated mints. Locally `MC_SprintBoard` takes 1,304 s with `-workers
+auto` (16 cores), inside its 1,800 s `timeouts.tsv` budget.
 
 ### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
 
@@ -551,6 +793,30 @@ pin-tested: every piece below is born-red under its mutation.
 | `ApplyMonotone` (safety) | **the FIFO id contract extends across tears (#2275 over the reconnect)** — the consumer's apply log is strictly id-increasing; the tear+replay machinery (whole-window drop, deliveries halted while down, since-cursor re-queue, FIFO Deliver) preserves the order. Mutation MutR (highest-id-first consume) reddens this exactly as it reddens FeConsistent |
 | `NoLossAcrossTear` (liveness) | **the 2026-12-15 incident class (the ABI Events lane torn mid-stream)** — every minted event is EVENTUALLY APPLIED: the tear may drop the in-flight window, but the replay ring retains it and the reconnect (WF over ReplayTorn, the bounded-tears premise) re-queues it; the silent-drop mutant (MutT — the reconnect that discards torn) reddens this |
 | `PostBumpRedriveDelivers` (liveness) | **the bridgeDedupeState contract's teeth** — every key admitted in an older generation and not yet landed in the current one EVENTUALLY LANDS: the reset ledger means the re-drive is never behind a retained key; a stale key can never swallow a post-respawn re-drive (the LOST-message anti-pattern). Mutation MutG — the bump that does NOT clear the ledger — leaves the stale key permanently behind the retained row and reddens this together with LedgerScoped |
+
+### Scope note: the held queued window (tsk-level-seasoning-seizes, PR #2745)
+
+The model's `"queued"` ledger row is the agentd row while pi holds the prompt
+in the child's in-memory queue. Since PR #2745 that row stays **LEDGERED
+(held)** for the whole window and reaches ADMITTED only once pi has persisted
+the user entry. A deduped repeat no longer admits unless its first forward
+started a run. This narrows the code to the model's existing abstraction
+(queued until the boundary lands it, then delivered); no invariant changes.
+
+Out of the model's scope, pinned by tests:
+
+- the outbox removing its entry on admission;
+- the held-row re-drive (2 s → 60 s backoff, 24 h horizon, exempt from the
+  sweep's admission deadline);
+- the abort's `clear_queue` → `abort` → `clear_queue` drain and its re-queue
+  (order, retry against a fresh child, the bridge carrying drained keys across
+  a restart);
+- the pause-mode `AbortHold`;
+- the reap / fleet-cap guard on a child holding queued input.
+
+Pins: `pkg/agent/pi/abort_requeue_test.go`,
+`cmd/workspace-agentd/pi_abort_requeue_test.go`, `pi_queue_hold_test.go`,
+`sessionstate/held_admission_test.go`, `queued_window_suite_test.go`.
 
 ### The four findings the checker forced out
 
@@ -832,12 +1098,12 @@ very next sweep — the same episode counted TWICE (the live 6-vs-3 shape:
 plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` and
 `board_death.go`'s `(true, nil)`, the phrase-form refs never looked up).
 
-**What it proves** (TLC-complete, 23,048 generated / **4,156 distinct** — 1,624 /
-304 before the 2026-12-29 review-stage extension):
+**What it proves** (TLC-complete, 26,068 generated / **4,704 distinct** — 4,156 at the
+2026-12-29 review-stage extension, 1,624 / 304 before it):
 
 | Property | The production discipline it pins |
 |---|---|
-| `AccountingSanity` | `failure_count <= attempts + verdictMints` at EVERY state under EVERY arm interleaving — one claim episode, one count: the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. `verdictMints` counts the episodes that consume no attempt (reviewer + bounce mints, 2026-12-29); with no review stage it is the original `failure_count <= attempts`. **THE invariant the storm broke.** |
+| `AccountingSanity` | `failure_count <= attempts + verdictMints` at EVERY state under EVERY arm interleaving — one claim episode, one count: the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. `verdictMints` counts the episodes that consume no attempt (reviewer mints + the claims of re-queued rows, 2026-12-30); with no review stage it is the original `failure_count <= attempts`. **THE invariant the storm broke.** |
 | `AnsweredNeverStrikes` (transition property) | **2026-12-29 (tsk-salted-hurdle-covers):** no step raises `failure_count` on a row whose live claim ANSWERED with a recorded-but-refused verdict — the answered gate (`verdict_refusal.go`) composed into the phantom reap, the persona lapse and the chain reconcile. Born-red, lane-enforced: `NEG_AnsweredStrike` (`AnsweredExempt = FALSE`): Claim → ToReview → RefuseVerdict → ResumeReap, failures 0 → 1. |
 | `NoVerdictFromUnknown` | the witness never mints: no death VERDICT from an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). The phantom's action on the ABSENT registry is the ghost RECLAIM (the scan's own NOT EXISTS shape), not a verdict — the verdict-shaped terminal (`DeposeEscape`) structurally refuses the unknown. |
 | `NoClaimOnTerminal` | the terminus holds no live claim. |
@@ -847,7 +1113,7 @@ plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` a
 **State space:** `MaxClock = 2`, `MaxAttempts = 3` (production's cap,
 `pkg/board/board.go:278`), `NullClock = 99` (the SQL-NULL sentinel, disjoint from the
 clock range); the CONSTRAINT bounds the space, the exploration is complete —
-**4,156 distinct / 5,400 max_distinct / 500 max_prunes** (pruned 6; the `MC_FailureAccounting`
+**4,704 distinct / 6,100 max_distinct / 500 max_prunes** (pruned 6; the `MC_FailureAccounting`
 models.tsv row; the mass-prune tripwire keeps the bound honest, never masking the
 space).
 
@@ -865,8 +1131,10 @@ is a scratch copy (none committed), each RED trace is the storm's own shape:
 `verdict_refusal.go`): the module gains `in_review` and the arms that can take a
 reviewer claim — `ToReview` (the forward exit's `reset_overlay` + the reviewer
 persona mint in one transaction), `RefuseVerdict` (the recorded refusal: `answered`,
-production's token-bound `claimRef`), `Bounce` (the applied fail verdict: a fresh
-implementer claim, attempts unchanged), `PersonaLapse` (mint-anchor gate + answered
+production's token-bound `claimRef`), `Requeue` (the applied fail verdict, since
+2026-12-30: in_review → backlog, the reviewer claim ended, nothing minted, no strike; the
+row's next `Claim` consumes no attempt and counts as a `verdictMints` episode — it was
+`Bounce`, a fresh implementer claim, under #2720), `PersonaLapse` (mint-anchor gate + answered
 gate), `ResumeReap` (the census's ungated first-writer arm — answered gate only;
 the owner resolves but shows no live process) and `ReviewerRearm` (under the cap).
 `PhantomReap` now takes in_review claims too (its scan's own stage set). The
@@ -1140,6 +1408,31 @@ at 0 again and its early spawn can reuse the PID. The cut turn then never gets
 `MC_TurnLifecycle`'s state count is unchanged, because with `"boot_id"` the action is
 the old `Restart`.
 
+**Outside the model: the stop latch and the post-Stop resume hold
+(tsk-spatial-coach-picnics, 2026-12-31).** The model's W1 interrupt always gets the
+admission lock. Production waits for it for at most `InterruptLockWait` (3 s). A USER
+stop that times out used to be refused 502 and forgotten, and the #1732 pi resume then
+started a turn that ran for 2 h 45 min. `sessionstate/stop_intent.go` adds two
+behaviours this module does not represent:
+- **The latch.** A turn-conditional USER stop that times out on the lock is accepted.
+  If its `if_turn` is in flight, it is aborted at once; that is `DeliverStop` with
+  `StopPass` and no lock wait. If another turn is in flight, the stop is refused
+  `stale_turn`, as `~StopPass` is. If nothing is in flight, it is latched, and the next
+  turn to go busy, the one whose admission held the lock, is aborted once. The latch
+  lasts 5 minutes and is cleared by a new send. **That last arm deliberately kills a
+  turn other than `if_turn`, so it is an owner-directed exception to `NoStaleUserAbort`
+  (I-A2).** It covers only a turn started by input sent before the stop (normally the
+  admission that held the lock), never a turn from a later send: a new send clears the
+  latch before its ledger write. R4's trace (a delayed Stop killing a #1732 resume) stays excluded,
+  because #1732 cannot fire while the latch holds (next item). Modeling the arm needs an
+  admission-in-progress state and a weakened I-A2 scoped to "input sent before the stop".
+  That is not done; this note is the scope boundary.
+- **The resume hold.** #1732 (`InfraResume`, and the pi scan twin) does not fire while
+  a latch is pending or within 10 minutes of any USER stop. It only removes
+  `InfraResume` transitions, and no safety invariant depends on #1732 firing.
+  `RecoveredInputProgress` concerns `AnswerResume`, which the hold does not gate, so
+  the checked properties are unaffected.
+
 ## ImageBuildLifecycle.tla — the image factory's provider-agnostic build lifecycle
 
 The formal leg of the image-factory provider design (`01-design.md` §7,
@@ -1180,7 +1473,7 @@ one module both proves the design and reproduces the bugs it removes.
 **`FaultyProvider = TRUE` in every lane config**: the proofs do not assume an
 honest provider (pinned by `TestImageBuildLifecycle_ProofsAssumeAFaultyProvider`).
 
-### What the lane checks (TLC-complete, tla2tools v1.8.0, 1 worker)
+### What the lane checks (TLC-complete, tla2tools v1.8.0)
 
 | Config | Shape | Builds | Checks | Distinct | `max_distinct` | Prunes |
 |---|---|---|---|---|---|---|
@@ -1218,9 +1511,9 @@ save request finishes its dispatch. Callbacks get **no** fairness and may be
 lost forever.
 
 **The Push safety trim (`MaxCrashes = 0`).** With `MaxCrashes = 1` the Push
-safety config is 3,013,762 distinct (~3.3 min on 1 worker locally; the lane
-runs TLC single-worker under a 600 s per-model guard, and CI runners are
-slower). With 0 it is 1,088,218 (~75 s). Nothing is lost: a crash's only
+safety config is 3,013,762 distinct (~3.3 min on 1 worker locally; when the
+trim was made the lane ran TLC single-worker under a 600 s per-model guard,
+and CI runners are slower — see "Per-model budgets and workers"). With 0 it is 1,088,218 (~75 s). Nothing is lost: a crash's only
 effect on the core is to abandon uncommitted dispatches, which `Abandon`
 already reaches build by build (with `stop = FALSE`), and callbacks persist
 across it (`Deliver` needs `up`; `msgs` is untouched). The crash
@@ -1277,8 +1570,13 @@ property it pins).
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
-| `NEG_VerdictBounceGated` | `ValidFailNeverCostsAStrike` | SprintBoard: `BounceSlotExempt = FALSE`, `RefusedVerdictNoStrike = FALSE` — the pre-2026-12-29 gated bounce and strike-charging reaper | story 1 to done → EngineClaim(2) → ToReview(2) → EngineClaim(3) (the one slot full) → ReviewerClaim(2) → **FailRefused(2)** (the gated bounce, recorded applied=false) → **ReviewerReap(2)**: failures 0 → 1, the row still in_review, no new work | a fail-verdict bounce continues an admitted story (the ruling, `stage.go`'s bounce arm); a refused verdict is never billed to the story (`verdict_refusal.go`; tsk-dual-snorkel-covers) |
-| `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the bounce exempt) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
+| `NEG_BlindSourceAdmits` | `NoMintWhileMemoryBlind` | SprintBoard: `BlindSourceDefers = FALSE` — the pre-2026-12-28 shape: a reporter that cannot read the workspace's memory reads as an open guard | **MemSourceLost** → EngineClaim enabled: a mint into a workspace whose memory the board cannot see | the 0.44.80 sidecar canary: the sidecar read its own cgroup (or pushed nothing) and the board admitted unbounded spawns (the OOM busy-forever class, #2596); `mem_source_unavailable` defers (`PressureSample.MemoryDeferred`) |
+| `NEG_PhantomReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `PhantomLossNoStrike = FALSE` — the pre-2026-12-30 phantom reap charges a strike for a waiting claim | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: failures 0 → 1 while the wait is active | losing a session while waiting by design is not a failed attempt (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
+| `NEG_ReviewerReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `ReviewerLossNoStrike = FALSE` — the reviewer's dead-session reap charges a strike for a waiting claim | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer: ci_green) → RefreshKill → **ReviewerReap**: failures 0 → 1 | the incident: a reviewer on CI whose session the retainer deleted mid-wait |
+| `NEG_RequeueNeverRepicked` | `RequeuedEventuallyRepicked` | SprintBoard (2 stories): `RequeueClaimable = FALSE` — a candidate predicate that never re-picks a re-queued row | EngineClaim → ToReview(1) → ReviewerClaim(1) → … → **FailRequeue(1)** (backlog, requeued, the seat free) → Tick → PressureStart ⇄ PressureClear forever: story 1 is never claimed again | a fail verdict re-queues the story; it must come back (tsk-torrid-pulley-types; `candidateSQL`'s requeue ordering key, `engine.go`) |
+| `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the requeue armed) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
+| `NEG_ReviewerEventWaitReaped` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `ReviewerEventWaitHold = FALSE` — the reviewer reap arms ignore a reviewer's event-wait | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer, on its in_review claim: ci_green) → **ReviewerReap**: the idle waiting reviewer's claim is reaped while its wait is active and its session lives | a reviewer waiting on CI is the designed event-wait case (tsk-tonal-sitar-generates: reviewer western-sailboat-scores reaped 300s after its claim clock, +1 strike per replacement up to the cap) |
+| `NEG_RequeueUncapped` | `NeverStartedEventuallyPicked` | RequeueFairness: `Capped = FALSE` — no per-story review-round cap | Claim (story 1) → ToReview(1) → **FailVerdict(1)** (re-queued, `rq = <<1>>`) → back to Claim: story 1 sorts ahead of never-started story 2 and loops claim → review → fail forever | the review-round cap (`ReviewRoundCap`, default 5) is what makes the requeue-first ordering starvation-free (`requeue.go`) |
 | `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
@@ -1359,8 +1657,87 @@ The `providertest` suite (S1) names each case after the trace it replays.
 - **Time** is not modelled: deadlines are `Timeout`'s enabledness plus strong
   fairness ("a deadline eventually passes").
 
-## SessionIndexReconcile.tla — the session-index ↔ harness anti-entropy (#1340 / #1850 / #1882 / #1901)
+## WorkspaceLifecycle.tla — the controller's workspace phase machine
 
+Coverage audit S8 / gap 7 (`test-audit/01-matrix.md` §7.2 M3). One Workspace
+CR, its one deterministically-named pod, its PVC and the spec-side requests
+the API writes (`spec.suspend`, `spec.restartGeneration`, the
+`deletionTimestamp`), reconciled by `controller/internal/workspace`. One
+reconcile is one atomic step: a handler reads, decides, writes status once; a
+failed write is a stutter (the handler returns err, the next reconcile
+re-reads). The model checks the handlers' **decisions**; the
+consume/clear window of `clearSuspendRequest` (finding L5) is PR #2588's.
+
+| Model action | Code |
+|---|---|
+| `RTerminate` | `handleDeletion` → `handleTerminating` (`phase_terminating.go`); the TTL path's `Terminating` |
+| `RSuspendPreActive` | `suspendFromPreActive` (`phase_suspend.go`), called from `handlePending` / `handleCreating` |
+| `RPending` | `handlePending` (`phase_pending.go`) — PVC create+bind is one step |
+| `RCreating` | `handleCreating` (`phase_creating.go`), branches in the code's order: create (with the bump bookkeeping, `recordPodCreateRefused` / `clearPodCreateFailed`), terminating-wait, #935 Gap 3 bump rebuild, Ready promotion, F49 / FN3a / FN3b delete+recover, FN3d crashloop delete+recover, fall-through requeue |
+| `RActive` | `handleActive` (`phase_active.go`): suspend request, restart generation, not-Running / CrashLoopBackOff → `enterRecovery` (no pod delete), terminating → Creating, steady state (`maybeResetConsecutiveFailures`) |
+| `RSuspending` / `RSuspended` / `RResuming` | `handleSuspending` / `handleSuspended` / `handleResuming` |
+| `Recover` / `ClearRecovery` | `enterRecovery` / `clearRecoveryState` (`recovery_policy.go`) |
+| `IdleSuspend` / `TTLExpire` | `handleActive`'s idle/timeout tail; `handleSuspended`'s TTL expiry (unfair: they need time) |
+| `PodSettle` (WF) / `PodCrash` / `PodRecover` / `PodReap` (WF) | the kubelet; WF on `PodSettle` stands for the Pending timeouts that guarantee a verdict |
+| `AdmissionFlip` (unfair) | a LimitRange / ResourceQuota / webhook that may refuse forever |
+| `UserSuspend` / `UserResume` / `UserRestart` / `UserDelete` | the API (suspend only from Pending/Creating/Active, resume only from Suspended, never over an outstanding request) |
+
+**Checked** (`MC_WorkspaceLifecycle.cfg`, 2,021 distinct states, TLC
+complete, MaxGen = 1, ExhaustionAfter = 2): invariants `TypeOK`,
+`ActiveImpliesRunningPod` (after the controller has observed the latest
+event, Active ⇒ a Running pod built from the observed generation — the
+`seen` ghost is the bounded grace), `SuspendPreservesPVC`, `RecoveryBounded`
+(`failures < ExhaustionAfter ∨ RecoveryExhausted`), `RefusalSurfaced`
+(a refused create ⇒ `PodCreateFailed`), `ResumeRestoresState`; action
+properties `AtMostOnePod` (a new pod appears only where no object of the name
+exists), `TerminatingAbsorbing`; liveness `CreateResolves` (Creating ↝ Active
+∨ Suspended ∨ Gone ∨ a surfaced `PodCreateFailed` / `RecoveryExhausted` —
+never a silent eternal Creating), `SuspendResolves`, `DeleteResolves`,
+`ResumeResolves`.
+
+**Abstractions.** Failure classes collapse into one counter saturated at
+`ExhaustionAfter`: the code's counters are class-agnostic and every decision
+tests only `failures >= ExhaustionAfter`, so the quotient is exact. Backoff
+and the 5/10-minute timeouts only delay; time is abstracted. The #761 drain
+before an Active recycle is bounded and elided. Org suspension, relay staging,
+the harness-binding gate and the overlay-verify detectors (surfaced, not
+recovered) are out of scope.
+
+### Counterexample regressions (`negatives.tsv`)
+
+Each `NEG_*.cfg` sets ONE defense constant to FALSE and checks only the
+pinned property (plus `TypeOK`).
+
+| Config | Pinned violation | Defense dropped |
+|---|---|---|
+| `NEG_NoRecoveryCap` | `RecoveryBounded` | `MarkExhaustion`: no `RecoveryExhausted` on the crossing (pre-#760 Infrastructure class) |
+| `NEG_RefusedPodRetriesForever` | `CreateResolves` | `SurfaceRefusal`: a refusal is a plain error, retried (pre-#2568) |
+| `NEG_SuspendDeletesPVC` | `SuspendPreservesPVC` | `SuspendKeepsPVC`: `handleSuspending` deletes the PVC |
+| `NEG_StaleGenerationActive` | `ActiveImpliesRunningPod` | `RebuildOnBump`: a bump in Creating stamps `ObservedRestartGeneration` without deleting the pod (pre-#935 Gap 3) |
+| `NEG_CreatingIgnoresCrashloop` | `CreateResolves` | `RecoverCrashloop`: no FN3d |
+
+### What the model found
+
+- **FN3d — a main-container crash loop was a silent eternal Creating.** With
+  `RestartPolicy: Always` a crash-looping user-plane container keeps the pod
+  `Running` but never Ready. `handleActive`'s CrashLoopBackOff branch calls
+  `enterRecovery`, which moves the CR to Creating **without deleting the
+  pod**; a first-boot crash lands in Creating directly. No `handleCreating`
+  branch matched (FN3c is inits only, the platform detectors platform
+  containers only, the Pending timeouts Pending pods only), so the fall-through
+  2s requeue ran forever with `ConsecutiveFailures` below the exhaustion
+  threshold: no condition, no event. TLC's `CreateResolves` lasso is
+  `NEG_CreatingIgnoresCrashloop`; the fix is `handleCreating`'s FN3d branch
+  (same 10-minute timeout and Process class as FN3c), pinned by
+  `creating_main_crashloop_test.go`.
+- **L7 (not fixed here) — a workspace suspended before its PVC exists cannot
+  come back.** `handlePending` honours `spec.suspend` before creating the PVC;
+  the resume path (`handleResuming` → `handleCreating`) never ensures one, so
+  the pod is built with `claimName: ""`, which apiserver validation refuses on
+  every attempt (code-read; not yet reproduced against an apiserver). It is
+  surfaced (`PodCreateFailed`), so `CreateResolves` holds, but it never heals.
+  TLC's shortest `NEG_RefusedPodRetriesForever` lasso takes this path.
+## SessionIndexReconcile.tla — the session-index ↔ harness anti-entropy (#1340 / #1850 / #1882 / #1901)
 The formal leg of `tsk-marble-rosemary-dines`. Workspace `091fa3f6` showed
 **Sessions 74/75** against a harness holding 8. 55 rows were count-zero rows
 keyed by pi-format 32-hex ids, which the 2.x by-ID probe answers with `400
@@ -1369,7 +1746,6 @@ deleted. The model pins the protocol that converges both classes without ever
 reaping a live session, and one counterexample regression for each defense
 the incident (or its history) removed. The root-cause analysis and the
 evidence are in the worklog `worklogs/NNNN_2026-12-27_session-index-antientropy-root-cause.md`.
-
 **Bounds.** Three ids (`a`, `b` harness-shaped; `f` foreign), a miss
 threshold of 2, a probe budget of **1 per pass** (so rows contend for the
 budget), and at most `MaxEnv = 4` environment events: creates, deletes,
@@ -1380,11 +1756,8 @@ redundant with the action guards, so it prunes nothing. Result:
 **369,044 distinct states** (lane bound 480,000), complete (368,784 before S4 added the
 tombstone hard-clean branch and `DeleteEffectsFault`); with the vendored TLC 1.8.0 on one
 worker the run takes about 2.5 minutes.
-
 ### Actions ↔ code
-
 | Action | Code (HEAD `fec864f71`) |
-|---|---|
 | `HarnessCreate` | in-pod spawns with no row yet: agentd `create_session`, the `task` subagent (`cmd/workspace-agentd/workflow_execute.go:1207`, the board spawner `api/internal/app/board_spawner.go:503`) |
 | `CreateNew` | `POST /sessions/new` → `EnsureSession`: harness `CreateSession` first (`api/internal/services/workspace/workspace_service.go:1884`), then `Register` (`:1901`). The row is never born before the harness session exists (H6 refuted) |
 | `HarnessDelete` | in-harness deletes the platform never hears of: the parent cascade of subagents, TUI deletes |
@@ -1400,39 +1773,28 @@ worker the run takes about 2.5 minutes.
 | `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). At HEAD `fec864f71` its only trigger was the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`); S2 adds the background tick and the creation gate's pass (`proxy_session_index_tick.go`), all running `runSessionIndexPass` under the workspace's pass lock. The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
 | `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of the pass body `reconcileSessionIndexLocked`, so every trigger runs it): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
 | `EndPass` | the pass returns (`:478-479`) |
-
 ### Knobs ↔ code (TRUE = the fixed protocol)
-
 | Knob | Today | The fix |
-|---|---|---|
 | `Probe` | TRUE since #1850 (`proxy_session_index.go:386`) | keep it |
 | `ProbeDefinitive` | **TRUE since S1.** Before it, `SessionGetV2` on a non-ses id → 400 `InvalidRequestError` → `classifyV2Error` left it untyped → `reap_deferred_probe` forever (`proxy_session_index.go:400-413`). Now the sessionID-param 400 (`isForeignSessionIDRejection`, `client_245.go`) classifies as `ErrSessionNotFound`; transport failures and 5xx stay indeterminate | done |
 | `Background` | **TRUE since S2.** Before it, the pass ran only from the sidebar (`router.go:1585`) and quota denials never ran it. Now `sessionIndexTicker` (`api/internal/handlers/proxy_session_index_tick.go`, launched by `ProxyHandler.Start`) offers every Active workspace a pass each 30 s under the same cross-replica `ClaimReconcileTurn`, and `EnforceMaxActiveSessionsOnCreate` runs one bounded (5 s) synchronous pass at the top-level cap before refusing (`gateReconcile`). Both are more `StartPass` triggers of the same pass, serialized by the pass lock (`AcquireReconcilePass`) | done |
 | `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
 | `ForeignDeleteOK` | **TRUE since S1**: `SessionDeleteV2` treats the sessionID-param 400 as the idempotent miss, so `HardDeleteSession` runs its effects and the REST DELETE answers 204 | done |
 | `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
-
 ### Properties
-
 | Property | Kind | Statement |
-|---|---|---|
 | `NoLiveReap` | invariant | the reconciler never deletes the row of a live harness session (`reaped` is a history variable; harness ids are never reused) |
 | `TombNeverLive` | invariant | a tombstoned id is never a live session: the tombstone lands only after the harness side is gone, and ids are never reused. It is what lets S4's pass hard-clean a tombstoned row without a probe |
 | `EventuallyConverges` | liveness | `<>[]` no ghost: every row is backed by a live session, or is a history-bearing, un-tombstoned row (the operator's call) |
 | `QuotaCountsOnlyReal` | liveness | `<>[]` every row `CountTopLevelSessions` counts (`deleted_at IS NULL`, `database.go:1167-1175`) is live or surfaced to the operator |
 | `DeleteTombstones` | liveness | `<>[]` no session whose delete was reported **done** is counted |
-
-### Counterexample regressions (`negatives.tsv`)
-
 | Config | Fails with | Defense removed | The trace |
 |---|---|---|---|
 | `NEG_ListOnlyReap` | `NoLiveReap` | `Probe = FALSE` (pre-#1850) | `CreateNew(a)` → grace lapses → `ToggleVis(a)` → pass 1 misses → pass 2 reaps the LIVE row |
 | `NEG_ProbeIndeterminateForever` | `EventuallyConverges` | `ProbeDefinitive = FALSE` (H1, as observed live) | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
 | `NEG_SidebarOnlyTrigger` | `EventuallyConverges` | `Background = FALSE` (H4) | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
 | `NEG_DeleteWithoutTombstone` | `DeleteTombstones` | `Tombstone = FALSE` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
-
 ### Modeling finding F1: decided rows must not consume the probe budget
-
 The first fixed model re-probed surfaced kept rows on every pass. TLC (367,424
 distinct states) found a lasso that violates `EventuallyConverges` and
 `QuotaCountsOnlyReal`. A surfaced history row is processed first and spends
@@ -1445,8 +1807,52 @@ model is that a decided row (surfaced and kept) is never re-probed (`Process`,
 the "decided" arm). The production fix must also rotate the probe order so
 deferred rows go first.
 
-## HarnessOffer.tla — offer only what the controller can build
+**The production scheduler (session anti-entropy S3,
+`api/internal/handlers/proxy_session_index_probe.go`).** The pass probes at
+most 64 reap candidates (`ProbeBudget`), 8 in flight at a time, inside a 10 s
+probe phase. Candidates go in rotation order: the row whose last probe, or
+whose entry into the candidate set if never probed, is oldest goes first. The
+rotation state persists across passes (`wsstate.ReconcileProbeProgress`).
+`kept_for_operator` rows never reach the probe (the "decided" arm), and a row
+the probe answers live or gone leaves the candidate set. This changes no
+protocol step the model abstracts. `Process` already picks the next row in
+`todo` nondeterministically, so a fixed rotation order is one of the
+schedules TLC explores. The per-pass cap is `ProbeBudget`, and a row not
+reached takes the `budget = 0` arm: no probe, miss pinned at `Threshold`.
+The probes of one pass run in parallel, but the pass goroutine applies their
+verdicts one at a time, which is the same sequence of `Process` steps. The
+model therefore stays as it is: `MC_SessionIndexReconcile` explores the same
+368,784 states and the four NEGs fail as before. The per-row pass streak and
+the `reap_deferred_overdue` alert after K = 10 undecided passes are
+observability. They change no verdict and are not modeled.
+## RequeueFairness.tla — the fail-verdict requeue's ordering, both directions
 
+`RequeueFairness.tla` (tsk-torrid-pulley-types) abstracts everything but the
+requeue loop: one project, `Slots` seats, stories cycling backlog → working →
+review → (done | backlog | failed). A fail verdict re-queues its story to the
+tail of a FIFO (`rq`, by `requeued_at`); `Claim` takes the queue head when
+re-queued rows are candidates, else the lowest-id never-started row
+(`candidateSQL`'s ORDER BY). The reviewer is adversarial: fairness is on
+*some* verdict being given, never on approval, so a story may fail forever.
+With no clock and no token counter the requeue loop is a real cycle in the
+state graph, which `SprintBoard.tla`'s token bound cannot express.
+
+| Check | Kind | What it pins |
+|---|---|---|
+| `TypeOK`, `QueueWellFormed` | invariants | the queue holds exactly the re-queued backlog rows, each once |
+| `SeatsWithinSlots` | invariant | no overshoot: the requeue mints nothing and every claim passes the gate |
+| `RoundsBounded` | invariant | the review-round cap bounds every story's rounds |
+| `RequeuePriority` | action property | a never-started row is picked only when no re-queued row waits; a re-queued row only as the queue head |
+| `RequeuedEventuallyRepicked` | liveness | direction 1: a re-queued story is eventually picked again |
+| `NeverStartedEventuallyPicked` | liveness | direction 2: a never-started story is eventually picked despite requeues sorting ahead of it — true **only** because of the cap |
+
+`MC_RequeueFairness` (3 stories, 1 seat, cap 2): 448 distinct, TLC-complete,
+nothing pruned. Born-red, lane-enforced: `NEG_RequeueUncapped`
+(`Capped = FALSE`): story 1 loops claim → review → fail → requeue at the head
+of the queue forever while never-started story 2 waits. `NEG_RequeueNeverRepicked`
+is the SprintBoard twin of direction 1.
+
+## HarnessOffer.tla — offer only what the controller can build
 The formal leg of tsk-crimson-tanker-endures (owner directive 2026-12-28:
 "pi harnesses supported by default"). The failure it retires is "offered
 but unbuildable". pi was in `harness.enabled` while the controller ran the
@@ -1454,29 +1860,24 @@ single-container topology, so the API offered pi and accepted the bind.
 The controller then refused the pod build: `validateWorkspaceHarness`
 requires the agentd sidecar topology for pi. The workspace stayed bound
 for life to a harness the deployment could not build.
-
 The fixed protocol (#2660): the controller publishes its build verdicts
 (the `llmsafespaces-controller-harnesses` ConfigMap, from the same
 `harnessBuildError` its pod build uses) and the API reads them. The offer is enabled ∩ deliverable. A
 bind to an undeliverable harness (create, `PUT /harness`, first session) is
 refused at the API with the typed 422 `workspace_harness_unbuildable`. The unset
 default is `{opencode, pi}`.
-
 The constant `ApiChecksDeliverability` selects the code. `TRUE` is the fix
 (`MC_HarnessOffer.cfg`). `FALSE` is the pre-fix API: offer = enabled, and a
 bind is admitted on enablement alone. `NEG_HarnessOfferNoDeliverability.cfg`
 runs `FALSE` and must keep failing `NoOfferedButUnbuildable` (lane-enforced,
 `negatives.tsv`).
-
 | Property | The production discipline it pins |
-|---|---|
 | `NoOfferedButUnbuildable` | No workspace is accepted and then refused by the controller. **The invariant the incident broke.** |
 | `OfferDeliverable` | The offer (`EnabledHarnesses`, the catalog's `enabled`) never contains an undeliverable harness. |
 | `WithheldIsUndeliverable` | An enabled harness missing from the offer is exactly an undeliverable one. The catalog lists it with its reason, so the omission is never silent. |
 | `DefaultOffersDeliverablePi` | With the setting untouched, pi is offered wherever the deployment can deliver it. No operator action is needed. |
 | `OpencodeLocked` | opencode stays enabled through every operator write. |
 | `AcceptedRuns` (liveness, WF on Build) | Every accepted workspace is built and runs. |
-
 **State space:** two workspaces. The topology (sidecar on/off, pi overlay
 image present) is chosen at Init and fixed for the run, because the API and
 the controller share one verdict set (the API's fail-open on an absent
@@ -1484,29 +1885,21 @@ ConfigMap is not modelled; the pi e2e lane's P0 requires the ConfigMap). The ope
 Clients may ask for any harness, offered or not, because the API is not
 the picker. **241 distinct / 320 max_distinct / 100 max_prunes.** The
 constraint prunes nothing.
-
 **The counterexample regression** (lane-enforced, `negatives.tsv`):
-
 | Config | Violated property | Removed defense | Trace |
 |---|---|---|---|
 | `NEG_HarnessOfferNoDeliverability` | `NoOfferedButUnbuildable` | `ApiChecksDeliverability = FALSE`: the pre-fix API (offer = enabled, bind on enablement only) | Init (single-container, pi enabled by default) → **Request(w, pi)**, accepted → **Build(w)**, refused by the controller |
-
 **Born-red mutations.** Each was a scratch copy and none is committed:
-
 | Mutation | Deleted discipline | Violated property |
-|---|---|---|
 | **M0** (the NEG cfg) | the API's deliverability check, in both the offer and the bind | `NoOfferedButUnbuildable`: pi enabled on a single-container controller is accepted, then refused at build |
 | **M1** | the new default (`Default == {"opencode"}`) | `DefaultOffersDeliverablePi`, violated in the initial state on a sidecar + pi-image deployment |
 | **M2** | the offer filter only (`Offer == enabled`) | `OfferDeliverable`, violated in the initial state on a single-container deployment |
-
 ## PresenceOrdinal.tla — timestamp ordinals that never stall, a boot window that ends
-
 The formal leg of tsk-windy-magnet-pearls (owner report 2026-12-29: a
 workspace showed "recovering from a fault … (1 remaining)" for a day). The
 boot re-derivation recounted a session's WHOLE history under a 2000-message
 page budget; an unproven count kept the row `unknown` until agentd
 restarted, and the API's banner read that one row as a permanent fault.
-
 The fixed protocol (`cmd/workspace-agentd/sessionstate/presence_ordinal.go`):
 `reaction_seq`/`turn_seq` are timestamp-based, Lamport-style — every update,
 each live event AND the boot derivation, is `new = max(prev + 1, ts)`. The
@@ -1514,28 +1907,22 @@ boot derivation reads only the store's newest page (≤10 messages, metadata
 only) and lifts the durable high-water mark (`presence-ordinals.json`, the
 last PUBLISHED pair). A failed tail read keeps the row unknown, retried with
 backoff; after the bound it degrades to the fold's store-attested state.
-
 The model: one session, one ordinal (both ordinals follow the same rule),
 synchronous publication (`pub` is both the consumers' value and the durable
 mark), timestamps drawn freely from `0..MaxTs` (skew both ways, same-ms
 ties, `0` = no clock / an empty session), reverts that lower the store's
 newest timestamp, and agentd crashes that lose the in-memory ordinal. The
 constants `Rule` / `FloorOnBoot` / `IdleOnError` select the code under check.
-
 | Property | The production discipline it pins |
-|---|---|
 | `PublishedNeverDecreases` (action) | A published ordinal never decreases — across skew, reverts and restarts. The board's reaction rung compares the live value against a stamp-time anchor. |
 | `ActivityAlwaysAdvances` (action) | Every live activity event strictly increases the published ordinal, whatever its timestamp. |
 | `NoIdleOnReadError` | An idle publication after a boot is backed by a successful tail read or by the expired failure bound — never by a failed read inside the window. |
 | `BootWindowBounded` (liveness, WF on the re-derivation) | A running agentd's unknown row always leaves the boot window. Never a permanent unknown. |
-
 **State space:** `MaxTs = 3`, `MaxEvents = 3`, `MaxBoots = 2`, `Bound = 2`.
 **1,934 distinct / 2,600 max_distinct / 100 max_prunes.** The constraint
 prunes nothing (every action is bounded by the constants; `Done` is the
 explicit end-of-run stutter).
-
 **The counterexample regressions** (lane-enforced, `negatives.tsv`):
-
 | Config | Violated property | Removed defense | Trace |
 |---|---|---|---|
 | `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |

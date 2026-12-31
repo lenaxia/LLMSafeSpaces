@@ -53,18 +53,22 @@ func recordContractStreamUpstream(workspaceID string, open bool) {
 	}
 }
 
-// contractStreamManager lazily builds the process-wide manager (the
-// resolve seam re-resolves the pod per (re)connect — resume-safe, A7).
-var (
-	contractStreamOnce   sync.Once
-	contractStreamMgrPtr *contractstream.Manager
-)
+// contractStreamState is the handler's lazily built manager. Per handler,
+// not package-level: production builds one ProxyHandler, and tests that
+// build a handler per run each get their own manager instead of an
+// earlier run's drained one.
+type contractStreamState struct {
+	once sync.Once
+	mgr  *contractstream.Manager
+}
 
+// contractStreamManager lazily builds the handler's manager (the resolve
+// seam re-resolves the pod per (re)connect — resume-safe, A7).
 func (h *ProxyHandler) contractStreamManager() *contractstream.Manager {
-	contractStreamOnce.Do(func() {
-		contractStreamMgrPtr = h.buildContractStreamManager()
+	h.contractStream.once.Do(func() {
+		h.contractStream.mgr = h.buildContractStreamManager()
 	})
-	return contractStreamMgrPtr
+	return h.contractStream.mgr
 }
 
 // buildContractStreamManager is the production wiring (split out for the
@@ -81,10 +85,11 @@ func (h *ProxyHandler) buildContractStreamManager() *contractstream.Manager {
 	return m
 }
 
-// SetContractStreamManagerForTest swaps the process manager (handler
-// tests drive a fake frame source).
+// SetContractStreamManagerForTest injects this handler's manager (handler
+// tests drive a fake frame source). Call before serving.
 func (h *ProxyHandler) SetContractStreamManagerForTest(m *contractstream.Manager) {
-	contractStreamOnce.Do(func() { contractStreamMgrPtr = m })
+	h.contractStream.once.Do(func() {})
+	h.contractStream.mgr = m
 }
 
 // ContractEvents serves GET /workspaces/:id/contract-events (SSE): raw
