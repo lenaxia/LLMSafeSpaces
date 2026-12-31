@@ -3,6 +3,10 @@ name: E2E (PR)
 on:
   pull_request:
     branches: [main]
+  # Merge queue (docs/ci/required-checks.md): the changes gate applies to
+  # a merge group as to a PR (origin/main...HEAD is the group's diff).
+  merge_group:
+    types: [checks_requested]
 
 jobs:
   # Fast path — content-aware, not just docs-aware: the only enabled
@@ -194,3 +198,18 @@ jobs:
         if: always()
         working-directory: local
         run: docker compose -f ci-compose.yaml down -v
+
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md); pinned by
+  # tests/ghaworkflows/required_checks_test.go.
+  required:
+    name: "Required: E2E (PR)"
+    if: always()
+    needs: [changes, e2e-frontend, e2e-fullstack]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh

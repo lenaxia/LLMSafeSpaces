@@ -9,6 +9,8 @@ name: Security scan
 #
 # Triggers:
 #   - PR: blocks merge on CRITICAL/HIGH findings
+#   - merge_group: the same PR-time scans on the merge-queue commit
+#     (docs/ci/required-checks.md); full-history gitleaks stays off it
 #   - push to main: same as PR (catches force-pushes that bypass PR)
 #   - schedule: daily 06:00 UTC catches new CVEs against unchanged code
 #   - workflow_dispatch: manual rerun
@@ -22,6 +24,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Daily 06:00 UTC. Kept on a separate workflow file so the schedule
     # doesn't drag the rest of CI into a (unnecessary) cron run.
@@ -77,7 +81,7 @@ jobs:
   # rotate real credentials; allowlist fixtures narrowly in .gitleaks.toml.
   gitleaks-history:
     name: Gitleaks (full history)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -168,3 +172,18 @@ jobs:
             --skip-dirs local \
             --ignorefile .trivyignore \
             .
+
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md); pinned by
+  # tests/ghaworkflows/required_checks_test.go.
+  required:
+    name: "Required: Security scan"
+    if: always()
+    needs: [gitleaks, gitleaks-history, govulncheck, trivy]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh
