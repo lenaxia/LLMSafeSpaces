@@ -81,10 +81,17 @@ type presenceWireRow struct {
 	Harness       string     `json:"harness"`
 }
 
-// presenceWireChannel is the heartbeat member.
+// presenceWireChannel is the heartbeat member. The harness generation
+// fields (board.PresenceChannelIn; migration 000074) identify the
+// supervised child run this publisher is attached to: the board's
+// chain reconcile honors a session's row as liveness evidence only
+// while that generation is still the live channel generation and it
+// started before the claim was minted (presence_generation.go).
 type presenceWireChannel struct {
-	AgentdInstance    string `json:"agentdInstance"`
-	SessionsPublished int    `json:"sessionsPublished"`
+	AgentdInstance                 string `json:"agentdInstance"`
+	SessionsPublished              int    `json:"sessionsPublished"`
+	HarnessGeneration              string `json:"harnessGeneration,omitempty"`
+	HarnessGenerationUptimeSeconds *int64 `json:"harnessGenerationUptimeSeconds,omitempty"`
 }
 
 // presenceWireBody is one POST's payload.
@@ -183,6 +190,14 @@ func (s *platformPresenceSink) wireRows(rows []sessionstate.PresenceRow) []prese
 func (s *platformPresenceSink) post(ctx context.Context, rows []presenceWireRow, channel presenceWireChannel) error {
 	if rows != nil {
 		channel.AgentdInstance = s.instance
+	}
+	if id, startedAt, ok := presenceGeneration.snapshot(); ok {
+		age := int64(time.Since(startedAt).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		channel.HarnessGeneration = id
+		channel.HarnessGenerationUptimeSeconds = &age
 	}
 	saToken, err := s.resolveToken()
 	if err != nil {
