@@ -14,10 +14,10 @@ package board_test
 // The three issue-named behaviors, pinned here because each one's truth
 // lives in the real index row the sweep mints:
 //
-//  1. A spawned worker's claim resolves to a 3-word name — the raw-id +
-//     assignee_session_deprecated-flag shape reddens pre-fix (the read
-//     edge consults session_index; a claim whose session has no row
-//     renders raw + flagged — the #2420/#2446 symptom).
+//  1. A spawned worker's claim resolves to a 3-word name — pre-repair
+//     the read edge (which consults session_index) has no name for it
+//     and omits the assignee (the #2420/#2446 symptom; full session ids
+//     are never emitted).
 //  2. The Workers group lists the spawned workers — the sidebar is
 //     built from the session index; the pin asserts the repaired claim's
 //     session is LISTABLE (a live index row carrying the minted phrase —
@@ -86,6 +86,18 @@ func (r *sweepRegistrar) Adopt(ctx context.Context, workspaceID, sessionID strin
 		return ""
 	}
 	return phrase
+}
+
+// Observe is the read edges' update-only identity read: the existing
+// row's phrase, never a birth.
+func (r *sweepRegistrar) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	var phrase *string
+	if err := r.pool.QueryRow(ctx,
+		`SELECT short_id FROM session_index WHERE workspace_id=$1 AND session_id=$2`,
+		workspaceID, sessionID).Scan(&phrase); err != nil || phrase == nil {
+		return ""
+	}
+	return *phrase
 }
 
 func (r *sweepRegistrar) registeredCalls() []string {
@@ -203,8 +215,7 @@ func (s *BoardSuite) TestPin_IndexSweepRegistersUnindexedBoardClaims() {
 
 // TestPin_RegisteredClaimResolvesToThreeWordName — issue pin 1: a
 // spawned worker's claim resolves to a 3-word name on the read edge;
-// the raw-id + assignee_session_deprecated-flag shape is the pinned
-// pre-fix contrast (the born-red arm — pre-fix the flag never clears).
+// the omitted-assignee shape is the pinned pre-repair contrast.
 // Issue pin 2 rides the same truth: the repaired row is LISTABLE (the
 // registry pull's shape) — the Workers group lists the spawned workers
 // because the index now carries them.
@@ -212,15 +223,13 @@ func (s *BoardSuite) TestPin_RegisteredClaimResolvesToThreeWordName() {
 	ws, c, assignee := s.seedClaimedStory()
 	defer s.clearSessionIndex(ws)
 
-	// The pre-fix shape, pinned as the born-red arm: with no index row
-	// the read edge renders the RAW harness id + the deprecation flag.
+	// The pre-repair shape: with no index row the read edge has no
+	// phrase and OMITS the assignee (never the raw harness id).
 	t0, err := s.svc.GetTask(context.Background(), c.TaskID, "")
 	s.Require().NoError(err)
 	s.Require().NotNil(t0)
-	s.Require().Equal(assignee, t0.AssigneeSession,
-		"pre-state: the unregistered claim renders the raw harness id")
-	s.Require().True(t0.AssigneeSessionDeprecated,
-		"pre-state: the unregistered claim carries the deprecation flag (the #2420 symptom shape)")
+	s.Require().Empty(t0.AssigneeSession,
+		"pre-state: the unregistered claim's assignee is omitted, never raw")
 
 	reg := &sweepRegistrar{pool: s.pool}
 	recon := s.sweepReconWith(reg)
@@ -228,11 +237,9 @@ func (s *BoardSuite) TestPin_RegisteredClaimResolvesToThreeWordName() {
 	_, err = recon.Sweep(context.Background())
 	s.Require().NoError(err)
 
-	// Post-sweep: the claim resolves to the 3-word name — no flag.
+	// Post-sweep: the claim resolves to the 3-word name.
 	t := s.reloadTask(c.TaskID)
 	s.Require().NotEmpty(t.AssigneeSession, "the claim carries its assignee")
-	s.Require().False(t.AssigneeSessionDeprecated,
-		"a registered claim's read edge renders the phrase, never the deprecation flag")
 	s.Require().True(shortid.IsShortIDForm(t.AssigneeSession),
 		"the resolved assignee is the 3-word phrase, got %q", t.AssigneeSession)
 	s.Require().NotEqual(assignee, t.AssigneeSession,

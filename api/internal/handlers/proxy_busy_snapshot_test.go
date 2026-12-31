@@ -194,6 +194,18 @@ func newBusySnapHarness(t *testing.T, userID string, statuszHandler http.Handler
 	}
 }
 
+// registerBusyPhrases wires a session index that knows phrases for the
+// busyStatuszBody sessions (full session ids are retired: a row without
+// a phrase is omitted from the snapshot frame). Called before the
+// harness serves anything, so it is race-free.
+func registerBusyPhrases(hs *busySnapHarness) *mockSessionIndex {
+	si := newMockSessionIndex()
+	si.phrases[hs.ws+"/ses-busy"] = "phrase-busy"
+	si.phrases[hs.ws+"/ses-idle"] = "phrase-idle"
+	hs.handler.SetSessionIndex(si)
+	return si
+}
+
 func busyStatuszBody() string {
 	return `{"healthy":true,"sessions":[
 		{"id":"ses-busy","status":"busy"},
@@ -343,6 +355,7 @@ func TestStreamUserEvents_BusySnapshotOnConnect_RestoresBusy(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, busyStatuszBody())
 	}, nil)
+	registerBusyPhrases(hs)
 
 	// A stream with history: the busy flip happened before this client
 	// ever connected (subscribe-after-flip), so the broker has already
@@ -369,14 +382,14 @@ func TestStreamUserEvents_BusySnapshotOnConnect_RestoresBusy(t *testing.T) {
 	rows, cursor := snapshotRows(t, snap)
 	assert.Greater(t, cursor, float64(0), "snapshot must carry the broker cursor for delta ordering")
 
-	busyRow := rowBySession(rows, "ses-busy")
+	busyRow := rowBySession(rows, "phrase-busy")
 	require.NotNil(t, busyRow, "busy session row missing from snapshot")
 	derived, _ := busyRow["derived_busy"].(bool)
 	assert.True(t, derived, "ses-busy must carry derived_busy=true")
 	status, _ := busyRow["status"].(string)
 	assert.Equal(t, "busy", status)
 
-	idleRow := rowBySession(rows, "ses-idle")
+	idleRow := rowBySession(rows, "phrase-idle")
 	require.NotNil(t, idleRow, "idle session row missing from snapshot")
 	idleDerived, _ := idleRow["derived_busy"].(bool)
 	assert.False(t, idleDerived, "ses-idle must carry derived_busy=false")
@@ -415,6 +428,7 @@ func TestStreamUserEvents_BusySnapshotAfterReplayGap_Resync(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, busyStatuszBody())
 	}, nil)
+	registerBusyPhrases(hs)
 
 	// Overflow the 128-entry replay ring so Last-Event-ID: 3 is a gap.
 	for i := 0; i < 130; i++ {
@@ -433,7 +447,7 @@ func TestStreamUserEvents_BusySnapshotAfterReplayGap_Resync(t *testing.T) {
 
 	snap := findEvent(evts, "session.status.snapshot")
 	rows, _ := snapshotRows(t, snap)
-	busyRow := rowBySession(rows, "ses-busy")
+	busyRow := rowBySession(rows, "phrase-busy")
 	require.NotNil(t, busyRow, "busy row must be restored by the post-resync snapshot flight")
 	derived, _ := busyRow["derived_busy"].(bool)
 	assert.True(t, derived)
@@ -488,10 +502,10 @@ func TestStreamUserEvents_BusySnapshotFlight_DoesNotDuplicateDeltas(t *testing.T
 	assert.Equal(t, 1, snapCount, "exactly one snapshot frame for the connect flight")
 }
 
-// T1.5 — the #1821 piece-1 ID discipline on the new surface: snapshot
-// rows are keyed by the PHRASE with the harness id additive; a session
-// the index cannot resolve degrades to the harness id, flagged
-// deprecated (never worse).
+// T1.5 — the phrase-only ID discipline on the new surface (owner
+// decision 2026-12-31): snapshot rows are keyed by the PHRASE; the
+// additive harness id is dropped at the wire scrub; a session the index
+// cannot resolve is OMITTED (a raw harness id never reaches the wire).
 func TestStreamUserEvents_BusySnapshotRows_PhraseKeyed(t *testing.T) {
 	si := newMockSessionIndex()
 
@@ -515,15 +529,11 @@ func TestStreamUserEvents_BusySnapshotRows_PhraseKeyed(t *testing.T) {
 
 	known := rowBySession(rows, "phrase-one")
 	require.NotNil(t, known, "a resolved session must be keyed by its phrase")
-	internal, _ := known["internal_session_id"].(string)
-	assert.Equal(t, "ses-known", internal, "the harness id rides additively")
-	deprecated, _ := known["session_id_deprecated"].(string)
-	assert.Empty(t, deprecated, "a resolved row carries no degrade flag")
+	assert.NotContains(t, known, "internal_session_id", "the additive harness id is scrubbed at the wire")
+	assert.NotContains(t, known, "session_id_deprecated", "no deprecation flag rides the wire")
 
-	unknown := rowBySession(rows, "ses-unknown")
-	require.NotNil(t, unknown, "an unresolved session must keep its harness id (never worse)")
-	dep, _ := unknown["session_id_deprecated"].(bool)
-	assert.True(t, dep, "the degraded row must be flagged session_id_deprecated")
+	assert.Nil(t, rowBySession(rows, "ses-unknown"), "an unresolved session is omitted, never keyed by its harness id")
+	assert.Len(t, rows, 1, "only the phrase-resolved row rides the frame")
 }
 
 // Z7 (#1848 r4 — finding 3's backend half): IDLE rows must register
@@ -555,8 +565,7 @@ func TestStreamUserEvents_BusySnapshotIdleRows_PhraseKeyed(t *testing.T) {
 
 	idle := rowBySession(rows, "phrase-one")
 	require.NotNil(t, idle, "a resolved IDLE session must be keyed by its phrase (#1848 r3 finding 3)")
-	internal, _ := idle["internal_session_id"].(string)
-	assert.Equal(t, "ses-known", internal, "the harness id rides additively on idle rows too")
+	assert.NotContains(t, idle, "internal_session_id", "the additive harness id is scrubbed at the wire on idle rows too")
 	derived, _ := idle["derived_busy"].(bool)
 	assert.False(t, derived, "idle row carries derived_busy=false")
 	assert.Nil(t, rowBySession(rows, "ses-known"), "no harness-keyed duplicate row")

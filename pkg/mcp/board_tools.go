@@ -107,8 +107,8 @@ var boardReadTool = mcp.NewTool("board_read",
 		"project_id is omitted) with did-you-mean suggestions on zero-hit near-misses. health=true "+
 		"renders the board health snapshot instead. Story rows carry assignee_session / "+
 		"implementer_session as RESOLVABLE session refs (owner ruling 2026-10-29): the 3-word "+
-		"phrase when the session index knows the session, else the raw harness id (*_deprecated "+
-		"flagged) — both forms address the session surfaces for inspection. Story and epic rows "+
+		"phrase (absent while the platform has not registered the session yet) — it addresses "+
+		"the session surfaces for inspection. Story and epic rows "+
 		"also render the MODEL HIERARCHY (design 0077): `model` is the row's OWN stored override "+
 		"(absent when unset) and `resolvedModel` is the EFFECTIVE model with its SOURCE — "+
 		"story | epic | project | creator — so you can see which level drives a story's model "+

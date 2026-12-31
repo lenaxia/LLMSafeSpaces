@@ -1952,30 +1952,36 @@ func (s *Service) EnsureSession(ctx context.Context, userID, workspaceID, harnes
 	// converges). The harness type is the BOUND harness that served
 	// the create (owner ruling 2026-11-16: one harness per workspace,
 	// so the row can never disagree with the workspace's class).
-	// #1756 §1: the response's identifier IS the phrase; the harness
-	// id leaves default output (it degrades into
-	// DeprecatedSessionId only when the seam could not mint).
+	// The response's identifier IS the phrase; full session ids are
+	// retired from every output (owner decision 2026-12-31), so a create
+	// the registry could not register answers a 503 instead of a raw
+	// id (the harness session exists; the adopter converges its row and
+	// session_list shows it).
 	//
 	// ID1: the registry's Create, with the harness's create response as
 	// the existence evidence (the harness create came first, above).
-	shortID := ""
+	//
+	// No session index wired (the unit-fixture / index-less posture, like
+	// the nil-resolver edge): there is no phrase system, and the harness
+	// id is the only address.
+	shortID := sessionID
 	if s.sessionIndex != nil {
-		shortID, _ = s.sessionIndex.Create(ctx, workspaceID, sessionID, types.SessionBirth{
+		var regErr error
+		shortID, regErr = s.sessionIndex.Create(ctx, workspaceID, sessionID, types.SessionBirth{
 			Evidence: types.SessionEvidenceCreated,
 			Harness:  boundHarness,
 		})
+		if shortID == "" {
+			return nil, apierrors.NewServiceUnavailableError("session_registration_unavailable",
+				"the session was created but could not be registered with a phrase — retry, or find it in the session list shortly", regErr)
+		}
 	}
 	resp := &types.EnsureSessionResponse{
 		WorkspaceID:    workspaceID,
 		WorkspacePhase: "Active",
-		SessionID:      sessionID,
+		SessionID:      shortID,
 		Resumed:        resumed,
 		Harness:        boundHarness,
-	}
-	if shortID != "" {
-		resp.SessionID = shortID
-	} else {
-		resp.DeprecatedSessionID = sessionID
 	}
 	return resp, nil
 }
@@ -2226,7 +2232,47 @@ func (s *Service) ListWorkspaceSessions(ctx context.Context, userID, workspaceID
 		return nil, err
 	}
 	sessions = s.backfillContextUsed(ctx, workspaceID, sessions)
-	return sessions, nil
+	return s.phraseOnlySessions(ctx, workspaceID, sessions), nil
+}
+
+// phraseOnlySessions enforces the wire's phrase-only identity (full
+// session ids are retired, owner decision 2026-12-31): a row whose
+// phrase is not minted yet is OBSERVED through the registry (ID1's
+// update-only read fills an existing row's missing phrase) and is
+// dropped from the listing when it still has none; a parent link
+// without a phrase is cleared. A raw harness id never reaches the wire.
+func (s *Service) phraseOnlySessions(ctx context.Context, workspaceID string, sessions []types.SessionListItem) []types.SessionListItem {
+	// The list row's wire ID is the phrase once minted (the database
+	// layer swaps it in); an unminted row still carries its harness id
+	// there (ID == InternalID).
+	unminted := func(row types.SessionListItem) bool {
+		return row.ShortID == "" && row.InternalID != "" && row.ID == row.InternalID
+	}
+	phraseOf := map[string]string{}
+	for _, row := range sessions {
+		if !unminted(row) && row.InternalID != "" {
+			phraseOf[row.InternalID] = row.ID
+		}
+	}
+	out := sessions[:0]
+	for _, row := range sessions {
+		if unminted(row) {
+			phrase := s.sessionIndex.Observe(ctx, workspaceID, row.InternalID)
+			if phrase == "" {
+				continue
+			}
+			row.ShortID, row.ID = phrase, phrase
+			phraseOf[row.InternalID] = phrase
+		}
+		out = append(out, row)
+	}
+	for i := range out {
+		if out[i].InternalParentID == "" || out[i].ParentID != out[i].InternalParentID {
+			continue
+		}
+		out[i].ParentID = phraseOf[out[i].InternalParentID]
+	}
+	return out
 }
 
 // backfillContextUsed enriches sessions that have NULL context_used in

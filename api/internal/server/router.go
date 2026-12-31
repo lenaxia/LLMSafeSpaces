@@ -606,6 +606,11 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 	// one-release deprecation window).
 	idGroup.Use(workspaceRefMiddleware(services))
 	idGroup.Use(middleware.WorkspaceAccessMiddleware(services.GetWorkspace()))
+	// Full session ids are retired from every output (owner decision
+	// 2026-12-31): every JSON response under /workspaces/:id renders
+	// session ids as phrases (or omits them). A nil proxy handler
+	// observes nothing — harness ids are then omitted, never emitted.
+	idGroup.Use(middleware.SessionIDScrub(sessionPhraseObserver(proxyHandler)))
 
 	// sessionRefMiddleware is design 0066's edge resolution layer,
 	// backed by the database service (nil when absent — disabled).
@@ -634,7 +639,13 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 			activeSet := proxyHandler.GetAuthoritativeActiveSessions(c.Request.Context(), workspaceID)
 			active := make([]string, 0, len(activeSet))
 			for id := range activeSet {
-				active = append(active, id)
+				// Phrase-only output (full session ids are retired): the
+				// edge scrub cannot recognize a bare-string array as
+				// session ids, so the list renders phrases here; a
+				// session with no phrase yet is omitted.
+				if phrase := proxyHandler.Observe(c.Request.Context(), workspaceID, id); phrase != "" {
+					active = append(active, phrase)
+				}
 			}
 			c.JSON(http.StatusOK, types.ActiveSessionsResponse{
 				Active:    active,
@@ -1695,6 +1706,15 @@ func workspaceRefMiddleware(services interfaces.Services) gin.HandlerFunc {
 		return middleware.WorkspaceRefResolution(db)
 	}
 	return middleware.WorkspaceRefResolution(nil)
+}
+
+// sessionPhraseObserver adapts the proxy handler (nil-safe) to the
+// phrase-only scrub's resolver seam.
+func sessionPhraseObserver(proxyHandler *handlers.ProxyHandler) middleware.SessionPhraseObserver {
+	if proxyHandler == nil {
+		return nil
+	}
+	return proxyHandler
 }
 
 // sessionRefMiddleware builds design 0066's edge resolution layer

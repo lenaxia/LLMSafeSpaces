@@ -67,6 +67,10 @@ type fakeAgent struct {
 	// configProvidersJSON overrides the served /config/providers body
 	// (the vision-gate per-call resolution pin flips it mid-test).
 	configProvidersJSON string
+
+	// phraseStore, when set (withPhraseReplica), makes every session
+	// the fake births replica-known under its testPhrase.
+	phraseStore *sessionShortIDStore
 }
 
 func newFakeAgent() *fakeAgent {
@@ -92,6 +96,9 @@ func (f *fakeAgent) newSession(title string) string {
 	id := fmt.Sprintf("ses_%d", f.nextID)
 	f.titles[id] = title
 	f.models[id] = "p/text"
+	if f.phraseStore != nil {
+		f.phraseStore.put(testPhrase(id), id)
+	}
 	return id
 }
 

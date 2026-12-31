@@ -56,6 +56,9 @@ func resetShortIDWarmForTest(t *testing.T) {
 	shortIDPullMu.Lock()
 	shortIDLastPull = time.Time{}
 	shortIDPullMu.Unlock()
+	emitRegisterMu.Lock()
+	emitRegisterLast = map[string]time.Time{}
+	emitRegisterMu.Unlock()
 }
 
 // stopShortIDWarmForTest cancels the singleton worker and joins it.

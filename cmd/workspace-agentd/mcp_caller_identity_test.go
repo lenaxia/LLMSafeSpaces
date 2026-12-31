@@ -240,9 +240,10 @@ func TestMCPHandler_CallerHeader_SendMessageDelivers(t *testing.T) {
 	caller := f.newSession("pi-shaped caller")
 	target := f.newSession("recipient")
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, caller, target)
 
 	result := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "hello from the seam"}, caller)
+		map[string]any{"session_id": testPhrase(target), "message": "hello from the seam"}, caller)
 
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr, "send_message must deliver from a header-carrying connection (was: 'no origin')")
@@ -250,12 +251,12 @@ func TestMCPHandler_CallerHeader_SendMessageDelivers(t *testing.T) {
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
 	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &out), "block: %s", blocks[0])
-	assert.Equal(t, caller, out["origin"], "the return address is the header-derived caller")
+	assert.Equal(t, testPhrase(caller), out["origin"], "the return address is the header-derived caller's phrase")
 	assert.Equal(t, "injected", out["origin_mode"])
 
 	f.awaitMsgDone(t, target, 1)
 	delivered := fmt.Sprint(f.sentFor(target))
-	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`, "the sentinel carries the caller's return address")
+	assert.Contains(t, delivered, `"fromSession":"`+testPhrase(caller)+`"`, "the sentinel carries the caller's return address (its phrase)")
 	assert.Contains(t, delivered, `"mode":"injected"`)
 	assert.Contains(t, delivered, "hello from the seam")
 }
@@ -273,9 +274,10 @@ func TestMCPHandler_CallerHeader_SubscribeSessionArmsAndLists(t *testing.T) {
 	target := f.newSession("watched worker")
 	withAgentServer(t, f.handler(t))
 	withSubscriptionNotifier(t)
+	withPhrases(t, caller, target)
 
 	sub := callMCPEnvelopeWithHeader(t, mcpTestPassword, "subscribe_session",
-		map[string]any{"session_id": target}, caller)
+		map[string]any{"session_id": testPhrase(target)}, caller)
 	isErr, _ := sub["isError"].(bool)
 	require.False(t, isErr, "subscribe must arm from a header-carrying connection (was: 'no caller identity')")
 	var subOut map[string]any
@@ -283,7 +285,7 @@ func TestMCPHandler_CallerHeader_SubscribeSessionArmsAndLists(t *testing.T) {
 	require.NotEmpty(t, blocks)
 	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &subOut), "block: %s", blocks[0])
 	assert.Equal(t, "subscribed", subOut["status"])
-	assert.Equal(t, target, subOut["session_id"])
+	assert.Equal(t, testPhrase(target), subOut["session_id"])
 
 	// The edge lists under the SAME header-derived identity (no
 	// session_id argument: the caller's own outbound edges).
@@ -302,7 +304,7 @@ func TestMCPHandler_CallerHeader_SubscribeSessionArmsAndLists(t *testing.T) {
 	require.NotEmpty(t, lblocks)
 	require.NoError(t, json.Unmarshal([]byte(lblocks[0]), &listOut), "block: %s", lblocks[0])
 	require.Equal(t, 1, listOut.Count, "the watch edge must be listed")
-	require.Equal(t, target, listOut.Subscriptions[0].SessionID)
+	require.Equal(t, testPhrase(target), listOut.Subscriptions[0].SessionID)
 	assert.Equal(t, []string{"idle", "error"}, listOut.Subscriptions[0].Events)
 }
 
@@ -322,25 +324,26 @@ func TestMCPHandler_NoHeader_OpencodePathByteIdentical(t *testing.T) {
 	caller := f.newSession("opencode caller via plugin")
 	target := f.newSession("opencode recipient")
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, caller, target)
 
 	// The plugin's stamp sits in the args, no header: byte-identical
 	// attribution.
 	result := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "via the plugin", "lsp_injected_session": caller}, "")
+		map[string]any{"session_id": testPhrase(target), "message": "via the plugin", "lsp_injected_session": caller}, "")
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr)
 	var out map[string]any
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
 	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &out))
-	assert.Equal(t, caller, out["origin"])
+	assert.Equal(t, testPhrase(caller), out["origin"])
 	assert.Equal(t, "injected", out["origin_mode"])
 	f.awaitMsgDone(t, target, 1)
-	assert.Contains(t, fmt.Sprint(f.sentFor(target)), `"fromSession":"`+caller+`"`)
+	assert.Contains(t, fmt.Sprint(f.sentFor(target)), `"fromSession":"`+testPhrase(caller)+`"`)
 
 	// No stamp, no header: the #1849 refusal, unchanged.
 	refused := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "nowhere to return"}, "")
+		map[string]any{"session_id": testPhrase(target), "message": "nowhere to return"}, "")
 	isErr, _ = refused["isError"].(bool)
 	require.True(t, isErr, "no identity at all must still refuse delivery")
 	errBlocks := envelopeTextBlocks(t, refused)

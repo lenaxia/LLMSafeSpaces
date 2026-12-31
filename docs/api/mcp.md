@@ -99,6 +99,8 @@ The server advertises 44 tools, all workspace-centric — the sandbox layer is h
 | `session_message` | `workspace_id`, `session_id`, `message` | Send a message and get the response (blocks until the agent replies). Optional `files` (array of upload paths) appends the v1 attachment manifest to the prompt — same semantics as the REST `/prompt` route. |
 | `session_history` | `workspace_id`, `session_id` | Get the message history of a session (contract shape: `id`/`type`/`parts`) |
 
+`session_id` is the session's 3-word phrase (for example `amber-falcon-glides`, the `id` of `GET /workspaces/:id/sessions`) or an unambiguous title. Full harness ids (`ses_…`, pi's 32-hex ids) and the old hashed short ids (`oc-…`) are no longer accepted: the tools and the REST routes refuse them with `session_id_format_retired` (HTTP 400). No response carries a harness id.
+
 `session_message` sends the prompt via `POST .../sessions/:id/prompt`, then subscribes to the workspace event stream (`GET .../session-events`) until the session goes idle. If the agent asks a question during the turn, the tool returns a structured `{"type":"question","request":{...}}` result instead of blocking; permission requests are auto-approved (`always`) in headless mode.
 
 ### File uploads
@@ -453,11 +455,11 @@ credential_create(
   → { "id": "cred_...", ... }
 
 session_create(workspace_id="ws_abc123")
-  → { "sessionId": "ses_xyz", ... }
+  → { "sessionId": "amber-falcon-glides", ... }
 
 session_message(
   workspace_id="ws_abc123",
-  session_id="ses_xyz",
+  session_id="amber-falcon-glides",
   message="Write a Python function that returns the nth Fibonacci number."
 )
   → "Here's a Python function ..."

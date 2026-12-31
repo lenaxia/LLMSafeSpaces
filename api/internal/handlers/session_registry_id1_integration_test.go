@@ -180,10 +180,10 @@ func TestIntegrationID1_ObserversNeverBirthARow(t *testing.T) {
 			require.True(t, errors.As(err, &apiErr), "%s %s: a typed API error, got %v", name, id, err)
 			assert.Equal(t, http.StatusNotFound, apiErr.StatusCode(), "%s %s", name, id)
 		}
-		// The busy snapshot: the row degrades flagged, never minted.
+		// The busy snapshot: the row is omitted (no phrase, never a raw
+		// id on the wire), never minted.
 		rows := e.proxy.statuszSnapshotRows(ctx, e.ws, []statuszSessionRow{{ID: id, Status: "busy"}})
-		require.Len(t, rows, 1)
-		assert.True(t, rows[0].SessionIDDeprecated, "busy snapshot %s: degraded, not minted", id)
+		assert.Empty(t, rows, "busy snapshot %s: omitted, not minted", id)
 		// The usagestream: a context-usage frame, the phrase translation,
 		// the SESSION_UPDATED bridge (with a parent), and a message record.
 		bridge.ContextUsed(e.ws, id, 4096)

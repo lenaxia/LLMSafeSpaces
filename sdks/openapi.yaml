@@ -6273,7 +6273,7 @@ paths:
       parameters:
         - name: sessionId
           in: query
-          description: Optional — restrict to one session's outbound edges (its 3-word phrase or raw id); omitted = the user-level view
+          description: Optional — restrict to one session's outbound edges (its 3-word phrase; full/hashed ids are refused with session_id_format_retired); omitted = the user-level view
           schema:
             type: string
       responses:
@@ -10767,7 +10767,10 @@ components:
       name: sessionId
       in: path
       required: true
-      description: Session ID
+      description: >
+        The session's 3-word phrase (case-insensitive) or an unambiguous
+        title. Full harness ids and hashed short ids are refused with 400
+        session_id_format_retired.
       schema:
         type: string
     SecretId:
@@ -11803,15 +11806,11 @@ components:
           type: string
           description: >
             THE session identifier (#1756): the minted 3-word phrase.
-            When the registration seam is momentarily unavailable the
-            response degrades to the harness id in deprecatedSessionId.
+            Full session ids are never returned — when the session could
+            not be registered the route answers 503
+            session_registration_unavailable.
         resumed:
           type: boolean
-        deprecatedSessionId:
-          type: string
-          description: >
-            Carries the harness full id ONLY in the degraded window
-            (phrase could not be minted); address sessions by phrase.
         harness:
           type: string
           enum: [opencode, pi]
@@ -14893,14 +14892,12 @@ components:
           type: string
           description: |
             The live claim's holder — a RESOLVABLE session ref (owner
-            ruling 2026-10-29): the #1756 3-word phrase when the session
-            index knows the session, else the raw harness id. Both forms
-            address every session-bearing surface (chat route, REST
-            /workspaces/:id/sessions/:sessionId, session_read /
-            session_metadata) — pass it through to inspect the worker.
-        assignee_session_deprecated:
-          type: boolean
-          description: Set when assignee_session could not be resolved to the phrase (#1922 cold window — the value is the raw harness id, still resolvable)
+            ruling 2026-10-29): the #1756 3-word phrase. Absent while
+            the platform has not registered the session (full session
+            ids are never emitted). It addresses every session-bearing
+            surface (chat route, REST /workspaces/:id/sessions/:sessionId,
+            session_read / session_metadata) — pass it through to inspect
+            the worker.
         assignee_busy:
           type: boolean
           description: |
@@ -14952,9 +14949,6 @@ components:
             2026-10-29 owner ruling; a resolvable session ref exactly
             like assignee_session. Empty before the first forward exit
             and on every new episode.
-        implementer_session_deprecated:
-          type: boolean
-          description: Set when implementer_session could not be resolved to the phrase (#1922 cold window — the value is the raw harness id, still resolvable)
         claim_token:
           type: string
           format: uuid

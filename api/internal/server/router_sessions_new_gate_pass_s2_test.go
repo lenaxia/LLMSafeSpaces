@@ -97,6 +97,20 @@ func (g *gateCapIndex) passes() int {
 }
 
 func (g *gateCapIndex) Register(_ context.Context, _, _, _ string) string { return "" }
+
+// Observe is the registry's update-only phrase read — the route edge's
+// phrase-only scrub (SessionIDScrub) calls it for every harness id a
+// response carries; the embedded nil interface would panic it.
+func (g *gateCapIndex) Observe(_ context.Context, _, id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, r := range g.rows {
+		if r.InternalID == id && !g.deleted[id] {
+			return r.ShortID
+		}
+	}
+	return ""
+}
 func (g *gateCapIndex) RebuildMessageCount(_ context.Context, _, _ string, _ int) error {
 	return nil
 }
@@ -141,7 +155,7 @@ func gateCapFixture(t *testing.T, wsID string, idx *gateCapIndex, live map[strin
 		Return(&types.WorkspaceMetadata{ID: wsID, UserID: "test-user"}, nil).Maybe()
 	ws.On("CheckOwnership", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	ws.On("EnsureSession", mock.Anything, "test-user", wsID, mock.Anything).
-		Return(&types.EnsureSessionResponse{WorkspaceID: wsID, WorkspacePhase: "Active", SessionID: "ses_new"}, nil).Maybe()
+		Return(&types.EnsureSessionResponse{WorkspaceID: wsID, WorkspacePhase: "Active", SessionID: "amber-new-session"}, nil).Maybe()
 	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
 		c.Set("userID", "test-user")
 		c.Next()
@@ -193,6 +207,7 @@ func TestSessionsNew_S2_GhostFilledCap_GatePassFreesIt(t *testing.T) {
 	rec := sessionsNewPost(t, router, wsID)
 
 	require.Equal(t, http.StatusOK, rec.Code, "a ghost-filled cap must not refuse after the gate's pass: %s", rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"sessionId":"amber-new-session"`, "the created session is answered by its phrase")
 	ws.AssertCalled(t, "EnsureSession", mock.Anything, "test-user", wsID, mock.Anything)
 	assert.True(t, idx.deleted["ses_ghost1"] && idx.deleted["ses_ghost2"], "the gate's pass reaped both ghosts")
 	assert.False(t, idx.deleted["ses_live1"] || idx.deleted["ses_live2"], "live rows are never reaped")

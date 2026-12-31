@@ -692,6 +692,44 @@ func TestBoardREST_ListScoping(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }
 
+// TestBoardREST_RetiredSessionIDFormsAnswerTyped400: full session ids
+// (opencode ses_…, pi's dashless UUID) and #1745 hash short ids are
+// retired inputs (owner decision 2026-12-31) — subscribe and the
+// session-scoped list answer the typed 400 session_id_format_retired
+// before any subscriber consult or store write, never echoing the value.
+func TestBoardREST_RetiredSessionIDFormsAnswerTyped400(t *testing.T) {
+	for _, ref := range []string{"ses_ed9183a46ffeRiNw2PddpL5dAA", "0123456789abcdef0123456789abcdef", "oc-ab12cd34"} {
+		t.Run(ref, func(t *testing.T) {
+			r, subs, _, _ := newSubscriptionTestRig(t)
+			check := func(body string) {
+				t.Helper()
+				var got struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &got), body)
+				assert.Equal(t, "session_id_format_retired", got.Code)
+				assert.Contains(t, got.Error, "phrase")
+				assert.NotContains(t, body, ref, "the retired value is never echoed")
+			}
+
+			w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
+				`{"entity":"task","entityId":"tsk-amber-falcon-glides","sessionId":"`+ref+`"}`)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			check(w.Body.String())
+
+			w = doBoardREST(t, r, http.MethodGet, "/api/v1/me/board/subscriptions?sessionId="+ref, "")
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			check(w.Body.String())
+
+			subs.mu.Lock()
+			defer subs.mu.Unlock()
+			assert.Zero(t, subs.calls["subscribe"], "no store write for a retired subscriber id")
+			assert.Empty(t, subs.rows)
+		})
+	}
+}
+
 // TestBoardREST_SubscriptionsUnwired: the unwired-store posture —
 // construction and route registration move together in app.go; a nil
 // store answers 503 loudly on every arm (never a silent empty).

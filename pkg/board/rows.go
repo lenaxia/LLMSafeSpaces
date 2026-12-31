@@ -199,13 +199,6 @@ type Task struct {
 	FailureCount      int        `json:"failure_count"`
 	LastFailureAt     *time.Time `json:"last_failure_at,omitempty"`
 	AssigneeSession   string     `json:"assignee_session,omitempty"`
-	// AssigneeSessionDeprecated marks a read whose assignee could not be
-	// resolved to the #1756 phrase (#1922): the value above is the raw
-	// harness id (the design-0066 cold window — the registration seam has
-	// not observed the session yet), flagged per the #1817/#1821 SSE
-	// precedent. Set at the read edge ONLY; the stored row stays
-	// canonical (bounce/reconciler/messenger consumers keep raw).
-	AssigneeSessionDeprecated bool `json:"assignee_session_deprecated,omitempty"`
 	// AssigneeBusy (derived, read-edge only — RC-C S2 badge honesty):
 	// the assignee session is MID-TURN right now (the harness's
 	// derived-busy truth: streaming or an in-flight tool call) AND the
@@ -251,10 +244,7 @@ type Task struct {
 	// #1922 read-edge phrase translation resolves it exactly like
 	// assignee_session. Write paths keep it internal addressing.
 	ImplementerSession string `json:"implementer_session,omitempty"`
-	// ImplementerSessionDeprecated: the cold-window degrade flag for
-	// the field above — see AssigneeSessionDeprecated (#1922).
-	ImplementerSessionDeprecated bool   `json:"implementer_session_deprecated,omitempty"`
-	ClaimToken                   string `json:"claim_token,omitempty"`
+	ClaimToken         string `json:"claim_token,omitempty"`
 	// ClaimPersona is the live claim's persona provenance (#1941 mint,
 	// made durable by #1946): the configured persona name whose mint
 	// holds the row. Empty on every ordinary claim (worker grant,
@@ -438,15 +428,12 @@ type SearchResult struct {
 
 // HealthLease is one in-flight claim on the health panel (§4.8).
 type HealthLease struct {
-	TaskID          string `json:"task_id"`
-	ShortID         string `json:"short_id"`
-	Title           string `json:"title"`
-	ProjectID       string `json:"project_id"`
-	AssigneeSession string `json:"assignee_session,omitempty"`
-	// AssigneeSessionDeprecated: the cold-window degrade flag — see
-	// Task.AssigneeSessionDeprecated (#1922).
-	AssigneeSessionDeprecated bool      `json:"assignee_session_deprecated,omitempty"`
-	LeaseExpiresAt            time.Time `json:"lease_expires_at"`
+	TaskID          string    `json:"task_id"`
+	ShortID         string    `json:"short_id"`
+	Title           string    `json:"title"`
+	ProjectID       string    `json:"project_id"`
+	AssigneeSession string    `json:"assignee_session,omitempty"`
+	LeaseExpiresAt  time.Time `json:"lease_expires_at"`
 }
 
 // HealthTaskCooldown is one throttled task's cooldown (§4.4 throttle path).

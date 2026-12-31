@@ -129,8 +129,10 @@ func listingCountRouter(t *testing.T, spy *listingCountSpyAdapter, list []types.
 
 func listingCountList() []types.SessionListItem {
 	return []types.SessionListItem{
-		{ID: "ses_drift", InternalID: "ses_drift", Title: "Drift", MessageCount: 0},
-		{ID: "ses_other", InternalID: "ses_other", Title: "Other", MessageCount: 2},
+		// Production row shape: the wire id IS the phrase, the harness
+		// key rides InternalID (json:"-") — full session ids never leave.
+		{ID: "drift-amber-falcon", ShortID: "drift-amber-falcon", InternalID: "ses_drift", Title: "Drift", MessageCount: 0},
+		{ID: "other-linen-orchard", ShortID: "other-linen-orchard", InternalID: "ses_other", Title: "Other", MessageCount: 2},
 	}
 }
 
@@ -164,16 +166,17 @@ func TestRouterSessionList_SchedulesHarnessCountWalkForDriftRow(t *testing.T) {
 	found := false
 	for _, row := range body {
 		switch row.ID {
-		case "ses_drift":
+		case "drift-amber-falcon":
 			found = true
 			assert.Equal(t, 0, row.MessageCount,
 				"the wire serves the index value this pass — the walk runs detached from the request")
-		case "ses_other":
+		case "other-linen-orchard":
 			assert.Equal(t, 2, row.MessageCount,
 				"non-drift rows serve their index values unchanged")
 		}
 	}
 	assert.True(t, found, "the drift row is in the response")
+	assert.NotContains(t, rec.Body.String(), "ses_drift", "the harness id never reaches the wire")
 
 	idx.mu.Lock()
 	rebuilt := idx.rebuilt["ws-1/ses_drift"]
@@ -211,7 +214,7 @@ func TestRouterSessionList_WalkErrorServesIndexValue(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	found := false
 	for _, row := range body {
-		if row.ID == "ses_drift" {
+		if row.ID == "drift-amber-falcon" {
 			found = true
 			assert.Equal(t, 0, row.MessageCount,
 				"the failed walk serves the index value on the wire — never worse than the pre-fix listing")

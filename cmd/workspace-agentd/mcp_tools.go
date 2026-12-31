@@ -71,7 +71,6 @@ func mcpRenameSession(ctx context.Context, password, sessionID, title string) (s
 	}
 	// Design 0066: the ref resolves first (short id / alias accepted;
 	// legacy ids pass through byte-identical).
-	origRef := sessionID
 	resolved, rerr := resolveSessionRef(ctx, password, sessionID)
 	if rerr != nil {
 		return "", rerr
@@ -94,19 +93,12 @@ func mcpRenameSession(ctx context.Context, password, sessionID, title string) (s
 		}
 		return "", fmt.Errorf("failed to rename session: %w", err)
 	}
-	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
-		"status":     "renamed",
-		"session_id": id,
-		"title":      title,
+		"status": "renamed",
+		"title":  title,
 	}
-	if idDegraded {
-		res["session_id_deprecated"] = "true"
-	}
-	// #1756 §2: the deprecation note rides ONLY deprecated-form
-	// inputs — never an empty-string field on clean refs (r3 f4).
-	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res["deprecation"] = note
+	if id := emitSessionID(sessionID); id != "" {
+		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil
@@ -610,19 +602,20 @@ func mcpCreateSession(ctx context.Context, password, prompt, title string, subsc
 		}
 	}()
 
-	// #1756 §1: the tool's identifier output IS the phrase; the
-	// harness id never emits (degraded window: the seam timed out, the
-	// phrase arrives via the replica's next pull — emit the harness id
-	// with the deprecation clause).
+	// The tool's identifier output IS the phrase; the harness id never
+	// emits. When the platform could not register the session (the seam
+	// timed out) the id is omitted and the result says how to find it.
 	result := map[string]any{
 		"status":        "created",
-		"session_id":    sessionID,
 		"prompt_status": "delivering_in_background",
+	}
+	if shortID == "" {
+		shortID = emitSessionID(sessionID)
 	}
 	if shortID != "" {
 		result["session_id"] = shortID
 	} else {
-		result["deprecation"] = "session registered without a phrase (platform unavailable); address it by phrase after the replica converges — re-list with session_list"
+		result["detail"] = "the session was created but the platform has not given it a phrase yet; find it with session_list shortly"
 	}
 	if subscribe {
 		result["subscribed"] = subscribed
@@ -718,7 +711,6 @@ func mcpSessionArchive(ctx context.Context, password, sessionID string, archived
 	// Design 0066: resolve the ref (short id / alias) to the canonical
 	// harness id BEFORE the platform call — the platform's index keys
 	// on the canonical id.
-	origRef := sessionID
 	resolved, rerr := resolveSessionRef(ctx, password, sessionID)
 	if rerr != nil {
 		return "", rerr
@@ -756,19 +748,12 @@ func mcpSessionArchive(ctx context.Context, password, sessionID string, archived
 	if !archived {
 		status = "unarchived"
 	}
-	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
 		"status":              status,
-		"session_id":          id,
 		"archived_visibility": visibility,
 	}
-	if idDegraded {
-		res["session_id_deprecated"] = "true"
-	}
-	// #1756 §2: the deprecation note rides ONLY deprecated-form
-	// inputs — never an empty-string field on clean refs (r3 f4).
-	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res["deprecation"] = note
+	if id := emitSessionID(sessionID); id != "" {
+		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil
@@ -787,7 +772,6 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 	}
 	// Design 0066: resolve the ref first; the self-guard and the
 	// platform delete then operate on the canonical harness id.
-	origRef := sessionID
 	resolved, rerr := resolveSessionRef(ctx, password, sessionID)
 	if rerr != nil {
 		return "", rerr
@@ -823,18 +807,11 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 	// tsk-rainy-gondola-exhales: release the deleted session's snapshot
 	// data (the one session-delete hook; debounced, snapshot-only).
 	notifyOpencodeSessionDeleted()
-	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
-		"status":     "deleted",
-		"session_id": id,
+		"status": "deleted",
 	}
-	if idDegraded {
-		res["session_id_deprecated"] = "true"
-	}
-	// #1756 §2: the deprecation note rides ONLY deprecated-form
-	// inputs — never an empty-string field on clean refs (r3 f4).
-	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res["deprecation"] = note
+	if id := emitSessionID(sessionID); id != "" {
+		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil
@@ -1465,10 +1442,9 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		return includeArchived || !freshArchivedSet[s.ID]
 	}
 	type sessionMeta struct {
-		ID string `json:"session_id"`
-		// #1756 §1 parity with session_list rows: the harness id
-		// ships FLAGGED when the replica is cold, never silent.
-		IDDeprecated  bool    `json:"id_deprecated,omitempty"`
+		// The session's phrase; omitted when the session has no phrase
+		// yet (a raw harness id is never emitted).
+		ID            string  `json:"session_id,omitempty"`
 		Title         string  `json:"title"`
 		Agent         string  `json:"agent,omitempty"`
 		Model         string  `json:"model,omitempty"`
@@ -1489,12 +1465,10 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		if !match(s) {
 			continue
 		}
-		mID, mIDDegraded := emitIDFields(s.ID)
 		m := sessionMeta{
-			ID:           mID,
-			IDDeprecated: mIDDegraded,
-			Title:        s.Title,
-			Agent:        s.Agent,
+			ID:    emitSessionID(s.ID),
+			Title: s.Title,
+			Agent: s.Agent,
 			// The lane-6 table (session_status_vocab.go): the ONE
 			// raw-status busy vocabulary — statusz's floor and the
 			// presence row answer the same (D9: error/compacting are
@@ -1586,7 +1560,6 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 // run-at-boundary, idle → synchronous) are compactSession's.
 func mcpCompact(ctx context.Context, password, sessionID, model string) (string, error) {
 	client := seamClientWithPassword(password)
-	origRef := sessionID
 
 	if sessionID == "" {
 		resolved, err := resolveSingleBusySession(ctx, client)
@@ -1594,7 +1567,6 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 			return "", err
 		}
 		sessionID = resolved
-		origRef = "" // defaulted target — no caller ref to deprecate
 	} else {
 		// Design 0066: an explicit target is an ADDRESS — resolve it
 		// (short id / unambiguous alias; legacy byte-identical).
@@ -1617,19 +1589,14 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 		return "", fmt.Errorf("compaction failed: %w", err)
 	}
 
-	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
-		"status":     status,
-		"session_id": id,
+		"status": status,
+	}
+	if id := emitSessionID(sessionID); id != "" {
+		res["session_id"] = id
 	}
 	if status == "scheduled" {
 		res["detail"] = "session is busy (likely your current turn); compaction runs when the current turn ends"
-	}
-	if idDegraded {
-		res["session_id_deprecated"] = "true"
-	}
-	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res["deprecation"] = note
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil
@@ -1877,9 +1844,14 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 	// accept short ids and unambiguous aliases; legacy ids pass
 	// through byte-identical (the #1530 recovery above stays on the
 	// raw id, which resolution then confirms or leaves alone).
-	sendOrigRef := sessionID // pre-resolution target, for the §2 note
 	for _, pair := range []struct{ name, ref string }{{"session_id", sessionID}, {"origin", origin}} {
-		resolved, rerr := resolveSessionRef(ctx, password, pair.ref)
+		resolve := resolveSessionRef
+		if pair.name == "origin" {
+			// The injected origin is the harness's own attestation
+			// (internal plumbing), never caller-typed.
+			resolve = resolveInternalSessionRef
+		}
+		resolved, rerr := resolve(ctx, password, pair.ref)
 		if rerr != nil {
 			return "", fmt.Errorf("%s: %w", pair.name, rerr)
 		}
@@ -1960,7 +1932,7 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		// clause.
 		embeddedCanonical := embeddedOrigin
 		if embeddedOrigin != origin {
-			if embeddedResolved, rerr := resolveSessionRef(ctx, password, embeddedOrigin); rerr == nil {
+			if embeddedResolved, rerr := resolveInternalSessionRef(ctx, password, embeddedOrigin); rerr == nil {
 				embeddedCanonical = embeddedResolved
 			}
 		}
@@ -2009,31 +1981,21 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		}
 	}()
 
-	// #1756 §1: origin is a canonical harness id post-resolution —
-	// emit the phrase when the replica knows it, flagged when cold
-	// (parity with session_id; found by the pre-push adversarial
-	// verify — the raw id was the last unflagged full-id leak).
-	originID, originDegraded := emitIDFields(origin)
+	// Both session ids are canonical harness ids post-resolution: they
+	// render as phrases (registered at this point when the replica is
+	// cold) and are omitted when no phrase exists — never raw.
 	result := map[string]string{
 		"status":      status,
-		"session_id":  emitID(sessionID),
-		"origin":      originID,
 		"origin_mode": mode,
+	}
+	if id := emitSessionID(sessionID); id != "" {
+		result["session_id"] = id
+	}
+	if id := emitSessionID(origin); id != "" {
+		result["origin"] = id
 	}
 	if len(warnParts) > 0 {
 		result["warning"] = strings.Join(warnParts, " ")
-	}
-	// #1756 §1/§2 parity with rename/archive/delete/abort: the id is
-	// the phrase (flagged when the replica is cold) and a deprecated
-	// input form gets the notice.
-	if _, degraded := emitIDFields(sessionID); degraded {
-		result["session_id_deprecated"] = "true"
-	}
-	if originDegraded {
-		result["origin_deprecated"] = "true"
-	}
-	if note := strings.TrimSpace(deprecationNote(sendOrigRef)); note != "" {
-		result["deprecation"] = note
 	}
 	out, _ := json.Marshal(result)
 	return string(out), nil
@@ -2094,7 +2056,7 @@ func resolveSubscriptionCaller(ctx context.Context, password, injectedSession st
 	if self == "" {
 		return "", fmt.Errorf("no caller identity: the platform could not inject your session ID — the workspace's opencode plugin is absent or outdated (degraded pod). Nothing was subscribed; report the missing plugin to the platform")
 	}
-	resolved, err := resolveSessionRef(ctx, password, self)
+	resolved, err := resolveInternalSessionRef(ctx, password, self)
 	if err != nil {
 		return "", fmt.Errorf("caller identity: %w", err)
 	}
@@ -2244,19 +2206,13 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 	if row == nil {
 		return "", fmt.Errorf("subscription registry unavailable — nothing was subscribed")
 	}
-	// #1756 §1: the identifier output IS the phrase (flagged when the
-	// replica is cold); a deprecated input form gets the notice.
-	id, degraded := emitIDFields(target)
+	// The identifier output IS the phrase (omitted when none exists).
 	result := map[string]any{
-		"status":     "subscribed",
-		"session_id": id,
-		"events":     row.Events,
+		"status": "subscribed",
+		"events": row.Events,
 	}
-	if degraded {
-		result["session_id_deprecated"] = "true"
-	}
-	if note := strings.TrimSpace(deprecationNote(targetRef)); note != "" {
-		result["deprecation"] = note
+	if id := emitSessionID(target); id != "" {
+		result["session_id"] = id
 	}
 	out, _ := json.Marshal(result)
 	return string(out), nil
@@ -2283,17 +2239,12 @@ func mcpUnsubscribeSession(ctx context.Context, password, targetRef, injectedSes
 	if !currentSessionNotifier().Unsubscribe(target, caller) {
 		status = "not_subscribed"
 	}
-	// #1756 §1 parity with subscribe.
-	id, degraded := emitIDFields(target)
+	// Parity with subscribe: the phrase, omitted when none exists.
 	result := map[string]any{
-		"status":     status,
-		"session_id": id,
+		"status": status,
 	}
-	if degraded {
-		result["session_id_deprecated"] = "true"
-	}
-	if note := strings.TrimSpace(deprecationNote(targetRef)); note != "" {
-		result["deprecation"] = note
+	if id := emitSessionID(target); id != "" {
+		result["session_id"] = id
 	}
 	out, _ := json.Marshal(result)
 	return string(out), nil
@@ -2321,14 +2272,14 @@ func mcpListSubscriptions(ctx context.Context, password, targetRef, injectedSess
 	}
 	rows := subscriptionRowsFor(owner)
 	type subRow struct {
-		SessionID string   `json:"session_id"`
+		SessionID string   `json:"session_id,omitempty"`
 		Events    []string `json:"events"`
 		CreatedAt string   `json:"created_at"`
 	}
 	outRows := make([]subRow, 0, len(rows))
 	for _, row := range rows {
 		outRows = append(outRows, subRow{
-			SessionID: emitID(row.Broadcaster),
+			SessionID: emitSessionID(row.Broadcaster),
 			Events:    row.Events,
 			CreatedAt: row.CreatedAt.UTC().Format(time.RFC3339),
 		})
@@ -2423,7 +2374,7 @@ func subscribeCallerToCreatedSession(ctx context.Context, password string, clien
 	if self == "" {
 		return false, "subscribe requested but no caller identity: the platform could not inject your session ID (degraded pod) — the session was created; subscribe explicitly with subscribe_session once the plugin is back"
 	}
-	caller, err := resolveSessionRef(ctx, password, self)
+	caller, err := resolveInternalSessionRef(ctx, password, self)
 	if err != nil {
 		return false, fmt.Sprintf("subscribe skipped: caller identity did not resolve: %v", err)
 	}
@@ -2458,7 +2409,6 @@ func mcpAbortSession(ctx context.Context, password, sessionID string) (string, e
 	}
 	// Design 0066: resolve the ref first (abort is destructive — an
 	// ambiguous alias REFUSES here, never guesses).
-	origRef := sessionID
 	resolved, rerr := resolveSessionRef(ctx, password, sessionID)
 	if rerr != nil {
 		return "", rerr
@@ -2474,18 +2424,11 @@ func mcpAbortSession(ctx context.Context, password, sessionID string) (string, e
 		}
 		return "", fmt.Errorf("failed to abort session: %w", err)
 	}
-	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
-		"status":     "aborted",
-		"session_id": id,
+		"status": "aborted",
 	}
-	if idDegraded {
-		res["session_id_deprecated"] = "true"
-	}
-	// #1756 §2: the deprecation note rides ONLY deprecated-form
-	// inputs — never an empty-string field on clean refs (r3 f4).
-	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res["deprecation"] = note
+	if id := emitSessionID(sessionID); id != "" {
+		res["session_id"] = id
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil

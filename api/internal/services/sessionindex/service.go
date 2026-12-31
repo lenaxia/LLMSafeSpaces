@@ -294,6 +294,29 @@ func (s *Service) Observe(ctx context.Context, workspaceID, sessionID string) st
 	return shortID
 }
 
+// KnownShortID is Observe WITHOUT the adopter side effect: the phrase of
+// an existing row (filling a NULL one in place), "" for anything else —
+// an unknown id is NOT queued. The phrase-only output scrub uses it for
+// values whose session-ness is uncertain (a generic "id" holding a
+// dashless UUID may be any entity's id), so a non-session value never
+// triggers a harness probe.
+func (s *Service) KnownShortID(ctx context.Context, workspaceID, sessionID string) string {
+	if s.db == nil || workspaceID == "" || sessionID == "" {
+		return ""
+	}
+	if shortID, ok := s.knownRegistered(workspaceID, sessionID); ok {
+		return shortID
+	}
+	kctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	shortID, err := s.db.EnsureSessionPhrase(kctx, workspaceID, sessionID)
+	if err != nil {
+		return ""
+	}
+	s.markRegistered(workspaceID, sessionID, shortID)
+	return shortID
+}
+
 // Reap is the reconciler's state transition for a session whose by-id
 // probe answered definitively gone (ID1): the durable tombstone for that
 // one session and the removal of its row, in one statement, then the

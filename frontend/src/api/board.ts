@@ -128,11 +128,10 @@ export interface BoardTask {
   acceptance_criteria: BoardAcceptanceCriterion[];
   is_blocked: boolean;
   blocked_by?: string[];
+  /** The claim holder's session PHRASE (#1922). Absent while the
+   * platform has not registered the session — full session ids are
+   * never emitted. */
   assignee_session?: string;
-  /** #1922: set when assignee_session could not be resolved to the
-   * session phrase — the value is the raw harness id (design-0066 cold
-   * window), flagged per the #1817/#1821 SSE precedent. */
-  assignee_session_deprecated?: boolean;
   /** RC-C S2 (badge honesty): the assignee is MID-TURN right now
    * (derived busy — streaming or an in-flight tool call) on a LIVE
    * lease. Absent/false = claimed-but-quiet: idle, unknown, or past
@@ -142,13 +141,10 @@ export interface BoardTask {
   /** #1959 implementer identity — the session that moved the row to
    * in_review (the ORIGINAL worker; the assignee during review is the
    * reviewer). Exposed on reads per the 2026-10-29 owner ruling: a
-   * resolvable session ref exactly like assignee_session (the phrase
-   * when the session index knows it, raw harness id + flag when cold).
-   * Empty before the first forward exit and on every new episode. */
+   * resolvable session ref exactly like assignee_session (the phrase;
+   * absent while unregistered). Empty before the first forward exit and
+   * on every new episode. */
   implementer_session?: string;
-  /** Cold-window degrade flag for implementer_session — see
-   * assignee_session_deprecated. */
-  implementer_session_deprecated?: boolean;
   claim_token?: string;
   lease_expires_at?: string | null;
   last_progress_at?: string | null;
@@ -207,7 +203,7 @@ export interface BoardAuditEvent {
   item_kind?: string;
   item_id?: string;
   action: string;
-  actor?: { kind?: string; user_id?: string; surface?: string; workspace_id?: string; session_id?: string; session_id_deprecated?: string } | null;
+  actor?: { kind?: string; user_id?: string; surface?: string; workspace_id?: string; session_id?: string } | null;
   payload?: Record<string, unknown> | null;
   created_at: string;
 }

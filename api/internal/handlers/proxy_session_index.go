@@ -1158,6 +1158,16 @@ func (h *ProxyHandler) SetSessionIndex(si interfaces.SessionIndexService) {
 	h.sessionIndex = si
 }
 
+// Observe is the phrase-only output scrub's resolver seam
+// (middleware.SessionPhraseObserver): the registry's update-only
+// Observe, "" when no index is wired. Safe on a nil handler.
+func (h *ProxyHandler) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	if h == nil || h.sessionIndex == nil {
+		return ""
+	}
+	return h.sessionIndex.Observe(ctx, workspaceID, sessionID)
+}
+
 // SetSessionRefs wires design 0066's resolution/suggestion surface (the
 // database service). Nil (or never called) disables the layer.
 func (h *ProxyHandler) SetSessionRefs(r sessionindex.RefResolver) {

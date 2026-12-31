@@ -15,6 +15,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session/attachments"
+	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
 // NewServer creates a configured MCP server with all LLMSafeSpaces tools registered.
@@ -118,7 +119,7 @@ var sessionMessageTool = mcp.NewTool("session_message",
 		"[llmsafespaces:attachment path=\"/workspace/uploads/<uuid>-<name>\" name=\"<name>\"] — "+
 		"any trailing block like this in the message is replaced, not duplicated."),
 	mcp.WithString("workspace_id", mcp.Required(), mcp.Description("Workspace ID")),
-	mcp.WithString("session_id", mcp.Required(), mcp.Description("Session ID — the session's 3-word phrase (preferred; case-insensitive), or (deprecated, one release) the full/hashed id")),
+	mcp.WithString("session_id", mcp.Required(), mcp.Description("Session ID — the session's 3-word phrase (case-insensitive; full/hashed session ids are refused with session_id_format_retired)")),
 	mcp.WithString("message", mcp.Required(), mcp.Description("The message/prompt to send")),
 	mcp.WithArray("files", mcp.WithStringItems(),
 		mcp.Description("Optional attachment paths (/workspace/uploads/<uuid>-<name>, max 10, no duplicates); appended to the message as a v1 attachment manifest")),
@@ -127,7 +128,7 @@ var sessionMessageTool = mcp.NewTool("session_message",
 var sessionHistoryTool = mcp.NewTool("session_history",
 	mcp.WithDescription("Get the message history of a session"),
 	mcp.WithString("workspace_id", mcp.Required(), mcp.Description("Workspace ID")),
-	mcp.WithString("session_id", mcp.Required(), mcp.Description("Session ID — the session's 3-word phrase (preferred; case-insensitive), or (deprecated, one release) the full/hashed id")),
+	mcp.WithString("session_id", mcp.Required(), mcp.Description("Session ID — the session's 3-word phrase (case-insensitive; full/hashed session ids are refused with session_id_format_retired)")),
 )
 
 // --- Tool handlers ---
@@ -236,84 +237,32 @@ func (h *handlers) sessionCreate(ctx context.Context, req mcp.CallToolRequest) (
 	}
 
 	out, _ := json.Marshal(resp)
-	// #1816 degraded-window parity with agentd's create_session: the
-	// API's registration-degraded fallback ships the harness id in
-	// sessionId AND echoes it in deprecatedSessionId — the platform
-	// MCP result FLAGs it (never silently raw) and carries the
-	// address-by-phrase guidance as a second content block.
-	if resp != nil && resp.DeprecatedSessionID != "" {
-		flagged := sessionCreateResult{
-			SessionID:           resp.ID,
-			DeprecatedSessionID: resp.DeprecatedSessionID,
-			SessionIDDeprecated: true,
-		}
-		out, _ = json.Marshal(flagged)
-		return newToolResultTextWithNotice(string(out),
-			"DEPRECATED: this session was registered without a phrase (platform seam unavailable); "+
-				"the full id shown is a degraded fallback — address the session by its 3-word phrase "+
-				"once the platform converges (re-list sessions)."), nil
-	}
 	return mcp.NewToolResultText(string(out)), nil
 }
 
-// sessionCreateResult is session_create's flagged degraded output: the
-// harness id rides sessionId with the explicit deprecated marker set
-// (#1816 — degraded rows surface flagged, never silently wrong).
-type sessionCreateResult struct {
-	SessionID           string `json:"sessionId"`
-	DeprecatedSessionID string `json:"deprecatedSessionId,omitempty"`
-	SessionIDDeprecated bool   `json:"session_id_deprecated"`
-}
-
-// newToolResultTextWithNotice appends the §2 deprecation notice as a
-// SECOND text content block (#1816): the tool's payload shape stays
-// byte-compatible for consumers reading the first block, while the
-// notice stays model-visible — parity with the REST Deprecation/Sunset
-// headers and agentd's envelope note. The error twin keeps isError
-// set so clients still classify the result as a failure.
-func newToolResultTextWithNotice(text, notice string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: contentWithNotice(text, notice),
-	}
-}
-
-// newToolResultErrorWithNotice is the ERROR-path twin: the failure text
-// first, the notice second ("" notice = a plain single-block error).
-func newToolResultErrorWithNotice(text, notice string) *mcp.CallToolResult {
-	res := &mcp.CallToolResult{
-		IsError: true,
-		Content: contentWithNotice(text, notice),
-	}
-	return res
-}
-
-func contentWithNotice(text, notice string) []mcp.Content {
-	content := []mcp.Content{mcp.NewTextContent(text)}
-	if notice != "" {
-		content = append(content, mcp.NewTextContent(notice))
-	}
-	return content
-}
+// sessionIDFormatRetiredText is the typed refusal of a full or hashed
+// session id input (owner decision 2026-12-31) — the code mirrors the
+// REST edge's 400 session_id_format_retired.
+const sessionIDFormatRetiredText = "session_id_format_retired: full and hashed session ids are no longer accepted — " +
+	"address the session by its 3-word phrase (e.g. amber-falcon-glides; see the workspace session list)"
 
 func (h *handlers) sessionMessage(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 	workspaceID, _ := args["workspace_id"].(string)
 	sessionID, _ := args["session_id"].(string)
 	message, _ := args["message"].(string)
-	// r2 f3: the §2 notice rides EVERY error arm once a deprecated-form
-	// session id is in hand — REST's Deprecation/Sunset pair attaches
-	// in middleware BEFORE handler validation; early validation errors
-	// must not be the exception.
-	notice := sessionRefDeprecationNotice(sessionID)
 
 	if workspaceID == "" {
-		return newToolResultErrorWithNotice("workspace_id is required", notice), nil
+		return mcp.NewToolResultError("workspace_id is required"), nil
 	}
 	if sessionID == "" {
 		return mcp.NewToolResultError("session_id is required"), nil
 	}
+	if shortid.IsRetiredInputForm(sessionID) {
+		return mcp.NewToolResultError(sessionIDFormatRetiredText), nil
+	}
 	if message == "" {
-		return newToolResultErrorWithNotice("message is required", notice), nil
+		return mcp.NewToolResultError("message is required"), nil
 	}
 
 	composed := message
@@ -322,31 +271,20 @@ func (h *handlers) sessionMessage(ctx context.Context, req mcp.CallToolRequest) 
 		var cerr error
 		composed, cerr = attachments.Compose(message, files)
 		if cerr != nil {
-			return newToolResultErrorWithNotice(fmt.Sprintf("invalid files: %v", cerr), notice), nil
+			return mcp.NewToolResultError(fmt.Sprintf("invalid files: %v", cerr)), nil
 		}
 	}
 	if len(composed) > maxMessageSize {
 		if len(files) > 0 {
-			return newToolResultErrorWithNotice(fmt.Sprintf(
-				"message too large (%d bytes including attachment manifest, max %d)", len(composed), maxMessageSize), notice), nil
+			return mcp.NewToolResultError(fmt.Sprintf(
+				"message too large (%d bytes including attachment manifest, max %d)", len(composed), maxMessageSize)), nil
 		}
-		return newToolResultErrorWithNotice(fmt.Sprintf("message too large (%d bytes, max %d)", len(composed), maxMessageSize), notice), nil
+		return mcp.NewToolResultError(fmt.Sprintf("message too large (%d bytes, max %d)", len(composed), maxMessageSize)), nil
 	}
 
 	response, err := h.client.SendMessage(ctx, workspaceID, sessionID, composed, h.timeout)
 	if err != nil {
-		// #1816 §2 parity rides ERRORS too (REST's Deprecation/Sunset
-		// pair rides error responses; agentd covers its error
-		// envelope) — a deprecated-form ref that fails still tells
-		// the caller the address form is going away.
-		return newToolResultErrorWithNotice(fmt.Sprintf("failed to send message: %v", err), notice), nil
-	}
-
-	// #1816 §2 parity: a deprecated-form session ref (full/hashed id)
-	// carries the one-release deprecation notice as a second content
-	// block — the MCP twin of the REST Deprecation/Sunset headers.
-	if note := notice; note != "" {
-		return newToolResultTextWithNotice(response, note), nil
+		return mcp.NewToolResultError(fmt.Sprintf("failed to send message: %v", err)), nil
 	}
 	return mcp.NewToolResultText(response), nil
 }
@@ -355,30 +293,23 @@ func (h *handlers) sessionHistory(ctx context.Context, req mcp.CallToolRequest) 
 	args := req.GetArguments()
 	workspaceID, _ := args["workspace_id"].(string)
 	sessionID, _ := args["session_id"].(string)
-	// r2 f3 (session_message's twin): every error arm carries the
-	// notice once a deprecated-form session id is in hand.
-	notice := sessionRefDeprecationNotice(sessionID)
 
 	if workspaceID == "" {
-		return newToolResultErrorWithNotice("workspace_id is required", notice), nil
+		return mcp.NewToolResultError("workspace_id is required"), nil
 	}
 	if sessionID == "" {
 		return mcp.NewToolResultError("session_id is required"), nil
 	}
+	if shortid.IsRetiredInputForm(sessionID) {
+		return mcp.NewToolResultError(sessionIDFormatRetiredText), nil
+	}
 
 	msgs, err := h.client.GetHistory(ctx, workspaceID, sessionID)
 	if err != nil {
-		// #1816 §2 parity (session_message's twin): the notice rides
-		// the error path here too.
-		return newToolResultErrorWithNotice(fmt.Sprintf("failed to get history: %v", err), notice), nil
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get history: %v", err)), nil
 	}
 
 	out, _ := json.Marshal(msgs)
-	// #1816 §2 parity (session_message's twin): deprecated-form inputs
-	// carry the notice; the payload shape stays byte-compatible.
-	if note := sessionRefDeprecationNotice(sessionID); note != "" {
-		return newToolResultTextWithNotice(string(out), note), nil
-	}
 	return mcp.NewToolResultText(string(out)), nil
 }
 

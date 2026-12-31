@@ -88,21 +88,19 @@ interface TaskDrawerProps {
  * the assignee and implementer refs (owner ruling 2026-10-29: the ids
  * popup is where ids live, and ids that name sessions are CLICKABLE).
  * The value rides the read edge already phrase-translated (#1922) —
- * the phrase is both the display text and the route segment; the cold
- * window's raw harness id links too (still resolvable — never worse),
- * flagged via data-deprecated for the UI, never a broken href. An
- * archived/deleted session renders the link all the same: the chat
- * page owns the not-found state. */
+ * the phrase is both the display text and the route segment (a session
+ * the platform has not registered yet has no ref on the row at all —
+ * full session ids are never emitted). An archived/deleted session
+ * renders the link all the same: the chat page owns the not-found
+ * state. */
 function SessionLink({
   sessionId,
   workspaceId,
-  deprecated,
   testId,
   label,
 }: {
   sessionId: string;
   workspaceId?: string;
-  deprecated?: boolean;
   testId: string;
   label: string;
 }) {
@@ -118,12 +116,7 @@ function SessionLink({
     <Link
       to={`/chat/${encodeURIComponent(workspaceId)}/${encodeURIComponent(sessionId)}`}
       data-testid={testId}
-      data-deprecated={deprecated ? "true" : undefined}
-      title={
-        deprecated
-          ? `${sessionId} — raw session id (phrase not yet minted); opens the session's chat view`
-          : `${label} ${sessionId} — opens the session's chat view`
-      }
+      title={`${label} ${sessionId} — opens the session's chat view`}
       className="max-w-[11rem] truncate font-mono text-primary underline decoration-dotted underline-offset-2 hover:text-primary/80"
     >
       {sessionId}
@@ -263,7 +256,6 @@ export function StoryDrawer({ open, onOpenChange, task, projectTasks = [], onEdi
                   <SessionLink
                     sessionId={task.assignee_session}
                     workspaceId={workspaceId}
-                    deprecated={task.assignee_session_deprecated}
                     testId="drawer-assignee"
                     label="Worker"
                   />
@@ -316,7 +308,6 @@ export function StoryDrawer({ open, onOpenChange, task, projectTasks = [], onEdi
                 <SessionLink
                   sessionId={task.implementer_session}
                   workspaceId={workspaceId}
-                  deprecated={task.implementer_session_deprecated}
                   testId="drawer-implementer"
                   label="Implementer"
                 />

@@ -381,10 +381,11 @@ func TestPresenceWatcher_NoOwnerSkipsThenRecoversWithFreshTransition(t *testing.
 	assert.Equal(t, "idle", deltas[0].Status, "the fresh transition flows once a subscriber exists")
 }
 
-// W10 (the degrade shape): a row the phrase join cannot resolve AND
-// the LRU cannot heal rides the harness key, flagged deprecated —
-// never a mint (the #1817 piece-3 no-mint ruling).
-func TestPresenceWatcher_UnresolvedPhraseDegradesNeverMints(t *testing.T) {
+// W10 (the retired-id shape): a row the phrase join cannot resolve AND
+// the LRU cannot heal emits NO delta (full session ids never reach the
+// wire — the next busy snapshot carries it once registered) — and never
+// a mint (the #1817 piece-3 no-mint ruling).
+func TestPresenceWatcher_UnresolvedPhraseEmitsNothingNeverMints(t *testing.T) {
 	h, w, _, sub, src := newWatcherHarness(t, true)
 	idx := newShortIDSeamIndex() // Register would record a mint; the watcher must not call it
 	h.sessionIndex = idx
@@ -396,13 +397,18 @@ func TestPresenceWatcher_UnresolvedPhraseDegradesNeverMints(t *testing.T) {
 
 	src.setRows(watchRow("h-unknown", "ws-w", "", board.PresenceStateMidTurn, 2, t0.Add(2*time.Second)))
 	w.poll(context.Background())
+	assert.Empty(t, drainDeltas(t, sub), "no phrase: no delta — the harness key never passes through")
+	assert.Empty(t, idx.registerCalls(), "the watcher never Registers (mints) index rows")
+
+	// Once the LRU knows the phrase, the next transition flows phrase-keyed.
+	idx.minted["h-unknown"] = "phrase-late"
+	src.setRows(watchRow("h-unknown", "ws-w", "", board.PresenceStateIdle, 3, t0.Add(4*time.Second)))
+	w.poll(context.Background())
 	deltas := drainDeltas(t, sub)
 	require.Len(t, deltas, 1)
-	evt := deltas[0]
-	assert.Equal(t, "h-unknown", evt.SessionID, "no phrase: the harness key passes through")
-	data := watcherDeltaPayload(t, evt)
-	assert.Equal(t, "true", data["session_id_deprecated"], "the degrade is flagged, never silent")
-	assert.Empty(t, idx.registerCalls(), "the watcher never Registers (mints) index rows")
+	assert.Equal(t, "phrase-late", deltas[0].SessionID)
+	data := watcherDeltaPayload(t, deltas[0])
+	assert.NotContains(t, data, "session_id_deprecated")
 }
 
 // W11 (the dead settle): a session's dead reap is a terminal settle —

@@ -153,6 +153,7 @@ func TestMCPCompact_PiHarness_BusySchedulesAndFiresAtBoundary(t *testing.T) {
 	// no control socket — the production default would fail-closed and
 	// hold the fire forever, which is the SAFE posture the veto pins
 	// exercise).
+	withPhrases(t, "pincompact2")
 	fresh := &seamPiBusyMap{m: map[string]string{"pincompact2": "busy"}}
 	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
 		return fresh.snapshot(), nil
@@ -165,7 +166,7 @@ func TestMCPCompact_PiHarness_BusySchedulesAndFiresAtBoundary(t *testing.T) {
 	require.Contains(t, out, `"status":"scheduled"`, "the busy branch answers the opencode response shape")
 	require.Contains(t, out, `"detail":"session is busy (likely your current turn); compaction runs when the current turn ends"`,
 		"the scheduled detail is the opencode shape — same envelope, same promise")
-	require.Contains(t, out, `"session_id":"pincompact2"`, "the omitted-session_id form resolved the single busy session (the self-compact)")
+	require.Contains(t, out, `"session_id":"`+testPhrase("pincompact2")+`"`, "the omitted-session_id form resolved the single busy session (the self-compact), rendered as its phrase")
 
 	// Dedup: a second compact while one is queued answers the same
 	// "scheduled" and arms nothing.

@@ -222,14 +222,10 @@ type RefreshWorkspaceResp struct {
 // SessionResp is the response from session creation. The production
 // route POST /workspaces/:id/sessions/new returns
 // types.EnsureSessionResponse, whose session identifier is serialized
-// as "sessionId" (#1033) and IS the minted phrase (#1756 §1). In the
-// registration-degraded window the API falls back to the harness id
-// in sessionId AND echoes it in deprecatedSessionId — captured here so
-// the tool layer can flag the degraded id instead of shipping it
-// silently (#1816 parity with agentd's create_session).
+// as "sessionId" (#1033) and IS the minted phrase (#1756 §1) — always
+// (a create the registry could not register answers a 503).
 type SessionResp struct {
-	ID                  string `json:"sessionId"`
-	DeprecatedSessionID string `json:"deprecatedSessionId,omitempty"`
+	ID string `json:"sessionId"`
 }
 
 // Message is one entry of session history, in the platform session
@@ -574,15 +570,13 @@ func (c *HTTPClient) GetHistory(ctx context.Context, workspaceID, sessionID stri
 // StreamFrames, US-69.11) until the target session goes IDLE or the
 // agent asks for input.
 //
-// #1816 phrase addressing, post-#1824: the session ref may be the
-// 3-word phrase (or, in the one-release deprecation window, the
-// full/hashed id — the REST edge resolves every form). Contract frames
-// are keyed by the PHRASE on refreshed pods (#1824's emission
-// translation, harness id additive as internal_session_id) and by the
-// HARNESS id on heal-window/legacy pods — so the wait admits a frame
-// keyed by EITHER space (sessionMatchKeys), with the resolved
-// canonical id learned from the prompt response's
-// HeaderSessionRefResolved when the edge rewrote the ref.
+// #1816 phrase addressing: the session ref is the 3-word phrase or an
+// unambiguous alias (full/hashed ids are retired — the REST edge
+// answers 400 session_id_format_retired). Contract frames reach this
+// client phrase-only (the API's contract-events edge scrubs every
+// session id to its phrase), so the wait matches on the phrase,
+// learned from the prompt response's HeaderSessionRefResolved when the
+// edge resolved an alias.
 func (c *HTTPClient) SendMessage(ctx context.Context, workspaceID, sessionID, message string, timeout time.Duration) (string, error) {
 	if err := validateID(sessionID, "session_id"); err != nil {
 		return "", err
@@ -595,8 +589,8 @@ func (c *HTTPClient) SendMessage(ctx context.Context, workspaceID, sessionID, me
 	// body shape ({parts:[{type:text,...}]}) — a bare {"message": ...}
 	// key extracts no text and is rejected (#1034). The response's
 	// HeaderSessionRefResolved (pkg/types — ONE definition shared with
-	// the middleware; set when the edge REWROTE the ref — phrase/alias
-	// inputs) carries the canonical harness id (#1816 bridge; the
+	// the middleware; set when the edge RESOLVED the ref — phrase/alias
+	// inputs) carries the session's phrase (#1816 bridge; the
 	// continuity test joins both sides).
 	origRef := sessionID
 	body := map[string]any{
@@ -642,20 +636,6 @@ func (c *HTTPClient) SendMessage(ctx context.Context, workspaceID, sessionID, me
 
 	// Fallback: poll history (using parent context, not the timed-out SSE context)
 	return c.fallbackHistory(ctx, workspaceID, sessionID)
-}
-
-// sessionRefDeprecationNotice is the #1756 §2 one-release notice the
-// tool layer attaches when the caller addressed a session by a
-// deprecated form (full/hashed id) — parity with the REST
-// Deprecation/Sunset headers and agentd's envelope note (#1816).
-// Empty for canonical phrase inputs.
-func sessionRefDeprecationNotice(ref string) string {
-	if !shortid.IsDeprecatedInputForm(ref) {
-		return ""
-	}
-	return "DEPRECATED: you addressed this session by its full/hashed id; " +
-		"use the 3-word phrase (see the workspace session list). " +
-		"Full-id session inputs are accepted through one release, then rejected."
 }
 
 // errContractUnseeded marks a stream that ended before delivering its

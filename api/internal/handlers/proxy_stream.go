@@ -137,7 +137,7 @@ func (h *ProxyHandler) StreamEvents(c *gin.Context) {
 			if evt.WorkspaceID == "" {
 				evt.WorkspaceID = workspaceID
 			}
-			data, marshalErr := json.Marshal(evt)
+			data, marshalErr := h.marshalUserSSEEvent(streamCtx, evt)
 			if marshalErr != nil {
 				h.logger.Warn("SSE event marshal failed, dropping",
 					"error", marshalErr,

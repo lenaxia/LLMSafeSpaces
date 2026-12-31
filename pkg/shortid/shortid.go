@@ -15,14 +15,15 @@
 // and the did-you-mean ranker recovers near-misses on words far
 // better than it ever could on hash fragments.
 //
-// The PREVIOUS hash form ("oc-ab12cd34", #1745's release) exists on
-// clusters that ran main between the two rulings: those rows stay
-// addressable as INPUT — classified by IsLegacyShortIDForm, accepted
-// by resolution with the #1756 deprecation notice, never minted
-// again.
+// The PREVIOUS hash form ("oc-ab12cd34", #1745's release) and the
+// harness-native full ids are RETIRED as inputs (owner decision
+// 2026-12-31: the #1756 deprecation window is over) — classified by
+// IsRetiredInputForm so every resolution surface can refuse them with
+// the typed session_id_format_retired error naming the phrase.
 package shortid
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -57,20 +58,30 @@ func IsShortIDForm(s string) bool {
 	return true
 }
 
-// IsLegacyIDForm reports whether s looks like a harness-native legacy
-// id (the `ses_…` shape) — the FULL id whose external emission #1756
-// retires and whose INPUT stays accepted (one-release deprecation).
+// IsLegacyIDForm reports whether s looks like an opencode harness-native
+// id (the `ses_…` shape) — the FULL id retired from every surface.
 func IsLegacyIDForm(s string) bool {
 	return strings.HasPrefix(strings.TrimSpace(s), "ses_")
 }
 
-// IsDeprecatedInputForm reports whether the ref is an INPUT-only
-// class whose acceptance is deprecated by #1756: the harness full id
-// or the #1745 hash short id. Canonical addressing is the phrase;
-// aliases aside, everything else carries the deprecation notice.
-func IsDeprecatedInputForm(s string) bool {
-	return IsLegacyIDForm(s) || IsLegacyShortIDForm(s)
+// IsHarnessFullIDForm reports whether s is a harness-native full
+// session id: opencode's `ses_…` or pi's dashless UUID (32 hex).
+func IsHarnessFullIDForm(s string) bool {
+	return IsLegacyIDForm(s) || piFullIDForm.MatchString(strings.TrimSpace(s))
 }
+
+// IsRetiredInputForm reports whether a session ref carries a RETIRED
+// form — a harness full id or the #1745 hash short id. Canonical
+// addressing is the phrase (or an alias); a retired form is refused
+// with session_id_format_retired by every caller-facing surface.
+// Internal plumbing keyed by harness id (the injected caller identity,
+// pod-internal routes) never routes through that refusal.
+func IsRetiredInputForm(s string) bool {
+	return IsHarnessFullIDForm(s) || IsLegacyShortIDForm(s)
+}
+
+// piFullIDForm is pi's session id: a UUID v4 with the dashes removed.
+var piFullIDForm = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
 // IsSeamIDForm reports whether the ref matches the harness seam's id
 // charset (^([A-Za-z0-9_-]{1,128})$) — a ref matching it can be handed
@@ -92,14 +103,14 @@ func IsSeamIDForm(s string) bool {
 	return true
 }
 
-// IsIDForm reports whether the ref is id-shaped at all (phrase,
-// legacy hash short id, or full id). A ref that is not id-shaped can
+// IsIDForm reports whether the ref is id-shaped at all (phrase, or a
+// retired form: legacy hash short id or full id). A ref that is not id-shaped can
 // only be an alias (title or slug) — resolution surfaces use this to
 // decide between pass-through (ids: the adapter remains the authority)
 // and must-resolve (aliases: an unresolvable alias is an immediate
 // 404-with-suggestions).
 func IsIDForm(s string) bool {
-	return IsShortIDForm(s) || IsDeprecatedInputForm(s)
+	return IsShortIDForm(s) || IsRetiredInputForm(s)
 }
 
 // sortedSlice is the deterministic slice mirror of a frozen set.

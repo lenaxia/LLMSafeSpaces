@@ -9,10 +9,8 @@ package main
 //
 //  1. exact short id, case-insensitive — the replica (with an on-miss
 //     pull from the platform's registry);
-//  2. exact legacy harness id — byte-equal passthrough, NEVER rewritten
-//     and never probed first (an unindexed-but-live session must stay
-//     addressable — the #1663 lesson; the seam's own 404 remains the
-//     verdict and carries the suggestion clause);
+//  2. full/hashed id — RETIRED (owner decision 2026-12-31): refused
+//     with the typed session_id_format_retired error naming the phrase;
 //  3. alias — the session's current title OR the harness slug
 //     ('sunny-wolf'), workspace-scoped, UNAMBIGUOUS ONLY: a name two
 //     sessions share is a did-you-mean, never a guess.
@@ -480,77 +478,140 @@ func bootPullSessionShortIDs(ctx context.Context) {
 	pullSessionShortIDs(pullCtx)
 }
 
-// emitID renders a canonical harness id for TOOL OUTPUT (#1756 §1):
-// the phrase when the replica knows it, the harness id in the
-// degraded window (replica cold). Output-only; resolution/inputs are
-// unchanged.
-func emitID(canonical string) string {
+// unregisteredSessionLabel is the text stand-in for a session that has
+// no phrase yet (the registry could not register it at emission). Full
+// session ids are retired (owner decision 2026-12-31): a raw harness id
+// never reaches a tool output, text or structured.
+const unregisteredSessionLabel = sessionref.UnregisteredSessionLabel
+
+// emitRegisterRetryTTL bounds how often ONE unknown id may trigger a
+// synchronous emission-time registration (a hot output loop over a
+// session the platform refuses must not hammer the registry).
+const emitRegisterRetryTTL = 30 * time.Second
+
+var (
+	emitRegisterMu   sync.Mutex
+	emitRegisterLast = map[string]time.Time{}
+)
+
+// emitSessionID renders a canonical harness id for TOOL OUTPUT: the
+// phrase when the replica knows it; otherwise the session is registered
+// AT THIS POINT through the platform's single registry writer
+// (POST /internal/v1/session-register → the registry's Create, which
+// probes the harness and births the row with its parent — session
+// anti-entropy ID1) and the minted phrase is returned. "" when the
+// session still has no phrase — the caller OMITS the field (and the
+// warm worker keeps converging it). A phrase-form value is already
+// canonical output and renders normalized.
+func emitSessionID(canonical string) string {
+	canonical = strings.TrimSpace(canonical)
+	if canonical == "" {
+		return ""
+	}
 	if short := currentSessionShortIDs().shortIDFor(canonical); short != "" {
 		return short
 	}
-	return canonical
-}
-
-// emitIDFields is emitID plus the degraded marker parity session_list
-// rows already carry ("id_deprecated"): when the replica does not
-// know the phrase (cold), the harness id ships FLAGGED on single-id
-// results instead of silently raw (#1756 §1 consistency).
-func emitIDFields(canonical string) (id string, degraded bool) {
-	if short := currentSessionShortIDs().shortIDFor(canonical); short != "" {
-		return short, false
+	if shortid.IsShortIDForm(canonical) {
+		return shortid.Normalize(canonical)
 	}
-	return canonical, true
-}
-
-// deprecationNote returns the #1756 one-release input-deprecation
-// clause for a ref addressed in a deprecated form ("" for canonical
-// phrase/alias inputs).
-func deprecationNote(ref string) string {
-	if !shortid.IsDeprecatedInputForm(ref) {
+	if !emitRegisterDue(canonical) {
+		warmSessionShortIDsOnMiss(canonical)
 		return ""
 	}
-	return " — DEPRECATED: you addressed this session by its full/hashed id; use the 3-word phrase (see session_list)"
+	if phrase, ok := registerFreshSessionAtMint(context.Background(), canonical); ok {
+		return phrase
+	}
+	warmSessionShortIDsOnMiss(canonical)
+	return ""
 }
 
-// sessionArgsDeprecationNote scans one tools/call argument set for
-// caller-typed session refs in deprecated form (full/hashed ids) and
-// returns the standalone notice block for the result envelope (""
-// when every ref is clean). Covers `session_id` and the board manager
-// tools' camelCase `sessionId` — the CALLER-typed session args left
-// in the catalog (#1849: from_session_id is gone, origin is injected;
-// `lsp_injected_session` is the harness's own attestation, never
-// caller-typed, deliberately exempt — a deprecated INJECTED origin is
-// flagged in the result's origin_deprecated field instead, where the
-// platform can see it). #1816: envelope-level §2 parity with the REST
-// Deprecation/Sunset headers.
-func sessionArgsDeprecationNote(args map[string]any) string {
-	// #1849 casing pass: sessionId/destination are canonical; the
-	// snake_case spellings resolve as one-release legacy aliases.
-	for _, key := range []string{"session_id", "sessionId", "destination"} {
-		if ref, ok := args[key].(string); ok && shortid.IsDeprecatedInputForm(ref) {
-			return "DEPRECATED: you addressed a session by its full/hashed id; " +
-				"use the 3-word phrase (see session_list). Full/hashed session-id inputs are " +
-				"accepted through one release, then rejected."
+// emitRegisterDue reports whether the id may trigger a synchronous
+// registration now (one attempt per id per emitRegisterRetryTTL).
+func emitRegisterDue(id string) bool {
+	now := time.Now()
+	emitRegisterMu.Lock()
+	defer emitRegisterMu.Unlock()
+	if last, ok := emitRegisterLast[id]; ok && now.Sub(last) < emitRegisterRetryTTL {
+		return false
+	}
+	if len(emitRegisterLast) >= shortIDWarmMaxEntries {
+		for k, t := range emitRegisterLast {
+			if now.Sub(t) >= emitRegisterRetryTTL {
+				delete(emitRegisterLast, k)
+			}
+		}
+		if len(emitRegisterLast) >= shortIDWarmMaxEntries {
+			return false
 		}
 	}
-	// #1836 bulk arrays: every entry is a caller-typed ref — one
-	// deprecated form anywhere in the batch carries the same notice
-	// (the envelope-level carrier covers array-shaped tools the string
-	// scan cannot see).
+	emitRegisterLast[id] = now
+	return true
+}
+
+// emitID is emitSessionID for TEXT output (error and warning messages,
+// composed message headers): the phrase, else unregisteredSessionLabel.
+func emitID(canonical string) string {
+	if id := emitSessionID(canonical); id != "" {
+		return id
+	}
+	return unregisteredSessionLabel
+}
+
+// scrubSessionIDs rewrites a decoded JSON document for TOOL OUTPUT
+// through the shared phrase-only rule (sessionref.ScrubDocument): a
+// session-id field renders as the phrase (registered at this point when
+// unknown — emitSessionID) or is omitted; ses_ tokens in free text
+// render as phrases. Full session ids are retired from every
+// agent-facing surface (owner decision 2026-12-31).
+func scrubSessionIDs(v any) any {
+	return sessionref.ScrubDocument(v, emitSessionID)
+}
+
+// scrubSessionIDText replaces every ses_ token in free text with the
+// session's phrase, or the unregistered label when it has none.
+func scrubSessionIDText(s string) string {
+	return sessionref.ScrubText(s, emitSessionID)
+}
+
+// errSessionIDFormatRetired is the typed refusal of a full or hashed
+// session id INPUT (owner decision 2026-12-31: the #1756 deprecation
+// window is over). Code mirrors the platform REST 400's
+// session_id_format_retired.
+const errCodeSessionIDFormatRetired = "session_id_format_retired"
+
+func sessionIDFormatRetiredError(ref string) error {
+	_ = ref // the retired value is never echoed back
+	return &errSessionRef{msg: errCodeSessionIDFormatRetired +
+		": full and hashed session ids are no longer accepted — address the session by its " +
+		"3-word phrase (e.g. amber-falcon-glides; see session_list)"}
+}
+
+// retiredSessionArgsCheck scans one tools/call argument set for
+// caller-typed session refs in a retired form (full/hashed ids) and
+// returns the typed refusal (nil when every ref is clean). Covers
+// `session_id`, the board manager tools' camelCase `sessionId`,
+// send_message's `destination`, and the bulk arrays. The harness's own
+// injected caller attestation (`lsp_injected_session`, the
+// X-LLS-Caller-Session stamp) is internal plumbing — never caller-typed
+// — and is deliberately exempt.
+func retiredSessionArgsCheck(args map[string]any) error {
+	for _, key := range []string{"session_id", "sessionId", "destination"} {
+		if ref, ok := args[key].(string); ok && shortid.IsRetiredInputForm(ref) {
+			return sessionIDFormatRetiredError(ref)
+		}
+	}
 	for _, key := range []string{"sessionIds", "session_ids"} {
 		items, ok := args[key].([]any)
 		if !ok {
 			continue
 		}
 		for _, it := range items {
-			if ref, ok := it.(string); ok && shortid.IsDeprecatedInputForm(ref) {
-				return "DEPRECATED: you addressed a session by its full/hashed id; " +
-					"use the 3-word phrase (see session_list). Full/hashed session-id inputs are " +
-					"accepted through one release, then rejected."
+			if ref, ok := it.(string); ok && shortid.IsRetiredInputForm(ref) {
+				return sessionIDFormatRetiredError(ref)
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 // errSessionRef is the structured resolution failure returned to tool
@@ -562,11 +623,12 @@ type errSessionRef struct {
 
 func (e *errSessionRef) Error() string { return e.msg }
 
-// resolveSessionRef applies the §4.4 precedence for one ref. Legacy
-// ids and unresolved id-shaped refs cost ZERO extra seam round trips
-// (the passthrough is byte-identical and immediate); short ids cost a
-// replica lookup (plus one rate-limited pull on miss); aliases cost
-// the one bounded GET /session the tools mostly already pay.
+// resolveSessionRef applies the §4.4 precedence for one ref. Full and
+// hashed ids are REFUSED (session_id_format_retired — the deprecation
+// window is over); short ids cost a replica lookup (plus one
+// rate-limited pull on miss); aliases cost the one bounded GET /session
+// the tools mostly already pay. Internal callers holding a harness id
+// (the injected caller attestation) never route through here.
 func resolveSessionRef(ctx context.Context, password, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -588,9 +650,9 @@ func resolveSessionRef(ctx context.Context, password, ref string) (string, error
 		return ref, nil
 	}
 
-	// 2. legacy harness id — byte-equal passthrough, never rewritten.
-	if shortid.IsLegacyIDForm(ref) {
-		return ref, nil
+	// 2. full/hashed id — retired: refused with the typed error.
+	if shortid.IsRetiredInputForm(ref) {
+		return "", sessionIDFormatRetiredError(ref)
 	}
 
 	// 3. alias — title or slug, workspace-scoped, unambiguous only.
@@ -641,6 +703,18 @@ func resolveSessionRef(ctx context.Context, password, ref string) (string, error
 	}
 }
 
+// resolveInternalSessionRef resolves an INTERNAL session identity —
+// the harness's injected caller attestation (lsp_injected_session /
+// X-LLS-Caller-Session), never caller-typed: a harness id is the
+// canonical internal key and passes through byte-identical; any other
+// form resolves like a caller ref.
+func resolveInternalSessionRef(ctx context.Context, password, ref string) (string, error) {
+	if trimmed := strings.TrimSpace(ref); shortid.IsRetiredInputForm(trimmed) {
+		return trimmed, nil
+	}
+	return resolveSessionRef(ctx, password, ref)
+}
+
 // candidateOf builds the §4.6 candidate for one live session: short
 // id from the replica, title + slug live, last-active from the
 // harness row.
@@ -685,19 +759,18 @@ func suggestRefClauseFrom(requested string, sessions []opencode.SessionSummary) 
 
 // describeSuggestion renders one candidate for the clause: the phrase
 // when the replica knows it — the #1756 §1 re-copy affordance, phrase
-// ONLY (r2: the harness parenthetical leaked the full id beside the
-// canonical address). The harness id renders alone only when no phrase
-// is known (cold replica — the caller must have SOME addressable form).
-// The title/slug ride along when present.
+// ONLY. A candidate with no known phrase renders by its title (an
+// alias the caller can retype) or the unregistered label — never its
+// raw harness id (full session ids are retired).
 func describeSuggestion(s sessionref.Suggestion) string {
-	label := s.SessionID
-	if s.ShortID != "" {
-		label = s.ShortID
-	}
-	if s.Title != "" {
+	label := s.ShortID
+	switch {
+	case label != "" && s.Title != "":
 		label += " — " + s.Title
-	} else if s.SessionID == "" && s.ShortID != "" {
-		label = s.ShortID
+	case label == "" && s.Title != "":
+		label = s.Title
+	case label == "":
+		label = unregisteredSessionLabel
 	}
 	return label
 }

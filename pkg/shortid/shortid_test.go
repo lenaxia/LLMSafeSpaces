@@ -55,3 +55,22 @@ func TestIsSeamIDForm_Table(t *testing.T) {
 		}
 	}
 }
+
+// Owner decision 2026-12-31: the full harness ids (opencode ses_…, pi's
+// dashless UUID) and the #1745 hash short ids are RETIRED input forms;
+// phrases, aliases and slugs are not.
+func TestIsRetiredInputForm(t *testing.T) {
+	for _, s := range []string{"ses_ed9183a46ffeRiNw2PddpL5dAA", " ses_x ", "0123456789abcdef0123456789abcdef", "0123456789ABCDEF0123456789ABCDEF", "oc-ab12cd34", "PI-ab12cd34"} {
+		if !IsRetiredInputForm(s) {
+			t.Errorf("%q must classify as a retired input form", s)
+		}
+	}
+	for _, s := range []string{"amber-falcon-glides", "amber-falcon-glides-2", "sunny-wolf", "Worker: #1691", "0123456789abcdef", "0123456789abcdef0123456789abcdeg", "", "amber-river-7"} {
+		if IsRetiredInputForm(s) {
+			t.Errorf("%q must not classify as retired", s)
+		}
+	}
+	if !IsHarnessFullIDForm("0123456789abcdef0123456789abcdef") || IsHarnessFullIDForm("oc-ab12cd34") {
+		t.Errorf("IsHarnessFullIDForm covers the full ids only")
+	}
+}

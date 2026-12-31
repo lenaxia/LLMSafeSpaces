@@ -144,8 +144,15 @@ func WithPendingInputSource(src PendingInputSource) Option {
 // deleted or never-existing session gets no row (that is runtime-plane
 // drift, the phantom reap's verdict, not an identity create). "" = no
 // row. The board layer never writes a session_index row.
+//
+// Observe is the registry's update-only identity read, used by the
+// public read edges (phrase_read.go) for a session the index lookup
+// missed: the existing row's phrase, else "" with an unknown id queued
+// for the adopter. Read edges omit the field on "" — a raw harness id
+// is never emitted.
 type SessionIndexRegistrar interface {
 	Adopt(ctx context.Context, workspaceID, sessionID string) string
+	Observe(ctx context.Context, workspaceID, sessionID string) string
 }
 
 // WithSessionIndexRegistrar installs the #2470 index-gap repair seam

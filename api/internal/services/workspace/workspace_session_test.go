@@ -5,6 +5,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -82,6 +83,47 @@ func (m *mockSessionIndex) Start() error { return nil }
 func (m *mockSessionIndex) Stop() error  { return nil }
 
 var _ apiinterfaces.SessionIndexService = (*mockSessionIndex)(nil)
+
+// Full session ids are retired from every output (owner decision
+// 2026-12-31): an unminted row (wire ID still the harness id) is
+// observed through the registry — it rides with the phrase Observe
+// returns, or is dropped — and a raw parent link is replaced by the
+// parent's phrase or cleared. No raw harness id reaches the listing.
+func TestListWorkspaceSessions_PhraseOnly(t *testing.T) {
+	f := newFixture(t)
+	si := &mockSessionIndex{}
+	f.svc.SetSessionIndex(si)
+	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{
+		ID: "ws-1", UserID: "user-1",
+	}, nil)
+	ctxUsed := int64(1)
+	rows := []types.SessionListItem{
+		{ID: "amber-falcon-glides", InternalID: "ses_minted", ShortID: "amber-falcon-glides", ContextUsed: &ctxUsed},
+		{ID: "ses_lateminted", InternalID: "ses_lateminted", ContextUsed: &ctxUsed,
+			ParentID: "amber-falcon-glides", InternalParentID: "ses_minted"},
+		{ID: "ses_unknown", InternalID: "ses_unknown", ContextUsed: &ctxUsed},
+		{ID: "brave-osprey-lands", InternalID: "ses_child", ShortID: "brave-osprey-lands", ContextUsed: &ctxUsed,
+			ParentID: "ses_lateminted", InternalParentID: "ses_lateminted"},
+		{ID: "calm-river-sings", InternalID: "ses_orphan", ShortID: "calm-river-sings", ContextUsed: &ctxUsed,
+			ParentID: "ses_unknown", InternalParentID: "ses_unknown"},
+	}
+	si.On("ListByWorkspace", mock.Anything, "ws-1").Return(rows, nil)
+	si.On("Observe", mock.Anything, "ws-1", "ses_lateminted").Return("quiet-harbor-drifts")
+	si.On("Observe", mock.Anything, "ws-1", "ses_unknown").Return("")
+
+	got, err := f.svc.ListWorkspaceSessions(context.Background(), "user-1", "ws-1")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(got))
+	for _, row := range got {
+		ids = append(ids, row.ID)
+	}
+	assert.Equal(t, []string{"amber-falcon-glides", "quiet-harbor-drifts", "brave-osprey-lands", "calm-river-sings"}, ids,
+		"the observed row rides with its phrase; the unknown one is dropped")
+	assert.Equal(t, "quiet-harbor-drifts", got[2].ParentID, "a raw parent link renders as the parent's phrase")
+	assert.Empty(t, got[3].ParentID, "a parent with no phrase is cleared, never raw")
+	wire, _ := json.Marshal(got)
+	assert.NotContains(t, string(wire), "ses_", "no harness id reaches the wire")
+}
 
 func TestListWorkspaceSessions_DelegatesToSessionIndex(t *testing.T) {
 	f := newFixture(t)

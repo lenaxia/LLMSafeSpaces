@@ -400,8 +400,10 @@ func TestMCPSessionRead_RejectsNon200(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
-	_, err := mcpSessionRead(context.Background(), "test-pw", "ses_1", 50)
+	withPhrases(t, "ses_1")
+	_, err := mcpSessionRead(context.Background(), "test-pw", testPhrase("ses_1"), 50)
 	assert.Error(t, err, "non-200 status must return error")
+	assert.NotContains(t, err.Error(), "session_id_format_retired", "the phrase-addressed read reached the seam")
 }
 
 // TestMCPSessionList_HappyPath verifies a 200 response returns the body.
@@ -423,9 +425,11 @@ func TestMCPSessionList_HappyPath(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
+	withPhrases(t, "ses_1")
 	body, err := mcpSessionList(context.Background(), "test-pw", false)
 	assert.NoError(t, err)
-	assert.Contains(t, body, "ses_1")
+	assert.Contains(t, body, `"id":"`+testPhrase("ses_1")+`"`, "the row's id is the session's phrase")
+	assert.NotContains(t, body, "ses_1", "the harness id never reaches the listing")
 }
 
 // TestMCPSessionRead_HappyPath verifies a 200 response returns the body.
@@ -440,7 +444,8 @@ func TestMCPSessionRead_HappyPath(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
-	body, err := mcpSessionRead(context.Background(), "test-pw", "ses_1", 50)
+	withPhrases(t, "ses_1")
+	body, err := mcpSessionRead(context.Background(), "test-pw", testPhrase("ses_1"), 50)
 	assert.NoError(t, err)
 	assert.Contains(t, body, "msg_1")
 }
@@ -461,7 +466,8 @@ func TestMCPSessionRead_StripsImageDataURLs(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
-	body, err := mcpSessionRead(context.Background(), "test-pw", "ses_1", 50)
+	withPhrases(t, "ses_1")
+	body, err := mcpSessionRead(context.Background(), "test-pw", testPhrase("ses_1"), 50)
 	assert.NoError(t, err)
 	assert.NotContains(t, body, "base64")
 	assert.NotContains(t, body, "data:image")
@@ -473,12 +479,23 @@ func TestMCPSessionRead_StripsImageDataURLs(t *testing.T) {
 // branch: a sessionID containing a control character makes the URL
 // unparseable. Must return a build error through the seam, not panic.
 func TestMCPSessionRead_MalformedSessionID_NoPanic(t *testing.T) {
+	// The phrase resolves to a harness id carrying a control character
+	// (a malformed replica entry): the URL build must fail cleanly.
+	store := withShortIDStore(t)
+	store.put("amber-falcon-glides", "ses_\x7f")
 	var got error
 	assert.NotPanics(t, func() {
-		_, got = mcpSessionRead(context.Background(), "test-pw", "ses_\x7f", 50)
+		_, got = mcpSessionRead(context.Background(), "test-pw", "amber-falcon-glides", 50)
 	})
 	assert.Error(t, got, "malformed sessionID must return an error")
 	assert.Contains(t, got.Error(), "failed to read session")
+
+	// The raw full-id form itself is a retired input.
+	assert.NotPanics(t, func() {
+		_, got = mcpSessionRead(context.Background(), "test-pw", "ses_\x7f", 50)
+	})
+	require.Error(t, got)
+	assert.Contains(t, got.Error(), "session_id_format_retired")
 }
 
 // TestMCPSessionList_MalformedAgentAddr_NoPanic pins the list-path build
@@ -1904,7 +1921,8 @@ func mcpMustMarshal(t *testing.T, v any) json.RawMessage {
 // prior SessionRead test ran with an empty replica, so
 // emitShortOnlyRawBody short-circuited and the rewrite itself had zero
 // coverage. Warm store: sessionID fields (all three spellings, nested)
-// come back as the PHRASE; unknown ids ride untouched.
+// come back as the PHRASE; an id with no phrase (and no platform to
+// register it) is OMITTED — a harness id never rides the output.
 func TestMCPSessionRead_WarmReplicaRewritesSessionIDs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -1924,20 +1942,22 @@ func TestMCPSessionRead_WarmReplicaRewritesSessionIDs(t *testing.T) {
 	store := withShortIDStore(t)
 	store.put("amber-falcon-glides", "ses_warm")
 
-	body, err := mcpSessionRead(context.Background(), "test-pw", "ses_warm", 50)
+	body, err := mcpSessionRead(context.Background(), "test-pw", "amber-falcon-glides", 50)
 	assert.NoError(t, err)
 	assert.Contains(t, body, "amber-falcon-glides", "the warm replica's phrase must replace the harness id")
 	assert.NotContains(t, body, "ses_warm", "no harness id survives the rewrite when the phrase is known")
-	assert.Contains(t, body, "ses_cold", "an id the replica does not know rides untouched (degraded passthrough)")
+	assert.NotContains(t, body, "ses_cold", "an id with no phrase is omitted, never passed through")
+	assert.Contains(t, body, `"m4"`, "the row whose session id was omitted still ships")
 }
 
 // r3 missing-test 3: the malformed-JSON leg of the raw-body rewrite —
-// an unparseable body passes through byte-identical even with a warm
-// store (never fails the tool, never mangles bytes).
+// an unparseable body never fails the tool; only the text-level ses_
+// scrub applies (every other byte is preserved).
 func TestEmitShortOnlyRawBody_MalformedJSONPassesThrough(t *testing.T) {
 	store := withShortIDStore(t)
 	store.put("amber-falcon-naps", "ses_x")
 	raw := []byte(`[{"id":"ses_x","title":"Broken …"`) // truncated JSON
 	got := emitShortOnlyRawBody(raw)
-	assert.Equal(t, string(raw), got, "malformed bodies return byte-identical")
+	assert.Equal(t, `[{"id":"amber-falcon-naps","title":"Broken …"`, got,
+		"malformed bodies get the text scrub only — the harness id renders as the phrase")
 }

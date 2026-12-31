@@ -181,14 +181,3 @@ func normalizeBoardStoryArgsMap(args map[string]any, legacy *bool) map[string]an
 	}
 	return out
 }
-
-// firstNonEmpty returns the first non-empty string (the notice picker
-// — a call carrying both a deprecated session ref AND a deprecated
-// story spelling surfaces one notice, the session one first: it names
-// the caller's most immediate correction).
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}

@@ -8,17 +8,14 @@ import (
 	"time"
 )
 
-// HeaderSessionRefResolved is the #1816 resolved-id bridge header: the
-// session-ref middleware sets it (value = the canonical harness id)
-// whenever a caller-addressed session ref was RESOLVED — phrase or
-// alias rewrite, never a byte-identical passthrough. The platform MCP
-// client (pkg/mcp) consumes it as one key of its dual-space contract
-// stream match: post-#1824, frames are phrase-keyed on refreshed pods
-// (harness additive as internal_session_id) and harness-keyed on
-// heal-window/legacy pods — the client admits either. ONE definition,
-// imported by both sides of the seam — a rename must redden the
-// bridge continuity test, not silently break phrase sends. Retires
-// with a phrase-only ABI.
+// HeaderSessionRefResolved is the #1816 resolved-ref bridge header: the
+// session-ref middleware sets it whenever a caller-addressed session ref
+// was RESOLVED (phrase or alias) — the value is the session's canonical
+// PHRASE (full session ids are retired from every output, owner decision
+// 2026-12-31). The platform MCP client (pkg/mcp) consumes it as its
+// contract-stream match key: an alias-addressed send learns the phrase
+// the phrase-keyed frames carry. ONE definition, imported by both sides
+// of the seam — a rename must redden the bridge continuity test.
 const HeaderSessionRefResolved = "X-Session-Ref-Resolved"
 
 // WSConnection represents a WebSocket connection
@@ -155,16 +152,10 @@ type SessionAlert struct {
 type EnsureSessionResponse struct {
 	WorkspaceID    string `json:"workspaceId"`
 	WorkspacePhase string `json:"workspacePhase"`
-	// SessionID is THE identifier (#1756): the minted 3-word phrase.
-	// The harness full id leaves default output; degraded window
-	// (registration seam unavailable) falls back to it here with the
-	// deprecation notice set.
+	// SessionID is THE identifier (#1756): the minted 3-word phrase —
+	// never the harness id (full session ids are retired).
 	SessionID string `json:"sessionId"`
 	Resumed   bool   `json:"resumed"`
-	// DeprecatedSessionID carries the harness full id ONLY when the
-	// response had to degrade to it (seam unavailable) — the
-	// one-release input-deprecation notice travels with it (#1756 §2).
-	DeprecatedSessionID string `json:"deprecatedSessionId,omitempty"`
 	// Harness echoes the workspace's bound harness (owner ruling
 	// 2026-11-16: bind-once). On an unbound workspace the request's
 	// harness (or the platform default when omitted) binds atomically

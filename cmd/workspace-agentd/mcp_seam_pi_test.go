@@ -113,10 +113,12 @@ func piSeamWriteSessionFileModel(t *testing.T, fixture, sid, title, userText, as
 func TestMCPSessionList_PiHarness_RoundTrip(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
 	piSeamWriteSessionFile(t, fixture, "pinlist1", "Pin List Title", "hello from pin", "pin reply back")
+	withPhrases(t, "pinlist1")
 
 	body, err := mcpSessionList(context.Background(), "seam-pin-pw", false)
 	require.NoError(t, err, "session_list must round-trip through the pi seam (was: opencode 404 at the bridge)")
-	require.Contains(t, body, "pinlist1", "the persisted pi session must be listed")
+	require.Contains(t, body, testPhrase("pinlist1"), "the persisted pi session must be listed (by its phrase)")
+	require.NotContains(t, body, "pinlist1", "the harness id never reaches the listing")
 	require.Contains(t, body, "Pin List Title", "the session_info name must surface as the title")
 	_ = srv
 }
@@ -134,6 +136,9 @@ func TestMCPSessionRead_PiHarness_RoundTrip(t *testing.T) {
 
 func TestMCPCreateSession_PiHarness_RoundTrip(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
+	regSrv, _ := registerCapturePlatform(t)
+	setupPodSessionEnv(t, regSrv)
+	store := withShortIDStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -146,17 +151,19 @@ func TestMCPCreateSession_PiHarness_RoundTrip(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	require.Equal(t, "created", res.Status)
-	require.NotEmpty(t, res.SessionID, "the harness id must emit (no platform API in tests → the degraded phrase path)")
+	require.Equal(t, "coral-mint-tides", res.SessionID, "the registered phrase emits, never the harness id")
+	harnessID, ok := store.resolveShortID(res.SessionID)
+	require.True(t, ok, "the replica maps the phrase to the minted harness id")
 
 	// The child booted (pinned to the minted id).
-	_, statErr := os.Stat(filepath.Join(fixture, "boot", res.SessionID+".boot"))
+	_, statErr := os.Stat(filepath.Join(fixture, "boot", harnessID+".boot"))
 	require.NoError(t, statErr, "the bridge must have spawned the fixture child")
 
 	// The background first-prompt DELIVERED: the child's command log
 	// records the prompt (bounded wait — the delivery is asynchronous
 	// by design, "delivering_in_background").
 	require.Eventually(t, func() bool {
-		for _, l := range piFakeLines(filepath.Join(fixture, "cmds", res.SessionID+".cmds")) {
+		for _, l := range piFakeLines(filepath.Join(fixture, "cmds", harnessID+".cmds")) {
 			if strings.HasPrefix(l, "prompt") {
 				return true
 			}
@@ -168,6 +175,9 @@ func TestMCPCreateSession_PiHarness_RoundTrip(t *testing.T) {
 
 func TestMCPRenameSession_PiHarness_RoundTrip(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
+	regSrv, _ := registerCapturePlatform(t)
+	setupPodSessionEnv(t, regSrv)
+	store := withShortIDStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -178,6 +188,9 @@ func TestMCPRenameSession_PiHarness_RoundTrip(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &created))
 	require.NotEmpty(t, created.SessionID)
+	phrase := created.SessionID
+	created.SessionID, _ = store.resolveShortID(phrase)
+	require.NotEmpty(t, created.SessionID, "the replica maps the emitted phrase to the harness id")
 
 	// The carrier's persisted file exists once the first prompt lands.
 	require.Eventually(t, func() bool {
@@ -185,7 +198,7 @@ func TestMCPRenameSession_PiHarness_RoundTrip(t *testing.T) {
 		return len(matches) > 0
 	}, 10*time.Second, 50*time.Millisecond, "the carrier session must persist before rename")
 
-	out, err = mcpRenameSession(ctx, "seam-pin-pw", created.SessionID, "After Title")
+	out, err = mcpRenameSession(ctx, "seam-pin-pw", phrase, "After Title")
 	require.NoError(t, err, "rename_session must round-trip through the pi seam (was: opencode 404 at the bridge)")
 	require.Contains(t, out, "renamed")
 	require.Contains(t, out, "After Title")

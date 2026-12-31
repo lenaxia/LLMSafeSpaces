@@ -271,11 +271,9 @@ func TestIntegrationSessionWarm_UserCreatedSessionConvergesAtFirstObservation(t 
 	resetSessionWarmGate(t)
 
 	// RED contrast (the pre-convergence shape the finding verified):
-	// the harness-native session renders the RAW id + the deprecation
-	// flag on every listing surface — the phrase-keyed joins miss it.
-	rawID, rawFlag := emitIDFields(harnessID)
-	require.Equal(t, harnessID, rawID, "the unregistered session's raw harness id")
-	require.True(t, rawFlag, "the raw id ships flagged — the verified red shape")
+	// the replica does not know the harness-native session — the
+	// phrase-keyed joins miss it.
+	require.Empty(t, store.shortIDFor(harnessID), "the unregistered session has no phrase yet")
 
 	// The pod's first observation of the harness-native session (the
 	// tracker's noteActivity arm — any SSE event carrying its id).
@@ -293,10 +291,9 @@ func TestIntegrationSessionWarm_UserCreatedSessionConvergesAtFirstObservation(t 
 		return store.shortIDFor(harnessID) != ""
 	}, 10*time.Second, 20*time.Millisecond, "the next pull never resolved the minted phrase")
 
-	phrase, flag := emitIDFields(harnessID)
+	phrase := emitSessionID(harnessID)
 	require.True(t, shortid.IsShortIDForm(phrase),
 		"the converged session resolves to a 3-word phrase, got %q", phrase)
-	require.False(t, flag, "the phrase ships unflagged (the green shape)")
 
 	// The platform index holds the row (born WITH its short_id — the
 	// #1850 persistence-by-construction shape).

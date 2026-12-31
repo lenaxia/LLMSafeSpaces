@@ -65,7 +65,7 @@ func TestResolveSessionRef_NilResolverPassthrough(t *testing.T) {
 func TestResolveSessionRef_ShortIDCaseInsensitive(t *testing.T) {
 	r := &fakeRefResolver{shortIDs: map[string]string{"amber-falcon-glides": "ses_live"}}
 	res := ResolveSessionRef(context.Background(), r, "ws", "Amber-Falcon-Glides")
-	if res.CanonicalID != "ses_live" || res.MatchedBy != MatchShortID || res.ShortID != "amber-falcon-glides" || res.DeprecatedInput {
+	if res.CanonicalID != "ses_live" || res.MatchedBy != MatchShortID || res.ShortID != "amber-falcon-glides" || res.FormatRetired {
 		t.Fatalf("short-id precedence broken: %+v", res)
 	}
 }
@@ -78,20 +78,24 @@ func TestResolveSessionRef_ShortIDMissPassesThrough(t *testing.T) {
 	}
 }
 
-func TestResolveSessionRef_LegacyIDByteIdenticalNeverLookedUp(t *testing.T) {
-	// #1663's core safety: a legacy id — live, truncated, or bogus —
-	// is NEVER rewritten, never "corrected", never DB-gated. Even a
-	// one-char-truncated id passes through byte-identical (the seam's
-	// 404 + did-you-mean clause is the recovery, not silent repair).
-	r := &fakeRefResolver{shortIDs: map[string]string{"amber-falcon-glides": "ses_live"}}
+func TestResolveSessionRef_RetiredFormsAreRefusedNeverLookedUp(t *testing.T) {
+	// Owner decision 2026-12-31: full harness ids (opencode ses_…, pi's
+	// dashless UUID) and #1745 hashed short ids are RETIRED inputs — never
+	// resolved, never passed through, never DB-consulted (the fake would
+	// resolve "oc-ab12cd34" if asked): FormatRetired is the edge's typed
+	// 400 signal.
+	r := &fakeRefResolver{shortIDs: map[string]string{"amber-falcon-glides": "ses_live", "oc-ab12cd34": "ses_live"}}
 	for _, id := range []string{
 		"ses_ed9183a46ffeRiNw2PddpL5dAA",
 		"ses_ed9183a46ffeRiNw2PddpL5dA", // truncated
 		"ses_totally_bogus",
+		"0123456789abcdef0123456789abcdef", // pi
+		"oc-ab12cd34",                      // #1745 hash
+		"OC-AB12CD34",
 	} {
 		res := ResolveSessionRef(context.Background(), r, "ws", id)
-		if res.CanonicalID != id || res.MatchedBy != MatchPassthrough {
-			t.Errorf("legacy id %q resolved to %+v — must pass through byte-identical", id, res)
+		if !res.FormatRetired || res.CanonicalID != "" || res.MatchedBy != MatchPassthrough {
+			t.Errorf("retired form %q resolved to %+v — must be refused", id, res)
 		}
 	}
 }

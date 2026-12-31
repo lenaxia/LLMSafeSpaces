@@ -42,14 +42,14 @@ import (
 // busySnapshotRow is one session's derived truth on the snapshot frame.
 // SessionID is the PHRASE (the id space the frontend joins on since the
 // #1756/#1775/#1806 re-keys — the #1821 piece-1 discipline); the
-// harness id rides additively. A row the index cannot resolve keeps the
-// harness id, flagged deprecated (never worse than the pre-fix wire).
+// harness id rides additively for in-process consumers (the user-stream
+// edge scrub drops it — full session ids never leave). A row the index
+// cannot resolve is OMITTED from the frame.
 type busySnapshotRow struct {
-	SessionID           string `json:"session_id"`
-	InternalSessionID   string `json:"internal_session_id,omitempty"`
-	Status              string `json:"status"`
-	DerivedBusy         bool   `json:"derived_busy"`
-	SessionIDDeprecated bool   `json:"session_id_deprecated,omitempty"`
+	SessionID         string `json:"session_id"`
+	InternalSessionID string `json:"internal_session_id,omitempty"`
+	Status            string `json:"status"`
+	DerivedBusy       bool   `json:"derived_busy"`
 }
 
 // statuszSessionRow is the raw statusz answer for one session.
@@ -252,20 +252,17 @@ func (h *ProxyHandler) fetchPresenceFlight(ctx context.Context, workspaceID stri
 		}
 		// The phrase join IS the id-resolution seam (issue #2151:
 		// "phrase join via session_index"); a row it cannot resolve
-		// (index row absent or deleted) is the DEGRADE shape — the
-		// harness id on the wire, flagged deprecated, the #1848
-		// degraded-row discipline at the frontend. NO Register/mint
+		// (index row absent or deleted) is OMITTED — full session ids
+		// never reach the wire (owner decision 2026-12-31). NO mint
 		// here: the flight is a read surface over rows the publisher
 		// already owns; minting index rows for a session the index
 		// never listed (or already deleted) is the phantom-row class
 		// the #1817 piece-3 no-mint ruling closed.
-		if r.Phrase != "" {
-			row.SessionID = r.Phrase
-			row.InternalSessionID = r.SessionID
-		} else {
-			row.SessionID = r.SessionID
-			row.SessionIDDeprecated = true
+		if r.Phrase == "" {
+			continue
 		}
+		row.SessionID = r.Phrase
+		row.InternalSessionID = r.SessionID
 		rows = append(rows, row)
 	}
 	return rows, presenceFlightRows
@@ -397,20 +394,19 @@ func (h *ProxyHandler) statuszSnapshotRows(flightCtx context.Context, workspaceI
 		// watermark nor matches the phrase-keyed latched entry. The
 		// cold-replica budget worry (Observe's DB read on LRU miss)
 		// is bounded by the flight's 2s-per-observe timeout and the
-		// per-workspace session scale; rows that DO time out degrade
-		// flagged, exactly as before.
+		// per-workspace session scale; rows that DO time out are
+		// omitted (a raw harness id never reaches the wire).
 		regCtx, regCancel := context.WithTimeout(flightCtx, 2*time.Second)
 		phrase := ""
 		if h.sessionIndex != nil {
 			phrase = h.sessionIndex.Observe(regCtx, workspaceID, raw.ID)
 		}
 		regCancel()
-		if phrase != "" && phrase != raw.ID {
-			row.SessionID = phrase
-			row.InternalSessionID = raw.ID
-		} else {
-			row.SessionIDDeprecated = true
+		if phrase == "" || phrase == raw.ID {
+			continue
 		}
+		row.SessionID = phrase
+		row.InternalSessionID = raw.ID
 		rows = append(rows, row)
 	}
 	return rows

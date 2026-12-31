@@ -6,7 +6,7 @@ package main
 // #1919 red pins — the injected-origin sentinel must carry the
 // PLATFORM phrase, never the raw harness id, when the replica knows
 // the mapping. The send_message result fields already phrase-emit via
-// emitID/emitIDFields (#1756 §1); the sentinel stamped at the Compose
+// emitSessionID (#1756 §1); the sentinel stamped at the Compose
 // call still carried the resolved CANONICAL raw id — the last
 // un-migrated id emission in the injected-origin flow, delivered into
 // the recipient's transcript and rendered verbatim by the frontend

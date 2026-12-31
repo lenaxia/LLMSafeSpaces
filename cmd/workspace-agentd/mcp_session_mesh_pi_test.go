@@ -92,9 +92,10 @@ func TestPiSessionMesh_SendMessageDeliversWithPiReturnAddress(t *testing.T) {
 	target := "pinmeshtarget1"
 	piSeamWriteSessionFile(t, fixture, sender, "Pi Mesh Sender", "sender turn", "sender reply")
 	piSeamWriteSessionFile(t, fixture, target, "Pi Mesh Target", "target turn", "target reply")
+	withPhrases(t, sender, target)
 
 	result := callMCPEnvelopeWithHeader(t, "seam-pin-pw", "send_message",
-		map[string]any{"session_id": target, "message": "hello from a pi session"}, sender)
+		map[string]any{"session_id": testPhrase(target), "message": "hello from a pi session"}, sender)
 
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr, "send_message must deliver from a pi session (was: 'no origin')")
@@ -102,13 +103,14 @@ func TestPiSessionMesh_SendMessageDeliversWithPiReturnAddress(t *testing.T) {
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
 	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &out), "block: %s", blocks[0])
-	assert.Equal(t, sender, out["origin"], "the return address is the pi session")
+	assert.Equal(t, testPhrase(sender), out["origin"], "the return address is the pi session's phrase")
+	assert.NotContains(t, blocks[0], sender, "the harness id never reaches the tool output")
 	assert.Equal(t, "injected", out["origin_mode"])
 
 	// The delivery (detached by design) reaches the target's child and
 	// its persisted truth carries the pi return address.
 	require.Eventually(t, func() bool {
-		return strings.Contains(piMeshPersistBody(t, fixture, target), `"fromSession":"`+sender+`"`)
+		return strings.Contains(piMeshPersistBody(t, fixture, target), `"fromSession":"`+testPhrase(sender)+`"`)
 	}, 20*time.Second, 200*time.Millisecond,
 		"the delivered message must carry the pi session's return address")
 	require.Eventually(t, func() bool {
@@ -135,6 +137,7 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 	piAuthSessionFile(t, fixture, watched)
 	piAuthSessionFile(t, fixture, subscriber)
 	piAuthEntriesFor(t, fixture, subscriber, "Hi", "wake subscriber reply")
+	withPhrases(t, watched, subscriber)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -149,7 +152,7 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 	// The subscribe itself, through the real MCP HTTP surface, with the
 	// pi caller's connection-scoped identity.
 	sub := callMCPEnvelopeWithHeader(t, "pi-auth-pin-pw", "subscribe_session",
-		map[string]any{"session_id": watched}, subscriber)
+		map[string]any{"session_id": testPhrase(watched)}, subscriber)
 	isErr, _ := sub["isError"].(bool)
 	require.False(t, isErr, "subscribe must arm from a pi session (was: 'no caller identity')")
 	var subOut map[string]any
@@ -157,7 +160,7 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 	require.NotEmpty(t, blocks)
 	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &subOut), "block: %s", blocks[0])
 	assert.Equal(t, "subscribed", subOut["status"])
-	assert.Equal(t, watched, subOut["session_id"])
+	assert.Equal(t, testPhrase(watched), subOut["session_id"])
 
 	// The edge is listed under the SAME header-derived identity (no
 	// session_id argument: the caller's own outbound edges).
@@ -176,7 +179,7 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 	require.NotEmpty(t, lblocks)
 	require.NoError(t, json.Unmarshal([]byte(lblocks[0]), &listOut), "block: %s", lblocks[0])
 	require.Equal(t, 1, listOut.Count, "the watch edge must be armed (list_subscriptions shows it)")
-	require.Equal(t, watched, listOut.Subscriptions[0].SessionID)
+	require.Equal(t, testPhrase(watched), listOut.Subscriptions[0].SessionID)
 
 	// Run's stream subscription must be armed BEFORE the turn (the
 	// production shape: the notifier boots long before any turn).

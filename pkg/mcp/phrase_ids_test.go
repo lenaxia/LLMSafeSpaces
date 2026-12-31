@@ -3,18 +3,15 @@
 
 package mcp
 
-// phrase_ids_test.go — #1816 platform-MCP phrase pins (red-first):
-// the SDK MCP server's session surfaces emit phrases with degraded
-// markers (session_create's registration-degraded window), accept
-// phrase refs without the contract-stream timeout burn (the resolved
-// id bridge), never leak the harness id in question results, and
-// attach the #1756 §2 deprecation notice on deprecated-form inputs
-// (parity with the REST Deprecation/Sunset headers).
+// phrase_ids_test.go — #1816 platform-MCP phrase pins: the SDK MCP
+// server's session surfaces emit phrases, accept phrase refs without
+// the contract-stream timeout burn (the resolved-ref bridge), never leak
+// the harness id in question results, and REFUSE full/hashed session id
+// inputs with session_id_format_retired (owner decision 2026-12-31).
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -29,30 +26,6 @@ import (
 )
 
 // ===== session_create: degraded window carries the marker (#1816 G1) =====
-
-func TestSessionCreate_DegradedCarriesDeprecatedMarker(t *testing.T) {
-	h, mockClient := newTestHandlers()
-	ctx := context.Background()
-
-	const harness = "ses_deadbeefcafe"
-	mockClient.On("CreateSession", ctx, "ws-1").Return(&SessionResp{
-		ID:                  harness,
-		DeprecatedSessionID: harness,
-	}, nil)
-
-	result, err := h.sessionCreate(ctx, makeReq("session_create", map[string]any{"workspace_id": "ws-1"}))
-	require.NoError(t, err)
-	assert.False(t, result.IsError)
-
-	text := result.Content[0].(mcp.TextContent).Text
-	assert.Contains(t, text, `"sessionId":`+`"ses_deadbeefcafe"`)
-	assert.Contains(t, text, `"session_id_deprecated":true`,
-		"the degraded window must FLAG the harness id, never ship it silently")
-	require.Len(t, result.Content, 2, "the guidance rides a second content block")
-	assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED",
-		"the §2-style guidance rides the degraded create result")
-	mockClient.AssertExpectations(t)
-}
 
 func TestSessionCreate_MintedPathCarriesNoMarker(t *testing.T) {
 	h, mockClient := newTestHandlers()
@@ -73,30 +46,54 @@ func TestSessionCreate_MintedPathCarriesNoMarker(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-// ===== session_message/session_history: §2 notice block on deprecated inputs =====
+// ===== session_message/session_history: retired input forms are refused =====
 
-func TestSessionMessage_DeprecatedInputCarriesNotice(t *testing.T) {
-	h, mockClient := newTestHandlers()
-	ctx := context.Background()
+// TestSessionTools_RetiredInputFormsAreRefused: a full opencode id, a pi
+// dashless UUID and a #1745 hashed short id are refused with the typed
+// session_id_format_retired error naming the phrase — and never reach
+// the client (the mock carries no expectation: a call would panic).
+func TestSessionTools_RetiredInputFormsAreRefused(t *testing.T) {
+	for _, ref := range []string{"ses_fulllegacyid1234567890ab", "0123456789abcdef0123456789abcdef", "oc-ab12cd34"} {
+		h, mockClient := newTestHandlers()
+		ctx := context.Background()
+		for _, tc := range []struct {
+			name string
+			call func() (*mcp.CallToolResult, error)
+		}{
+			{"session_message", func() (*mcp.CallToolResult, error) {
+				return h.sessionMessage(ctx, makeReq("session_message", map[string]any{
+					"workspace_id": "ws-1", "session_id": ref, "message": "hello",
+				}))
+			}},
+			{"session_history", func() (*mcp.CallToolResult, error) {
+				return h.sessionHistory(ctx, makeReq("session_history", map[string]any{
+					"workspace_id": "ws-1", "session_id": ref,
+				}))
+			}},
+		} {
+			result, err := tc.call()
+			require.NoError(t, err)
+			require.True(t, result.IsError, "%s(%s) must refuse", tc.name, ref)
+			require.Len(t, result.Content, 1)
+			text := result.Content[0].(mcp.TextContent).Text
+			assert.Contains(t, text, "session_id_format_retired", "%s(%s)", tc.name, ref)
+			assert.Contains(t, text, "3-word phrase")
+			assert.NotContains(t, text, ref, "the retired value is never echoed")
+		}
+		mockClient.AssertExpectations(t)
+	}
+}
 
-	const legacy = "ses_fulllegacyid1234567890ab"
-	mockClient.On("SendMessage", ctx, "ws-1", legacy, "hello", 300*time.Second).
-		Return("Hello!", nil)
-
-	result, err := h.sessionMessage(ctx, makeReq("session_message", map[string]any{
-		"workspace_id": "ws-1",
-		"session_id":   legacy,
-		"message":      "hello",
-	}))
-	require.NoError(t, err)
-	assert.False(t, result.IsError)
-	require.Len(t, result.Content, 2,
-		"a deprecated-form input carries the notice as a second content block")
-	assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "Hello!")
-	notice := result.Content[1].(mcp.TextContent).Text
-	assert.Contains(t, notice, "DEPRECATED")
-	assert.Contains(t, notice, "phrase")
-	mockClient.AssertExpectations(t)
+// TestSessionTools_SchemaCarriesNoDeprecationWindow: the tool schemas
+// no longer advertise the one-release full-id window.
+func TestSessionTools_SchemaCarriesNoDeprecationWindow(t *testing.T) {
+	for _, tool := range []mcp.Tool{sessionMessageTool, sessionHistoryTool} {
+		raw, err := json.Marshal(tool)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "one release")
+		assert.NotContains(t, string(raw), "deprecated")
+		assert.Contains(t, string(raw), "session_id_format_retired")
+	}
 }
 
 func TestSessionMessage_PhraseInputCarriesNoNotice(t *testing.T) {
@@ -114,25 +111,6 @@ func TestSessionMessage_PhraseInputCarriesNoNotice(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.IsError)
 	require.Len(t, result.Content, 1, "a phrase input carries NO notice block")
-	mockClient.AssertExpectations(t)
-}
-
-func TestSessionHistory_DeprecatedInputCarriesNotice(t *testing.T) {
-	h, mockClient := newTestHandlers()
-	ctx := context.Background()
-
-	const legacy = "ses_fulllegacyid1234567890ab"
-	mockClient.On("GetHistory", ctx, "ws-1", legacy).Return([]Message{}, nil)
-
-	result, err := h.sessionHistory(ctx, makeReq("session_history", map[string]any{
-		"workspace_id": "ws-1",
-		"session_id":   legacy,
-	}))
-	require.NoError(t, err)
-	assert.False(t, result.IsError)
-	require.Len(t, result.Content, 2,
-		"a deprecated-form input carries the notice as a second content block")
-	assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
 	mockClient.AssertExpectations(t)
 }
 
@@ -224,49 +202,6 @@ func TestHTTPClient_SendMessage_QuestionResultRewritesSessionID(t *testing.T) {
 
 // ===== §2 notice parity on ERROR results (review r1 finding 2) =====
 
-// TestSessionMessage_DeprecatedInputErrorCarriesNotice: a deprecated
-// full-id input whose send FAILS still carries the notice — REST rides
-// errors too, and agentd covers its error envelope (#1816 r1 parity).
-func TestSessionMessage_DeprecatedInputErrorCarriesNotice(t *testing.T) {
-	h, mockClient := newTestHandlers()
-	ctx := context.Background()
-
-	const legacy = "ses_fulllegacyid1234567890ab"
-	mockClient.On("SendMessage", ctx, "ws-1", legacy, "hello", 300*time.Second).
-		Return("", fmt.Errorf("API error 503: unavailable"))
-
-	result, err := h.sessionMessage(ctx, makeReq("session_message", map[string]any{
-		"workspace_id": "ws-1",
-		"session_id":   legacy,
-		"message":      "hello",
-	}))
-	require.NoError(t, err)
-	assert.True(t, result.IsError, "the send error surfaces as a tool error")
-	require.Len(t, result.Content, 2, "the notice rides the ERROR result too")
-	assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "failed to send message")
-	assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
-	mockClient.AssertExpectations(t)
-}
-
-func TestSessionHistory_DeprecatedInputErrorCarriesNotice(t *testing.T) {
-	h, mockClient := newTestHandlers()
-	ctx := context.Background()
-
-	const legacy = "ses_fulllegacyid1234567890ab"
-	mockClient.On("GetHistory", ctx, "ws-1", legacy).
-		Return(nil, fmt.Errorf("API error 500: boom"))
-
-	result, err := h.sessionHistory(ctx, makeReq("session_history", map[string]any{
-		"workspace_id": "ws-1",
-		"session_id":   legacy,
-	}))
-	require.NoError(t, err)
-	assert.True(t, result.IsError)
-	require.Len(t, result.Content, 2, "the notice rides the ERROR result too")
-	assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
-	mockClient.AssertExpectations(t)
-}
-
 // TestSessionRefResolvedHeaderConstantShared pins the seam the bridge
 // joins on: the middleware (api) and the platform MCP client (pkg/mcp)
 // MUST agree on the exact header literal — a rename on either side
@@ -332,108 +267,6 @@ func TestHTTPClient_SendMessage_PhraseKeyedFramesMatchCallerRef(t *testing.T) {
 	assert.Equal(t, "refreshed ", resp)
 	assert.Less(t, time.Since(start), 2*time.Second,
 		"phrase-keyed frames (refreshed pods) must match — not burn the budget")
-}
-
-// TestHTTPClient_SendMessage_FullIDInputMatchesPhraseFramesViaInternalID:
-// the deprecated full-id input window must still WORK on refreshed pods
-// — frames are phrase-keyed with the harness id ADDITIVE
-// (internal_session_id, #1824); the wait adopts a frame whose additive
-// id matches the typed ref (#1816 residual gap closure).
-func TestHTTPClient_SendMessage_FullIDInputMatchesPhraseFramesViaInternalID(t *testing.T) {
-	const legacy = "ses_fulllegacyid1234567890ab"
-	mux := http.NewServeMux()
-	// Full-id passthrough: the bridge sets NO header (nothing resolved).
-	mux.HandleFunc("/api/v1/workspaces/ws-1/sessions/"+legacy+"/prompt", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("/api/v1/workspaces/ws-1/contract-events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
-		writeContractFrame(t, w, snapshotFrame(1, &abiv1.SessionSnapshot{
-			SessionId:         "amber-falcon-glides",
-			InternalSessionId: legacy,
-			Status:            abiv1.SessionStatus_SESSION_STATUS_BUSY,
-		}))
-		flusher.Flush()
-		evt := &abiv1.Event{
-			Type:              abiv1.EventType_EVENT_TYPE_PART_DELTA,
-			SessionId:         "amber-falcon-glides",
-			InternalSessionId: legacy,
-			Delta:             "adopted",
-		}
-		writeContractFrame(t, w, eventFrame(2, evt))
-		flusher.Flush()
-		idle := &abiv1.Event{
-			Type:              abiv1.EventType_EVENT_TYPE_SESSION_STATUS,
-			SessionId:         "amber-falcon-glides",
-			InternalSessionId: legacy,
-			Status:            abiv1.SessionStatus_SESSION_STATUS_IDLE,
-		}
-		writeContractFrame(t, w, eventFrame(3, idle))
-		flusher.Flush()
-	})
-	mux.HandleFunc("/api/v1/workspaces/ws-1/sessions/"+legacy+"/message", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-
-	client, ts := newTestHTTPClient(mux)
-	defer ts.Close()
-
-	start := time.Now()
-	resp, err := client.SendMessage(context.Background(), "ws-1", legacy, "hi", 3*time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, "adopted", resp)
-	assert.Less(t, time.Since(start), 2*time.Second,
-		"a full-id input must complete via the additive internal id on refreshed pods")
-}
-
-// TestSessionMessage_ValidationErrorCarriesNotice (r2 f3): the §2
-// notice rides EARLY validation errors too — a deprecated full-id
-// session_id plus a missing message (or invalid attachment) keeps the
-// notice, matching REST where Deprecation/Sunset attach in middleware
-// before handler validation.
-func TestSessionMessage_ValidationErrorCarriesNotice(t *testing.T) {
-	h, _ := newTestHandlers()
-	const legacy = "ses_fulllegacyid1234567890ab"
-
-	t.Run("missing message", func(t *testing.T) {
-		result, err := h.sessionMessage(context.Background(), makeReq("session_message", map[string]any{
-			"workspace_id": "ws-1",
-			"session_id":   legacy,
-		}))
-		require.NoError(t, err)
-		assert.True(t, result.IsError)
-		require.Len(t, result.Content, 2, "validation errors carry the notice block")
-		assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "message is required")
-		assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
-	})
-
-	t.Run("invalid attachment", func(t *testing.T) {
-		result, err := h.sessionMessage(context.Background(), makeReq("session_message", map[string]any{
-			"workspace_id": "ws-1",
-			"session_id":   legacy,
-			"message":      "hello",
-			"files":        []any{"/etc/passwd"},
-		}))
-		require.NoError(t, err)
-		assert.True(t, result.IsError)
-		require.Len(t, result.Content, 2, "validation errors carry the notice block")
-		assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "invalid files")
-		assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
-	})
-}
-
-// TestSessionHistory_MissingWorkspaceCarriesNotice (r2 f3 twin).
-func TestSessionHistory_MissingWorkspaceCarriesNotice(t *testing.T) {
-	h, _ := newTestHandlers()
-	result, err := h.sessionHistory(context.Background(), makeReq("session_history", map[string]any{
-		"session_id": "ses_fulllegacyid1234567890ab",
-	}))
-	require.NoError(t, err)
-	assert.True(t, result.IsError)
-	require.Len(t, result.Content, 2)
-	assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "workspace_id is required")
-	assert.Contains(t, result.Content[1].(mcp.TextContent).Text, "DEPRECATED")
 }
 
 // TestHTTPClient_SendMessage_CallerRefOnlyMatch (r3 missing-test 1):

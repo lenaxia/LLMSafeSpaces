@@ -101,7 +101,7 @@ func (h *ProxyHandler) StreamUserEvents(c *gin.Context) {
 				}
 			}
 			for _, entry := range entries {
-				if writeErr := writeSSEEvent(c.Writer, flusher, rc, entry.ID, entry.Event); writeErr != nil {
+				if writeErr := h.writeSSEEvent(streamCtx, c.Writer, flusher, rc, entry.ID, entry.Event); writeErr != nil {
 					streamCancel()
 					return
 				}
@@ -153,7 +153,7 @@ func (h *ProxyHandler) StreamUserEvents(c *gin.Context) {
 			}
 			if evt.EventID == 0 {
 				// Snapshot event — no id: line
-				data, marshalErr := json.Marshal(evt)
+				data, marshalErr := h.marshalUserSSEEvent(streamCtx, evt)
 				if marshalErr != nil {
 					h.logger.Warn("SSE snapshot event marshal failed, dropping",
 						"error", marshalErr,
@@ -169,7 +169,7 @@ func (h *ProxyHandler) StreamUserEvents(c *gin.Context) {
 				streamEvents++
 			} else {
 				// Live event with id: line
-				data, marshalErr := json.Marshal(evt)
+				data, marshalErr := h.marshalUserSSEEvent(streamCtx, evt)
 				if marshalErr != nil {
 					h.logger.Warn("SSE live event marshal failed, dropping",
 						"error", marshalErr,
@@ -344,9 +344,19 @@ func heartbeatLoop(ctx context.Context, s *eventbroker.Subscriber) {
 	}
 }
 
-// writeSSEEvent writes a single SSE event with id: line to the writer.
-func writeSSEEvent(w gin.ResponseWriter, flusher http.Flusher, rc *http.ResponseController, id uint64, evt apitypes.WorkspaceSSEEvent) error {
+// marshalUserSSEEvent renders one user-stream event for the wire —
+// phrase-only (scrubSessionIDs over the event's workspace).
+func (h *ProxyHandler) marshalUserSSEEvent(ctx context.Context, evt apitypes.WorkspaceSSEEvent) ([]byte, error) {
 	data, err := json.Marshal(evt)
+	if err != nil {
+		return nil, err
+	}
+	return h.scrubSessionIDs(ctx, evt.WorkspaceID, data), nil
+}
+
+// writeSSEEvent writes a single SSE event with id: line to the writer.
+func (h *ProxyHandler) writeSSEEvent(ctx context.Context, w gin.ResponseWriter, flusher http.Flusher, rc *http.ResponseController, id uint64, evt apitypes.WorkspaceSSEEvent) error {
+	data, err := h.marshalUserSSEEvent(ctx, evt)
 	if err != nil {
 		return err
 	}

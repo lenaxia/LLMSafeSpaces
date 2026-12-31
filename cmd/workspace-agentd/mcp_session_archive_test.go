@@ -52,6 +52,7 @@ func TestMCPSessionArchive_HappyPath(t *testing.T) {
 	}))
 	defer api.Close()
 	setupPodSessionEnv(t, api)
+	withPhrases(t, "ses-1")
 
 	out, err := mcpSessionArchive(context.Background(), mcpTestPassword, "ses-1", true)
 	require.NoError(t, err)
@@ -63,6 +64,7 @@ func TestMCPSessionArchive_HappyPath(t *testing.T) {
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	assert.Equal(t, "archived", res["status"])
+	assert.Equal(t, testPhrase("ses-1"), res["session_id"], "the result names the session by its phrase")
 	assert.Equal(t, "verified", res["archived_visibility"], "#1879: the confirmation read agrees with the write")
 }
 
@@ -81,6 +83,7 @@ func TestMCPSessionArchive_Unarchive(t *testing.T) {
 	}))
 	defer api.Close()
 	setupPodSessionEnv(t, api)
+	withPhrases(t, "ses-1")
 
 	out, err := mcpSessionArchive(context.Background(), mcpTestPassword, "ses-1", false)
 	require.NoError(t, err)
@@ -126,6 +129,7 @@ func TestMCPDeleteSession_HappyPath(t *testing.T) {
 	}))
 	defer api.Close()
 	setupPodSessionEnv(t, api)
+	withPhrases(t, "ses-1")
 
 	out, err := mcpDeleteSession(context.Background(), mcpTestPassword, "ses-1", "ses-other")
 	require.NoError(t, err)
@@ -134,6 +138,7 @@ func TestMCPDeleteSession_HappyPath(t *testing.T) {
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	assert.Equal(t, "deleted", res["status"])
+	assert.Equal(t, testPhrase("ses-1"), res["session_id"], "the result names the session by its phrase")
 }
 
 func TestMCPDeleteSession_RefusesOwnCurrentSession(t *testing.T) {
@@ -174,6 +179,7 @@ func TestMCPSessionMetadata_DefaultIsCurrentSessionOnly(t *testing.T) {
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
 	setupMetadataEnv(t, nil)
+	withPhrases(t, s1)
 
 	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", s1, false, false)
 	require.NoError(t, err)
@@ -181,7 +187,7 @@ func TestMCPSessionMetadata_DefaultIsCurrentSessionOnly(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	sessions := res["sessions"].([]any)
 	require.Len(t, sessions, 1, "default scope is the CALLING session only — pass all_sessions:true for the old behavior")
-	assert.Equal(t, s1, sessions[0].(map[string]any)["session_id"])
+	assert.Equal(t, testPhrase(s1), sessions[0].(map[string]any)["session_id"])
 }
 
 func TestMCPSessionMetadata_AllSessionsOptIn(t *testing.T) {
@@ -207,6 +213,7 @@ func TestMCPSessionMetadata_NoInjectionFallsBackToBusySession(t *testing.T) {
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
 	setupMetadataEnv(t, nil)
+	withPhrases(t, s1)
 
 	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", false, false)
 	require.NoError(t, err)
@@ -214,7 +221,7 @@ func TestMCPSessionMetadata_NoInjectionFallsBackToBusySession(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	sessions := res["sessions"].([]any)
 	require.Len(t, sessions, 1)
-	assert.Equal(t, s1, sessions[0].(map[string]any)["session_id"])
+	assert.Equal(t, testPhrase(s1), sessions[0].(map[string]any)["session_id"])
 }
 
 func TestMCPSessionMetadata_NoInjectionNoBusy_IsExplicitError(t *testing.T) {
@@ -234,14 +241,15 @@ func TestMCPSessionMetadata_ExplicitSessionIDWins(t *testing.T) {
 	f.newSession("two")
 	withAgentServer(t, f.handler(t))
 	setupMetadataEnv(t, nil)
+	withPhrases(t, s1)
 
-	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, s1, "ses-injected", false, false)
+	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, testPhrase(s1), "ses-injected", false, false)
 	require.NoError(t, err)
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	sessions := res["sessions"].([]any)
 	require.Len(t, sessions, 1)
-	assert.Equal(t, s1, sessions[0].(map[string]any)["session_id"], "an explicit session_id overrides the injected current-session default")
+	assert.Equal(t, testPhrase(s1), sessions[0].(map[string]any)["session_id"], "an explicit session_id overrides the injected current-session default")
 }
 
 func TestMCPSessionMetadata_ArchivedAnnotation(t *testing.T) {
@@ -261,6 +269,7 @@ func TestMCPSessionMetadata_ArchivedAnnotation(t *testing.T) {
 	}))
 	defer platform.Close()
 	setupMetadataEnv(t, platform)
+	withPhrases(t, s1, s2)
 
 	// #1735 caller migration: this pin asserts the archived ENTRY is
 	// served with its marker — an all_sessions aggregate that needs
@@ -274,8 +283,9 @@ func TestMCPSessionMetadata_ArchivedAnnotation(t *testing.T) {
 		m := s.(map[string]any)
 		byID[m["session_id"].(string)] = m
 	}
-	assert.Equal(t, true, byID[s1]["archived"], "archived sessions carry the marker (#1627 §4: MCP listings carry archive status)")
-	assert.NotContains(t, byID[s2], "archived", "not-archived sessions OMIT the field (ABSENT = not archived)")
+	assert.Equal(t, true, byID[testPhrase(s1)]["archived"], "archived sessions carry the marker (#1627 §4: MCP listings carry archive status)")
+	require.Contains(t, byID, testPhrase(s2))
+	assert.NotContains(t, byID[testPhrase(s2)], "archived", "not-archived sessions OMIT the field (ABSENT = not archived)")
 
 	// Cache pin: a second call inside the TTL must not re-fetch.
 	out2, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", true, true)
@@ -336,8 +346,9 @@ func TestMCPDeleteSession_NoInjection_SingleBusyTarget_Refused(t *testing.T) {
 	s1 := f.newSession("one")
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, s1)
 
-	_, err := mcpDeleteSession(context.Background(), mcpTestPassword, s1, "")
+	_, err := mcpDeleteSession(context.Background(), mcpTestPassword, testPhrase(s1), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "your own current session")
 }
@@ -384,6 +395,7 @@ func TestCallMCPTool_SessionMetadata_DispatcherReadsInjection(t *testing.T) {
 	f.newSession("two")
 	withAgentServer(t, f.handler(t))
 	setupMetadataEnv(t, nil)
+	withPhrases(t, s1)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{
 		"lsp_injected_session": s1,
@@ -396,7 +408,7 @@ func TestCallMCPTool_SessionMetadata_DispatcherReadsInjection(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	require.Len(t, res.Sessions, 1, "the injected session is the default scope — exactly one entry")
-	assert.Equal(t, s1, res.Sessions[0].SessionID)
+	assert.Equal(t, testPhrase(s1), res.Sessions[0].SessionID)
 }
 
 func TestCallMCPTool_DeleteSession_DispatcherReadsInjection(t *testing.T) {

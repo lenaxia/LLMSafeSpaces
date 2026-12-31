@@ -485,10 +485,11 @@ func TestListSubscriptions_BoardSectionMergesBothFamilies(t *testing.T) {
 	withSubscriptionNotifier(t)
 	api := newBoardSubsAPIFixture(t)
 	setupBoardSubscriptionEnv(t, api.srv)
+	withPhrases(t, caller, watched)
 
 	// Arm the session-family edge first (the caller's own watch).
 	sub := callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            watched,
+		"sessionId":            testPhrase(watched),
 		"lsp_injected_session": caller,
 	})
 	assert.Equal(t, "subscribed", sub["status"])
@@ -516,7 +517,7 @@ func TestListSubscriptions_BoardSectionMergesBothFamilies(t *testing.T) {
 
 	require.Equal(t, 1, out.Count, "the session half answers")
 	require.Len(t, out.Subscriptions, 1)
-	assert.Equal(t, watched, out.Subscriptions[0].SessionID)
+	assert.Equal(t, testPhrase(watched), out.Subscriptions[0].SessionID, "the watched session renders as its phrase")
 
 	require.Len(t, out.Board, 1, "the board half answers (the board section)")
 	assert.Equal(t, "task", out.Board[0].Entity, "the wire kind renders")
@@ -544,9 +545,11 @@ func TestListSubscriptions_BoardConsultDegradesLoudly(t *testing.T) {
 	api := newBoardSubsAPIFixture(t)
 	setupBoardSubscriptionEnv(t, api.srv)
 	api.on(http.MethodGet, "/internal/v1/automation/board/subscriptions", http.StatusInternalServerError, `{"error":"boom"}`)
+	watched := f.newSession("watched 2")
+	withPhrases(t, caller, watched)
 
 	_ = callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            f.newSession("watched 2"),
+		"sessionId":            testPhrase(watched),
 		"lsp_injected_session": caller,
 	})
 
@@ -580,14 +583,16 @@ func TestListSubscriptions_BoardSectionWhenTargetNamed(t *testing.T) {
 	api := newBoardSubsAPIFixture(t)
 	setupBoardSubscriptionEnv(t, api.srv)
 
+	watched := f.newSession("watched 3")
+	withPhrases(t, caller, target, watched)
 	// The caller arms its own session edge first (the inspected half).
 	_ = callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            f.newSession("watched 3"),
+		"sessionId":            testPhrase(watched),
 		"lsp_injected_session": target,
 	})
 
 	out := callMCPExpectOK(t, "list_subscriptions", map[string]any{
-		"session_id":           target,
+		"session_id":           testPhrase(target),
 		"lsp_injected_session": caller,
 	})
 	count, _ := out["count"].(float64)
