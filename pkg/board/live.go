@@ -83,7 +83,7 @@ func WithLiveSource(src AssigneeLiveSource) Option {
 func liveReportable(t *Task) bool {
 	return t != nil &&
 		t.Stage == StageInProgress &&
-		t.AssigneeSession != ""
+		t.assigneeIdentity() != ""
 }
 
 // decorateAssigneeLive is the read edge's live pass: collect the
@@ -105,7 +105,7 @@ func (s *Service) decorateAssigneeLive(ctx context.Context, tasks ...*Task) {
 		t.AssigneeLiveState = "" // re-derived fresh every read
 		if liveReportable(t) {
 			eligible = append(eligible, t)
-			refs = append(refs, t.AssigneeSession)
+			refs = append(refs, t.assigneeIdentity())
 		}
 	}
 	if len(refs) == 0 {
@@ -116,7 +116,7 @@ func (s *Service) decorateAssigneeLive(ctx context.Context, tasks ...*Task) {
 		return
 	}
 	for _, t := range eligible {
-		if state, ok := answers[t.AssigneeSession]; ok && state != "" {
+		if state, ok := answers[t.assigneeIdentity()]; ok && state != "" {
 			t.AssigneeLiveState = state
 		}
 	}

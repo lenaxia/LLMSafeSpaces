@@ -309,6 +309,9 @@ func (s *Service) translateTaskReads(ctx context.Context, tasks ...*Task) {
 		for _, t := range ts {
 			// Each field translates independently — the implementer's
 			// registration window differs from the live assignee's.
+			if rawSessionField(t.AssigneeSession) {
+				t.assigneeRef = t.AssigneeSession
+			}
 			t.AssigneeSession = translateSessionField(t.AssigneeSession, phrases)
 			t.ImplementerSession = translateSessionField(t.ImplementerSession, phrases)
 		}

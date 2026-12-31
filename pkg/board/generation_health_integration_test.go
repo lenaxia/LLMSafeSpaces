@@ -52,7 +52,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_Retryable429_CooldownsBacklogAttemp
 	before := s.rawTask(c.TaskID)
 
 	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     capacity429,
 	})
@@ -103,7 +103,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_Retryable429_CooldownsBacklogAttemp
 	// Idempotence: a re-trip on the SAME episode is a no-op (the row no
 	// longer matches the claimable predicate — claim released).
 	out, err = store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 4,
 		LastProviderError:     capacity429,
 	})
@@ -139,7 +139,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_PublishesCommittedEvent() {
 	})
 
 	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     capacity429,
 	})
@@ -168,7 +168,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_PublishesCommittedEvent() {
 	var got2 []board.Event
 	store2.SetEventPublisher(func(e board.Event) { got2 = append(got2, e) })
 	_, err = store2.RecordGenerationUnhealthy(context.Background(), ws2, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c2.TaskID),
+		SessionID:             spawnedSessionOf(c2),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     "provider 500 — crash",
 	})
@@ -191,7 +191,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_UnknownCause_ParksPendingInput() {
 
 	const crash5xx = `500 "upstream connect error, stream reset during generation"`
 	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     crash5xx,
 	})
@@ -242,7 +242,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_CauseFallsBackCanonical() {
 	ws, c := s.seedClaimedTask("breaker-canonical")
 	store := board.NewGenerationStore(s.pool)
 	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 	})
 	s.Require().NoError(err)
@@ -260,7 +260,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_WaitingSectionRendersCause() {
 	ws, c := s.seedClaimedTask("breaker-waiting")
 	store := board.NewGenerationStore(s.pool)
 	_, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     "429 FreeUsageLimitError",
 	})
@@ -296,7 +296,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_RetryableRecurringAcrossCooldowns_E
 
 	// Episode 1: retryable → cooldown requeue (no burn).
 	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c.TaskID),
+		SessionID:             spawnedSessionOf(c),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     capacity429,
 	})
@@ -319,7 +319,7 @@ func (s *BoardSuite) TestGenerationUnhealthy_RetryableRecurringAcrossCooldowns_E
 	// Episode 2: the exhaustion RECURS (same verbatim) — the map
 	// escalates: the pending_input park with the cause.
 	out, err = store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
-		SessionID:             s.rawAssignee(c2.TaskID),
+		SessionID:             spawnedSessionOf(c2),
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     capacity429,
 	})

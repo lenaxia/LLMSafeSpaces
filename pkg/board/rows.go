@@ -199,6 +199,12 @@ type Task struct {
 	FailureCount      int        `json:"failure_count"`
 	LastFailureAt     *time.Time `json:"last_failure_at,omitempty"`
 	AssigneeSession   string     `json:"assignee_session,omitempty"`
+	// assigneeRef keeps the STORED assignee (the canonical harness id)
+	// once the read edge has rewritten AssigneeSession to the phrase —
+	// or omitted it for an unregistered session. Never serialized: the
+	// derived busy/quiet/live decorations key the seams on it, so a
+	// badge never depends on whether the wire field could be rendered.
+	assigneeRef string
 	// AssigneeBusy (derived, read-edge only — RC-C S2 badge honesty):
 	// the assignee session is MID-TURN right now (the harness's
 	// derived-busy truth: streaming or an in-flight tool call) AND the
@@ -1102,4 +1108,14 @@ type SalvagePointer struct {
 // SOMETHING for the handoff to exist).
 func (p SalvagePointer) Empty() bool {
 	return p.Branch == "" && p.PR == "" && p.Head == "" && p.State == "" && p.Note == ""
+}
+
+// assigneeIdentity is the claim holder the read-edge decorations ask the
+// seams about: the stored assignee when the read edge rewrote the wire
+// field, else the field itself.
+func (t *Task) assigneeIdentity() string {
+	if t.assigneeRef != "" {
+		return t.assigneeRef
+	}
+	return t.AssigneeSession
 }

@@ -71,7 +71,7 @@ func WithQuietSource(src AssigneeQuietSource) Option {
 func quietReportable(t *Task) bool {
 	return t != nil &&
 		t.Stage == StageInProgress &&
-		t.AssigneeSession != ""
+		t.assigneeIdentity() != ""
 }
 
 // decorateAssigneeQuiet is the read edge's quiet pass: collect the
@@ -97,7 +97,7 @@ func (s *Service) decorateAssigneeQuiet(ctx context.Context, tasks ...*Task) {
 		t.AssigneeBusySeconds = nil
 		if quietReportable(t) {
 			eligible = append(eligible, t)
-			refs = append(refs, t.AssigneeSession)
+			refs = append(refs, t.assigneeIdentity())
 		}
 	}
 	if len(refs) == 0 {
@@ -108,7 +108,7 @@ func (s *Service) decorateAssigneeQuiet(ctx context.Context, tasks ...*Task) {
 		return
 	}
 	for _, t := range eligible {
-		ans, ok := answers[t.AssigneeSession]
+		ans, ok := answers[t.assigneeIdentity()]
 		if !ok {
 			continue
 		}
