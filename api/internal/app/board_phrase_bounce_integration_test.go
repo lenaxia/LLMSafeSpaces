@@ -179,7 +179,8 @@ func TestIntegrationBoardPhraseBounceProductionWiring(t *testing.T) {
 	require.NoError(t, err)
 	spawnsBefore := spawner.count()
 
-	// The fail verdict fires the bounce through the PRODUCTION chain.
+	// The fail verdict re-queues the story (tsk-torrid-pulley-types); the
+	// next claim re-dispatches through the PRODUCTION chain.
 	_, v, err := svc.RecordVerdict(ctx, board.Actor{Kind: board.ActorUser, UserID: integTestUser, Surface: board.SurfaceAgent, ClaimToken: reviewerToken},
 		"", task.ShortID, board.VerdictInput{
 			Verdict:  board.VerdictFail,
@@ -187,7 +188,10 @@ func TestIntegrationBoardPhraseBounceProductionWiring(t *testing.T) {
 			Findings: []board.VerdictFinding{{Severity: board.SeverityMajor, Pointer: "criterion 0: no evidence"}},
 		}, "")
 	require.NoError(t, err)
-	require.True(t, v.Applied, "the fail verdict must fire the bounce")
+	require.True(t, v.Applied, "the fail verdict must apply (the requeue)")
+	again, err := svc.ClaimNext(ctx, "worker-"+wsID, wsID)
+	require.NoError(t, err)
+	require.Equal(t, task.ID, again.TaskID, "the re-queued story is the next pick")
 
 	posted, _, texts, _ := stub.snapshot()
 	require.Len(t, posted, 1,

@@ -575,7 +575,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if a.seam.bootstrapFeed != nil {
 		a.seam.bootstrapFeed(ctx, sessionID)
 	}
-	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, base, opts)
+	msg, disposition, err := a.seam.adapter.SendForDelivery(ctx, "", "", sessionID, base, opts)
 	if err != nil {
 		// Send failed — but the record is written EITHER WAY (the
 		// uniform discipline: a record is evidence the admission RAN,
@@ -586,18 +586,55 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 		// correct). A record that cannot be written degrades to the
 		// windowed text scan (pass 2).
 		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+		if piDeliveryHeldInMemory(disposition) {
+			// pi took the prompt into its queue and the settle wait ran
+			// out: the message is held, not failed.
+			return "", fmt.Errorf("%w (pi %s, then: %v)", sessionstate.ErrAdmissionHeld, disposition, err)
+		}
 		return "", err
 	}
 	// The same record on the settled path (uniform shape, one
 	// discipline): the durable keyed record is what a re-drive
 	// resolves by when the WAL's own markAdmitted append is lost
 	// (agentd death in that window — the metadata arm is additive
-	// evidence; the windowed scan alone remains the fallback).
-	a.recordDeliveryMetadata(sessionID, messageID, base, started)
-	if msg == nil || msg.ID == "" {
-		return "", nil // handled/queued dispositions: admitted without a correlation id
+	// evidence; the windowed scan alone remains the fallback). A
+	// deduped answer issued no prompt, so it writes no record (a held
+	// row re-drives often; its record must keep naming the prompt that
+	// was actually issued).
+	if disposition != pi.DeliveryDeduped && disposition != pi.DeliveryDedupedStarted {
+		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+	}
+	if piDeliveryHeldInMemory(disposition) {
+		// tsk-level-seasoning-seizes: a queued (or bridge-deduped)
+		// prompt is durable only once pi writes its user entry. The
+		// settle that ended the wait may be an ABORT's, with this
+		// message still in pi's queue (the abort-racing-send window),
+		// and a deduped answer proves nothing at all. Admit only on
+		// the entry; otherwise the row stays ledgered (held) and the
+		// outbox keeps its entry.
+		id, rerr := piResolveAdmittedEntry(ctx, a.seam.adapter, a.seam.deliveries, sessionID, messageID, base, since)
+		if rerr == nil && id != "" {
+			return id, nil
+		}
+		if rerr != nil {
+			return "", fmt.Errorf("%w (pi %s; entry check: %v)", sessionstate.ErrAdmissionHeld, disposition, rerr)
+		}
+		return "", fmt.Errorf("%w (pi %s; no user entry yet)", sessionstate.ErrAdmissionHeld, disposition)
+	}
+	if msg == nil || msg.ID == "" || disposition == pi.DeliveryDedupedStarted {
+		// handled: an extension consumed it; deduped-started: the key's
+		// first forward started a run, so the entry was persisted then.
+		// Admitted without a correlation id.
+		return "", nil
 	}
 	return msg.ID, nil
+}
+
+// piDeliveryHeldInMemory reports the dispositions that leave a message
+// only in pi's in-memory queue (or prove nothing, for the bridge's
+// dedupe answer): neither may admit a row without the persisted entry.
+func piDeliveryHeldInMemory(d pi.DeliveryDisposition) bool {
+	return d == pi.DeliveryQueued || d == pi.DeliveryDeduped
 }
 
 // errPiAdmitUnverifiable is the admitter's fail-closed verdict for an
@@ -1038,6 +1075,14 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 	// that the authority exists — every bounded retry's wait lands as
 	// a live part frame on the session surface.
 	seam.notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the pi boundary
+	// watcher's fire (and compactSessionPi's idle branch) publishes its
+	// start/completion/failure typed onto the session surface through
+	// the same late-bound posture as the opencode leg's wiring. The
+	// ATOMIC seat (the #2515 review-r1 follow-up): race-clean against
+	// the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a, seam.health
 }
 

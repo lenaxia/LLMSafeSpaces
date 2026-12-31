@@ -33,6 +33,21 @@ describe("QueueSection", () => {
     expect(screen.getByText("add tests")).toBeInTheDocument();
   });
 
+  // tsk-spatial-coach-picnics: a message queued behind a running turn
+  // says so (the owner's sends waited 2 h 45 min with no indication).
+  it("says a pending message is waiting behind the running turn", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ text: "behind", waitingBehindTurn: true }), makeMsg({ id: "msg_2", text: "plain" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getAllByTestId("queue-waiting-behind-turn")).toHaveLength(1);
+    expect(screen.getByText(/Waiting for the running turn/)).toBeInTheDocument();
+  });
+
   it("renders error messages with line-through text", () => {
     render(
       <QueueSection

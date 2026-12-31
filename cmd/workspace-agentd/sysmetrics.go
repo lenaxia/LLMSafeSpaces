@@ -20,31 +20,21 @@ func getMemoryUsage() *agentd.MemoryUsage {
 	memUsed := int64(0)
 
 	// Try cgroup v2 first
-	if data, err := os.ReadFile("/sys/fs/cgroup/memory.current"); err == nil {
+	if data, err := os.ReadFile(cgroupMemoryCurrentPath); err == nil {
 		_, _ = fmt.Sscanf(string(data), "%d", &memUsed)
 	}
-	if data, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
+	if data, err := os.ReadFile(cgroupMemoryMaxPath); err == nil {
 		max := strings.TrimSpace(string(data))
 		if max != "max" {
 			_, _ = fmt.Sscanf(max, "%d", &memTotal)
 		}
 	}
 	if memTotal == 0 {
-		// Fallback to /proc/meminfo
-		if data, err := os.ReadFile("/proc/meminfo"); err == nil {
-			var totalKB, availKB int64
-			for _, line := range strings.Split(string(data), "\n") {
-				if strings.HasPrefix(line, "MemTotal:") {
-					_, _ = fmt.Sscanf(line, "MemTotal: %d kB", &totalKB)
-				} else if strings.HasPrefix(line, "MemAvailable:") {
-					_, _ = fmt.Sscanf(line, "MemAvailable: %d kB", &availKB)
-				}
-			}
-			if totalKB > 0 {
-				memTotal = totalKB * 1024
-				if availKB > 0 {
-					memUsed = (totalKB - availKB) * 1024
-				}
+		// Fallback to /proc/meminfo (memory_source.go meminfoUsage).
+		if mi := meminfoUsage(); mi != nil {
+			memTotal = mi.TotalBytes
+			if mi.UsedBytes > 0 {
+				memUsed = mi.UsedBytes
 			}
 		}
 	}
