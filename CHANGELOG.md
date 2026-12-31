@@ -63,6 +63,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint probes for the parent and refuses a session the harness has lost.
   TLA+: new knob `ReapTombstones`, invariant `ReapedTombstoned` and
   `NEG_ReapWithoutTombstone` (357,732 distinct states).
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
@@ -121,6 +140,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /api/v1/orgs/{id}/triggers/{triggerId}/rotate-secret` and
   `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
   `sdks/openapi.yaml`.
+
+- **A claim waiting on CI could be struck as a phantom after its session
+  was pruned** (tsk-thematic-cathedral-squeals). The worker-session
+  retainer (cap 50 per workspace, 1h grace) could hard-delete the session
+  of a reviewer or worker idling on a declared event-wait, and the
+  phantom reap then struck the live claim. The retainer now never deletes
+  a session that a non-terminal task names (design 0082 §12 Q8 condition
+  2). As a second safety net, when the phantom reap or the chain check
+  finds a claim whose session is gone while its event-wait is still active
+  (declared, younger than EventWaitMax), it releases the claim and
+  re-queues the story without a strike, logging "session lost while
+  waiting on …". A gone session without an active wait is reaped with a
+  strike, as before.
 
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
