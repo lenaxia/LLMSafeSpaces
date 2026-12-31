@@ -25,6 +25,7 @@ func TestBoardKillSwitch_ExplicitFalseHonored(t *testing.T) {
 		"board.enabled=false is the kill-switch: `default true` coerces false back to true — dig honors it (the chart's false-honoring pattern)")
 	// The numeric knobs still render (only the engine gate is off).
 	assert.Equal(t, "3", env["LLMSAFESPACES_BOARD_ATTEMPTSCAP"])
+	assert.Equal(t, "5", env["LLMSAFESPACES_BOARD_REVIEWROUNDCAP"])
 }
 
 // The chart defaults render untouched (values.yaml carries them; dig
