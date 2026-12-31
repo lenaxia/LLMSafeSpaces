@@ -71,7 +71,7 @@ As written by the verification leg: none (verification-only). **Correction (the 
 
 ## Artifacts
 
-- This worklog (`worklogs/NNNN_2026-12-25_sse-reconnect-busy-truth-verification.md`, NEW), `COORDINATE.md` (the task's row, NEW).
+- This worklog (`worklogs/1602_2026-12-25_sse-reconnect-busy-truth-verification.md`, NEW), `COORDINATE.md` (the task's row, NEW).
 - Branch `test/harness-sse-reconnect-busy-state` (records commit), PR opened from it — the review lane owns the merge; never self-merge.
 
 ## Post-landing CI round (the same session, 08:0x–08:2xZ)
