@@ -29,9 +29,9 @@ import (
 // deleteSessionFn, renameSessionFn, answerQuestionFn, rejectInputFn,
 // replyPermissionFn) or a real adapter's harness wire meaningful.
 //
-// A mock error answers as a connect error: invalid_argument carrying the
-// message for the #1307 wedge (the Act path's classification), else
-// unavailable.
+// A mock error answers as a connect error, as agentd's actor maps it:
+// invalid_argument carrying the message for the #1307 wedge, not_found
+// for a gone session, else unavailable.
 func bridgeActToMock(t *testing.T, h *ProxyHandler) {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -49,6 +49,10 @@ func bridgeActToMock(t *testing.T, h *ProxyHandler) {
 		if err != nil {
 			if errors.Is(err, agent.ErrImageInTextOnlyHistory) {
 				writeConnectErr(w, "invalid_argument", err.Error())
+				return
+			}
+			if errors.Is(err, agent.ErrSessionNotFound) {
+				writeConnectErr(w, "not_found", err.Error())
 				return
 			}
 			writeConnectErr(w, "unavailable", err.Error())
