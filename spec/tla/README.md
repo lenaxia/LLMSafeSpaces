@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 1,051,566 distinct (`MC_SprintBoard`) + 132,934 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 16 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 7 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
+| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 8 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -71,8 +71,8 @@ machine-checked in CI:
 
   | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
   |---|---|---|---|
-  | `MC_SprintBoard` | 1,051,566 | 1,370,000 | 930,000 |
-  | `MC_SprintBoardRequeue` | 132,934 | 173,000 | 84,000 |
+  | `MC_SprintBoard` | 1,402,083 | 1,830,000 | 1,580,000 |
+  | `MC_SprintBoardRequeue` | 177,188 | 231,000 | 157,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -100,7 +100,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 558,575 / SprintBoardRequeue 53,068,
+    exists to prevent (~2× the current prune count: SprintBoard 786,878 / SprintBoardRequeue 78,370,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -303,6 +303,27 @@ the whole chain:
   `DeadLease`. The hold is pinned by the PG integration tests
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
+  TLC can check the hold.
+  **Scope note (2026-12-29, #2717): the same-generation leg is NOT modeled
+  either.** Production also holds a claim whose session has a non-dead
+  presence row published under the harness generation (one run of the
+  supervised opencode/pi child) that is still the workspace's live channel
+  generation, when that generation started at or before the claim mint
+  (migration `000074`). This is how an idle agentd-spawned worker with no
+  declared wait survives: such workers are never in the wsstate ACTIVE set.
+  The model's `sessGone` already reads as "the process that hosted the claim
+  is gone". In production that is a generation change, which this leg treats
+  as no evidence, so the model's `Resume` reaps exactly the claims the leg
+  stops holding. The divergence is the interval while the generation is live
+  and the session idle. There, production holds and the model has no state
+  to express it. Unlike the event-wait hold there is no max-wait clock: the
+  hold lasts exactly as long as the evidence (the child keeps running and
+  the channel keeps beating), with the lease TTL and the quiet-wake ladder
+  owning the episode meanwhile. Pinned by the PG integration tests
+  `TestResumeReconcile_SameGenerationIdleWorkerHeld_RefreshKilledReaped`,
+  `TestResumeReconcile_SameGeneration_InGenerationReseedDoesNotVouch` and
+  `TestResumeReconcile_SameGenerationLeg_DegradedShapesAreNoEvidence`. The
+  same `sessGone` split would let TLC check it.
   TLC can check the hold. The hold's release by the wake's dead-subscriber
   verdict (`pkg/board/dead_subscriber.go`: a provable wake 404 or
   session-index miss clears `wait_on`, so the next sweep reaps) is unmodeled
@@ -449,6 +470,27 @@ Born-red (TLC 1.8.0, same config, scratch copies):
 Coverage: `PressureStart` 29,835:34,069 (every pressured state is new; the
 state space grows from 65,861 to 98,769), `PressureClear` 0:32,968 (clearing
 always lands on an already-reachable unpressured state).
+
+**The blind memory source (IC-MB, 2026-12-28, the 0.44.80 sidecar canary).**
+`memBlind` models a workspace whose pressure reporter cannot read the
+workspace's memory (agentd `memory_source.go`: the sidecar's control-socket
+source down, or no cgroup/meminfo). The sample then carries
+`mem_source_unavailable` and the engine DEFERS (`PressureSample.MemoryDeferred`)
+— never "no pressure". `AdmissionGated == pressured \/ (BlindSourceDefers /\ memBlind)`
+gates every mint (`EngineClaim`, `Reclaim`, `ReviewerClaim`);
+`MemSourceLost`/`MemSourceRestored` are the environment.
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `NoMintWhileMemoryBlind` | invariant | **IC-MB1**: while blind, no claim of any kind is enabled. Born-red: `NEG_BlindSourceAdmits.cfg` (`BlindSourceDefers = FALSE`, the pre-fix silence read as open — "blind source admits unbounded spawns") must violate exactly this invariant |
+
+Blind and pressured are explored as alternating (non-overlapping) deferral
+causes: both gate admission identically and a blind reporter has no memory
+figures to latch pressure on, so the overlap adds no admission behavior —
+only ~1.7× states and a liveness tableau past the lane's 600 s guard. The
+liveness promise (`ResumeUnstarves`) additionally assumes
+`WF_vars(MemSourceRestored)`: a permanently blind workspace defers forever by
+design. The state space grows from 193,089 to 257,437 distinct.
 
 **Composition with the session-activity veto (#2554, IC-WL).** The two
 freezes are conjuncts of ONE sweep predicate:
@@ -689,6 +731,18 @@ The chain check's twin release is pinned by
 `TestResumeReconcile_GoneSessionActiveWait_ReleasedWithoutStrike`, and the
 retainer's shield by
 `TestIntegration_WorkerRetentionNeverDeletesClaimReferencedSession`.
+
+With the blind-memory-source extension (IC-MB, `memBlind`) composed on top
+(and IC-PW's no-strike release), the model is **1,402,083 distinct**
+(`MC_SprintBoard`, depth 29; the constraint pruning 786,878 candidates,
+`10,101,029:10,887,907`) and 177,188 (`MC_SprintBoardRequeue`, 78,370
+pruned). The extensions are independent: `memBlind` gates only the claim
+mints (`AdmissionGated`; the requeue's `SeatOpen` counts a blind instant
+as no open seat, like backpressure); the reviewer event-wait hold gates
+only the reap arms and the lease sweep; IC-PW's no-strike release changes
+only a reap's `failures` arithmetic, and a released row re-enters through
+the gated mints. Locally `MC_SprintBoard` takes 1,304 s with `-workers
+auto` (16 cores), inside its 1,800 s `timeouts.tsv` budget.
 
 ### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
 
@@ -1511,6 +1565,7 @@ property it pins).
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
+| `NEG_BlindSourceAdmits` | `NoMintWhileMemoryBlind` | SprintBoard: `BlindSourceDefers = FALSE` — the pre-2026-12-28 shape: a reporter that cannot read the workspace's memory reads as an open guard | **MemSourceLost** → EngineClaim enabled: a mint into a workspace whose memory the board cannot see | the 0.44.80 sidecar canary: the sidecar read its own cgroup (or pushed nothing) and the board admitted unbounded spawns (the OOM busy-forever class, #2596); `mem_source_unavailable` defers (`PressureSample.MemoryDeferred`) |
 | `NEG_PhantomReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `PhantomLossNoStrike = FALSE` — the pre-2026-12-30 phantom reap charges a strike for a waiting claim | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: failures 0 → 1 while the wait is active | losing a session while waiting by design is not a failed attempt (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
 | `NEG_ReviewerReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `ReviewerLossNoStrike = FALSE` — the reviewer's dead-session reap charges a strike for a waiting claim | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer: ci_green) → RefreshKill → **ReviewerReap**: failures 0 → 1 | the incident: a reviewer on CI whose session the retainer deleted mid-wait |
 | `NEG_RequeueNeverRepicked` | `RequeuedEventuallyRepicked` | SprintBoard (2 stories): `RequeueClaimable = FALSE` — a candidate predicate that never re-picks a re-queued row | EngineClaim → ToReview(1) → ReviewerClaim(1) → … → **FailRequeue(1)** (backlog, requeued, the seat free) → Tick → PressureStart ⇄ PressureClear forever: story 1 is never claimed again | a fail verdict re-queues the story; it must come back (tsk-torrid-pulley-types; `candidateSQL`'s requeue ordering key, `engine.go`) |
