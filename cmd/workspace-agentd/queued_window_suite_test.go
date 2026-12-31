@@ -448,6 +448,11 @@ func TestPiQueuedWindow_OrderPreservation(t *testing.T) {
 		code, state := piAuthDeliverText(t, base, pw, sid, entries[i], 1, text)
 		require.Equal(t, 200, code)
 		require.Equal(t, "LEDGER_STATE_LEDGERED", state, "queued %q must ledger", text)
+		// Each admission runs on its own goroutine: the next send waits
+		// until this one is in pi's queue, so queue order = send order.
+		want := i + 1
+		require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == want },
+			30*time.Second, 20*time.Millisecond, "queued %q must reach pi's queue first", text)
 	}
 	// All three sit in the child's FIFO queue (in order — the
 	// deliveries are sequential here), their rows held.

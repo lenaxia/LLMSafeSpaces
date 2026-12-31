@@ -64,6 +64,12 @@ func piAbortQueueDuringLongTurn(t *testing.T, base, pw, fixture, sid string, msg
 		code, state := piAuthDeliverText(t, base, pw, sid, entries[i], 1, m)
 		require.Equal(t, 200, code)
 		require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+		// Each admission runs on its own goroutine: wait for this prompt
+		// to reach pi's queue before sending the next, so the queue
+		// order is the send order.
+		want := i + 1
+		require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == want },
+			20*time.Second, 20*time.Millisecond, "message %d must reach pi's queue before the next is sent", i)
 	}
 	for _, e := range entries {
 		dupDeliveryRequireHeld(t, base, pw, e, 1)

@@ -388,6 +388,7 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 				piFakeWriteFile(filepath.Join(fixture, "script"), sid+".suicide-once", "1")
 			}
 
+			killAdmitAttempt := 1
 			entries := make([]string, len(tc.msgs))
 			for i := range tc.msgs {
 				entries[i] = fmt.Sprintf("entry-class-%d", i)
@@ -413,6 +414,30 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 					require.Equal(t, 200, code)
 					require.Equal(t, "LEDGER_STATE_LEDGERED", state)
 				}
+				if tc.kill {
+					// The child dies holding the only copy. The held row
+					// re-prompts the respawn; if the respawn outlasts the
+					// ladder (slow under -race), the row fails and the
+					// outbox re-arms it at attempt+1 — that is the
+					// production backstop, driven here the way the
+					// terminus does. Either way the message is re-prompted.
+					rearmed := false
+					require.Eventually(t, func() bool {
+						if piAuthCountPrompts(t, fixture, sid) >= 2 {
+							return true
+						}
+						if _, st := piAuthLedgerStatus(t, base, pw, entries[i], 1); st == "LEDGER_STATE_FAILED" && !rearmed {
+							rearmed = true
+							code, _ := piAuthDeliverText(t, base, pw, sid, entries[i], 2, m)
+							require.Equal(t, 200, code)
+						}
+						return false
+					}, 60*time.Second, 100*time.Millisecond, "the lost copy must be re-prompted into the respawn")
+					if rearmed {
+						killAdmitAttempt = 2
+					}
+					continue
+				}
 				dupDeliveryRequireHeld(t, base, pw, entries[i], 1)
 			}
 
@@ -430,6 +455,10 @@ func TestPiUserMessageDeliveryExactlyOnceClass(t *testing.T) {
 			// landed truth and admit.
 			dupDeliveryCloseQueuedWindow(t, fixture, sid)
 			for i := range tc.msgs {
+				if tc.kill {
+					dupDeliveryWaitAdmitted(t, base, pw, entries[i], killAdmitAttempt)
+					continue
+				}
 				for attempt := 1; attempt <= tc.delivers; attempt++ {
 					dupDeliveryWaitAdmitted(t, base, pw, entries[i], attempt)
 				}
@@ -535,6 +564,11 @@ func TestPiBridgeDedupe_ResponseLostKeepsKey(t *testing.T) {
 	// Exactly ONE prompt reached the child (the delayed answer
 	// drains into the pending channel after the caller is gone —
 	// harmless; the count is what the incident was made of).
+	// The child logs the written prompt on its own schedule (slow under
+	// -race): wait for it, then hold the count at one.
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) >= 1 },
+		10*time.Second, 20*time.Millisecond, "the written prompt reaches the child")
+	time.Sleep(300 * time.Millisecond)
 	require.Equal(t, 1, piAuthCountPrompts(t, fixture, sid),
 		"the child saw exactly one prompt for one logical send")
 }

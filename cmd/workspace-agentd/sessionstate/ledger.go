@@ -856,14 +856,31 @@ type deliveryDriver struct {
 	ownMu       sync.Mutex
 	ownLocks    map[string]*sync.Mutex
 	promotionMu sync.Mutex
+
+	// The held re-drive tunables, snapshotted at construction (a held
+	// driver can outlive whatever set the package vars).
+	heldMin, heldMax, heldMaxAge time.Duration
+	// stop ends every held re-drive (close): the row stays LEDGERED in
+	// the WAL and the next boot's replay picks it up.
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 func newDeliveryDriver(l *deliveryLedger, admit Admitter, cfg Config, lock func(string) *sync.Mutex) *deliveryDriver {
-	d := &deliveryDriver{ledger: l, admit: admit, cfg: cfg, sessionLock: lock, ownLocks: map[string]*sync.Mutex{}}
+	d := &deliveryDriver{
+		ledger: l, admit: admit, cfg: cfg, sessionLock: lock, ownLocks: map[string]*sync.Mutex{},
+		heldMin: HeldRetryBackoff, heldMax: HeldRetryMaxBackoff, heldMaxAge: HeldMaxAge,
+		stop: make(chan struct{}),
+	}
 	if lock == nil {
 		d.sessionLock = d.privateSessionLock
 	}
 	return d
+}
+
+// close stops the held re-drives (idempotent).
+func (d *deliveryDriver) close() {
+	d.stopOnce.Do(func() { close(d.stop) })
 }
 
 // privateSessionLock is the fallback single-flight domain (no injection).
@@ -920,7 +937,7 @@ const admissionAttempts = 5
 //nolint:contextcheck // admission is queue-scoped (M2): the 202 must not
 func (d *deliveryDriver) driveAdmission(sessionID, entryID string, attempt uint32, text, model string) {
 	backoff := 200 * time.Millisecond
-	heldBackoff := HeldRetryBackoff
+	heldBackoff := d.heldMin
 	var heldSince time.Time
 	reason := "admission exhausted retries"
 	for i := 0; i < admissionAttempts; {
@@ -940,14 +957,18 @@ func (d *deliveryDriver) driveAdmission(sessionID, entryID string, attempt uint3
 						zap.String("session", sessionID), zap.String("entry", entryID), zap.Uint32("attempt", attempt))
 				}
 			}
-			if time.Since(heldSince) > HeldMaxAge {
+			if time.Since(heldSince) > d.heldMaxAge {
 				reason = "admission held past the held-row horizon"
 				break
 			}
-			time.Sleep(heldBackoff)
+			select {
+			case <-d.stop:
+				return // shutdown: the row stays LEDGERED for the next boot's replay
+			case <-time.After(heldBackoff):
+			}
 			heldBackoff *= 2
-			if heldBackoff > HeldRetryMaxBackoff {
-				heldBackoff = HeldRetryMaxBackoff
+			if heldBackoff > d.heldMax {
+				heldBackoff = d.heldMax
 			}
 			continue
 		}

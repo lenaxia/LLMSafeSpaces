@@ -80,6 +80,20 @@ lines and the outbox completion timestamp for that entry.
   of the model and pinned by tests. No invariant changes.
 - Worklog back on the `NNNN_` sentinel.
 
+### Review round 2 (bounce)
+
+- Data race: held drivers outlived their test and read the package-level held tunables other tests
+  wrote. The driver now snapshots `HeldRetryBackoff` / `HeldRetryMaxBackoff` / `HeldMaxAge` at
+  construction, and `Authority.Close` stops every held re-drive (the row stays LEDGERED for the next
+  boot's replay). Pinned by `TestDriveAdmission_CloseStopsHeldDriver`.
+- Order pins were scheduling-dependent (each Deliver admits on its own goroutine): the abort pins and
+  the queued-window order pin now wait for each prompt to reach pi's queue before sending the next.
+- Hardened two pins that also flake on main under local `-race -count=5`: the class pin's
+  mid-delivery-restart case re-arms like the outbox if the respawn outlasts the ladder, and
+  `TestPiBridgeDedupe_ResponseLostKeepsKey` waits for the child to log the written prompt.
+- `go test -race -count=5` over the abort, queued-window, duplicate-delivery, boot-replay, bridge and
+  reap pins: green.
+
 ---
 
 ## Key Decisions

@@ -96,3 +96,31 @@ func TestLedgerSweep_HeldRowSurvivesTheAdmissionDeadline(t *testing.T) {
 	lost, _ := l.status("ob_lost", 1)
 	require.Equal(t, LedgerStateFailed, lost.State, "a row with no live driver still meets its deadline")
 }
+
+// A held driver must not outlive its authority: close stops the
+// re-drive and leaves the row LEDGERED for the next boot's replay.
+func TestDriveAdmission_CloseStopsHeldDriver(t *testing.T) {
+	prevMin, prevMax := HeldRetryBackoff, HeldRetryMaxBackoff
+	HeldRetryBackoff, HeldRetryMaxBackoff = time.Hour, time.Hour
+	t.Cleanup(func() { HeldRetryBackoff, HeldRetryMaxBackoff = prevMin, prevMax })
+	l := openLedgerForTest(t, ledgerPath(t))
+	d := newDeliveryDriver(l, &heldAdmitter{held: 1 << 30}, Config{Passwords: []string{"pw"}}, nil)
+	_, _, err := l.ledger("s1", "ob_stop", 1, []string{"status"}, "")
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() { d.driveAdmission("s1", "ob_stop", 1, "status", ""); close(done) }()
+	require.Eventually(t, func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.held[ledgerKey{EntryID: "ob_stop", Attempt: 1}]
+	}, 5*time.Second, 5*time.Millisecond)
+	d.close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close must stop the held re-drive")
+	}
+	rec, _ := l.status("ob_stop", 1)
+	require.Equal(t, LedgerStateLedgered, rec.State)
+}

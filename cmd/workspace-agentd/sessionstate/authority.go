@@ -1272,6 +1272,9 @@ func (a *Authority) closeLocked() error {
 	// is discarded with the map.
 	a.serveGathers = map[string]*serveGather{}
 	a.serveGathersMu.Unlock()
+	if a.deliver != nil {
+		a.deliver.close()
+	}
 	if a.ledger != nil {
 		_ = a.ledger.close()
 	}
