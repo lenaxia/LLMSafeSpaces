@@ -95,3 +95,27 @@ func TestExtractExp_InvalidToken(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractIssuedAtMillis(t *testing.T) {
+	mk := func(payload string) string {
+		return "x." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".y"
+	}
+	tests := []struct {
+		name  string
+		token string
+		want  int64
+	}{
+		{"iat_ms preferred", mk(`{"iat":1700000000,"iat_ms":1700000000123}`), 1700000000123},
+		{"legacy iat only", mk(`{"iat":1700000000}`), 1700000000000},
+		{"neither", mk(`{"sub":"u"}`), 0},
+		{"malformed", "nodots", 0},
+		{"invalid json", mk("not json"), 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExtractIssuedAtMillis(tt.token); got != tt.want {
+				t.Errorf("ExtractIssuedAtMillis = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
