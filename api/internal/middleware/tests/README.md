@@ -6,7 +6,7 @@ This directory contains comprehensive tests for all middleware components in the
 
 Each middleware component has its own test file:
 
-- `auth_test.go` - Tests for authentication and authorization middleware
+- `admin_guard_test.go`, `org_guard_test.go`, `org_permission_matrix_test.go`, `workspace_access_test.go` - Tests for the authorization guards (authentication itself is tested in `api/internal/services/auth`)
 - `cors_test.go` - Tests for CORS handling
 - `error_handler_test.go` - Tests for error handling middleware
 - `logging_test.go` - Tests for request/response logging
@@ -16,7 +16,6 @@ Each middleware component has its own test file:
 - `request_id_test.go` - Tests for request ID generation
 - `security_test.go` - Tests for security headers and policies
 - `tracing_test.go` - Tests for request tracing
-- `validation_test.go` - Tests for request validation
 
 ## Running Tests
 
@@ -44,7 +43,6 @@ go test -v -cover ./...
 The tests use mock implementations of various interfaces:
 
 - `MockLogger` - Mocks the logger interface
-- `MockAuthService` - Mocks the authentication service
 - `MockCacheService` - Mocks the cache service
 - `MockMetricsService` - Mocks the metrics service
 

@@ -117,6 +117,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
   `NEG_ReviewerEventWaitReaped`.
 
+### Removed
+- **API, the unwired auth/validation middleware in `api/internal/middleware`**
+  (tsk-arctic-cipher-notices). `middleware.AuthMiddleware`, `AuthConfig`,
+  `DefaultAuthConfig`, `AuthorizationMiddleware`, `RequirePermissions`,
+  `ValidationMiddleware`, `ValidateRequest`, `ValidationConfig` and their
+  helpers had no production callers. The router authenticates through the
+  auth service's `AuthMiddleware()` and authorizes through `AdminGuard`, the
+  org guards and `WorkspaceAccessMiddleware`. The deleted copy had its own
+  skip-path list and a permission model that nothing enforced, and the
+  package README told contributors to use it. The README now documents the
+  live stack, and the repolint deleted-symbols gate fails if any of these
+  names comes back. The org permission matrix test, which exercises the live
+  guards, moves to `tests/org_permission_matrix_test.go`.
+
 ### Added
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).

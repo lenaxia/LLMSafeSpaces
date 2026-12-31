@@ -8,11 +8,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
-// DeletedSymbolsReport lists resurrected references to symbols deleted
-// by the US-70.5 secret-delivery demolition (issue #1209).
+// DeletedSymbolsReport lists resurrected references to deleted symbols:
+// the US-70.5 secret-delivery demolition (issue #1209) and the dead
+// parallel auth/validation middleware (tsk-arctic-cipher-notices).
 type DeletedSymbolsReport struct {
 	Violations []string
 }
@@ -21,14 +23,14 @@ func (r DeletedSymbolsReport) OK() bool { return len(r.Violations) == 0 }
 
 func (r DeletedSymbolsReport) String() string {
 	if r.OK() {
-		return "ok: no references to US-70.5-deleted symbols"
+		return "ok: no references to deleted symbols"
 	}
 	var b strings.Builder
-	b.WriteString("references to US-70.5-deleted symbols present (demolition gate, issue #1209; the replacements are BuildWorkspaceBatch/GetCachedDEKForUser/applySecretsBatch/resync-secrets):\n")
+	b.WriteString("references to deleted symbols present (demolition gate). US-70.5 / issue #1209 replacements: BuildWorkspaceBatch/GetCachedDEKForUser/applySecretsBatch/resync-secrets. Dead middleware-package auth/validation replacements: services.GetAuth().AuthMiddleware()/OptionalAuthMiddleware(), AdminGuard, OrgMemberGuard/OrgAdminGuard, WorkspaceAccessMiddleware, handler-side ShouldBindJSON + bindingErrorMessage:\n")
 	for _, v := range r.Violations {
 		fmt.Fprintf(&b, "  - %s\n", v)
 	}
-	b.WriteString("historical worklogs/ and design/ are exempt. If a symbol is genuinely needed again, remove it from deletedSymbols in deleted_symbols.go in the same change.\n")
+	b.WriteString("historical worklogs/ and design/ are exempt. If a symbol is genuinely needed again, remove it from deletedSymbols or deletedSymbolPatterns in deleted_symbols.go in the same change.\n")
 	return b.String()
 }
 
@@ -52,6 +54,44 @@ var deletedSymbols = []string{
 	"pushInitialSpawnEnv",
 }
 
+// deletedSymbolPattern pins a deleted identifier whose bare name is too
+// generic for deletedSymbols' substring match (AuthMiddleware is also the
+// live auth-service method). under, when set, scopes the pin to files
+// below that repo-relative directory.
+type deletedSymbolPattern struct {
+	name  string
+	re    *regexp.Regexp
+	under string
+}
+
+// deletedSymbolPatterns: the unwired middleware-package auth/validation
+// stack (auth.go, validation.go). Production auth is the auth service's
+// AuthMiddleware()/OptionalAuthMiddleware() plus the guard middlewares;
+// the deleted copy had its own skip-path list and a permission model
+// (RequirePermissions) that nothing enforced.
+var deletedSymbolPatterns = []deletedSymbolPattern{
+	{name: "middleware.AuthMiddleware", re: regexp.MustCompile(`\bmiddleware\.AuthMiddleware\b`)},
+	{name: "middleware.AuthConfig", re: regexp.MustCompile(`\bmiddleware\.AuthConfig\b`)},
+	{name: "func AuthMiddleware", re: regexp.MustCompile(`\bfunc AuthMiddleware\(`), under: "api/internal/middleware"},
+	{name: "type AuthConfig", re: regexp.MustCompile(`\btype AuthConfig\b`), under: "api/internal/middleware"},
+	{name: "extractToken", re: regexp.MustCompile(`\bextractToken\b`), under: "api/internal/middleware"},
+	{name: "AuthorizationMiddleware", re: regexp.MustCompile(`\bAuthorizationMiddleware\b`)},
+	{name: "RequirePermissions", re: regexp.MustCompile(`\bRequirePermissions\b`)},
+	{name: "DefaultAuthConfig", re: regexp.MustCompile(`\bDefaultAuthConfig\b`)},
+	{name: "shouldSkipAuth", re: regexp.MustCompile(`\bshouldSkipAuth\b`)},
+	{name: "authMethodForToken", re: regexp.MustCompile(`\bauthMethodForToken\b`)},
+	{name: "ValidationMiddleware", re: regexp.MustCompile(`\bValidationMiddleware\b`)},
+	{name: "ValidateRequest", re: regexp.MustCompile(`\bValidateRequest\b`)},
+	{name: "ValidationConfig", re: regexp.MustCompile(`\bValidationConfig\b`)},
+	{name: "DefaultValidationConfig", re: regexp.MustCompile(`\bDefaultValidationConfig\b`)},
+	{name: "getValidationErrorMessage", re: regexp.MustCompile(`\bgetValidationErrorMessage\b`)},
+	{name: "validateQueryParams", re: regexp.MustCompile(`\bvalidateQueryParams\b`)},
+	{name: "validatePathParams", re: regexp.MustCompile(`\bvalidatePathParams\b`)},
+	{name: "validateNoHTML", re: regexp.MustCompile(`\bvalidateNoHTML\b`)},
+	{name: "validateAlphanumSpace", re: regexp.MustCompile(`\bvalidateAlphanumSpace\b`)},
+	{name: "validateISO8601", re: regexp.MustCompile(`\bvalidateISO8601\b`)},
+}
+
 // deletedSymbolsExemptDirs are historical-record trees: worklog and
 // design prose name deleted symbols by design and never compile.
 var deletedSymbolsExemptDirs = []string{
@@ -67,6 +107,16 @@ var deletedSymbolsExemptSuffixes = []string{
 	"repolint/deleted_symbols.go",
 	"repolint/deleted_symbols_test.go",
 }
+
+// deletedSymbolPatternsAny is the union of deletedSymbolPatterns: one
+// pass per file instead of one per pattern on the common clean path.
+var deletedSymbolPatternsAny = func() *regexp.Regexp {
+	alts := make([]string, len(deletedSymbolPatterns))
+	for i, p := range deletedSymbolPatterns {
+		alts[i] = p.re.String()
+	}
+	return regexp.MustCompile(strings.Join(alts, "|"))
+}()
 
 // DeletedSymbolsCheck fails when any non-historical .go file references
 // a deleted symbol. This is the mechanical guard against the
@@ -111,6 +161,17 @@ func DeletedSymbolsCheck(root string) (DeletedSymbolsReport, error) {
 		for _, sym := range deletedSymbols {
 			if strings.Contains(string(data), sym) {
 				violations = append(violations, fmt.Sprintf("%s: %s", rel, sym))
+			}
+		}
+		if !deletedSymbolPatternsAny.Match(data) {
+			return nil
+		}
+		for _, p := range deletedSymbolPatterns {
+			if p.under != "" && !strings.HasPrefix(rel, p.under+"/") {
+				continue
+			}
+			if p.re.Match(data) {
+				violations = append(violations, fmt.Sprintf("%s: %s", rel, p.name))
 			}
 		}
 		return nil
