@@ -42,9 +42,9 @@ var startupInventory = map[string]startupInventoryRow{
 	"runGoCacheTrimmer":            {true, false, "sidecar carries no GOCACHE; the supervisor runs it"},
 	"watchAgentConfigForChanges":   {true, false, "sidecar: supervise-opencode watches the config in the workspace container"},
 	"installAdmissionWatchRestart": {true, false, "sidecar: installAdmissionWatchRestartSidecar (control-socket restart)"},
+	"boardPressureLoop":            {true, false, "reads the local cgroup; sidecar: startSidecarBoardPressureReporter (#2689)"},
 	// Single-container only, NOT covered in sidecar mode (gaps the
 	// inventory found; see the PR body).
-	"boardPressureLoop":   {true, false, "GAP: sidecar pushes no #1747 resource pressure / #2265 spawn_defer"},
 	"startRelayLiveness":  {true, false, "GAP: sidecar healthz carries no US-72.4 relay liveness"},
 	"startBootTurnReplay": {true, false, "GAP: sidecar runs no #2420 item-6 boot resume-replay"},
 
@@ -53,6 +53,7 @@ var startupInventory = map[string]startupInventoryRow{
 	"startSupervisorStatusPollerWithInterval": {false, true, "the supervisor link (generation boundaries, crash attribution)"},
 	"startStateAuthorityReseed":               {false, true, "generation-change reseed from the poller; single: startManagedProcess's hook"},
 	"startStagingSweeper":                     {false, true, "upload staging is a sidecar feature"},
+	"startSidecarBoardPressureReporter":       {false, true, "#2689: the twin of boardPressureLoop; reads the workspace container's memory over the control socket"},
 	"wirePiSidecarAuthority":                  {false, true, "pi only: the pi authority + event pump"},
 	"startPiTurnResumeSupervisor":             {false, true, "pi only; opencode uses the sseTracker.onTurnEvent hook"},
 	"installPiArchivedRelease":                {false, true, "pi only: release-on-archive hook"},
