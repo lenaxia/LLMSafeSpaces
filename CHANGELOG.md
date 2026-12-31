@@ -78,6 +78,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconnects (250ms doubling to 30s) and logs
   `contract-stream.unseeded` after 5 tries.
 
+- **Org admins can rotate an org trigger's webhook secret and read org fire
+  and run history** (tsk-crimson-border-scores, code dive 2026-12-31). The
+  handlers existed but had no route, so a leaked org webhook secret could only
+  be fixed by deleting and recreating the trigger. New routes, behind the
+  same auth and org-admin check as the other org trigger and workflow routes:
+  `GET /api/v1/orgs/{id}/triggers/{triggerId}/fires`,
+  `POST /api/v1/orgs/{id}/triggers/{triggerId}/rotate-secret` and
+  `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
+  `sdks/openapi.yaml`.
+
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
   `in_progress`, so an idle reviewer on an `in_review` claim could not say
