@@ -254,10 +254,16 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 
 	callerID := createWithBootstrapRetry(t, client, "origin-e2e-caller")
 	targetID := createWithBootstrapRetry(t, client, "origin-e2e-target")
+	// Full harness ids are retired from agent-facing tools (owner
+	// decision 2026-12-31): both sessions are known to the replica by
+	// phrase, the model addresses the target by its phrase, and every
+	// emitted id is the phrase.
+	withPhrases(t, callerID, targetID)
+	callerPhrase, targetPhrase := testPhrase(callerID), testPhrase(targetID)
 
-	// Arm the mock's tool-call emission with the real target.
+	// Arm the mock's tool-call emission with the real target's phrase.
 	provider.mu.Lock()
-	provider.targetID = targetID
+	provider.targetID = targetPhrase
 	provider.messageTx = "send the status report"
 	provider.mu.Unlock()
 
@@ -275,10 +281,12 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 	}
 	var result map[string]any
 	require.NoError(t, json.Unmarshal([]byte((*toolResults)[0]), &result))
-	assert.Equal(t, callerID, result["origin"], "the tool result must echo the stamped origin")
+	assert.Equal(t, callerPhrase, result["origin"], "the tool result must echo the stamped origin as its phrase")
 	assert.Equal(t, "injected", result["origin_mode"], "the plugin-injected origin is labeled injected")
-	assert.Equal(t, targetID, result["session_id"])
+	assert.Equal(t, targetPhrase, result["session_id"])
 	assert.Equal(t, "delivering", result["status"], "idle target delivers immediately")
+	assert.NotContains(t, (*toolResults)[0], callerID, "no raw harness id in the tool result")
+	assert.NotContains(t, (*toolResults)[0], targetID, "no raw harness id in the tool result")
 
 	// The delivered message carries the sentinel with the CALLER's ID.
 	require.Eventually(t, func() bool {
@@ -344,7 +352,8 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, delivered, "the target transcript must carry the sentineled user message")
-	assert.Contains(t, delivered, `"fromSession":"`+callerID+`"`)
+	assert.Contains(t, delivered, `"fromSession":"`+callerPhrase+`"`)
+	assert.NotContains(t, delivered, callerID, "the sentinel carries the phrase, never the raw harness id")
 	assert.Contains(t, delivered, `"mode":"injected"`)
 	assert.Contains(t, delivered, "send the status report")
 }
@@ -361,10 +370,13 @@ func TestOriginE2E_EmissionDuplicationRecovery(t *testing.T) {
 
 	callerID := createWithBootstrapRetry(t, client, "origin-e2e-caller")
 	targetID := createWithBootstrapRetry(t, client, "origin-e2e-target")
+	withPhrases(t, callerID, targetID)
+	callerPhrase, targetPhrase := testPhrase(callerID), testPhrase(targetID)
 
-	// The exact instance shape: target id + escaped fragment tail
-	// carrying the caller's id (as the model's slip pastes it).
-	corrupt := targetID + `","lsp_injected_session":"` + callerID + `"}`
+	// The instance shape in the phrase address space (the only one the
+	// model sees since full ids retired): target phrase + escaped
+	// fragment tail carrying the caller's phrase.
+	corrupt := targetPhrase + `","lsp_injected_session":"` + callerPhrase + `"}`
 	provider.mu.Lock()
 	provider.targetID = corrupt
 	provider.messageTx = "recovered lane report"
@@ -379,11 +391,16 @@ func TestOriginE2E_EmissionDuplicationRecovery(t *testing.T) {
 	}
 	var result map[string]any
 	require.NoError(t, json.Unmarshal([]byte((*toolResults)[0]), &result))
-	assert.Equal(t, targetID, result["session_id"], "the result reports the RECOVERED target id")
-	assert.Equal(t, callerID, result["origin"])
+	assert.Equal(t, targetPhrase, result["session_id"], "the result reports the RECOVERED target (as its phrase)")
+	assert.Equal(t, callerPhrase, result["origin"])
 	assert.Equal(t, "injected", result["origin_mode"])
 	warn, _ := result["warning"].(string)
 	assert.Contains(t, warn, "duplicated-argument fragment", "the recovery warns loudly")
+	assert.Contains(t, warn, targetPhrase, "the warning names the recovered target by phrase")
+	assert.NotContains(t, warn, "differs from the resolved origin",
+		"the embedded caller phrase resolves to the injected origin — no mismatch clause")
+	assert.NotContains(t, (*toolResults)[0], callerID, "no raw harness id in the tool result")
+	assert.NotContains(t, (*toolResults)[0], targetID, "no raw harness id in the tool result")
 	assert.Equal(t, "delivering", result["status"])
 
 	// The delivered message lands in the TARGET transcript (recovered
@@ -397,16 +414,19 @@ func TestOriginE2E_EmissionDuplicationRecovery(t *testing.T) {
 }
 
 // TestOriginE2E_EmissionDuplicationRecoveredTargetNonexistent — the
-// unhappy twin: when the recovered leading id does not exist, the
-// failure names the RECOVERED id (never the raw fragment).
+// unhappy twin: when the recovered leading phrase resolves to no
+// session, the failure names the RECOVERED phrase (never the raw
+// fragment).
 func TestOriginE2E_EmissionDuplicationRecoveredTargetNonexistent(t *testing.T) {
 	client, toolResults, provider := bootOriginE2E(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
 	callerID := createWithBootstrapRetry(t, client, "origin-e2e-caller")
+	withPhrases(t, callerID)
 
-	corrupt := `ses_E2E_NO_SUCH` + `","lsp_injected_session":"` + callerID + `"}`
+	const missing = "quiet-marmot-glints" // never registered
+	corrupt := missing + `","lsp_injected_session":"` + testPhrase(callerID) + `"}`
 	provider.mu.Lock()
 	provider.targetID = corrupt
 	provider.messageTx = "wont deliver"
@@ -420,9 +440,46 @@ func TestOriginE2E_EmissionDuplicationRecoveredTargetNonexistent(t *testing.T) {
 	if !strings.HasPrefix(res, "ERROR: ") {
 		t.Fatalf("a nonexistent recovered target must fail loudly, got result: %s", res)
 	}
-	assert.Contains(t, res, "ses_E2E_NO_SUCH", "the error names the RECOVERED id")
+	assert.Contains(t, res, missing, "the error names the RECOVERED phrase")
 	assert.NotContains(t, res, `","lsp_injected_session":"`,
 		"the raw fragment must not appear in the error — the recovery consumed it")
+	assert.NotContains(t, res, callerID, "no raw harness id in the error")
+}
+
+// TestOriginE2E_EmissionDuplicationRawLeadRefused — a duplicated
+// fragment whose leading ref is a RAW harness id is a retired-form
+// input: refused before dispatch with session_id_format_retired, the
+// raw ids never echoed, nothing delivered.
+func TestOriginE2E_EmissionDuplicationRawLeadRefused(t *testing.T) {
+	client, toolResults, provider := bootOriginE2E(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+
+	callerID := createWithBootstrapRetry(t, client, "origin-e2e-caller")
+	targetID := createWithBootstrapRetry(t, client, "origin-e2e-target")
+	withPhrases(t, callerID, targetID)
+
+	corrupt := targetID + `","lsp_injected_session":"` + callerID + `"}`
+	provider.mu.Lock()
+	provider.targetID = corrupt
+	provider.messageTx = "raw lead must not deliver"
+	provider.mu.Unlock()
+
+	_, err := client.SessionSend(ctx, callerID, "send the status report", "", nil)
+	require.NoError(t, err)
+
+	require.NotEmpty(t, *toolResults)
+	res := (*toolResults)[0]
+	assert.True(t, strings.HasPrefix(res, "ERROR: "+errCodeSessionIDFormatRetired+":"),
+		"a raw-id lead is refused pre-dispatch with the typed retired-format error: %s", res)
+	assert.NotContains(t, res, targetID, "the retired value is never echoed back")
+	assert.NotContains(t, res, callerID, "the retired value is never echoed back")
+
+	// Nothing dispatched: the target transcript never receives it.
+	time.Sleep(2 * time.Second)
+	body, _, err := client.SessionMessagesRaw(ctx, targetID, 50, "")
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "raw lead must not deliver", "a refused send delivers nothing")
 }
 
 // realAgentdMCCHandler serves the REAL agentd MCP dispatch (the same
@@ -472,15 +529,22 @@ func realAgentdMCCHandler(t *testing.T, toolResults *[]string) http.Handler {
 				Arguments map[string]any `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
-			out, err := callMCPTool(r.Context(), e2eMCPPassword, params.Name, params.Arguments)
+			// Mirrors mcpHandler: caller-typed session refs in a retired
+			// form (full/hashed ids) refuse BEFORE dispatch, and every
+			// result passes the ses_-token scrub backstop.
+			out, err := "", retiredSessionArgsCheck(params.Arguments)
+			if err == nil {
+				out, err = callMCPTool(r.Context(), e2eMCPPassword, params.Name, params.Arguments)
+			}
 			if err != nil {
-				*toolResults = append(*toolResults, fmt.Sprintf("ERROR: %v", err))
+				*toolResults = append(*toolResults, scrubSessionIDText(r.Context(), fmt.Sprintf("ERROR: %v", err)))
 				writeMCPResult(w, req.ID, map[string]any{
 					"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("Error: %v", err)}},
 					"isError": true,
 				})
 				return
 			}
+			out = scrubSessionIDText(r.Context(), out)
 			*toolResults = append(*toolResults, out)
 			writeMCPResult(w, req.ID, map[string]any{
 				"content": []map[string]any{{"type": "text", "text": out}},

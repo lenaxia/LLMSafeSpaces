@@ -110,33 +110,42 @@ func TestOriginE2E1816_PhraseTargetedAbort(t *testing.T) {
 	assert.NotContains(t, (*toolResults)[0], targetID)
 }
 
-// The §2 deprecation window, end to end: addressing a DIFFERENT
-// session by its full harness id still works (one-release window) and
-// the tool result carries the deprecation note.
-func TestOriginE2E1816_DeprecatedFullIDCarriesNotice(t *testing.T) {
+// The retired full-id form, end to end (owner decision 2026-12-31: the
+// §2 deprecation window is over): addressing a DIFFERENT session by its
+// full harness id refuses with session_id_format_retired BEFORE
+// dispatch — the retired value is never echoed back and nothing is
+// delivered to the target.
+func TestOriginE2E1816_FullIDRefusedAsRetired(t *testing.T) {
 	client, toolResults, provider := bootOriginE2E1627(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	callerID := createWithBootstrapRetry(t, client, "e21816-dep-caller")
-	targetID := createWithBootstrapRetry(t, client, "e21816-dep-target")
+	callerID := createWithBootstrapRetry(t, client, "e21816-ret-caller")
+	targetID := createWithBootstrapRetry(t, client, "e21816-ret-target")
+	// The target HAS a phrase: the refusal is about the input form, not
+	// an unknown session.
+	withPhrases(t, callerID, targetID)
 
 	provider.mu.Lock()
-	provider.tool = "llmsafespaces_abort_session"
-	provider.args = `{"sessionId":"` + targetID + `"}` // full id — deprecated form
+	provider.tool = "llmsafespaces_send_message"
+	provider.args = `{"destination":"` + targetID + `","message":"full-id addressed hello"}` // retired form
 	provider.mu.Unlock()
 
-	_, err := client.SessionSend(ctx, callerID, "abort that one by its full id", "", nil)
-	require.NoError(t, err, "the caller's turn must complete (the window still accepts the id)")
+	_, err := client.SessionSend(ctx, callerID, "send to that one by its full id", "", nil)
+	require.NoError(t, err, "the caller's turn must complete (the refusal is a tool error)")
 
 	require.NotEmpty(t, *toolResults)
-	if strings.HasPrefix((*toolResults)[0], "ERROR: ") {
-		t.Fatalf("full-id abort failed inside the real dispatch: %s", (*toolResults)[0])
-	}
-	assert.Contains(t, (*toolResults)[0], "DEPRECATED",
-		"a full-id input must carry the §2 note through the real chain")
-	assert.Contains(t, (*toolResults)[0], `"status":"aborted"`,
-		"the window still ACCEPTS the deprecated form")
+	first := (*toolResults)[0]
+	assert.True(t, strings.HasPrefix(first, "ERROR: "+errCodeSessionIDFormatRetired+":"),
+		"a full-id input must refuse pre-dispatch with the typed retired-format error: %s", first)
+	assert.NotContains(t, first, targetID, "the retired value is never echoed back")
+	assert.NotContains(t, first, "DEPRECATED", "the deprecation notice is gone with the window")
+
+	// Nothing dispatched: the target transcript never receives the body.
+	time.Sleep(2 * time.Second)
+	raw, _, err := client.SessionMessagesRaw(ctx, targetID, 10, "")
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "full-id addressed hello", "a refused send delivers nothing")
 }
 
 // TestOriginE2E1816_UnresolvablePhraseRefusesCleanly (r2 missing-test
