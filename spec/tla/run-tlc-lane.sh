@@ -42,7 +42,12 @@
 #   TLA2TOOLS_JAR          checker jar path            (default: the vendored
 #                                                       spec/tla/vendor/tla2tools-v1.8.0.jar)
 #   TLA_OUT_DIR            output dir for logs/scratch (default spec/tla/out)
-#   TLA_MODEL_TIMEOUT_SECS per-model wall-clock guard  (default 600)
+#   TLA_MODEL_TIMEOUT_SECS DEFAULT per-config wall-clock guard (default 600);
+#                          a config with a spec/tla/timeouts.tsv row runs
+#                          under that row's budget instead
+#   TLA_WORKERS            TLC worker threads for MC_*.cfg runs (default
+#                          auto = one per core). NEG_*.cfg runs always use 1
+#                          worker (see README "Per-model budgets and workers")
 #   TLA_JAVA_OPTS          JVM options                 (default -Xmx4g -XX:+UseParallelGC)
 
 set -euo pipefail
@@ -65,9 +70,11 @@ JAR_PATH="${TLA2TOOLS_JAR:-${SCRIPT_DIR}/vendor/tla2tools-${TLA2TOOLS_VERSION}.j
 # lane passes by path must be absolute.
 OUT_DIR="$(mkdir -p "${TLA_OUT_DIR:-${SCRIPT_DIR}/out}" && cd "${TLA_OUT_DIR:-${SCRIPT_DIR}/out}" && pwd)"
 MODEL_TIMEOUT_SECS="${TLA_MODEL_TIMEOUT_SECS:-600}"
+WORKERS="${TLA_WORKERS:-auto}"
 JAVA_OPTS="${TLA_JAVA_OPTS:--Xmx4g -XX:+UseParallelGC}"
 BOUNDS_TSV="${SCRIPT_DIR}/models.tsv"
 NEGATIVES_TSV="${SCRIPT_DIR}/negatives.tsv"
+TIMEOUTS_TSV="${SCRIPT_DIR}/timeouts.tsv"
 
 FAILURES=0
 
@@ -92,6 +99,49 @@ module_of() {
 	if [ -n "${2:-}" ]; then echo "$2"; else echo "${1#MC_}"; fi
 }
 
+# timeout_rows — timeouts.tsv without comments/blank lines (empty when the
+# file is absent: every config then runs under the default budget).
+timeout_rows() {
+	[ -f "$TIMEOUTS_TSV" ] || return 0
+	grep -vE '^(#|$)' "$TIMEOUTS_TSV" || true
+}
+
+# budget_of <config> — the config's wall-clock budget in seconds: its
+# timeouts.tsv row, else the default (TLA_MODEL_TIMEOUT_SECS, 600).
+budget_of() {
+	local secs
+	secs="$(timeout_rows | awk -v c="$1" '$1 == c { print $2; exit }')"
+	echo "${secs:-$MODEL_TIMEOUT_SECS}"
+}
+
+# The budget map is validated like the bounds tables: a malformed budget
+# would make `timeout` reject its argument (rc 125) and fail the model with
+# an opaque message, and a row for a deleted or misspelled config would be a
+# budget silently applying to nothing (the model it meant runs at the default
+# and times out instead).
+check_timeouts() {
+	case "$MODEL_TIMEOUT_SECS" in
+	''|*[!0-9]*|0) die "TLA_MODEL_TIMEOUT_SECS must be a positive integer (seconds), got '${MODEL_TIMEOUT_SECS}'" ;;
+	esac
+	case "$WORKERS" in
+	auto) ;;
+	''|*[!0-9]*|0) die "TLA_WORKERS must be 'auto' or a positive integer, got '${WORKERS}'" ;;
+	esac
+	local cfg secs extra n=0
+	while read -r cfg secs extra; do
+		[ -n "$cfg" ] || continue
+		n=$((n + 1))
+		[ -n "${secs:-}" ] && [ -z "${extra:-}" ] || die "timeouts.tsv row '${cfg}': expected exactly 2 columns (config timeout_secs)"
+		case "$cfg" in MC_*|NEG_*) ;; *) die "timeouts.tsv row '${cfg}': budgets apply to MC_*.cfg / NEG_*.cfg configs" ;; esac
+		[ -f "${SCRIPT_DIR}/${cfg}.cfg" ] || die "timeouts.tsv row '${cfg}' has no ${cfg}.cfg — remove the stale row"
+		case "$secs" in
+		''|*[!0-9]*|0) die "timeouts.tsv row '${cfg}': timeout_secs must be a positive integer, got '${secs}'" ;;
+		esac
+		[ "$(timeout_rows | awk -v c="$cfg" '$1 == c' | wc -l)" -eq 1 ] || die "timeouts.tsv: duplicate rows for '${cfg}'"
+	done < <(timeout_rows)
+	echo "[set] ${n} per-config budget(s) in timeouts.tsv (default ${MODEL_TIMEOUT_SECS} s); TLC workers: ${WORKERS} (MC_*), 1 (NEG_*)"
+}
+
 # run_model <model> <expected_distinct> <max_distinct> <max_prunes> [<module>]
 run_model() {
 	local model="$1" expected="$2" max_distinct="$3" max_prunes="$4"
@@ -101,12 +151,14 @@ run_model() {
 	local out="${OUT_DIR}/${model}.tlc.log"
 	local cfg="${SCRIPT_DIR}/${model}.cfg"
 	local rc=0 summary distinct fires evals prunes problems=""
+	local budget
+	budget="$(budget_of "$model")"
 
 	rm -rf "$scratch" "$out"
 	mkdir -p "${scratch}/states"
 	cp "${SCRIPT_DIR}"/*.tla "$cfg" "$scratch/"
 
-	echo "--- ${model}: TLC ${TLA2TOOLS_VERSION}, bound ${max_distinct} distinct (expected ${expected}), prune allowance ${max_prunes}"
+	echo "--- ${model}: TLC ${TLA2TOOLS_VERSION}, bound ${max_distinct} distinct (expected ${expected}), prune allowance ${max_prunes}, budget ${budget} s, workers ${WORKERS}"
 
 	# cwd = the scratch dir: TLC resolves -config <name>.cfg and the module
 	# files against its cwd, so the run must happen where the copies live.
@@ -114,9 +166,15 @@ run_model() {
 	# 0 inside the then-branch) — the failure rc would be lost and a nonzero
 	# exit after a clean summary line would pass the lane. `|| rc=$?` keeps
 	# the real status (and is -e-safe).
+	# Workers: distinct/generated counts are properties of the explored graph,
+	# not of the schedule, so the exact drift and bound checks hold under any
+	# worker count. The constraint's coverage counters (fires:evals) can move
+	# by a few hundredths of a percent under N workers, well inside the prune
+	# allowance's headroom (README "Per-model budgets and workers" records
+	# the 1-vs-N verification).
 	rc=0
-	(cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
-		-nowarning -coverage 1 -metadir "states" \
+	(cd "$scratch" && timeout "$budget" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
+		-nowarning -coverage 1 -workers "$WORKERS" -metadir "states" \
 		-config "${model}.cfg" "$module") >"$out" 2>&1 || rc=$?
 
 	# 1+2: the checker must exit clean AND say so. Parse the output; never
@@ -125,6 +183,10 @@ run_model() {
 	if [ "$rc" -ne 0 ]; then
 		problems+="
     TLC exited rc=${rc} (12 = invariant/property violation, 151 = config error, 124 = wall-clock guard)"
+		if [ "$rc" -eq 124 ]; then
+			problems+="
+    WALL-CLOCK BUDGET EXCEEDED: ${model} ran past its ${budget} s budget — raise its timeouts.tsv row (and the workflow's timeout-minutes) deliberately, or trim the model"
+		fi
 		problems+="
     last lines:
 $(tail -5 "$out" | sed 's/^/      /')"
@@ -218,6 +280,7 @@ check_model_set() {
 	done
 	echo "[set] $(grep -cvE '^(#|$)' "$BOUNDS_TSV") model(s) in models.tsv, $(find "$SCRIPT_DIR" -maxdepth 1 -name 'MC_*.cfg' | wc -l) MC_*.cfg file(s) — matched"
 	check_negative_set
+	check_timeouts
 }
 
 # negative_rows — negatives.tsv without comments/blank lines (empty when the
@@ -264,14 +327,20 @@ run_negative() {
 	local scratch="${OUT_DIR}/${neg}.run"
 	local out="${OUT_DIR}/${neg}.tlc.log"
 	local rc=0 violations problems=""
+	local budget
+	budget="$(budget_of "$neg")"
 
 	rm -rf "$scratch" "$out"
 	mkdir -p "${scratch}/states"
 	cp "${SCRIPT_DIR}"/*.tla "${SCRIPT_DIR}/${neg}.cfg" "$scratch/"
 
-	echo "--- ${neg}: TLC ${TLA2TOOLS_VERSION}, module ${module}, MUST violate ${property}"
-	(cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
-		-nowarning -metadir "states" \
+	echo "--- ${neg}: TLC ${TLA2TOOLS_VERSION}, module ${module}, MUST violate ${property}, budget ${budget} s, 1 worker"
+	# One worker, always: TLC stops at the FIRST violation it finds, and a NEG
+	# config checks several properties. With N workers which violating state
+	# is reached first is a race, so the "exactly the pinned property" check
+	# could flip between runs. A single worker's BFS order is deterministic.
+	(cd "$scratch" && timeout "$budget" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
+		-nowarning -workers 1 -metadir "states" \
 		-config "${neg}.cfg" "$module") >"$out" 2>&1 || rc=$?
 
 	violations="$(grep -E '^Error: (Invariant|Action property|Temporal property) [A-Za-z0-9_]+ (is|was) violated' "$out" || true)"

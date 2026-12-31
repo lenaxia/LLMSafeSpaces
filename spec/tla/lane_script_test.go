@@ -47,11 +47,17 @@ const (
 // 12), pass (a clean run: the counterexample regression is lost), other
 // (violate a different property), configerr (rc 151, no violation line).
 // The module argument is recorded in $TLA_OUT_DIR/modules.log so the
-// models.tsv module column can be pinned.
+// models.tsv module column can be pinned, and the -workers argument in
+// $TLA_OUT_DIR/workers.log ("<cfg> <workers>").
 const stubJava = `#!/usr/bin/env bash
-cfg=""; prev=""
-for a in "$@"; do [ "$prev" = "-config" ] && cfg="$a"; prev="$a"; done
+cfg=""; workers=""; prev=""
+for a in "$@"; do
+  [ "$prev" = "-config" ] && cfg="$a"
+  [ "$prev" = "-workers" ] && workers="$a"
+  prev="$a"
+done
 echo "${cfg} ${@: -1}" >> "${TLA_OUT_DIR}/modules.log"
+echo "${cfg} ${workers}" >> "${TLA_OUT_DIR}/workers.log"
 case "$cfg" in
   NEG_*)
     case "${STUB_NEG_MODE:-violate}" in
@@ -93,6 +99,18 @@ fi
 exit "${STUB_EXIT:-0}"
 `
 
+// stubTimeout — the fake coreutils `timeout`: records the budget the lane
+// passed ("<budget> <cfg>", in $TLA_OUT_DIR/budgets.log) and runs the
+// command unguarded, so the per-config budget map can be pinned without
+// waiting out a real wall clock.
+const stubTimeout = `#!/usr/bin/env bash
+budget="$1"; shift
+cfg=""; prev=""
+for a in "$@"; do [ "$prev" = "-config" ] && cfg="$a"; prev="$a"; done
+echo "${budget} ${cfg}" >> "${TLA_OUT_DIR}/budgets.log"
+exec "$@"
+`
+
 // The default cfg bounds its state space (the lane fails an unbounded cfg);
 // the module content is irrelevant — java is stubbed.
 const boundedCfg = "CONSTRAINT\nStateConstraint\nINVARIANT\nTypeOK\n"
@@ -130,6 +148,9 @@ func buildFakeTree(t *testing.T, tsv, cfg string) string {
 	}
 	if err := os.WriteFile(filepath.Join(bin, "java"), []byte(stubJava), 0o755); err != nil {
 		t.Fatalf("write stub java: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(stubTimeout), 0o755); err != nil {
+		t.Fatalf("write stub timeout: %v", err)
 	}
 
 	jar := filepath.Join(root, "tla2tools.jar")
@@ -785,6 +806,230 @@ func TestImageBuildLifecycle_ProofsAssumeAFaultyProvider(t *testing.T) {
 	}
 }
 
+// ── per-config wall-clock budgets (timeouts.tsv) + TLC workers ──
+
+const laneTimeouts = "timeouts.tsv"
+
+// readLog returns $TLA_OUT_DIR/<name> of a fake-tree run as lines.
+func readLog(t *testing.T, root, name string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "out", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n")
+}
+
+// TestLane_PerConfigBudget — a config with a timeouts.tsv row runs under
+// that row's budget; every other config runs under the default (600 s, or
+// TLA_MODEL_TIMEOUT_SECS). NEG configs take a row the same way.
+func TestLane_PerConfigBudget(t *testing.T) {
+	setup := func(t *testing.T, timeouts string) string {
+		root := buildFakeTree(t, "MC_X\t100\t400\t1000\nMC_Y\t100\t400\t1000\tX\n", boundedCfg)
+		if err := os.WriteFile(filepath.Join(root, "MC_Y.cfg"), []byte(boundedCfg), 0o644); err != nil {
+			t.Fatalf("write MC_Y.cfg: %v", err)
+		}
+		addNegative(t, root, "Gate", negCfg, "NEG_Gate\tX\tPinned\n")
+		if timeouts != "" {
+			if err := os.WriteFile(filepath.Join(root, laneTimeouts), []byte(timeouts), 0o644); err != nil {
+				t.Fatalf("write timeouts.tsv: %v", err)
+			}
+		}
+		return root
+	}
+	t.Run("row_overrides_default", func(t *testing.T) {
+		root := setup(t, "# config timeout_secs\nMC_X\t1800\nNEG_Gate\t45\n")
+		code, out := runLane(t, root)
+		if code != 0 {
+			t.Fatalf("a lane with a budget map must pass (exit 0), got %d:\n%s", code, out)
+		}
+		got := strings.Join(readLog(t, root, "budgets.log"), "|")
+		if got != "1800 MC_X.cfg|600 MC_Y.cfg|45 NEG_Gate.cfg" {
+			t.Fatalf("budgets: MC_X its row (1800), MC_Y the default (600), NEG_Gate its row (45); got %q", got)
+		}
+		for _, want := range []string{"budget 1800 s", "budget 600 s", "2 per-config budget(s) in timeouts.tsv (default 600 s)"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("output must contain %q:\n%s", want, out)
+			}
+		}
+	})
+	t.Run("env_sets_default_only", func(t *testing.T) {
+		root := setup(t, "MC_X\t1800\n")
+		t.Setenv("TLA_MODEL_TIMEOUT_SECS", "90")
+		if code, out := runLane(t, root); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		got := strings.Join(readLog(t, root, "budgets.log"), "|")
+		if got != "1800 MC_X.cfg|90 MC_Y.cfg|90 NEG_Gate.cfg" {
+			t.Fatalf("TLA_MODEL_TIMEOUT_SECS sets the default; a row still wins; got %q", got)
+		}
+	})
+	t.Run("no_table_all_default", func(t *testing.T) {
+		root := setup(t, "")
+		if code, out := runLane(t, root); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		got := strings.Join(readLog(t, root, "budgets.log"), "|")
+		if got != "600 MC_X.cfg|600 MC_Y.cfg|600 NEG_Gate.cfg" {
+			t.Fatalf("without timeouts.tsv every config runs at the 600 s default; got %q", got)
+		}
+	})
+}
+
+// TestLane_BudgetExceededNamesTheBudget — rc 124 (the guard fired) fails the
+// model and names the budget it ran past and where to raise it.
+func TestLane_BudgetExceededNamesTheBudget(t *testing.T) {
+	root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+	if err := os.WriteFile(filepath.Join(root, laneTimeouts), []byte("MC_X\t1800\n"), 0o644); err != nil {
+		t.Fatalf("write timeouts.tsv: %v", err)
+	}
+	t.Setenv("STUB_EXIT", "124")
+	t.Setenv("STUB_CLEAN", "0")
+	code, out := runLane(t, root)
+	if code != 1 {
+		t.Fatalf("a run past its budget must fail the lane (exit 1), got %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "WALL-CLOCK BUDGET EXCEEDED: MC_X ran past its 1800 s budget") {
+		t.Fatalf("output must name the exceeded budget:\n%s", out)
+	}
+}
+
+// TestTimeoutsTSV_MalformedDies — the budget map is validated before any
+// model runs: a malformed or zero budget, a stale row, a non-config name, a
+// wrong column count, a duplicate row, and a malformed default all die.
+func TestTimeoutsTSV_MalformedDies(t *testing.T) {
+	cases := map[string]struct{ table, env, want string }{
+		"non_integer":   {"MC_X\t18O0\n", "", "timeout_secs must be a positive integer, got '18O0'"},
+		"zero":          {"MC_X\t0\n", "", "timeout_secs must be a positive integer, got '0'"},
+		"stale_row":     {"MC_GONE\t1800\n", "", "timeouts.tsv row 'MC_GONE' has no MC_GONE.cfg"},
+		"not_a_config":  {"X\t1800\n", "", "budgets apply to MC_*.cfg / NEG_*.cfg configs"},
+		"one_column":    {"MC_X\n", "", "expected exactly 2 columns"},
+		"three_columns": {"MC_X\t1800\tjunk\n", "", "expected exactly 2 columns"},
+		"duplicate":     {"MC_X\t1800\nMC_X\t900\n", "", "duplicate rows for 'MC_X'"},
+		"bad_default":   {"", "6OO", "TLA_MODEL_TIMEOUT_SECS must be a positive integer"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+			if c.table != "" {
+				if err := os.WriteFile(filepath.Join(root, laneTimeouts), []byte(c.table), 0o644); err != nil {
+					t.Fatalf("write timeouts.tsv: %v", err)
+				}
+			}
+			if c.env != "" {
+				t.Setenv("TLA_MODEL_TIMEOUT_SECS", c.env)
+			}
+			code, out := runLane(t, root)
+			if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "--- MC_X") {
+				t.Fatalf("%s must die loudly with %q before any model runs (exit 1), got %d:\n%s", name, c.want, code, out)
+			}
+		})
+	}
+}
+
+// TestLane_WorkersMCAutoNEGOne — MC_*.cfg proofs run with TLA_WORKERS
+// (default auto); NEG_*.cfg counterexamples always run with 1 worker (TLC
+// stops at the first violation found, and with N workers which one is first
+// is a race — the "exactly the pinned property" check must not flip).
+func TestLane_WorkersMCAutoNEGOne(t *testing.T) {
+	for env, want := range map[string]string{"": "auto", "4": "4"} {
+		t.Run("TLA_WORKERS="+env, func(t *testing.T) {
+			root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+			addNegative(t, root, "Gate", negCfg, "NEG_Gate\tX\tPinned\n")
+			if env != "" {
+				t.Setenv("TLA_WORKERS", env)
+			}
+			if code, out := runLane(t, root); code != 0 {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			got := strings.Join(readLog(t, root, "workers.log"), "|")
+			if got != "MC_X.cfg "+want+"|NEG_Gate.cfg 1" {
+				t.Fatalf("MC_X must run with -workers %s and NEG_Gate with -workers 1; got %q", want, got)
+			}
+		})
+	}
+	t.Run("malformed_dies", func(t *testing.T) {
+		root := buildFakeTree(t, "MC_X\t100\t400\t1000\n", boundedCfg)
+		t.Setenv("TLA_WORKERS", "many")
+		code, out := runLane(t, root)
+		if code != 1 || !strings.Contains(out, "TLA_WORKERS must be 'auto' or a positive integer") {
+			t.Fatalf("a malformed TLA_WORKERS must die loudly (exit 1), got %d:\n%s", code, out)
+		}
+	})
+}
+
+// TestTimeoutsTSV_JobTimeoutCoversLargestBudget — static pin on the committed
+// budgets: every row names a live config, SprintBoard carries its 1800 s
+// budget, README documents every row, and the CI job's timeout-minutes covers
+// the largest budget plus a default budget's worth of the rest of the lane (a
+// config allowed to run for its whole budget must never be killed by the job
+// timeout instead, which would drop the lane's loud per-model failure).
+func TestTimeoutsTSV_JobTimeoutCoversLargestBudget(t *testing.T) {
+	raw, err := os.ReadFile(laneTimeouts)
+	if err != nil {
+		t.Fatalf("read timeouts.tsv: %v", err)
+	}
+	readme, err := os.ReadFile(laneReadme)
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	const defaultBudget = 600
+	largest := defaultBudget
+	budgets := map[string]int{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			t.Fatalf("timeouts.tsv row must be config timeout_secs: %q", line)
+		}
+		secs, err := strconv.Atoi(f[1])
+		if err != nil || secs <= 0 {
+			t.Fatalf("timeouts.tsv %s budget %q must be a positive integer", f[0], f[1])
+		}
+		if _, err := os.Stat(f[0] + ".cfg"); err != nil {
+			t.Fatalf("timeouts.tsv row %s: %v", f[0], err)
+		}
+		if !strings.Contains(string(readme), "`"+f[0]+"` | "+f[1]+" s") {
+			t.Fatalf("README.md must document %s's budget (table row \"`%s` | %s s\")", f[0], f[0], f[1])
+		}
+		budgets[f[0]] = secs
+		largest = max(largest, secs)
+	}
+	if budgets["MC_SprintBoard"] != 1800 {
+		t.Fatalf("MC_SprintBoard must run under an 1800 s budget, got %d", budgets["MC_SprintBoard"])
+	}
+
+	script, err := os.ReadFile(laneScript)
+	if err != nil {
+		t.Fatalf("read lane script: %v", err)
+	}
+	if !strings.Contains(string(script), `MODEL_TIMEOUT_SECS="${TLA_MODEL_TIMEOUT_SECS:-600}"`) {
+		t.Fatal("the lane's default per-config budget must stay 600 s")
+	}
+
+	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "tla-model-checking.yml"))
+	if err != nil {
+		t.Fatalf("read workflow: %v", err)
+	}
+	minutes := -1
+	for _, l := range strings.Split(string(workflow), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "timeout-minutes:"); ok {
+			if minutes, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+				t.Fatalf("timeout-minutes %q: %v", v, err)
+			}
+		}
+	}
+	if minutes < 0 {
+		t.Fatal("tla-model-checking.yml must set the job's timeout-minutes")
+	}
+	if minutes*60 < largest+defaultBudget {
+		t.Fatalf("job timeout-minutes %d (%d s) must cover the largest per-config budget (%d s) plus the rest of the lane (%d s)", minutes, minutes*60, largest, defaultBudget)
+	}
+}
+
 // duplicateFirstColumns returns every first-column name (model or NEG
 // config) that appears on more than one data row of a ledger TSV.
 func duplicateFirstColumns(raw string) []string {
@@ -804,8 +1049,10 @@ func duplicateFirstColumns(raw string) []string {
 	return dups
 }
 
-// TestLedgerTSVs_OneRowPerName — models.tsv and negatives.tsv carry at most
-// one row per model / NEG config. The lane runs a model once per row, so a
+// TestLedgerTSVs_OneRowPerName — models.tsv, negatives.tsv and (#2737)
+// timeouts.tsv carry at most one row per model / NEG config, keyed on the
+// first column (models.tsv's optional fifth column is the module; budgets
+// live in timeouts.tsv, not in a models.tsv column). The lane runs a model once per row, so a
 // merge that leaves a stale row beside the current one (the #2714 merge of
 // main left MC_SessionIndexReconcile at both 369044 and 357732) makes one
 // of the two runs fail the drift check on every lane run.
@@ -819,7 +1066,7 @@ func TestLedgerTSVs_OneRowPerName(t *testing.T) {
 			t.Fatalf("duplicateFirstColumns must report MC_SessionIndexReconcile once, got %v", got)
 		}
 	})
-	for _, name := range []string{laneTSV, "negatives.tsv"} {
+	for _, name := range []string{laneTSV, "negatives.tsv", laneTimeouts} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)

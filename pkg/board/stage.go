@@ -18,9 +18,11 @@ import (
 
 // stage.go — the stage machine (design §4.1 "Stage semantics"):
 // backlog → in_progress → in_review → done is forward-moving under worker
-// control, with exactly one enumerated backward transition — in_review →
-// in_progress (the review bounce or RC2 closed-unmerged drift; both are
-// re-claim-class writes). pending_input is enterable from in_progress/
+// control, with two backward transitions out of in_review: the manager
+// bounce (in_review → in_progress, a re-claim-class write) and the
+// requeue (in_review → backlog — a reviewer's fail verdict or RC2's
+// closed-unmerged drift; requeue.go, owner decision 2026-12-30: nothing
+// minted, the next claim passes the normal gates). pending_input is enterable from in_progress/
 // in_review and from the claim path (escalation); its exits are
 // manager-surface-only human writes and are the ONE attempts reset.
 //
@@ -71,7 +73,7 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "move_stage", itemKind: "task", itemID: t.ID, actor: actor}
 	var pendingNudge nudge
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona, false)
+		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona)
 		pendingNudge = n
 		if err != nil {
 			return nil, err
@@ -246,10 +248,9 @@ func couplingComposedWaitReason(cur *Task) bool {
 // stage and fails cleanly. entryPersona is the target stage's resolved
 // persona for a persona-bearing ENTRY (→in_review today); non-nil, the
 // transition mints the persona claim in the same statement set and the
-// returned nudge spawns the persona worker post-commit. verdictBounce
-// is true only for RecordVerdict's transition: a fail verdict's
-// in_review → in_progress bounce is exempt from the slot gate (the
-// 2026-12-29 ruling at the bounce arm below).
+// returned nudge spawns the persona worker post-commit. A fail verdict
+// never reaches this function: it re-queues through verdictRequeueTx
+// (requeue.go); RecordVerdict's approve rides the →done arms here.
 // nolint:gocyclo — the stage machine's arbitration is one transactional
 // unit: the enumerated-transition table, the token/pause/pending_input
 // guards, and the slot gate share the locked row-read; extracting guards
@@ -257,7 +258,7 @@ func couplingComposedWaitReason(cur *Task) bool {
 // without reducing the decision count (the complexity is the transition
 // table's inherent shape). The unit is pinned by the guard-routed test
 // suite (stage machine + slot-gate burst pins).
-func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig, verdictBounce bool) (moveStageResult, nudge, error) { //nolint:gocyclo
+func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) { //nolint:gocyclo
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return moveStageResult{}, nudge{}, err
@@ -495,82 +496,47 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		resulting = from // the stage is unchanged; the flag rides it
 
 	case from == StageInReview && toStage == StageInProgress && !cur.PendingInput:
-		// The bounce (#1959): re-claim for the ORIGINAL IMPLEMENTER —
+		// The MANAGER bounce (#1959; a drag or a claim-token-less
+		// board_move_stage): re-claim for the ORIGINAL IMPLEMENTER —
 		// fresh token + lease minted in the same statement, flag=false
 		// (its 429 never decrements), attempts unchanged, and
 		// assignee_session stamped with the implementer IN the mint
-		// (never a token-less in_progress row — the identity is known,
-		// not awaited from an async stamp). The re-dispatch turn is
+		// (never a token-less in_progress row). The re-dispatch turn is
 		// delivered to the implementer's EXISTING session post-commit
-		// (nudge.redispatch); a gone/unresponsive original (never-turned,
-		// delivery failure, or no captured identity) falls back to a
-		// fresh-implementer spawn. The pre-#1959 guard — refuse on
-		// assignee_session == "" — read the LIVE-CLAIM identity, which
-		// the reviewer lifecycle empties for the whole mint→stamp window
-		// (the live refusals: prompt reviewers verdict before their own
-		// async stamp lands); it is gone: the bounce's identity input is
-		// implementer_session (captured at the forward exit, preserved
-		// through the review lifecycle). A paused row still refuses the
-		// MINT (#1747: no re-entry while paused).
+		// (nudge.redispatch); a gone/unresponsive original falls back to
+		// a fresh-implementer spawn. A fail VERDICT no longer lands here
+		// (owner decision 2026-12-30, tsk-torrid-pulley-types): it
+		// re-queues the story to backlog (requeue.go). A paused row
+		// refuses the MINT (#1747: no re-entry while paused).
 		//
 		// #2265 M1 (§3.6): the bounce ends the REVIEWER's claim — its
 		// session (the row's assignee at bounce time, when distinct from
 		// the implementer the mint just re-stamped) is an archive
-		// candidate; the implementer's fresh bounce claim keeps the
-		// implementer census-alive (and in the legacy no-persona shape —
-		// assignee IS the implementer — the distinction collapses and
-		// the census simply answers "live": nothing archives).
+		// candidate.
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
-		// SLOT GATE (slots.go) — RULING 2026-12-29 (tsk-salted-hurdle-covers):
-		// a reviewer's FAIL-VERDICT bounce is the CONTINUATION of an
-		// already-admitted story, not a new admission, and is EXEMPT from
-		// the slot gate. The story held a slot through in_progress; the
-		// reviewer claim converts into the implementer's claim (fleet-
-		// neutral: the reviewer was already a fleet member). The overshoot
-		// is bounded by the in_review rows (at most one per story), normal
-		// dispatch stays gated (it counts the bounce claims), so the
-		// project drains back under worker_slots as stories complete.
-		// The pre-ruling gate refused the bounce with GuardBackpressure
-		// as a 200 applied=false outcome; nothing held the idle reviewer's
-		// claim while it "waited for a slot", the stale-lease reaper took
-		// it with a strike, and a fresh reviewer re-failed the story up to
-		// the attempts cap (tsk-dual-snorkel-covers: 4 reaps in 23 min).
-		//
-		// The MANAGER-surface in_review → in_progress move (MoveStage: a
-		// drag or a token-less board_move_stage) STAYS gated: it is a
-		// synchronous 409 to a live caller that retries on its own, no
-		// reviewer claim waits on it to be reaped, and keeping the
-		// exemption on the verdict channel alone keeps every overshoot
-		// claim attributable to an applied fail verdict (the board_health
-		// slot panel's verdict_bounces column keys on exactly that).
-		if !verdictBounce {
-			blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
-			if gerr != nil {
-				return res, nudge{}, gerr
-			}
-			if blocked {
-				slog.WarnContext(ctx, "board: manager bounce re-claim refused — slot gate (the row stays in_review; retry when a slot frees)",
-					"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
-				return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the manager bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes, or record a fail verdict — the verdict bounce is slot-gate exempt)"}
-			}
+		// SLOT GATE (slots.go): the bounce re-claim is a story-claim
+		// mint and passes the gate like every other mint (no exemption).
+		// Over-cap is a LOUD 409 to the live caller, which retries; the
+		// row stays in_review with its reviewer claim intact.
+		blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+		if gerr != nil {
+			return res, nudge{}, gerr
 		}
-		// The dead-implementer fallback (the review-lane lease-hold
-		// ruling): a re-claim minted for a PROVABLY dead implementer is a
-		// workerless claim — its lease lapses through the full ladder and
-		// the row wedge-terminalizes on a timer (the 2026-12-14 finding's
-		// exact production shape). A gone target falls back to the fresh
-		// spawn arm: a born-alive worker serves the re-claim.
+		if blocked {
+			slog.WarnContext(ctx, "board: manager bounce re-claim refused — slot gate (the row stays in_review; retry when a slot frees)",
+				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the manager bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes, or record a fail verdict — it re-queues the story to backlog ahead of never-started work)"}
+		}
+		// Implementer affinity — the SAME rule as a re-queued claim
+		// (requeue.go, implementerAffinity): resume the original
+		// implementer unless it is provably gone; otherwise a fresh
+		// spawn, which is simply the normal path.
 		imp := bounceImplementer(cur)
 		origImp := imp
-		if imp != "" {
-			var bws string
-			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, txQ{tx}, bws, imp) {
-				slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
-					"task_id", taskID, "implementer", imp)
-				imp = ""
-			}
+		if !s.implementerAffinity(ctx, txQ{tx}, gateWS, imp) {
+			imp = ""
 		}
 		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, imp, actor)
 		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
@@ -731,7 +697,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			}
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog,
 				`claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-				 claim_incremented_attempts=false, attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
+				 claim_incremented_attempts=false, attempts=0, review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
 		}
 
 	case (from == StageInProgress || from == StageInReview) && toStage == StageFailed:
@@ -916,7 +882,7 @@ func (s *Service) redispatchBounce(ctx context.Context, taskID, token, implement
 // findings whether it is re-dispatched or replaced.
 func bounceRedispatchText(t *Task, token string, verdicts []Verdict) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "BOARD BOUNCE RE-DISPATCH: your task %s failed review (verdict: fail) and was bounced back to in_progress.\n", t.ShortID)
+	fmt.Fprintf(&b, "BOARD BOUNCE RE-DISPATCH: your task %s failed review (verdict: fail) and is handed back to you (in_progress).\n", t.ShortID)
 	fmt.Fprintf(&b, "You are the ORIGINAL implementer — you hold the work's context. Address every outstanding finding below,\n")
 	fmt.Fprintf(&b, "then move the task back to in_review with evidence.\n\n")
 	fmt.Fprintf(&b, "Your FRESH claim token: %s (your prior token is void; this token authorizes your in-flight writes for this task only).\n\n", token)
@@ -1013,45 +979,38 @@ func bounceImplementer(cur *Task) string {
 	return ""
 }
 
-// bounceImplementerGone reports whether the bounce's re-dispatch target
-// is PROVABLY dead — the review-lane lease-hold ruling's wedge-feeder
-// close (the 2026-12-14 finding): a bounce re-claim minted for a DEAD
-// implementer is a workerless claim nobody can serve; its lease lapses
-// through the full ladder (nudge → sentinel → wedge) and the row
-// terminalizes on a timer — the exact production shape (a merged,
-// reviewer-approved story failed purely on lease bookkeeping, then
-// auto-re-queued). When the target is provably gone the bounce falls
-// back to the fresh-implementer spawn arm (bounceTx with "") — a
-// BORN-ALIVE worker serves the re-claim and closes the work.
+// implementerGone reports whether an implementer-affinity target (the
+// manager bounce's re-dispatch, a re-queued story's next claim —
+// requeue.go) is PROVABLY gone, so the claim spawns fresh instead of
+// minting a workerless claim nobody can serve (the 2026-12-14 finding:
+// a claim minted for a dead implementer lapses through the full ladder
+// and wedge-terminalizes on a timer).
 //
-// Provably dead means the platform's own death evidence:
-//   - the session_index's durable death mark (#1882 — every
-//     platform-initiated delete writes it; a death-marked phrase still
-//     resolves through LookupSessionIDByPhrase, so the raw id is checked
-//     for BOTH identity forms), or
+// Provably gone means the platform's own evidence:
+//   - the session_index death mark (#1882) or archive marker (#2265 M1 —
+//     an archived worker is done with), for BOTH identity forms (raw id
+//     and phrase);
+//   - the durable tombstone (000073 — the delete tail hard-deletes the
+//     index row, the tombstone outlives it; the #1966 retainer's reap
+//     lands here);
 //   - the pod's record truth (the #2124 AssigneeDeathSource seam, when
 //     installed) reporting the record gone.
 //
-// An UNREGISTERED ref (no row at all) is NOT dead — resolution never
-// makes an id unaddressable (#1663), and the #1959 legacy retain
-// semantics keep their pinned shape for pre-registry rows. A consult
-// error degrades to not-dead (the re-dispatch proceeds; the ladder
-// still owns a genuinely-dead target's convergence).
+// An UNREGISTERED ref with no tombstone is NOT gone — resolution never
+// makes an id unaddressable (#1663). A consult error degrades to
+// not-gone (the re-dispatch proceeds; its own delivery failure still
+// falls back to a fresh spawn — affinity is a preference, never a wait).
 //
-// q is the caller's Queryer: the one caller (moveStageTx's bounce arm)
-// holds a board-pool transaction and passes txQ{tx} — reading over
-// s.q() there took a second connection from the same pool (#2535
-// class, found by pkg/lint/txacquire).
-func (s *Service) bounceImplementerGone(ctx context.Context, q Queryer, ws, ref string) bool {
+// q is the caller's Queryer: the callers hold a board-pool transaction
+// and pass txQ{tx} (#2535 class, pkg/lint/txacquire).
+func (s *Service) implementerGone(ctx context.Context, q Queryer, ws, ref string) bool {
 	if ws == "" || ref == "" {
 		return false
 	}
 	raw := ref
 	if shortid.IsShortIDForm(ref) {
-		var err error
-		raw, err = LookupSessionIDByPhrase(ctx, q, ws, ref)
-		if err != nil || raw == "" {
-			return false // degraded posture: the ref stays addressable (#1663)
+		if r, err := LookupSessionIDByPhrase(ctx, q, ws, ref); err == nil && r != "" {
+			raw = r
 		}
 	}
 	var marked bool
@@ -1059,10 +1018,14 @@ func (s *Service) bounceImplementerGone(ctx context.Context, q Queryer, ws, ref 
 		SELECT EXISTS (
 			SELECT 1 FROM session_index si
 			WHERE si.workspace_id = $1
-			  AND si.deleted_at IS NOT NULL
-			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))`,
+			  AND (si.deleted_at IS NOT NULL OR si.archived)
+			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))
+		    OR EXISTS (
+			SELECT 1 FROM session_tombstones st
+			WHERE st.workspace_id = $1
+			  AND (st.session_id = $2 OR lower(st.short_id) = lower($3)))`,
 		ws, raw, ref).Scan(&marked); err != nil {
-		slog.WarnContext(ctx, "board: bounce implementer death-mark consult failed — keeping the re-dispatch target",
+		slog.WarnContext(ctx, "board: implementer death-mark consult failed — keeping the affinity target",
 			"implementer", ref, "err", err.Error())
 		return false
 	}
@@ -1180,7 +1143,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
-			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
+			review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL
 		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())
 	if err != nil {
