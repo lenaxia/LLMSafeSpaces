@@ -54,6 +54,8 @@ const (
 )
 
 type ProxyHandler struct {
+	// contractStream: the /contract-events manager (proxy_contract_stream.go).
+	contractStream contractStreamState
 
 	// User-timezone live push (get_datetime source: browser): set from
 	// app wiring; nil in tests that don't exercise the path.

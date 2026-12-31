@@ -52,7 +52,11 @@ jobs:
   tlc:
     name: TLC — all MC_*.cfg models
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The job budget covers the largest per-config TLC budget
+    # (spec/tla/timeouts.tsv: MC_SprintBoard 1800 s) plus the rest of the lane
+    # (~7 min on the 4-core runner), with headroom. Raising a timeouts.tsv
+    # budget past this is pinned red (TestTimeoutsTSV_JobTimeoutCoversLargestBudget).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
 
@@ -65,7 +69,11 @@ jobs:
       # MC_*.cfg runs, bounds enforcement (models.tsv), loud failures. The
       # same script is the local entry point (`make tla`), so CI checks
       # exactly what a developer can check.
+      # TLA_WORKERS=auto: TLC takes one worker per runner core for the MC_*
+      # proofs (state counts are worker-independent; NEG_* runs stay at 1).
       - name: Run TLC model checks (pinned tla2tools, bounds enforced)
+        env:
+          TLA_WORKERS: auto
         run: spec/tla/run-tlc-lane.sh
 
       # TLC logs (and any violation traces) survive a red lane for diagnosis.
