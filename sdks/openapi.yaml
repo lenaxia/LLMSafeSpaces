@@ -1490,9 +1490,39 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        description: |
+          Optional precondition (design 0081 §3A). With ifTurnSeq the stop
+          executes only while that turn is in flight; an empty body is the
+          unconditional stop.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ifTurnSeq:
+                  type: integer
+                  format: int64
+                ifRevision:
+                  type: integer
+                  format: int64
       responses:
+        "202":
+          description: |
+            Stop accepted but latched: a turn was being admitted, and it is
+            aborted as soon as it goes live. Nothing was stopped yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  latched:
+                    type: boolean
         "204":
-          description: Abort acknowledged (no body)
+          description: Abort executed (no body)
+        "409":
+          description: The turn named by ifTurnSeq is no longer in flight (code stale_turn); nothing was stopped
         "400":
           description: Invalid session ID (path traversal characters)
           content:

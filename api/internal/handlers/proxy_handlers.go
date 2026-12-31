@@ -747,10 +747,11 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		}
 	}
 	var err error
+	latched := false
 	abortLog := "AbortSession: adapter abort failed"
 	if h.agentdTerminus.Load() {
 		abortLog = "AbortSession: Act abort failed"
-		err = h.actAbort(c.Request.Context(), wid, sid, pre)
+		latched, err = h.actAbort(c.Request.Context(), wid, sid, pre)
 	} else {
 		// The legacy adapter path cannot check a precondition; it keeps
 		// the unconditional stop (flag-off rollback posture only).
@@ -769,6 +770,13 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		return
 	}
 	h.recordActivityIfTracked(wid)
+	if latched {
+		// The stop is accepted but nothing was aborted yet: the turn being
+		// admitted is aborted as it goes live. The client says so instead
+		// of reading this as "stopped" (tsk-basic-abbey-rambles).
+		c.JSON(http.StatusAccepted, gin.H{"latched": true})
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 

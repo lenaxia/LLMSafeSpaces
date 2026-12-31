@@ -212,7 +212,115 @@ describe("composer Stop carries the turn precondition (design 0081 §3A)", () =>
     );
     await renderBusy(7n);
     fireEvent.click(screen.getByTestId("stop-btn"));
-    await waitFor(() => expect(screen.getByTestId("stop-stale-notice")).toBeInTheDocument());
-    expect(screen.getByTestId("stop-stale-notice").textContent).toMatch(/already finished/i);
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stale"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/already finished/i);
+    // A 409 is never retried unconditionally on its own (0081 §3A) —
+    // stopping whatever runs now is offered as Force stop.
+    expect(workspacesApi.abortSession).toHaveBeenCalledTimes(1);
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
+    await waitFor(() => expect(workspacesApi.abortSession).toHaveBeenLastCalledWith("ws-1", "sess-1", undefined));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+  });
+});
+
+// tsk-basic-abbey-rambles: every Stop outcome is visible — the incident's
+// eight 502s were swallowed and the Stop button looked dead.
+describe("composer Stop outcomes (tsk-basic-abbey-rambles)", () => {
+  const abort = () => workspacesApi.abortSession as ReturnType<typeof vi.fn>;
+  const bad502 = () => new ApiClientError(502, { error: "failed to abort session" } as never);
+
+  beforeEach(() => {
+    capturedContractOptions = null;
+    contractState = { seq: 0n, sessions: new Map() };
+    promptStore.questions = [];
+    vi.clearAllMocks();
+    (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ phase: "Active" });
+    (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+  });
+
+  async function renderBusy(turnSeq: bigint) {
+    renderChat(makeQueryClient(), "/chat/ws-1/sess-1");
+    await waitFor(() => expect(capturedContractOptions).not.toBeNull());
+    applySnapshot(1n, [makeSessionSnapshot("sess-1", { status: SessionStatus.BUSY, turnSeq })]);
+    sendContractEvent(textPartEnd("p-ev", "streaming", "sess-1"));
+    await waitFor(() => expect(screen.getByTestId("stop-btn")).toBeInTheDocument());
+  }
+
+  it("a success shows 'Stopped'", async () => {
+    abort().mockResolvedValue(undefined);
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/^Stopped\./);
+  });
+
+  it("a latched answer shows the latched state", async () => {
+    abort().mockResolvedValue({ latched: true });
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "latched"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/stopped as soon as it begins/i);
+  });
+
+  it("a conditional 502 falls back to one unconditional stop", async () => {
+    abort().mockRejectedValueOnce(bad502()).mockResolvedValueOnce(undefined);
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+    expect(abort().mock.calls).toEqual([
+      ["ws-1", "sess-1", { ifTurnSeq: 7 }],
+      ["ws-1", "sess-1", undefined],
+    ]);
+  });
+
+  it("a 502 that persists shows an error with a visible retry", async () => {
+    abort().mockRejectedValue(bad502());
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "retryable"));
+    const banner = screen.getByTestId("stop-outcome");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.textContent).toMatch(/didn't go through/i);
+    expect(banner.textContent).toMatch(/failed to abort session/);
+    expect(abort()).toHaveBeenCalledTimes(2); // conditional + the one unconditional fallback
+
+    // Retry is visible and re-issues the stop.
+    abort().mockReset();
+    abort().mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Retry stop" }));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+    expect(abort()).toHaveBeenCalledWith("ws-1", "sess-1", { ifTurnSeq: 7 });
+  });
+
+  it("a transport failure is retryable too", async () => {
+    abort().mockRejectedValue(new TypeError("Failed to fetch"));
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "retryable"));
+    expect(screen.getByRole("button", { name: "Retry stop" })).toBeInTheDocument();
+  });
+
+  it("a non-retryable refusal shows the error and offers Force stop for a conditional stop", async () => {
+    abort().mockRejectedValue(new ApiClientError(400, { error: "invalid abort body" } as never));
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "error"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/invalid abort body/);
+    expect(abort()).toHaveBeenCalledTimes(1);
+    abort().mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
+    await waitFor(() => expect(abort()).toHaveBeenLastCalledWith("ws-1", "sess-1", undefined));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+  });
+
+  it("Dismiss clears the outcome", async () => {
+    abort().mockRejectedValue(bad502());
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("stop-outcome")).not.toBeInTheDocument();
   });
 });

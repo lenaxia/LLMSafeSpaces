@@ -42,6 +42,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Chat Stop shows every outcome and never drops queued messages**
+  (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
+  and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
+  It also cleared the queue on every Stop, even a failed one. Now:
+  - a banner shows the result of each Stop: stopping, stopped, latched (a
+    turn was being admitted and will be stopped as soon as it starts, #2746),
+    already finished (409), or failed (with **Retry stop**, plus **Force
+    stop** when the failed stop was the turn-conditional one);
+  - a conditional stop that fails retryably (5xx, 429, or a network error)
+    is retried once unconditionally, which does not wait on the admission
+    lock. A 409 is not retried automatically, because 0081 §3A forbids
+    stopping the next turn; Force stop offers that instead;
+  - Stop keeps queued messages, which run after the stop. **Stop and discard
+    queued messages** is a separate choice next to the queue, and it clears
+    the queue only once the stop is accepted;
+  - `POST …/abort` answers **202 `{"latched":true}`** for agentd's latch
+    answer (new ABI field `InterruptResult.latched`) and 204 for an executed
+    stop, as before. The header **Force Stop** reports through the same banner
+    instead of `window.alert`.
+
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
   candidates one at a time, in the same index order, under a 15 s deadline.
