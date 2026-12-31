@@ -21,10 +21,10 @@
 #       Dockerfile pin (lifecycle, binary contract, permission tiers incl.
 #       the positive-capability legs, the IRSA credential-delivery leg,
 #       livestream, the real-browser cell). The per-leg `--- PASS:` greps
-#       that make a skipped positive-capability or IRSA leg red inside
-#       origin-plugin-pin land with the S3 sibling PRs #2608 and #2612;
-#       until they merge, this gate sees only the job result. Plus the
-#       golden-fixture refresh (#942).
+#       inside origin-plugin-pin (the S3 sibling PRs #2608 and #2612) make
+#       a skipped positive-capability or IRSA leg red, so the job result
+#       this gate reads carries them. Plus the golden-fixture refresh
+#       (#942).
 #   - pi (ARG PI_VERSION, runtimes/pi/Dockerfile): test == success and
 #       lint == success (the pi drift gates and RPC fixtures), plus
 #       origin-plugin-pin == success (the agentd real-binary legs ship in

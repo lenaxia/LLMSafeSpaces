@@ -207,7 +207,7 @@ func main() {
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
 	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
 	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
-	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
@@ -301,6 +301,8 @@ func main() {
 		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
 		// input is resumed by the answer, never by the blind auto-resume.
 		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+		// tsk-spatial-coach-picnics: a user Stop holds auto-resume off.
+		turnResumeSup.userStopHold = func(sid string) bool { return stateAuthority.UserStopHold(sid, "opencode") }
 	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
@@ -678,6 +680,7 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 	// reset, authority reseed, and #1632 r1's episode re-arm) — wire it
 	// unconditionally; each consumer is nil-guarded.
 	proc.onChildStarted = func() {
+		presenceGeneration.childStarted(time.Now())
 		if sseTracker != nil {
 			sseTracker.onOpencodeGenerationStart()
 		}
