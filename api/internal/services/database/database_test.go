@@ -321,11 +321,12 @@ func TestGetUser(t *testing.T) {
 	active := true
 	role := "user"
 	status := types.UserStatusActive
+	revokedAt := time.Now().Add(-time.Hour).UTC()
 
 	// Set up expectations
-	rows := sqlmock.NewRows([]string{"id", "username", "email", "password_hash", "dek_source", "created_at", "updated_at", "active", "role", "status", "email_verified"}).
-		AddRow(userID, username, email, "$2a$10$hash", "password", createdAt, updatedAt, active, role, status, true)
-	mock.ExpectQuery("SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified FROM users WHERE id = \\$1").
+	rows := sqlmock.NewRows([]string{"id", "username", "email", "password_hash", "dek_source", "created_at", "updated_at", "active", "role", "status", "email_verified", "sessions_revoked_at"}).
+		AddRow(userID, username, email, "$2a$10$hash", "password", createdAt, updatedAt, active, role, status, true, revokedAt)
+	mock.ExpectQuery("SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified, sessions_revoked_at FROM users WHERE id = \\$1").
 		WithArgs(userID).
 		WillReturnRows(rows)
 
@@ -339,9 +340,11 @@ func TestGetUser(t *testing.T) {
 	assert.Equal(t, active, user.Active)
 	assert.Equal(t, role, user.Role)
 	assert.Equal(t, status, user.Status)
+	require.NotNil(t, user.SessionsRevokedAt, "the durable session-revocation epoch must be read")
+	assert.True(t, revokedAt.Equal(*user.SessionsRevokedAt))
 
 	// Test case: User not found
-	mock.ExpectQuery("SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified FROM users WHERE id = \\$1").
+	mock.ExpectQuery("SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified, sessions_revoked_at FROM users WHERE id = \\$1").
 		WithArgs("nonexistent").
 		WillReturnError(sql.ErrNoRows)
 

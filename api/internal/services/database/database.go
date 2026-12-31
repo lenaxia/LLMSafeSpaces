@@ -101,12 +101,13 @@ func (s *Service) Ping(ctx context.Context) error {
 // GetUser gets a user by ID
 func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, error) {
 	query := `
-        SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified
+        SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified, sessions_revoked_at
         FROM users
         WHERE id = $1
     `
 
 	var user types.User
+	var sessionsRevokedAt sql.NullTime
 
 	err := s.DB.QueryRowContext(ctx, query, userID).Scan(
 		&user.ID,
@@ -120,6 +121,7 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, erro
 		&user.Role,
 		&user.Status,
 		&user.EmailVerified,
+		&sessionsRevokedAt,
 	)
 
 	if err != nil {
@@ -127,6 +129,10 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, erro
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get user by ID: %w", err)
+	}
+	if sessionsRevokedAt.Valid {
+		t := sessionsRevokedAt.Time
+		user.SessionsRevokedAt = &t
 	}
 
 	return &user, nil
@@ -269,6 +275,11 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, updates types.U
 		i++
 		query += fmt.Sprintf(", dek_source = $%d", i)
 		args = append(args, string(*updates.DEKSource))
+	}
+	if updates.SessionsRevokedAt != nil {
+		i++
+		query += fmt.Sprintf(", sessions_revoked_at = $%d", i)
+		args = append(args, *updates.SessionsRevokedAt)
 	}
 
 	if i == 0 {

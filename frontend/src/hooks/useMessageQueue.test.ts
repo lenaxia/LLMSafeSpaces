@@ -48,6 +48,24 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
     expect(result.current.queuedMessages[0]!.status).toBe("pending");
   });
 
+  // tsk-spatial-coach-picnics: a pending entry behind a delivery in
+  // flight (the outbox's blockedByInFlight) is marked as waiting behind
+  // the running turn — and the mark follows later refreshes.
+  it("marks a pending entry queued behind a running turn, and clears the mark on refresh", async () => {
+    const entry = { id: "msg_behind", text: "next", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending" };
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ messages: [{ ...entry, blockedByInFlight: true, inFlightForMs: 600000 }] })
+      .mockResolvedValueOnce({ messages: [entry] });
+
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]!.waitingBehindTurn).toBe(true);
+
+    await act(async () => { await result.current.refreshQueue(); });
+    expect(result.current.queuedMessages).toHaveLength(1);
+    expect(result.current.queuedMessages[0]!.waitingBehindTurn).toBe(false);
+  });
+
   it("enqueue calls backend and adds optimistic pill", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
