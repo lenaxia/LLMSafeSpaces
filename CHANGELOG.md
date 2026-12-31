@@ -85,6 +85,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
   4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
 
+- **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
+  anti-entropy S5). A ghost is a session_index row whose session the harness
+  no longer has. `HardDeleteSession` sent the agent-side delete first and
+  stopped on its not-found answer, so the UI delete, the MCP `delete_session`
+  tool and the orphaned-row purge all failed on exactly these rows. A
+  definitive not-found (the 404 / `SessionNotFoundError`, the 2.x 400 for a
+  non-`ses` id, pi's gone session, agentd's `not_found`) on a row the index
+  holds now counts as already gone: the delete tombstones the row, removes it
+  and succeeds, and the tombstone keeps it from coming back. An indeterminate
+  answer (timeout, 5xx, harness down) still fails the delete and leaves the
+  row with no tombstone. An id the index does not hold keeps its not-found
+  answer. Live deletes are unchanged.
 - **SECURITY: a password reset could leave a stolen session valid**
   (tsk-level-zinc-thirsts). Session revocation lived only in Redis
   `revoked` markers. A cache read error at reset time counted as success,
