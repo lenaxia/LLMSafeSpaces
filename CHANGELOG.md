@@ -533,6 +533,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Nightly flake lane for the real-binary integration legs
+  (`flake-nightly.yml`). Every Go leg of the origin-plugin freeze pin
+  runs `-count=5` under `GOMAXPROCS=1`, again with a cgroup CPU quota,
+  and again with 100ms of loopback latency. Per-test failure rates over a
+  14-night window are published to the run summary and the
+  `flake-summary` artifact. A test above 1% gets a `flaky-test` issue.
+  Scheduled runs fail on a failing test. Pull-request runs of the lane
+  fail only when the harness itself breaks; test failures there are
+  reported, not gating.
 - The nightly mutation lane (`mutation.yml`) actually runs now. Each target
   has a recorded score floor in `.github/mutation-thresholds.json`
   (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
