@@ -6608,6 +6608,36 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+    get:
+      tags: [workflows]
+      summary: List runs of an organization workflow (org admin, most recent 20)
+      operationId: listOrgWorkflowRuns
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Run list (fixed page size 20, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkflowRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /orgs/{id}/triggers:
     get:
       tags: [triggers]
@@ -6746,6 +6776,80 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/fires:
+    get:
+      tags: [triggers]
+      summary: List recent fires of an organization trigger (org admin, most recent 50)
+      operationId: listOrgTriggerFires
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Fire history (fixed page size 50, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fires]
+                properties:
+                  fires:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TriggerFire"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/rotate-secret:
+    post:
+      tags: [triggers]
+      summary: Rotate an organization webhook trigger's HMAC secret (org admin)
+      description: |
+        Generates a new secret and returns the plaintext exactly once
+        (`whsec_` + 64 hex chars). The previous secret stops validating
+        immediately. Webhook-source triggers only.
+      operationId: rotateOrgTriggerSecret
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: New secret (display once — never retrievable again)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhookSecret, webhookUrl]
+                properties:
+                  webhookSecret:
+                    type: string
+                    example: whsec_a1b2c3...
+                  webhookUrl:
+                    type: string
+                    example: /api/v1/hooks/0b6bd7e2-...
+        "400":
+          description: Trigger is not a webhook trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
