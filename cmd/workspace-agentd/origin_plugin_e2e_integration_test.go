@@ -286,7 +286,7 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		return strings.Contains(string(body), "agent-message-v1")
+		return strings.Contains(string(body), "agent-message-v2")
 	}, 30*time.Second, 500*time.Millisecond, "the sentineled message must land in the target transcript")
 
 	body, _, err := client.SessionMessagesRaw(ctx, targetID, 50, "")
@@ -298,7 +298,7 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 	// either way.
 	var delivered string
 	scan := func(text string) {
-		if strings.HasPrefix(text, "<!-- lsp:agent-message-v1 ") {
+		if strings.HasPrefix(text, "<!-- lsp:agent-message-v2 ") {
 			delivered = text
 		}
 	}
