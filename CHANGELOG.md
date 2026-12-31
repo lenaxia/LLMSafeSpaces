@@ -7,8 +7,161 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+### Changed
 
+- **Board, a reviewer's fail verdict re-queues the story to backlog**
+  (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
+  story in_review → in_progress with a fresh implementer claim, and #2720 made
+  that claim exempt from the slot gate, so a project could run over its
+  `worker_slots`. Now:
+  - the fail verdict ends the reviewer's claim and moves the story to backlog.
+    Nothing is minted, so #2720's slot-gate exemption and board_health's
+    `verdict_bounces` column are removed. A refused verdict still costs no
+    strike, and the verdict response still says why it was refused;
+  - dispatch picks re-queued stories ahead of never-started stories in the
+    same project, first-in first-out (`requeued_at`, an ordering key in the
+    candidate query, not a priority field). Fair share between projects is
+    unchanged, and the claim passes every normal gate;
+  - the next claim resumes the previous implementer's session when it is
+    still alive; otherwise it spawns a fresh worker. It never waits for that
+    session. The latest fail findings lead the worker's turn and charter;
+  - a requeue is not a failure (`failure_count` unchanged) and the next claim
+    uses no attempt. A per-story review-round cap (`board.reviewRoundCap`,
+    default 5) ends the loop: the round that reaches it fails the story for a
+    human ("review-round cap reached"). `rearm` resets the count;
+  - if the implementer's turn is still running when the fail verdict lands,
+    it gets the pause-mode abort and a HALT before the story moves;
+  - RC2's closed-unmerged drift re-entry re-queues the same way, and the
+    dead-implementer fallback is gone (a fresh spawn is the normal path);
+  - migration `000074_board_fail_requeue` adds `tasks.requeued_at` and
+    `tasks.review_rounds`;
+  - design 0082 drops the bounce and the drift re-entry from the continuation
+    class (§13.7); TLA+: SprintBoard's fail transition is in_review → backlog
+    (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
+    neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
+
+### Fixed
+
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
+- **A Stop pressed while a turn was being admitted was refused, then
+  auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
+  session the owner's Stop got a 502 ("a turn is being admitted for this
+  session; retry the stop"). Four seconds later the pi turn auto-resume
+  started a turn that ran for 2 h 45 min. agentd now remembers the user's
+  Stop:
+  - A user Stop that cannot take the admission lock in time is accepted
+    (200) and latched. If the turn it named is live, it is aborted at once.
+    Otherwise the turn being admitted is aborted as soon as the harness
+    reports it busy. The latch aborts one turn, expires after 5 minutes,
+    and clears on the next new send. A stop aimed at a turn that already
+    ended still gets the 409.
+  - Auto-resume (pi and opencode) never starts a turn while a stop is
+    latched, or within 10 minutes of any user Stop on the session. The
+    first suppression is logged once. On pi, the tail the user stopped
+    stays settled after the window ends; only a new turn can be resumed.
+  - The chat's queue shows "Waiting for the running turn — sends when it
+    finishes" on a message queued behind a delivery in flight. The server
+    already reported this (`blockedByInFlight`); the UI did not show it.
+
+- **The Security scan's Trivy job failed on every PR**: js-yaml 4.3.2 in
+  `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
+  4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
+
+- **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
+  anti-entropy S5). A ghost is a session_index row whose session the harness
+  no longer has. `HardDeleteSession` sent the agent-side delete first and
+  stopped on its not-found answer, so the UI delete, the MCP `delete_session`
+  tool and the orphaned-row purge all failed on exactly these rows. A
+  definitive not-found (the 404 / `SessionNotFoundError`, the 2.x 400 for a
+  non-`ses` id, pi's gone session, agentd's `not_found`) on a row the index
+  holds now counts as already gone: the delete tombstones the row, removes it
+  and succeeds, and the tombstone keeps it from coming back. An indeterminate
+  answer (timeout, 5xx, harness down) still fails the delete and leaves the
+  row with no tombstone. An id the index does not hold keeps its not-found
+  answer. Live deletes are unchanged.
+- **SECURITY: a password reset could leave a stolen session valid**
+  (tsk-level-zinc-thirsts). Session revocation lived only in Redis
+  `revoked` markers. A cache read error at reset time counted as success,
+  marker write errors were ignored, only the last 50 logins were tracked,
+  and once the markers were evicted the token validated again. Revocation
+  is now a durable per-user epoch (`users.sessions_revoked_at`, migration
+  000075). `RevokeAllUserSessions` writes it first and returns its error.
+  The auth middleware's per-request user lookup rejects any JWT issued at
+  or before the epoch. Tokens carry a millisecond `iat_ms` claim, so a
+  login right after the reset still works. The Redis markers remain as a
+  fast path. A failed revocation is logged at Error and counted
+  (`llmsafespaces_password_reset_session_revocation_failures_total`).
+- **A question form showed up read-only, and busy/streaming were dead on
+  a second tab or device** (tsk-senior-yacht-speeds). The API holds one
+  pod contract stream per workspace and only the first subscriber got
+  its snapshot. Anyone who joined after that got deltas first, and the
+  browser dropped and rejoined the same held stream forever, so its view
+  never seeded (in prod only 4 of 166 connections started with a
+  snapshot). Now a subscriber that joins a seeded stream makes the API
+  reconnect upstream. The new snapshot goes to every subscriber, and
+  joiners get no deltas until they have one. Joiners arriving together
+  share a single reconnect. The browser also backs off delta-first
+  reconnects (250ms doubling to 30s) and logs
+  `contract-stream.unseeded` after 5 tries.
+
+- **Org admins can rotate an org trigger's webhook secret and read org fire
+  and run history** (tsk-crimson-border-scores, code dive 2026-12-31). The
+  handlers existed but had no route, so a leaked org webhook secret could only
+  be fixed by deleting and recreating the trigger. New routes, behind the
+  same auth and org-admin check as the other org trigger and workflow routes:
+  `GET /api/v1/orgs/{id}/triggers/{triggerId}/fires`,
+  `POST /api/v1/orgs/{id}/triggers/{triggerId}/rotate-secret` and
+  `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
+  `sdks/openapi.yaml`.
+
+- **A claim waiting on CI could be struck as a phantom after its session
+  was pruned** (tsk-thematic-cathedral-squeals). The worker-session
+  retainer (cap 50 per workspace, 1h grace) could hard-delete the session
+  of a reviewer or worker idling on a declared event-wait, and the
+  phantom reap then struck the live claim. The retainer now never deletes
+  a session that a non-terminal task names (design 0082 §12 Q8 condition
+  2). As a second safety net, when the phantom reap or the chain check
+  finds a claim whose session is gone while its event-wait is still active
+  (declared, younger than EventWaitMax), it releases the claim and
+  re-queues the story without a strike, logging "session lost while
+  waiting on …". A gone session without an active wait is reaped with a
+  strike, as before.
+
+- **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
+  (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
+  `in_progress`, so an idle reviewer on an `in_review` claim could not say
+  it was waiting on `ci_green(<pr>)`. The stale-lease chain check reaped it
+  300 s after its claim clock (+1 strike), and each replacement reviewer hit
+  the same wall up to the attempts cap. A reviewer can now declare
+  `board_wait{waitOn:event}` on its `in_review` claim (token-checked; user
+  waits stay `in_progress`-only). While the wait is active, the persona
+  lease lapse is held in place and the chain check holds the claim. Past
+  `EventWaitMax` the claim is released (the owner question's exits would
+  move the story without a verdict). The reviewer's verdict clears the wait
+  whether it applies or is refused, so an answered reviewer is still
+  released without a strike. A reviewer without a wait is reaped as before.
+  `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
+  `NEG_ReviewerEventWaitReaped`.
+
+### Added
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
@@ -43,6 +196,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`NEG_NoTurnDeadline`) and the restart signal from the OOM busy-forever
   fix (`RestartSignal`, `NEG_RestartUnobserved`); every lane cfg sets
   both constants.
+- **pi: an owner message queued during a long turn could be lost when the
+  turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
+  delivery admitted, and the outbox removed its entry, when pi had only
+  queued the message in the child's memory: on the settle the send was
+  waiting for (an abort's settle ends that wait with the message still
+  queued), or on the bridge's dedupe answer to a re-drive. pi's in-memory
+  queue then held the only copy, and an abort's drain that missed it, a
+  failed re-queue, the idle reap or a crash dropped it.
+  - A pi delivery is admitted only once pi has written the user entry.
+    Until then the agentd ledger row stays held (ledgered; the outbox keeps
+    its entry). Held re-drives do not use up the retry ladder and are not
+    swept to failed. If the child is replaced, the re-drive re-prompts the
+    new child.
+  - `Abort` drains again after the abort, so a message that reached pi
+    during the abort is restored behind the older ones. The re-queue runs
+    on its own budget, retries each message against a freshly attached
+    child, and returns an error naming every message it could not restore
+    instead of only logging.
+  - The pi bridge forgets a dedupe key when pi refuses the prompt, and
+    carries keys across an abort's drain and re-queue, so a re-drive
+    neither drops nor duplicates a re-queued message.
+  - The idle reap and the fleet cap never release a child that holds
+    queued input.
+  - The pause-mode abort (`agent.WithPauseAbort`) still does not re-queue
+    drained input, but an owner message is no longer dropped: the bridge
+    releases a drained key nobody re-queued within 30 s to the held
+    ledger row, which re-delivers it once. New `pi.Adapter.AbortHold` /
+    `Requeue` for a RESUME-carried hold (design 0082 §4.7).
 
 ## [0.44.83] - 2026-12-30
 
@@ -1171,6 +1352,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed — the B4 longchain endurance suite's closure verification (tsk-glassy-sitar-snorts)
 
 - The suite's task-closure leg ran (the suite itself landed 2026-12-18 via #2410; the task's evidence + records were missing): all five acceptance criteria verified FIRST-HAND against the landed `tests/harness/longchain` — the ≥200-turn + ≥100-tool-call depth witness green on both handles (`VerdictComplete`, ledger `Complete()` clean, contiguity 1..200); the no-progress timeout + diagnostic dump content-asserted (cap/run/ledger-tail/last-events) AND reproduced against the REAL harness binary at the Dockerfile/nightly pin (opencode v2.5.1, `generation2=true version=2.5.1` asserted in the spawn log — the fleet's pin since #2491; an earlier capture also ran GREEN at localspawn's download pin 2.4.5, whose drift from the Dockerfile is recorded in the worklog) via the stub-relay arm (the hung stream → typed `NoProgressError`, the stall's provider pattern ONE call then silence, the prompt delivered exactly once); the per-turn ledger completeness pins (contiguity, the unresolved-halt naming, transcript reconciliation, the carried-ledger resume/corrupt-refusal discipline); the 20-turn mocked smoke green in the credential-free tier-1 battery; and the born-red A/B — the no-progress detection mutated out (scratch-only, reverted) reddens `TestLedger_InjectedHaltStaysUnaccounted` + `TestNoProgress_TimeoutFiresWithDump` on both handles: the stall misfiles as a generic typed failure, exactly the 2026-12-14 "mid-chain halts invisible" class the suite exists to catch. The real-LLM nightly evidence read from CI (run 51572587158, 2026-12-24: the opencode leg DROVE a real-LLM segment, 86.92s, PASS; the stub-relay real-stall arm PASS 26.32s; green daily 2026-12-20→24). The criterion-1 reconciliation stands recorded (the #2387 posted decision: the 200+ turn depth rides tier-1's mocked lane, the real-LLM legs segmented under the posted caps with the carried ledger; the nightly's green-night artifact upload being failure-only is the recorded cross-run boundary). No suite code changed — verification + closure records only.
+
+### Fixed
+
+- Issue #2469 (the /compact family) — two user-invisible compaction defects
+  closed at both ends of the pipe. (1) **The busy branch's detached fire no
+  longer fails silently to the user**: `cmd/workspace-agentd/compact.go`'s
+  busy arm fired `SessionSummarize` detached in a goroutine, and the fire's
+  failure surfaced ONLY as the sidecar WARN ('compact: background summarize
+  failed') while the caller's /compact had already been answered "scheduled" —
+  the 2026-12-07 claret-persimmon finding's exact shape (the refusal drowned
+  in a WARN; the comment itself warned about it). The fire's outcome is now a
+  TYPED fact on the session's live surface through the authority's
+  `PublishNotice` — the ONE platform-authored typed emission API (the
+  429-retry-visibility mechanism): `compact-start` marks the compaction's
+  happening, `compact-done` its completion, `compact-failure` carries the
+  verbatim error ("⚠️ Compaction failed: …") — never an `EVENT_TYPE_ERROR`
+  (that arm is a session-state transition: the fold would clear busy and mark
+  the record ERROR for a turn that actually succeeded, and the settle
+  machinery would notify an error settle — synthetic harness state the
+  PublishNotice contract forbids). The pi boundary watcher's fire
+  (`compact_pi_boundary.go` — the second swallow site) and both synchronous
+  idle branches ride the same lifecycle. Late-bound publisher wired in both
+  sessionstate wiring constructors beside the provider-429 publisher's
+  identical posture; nil publisher (the authority never came up) degrades to
+  the WARN-only posture, never a panic. (2) **The compaction's execution now
+  renders**: the frontend /compact notified "Compaction requested — runs when
+  the current turn ends" and NOTHING after — the compaction executed
+  invisibly (the owner's report: "sometimes I don't see any indication that
+  compaction is happening"; the request notice also auto-dismissed after 4s).
+  ChatPage now renders a compaction-execution indicator
+  (`data-testid="compaction-indicator"`, a spinner banner in the existing
+  banner stack, beside the S36.4 post-hoc compaction banner) keyed off the
+  contract stream's compact-* notice parts: start → present; done → cleared;
+  failure → cleared AND surfaced on the sessionErrors ⚠️ surface with the
+  verbatim reason (the B2 live failure arm's shape). The notice arms
+  early-return BEFORE `confirmSessionBusy` — a compaction notice on an idle
+  session is not a turn (the false-busy class). Born-red per #2416, executed
+  first-hand: the Go pins
+  (`cmd/workspace-agentd/compact_2469_test.go`, four pins over the real
+  loopback seam + the scripted pi boundary watcher) BUILD-FAIL pre-fix
+  (`undefined: compactNoticePublisher` — the emission seam's absence IS the
+  swallowed-WARN shape); the frontend pins
+  (`frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx`, five
+  pins) run 4 RED / 1 guard-green pre-fix and 5/5 GREEN post-fix. The
+  hook-count stability pin consciously bumped 85→86 (the new indicator
+  `useState`). (3) **The success notice no longer lies on the 2.x generation**
+  (review round 0's correctness finding): `SessionSummarize`'s 2.x arm
+  (`pkg/agent/opencode/loopback_v2.go sessionSummarizeV2`) returned nil after
+  `awaitTurnEndV2` observed the compaction TURN END — but the 2.x compaction
+  turn ends execution.succeeded even when the compaction itself failed (the
+  port spike §3), so the arms' "Session history compacted." fired on failures
+  too; the failure detail rides ONLY `session.compaction.failed` on the event
+  stream (the message layer the await polls never carries it). The 2.x arm
+  now pairs the await with a session-scoped event-stream watch
+  (`pkg/agent/opencode/compact_watch_v2.go watchCompactionFailureV2` NEW — the
+  same data:-only SSE framing and auth as the adapter's stream arm): the
+  failure frame overrides the turn-end verdict and surfaces as the method's
+  error, so ALL THREE compact arms' typed failure notices fire with the
+  verbatim detail instead of the false success. Best-effort by contract — a
+  watcher connect failure leaves the await verdict standing (the V1/pi arms
+  have no such stream). Pins: `pkg/agent/opencode/compact_watch_v2_test.go`
+  (NEW, five pins over the real client against a stubbed 2.x pod: the failure
+  frame wins over the resolved await, the failure arriving after the await
+  still wins through the bounded drain, the clean turn reports no failure,
+  another session's failure frame is ignored, the vocabulary constant is
+  pinned). Review round 1 hardened the fix: the watch rides the NO-TIMEOUT
+  client posture (`newTunedHTTPClient` — a client-level Timeout covers body
+  reads, so the production seam client's 10m bound would have killed the
+  subscription silently and reinstated the false success past the mark; the
+  timeout pin drives a 1s client with the frame at 1.5s and still surfaces),
+  the connect moved inside the watch goroutine (the await's select enters at
+  once — the drain window's arrival-order semantics are real), and the
+  production publisher binding is observed by a REAL-WIRING pin
+  (`cmd/workspace-agentd/compact_wiring_2515_test.go`: newStateAuthority
+  binds the real PublishNotice, a failing compactSession drives the busy
+  branch, the compact-failure frame must land on the authority's real
+  Stream; born-red verified — deleting the wiring assignment reddens the
+  pin). The compact consumer's no-probe contract pin is amended to the new
+  recorded posture: the single-wire-call rationale yields to the
+  failure-visibility charter.
 
 ## [0.44.74] - 2026-12-24
 

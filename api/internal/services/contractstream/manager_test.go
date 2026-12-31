@@ -5,6 +5,7 @@ package contractstream
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -269,4 +270,210 @@ func TestManager_UpstreamChangeHook(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("last detach never fired the close hook")
 	}
+}
+
+// --- Late joiners (the 0.44.83 "phantom question"): the pod sends its
+// snapshot only at the start of a connection, so a subscriber joining a
+// seeded upstream must get a fresh one — never a delta-first stream. ---
+
+// connTracker hands out a fresh source per upstream connection so tests
+// can drive each connection's frames independently.
+type connTracker struct {
+	mu    sync.Mutex
+	conns []*fakeSource
+	ready chan *fakeSource
+}
+
+func newTrackedManager(t *testing.T) (*Manager, *connTracker) {
+	t.Helper()
+	tr := &connTracker{ready: make(chan *fakeSource, 64)}
+	m := NewManager(
+		func(ctx context.Context, ws string) (string, string, error) { return "http://pod", "pw", nil },
+		nil,
+		func(ctx context.Context, base, pw string) (FrameSource, error) {
+			src := newFakeSource()
+			go func() {
+				<-ctx.Done()
+				closeSource(t, src)
+			}()
+			tr.mu.Lock()
+			tr.conns = append(tr.conns, src)
+			tr.mu.Unlock()
+			tr.ready <- src
+			return src, nil
+		},
+	)
+	return m, tr
+}
+
+func (tr *connTracker) count() int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return len(tr.conns)
+}
+
+func (tr *connTracker) next(t *testing.T) *fakeSource {
+	t.Helper()
+	select {
+	case s := <-tr.ready:
+		return s
+	case <-time.After(2 * time.Second):
+		t.Fatal("no upstream (re)connection")
+		return nil
+	}
+}
+
+func recvFrame(t *testing.T, ch <-chan any) *abiv1.StreamFrame {
+	t.Helper()
+	select {
+	case v := <-ch:
+		f, ok := v.(*abiv1.StreamFrame)
+		require.True(t, ok, "expected a frame, got %T", v)
+		return f
+	case <-time.After(2 * time.Second):
+		t.Fatal("no frame delivered")
+		return nil
+	}
+}
+
+func assertNoFrame(t *testing.T, ch <-chan any, why string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("%s: got %v", why, v)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestManager_LateJoinerGetsSnapshotFirst(t *testing.T) {
+	m, tr := newTrackedManager(t)
+	ch1, unsub1, err := m.Subscribe(context.Background(), "ws-1")
+	require.NoError(t, err)
+	defer unsub1()
+	c1 := tr.next(t)
+	c1.frames <- snapshotFrame(5)
+	c1.frames <- eventFrame(6)
+	require.EqualValues(t, 5, recvFrame(t, ch1).GetSnapshot().GetAtSeq())
+	require.EqualValues(t, 6, recvFrame(t, ch1).GetEvent().GetSeq())
+
+	ch2, unsub2, err := m.Subscribe(context.Background(), "ws-1")
+	require.NoError(t, err)
+	defer unsub2()
+	// The late join reconnects the upstream; a delta still in flight on
+	// the old connection never reaches the joiner.
+	c2 := tr.next(t)
+	select {
+	case c1.frames <- eventFrame(7):
+	default:
+	}
+	assertNoFrame(t, ch2, "a late joiner must not see a delta before its snapshot")
+
+	c2.frames <- snapshotFrame(7)
+	c2.frames <- eventFrame(8)
+	require.EqualValues(t, 7, recvFrame(t, ch2).GetSnapshot().GetAtSeq(), "the late joiner's first frame is a snapshot")
+	require.EqualValues(t, 8, recvFrame(t, ch2).GetEvent().GetSeq())
+	assert.Equal(t, 2, tr.count())
+}
+
+func TestManager_ConcurrentLateJoinersCoalesce(t *testing.T) {
+	m, tr := newTrackedManager(t)
+	ch1, unsub1, err := m.Subscribe(context.Background(), "ws-1")
+	require.NoError(t, err)
+	defer unsub1()
+	c1 := tr.next(t)
+	c1.frames <- snapshotFrame(1)
+	recvFrame(t, ch1)
+
+	const n = 20
+	chans := make([]<-chan any, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ch, unsub, err := m.Subscribe(context.Background(), "ws-1")
+			assert.NoError(t, err)
+			t.Cleanup(unsub)
+			chans[i] = ch
+		}(i)
+	}
+	wg.Wait()
+
+	c2 := tr.next(t)
+	c2.frames <- snapshotFrame(2)
+	for i, ch := range chans {
+		require.NotNil(t, recvFrame(t, ch).GetSnapshot(), "joiner %d's first frame is the snapshot", i)
+	}
+	require.NotNil(t, recvFrame(t, ch1).GetSnapshot())
+
+	// At most ONE re-snapshot for the whole burst.
+	select {
+	case <-tr.ready:
+		t.Fatal("concurrent late joiners caused more than one upstream re-snapshot")
+	case <-time.After(150 * time.Millisecond):
+	}
+	assert.Equal(t, 2, tr.count())
+}
+
+func TestManager_FirstSubscriberConsistentAcrossResnapshot(t *testing.T) {
+	m, tr := newTrackedManager(t)
+	ch1, unsub1, err := m.Subscribe(context.Background(), "ws-1")
+	require.NoError(t, err)
+	defer unsub1()
+	c1 := tr.next(t)
+	c1.frames <- snapshotFrame(10)
+	c1.frames <- eventFrame(11)
+	c1.frames <- eventFrame(12)
+	got := []string{label(recvFrame(t, ch1)), label(recvFrame(t, ch1)), label(recvFrame(t, ch1))}
+
+	_, unsub2, err := m.Subscribe(context.Background(), "ws-1")
+	require.NoError(t, err)
+	defer unsub2()
+	c2 := tr.next(t)
+	c2.frames <- snapshotFrame(12)
+	c2.frames <- eventFrame(13)
+	got = append(got, label(recvFrame(t, ch1)), label(recvFrame(t, ch1)))
+
+	// The first subscriber sees one ordered stream: its snapshot and
+	// events, then the new stamped snapshot (a client re-seed at the
+	// same seq), then the new connection's events. No gap, no Resync.
+	assert.Equal(t, []string{"snap@10", "ev11", "ev12", "snap@12", "ev13"}, got)
+	assertNoFrame(t, ch1, "no stray frames or Resync after the re-snapshot")
+}
+
+// fanout withholds deltas from a subscriber until it has had a snapshot
+// (the window between a late join and the re-snapshot).
+func TestFanout_WithholdsDeltasFromUnseededSubscriber(t *testing.T) {
+	w := &workspaceStream{subs: map[*subscriber]struct{}{}, resnap: make(chan struct{}, 1)}
+	a := w.add()
+	w.fanout(snapshotFrame(1))
+	b := w.add() // late: the connection is seeded
+	require.Len(t, w.resnap, 1, "a late join requests a re-snapshot")
+	c := w.add()
+	require.Len(t, w.resnap, 1, "a second late join coalesces")
+
+	w.fanout(eventFrame(2))
+	assert.Len(t, a.ch, 2)
+	assert.Empty(t, b.ch, "no delta before the joiner's snapshot")
+	assert.Empty(t, c.ch)
+
+	w.fanout(snapshotFrame(2))
+	assert.Empty(t, w.resnap, "the snapshot satisfies the pending request")
+	w.fanout(eventFrame(3))
+	for _, s := range []*subscriber{b, c} {
+		require.Len(t, s.ch, 2)
+		assert.NotNil(t, (<-s.ch).(*abiv1.StreamFrame).GetSnapshot())
+		assert.EqualValues(t, 3, (<-s.ch).(*abiv1.StreamFrame).GetEvent().GetSeq())
+	}
+}
+
+func label(f *abiv1.StreamFrame) string {
+	if s := f.GetSnapshot(); s != nil {
+		return "snap@" + itoa(s.GetAtSeq())
+	}
+	return "ev" + itoa(f.GetEvent().GetSeq())
+}
+
+func itoa(v uint64) string {
+	return strconv.FormatUint(v, 10)
 }
