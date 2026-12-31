@@ -101,6 +101,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
   `sdks/openapi.yaml`.
 
+- **A claim waiting on CI could be struck as a phantom after its session
+  was pruned** (tsk-thematic-cathedral-squeals). The worker-session
+  retainer (cap 50 per workspace, 1h grace) could hard-delete the session
+  of a reviewer or worker idling on a declared event-wait, and the
+  phantom reap then struck the live claim. The retainer now never deletes
+  a session that a non-terminal task names (design 0082 §12 Q8 condition
+  2). As a second safety net, when the phantom reap or the chain check
+  finds a claim whose session is gone while its event-wait is still active
+  (declared, younger than EventWaitMax), it releases the claim and
+  re-queues the story without a strike, logging "session lost while
+  waiting on …". A gone session without an active wait is reaped with a
+  strike, as before.
+
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
   `in_progress`, so an idle reviewer on an `in_review` claim could not say
