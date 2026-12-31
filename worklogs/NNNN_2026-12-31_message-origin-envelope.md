@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31
 **Session:** tsk-outland-yoke-covers — structured origin on every user-role message, one required helper, a lint that enumerates every prompt writer, the UI badge and queued/ran display (PR #2752)
-**Status:** In Progress (PR #2752 in review; review r1 and r2 findings addressed)
+**Status:** In Progress (PR #2752 in review; review r1, r2 and r4 findings addressed)
 
 ---
 
@@ -42,6 +42,10 @@ Rebased onto main (conflict: `sessionstate_pi_wiring.go` Send → SendForDeliver
 
 - **The lint walks package-level func literals** (`var X = func(…){…}`, composite-literal fields): each outermost literal is its own scope. testdata `ClosureWriter` / `ClosureTable` (flagged) and `ClosureStamped` (clean) pin it. Inventory unchanged (38 sites — the tree had no such writer).
 - **The recovered-ask envelope is required and tested on the real wiring.** A nil `AnswerEnvelope` now refuses the answer (`ErrNoAnswerEnvelope`; the card stays answerable) instead of sending bare text. `Authority.StampRecoveredAnswer` exposes the seam; `TestAnswerRecovered_RealWiringStampsAskAnswer` (package main) builds the authority with the real `newStateAuthority` and asserts origin `ask_answer`, the ask id as eventId and queuedAt. Mutation-checked: deleting the `AnswerEnvelope:` wiring line reddens it. `TestAsks_RedriveResendsTheFirstStampVerbatim` (sessionstate) proves a re-drive in a fresh process re-sends the FIRST stamp's bytes (one stamp total — the original queuedAt survives); `TestAsks_RecoveredAnswerWithoutEnvelopeSeamIsRefused` pins the refusal.
+
+### Review r4 (rainy-nectar-thirsts) — correction to "UI, agents, logs" above
+
+The entry above says the API's `prompt send` line rides the noticingAdapter chokepoint for every API send. That was wrong for the board: `boardSender` wraps the BARE harness router (app.go), not the systemnotices wrapper only the proxy handler gets, so wakes, lease nudges, directives and bounce re-dispatches logged nothing at info. Fixed: `boardResolvingSender.Send` — the one chokepoint every board send rides — logs `prompt send` (path board, origin, component, event_id, outbox_id, queued_at) at info. `TestBoardSend_WakeLogsOriginAndEventIDAtInfo` and `TestBoardSend_DirectiveLogsOriginAndAuditIDAtInfo` capture the real slog output through the production sender (mutation-checked: deleting the log line reddens both). The systemnotices doc comment now names only the proxy handler's sends.
 
 ---
 
@@ -88,6 +92,7 @@ None. Pre-existing local failures unrelated to this change (fail on a clean orig
 - `api/internal/app/board_quiet_wake_compose_test.go`
 - `api/internal/app/board_sub_wake_e2e_integration_test.go`
 - `api/internal/app/board_subscription_matcher_test.go`
+- `api/internal/app/board_send_log_test.go`
 - `api/internal/app/board_subscription_wake_surface_test.go`
 - `api/internal/app/board_wake_restore.go`
 - `api/internal/app/board_wake_worker.go`

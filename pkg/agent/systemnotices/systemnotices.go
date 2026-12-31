@@ -222,11 +222,12 @@ func (n *noticingAdapter) InvalidatePassword(workspaceID string) {
 	}
 }
 
-// Send / SendAsync are the API's adapter send chokepoint (every
-// API-side prompt — the outbox worker, the sync sends, the board's
-// nudges, wakes and directives — rides this wrapper): each logs the
-// message's envelope (origin, component, event_id, outbox_id,
-// queued_at) at info before forwarding (tsk-outland-yoke-covers).
+// Send / SendAsync are the proxy handler's adapter send chokepoint (the
+// outbox worker's V1/V2 delivery and the sync sends ride this wrapper;
+// the board's sends ride the bare router and log at
+// boardResolvingSender.Send instead): each logs the message's envelope
+// (origin, component, event_id, outbox_id, queued_at) at info before
+// forwarding (tsk-outland-yoke-covers).
 func (n *noticingAdapter) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
 	logSend(ctx, "send", workspaceID, sessionID, text)
 	//lsp:prompt-passthrough the wrapper forwards its caller's (already stamped) text; withNotice inserts after the envelope

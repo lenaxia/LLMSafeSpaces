@@ -142,8 +142,16 @@ func newBoardResolvingSender(delegate agent.Adapter, lookup boardPhraseLookup) *
 	return &boardResolvingSender{delegate: delegate, lookup: lookup}
 }
 
-// Send delivers over the adapter's V1 route (delegation).
+// Send delivers over the adapter's V1 route (delegation). It is the ONE
+// chokepoint every board send rides — wakes, lease nudges and quiet
+// wakes, HALT/RESUME/DEPOSED directives, bounce re-dispatches (the board
+// delegate is the bare harness router, NOT the systemnotices wrapper the
+// proxy handler's sends log through) — so it logs the message's envelope
+// (origin, component, event_id, outbox_id, queued_at) at info before
+// delivering (tsk-outland-yoke-covers, review r4).
 func (s *boardResolvingSender) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	attrs := append([]any{"path", "board", "workspace", workspaceID, "session", sessionID}, agentmessage.LogAttrs(text)...)
+	slog.InfoContext(ctx, "prompt send", attrs...)
 	return s.delegate.Send(ctx, userID, workspaceID, sessionID, text, opts)
 }
 
