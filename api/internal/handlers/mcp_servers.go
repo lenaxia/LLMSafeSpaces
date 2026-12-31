@@ -909,7 +909,7 @@ const mcpServerNameMaxLen = 63
 // validateMCPServerName enforces the one MCP server name rule (#2759): the
 // shared validation.ValidateSecretName charset — lowercase only — so a name
 // the API accepts is never silently skipped by agentd's materializer. The DB
-// CHECK (migration 000076) encodes the same set.
+// CHECK (migration 000077) encodes the same set.
 func validateMCPServerName(name string) error {
 	if err := validation.ValidateSecretName(name); err != nil {
 		return fmt.Errorf("invalid name: %v (allowed: lowercase a-z, 0-9, dots, underscores, hyphens; must not start with a dot or hyphen; at most %d characters)", err, mcpServerNameMaxLen)

@@ -3,12 +3,12 @@
 
 //go:build integration
 
-// migration_000076_populated_test.go — #2759: 000076 lowercases every
+// migration_000077_populated_test.go — #2759: 000077 lowercases every
 // mixed-case mcp_servers name that collides with nothing in its scope,
 // leaves colliding rows untouched and reports each one in the migration
 // output (RAISE WARNING), and tightens mcp_servers_name_check to the
 // lowercase validation.ValidateSecretName set. Pinned on a throwaway
-// database parked at 000075. Skips without TEST_DATABASE_URL.
+// database parked at 000076. Skips without TEST_DATABASE_URL.
 package migrations_test
 
 import (
@@ -104,10 +104,10 @@ func nameCheck(t *testing.T, ctx context.Context, conn *pgx.Conn) (def string, v
 	return def, validated
 }
 
-func TestMigration000076_Backfill(t *testing.T) {
+func TestMigration000077_Backfill(t *testing.T) {
 	dsn := scratchDB(t)
 	m, notices := migrateWithNotices(t, dsn)
-	require.NoError(t, m.Migrate(75), "park at 75")
+	require.NoError(t, m.Migrate(76), "park at 76")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestMigration000076_Backfill(t *testing.T) {
 		{"user", "u-1", "lower-ok"},       // untouched
 	})
 
-	require.NoError(t, m.Migrate(76), "up to 76")
+	require.NoError(t, m.Migrate(77), "up to 77")
 
 	assert.Equal(t, "litellm", mcpNameByID(t, ctx, conn, ids["admin/_platform/LiteLLM"]))
 	assert.Equal(t, "github", mcpNameByID(t, ctx, conn, ids["org/org-2/GitHub"]))
@@ -161,15 +161,15 @@ func TestMigration000076_Backfill(t *testing.T) {
 		VALUES ('admin', '_platform', 'my.server_1', 'http', 'https://x', '\x00'::bytea)`)
 	require.NoError(t, err, "the ValidateSecretName set is accepted")
 
-	require.NoError(t, m.Migrate(75), "down to 75")
+	require.NoError(t, m.Migrate(76), "down to 76")
 	def, _ = nameCheck(t, ctx, conn)
 	assert.Contains(t, def, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$", "down restores 000012's CHECK")
 }
 
-func TestMigration000076_CleanValidates(t *testing.T) {
+func TestMigration000077_CleanValidates(t *testing.T) {
 	dsn := scratchDB(t)
 	m, notices := migrateWithNotices(t, dsn)
-	require.NoError(t, m.Migrate(75), "park at 75")
+	require.NoError(t, m.Migrate(76), "park at 76")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
@@ -179,7 +179,7 @@ func TestMigration000076_CleanValidates(t *testing.T) {
 		{"admin", "_platform", "LiteLLM"},
 		{"org", "org-1", "wiki"},
 	})
-	require.NoError(t, m.Migrate(76), "up to 76")
+	require.NoError(t, m.Migrate(77), "up to 77")
 
 	assert.Equal(t, "litellm", mcpNameByID(t, ctx, conn, ids["admin/_platform/LiteLLM"]))
 	assert.Empty(t, notices.with("mcp_servers name backfill collision"))

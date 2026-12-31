@@ -1,4 +1,4 @@
--- 000076_mcp_server_name_lowercase (#2759, tsk-crystal-bloom-refrains)
+-- 000077_mcp_server_name_lowercase (#2759, tsk-crystal-bloom-refrains)
 --
 -- One MCP server name charset: validation.ValidateSecretName's lowercase-only
 -- set — the rule agentd's materializer applies. 000012's CHECK accepted mixed

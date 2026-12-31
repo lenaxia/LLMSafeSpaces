@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - create and update reject such names with a 400. The rule is
     `validation.ValidateSecretName`: lowercase a-z, 0-9, dots, underscores
     and hyphens, no leading dot or hyphen, at most 63 characters;
-  - migration 000076 lowercases existing mixed-case names unless the result
+  - migration 000077 lowercases existing mixed-case names unless the result
     collides with another name in the same scope. A colliding row is left
     unchanged and reported in the migration output. The DB CHECK is
     tightened to the same rule;

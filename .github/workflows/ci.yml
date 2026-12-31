@@ -645,16 +645,16 @@ jobs:
           go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000072' ./api/migrations/ | tee /tmp/mig72.log
           grep -q -- '--- PASS: TestMigration000072_DeletesInertSettingRowsOnly' /tmp/mig72.log
 
-      - name: The 000076 populated-migration pin (#2759 — mixed-case MCP server names lowercased where collision-free, collisions reported and left, CHECK tightened)
+      - name: The 000077 populated-migration pin (#2759 — mixed-case MCP server names lowercased where collision-free, collisions reported and left, CHECK tightened)
         # Same executor-restoration pattern as the 000072 pin: skips
         # without TEST_DATABASE_URL, so the step demands the PASS lines.
         env:
           TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
         run: |
           set -o pipefail
-          go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000076' ./api/migrations/ | tee /tmp/mig76.log
-          grep -q -- '--- PASS: TestMigration000076_Backfill' /tmp/mig76.log
-          grep -q -- '--- PASS: TestMigration000076_CleanValidates' /tmp/mig76.log
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000077' ./api/migrations/ | tee /tmp/mig77.log
+          grep -q -- '--- PASS: TestMigration000077_Backfill' /tmp/mig77.log
+          grep -q -- '--- PASS: TestMigration000077_CleanValidates' /tmp/mig77.log
 
       - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
         # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched

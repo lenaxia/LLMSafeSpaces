@@ -16,7 +16,7 @@ no audit row.
   Create and update call `validateMCPServerName`, which is
   `validation.ValidateSecretName` plus the existing 63-character limit. An
   invalid name gets a 400 that names the allowed charset.
-- **Migration 000076:**
+- **Migration 000077:**
   - Lowercases each mixed-case name that does not collide with another name
     in the same `(owner_type, owner_id)` scope.
   - Leaves each colliding row unchanged and reports it with one
@@ -37,9 +37,9 @@ no audit row.
   update each returning a 400 for `LiteLLM`.
 - `pkg/secrets`: `TestBuildWorkspaceBatch_InvalidMCPName_SkippedWithAudit`.
 - `api/migrations` (integration, against PG):
-  - `TestMigration000076_Backfill`: lowercasing, collisions left and
+  - `TestMigration000077_Backfill`: lowercasing, collisions left and
     reported, the CHECK left NOT VALID and enforced on new writes, and the
     down migration.
-  - `TestMigration000076_CleanValidates`: with no collisions the CHECK is
+  - `TestMigration000077_CleanValidates`: with no collisions the CHECK is
     validated.
   - Both run in a new CI step in `board-generation-suite`.
