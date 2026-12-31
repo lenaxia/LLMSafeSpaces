@@ -127,4 +127,4 @@ None.
 - `spec/tla/SprintBoard.tla`, `MC_SprintBoard.cfg`, `NEG_BlindSourceAdmits.cfg`
   (new), `NEG_EventWaitNoHold.cfg`, `NEG_EventWaitUnbounded.cfg`, `README.md`,
   `models.tsv`, `negatives.tsv`
-- `worklogs/NNNN_2026-12-29_sidecar-cgroup-memory-source.md` (this file)
+- `worklogs/1601_2026-12-29_sidecar-cgroup-memory-source.md` (this file)
