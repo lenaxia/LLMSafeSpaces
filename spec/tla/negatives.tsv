@@ -27,6 +27,7 @@ NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
 NEG_SuspendDeletesPVC         WorkspaceLifecycle   SuspendPreservesPVC
 NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
 NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
+NEG_ResumeNeverProvisions     WorkspaceLifecycle   ResumeSucceeds
 NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
 NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
 NEG_PhantomReapStrikesEventWaiter  SprintBoard  NoStrikeForReapWhileWaitingOnEvent

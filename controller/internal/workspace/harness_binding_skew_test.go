@@ -107,6 +107,7 @@ func pruningCRDInterceptor() (interceptor.Funcs, *int, *bool) {
 func legacyActiveWorkspace(name string) *v1.Workspace {
 	ws := makeWorkspace(name, "default", v1.WorkspacePhaseActive)
 	ws.Spec.Harness = ""
+	ws.Status.PVCName = "workspace-" + name
 	return ws
 }
 

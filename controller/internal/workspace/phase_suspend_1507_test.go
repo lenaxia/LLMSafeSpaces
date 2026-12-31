@@ -127,6 +127,7 @@ func TestSuspendBounded_GraceRidesThePod(t *testing.T) {
 	// RuntimeEnvironment CRD in the fake client.
 	ws := makeWorkspace("ws-1507-grace", "default", v1.WorkspacePhasePending)
 	ws.Spec.Runtime = "ghcr.io/lenaxia/llmsafespaces/runtimes/base:test"
+	ws.Status.PVCName = "workspace-" + ws.Name
 	r, _ := reconcilerForDrain(t, ws)
 
 	pod, err := r.buildPod(context.Background(), ws)

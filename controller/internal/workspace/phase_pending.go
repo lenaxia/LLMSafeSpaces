@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,65 +37,19 @@ func (r *WorkspaceReconciler) handlePending(ctx context.Context, workspace *v1.W
 	}
 
 	// Ensure PVC.
-	pvcName := fmt.Sprintf("workspace-%s", workspace.Name)
-	existingPVC := &corev1.PersistentVolumeClaim{}
-	err := r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: workspace.Namespace}, existingPVC)
-
-	if err == nil {
-		if r.isPVCStale(existingPVC, workspace) {
-			logger.Info("Deleting stale PVC", "pvc", pvcName, "reason", "owner mismatch or terminating")
-			if delErr := r.Delete(ctx, existingPVC); delErr != nil {
-				return ctrl.Result{}, delErr
-			}
-			err = errors.NewNotFound(corev1.Resource("persistentvolumeclaims"), pvcName)
-		}
+	ready, waitForFirstConsumer, res, err := r.ensurePVC(ctx, workspace)
+	if !ready {
+		return res, err
 	}
-
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		// If we're in backoff from a prior PVC creation failure, wait.
-		if wait := timeUntilNextRetry(workspace); wait > 0 {
-			return ctrl.Result{RequeueAfter: wait}, nil
-		}
-		workspace.Status.NextRetryAt = nil
-
-		newPVC := r.buildPVC(workspace, pvcName)
-		if err := controllerutil.SetControllerReference(workspace, newPVC, r.Scheme); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.Create(ctx, newPVC); err != nil {
-			if errors.IsAlreadyExists(err) {
-				return ctrl.Result{RequeueAfter: requeueCreating}, nil
-			}
-			return ctrl.Result{}, err
-		}
-		workspace.Status.PVCName = pvcName
+	if waitForFirstConsumer {
+		// WaitForFirstConsumer: PVC won't bind until pod mounts it.
+		// Transition to Creating so pod gets created.
+		workspace.Status.Phase = v1.WorkspacePhaseCreating
 		if err := r.Status().Update(ctx, workspace); err != nil {
-			recordStatusUpdateConflictOnError("handlePending_pvc_created", err)
+			recordStatusUpdateConflictOnError("handlePending_wait_for_first_consumer", err)
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: requeueCreating}, nil
-	}
-
-	// PVC exists — check if bound.
-	if existingPVC.Status.Phase != corev1.ClaimBound {
-		if r.pvcUsesWaitForFirstConsumer(ctx, existingPVC) {
-			// WaitForFirstConsumer: PVC won't bind until pod mounts it.
-			// Transition to Creating so pod gets created.
-			workspace.Status.PVCName = pvcName
-			workspace.Status.Phase = v1.WorkspacePhaseCreating
-			if err := r.Status().Update(ctx, workspace); err != nil {
-				recordStatusUpdateConflictOnError("handlePending_wait_for_first_consumer", err)
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
-		}
-		if r.pendingTimedOut(workspace) {
-			return r.enterRecovery(ctx, workspace, FailureClassInfrastructure)
-		}
-		return ctrl.Result{RequeueAfter: requeueActive}, nil
+		return ctrl.Result{}, nil
 	}
 
 	// PVC bound — ensure password secret, then transition to Creating.
@@ -127,11 +80,78 @@ func (r *WorkspaceReconciler) handlePending(ctx context.Context, workspace *v1.W
 		workspace.Status.PendingAt = &anchor
 	}
 
-	workspace.Status.PVCName = pvcName
 	workspace.Status.Phase = v1.WorkspacePhaseCreating
 	if err := r.Status().Update(ctx, workspace); err != nil {
 		recordStatusUpdateConflictOnError("handlePending_pvc_bound", err)
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// ensurePVC converges the workspace's PVC — the create path's volume
+// step, shared by handlePending and (finding L7) handleResuming for a
+// workspace suspended before its PVC existed. ready=false: the caller
+// returns (res, err) as-is (PVC just created, binding, backoff, or the
+// Pending timeout's enterRecovery). ready=true: the PVC exists and
+// Status.PVCName is set in memory (persisted by the caller's next status
+// write); waitForFirstConsumer reports an unbound PVC that binds only
+// once the pod mounts it.
+func (r *WorkspaceReconciler) ensurePVC(ctx context.Context, workspace *v1.Workspace) (ready, waitForFirstConsumer bool, res ctrl.Result, err error) {
+	logger := log.FromContext(ctx)
+	pvcName := workspacePVCName(workspace.Name)
+	existingPVC := &corev1.PersistentVolumeClaim{}
+	err = r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: workspace.Namespace}, existingPVC)
+
+	if err == nil {
+		if r.isPVCStale(existingPVC, workspace) {
+			logger.Info("Deleting stale PVC", "pvc", pvcName, "reason", "owner mismatch or terminating")
+			if delErr := r.Delete(ctx, existingPVC); delErr != nil {
+				return false, false, ctrl.Result{}, delErr
+			}
+			err = errors.NewNotFound(corev1.Resource("persistentvolumeclaims"), pvcName)
+		}
+	}
+
+	if err != nil {
+		if !errors.IsNotFound(err) {
+			return false, false, ctrl.Result{}, err
+		}
+		// If we're in backoff from a prior PVC creation failure, wait.
+		if wait := timeUntilNextRetry(workspace); wait > 0 {
+			return false, false, ctrl.Result{RequeueAfter: wait}, nil
+		}
+		workspace.Status.NextRetryAt = nil
+
+		newPVC := r.buildPVC(workspace, pvcName)
+		if err := controllerutil.SetControllerReference(workspace, newPVC, r.Scheme); err != nil {
+			return false, false, ctrl.Result{}, err
+		}
+		if err := r.Create(ctx, newPVC); err != nil {
+			if errors.IsAlreadyExists(err) {
+				return false, false, ctrl.Result{RequeueAfter: requeueCreating}, nil
+			}
+			return false, false, ctrl.Result{}, err
+		}
+		workspace.Status.PVCName = pvcName
+		if err := r.Status().Update(ctx, workspace); err != nil {
+			recordStatusUpdateConflictOnError("handlePending_pvc_created", err)
+			return false, false, ctrl.Result{}, err
+		}
+		return false, false, ctrl.Result{RequeueAfter: requeueCreating}, nil
+	}
+
+	// PVC exists — check if bound.
+	if existingPVC.Status.Phase != corev1.ClaimBound {
+		if r.pvcUsesWaitForFirstConsumer(ctx, existingPVC) {
+			workspace.Status.PVCName = pvcName
+			return true, true, ctrl.Result{}, nil
+		}
+		if r.pendingTimedOut(workspace) {
+			res, err := r.enterRecovery(ctx, workspace, FailureClassInfrastructure)
+			return false, false, res, err
+		}
+		return false, false, ctrl.Result{RequeueAfter: requeueActive}, nil
+	}
+	workspace.Status.PVCName = pvcName
+	return true, false, ctrl.Result{}, nil
 }
