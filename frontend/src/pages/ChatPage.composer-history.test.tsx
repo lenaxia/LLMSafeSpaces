@@ -162,8 +162,20 @@ describe("ChatPage user-message history wiring", () => {
     (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockResolvedValue([]);
 
     renderChatPage("/chat/ws-1/sess-1");
-    await screen.findByPlaceholderText("Type a message...");
-    // Wait for the workspace to be Active and the composer enabled.
+    // There is no message text to wait on here, and the placeholder alone is
+    // NOT a readiness signal: a composer is already mounted (enabled) next to
+    // the readiness panel before getStatus resolves; once the workspace is
+    // Active the history query starts, that composer unmounts for the
+    // spinner, and a fresh one mounts when the query settles. Wait for that
+    // whole chain — panel gone, history fetched and resolved — before
+    // touching the textarea, so we never hold the soon-to-unmount node.
+    // The explicit timeout covers the several full ChatPage re-renders this
+    // chain takes, which can exceed the 1 s default on a loaded CI runner.
+    await waitFor(() => {
+      expect(screen.queryByTestId("workspace-readiness-panel")).not.toBeInTheDocument();
+      expect(messagesApi.getHistoryPage).toHaveBeenCalled();
+    }, { timeout: 5_000 });
+    await (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mock.results[0].value;
     await waitFor(() => expect(screen.getByPlaceholderText("Type a message...")).not.toBeDisabled());
 
     // With no history, Up/Down can't navigate. We verify the textarea is
@@ -173,5 +185,5 @@ describe("ChatPage user-message history wiring", () => {
     const textarea = screen.getByPlaceholderText("Type a message...");
     await user.type(textarea, "hello");
     expect(textarea).toHaveValue("hello");
-  });
+  }, 10_000);
 });
