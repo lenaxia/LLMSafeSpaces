@@ -1,4 +1,4 @@
--- 000074_session_index_orphaned (session anti-entropy S5)
+-- 000075_session_index_orphaned (session anti-entropy S5)
 --
 -- Kept-for-operator rows: history-bearing session_index rows that the
 -- harness no longer has. The reconcile pass never auto-deletes a row
