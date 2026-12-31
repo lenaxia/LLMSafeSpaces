@@ -623,8 +623,8 @@ func mcpToolCatalog() []mcpTool {
 			// so the explicit RawMessage order below is now
 			// LOAD-BEARING (a regression to Go-map marshaling would
 			// put the bulk message mid-object — the schema-order pin
-			// catches exactly that). The snake_case session_id still
-			// resolves (one-release legacy alias). from_session_id is
+			// catches exactly that). The snake_case session_id alias is
+			// gone (camelCase-only catalog). from_session_id is
 			// GONE: origin is platform-injected only (the plugin's
 			// lsp_injected_session stamp) — the agent is never
 			// responsible for supplying its own return address.
@@ -1281,65 +1281,32 @@ func mcpHandler(password string) http.HandlerFunc {
 	}
 }
 
-// argStr reads a string argument under the catalog's camelCase key,
-// falling back to the legacy snake_case spelling (#1849 casing pass:
-// one camelCase catalog; the snake spelling resolves for one release
-// so prior-call precedent in a model's context never breaks a call).
-// Presence semantics (matching argBool): an explicitly-present camel
-// key — even the empty string — is authoritative and never falls
-// through; the legacy key resolves when the camel key is ABSENT or
-// present with a wrong type (a mistyped value is not a value — the
-// pinned contract's wrong-type case).
+// argStr reads a string argument under the catalog's camelCase key
+// (#1849 casing pass: one camelCase catalog). The camelCase key is the
+// ONLY spelling: a snake_case key (session_id, include_archived, …) is
+// IGNORED — it reads as absent, so a required argument refuses with
+// its own "…is required" error naming the camelCase key. The
+// one-release snake_case fallback was removed 2026-12-31
+// (tsk-polished-flatboat-masks). A wrong-typed value reads as "".
 func argStr(args map[string]any, key string) string {
-	if v, ok := args[key].(string); ok {
-		return v
-	}
-	if v, ok := args[camelToSnake(key)].(string); ok {
-		return v
-	}
-	return ""
+	v, _ := args[key].(string)
+	return v
 }
 
-// camelToSnake converts a camelCase key to its legacy snake_case
-// spelling (destination→destination, sessionId→session_id,
-// includeArchived→include_archived, allSessions→all_sessions).
-func camelToSnake(k string) string {
-	out := make([]byte, 0, len(k)+4)
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c >= 'A' && c <= 'Z' {
-			out = append(out, '_', c-'A'+'a')
-		} else {
-			out = append(out, c)
-		}
-	}
-	return string(out)
-}
-
-// argBool reads a boolean argument under camelCase with the legacy
-// snake_case fallback (same contract as argStr).
+// argBool reads a boolean argument under its camelCase key (same
+// camelCase-only contract as argStr; ok=false when absent/mistyped).
 func argBool(args map[string]any, key string) (bool, bool) {
-	if v, ok := args[key].(bool); ok {
-		return v, true
-	}
-	if v, ok := args[camelToSnake(key)].(bool); ok {
-		return v, true
-	}
-	return false, false
+	v, ok := args[key].(bool)
+	return v, ok
 }
 
-// argSlice reads an array argument (camelCase key with the snake_case
-// legacy spelling tolerated) without coercing its entries — the bulk
-// tools (#1836) isolate malformed entries per item, so coercion here
-// would erase the per-item validation the contract pins.
+// argSlice reads an array argument under its camelCase key (same
+// camelCase-only contract as argStr) without coercing its entries —
+// the bulk tools (#1836) isolate malformed entries per item, so
+// coercion here would erase the per-item validation the contract pins.
 func argSlice(args map[string]any, key string) ([]any, bool) {
-	if v, ok := args[key].([]any); ok {
-		return v, true
-	}
-	if v, ok := args[camelToSnake(key)].([]any); ok {
-		return v, true
-	}
-	return nil, false
+	v, ok := args[key].([]any)
+	return v, ok
 }
 
 func callMCPTool(ctx context.Context, password, name string, args map[string]any) (string, error) {

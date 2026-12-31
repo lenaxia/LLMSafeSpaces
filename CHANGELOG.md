@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Agent tools, three expired "one release" compatibility shims are removed**
+  (tsk-polished-flatboat-masks, code dive 2026-12-31 F8). They shipped in
+  October and November and have outlived their window by about 40 releases:
+  - board payload files (`bodyFile`/`patchFile`/`planFile`, and
+    `send_message`'s `messageFile`) given as an absolute `/workspace` path are
+    refused before any read, with an error that says payload files live
+    directly under `/exchange`. They used to be read, then left behind with a
+    cleanup warning, because the sidecar cannot delete from `/workspace`;
+  - the board-worker registry no longer reads the pre-#2100
+    `/workspace/.opencode-board-workers` file when `/exchange` has none, and
+    `LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH` is gone;
+  - the agent tool catalog is camelCase only. A snake_case argument
+    (`session_id`, `include_archived`, `all_sessions`, `session_ids`, …) is
+    ignored, so a required argument fails with its own camelCase
+    "…is required" error. Error messages that still named snake_case
+    arguments now name the camelCase ones.
+
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
   (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
   story in_review → in_progress with a fresh implementer claim, and #2720 made

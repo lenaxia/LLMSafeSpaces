@@ -225,7 +225,7 @@ func TestMCPSessionMetadata_NoInjectionNoBusy_IsExplicitError(t *testing.T) {
 
 	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", false, false)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "session_id")
+	assert.Contains(t, err.Error(), "sessionId")
 }
 
 func TestMCPSessionMetadata_ExplicitSessionIDWins(t *testing.T) {
@@ -315,11 +315,11 @@ func TestMCPSessionArchive_MissingOrNonBoolArchived_Refuses(t *testing.T) {
 	defer api.Close()
 	setupPodSessionEnv(t, api)
 
-	_, err := callMCPTool(context.Background(), mcpTestPassword, "session_archive", map[string]any{"session_id": "ses-1"})
+	_, err := callMCPTool(context.Background(), mcpTestPassword, "session_archive", map[string]any{"sessionId": "ses-1"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "archived (boolean) is required")
 
-	_, err = callMCPTool(context.Background(), mcpTestPassword, "session_archive", map[string]any{"session_id": "ses-1", "archived": "true"})
+	_, err = callMCPTool(context.Background(), mcpTestPassword, "session_archive", map[string]any{"sessionId": "ses-1", "archived": "true"})
 	require.Error(t, err, "a string \"true\" must not be accepted")
 }
 
@@ -407,7 +407,7 @@ func TestCallMCPTool_DeleteSession_DispatcherReadsInjection(t *testing.T) {
 	setupPodSessionEnv(t, api)
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "delete_session", map[string]any{
-		"session_id":           "ses-me",
+		"sessionId":            "ses-me",
 		"lsp_injected_session": "ses-me",
 	})
 	require.Error(t, err)
@@ -425,5 +425,5 @@ func TestCallMCPTool_SessionMetadata_BareArgsRefused(t *testing.T) {
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "all_sessions:true")
+	assert.Contains(t, err.Error(), "allSessions:true")
 }

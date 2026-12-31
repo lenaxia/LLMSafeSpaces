@@ -59,11 +59,6 @@ import (
 // dual-RW subtree (#2100-A). FLAT name (0070).
 const boardWorkersDefaultPath = "/exchange/.opencode-board-workers"
 
-// boardWorkersLegacyDefaultPath is the pre-#2100 location — read ONLY
-// when the remediated path is absent (one release of in-place-upgrade
-// grace so pre-existing entries carry over), never written again.
-const boardWorkersLegacyDefaultPath = "/workspace/.opencode-board-workers"
-
 // boardWorkersWriteFailures counts registry append failures (the loud
 // gauge; the silent-EROFS defect class dies here).
 var boardWorkersWriteFailures expvar.Int
@@ -79,16 +74,6 @@ func boardWorkersPath() string {
 	return boardWorkersDefaultPath
 }
 
-// boardWorkersLegacyPath resolves the legacy (pre-#2100) location —
-// env-overridable for the compat pins, defaulting at the frozen
-// /workspace artifact.
-func boardWorkersLegacyPath() string {
-	if p := os.Getenv("LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH"); p != "" {
-		return p
-	}
-	return boardWorkersLegacyDefaultPath
-}
-
 // boardWorkerRegistry is the in-memory set of board-worker session ids,
 // hydrated from the append-only file and extended on every spawn.
 // Hydration is ALSO on-demand: isWorker on an unknown id stats the
@@ -100,17 +85,15 @@ type boardWorkerRegistry struct {
 	ids     map[string]bool
 	path    string
 	lastMod time.Time // the hydrate-on-demand mtime gate
-	known   bool      // the primary path has been seen (absent ⇒ legacy grace)
 }
 
 // hydrateFileLocked reads one append-only JSONL file into the set,
 // skipping corrupt lines per-line (the scanner posture: poison never
-// errors the hydrate). Returns whether the file EXISTS (the
-// legacy-compat signal).
-func (r *boardWorkerRegistry) hydrateFileLocked(path string) bool {
+// errors the hydrate).
+func (r *boardWorkerRegistry) hydrateFileLocked(path string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false // absent/unreadable: not hydrated from this path
+		return // absent/unreadable: not hydrated from this path
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
@@ -126,23 +109,16 @@ func (r *boardWorkerRegistry) hydrateFileLocked(path string) bool {
 	if st, err := f.Stat(); err == nil {
 		r.lastMod = st.ModTime()
 	}
-	return true
 }
 
-// newBoardWorkerRegistry hydrates from disk: the remediated path
-// first; ONLY when that file is absent does the legacy /workspace
-// artifact carry pre-existing entries over (the frozen file never
-// wins over a live one). Absent everywhere = empty.
+// newBoardWorkerRegistry hydrates from disk (absent = empty). The
+// pre-#2100 /workspace artifact is no longer consulted (its one-release
+// upgrade grace was removed, tsk-polished-flatboat-masks).
 func newBoardWorkerRegistry(path string) *boardWorkerRegistry {
 	r := &boardWorkerRegistry{ids: map[string]bool{}, path: path}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.known = r.hydrateFileLocked(path)
-	if !r.known {
-		if legacy := boardWorkersLegacyPath(); legacy != "" && legacy != path {
-			_ = r.hydrateFileLocked(legacy) // grace: pre-existing entries survive the upgrade
-		}
-	}
+	r.hydrateFileLocked(path)
 	return r
 }
 

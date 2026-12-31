@@ -94,7 +94,7 @@ func TestPiSessionMesh_SendMessageDeliversWithPiReturnAddress(t *testing.T) {
 	piSeamWriteSessionFile(t, fixture, target, "Pi Mesh Target", "target turn", "target reply")
 
 	result := callMCPEnvelopeWithHeader(t, "seam-pin-pw", "send_message",
-		map[string]any{"session_id": target, "message": "hello from a pi session"}, sender)
+		map[string]any{"destination": target, "message": "hello from a pi session"}, sender)
 
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr, "send_message must deliver from a pi session (was: 'no origin')")
@@ -149,7 +149,7 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 	// The subscribe itself, through the real MCP HTTP surface, with the
 	// pi caller's connection-scoped identity.
 	sub := callMCPEnvelopeWithHeader(t, "pi-auth-pin-pw", "subscribe_session",
-		map[string]any{"session_id": watched}, subscriber)
+		map[string]any{"sessionId": watched}, subscriber)
 	isErr, _ := sub["isError"].(bool)
 	require.False(t, isErr, "subscribe must arm from a pi session (was: 'no caller identity')")
 	var subOut map[string]any

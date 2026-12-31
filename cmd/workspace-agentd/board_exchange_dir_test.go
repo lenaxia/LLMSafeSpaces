@@ -17,14 +17,12 @@ package main
 // The contract now: payload files live under /exchange (the PVC
 // subPath mounted RW in BOTH containers); relative board file params
 // anchor there; the cleanup hook unlinks through the same mount the
-// write tool wrote — no warning. Absolute /workspace paths stay
-// READABLE for one release (existing scripts), and a delete failure
-// there warns with the pointer AT the exchange dir (the documented
-// compat treatment — chosen over outright refusal in the PR).
+// write tool wrote — no warning. Absolute /workspace paths are
+// REFUSED with a pointer at the exchange dir (the one-release
+// read+warn compat arm was removed, tsk-polished-flatboat-masks).
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,49 +95,46 @@ func TestBoardFileParams_ExchangeDelete_AbsolutePath(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr), "absolute exchange paths delete on success too")
 }
 
-// TestBoardFileParams_LegacyWorkspacePath_ReadAndPointedWarning: the
-// compat window (criterion 5, decision: read+warn). An ABSOLUTE
-// /workspace payload path is still READ (the sidecar's RO mount is
-// enough — existing scripts keep working for one release), and when
-// its delete fails (in the pod: EROFS on the RO mount; here: the
-// dir-swap trick forces the same os.Remove refusal) the warning POINTS
-// AT THE EXCHANGE DIR instead of telling the agent to rm the file
-// itself.
-func TestBoardFileParams_LegacyWorkspacePath_ReadAndPointedWarning(t *testing.T) {
+// TestBoardFileParams_WorkspacePathRefused: an ABSOLUTE /workspace
+// payload path (the expired one-release compat arm) is refused before
+// any read or wire call, and the error names the exchange dir — on
+// every payload consumer (CRUD resolver, board_validate_file, and
+// send_message's messageFile through the same reader).
+func TestBoardFileParams_WorkspacePathRefused(t *testing.T) {
 	exchange, workspace := boardExchangeRootOverride(t)
-
-	payload := `{"title":"T-legacy","description":"written under the legacy workspace root","acceptanceCriteria":[{"text":"c"}]}`
+	payload := `{"title":"T-legacy","description":"written under the workspace root","acceptanceCriteria":[{"text":"c"}]}`
 	path := boardWritePayloadFile(t, workspace, "legacy.json", payload)
 
-	// During the wire call (after resolution, before cleanup), swap
-	// the consumed file for a NON-EMPTY directory: os.Remove refuses —
-	// the same refusal class as the sidecar's EROFS (the read already
-	// succeeded; the delete cannot).
-	api, _ := newAutomationAPI(t, 200, `{"short_id":"tsk-legacy01"}`)
-	api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.Body.Close()
-		_ = os.Remove(path)
-		_ = os.MkdirAll(filepath.Join(path, "child"), 0o755)
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`{"short_id":"tsk-legacy01"}`))
+	t.Run("board CRUD refuses with the exchange pointer", func(t *testing.T) {
+		api, rec := newAutomationAPI(t, 200, `{"short_id":"tsk-legacy01"}`)
+		setupRenameWorkspaceEnv(t, api)
+		_, err := mcpAutomation(context.Background(), mcpTestPassword, "board_create_story", map[string]any{
+			"epicId": "epc-bbbb2222", "bodyFile": path,
+			"lsp_injected_session": "ses-1",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "bodyFile")
+		assert.Contains(t, err.Error(), "workspace root")
+		assert.Contains(t, err.Error(), "DIRECTLY under "+exchange, "the refusal names the exchange dir")
+		assert.Empty(t, rec.method, "no wire call for a refused workspace path")
+		assert.FileExists(t, path, "a refused file is never consumed or deleted")
 	})
-	setupRenameWorkspaceEnv(t, api)
 
-	out, err := mcpAutomation(context.Background(), mcpTestPassword, "board_create_story", map[string]any{
-		"epicId": "epc-bbbb2222", "bodyFile": path, // ABSOLUTE /workspace path — the compat arm
-		"lsp_injected_session": "ses-1",
+	t.Run("board_validate_file refuses through the same choke point", func(t *testing.T) {
+		out, err := validateBoardPayloadFile("create_task", path)
+		require.NoError(t, err)
+		assert.Contains(t, out, "workspace root")
+		assert.Contains(t, out, `"valid":false`)
 	})
-	require.NoError(t, err, "the legacy read still works — compat is read+warn, not refusal")
-	assert.Contains(t, out, "short_id") // the platform body is intact
 
-	// The pointed warning: the call succeeded, the file could not be
-	// deleted, and the agent is told WHERE payload files belong — not
-	// merely to rm the file. The text names the CURRENT exchange root
-	// (the anchor var; the production value is /exchange).
-	assert.Contains(t, out, "cleanup_warning")
-	assert.Contains(t, out, exchange,
-		"the warning names the exchange dir — the fix for the failure, not a chore list")
-	assert.Contains(t, out, "legacy", "the warning says the location is legacy")
+	t.Run("production roots: the message names /exchange", func(t *testing.T) {
+		boardFileExchangeRoot, boardFileWorkspaceRoot = "/exchange", "/workspace"
+		msg := refuseWorkspacePayloadPath("/workspace/task.json")
+		assert.Contains(t, msg, "DIRECTLY under /exchange")
+		assert.Empty(t, refuseWorkspacePayloadPath("/exchange/task.json"))
+		assert.Empty(t, refuseWorkspacePayloadPath("/tmp/task.json"), "other absolute paths pass through")
+		assert.Empty(t, refuseWorkspacePayloadPath("/workspacefoo/task.json"), "a sibling prefix is not under the root")
+	})
 }
 
 // TestBoardFileParams_FlatContract: nested payload paths under the
@@ -200,53 +195,4 @@ func TestBoardFileParams_FlatContract(t *testing.T) {
 		_, statErr := os.Stat(flat)
 		assert.True(t, os.IsNotExist(statErr), "the flat file still deletes on success")
 	})
-}
-
-// TestBoardFileParams_LegacyWarningIsModeHonest: the pointed warning's
-// RATIONALE matches the running topology (review r1 finding 4) — the
-// sidecar form asserts the never-deletable read-only truth; the
-// single-container form calls the failure transient instead of
-// asserting a read-only mount that does not exist there.
-func TestBoardFileParams_LegacyWarningIsModeHonest(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		sidecar     bool
-		want, forb1 string
-	}{
-		{
-			name:    "sidecar: never-deletable rationale + exchange pointer",
-			sidecar: true, want: "cannot auto-delete there, now or later",
-			forb1: "likely transient",
-		},
-		{
-			name:    "single-container: transient rationale, no false read-only claim",
-			sidecar: false, want: "likely transient",
-			forb1: "cannot auto-delete there, now or later",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, workspace := boardExchangeRootOverride(t)
-			origSidecar := agentdRunsAsSidecar
-			agentdRunsAsSidecar = tc.sidecar
-			t.Cleanup(func() { agentdRunsAsSidecar = origSidecar })
-
-			path := boardWritePayloadFile(t, workspace, "legacy.json",
-				`{"title":"T","description":"d","acceptanceCriteria":[{"text":"c"}]}`)
-			api, _ := newAutomationAPI(t, 200, `{"short_id":"tsk-mode001"}`)
-			api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = r.Body.Close()
-				_ = os.Remove(path)
-				_ = os.MkdirAll(filepath.Join(path, "child"), 0o755) // force the delete failure
-				w.WriteHeader(200)
-				_, _ = w.Write([]byte(`{"short_id":"tsk-mode001"}`))
-			})
-			setupRenameWorkspaceEnv(t, api)
-			out, err := mcpAutomation(context.Background(), mcpTestPassword, "board_create_story", map[string]any{
-				"epicId": "epc-bbbb2222", "bodyFile": path, "lsp_injected_session": "ses-1"})
-			require.NoError(t, err)
-			assert.Contains(t, out, "cleanup_warning")
-			assert.Contains(t, out, tc.want)
-			assert.NotContains(t, out, tc.forb1, "the rationale must match the running topology")
-		})
-	}
 }

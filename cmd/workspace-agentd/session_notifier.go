@@ -219,8 +219,8 @@ func (t *suppressionTracker) suppresses(broadcaster, subscriber string) bool {
 }
 
 // sendMessageDestination parses a send_message ToolPart's raw JSON
-// input for the target ref: `destination` (canonical, #1849) with the
-// one-release `session_id` legacy alias. Unparseable input yields ""
+// input for the target ref: `destination` (canonical, #1849; the
+// session_id alias is retired). Unparseable input yields ""
 // — recorded as no send (the conservative direction: never suppress
 // on a target we cannot name).
 func sendMessageDestination(input []byte) string {
@@ -230,15 +230,11 @@ func sendMessageDestination(input []byte) string {
 	}
 	var args struct {
 		Destination string `json:"destination"`
-		SessionID   string `json:"session_id"` // one-release legacy alias
 	}
 	if err := json.Unmarshal(input, &args); err != nil {
 		return ""
 	}
-	if args.Destination != "" {
-		return args.Destination
-	}
-	return args.SessionID
+	return args.Destination
 }
 
 // canonicalNotifyDestination resolves a send_message destination to

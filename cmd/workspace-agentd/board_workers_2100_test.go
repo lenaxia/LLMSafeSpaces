@@ -183,35 +183,25 @@ func TestPin_2100A_HydrateOnDemandSeesSidecarAppends(t *testing.T) {
 		"an mtime-moved file re-hydrates on consult — the half sees the sidecar's append")
 }
 
-// TestPin_2100A_FrozenOldPathNeverWins — compat with primacy: the
-// legacy /workspace path is consulted ONLY when the new path is
-// absent; when both exist, the remediated path is the truth (the
-// frozen artifact never wins over the live one), and a poisoned file
-// (garbage JSON, wrong-shape records, fabricated ids) hydrates
-// per-line-skip without error.
-func TestPin_2100A_FrozenOldPathNeverWins(t *testing.T) {
+// TestPin_2100A_LegacyPathNeverConsulted — the pre-#2100 /workspace
+// artifact's one-release upgrade grace is gone: only the configured
+// path hydrates, even when it is absent; a poisoned file (garbage
+// JSON, partial lines) hydrates per-line-skip without error.
+func TestPin_2100A_LegacyPathNeverConsulted(t *testing.T) {
 	d := t.TempDir()
 	newPath := filepath.Join(d, "workers.jsonl")
-	legacy := filepath.Join(d, "legacy-workers.jsonl")
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERS_PATH", newPath)
-	t.Setenv("LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH", legacy)
 
-	// Both files exist: the frozen legacy artifact claims DIFFERENT
-	// ids than the live one. The live one wins; the legacy ids are
-	// invisible.
-	legacyLines := "garbage not json\n" + `{"session_id":"ses_frozen_legacy"}` + "\n"
-	require.NoError(t, os.WriteFile(legacy, []byte(legacyLines), 0o600))
-	liveLines := `{"session_id":"ses_live_new"}` + "\n{\n" // trailing partial line: skipped per-line
+	liveLines := "garbage not json\n" + `{"session_id":"ses_live_new"}` + "\n{\n" // poison + trailing partial line: skipped per-line
 	require.NoError(t, os.WriteFile(newPath, []byte(liveLines), 0o600))
-
 	r := newBoardWorkerRegistry(newPath)
-	assert.True(t, r.isWorker("ses_live_new"), "the live (remediated) path's ids hydrate")
-	assert.False(t, r.isWorker("ses_frozen_legacy"), "a present new path means the legacy artifact is NOT consulted")
+	assert.True(t, r.isWorker("ses_live_new"), "the configured path's ids hydrate")
 
-	// Only the legacy file exists (in-place upgrade): its valid ids
-	// carry over (one release of grace); its poison never errors.
+	// Only a file at a different path exists: nothing carries over.
 	require.NoError(t, os.Remove(newPath))
+	legacy := filepath.Join(d, "legacy-workers.jsonl")
+	require.NoError(t, os.WriteFile(legacy, []byte(`{"session_id":"ses_frozen_legacy"}`+"\n"), 0o600))
 	r2 := newBoardWorkerRegistry(newPath)
-	assert.True(t, r2.isWorker("ses_frozen_legacy"), "legacy-only: pre-existing entries carry over across the upgrade")
-	assert.False(t, r2.isWorker("ses_live_new"))
+	assert.False(t, r2.isWorker("ses_frozen_legacy"), "no legacy fallback: an absent configured path hydrates empty")
+	assert.Empty(t, r2.knownIDs())
 }

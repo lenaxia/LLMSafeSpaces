@@ -1395,7 +1395,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		default:
 			resolved, err := resolveSingleBusySession(ctx, client)
 			if err != nil {
-				return "", fmt.Errorf("no explicit session_id and no injectable current session — pass session_id explicitly, or all_sessions:true for every session: %v", err)
+				return "", fmt.Errorf("no explicit sessionId and no injectable current session — pass sessionId explicitly, or allSessions:true for every session: %v", err)
 			}
 			scope = resolved
 		}
@@ -1657,7 +1657,7 @@ func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (str
 	case 1:
 		return busyIDs[0], nil
 	case 0:
-		return "", fmt.Errorf("no session is currently running — pass session_id explicitly (find IDs with session_metadata)")
+		return "", fmt.Errorf("no session is currently running — pass sessionId explicitly (find IDs with session_metadata)")
 	default:
 		// #1816 emission closure: the caller sees PHRASES when the
 		// replica knows them — the raw harness ids never surface in
@@ -1666,7 +1666,7 @@ func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (str
 		for _, id := range busyIDs {
 			shown = append(shown, emitID(id))
 		}
-		return "", fmt.Errorf("multiple sessions are busy (%s) — pass session_id explicitly", strings.Join(shown, ", "))
+		return "", fmt.Errorf("multiple sessions are busy (%s) — pass sessionId explicitly", strings.Join(shown, ", "))
 	}
 }
 
@@ -2180,7 +2180,7 @@ func subscriptionEventsFromTopics(topics []string, broadcaster string) ([]string
 func mcpSubscribeSession(ctx context.Context, password, targetRef string, events []string, topics []string, injectedSession string) (string, error) {
 	targetRef = strings.TrimSpace(targetRef)
 	if targetRef == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 	// Fast-fail the closed vocabulary before any seam round trip.
 	if _, err := validateSubscriptionEvents(events); err != nil {
@@ -2269,7 +2269,7 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 func mcpUnsubscribeSession(ctx context.Context, password, targetRef, injectedSession string) (string, error) {
 	targetRef = strings.TrimSpace(targetRef)
 	if targetRef == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 	caller, err := resolveSubscriptionCaller(ctx, password, injectedSession)
 	if err != nil {
