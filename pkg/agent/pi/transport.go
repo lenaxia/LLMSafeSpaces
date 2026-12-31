@@ -21,7 +21,7 @@ package pi
 // pi has no list-sessions RPC at all ("sessions are found by scanning
 // the session dir", session-format.md) and deletion is a file unlink —
 // ListSessionFiles / OpenSessionFile / RemoveSessionFile model that
-// file-level surface directly, which is also why VerifyDelivery and
+// file-level surface directly, which is also why ListSessions and
 // CountMessages answer while pi is down: the persisted .jsonl IS the
 // store.
 //

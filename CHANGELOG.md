@@ -194,6 +194,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - repolint's `RetiredDeliveryFlagsCheck` fails if either name, or either
     chart value, appears anywhere outside this changelog and the
     historical `worklogs/`, `design/` and `reports/` trees.
+- **The text-scan delivery oracle and the dead opencode 1.x adapter
+  wrappers** (tsk-obscure-recital-prosper, PR 2). With the outbox on the
+  agentd ledger nothing consumed them:
+  - `VerifyDelivery` is off `agent.Adapter`, with the opencode oracle
+    (`verifydelivery.go`, its dedicated HTTP client), pi's file scan
+    (`verifyScan`) and every pass-through;
+  - the outbox's verifier seam (`Verifier`, `Verdict`, `SetVerifier`,
+    `Ambiguous`/`AmbiguousError` and the verify timers). A `verifying`
+    entry (Recover's unknown-outcome requeue) now returns to the retry
+    path with its attempt counted, and the ledger deliverer resolves that
+    attempt's row before any re-POST;
+  - `AdapterV1`/`AdapterV2`, `getHistoryV1`/`getHistoryV2Store` and the
+    unreachable 1.x `Dialect` session-path and status helpers.
+  - The real-binary harness legs assert a prompt's cardinality with
+    `localspawn.PromptCount` (exactly one user message carrying it), and
+    the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
 
 ### Added
 - Real-binary IRSA credential-delivery leg

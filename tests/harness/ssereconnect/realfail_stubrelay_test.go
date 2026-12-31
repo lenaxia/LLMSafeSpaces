@@ -230,10 +230,10 @@ func TestHarnessSSEReconnectBusyTruth_RealProcessTear(t *testing.T) {
 	// evidence, never pinned as contract); what the contract owns here
 	// is the PROMPT's cardinality (B1b) and the transcript's integrity
 	// through the continuation below.
-	delivered, definitive, derr := ad2.VerifyDelivery(reattachCtx, userID, wsID, sid, prompt, time.Now().Add(-10*time.Minute))
-	require.NoError(t, derr, "the delivery oracle must answer on the revived harness")
-	assert.True(t, delivered && definitive,
-		"the torn turn's prompt must ride the transcript EXACTLY ONCE (delivered=%v definitive=%v — B1b through the real tear)", delivered, definitive)
+	n, derr := localspawn.PromptCount(reattachCtx, ad2, userID, wsID, sid, prompt)
+	require.NoError(t, derr)
+	assert.Equal(t, 1, n,
+		"the torn turn's prompt must ride the transcript EXACTLY ONCE (count=%d — B1b through the real tear)", n)
 	count, cerr := ad2.CountMessages(reattachCtx, userID, wsID, sid)
 	require.NoError(t, cerr)
 	assert.GreaterOrEqual(t, count, 1, "the torn turn's transcript is served by the revived harness")
@@ -273,12 +273,11 @@ func TestHarnessSSEReconnectBusyTruth_RealProcessTear(t *testing.T) {
 	countAfter, cerr := ad2.CountMessages(reattachCtx, userID, wsID, sid)
 	require.NoError(t, cerr)
 	assert.Greater(t, countAfter, count,
-		"the continuity turn's entries landed in the SAME transcript — no loss through the tear (the exact per-turn entry shape is the harness's own record discipline — the idle-outcome record counts as an entry on 2.x — so the contract arm is the cardinality of the PROMPTS, asserted via the delivery oracle)")
-	delivered2, definitive2, derr2 := ad2.VerifyDelivery(reattachCtx, userID, wsID, sid,
-		fmt.Sprintf("Reply with exactly one line: continuity after the tear. marker=%s", tearGate), time.Now().Add(-10*time.Minute))
+		"the continuity turn's entries landed in the SAME transcript — no loss through the tear (the exact per-turn entry shape is the harness's own record discipline — the idle-outcome record counts as an entry on 2.x — so the contract arm is the cardinality of the PROMPTS, asserted via PromptCount)")
+	n2, derr2 := localspawn.PromptCount(reattachCtx, ad2, userID, wsID, sid, fmt.Sprintf("Reply with exactly one line: continuity after the tear. marker=%s", tearGate))
 	require.NoError(t, derr2)
-	assert.True(t, delivered2 && definitive2,
-		"the continuity turn's prompt must ALSO ride the transcript EXACTLY ONCE (delivered=%v definitive=%v — the no-dup arm at the reconnect edge)", delivered2, definitive2)
+	assert.Equal(t, 1, n2,
+		"the continuity turn's prompt must ALSO ride the transcript EXACTLY ONCE (count=%d — the no-dup arm at the reconnect edge)", n2)
 
 	// The stream ledger's account (diagnostics for the report).
 	t.Logf("IC-3 arm: the stream fold recorded %d event(s); the tear lands typed", ledger.len())

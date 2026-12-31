@@ -12,8 +12,6 @@ package pi
 //
 //   - GetHistoryPage rides the native get_entries {since} durable
 //     cursor on the steady-state path (asserted by command inspection).
-//   - VerifyDelivery answers by JSONL file scan — with the RPC surface
-//     DOWN (every session call fails) it still answers definitively.
 //   - Capabilities exposes no ask/permission affordances; the pending
 //     surface is authoritative-empty and replies are typed
 //     not-supported.
@@ -342,56 +340,6 @@ func TestContract_SetSessionModel(t *testing.T) {
 	}
 	if setIdx < 0 || promptIdx < 0 || setIdx > promptIdx {
 		t.Fatalf("model must be set before prompt: %v", cmds)
-	}
-}
-
-// --- VerifyDelivery -----------------------------------------------------
-
-func TestContract_VerifyDelivery_FileScanWhileDown(t *testing.T) {
-	a, ft := newFixtureAdapter(t)
-	ctx := context.Background()
-	// Deliver a message (persists the entry), THEN take pi down.
-	if _, err := a.Send(ctx, fUserID, fWorkspaceID, fixtureSessionID, "verify me please", session.SendOpts{}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	ft.setDown()
-
-	delivered, definitive, err := a.VerifyDelivery(ctx, fUserID, fWorkspaceID, fixtureSessionID, "verify me please", time.Now().Add(-time.Minute))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("delivered verdict: (%v,%v,%v)", delivered, definitive, err)
-	}
-
-	// Absence is definitive: a text never sent cannot be re-sent.
-	delivered, definitive, err = a.VerifyDelivery(ctx, fUserID, fWorkspaceID, fixtureSessionID, "never sent text", time.Now().Add(-time.Minute))
-	if err != nil || delivered || !definitive {
-		t.Fatalf("absent verdict: (%v,%v,%v)", delivered, definitive, err)
-	}
-
-	// A floor AFTER the delivery excludes it (clock-skew window aside,
-	// the scan honors `since`).
-	delivered, definitive, err = a.VerifyDelivery(ctx, fUserID, fWorkspaceID, fixtureSessionID, "remember the number 42", time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatalf("future-floor scan: %v", err)
-	}
-	if delivered && definitive {
-		t.Fatal("a floor after the persisted timestamp must not match")
-	}
-
-	// Gone session: definitive absence (cannot duplicate onto nothing).
-	delivered, definitive, err = a.VerifyDelivery(ctx, fUserID, fWorkspaceID, "nosuchsession0000", "x", time.Now())
-	if err != nil || delivered || !definitive {
-		t.Fatalf("gone verdict: (%v,%v,%v)", delivered, definitive, err)
-	}
-}
-
-func TestContract_VerifyDelivery_OriginalFixtureUserMessage(t *testing.T) {
-	a, ft := newFixtureAdapter(t)
-	ft.setDown()
-	// The RECORDED session's persisted user message (from the real
-	// capture): proves the scan reads the real artifact.
-	delivered, definitive, err := a.VerifyDelivery(context.Background(), fUserID, fWorkspaceID, fixtureSessionID, "remember the number 42", time.Time{})
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("recorded delivery: (%v,%v,%v)", delivered, definitive, err)
 	}
 }
 

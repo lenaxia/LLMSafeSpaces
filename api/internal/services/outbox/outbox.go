@@ -130,17 +130,6 @@ var (
 	// unbounded hangs only — never coupled to DeliveryTimeout, which the
 	// stress harness shrinks to 10ms.
 	bookkeepingTimeout = 5 * time.Second
-	// VerifyDelay is the initial delay before the first verification
-	// pass after an ambiguous send (lets a racing persist land).
-	VerifyDelay = 3 * time.Second
-	// VerifyBackoff is the BASE delay between inconclusive verification
-	// passes; it doubles per pass and caps at MaxVerifyBackoff.
-	VerifyBackoff = 3 * time.Second
-	// MaxVerifyBackoff caps the verification recheck delay.
-	MaxVerifyBackoff = 2 * time.Minute
-	// MaxVerifyAttempts bounds inconclusive passes before the entry
-	// parks as error (agent unreachable for the full backoff span).
-	MaxVerifyAttempts = 40
 	// MaxTransientFailures bounds no-attempt-driven failures (resolve
 	// errors, canceled polls) before the entry parks — transient
 	// failures never mint attempt numbers (#1316 review round 2), so
@@ -185,25 +174,6 @@ type Duplicate struct{ AcceptedID string }
 
 func (d *Duplicate) Error() string {
 	return "duplicate clientMessageID: " + d.AcceptedID
-}
-
-// AmbiguousError marks a deliverer outcome as UNKNOWN: the send may or
-// may not have persisted (timeout mid-turn, transport cut mid-flight).
-// The deliverer wraps such errors via Ambiguous; the outbox responds by
-// verifying against the agent transcript instead of blind-retrying
-// (#987: blind retries re-POST the same text as a NEW message and
-// duplicate the turn).
-type AmbiguousError struct{ Err error }
-
-func (a *AmbiguousError) Error() string { return "ambiguous delivery: " + a.Err.Error() }
-func (a *AmbiguousError) Unwrap() error { return a.Err }
-
-// Ambiguous wraps err as an unknown-outcome delivery failure.
-func Ambiguous(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &AmbiguousError{Err: err}
 }
 
 // PriorAttemptPendingError marks a terminus outcome where the PRIOR
@@ -268,26 +238,6 @@ func Terminal(err error) error {
 	return &TerminalDeliveryError{Err: err}
 }
 
-// Verdict is a verifier's decision about an ambiguous delivery attempt.
-type Verdict int
-
-const (
-	// VerdictInconclusive: the transcript could not be read (agent
-	// unreachable, page coverage incomplete) — recheck with backoff.
-	VerdictInconclusive Verdict = iota
-	// VerdictDelivered: the entry's text is present in the agent
-	// transcript within the send window — the entry is complete.
-	VerdictDelivered
-	// VerdictAbsent: the transcript proves the message never persisted
-	// — a definitive failure, safe to re-send.
-	VerdictAbsent
-)
-
-// Verifier resolves ambiguous delivery attempts against agent state.
-// It must be read-only and idempotent; the outbox calls it under the
-// per-session lock with a timeout-bounded context.
-type Verifier func(ctx context.Context, workspaceID, sessionID string, e Entry) Verdict
-
 // DeliveredHook fires exactly once per entry on confirmed delivery —
 // the synchronous 2xx path and the verified path. Concurrent completers
 // (this replica's loops or a peer's) are serialized by the atomic
@@ -315,10 +265,6 @@ type Deliverer func(ctx context.Context, workspaceID, sessionID string, e Entry)
 // Valkey client is borrowed (lifecycle owned by the caller).
 type Service struct {
 	client *redis.Client
-	// verifier resolves ambiguous outcomes; nil degrades them to the
-	// legacy retry path (dev/test wiring only — production always wires
-	// the transcript verifier).
-	verifier Verifier
 	// onDelivered fires once per confirmed delivery (nil = no-op).
 	onDelivered DeliveredHook
 	// onStaged fires when an entry is staged out for delivery
@@ -340,9 +286,6 @@ func New(client *redis.Client) *Service {
 	}
 	return &Service{client: client}
 }
-
-// SetVerifier wires the ambiguity resolver. Call before Run.
-func (s *Service) SetVerifier(v Verifier) { s.verifier = v }
 
 // SetOnDelivered wires the confirmed-delivery hook. Call before Run.
 func (s *Service) SetOnDelivered(h DeliveredHook) { s.onDelivered = h }
@@ -796,18 +739,6 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		}
 		return true
 	}
-	var amb *AmbiguousError
-	if errors.As(derr, &amb) && s.verifier != nil {
-		// Unknown outcome: the send may have persisted (opencode
-		// persists before the turn). Verify against the transcript —
-		// never blind-retry (#987).
-		e.Status = StatusVerifying
-		e.VerifyAttempts = 0
-		e.LastError = "ambiguous: " + amb.Err.Error()
-		e.NextAttemptAt = now.Add(VerifyDelay)
-		s.restoreStaged(bctx, qk, dKey(ws, ses), idx, staged, e)
-		return true
-	}
 	// Failure: restore main FIRST (LInsert before the current occupant,
 	// preserving order), then LREM staging — the mirrored crash window
 	// duplicates rather than loses.
@@ -872,66 +803,19 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 	return true
 }
 
-// verifyOne resolves a verifying entry in place (never staged out —
-// verification is read-only; a crash mid-verify re-verifies idempotently).
+// verifyOne resolves a verifying entry in place (never staged out). A
+// verifying entry is one whose delivery outcome is unknown — Recover
+// requeued it from staging after a crash, or an unverifiable park was
+// re-armed. It returns to the retry path with its attempt counted: the
+// ledger deliverer resolves the prior attempt's row before any re-POST,
+// so the retry never duplicates an admitted turn.
 func (s *Service) verifyOne(ctx context.Context, ws, ses, qk string, vals []string, idx int, e Entry) bool {
 	now := time.Now().UTC()
-	if s.verifier == nil {
-		// No verifier wired (legacy/dev): degrade to the retry path —
-		// better a bounded duplicate risk than an entry stranded in
-		// verifying forever.
-		e.Status = StatusPending
-		e.Attempts++
-		e.NextAttemptAt = now.Add(backoffFor(e.Attempts))
-		s.client.LSet(ctx, qk, int64(idx), string(mustMarshal(e)))
-		return true
-	}
-	switch s.verifier(ctx, ws, ses, e) {
-	case VerdictDelivered:
-		// Cross-list exactly-once claim: only the winner fires.
-		if s.claimDelivered(ctx, ws, ses, vals[idx]) > 0 {
-			s.fireOnDelivered(ws, ses, e)
-		}
-		return true
-	case VerdictAbsent:
-		e.Status = StatusPending
-		e.Attempts++
-		e.VerifyAttempts = 0
-		e.LastError = ""
-		if e.Attempts >= MaxAttempts {
-			e.Status = StatusError
-			e.LastError = "delivery confirmed absent; retry bound reached"
-		} else {
-			e.NextAttemptAt = now.Add(backoffFor(e.Attempts))
-		}
-		s.client.LSet(ctx, qk, int64(idx), string(mustMarshal(e)))
-		return true
-	default: // inconclusive — agent unreachable or page coverage incomplete
-		e.VerifyAttempts++
-		if e.VerifyAttempts >= MaxVerifyAttempts {
-			// #1316 write-time guard: before parking as unverifiable,
-			// consult the ledger — an ADMITTED row at either real
-			// attempt number completes here (the transcript verifier
-			// failing to confirm does not undo an admission). A LEDGERED
-			// row deliberately still parks: agentd owns admission, its
-			// deadlines (#1311) resolve the row, and the parked sweeper
-			// completes it — holding it delivering here would need a
-			// re-poll driver this path lacks.
-			if completes, _ := s.parkGuard(ctx, ws, ses, e); completes {
-				// Cross-list exactly-once claim (r1's fifth site).
-				if s.claimDelivered(ctx, ws, ses, vals[idx]) > 0 {
-					s.fireOnDelivered(ws, ses, e)
-				}
-				return true
-			}
-			e.Status = StatusError
-			e.LastError = lastErrUnverifiable
-		} else {
-			e.NextAttemptAt = now.Add(verifyBackoffFor(e.VerifyAttempts))
-		}
-		s.client.LSet(ctx, qk, int64(idx), string(mustMarshal(e)))
-		return true
-	}
+	e.Status = StatusPending
+	e.Attempts++
+	e.NextAttemptAt = now.Add(backoffFor(e.Attempts))
+	s.client.LSet(ctx, qk, int64(idx), string(mustMarshal(e)))
+	return true
 }
 
 // restoreStaged reinserts the (updated) entry into the main list at its
@@ -974,19 +858,6 @@ func (s *Service) fireOnStaged(ws, ses string, e Entry) {
 	if s.onStaged != nil {
 		s.onStaged(ws, ses, e)
 	}
-}
-
-// verifyBackoffFor returns the delay before verify pass n (n = inconclusive
-// passes so far): base doubling per pass, capped.
-func verifyBackoffFor(passes int) time.Duration {
-	d := VerifyBackoff
-	for i := 1; i < passes && d < MaxVerifyBackoff; i++ {
-		d *= 2
-	}
-	if d > MaxVerifyBackoff {
-		d = MaxVerifyBackoff
-	}
-	return d
 }
 
 // Recover requeues staged (delivering) entries left by a crash — run at

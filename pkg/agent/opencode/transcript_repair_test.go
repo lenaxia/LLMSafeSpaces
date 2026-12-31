@@ -189,7 +189,7 @@ func TestGetHistoryV2_OrphanedRunningTool_RepairedWhenIdle(t *testing.T) {
 	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
 	srv.register("GET", "/session/status", `{"ses_a":{"type":"idle"}}`, 0)
 
-	a := NewAdapterV2(newTestAdapter(t, srv.Server))
+	a := newV2StoreReader(newTestAdapter(t, srv.Server))
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
 	require.NoError(t, err)
 
@@ -204,7 +204,7 @@ func TestGetHistoryV2_RunningTool_LiveBusySessionUntouched(t *testing.T) {
 	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
 	srv.register("GET", "/session/status", `{"ses_a":{"type":"busy"}}`, 0)
 
-	a := NewAdapterV2(newTestAdapter(t, srv.Server))
+	a := newV2StoreReader(newTestAdapter(t, srv.Server))
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
 	require.NoError(t, err)
 

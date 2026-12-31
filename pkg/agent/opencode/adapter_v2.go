@@ -45,31 +45,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// AdapterV2 is the V2-path adapter. Construct via NewAdapterV2.
-type AdapterV2 struct {
-	*Adapter
-}
-
-// NewAdapterV2 constructs a V2-path adapter from a shared Adapter.
-func NewAdapterV2(base *Adapter) *AdapterV2 {
-	return &AdapterV2{Adapter: base}
-}
-
-// GetHistory returns the full message list from the V2 store.
-func (a *AdapterV2) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
-	return a.getHistoryV2Store(ctx, userID, workspaceID, sessionID, 0)
-}
-
-// GetHistoryPage returns the newest limit messages from the V2 store.
-func (a *AdapterV2) GetHistoryPage(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	return a.getHistoryV2Store(ctx, userID, workspaceID, sessionID, limit)
-}
-
-// VerifyDelivery checks the V2 store for the delivered text.
-func (a *AdapterV2) VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (delivered, ambiguous bool, err error) {
-	return a.verifyDeliveryV2StoreResolved(ctx, userID, workspaceID, sessionID, text, since)
-}
-
 // --- The shared Adapter's V2 arms (generation-dispatched) ----------
 
 // sessionListPageCeiling bounds the V2 session-list cursor walk: 40

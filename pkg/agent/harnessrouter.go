@@ -280,10 +280,6 @@ func (f *failedAdapter) SessionModelRef(context.Context, string, string, string)
 	return nil, f.err
 }
 
-func (f *failedAdapter) VerifyDelivery(context.Context, string, string, string, string, time.Time) (bool, bool, error) {
-	return false, false, f.err
-}
-
 func (f *failedAdapter) GetHistory(context.Context, string, string, string) ([]session.Message, error) {
 	return nil, f.err
 }
@@ -427,10 +423,6 @@ func (h *HarnessRouter) SetSessionModel(ctx context.Context, userID, workspaceID
 // 2.x row carries none; SessionSnapshot carries none at all).
 func (h *HarnessRouter) SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error) {
 	return h.adapterFor(ctx, workspaceID).SessionModelRef(ctx, userID, workspaceID, sessionID)
-}
-
-func (h *HarnessRouter) VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (bool, bool, error) {
-	return h.adapterFor(ctx, workspaceID).VerifyDelivery(ctx, userID, workspaceID, sessionID, text, since)
 }
 
 func (h *HarnessRouter) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {

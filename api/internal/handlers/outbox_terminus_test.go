@@ -285,7 +285,6 @@ func TestAgentdDeliver_TimeoutIsLedgeredPoll(t *testing.T) {
 	}
 	err := d.deliver(context.Background(), "ws1", "s1", outbox.Entry{ID: "e-1", Text: "hello"})
 	require.Error(t, err, "not yet admitted: stays delivering, outbox retries")
-	assert.False(t, isAmbiguous(err), "ledgered is NOT ambiguous — the ledger is the truth source")
 }
 
 // TestAgentdDeliver_PriorLedgeredTimeoutIsPriorPending (#1316 review

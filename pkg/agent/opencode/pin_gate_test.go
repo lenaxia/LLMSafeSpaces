@@ -472,18 +472,6 @@ var pinGateArms = []pinGateArm{
 		},
 	},
 	{
-		name: "VerifyDelivery", wire: true,
-		// The outbox's ambiguity oracle walks the message store — on
-		// 2.x that walk must read the V2 store (the V1 walk parses
-		// the HTML catch-all).
-		drive: func(t *testing.T, a *Adapter, srv *fake2xServer) {
-			delivered, _, err := a.VerifyDelivery(context.Background(), "u-1", "ws-gate", gateSessionID, "hello", time.UnixMilli(0))
-			require.NoError(t, err, "the delivery oracle must read the 2.x message store, not the HTML catch-all")
-			require.True(t, delivered, "the anchor user message 'hello' must verify as delivered")
-			requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
-		},
-	},
-	{
 		name: "GetHistory", wire: true,
 		drive: func(t *testing.T, a *Adapter, srv *fake2xServer) {
 			msgs, err := a.GetHistory(context.Background(), "u-1", "ws-gate", gateSessionID)
@@ -947,11 +935,6 @@ func TestPinGateRegistryConstructionSpeaksThePinnedGeneration(t *testing.T) {
 	// fake validates limit ≤ 200 like the pinned binary).
 	require.Contains(t, srv.requests, "GET /api/session/"+gateSessionID+"/message?limit=200")
 
-	srv.requests = nil
-	delivered, _, err := a.VerifyDelivery(ctx, "u-1", "ws-gate", gateSessionID, "hello", time.UnixMilli(0))
-	require.NoError(t, err, "the delivery oracle must read the 2.x message store")
-	require.True(t, delivered, "the anchor user message 'hello' must verify as delivered through the registry-built adapter")
-	requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
 }
 
 // quotedURLRe matches any quoted http(s):// string literal. The path

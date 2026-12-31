@@ -207,10 +207,10 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		assertReal429RowTerminal(t, ctx, abi, ack.Msg.GetEntryId())
 
 		// B1b: the prompt rides the transcript EXACTLY ONCE.
-		delivered, definitive, derr := ad.VerifyDelivery(ctx, "realfail-ic1", "ws-realfail-ic1", sid, recoveryPrompt, time.Now().Add(-10*time.Minute))
+		n, derr := localspawn.PromptCount(ctx, ad, "realfail-ic1", "ws-realfail-ic1", sid, recoveryPrompt)
 		require.NoError(t, derr)
-		assert.True(t, delivered && definitive,
-			"the recovery turn's prompt must ride the transcript EXACTLY ONCE (delivered=%v definitive=%v — B1b)", delivered, definitive)
+		assert.Equal(t, 1, n,
+			"the recovery turn's prompt must ride the transcript EXACTLY ONCE (count=%d — B1b)", n)
 	})
 
 	t.Run("wall", func(t *testing.T) {
@@ -291,10 +291,10 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		// B1b through the retry storm: the prompt rides the transcript
 		// EXACTLY ONCE (the #2257 arm at the real wire — the harness's
 		// own retries are the SAME request, never a re-drive).
-		delivered, definitive, derr := ad.VerifyDelivery(ctx, "realfail-ic1", "ws-realfail-ic1", sid, wallPrompt, time.Now().Add(-10*time.Minute))
+		n, derr := localspawn.PromptCount(ctx, ad, "realfail-ic1", "ws-realfail-ic1", sid, wallPrompt)
 		require.NoError(t, derr)
-		assert.True(t, delivered && definitive,
-			"the wall turn's prompt must ride the transcript EXACTLY ONCE through the retry storm (delivered=%v definitive=%v — B1b)", delivered, definitive)
+		assert.Equal(t, 1, n,
+			"the wall turn's prompt must ride the transcript EXACTLY ONCE through the retry storm (count=%d — B1b)", n)
 
 		// THE DOCUMENTED LEVER ENDS THE WEDGE: the #1342 force-path
 		// interrupt (the wedged-turn lever the platform's ladder drives)

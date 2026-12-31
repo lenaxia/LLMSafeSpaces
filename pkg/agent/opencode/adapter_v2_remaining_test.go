@@ -367,32 +367,6 @@ func TestAdapterV2Arms_RejectInput(t *testing.T) {
 	})
 }
 
-// TestAdapterV2Arms_VerifyDelivery pins the delivery oracle's 2.x
-// store read: GET /api/session/:id/message (the V2 store), the user
-// anchor matching ⇒ delivered, everything older than the window ⇒
-// definitively absent.
-func TestAdapterV2Arms_VerifyDelivery(t *testing.T) {
-	f := newV2WireFake(t, true)
-	a := adapterAt(t, f)
-	ctx := context.Background()
-	delivered, definitive, err := a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.True(t, delivered, "the anchor user message 'hello' is in the V2 store")
-	assert.True(t, definitive)
-	// The newest exchange (msg_a, created=2) precedes the window start
-	// at UnixMilli(4): absence is definitive, delivered=false.
-	delivered, definitive, err = a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(4).Add(2*time.Minute+time.Second))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.True(t, definitive, "everything in the store predates the window — absence is proven")
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-	}, f.wire())
-}
-
 // TestAdapterV2Arms_Stream pins the SSE arm: the subscription lands
 // on GET /api/event (never the V1 /event HTML catch-all), the frames
 // keep the data:-only line discipline, and the 2.x envelope +
@@ -791,17 +765,6 @@ func TestAdapterV1Path_RemainingVerbs(t *testing.T) {
 		}, f.wire()[before:])
 	})
 
-	t.Run("VerifyDelivery", func(t *testing.T) {
-		before := len(f.wire())
-		delivered, definitive, err := a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v1", "hello", time.UnixMilli(0))
-		require.NoError(t, err)
-		assert.True(t, delivered)
-		assert.True(t, definitive)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session/ses_v1/message?limit=500", ""},
-		}, f.wire()[before:])
-	})
 }
 
 // TestSessionMessagesRawV2_ClampsToRouteLimit pins the seam's wire
@@ -889,54 +852,6 @@ func TestAdapterV2Arms_GetHistory_Paged(t *testing.T) {
 	}, f2.wire(), "two pages collect ≥ limit rows — the walk stops there (page 3 is not needed)")
 }
 
-// TestAdapterV2Arms_VerifyDelivery_Paged pins the delivery oracle's
-// paged walk: the anchor sits on the SECOND page (a delivery burst
-// pushed it past the first page — the one-shot read would have
-// falsely proven absence and re-sent), and the floor-crossing
-// shortcut ends the walk after ONE page when the whole page predates
-// the send window.
-func TestAdapterV2Arms_VerifyDelivery_Paged(t *testing.T) {
-	paging := func(w http.ResponseWriter, q url.Values, _ string) {
-		switch q.Get("cursor") {
-		case "":
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m5","type":"assistant","time":{"created":5}},{"id":"m4","type":"assistant","time":{"created":4}}],"cursor":{"next":"c1"}}`)
-		case "c1":
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_hello","type":"user","time":{"created":2},"text":"hello"},{"id":"m1","type":"assistant","time":{"created":1}}],"cursor":{"next":null}}`)
-		}
-	}
-	f := newV2WireFake(t, true)
-	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": paging,
-	}
-	a := adapterAt(t, f)
-	// The anchor is on page 2: the walk must page to find it.
-	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.True(t, delivered, "the anchor on the second page must verify as delivered")
-	assert.True(t, definitive)
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
-	}, f.wire(), "the oracle pages past the first page to reach the in-window anchor")
-
-	// The whole first page predates the window: absence is proven
-	// after ONE page — the walk does not page further.
-	f2 := newV2WireFake(t, true)
-	f2.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": paging,
-	}
-	a2 := adapterAt(t, f2)
-	delivered, definitive, err = a2.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(4).Add(2*time.Minute+time.Second))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.True(t, definitive, "the page's oldest row predates the window — absence is proven without paging on")
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-	}, f2.wire(), "the floor-crossing ends the walk after the first page")
-}
-
 // TestSessionMessagesRawV2_PreservesOpaqueCursor pins the cursor's
 // round-trip: the 2.x cursor is OPAQUE (the OpenAPI marks it a bare
 // string — no charset guarantee), and cursor-following is load-bearing
@@ -992,23 +907,4 @@ func TestAdapterV2Arms_CountMessages_Ceiling(t *testing.T) {
 	n, err := a.CountMessages(context.Background(), "u-1", "ws-1", "ses_v2")
 	require.ErrorIs(t, err, agent.ErrMessageCountTruncated, "the budget exhaustion is the #1481 floor verdict, never a silent undercount")
 	assert.Equal(t, 100, n, "one row per page across the 100-page budget — the floor the caller may keep")
-}
-
-// TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive pins the 2.x
-// delivery oracle's budget verdict: an always-continuing in-window
-// store ends INCONCLUSIVE (delivered=false, definitive=false) — never
-// a guessed absence (a false definitive would re-send and duplicate
-// the message, #987/#2275).
-func TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive(t *testing.T) {
-	f := newV2WireFake(t, true)
-	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
-		},
-	}
-	a := adapterAt(t, f)
-	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.False(t, definitive, "budget exhaustion is inconclusive — a guessed absence re-sends and duplicates")
 }

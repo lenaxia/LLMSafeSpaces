@@ -17,42 +17,36 @@ package outbox
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// shrinkRecoverTimers keeps the delivery/verify cycles tight. LockTTL is
+// shrinkRecoverTimers keeps the delivery cycles tight. LockTTL is
 // irrelevant here (no expiry is involved); what matters is
 // sweepLockRetryEvery — Recover's lock retry cadence — held LONG enough
 // that the test's synchronous steps land deterministically inside one
 // retry sleep.
 func shrinkRecoverTimers(t *testing.T) {
 	t.Helper()
-	orig := [8]time.Duration{
-		DeliveryTimeout, VerifyDelay, VerifyBackoff, MaxVerifyBackoff,
-		RetryBackoff, MaxBackoff, LockTTL, sweepLockRetryEvery,
+	orig := [5]time.Duration{
+		DeliveryTimeout, RetryBackoff, MaxBackoff, LockTTL, sweepLockRetryEvery,
 	}
 	DeliveryTimeout = 10 * time.Millisecond
-	VerifyDelay = time.Millisecond
-	VerifyBackoff = time.Millisecond
-	MaxVerifyBackoff = time.Millisecond
 	RetryBackoff = time.Millisecond
 	MaxBackoff = time.Millisecond
 	sweepLockRetryEvery = 200 * time.Millisecond
 	t.Cleanup(func() {
-		DeliveryTimeout, VerifyDelay, VerifyBackoff, MaxVerifyBackoff = orig[0], orig[1], orig[2], orig[3]
-		RetryBackoff, MaxBackoff, LockTTL = orig[4], orig[5], orig[6]
-		sweepLockRetryEvery = orig[7]
+		DeliveryTimeout, RetryBackoff, MaxBackoff, LockTTL = orig[0], orig[1], orig[2], orig[3]
+		sweepLockRetryEvery = orig[4]
 	})
 }
 
 // TestRecover_UnderLockSnapshotNeverResurrectsCompletedEntry: W1 stages
 // and sends an entry (blocked mid-deliver, holding the session lock);
 // Recover reads the staging snapshot and parks on the lock; the entry
-// then completes normally (restore → verify → claim → one fire); Recover
+// then completes normally (claim → one fire); Recover
 // finally acquires and must NOT requeue from its pre-lock snapshot —
 // requeueing resurrects the completed entry as a verifying zombie and
 // fires OnDelivered a second time for one send.
@@ -71,15 +65,13 @@ func TestRecover_UnderLockSnapshotNeverResurrectsCompletedEntry(t *testing.T) {
 	}
 
 	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce sync.Once
 	deliver := func(_ context.Context, _, _ string, e Entry) error {
-		bump(&sends, e.Text) // persist-before-turn
-		close(entered)
+		bump(&sends, e.Text)
+		enteredOnce.Do(func() { close(entered) })
 		<-release
-		return Ambiguous(errors.New("context deadline exceeded"))
+		return nil
 	}
-	s.SetVerifier(func(_ context.Context, _, _ string, _ Entry) Verdict {
-		return VerdictDelivered // the transcript has it after the send
-	})
 	s.SetOnDelivered(func(_, _ string, e Entry) { bump(&fired, e.Text) })
 
 	ctx := context.Background()
@@ -99,16 +91,11 @@ func TestRecover_UnderLockSnapshotNeverResurrectsCompletedEntry(t *testing.T) {
 	go func() { recDone <- s.Recover(ctx) }()
 	time.Sleep(50 * time.Millisecond) // Recover is now parked in its retry sleep
 
-	// The entry completes while Recover sleeps: restore → verify →
-	// claim → OnDelivered fires exactly once.
+	// The entry completes while Recover sleeps: claim → OnDelivered
+	// fires exactly once.
 	close(release)
 	if !<-w1Done {
 		t.Fatal("W1 pass must process the entry")
-	}
-	if !s.DeliverOnce(ctx, "ws-rr", "ses-rr", func(_ context.Context, _, _ string, e Entry) error {
-		return errors.New("unreached: entry is verifying by now")
-	}) {
-		t.Fatal("verify pass must complete the entry")
 	}
 	if got := count(&fired, text); got != 1 {
 		t.Fatalf("entry fired %d times at completion, want 1", got)
@@ -122,8 +109,8 @@ func TestRecover_UnderLockSnapshotNeverResurrectsCompletedEntry(t *testing.T) {
 	<-recDone
 
 	// Drain any zombie: drive passes until the outbox empties. A
-	// resurrected zombie re-verifies (transcript confirms) and claims —
-	// firing OnDelivered a second time for the single send.
+	// resurrected zombie is re-sent and claimed — a second send and a
+	// second OnDelivered for the single accept.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if entries, err := s.List(ctx, "ws-rr", "ses-rr"); err == nil && len(entries) == 0 {

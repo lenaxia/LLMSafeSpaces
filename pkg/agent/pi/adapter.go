@@ -26,7 +26,7 @@ package pi
 // Sessions map 1:1 onto pi child processes (the process-per-session
 // ruling, §1.4): the platform mints the id, the transport pins the
 // child via --session-id, and the persisted .jsonl is the store —
-// which is why CountMessages, VerifyDelivery and ListSessions answer
+// which is why CountMessages and ListSessions answer
 // from the file while pi is down.
 
 import (
@@ -804,28 +804,6 @@ func (a *Adapter) SessionModelRef(ctx context.Context, userID, workspaceID, sess
 		return nil, err
 	}
 	return sessionFromState(st, workspaceID, st.SessionName).Model, nil
-}
-
-// VerifyDelivery is the #987 ambiguity oracle and #1119 promotion
-// oracle, answered by scanning the persisted .jsonl — definitive both
-// ways and available while pi is down (the file IS the store).
-func (a *Adapter) VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (bool, bool, error) {
-	if err := validateSessionID(sessionID); err != nil {
-		return false, false, err
-	}
-	rc, err := a.transport.OpenSessionFile(ctx, userID, workspaceID, sessionID)
-	if err != nil {
-		if errors.Is(err, agent.ErrSessionNotFound) {
-			// A gone session is a definitive absence for delivery
-			// purposes (a re-send cannot duplicate onto a session that
-			// no longer exists).
-			return false, true, nil
-		}
-		// Unknown state: inconclusive — recheck, never re-send.
-		return false, false, err
-	}
-	defer func() { _ = rc.Close() }()
-	return verifyScan(rc, text, entryTimestampFloor(since))
 }
 
 // --- History ------------------------------------------------------------

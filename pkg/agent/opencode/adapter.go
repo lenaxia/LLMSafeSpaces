@@ -631,10 +631,8 @@ func (a *Adapter) Release(ctx context.Context, userID, workspaceID, sessionID st
 }
 
 // GetHistory returns the full message list, dispatched by the pod's
-// opencode generation: the V1 store on 1.x pods (the rollback state's
-// wire, unchanged), the V2 store on 2.x pods. AdapterV1/AdapterV2
-// remain the EXPLICIT store choices (the #1314 delivery/store
-// invariant) — the shared default follows the resolved generation.
+// opencode generation: the V1 store on 1.x pods, the V2 store on 2.x
+// pods.
 func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
@@ -730,17 +728,8 @@ func (a *Adapter) readCountPage(resp *http.Response, label string) (n int, next 
 	return len(msgs), resp.Header.Get("X-Next-Cursor"), nil
 }
 
-func (a *Adapter) getHistoryV1(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return a.historyFromV1Store(ctx, c, workspaceID, sessionID, limit)
-}
-
 // historyFromV1Store is the V1 store read on an already-resolved
-// client — the shared dispatch's 1.x arm and AdapterV1's explicit path
-// share this core so the wire is one code path (LEG 3: byte-identical
+// client — the shared dispatch's 1.x arm; one code path for the wire (LEG 3: byte-identical
 // to the pre-dispatch V1 posture — same routes, same order, the ONE
 // generation probe at the resolve).
 func (a *Adapter) historyFromV1Store(ctx context.Context, c *Client, workspaceID, sessionID string, limit int) ([]session.Message, error) {
@@ -857,17 +846,6 @@ func liveTurnStatus(s string) bool {
 	default:
 		return true
 	}
-}
-
-// getHistoryV2Store serves history from the V2 store (design 0052) on
-// a freshly resolved client — AdapterV2's explicit path. The shared
-// dispatch's 2.x arm shares the core (historyFromV2Store).
-func (a *Adapter) getHistoryV2Store(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return a.historyFromV2Store(ctx, c, workspaceID, sessionID, limit)
 }
 
 // historyFromV2Store is the V2 store read on an already-resolved

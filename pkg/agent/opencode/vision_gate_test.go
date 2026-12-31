@@ -380,7 +380,7 @@ func TestGetHistoryV2_RepairDowngradesFileAndToolStructuredImage(t *testing.T) {
 	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
 	f.register("GET", "/config/providers", providersTextOnly, 200)
 	base := newTestAdapter(t, f.Server)
-	a := NewAdapterV2(base)
+	a := newV2StoreReader(base)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)
@@ -417,7 +417,7 @@ func TestGetHistoryV2_FilePartStripsBlobRegardlessOfCapability(t *testing.T) {
 	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
 	f.register("GET", "/config/providers", providersVision, 200)
 	base := newTestAdapter(t, f.Server)
-	a := NewAdapterV2(base)
+	a := newV2StoreReader(base)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)

@@ -398,7 +398,7 @@ controller:
   # RENOVATE-FRIENDLY PIN (the normal form): set ONLY the image, in the
   # canonical tag+digest form dependency bots manage natively:
   #
-  #   image: ghcr.io/lenaxia/llmsafespaces/opencode:1.18.10@sha256:<manifest-digest>
+  #   image: ghcr.io/lenaxia/llmsafespaces/opencode:2.5.1@sha256:<manifest-digest>
   #
   # The per-arch BINARY sha256s are stamped onto the image index as OCI
   # annotations by CI and resolved by the controller at startup (cached

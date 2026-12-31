@@ -353,7 +353,7 @@ Both wiring proofs run through ONE reusable harness (`credential_gate_probe_test
 
 **Adapter translation witnesses.** pi: the FILE surface (the durable `.jsonl` — never a one-shot RPC page; the read-turn-tail classifier consumes the walked tail). opencode: the paged history walk to the empty page (the `verifydelivery` cursor walk).
 
-**Existing pins:** the pagination/cursor-walk pins (`api/internal/handlers/proxy_history_pagination_test.go`, `api/internal/handlers/paginate_contract_history_test.go`, the opencode verify-delivery cursor walk `pkg/agent/opencode/verifydelivery_test.go`), the delivery-oracle completeness pins, `CountMessages`-on-the-interface (the #1127 lesson). **Completing suites:** B4's chain supplies the large-session fixture for the L3 arms.
+**Existing pins:** the pagination/cursor-walk pins (`api/internal/handlers/proxy_history_pagination_test.go`, `api/internal/handlers/paginate_contract_history_test.go`, the opencode 2.x paged history walk `pkg/agent/opencode/adapter_v2_remaining_test.go` `TestAdapterV2Arms_GetHistory_Paged`), `CountMessages`-on-the-interface (the #1127 lesson). **Completing suites:** B4's chain supplies the large-session fixture for the L3 arms.
 
 ### 2.9 The render seam (L4): the per-behavior arms
 

@@ -35,24 +35,6 @@ func userEntryFile(text string, at time.Time) string {
 	}, "\n")
 }
 
-func TestVerifyScanMatchesBareEntryDirectly(t *testing.T) {
-	at := time.UnixMilli(1794554401000).UTC()
-	// The persisted shape an agentd admission writes post-#2273: the
-	// delivery's bare text, byte-exact — no marker line anywhere.
-	file := userEntryFile("hello world", at)
-
-	delivered, definitive, err := verifyScan(strings.NewReader(file), "hello world", at.Add(-time.Minute))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("bare entry must match the bare text: (%v,%v,%v)", delivered, definitive, err)
-	}
-	// A different text still reads as definitive absence (the file is
-	// the store).
-	delivered, definitive, err = verifyScan(strings.NewReader(file), "hello", at.Add(-time.Minute))
-	if err != nil || delivered || !definitive {
-		t.Fatalf("wrong text must be absent: (%v,%v,%v)", delivered, definitive, err)
-	}
-}
-
 func TestUserTextIsNeverStripped(t *testing.T) {
 	at := time.UnixMilli(1794554401000).UTC()
 	// A user who literally typed a marker-lookalike trailing line —
@@ -64,11 +46,6 @@ func TestUserTextIsNeverStripped(t *testing.T) {
 	text := "do the thing\n\n[lls-delivery-id: msg_user_typed_this]"
 	file := userEntryFile(text, at)
 
-	// The equality oracle sees the entry as the FULL text's delivery.
-	delivered, definitive, err := verifyScan(strings.NewReader(file), text, at.Add(-time.Minute))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("the user's own marker-lookalike line must survive the equality scan: (%v,%v,%v)", delivered, definitive, err)
-	}
 	// The transcript serves the user's text byte-intact.
 	sum, err := scanSessionFile(strings.NewReader(file))
 	if err != nil {
