@@ -353,6 +353,11 @@ type modelBatch struct {
 	decoded      bool               // the project-level decode happened
 	epicModels   map[string]*string // epicID → the epic's own override (presence = resolved; nil value = resolved-empty or failed)
 	epicStatuses map[string]string  // epicID → epics.status for the waiting-gate read ("" = read failed)
+	// fairShare is the project's fair_share answer (design 0082 S3),
+	// resolved at most once per call: one owner census per list, not
+	// one per ready row.
+	fairShareDone bool
+	fairShareWhy  string
 }
 
 // epicStatus reads one epic's status ONCE per call (a list's distinct

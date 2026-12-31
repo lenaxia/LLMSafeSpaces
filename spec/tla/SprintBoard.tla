@@ -4,6 +4,17 @@
  * See README.md for the mapping from actions/invariants to the production
  * machinery and the live-incident classes each invariant pins.
  *
+ * SCOPE (design 0082 S2, 2026-12-30): this model verifies the LEGACY
+ * admission policy (board.admissionPolicy = legacy, the default): the
+ * per-project slot gate and the fail verdict's re-queue below. The FLAT
+ * policy (pkg/board/admitctl.go) adds an owner-scoped decision on top of
+ * it — the owner lock, the single census, the accounted coupling resume,
+ * queued re-admissions — and is outside this model's
+ * jurisdiction: it is owner-scoped (several workspaces and projects under
+ * one owner lock), which this per-project model cannot express. It is
+ * verified by the PG pins (admitctl_0082_integration_test.go) until the
+ * owner-scoped BoardAdmission model lands (design 0082 §8.1, story S6).
+ *
  * The 2026-12-15 incident classes this model pins (the mapping convention:
  * every invariant below names the class it structurally excludes):
  *

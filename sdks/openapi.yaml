@@ -14825,7 +14825,7 @@ components:
           description: "#1747: the scheduling lever — claim candidacy off, forward writes refused while paused"
         waiting_on:
           type: string
-          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27); or, for a backlog row the claim predicates exclude structurally (2026-12-28), "project_inactive", "project_paused", "epic_draft", "epic_paused", "epic_inactive", "cooldown" (the row's retry backoff), "slot_cooldown" (the project's throttle pause)
+          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27); or, for a backlog row the claim predicates exclude structurally (2026-12-28), "project_inactive", "project_paused", "epic_draft", "epic_paused", "epic_inactive", "cooldown" (the row's retry backoff), "slot_cooldown" (the project's throttle pause); "fair_share" (hierarchical admission policy only, design 0082 S3: the owner is at its claim cap and this row's workspace or project is at or over its fair share while an eligible sibling is below its own; the detail names the next seat's recipient)
         waiting_detail:
           type: string
           description: 'Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap: 8 live claims of cap 8 (counted across all the owner''s workspaces)". Absent when waiting_on is absent.'
@@ -15457,6 +15457,12 @@ components:
           type: integer
         in_use:
           type: integer
+        admitted_in_use:
+          type: integer
+          description: Seats held by admitted claims. Present only under the flat admission policy (design 0082 §4.2).
+        continuation_in_use:
+          type: integer
+          description: Seats held by the coupling resume (M7, a worker resuming after its question was answered), the one accounted continuation. Present only under the flat admission policy.
     BoardRequestId:
       type: string
       format: uuid

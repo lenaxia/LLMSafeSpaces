@@ -776,7 +776,7 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	if err := s.healthProjectSlots(ctx, userID, h); err != nil {
 		return nil, err
 	}
-	h.SlotGate = slotGateCondition(h.ProjectSlots)
+	h.SlotGate = slotGateConditionFor(h.ProjectSlots, s.flatAdmission(ctx))
 	return h, nil
 }
 
@@ -1295,7 +1295,9 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	// count; reviewer claims are fleet members, not slot members.
 	rows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
+		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
 		FROM projects p WHERE p.user_id = $1 AND p.status = 'active'
 		ORDER BY p.created_at`, userID)
 	if err != nil {
@@ -1304,9 +1306,11 @@ func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Heal
 	defer rows.Close()
 	for rows.Next() {
 		var ps HealthProjectSlots
-		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse); err != nil {
+		var admitted int
+		if err := rows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &admitted); err != nil {
 			return err
 		}
+		ps.setAdmissionClasses(s.flatAdmission(ctx), admitted)
 		h.ProjectSlots = append(h.ProjectSlots, ps)
 	}
 	return rows.Err()
@@ -1500,7 +1504,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 
 	srows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`),
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+seatHeldWhere+`
+		          AND COALESCE(t.claim_admission, 'admitted') = 'admitted')
 		FROM projects p WHERE p.target_workspace_id = $1::uuid AND p.status = 'active'
 		ORDER BY p.created_at`, workspaceID)
 	if err != nil {
@@ -1508,10 +1514,12 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	}
 	for srows.Next() {
 		var ps HealthProjectSlots
-		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse); err != nil {
+		var admitted int
+		if err := srows.Scan(&ps.ProjectID, &ps.ShortID, &ps.WorkerSlots, &ps.InUse, &admitted); err != nil {
 			srows.Close()
 			return nil, err
 		}
+		ps.setAdmissionClasses(s.flatAdmission(ctx), admitted)
 		h.ProjectSlots = append(h.ProjectSlots, ps)
 	}
 	if err := srows.Err(); err != nil {
@@ -1522,7 +1530,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	// The typed slot-gate condition rides BOTH health perimeters (the
 	// owner REST surface and the workspace agent surface read the same
 	// arithmetic; the condition is always present, never omitted).
-	h.SlotGate = slotGateCondition(h.ProjectSlots)
+	h.SlotGate = slotGateConditionFor(h.ProjectSlots, s.flatAdmission(ctx))
 	if err := s.healthAckWaits(ctx, nil, &workspaceID, h); err != nil {
 		return nil, err
 	}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,6 +275,18 @@ type BoardSuite struct {
 	// acq is the double-acquire detector armed by
 	// TestBoardSuiteConstrainedPool (nil on the default-pool run).
 	acq *acquireDetector
+	// policy is board.admissionPolicy as both the service and the
+	// reconciler read it per decision (design 0082 §7; "" = legacy).
+	policy atomic.Value
+}
+
+// setPolicy flips the suite's admission policy (both replicas — the
+// service and the reconciler — read it on their next decision).
+func (s *BoardSuite) setPolicy(p board.AdmissionPolicy) { s.policy.Store(string(p)) }
+
+func (s *BoardSuite) policySource(context.Context) string {
+	v, _ := s.policy.Load().(string)
+	return v
 }
 
 func TestBoardSuite(t *testing.T) {
@@ -314,7 +327,7 @@ func (s *BoardSuite) SetupTest() {
 	ctx := context.Background()
 	_, err := s.pool.Exec(ctx, `
 		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, board_subscriptions, tasks, epics, projects,
-			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels, board_admission_last
 		CASCADE
 	`)
 	s.Require().NoError(err)
@@ -345,6 +358,9 @@ func (s *BoardSuite) SetupTest() {
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
 	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
+	// BOARD_ADMISSION_POLICY runs the whole suite under another policy
+	// (design 0082 §7's decision-equivalence audit); unset = legacy.
+	s.policy.Store(string(board.ParseAdmissionPolicy(os.Getenv("BOARD_ADMISSION_POLICY"))))
 	s.buildService()
 	if s.acq != nil {
 		s.acq.reset()
@@ -384,6 +400,7 @@ func (s *BoardSuite) buildService() {
 		// fake — model_resolve_integration_test.go / the validation
 		// pins.
 		board.WithModelCatalogSource(unreadableCatalogSource()),
+		board.WithAdmissionPolicySource(s.policySource),
 	)
 	// The default test reconciler installs NO spawner: the §4.4 dispatch
 	// drive is inert without a spawn seam (no lease churn), so RC-phase
@@ -398,6 +415,7 @@ func (s *BoardSuite) buildService() {
 		// assertion (the reviewer's round-2 finding — the sweep arm's
 		// archive intent exercised by nothing without it).
 		board.WithSessionArchiver(s.archives.record),
+		board.WithAdmissionPolicySource(s.policySource),
 	)
 }
 
@@ -422,7 +440,7 @@ func (s *BoardSuite) TearDownSuite() {
 	}
 	_, err := s.pool.Exec(context.Background(), `
 		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, board_subscriptions, tasks, epics, projects,
-			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels, board_admission_last
 		CASCADE
 	`)
 	s.Require().NoError(err)

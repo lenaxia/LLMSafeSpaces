@@ -484,8 +484,17 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 		t.WaitingOn, t.WaitingDetail = code, detail
 	}
 	if ready {
-		if capCode, capDetail := concurrencyWaiting(s.concurrencyFor(ctx, p), s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
+		cs := s.concurrencyFor(ctx, p)
+		if capCode, capDetail := concurrencyWaiting(cs, s.cfg.UserClaimCap, s.cfg.GlobalClaimCap); capCode != "" {
 			t.WaitingOn, t.WaitingDetail = capCode, capDetail
+			// Design 0082 S3: at the owner cap under hierarchical, a row
+			// whose subtree is at or over its share waits on fair share —
+			// the next freed seat is a starved sibling's.
+			if cs.UserAtCap && s.hierarchicalAdmission(ctx) {
+				if why := b.fairShare(ctx, s, p); why != "" {
+					t.WaitingOn, t.WaitingDetail = WaitingFairShare, capDetail+"; "+why
+				}
+			}
 		} else if s.workspaceFleetAtCap(ctx, p.TargetWorkspaceID) {
 			// #2265 M2: the workspace fleet cap — the row is ready, the
 			// workspace is full (the worker_cap note's class).

@@ -159,7 +159,11 @@ func WithSessionIndexRegistrar(r SessionIndexRegistrar) Option {
 // adapter. Safe for concurrent use (pgxpool arbitrates; Postgres is the
 // only scheduler state).
 type Service struct {
-	store      *Store
+	store *Store
+	// policySrc reads board.admissionPolicy per decision (admitctl.go);
+	// adm is the per-replica admission state (HTTP semaphore, dirty owners).
+	policySrc  AdmissionPolicySource
+	adm        *admissionState
 	cfg        EngineConfig
 	failpoint  Failpoint
 	spawner    WorkerSpawner
@@ -418,7 +422,7 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 		// budget; the AttemptsCap clamp class).
 		cfg.AskEpisodeCap = 3
 	}
-	s := &Service{store: NewStore(pool), cfg: cfg, presence: NewPresenceStore(pool)}
+	s := &Service{store: NewStore(pool), cfg: cfg, presence: NewPresenceStore(pool), adm: newAdmissionState()}
 	for _, o := range opts {
 		o(s)
 	}
@@ -962,7 +966,7 @@ func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, dest
 		// UNCHANGED, no failure event, no cooldown touched (the S5
 		// depose philosophy).
 		clearedCmd, err := tx.Exec(ctx, `
-			UPDATE tasks SET stage='backlog', claim_token=NULL, assignee_session=NULL
+			UPDATE tasks SET stage='backlog', claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, assignee_session=NULL
 			WHERE project_id=$1 AND stage='in_progress'
 			  AND claim_token IS NOT NULL
 			  AND (lease_expires_at IS NULL OR lease_expires_at <= now())`, p.ID)

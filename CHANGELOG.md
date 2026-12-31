@@ -166,6 +166,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
+
+- **Board admission controller, behind `board.admissionPolicy` (design 0082
+  S2).** A new instance setting picks how the board decides whether a story
+  may start. `legacy` (the default) keeps today's decisions. `flat` makes
+  one decision point for every claim:
+  - the owner's claim cap is checked under one per-owner lock, so two
+    workspaces (or a manual `task_start` and the drive) can no longer both
+    take the last seat;
+  - a full workspace fleet evicts only after the claim is admitted, counts
+    only seat-holding workers, and never blocks on a busy row;
+  - a worker whose question is answered resumes at once and is counted
+    (the one continuation); a resume above a cap is recorded;
+  - a worker answering its own wait is re-admitted; if a cap is full the
+    row is queued with its session kept and resumed when a seat frees;
+  - an orchestrator's `task_start` is refused only when it would take a
+    seat from a workspace or project below its fair share.
+
+  Mints now record their seat class (`tasks.claim_admission`, migration
+  000077). The setting is read on every decision, so both API replicas
+  switch together.
+
+- **`hierarchical` board admission: fair share between workspaces and
+  projects (design 0082 S3).** A third `board.admissionPolicy` value. It is
+  `flat` plus fair share:
+  - every workspace and project with ready work gets at least one seat;
+  - a freed seat goes to whichever is furthest below its fair share
+    (workspaces weigh equally; a project weighs its `worker_slots`), not
+    back to the workspace that freed it;
+  - when there are more of them than seats, they take turns (the oldest
+    last admission goes first, migration 000078 `board_admission_last`);
+  - at the owner cap, a ready story whose workspace or project already has
+    its share reads `waiting_on: fair_share`, naming who gets the next seat.
+
+  The default stays `legacy`. A one-workspace, one-project owner sees the
+  same decisions as under `flat`.
+
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
