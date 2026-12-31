@@ -12,9 +12,15 @@ sets force.
 ## Change
 
 - agentd statusz `activity_ages` (opencode + pi): per rendered-busy session,
-  seconds since the harness last carried ANY event for it (tracker
-  `lastEventAt`, busy-mark fallback; pi `lastEventAt`); -1 = busy with no
-  stamp. Presence-ordinal advances ride the same events (tool parts, turn
+  seconds since the harness last carried WORK for it (new tracker
+  `lastWorkAt` / pi `lastWorkAt`: parts, tool calls/results, messages, step
+  usage); -1 = busy with no work stamp. Review fix: lifecycle frames
+  (session.status incl. repeated busy/retry, session.execution.*,
+  session.updated/created/renamed/idle/error; pi agent_start/end/settled,
+  auto_retry_*, session_info_changed) stamp liveness (`lastEventAt`, #1342
+  unchanged) but NOT `lastWorkAt`, and there is no busy-mark fallback — a
+  harness re-emitting status for a wedged turn (d8bed486 class) cannot hold
+  the drain to the cap. Presence-ordinal advances ride the same events (tool parts, turn
   ends), so this subsumes "new message, tool call, or ordinal advance".
 - **Busy source**: the drain reads rendered `Sessions[].Status`, computed
   after the sessionstate authority overlay (`busyTruth`) through the lane-6
@@ -46,7 +52,10 @@ re-drives them.
   configurable window/cap; legacy pod not cut by the short window; log
   outcome pins.
 - `cmd/workspace-agentd/statusz_activity_ages_test.go`: real statusz
-  handler with a busy-truth overlay; pi snapshot parity.
+  handler with a busy-truth overlay; pi snapshot parity; lifecycle churn
+  (repeated status busy/retry, session.updated, execution.started, nested
+  shapes; pi agent/retry events) does not advance the work clock while a
+  part/tool frame does.
 - `controller/main_sessiondrain_test.go`, `helm/session_drain_chart_test.go`.
 
 Pre-existing, unrelated local failures (fail on main too, sandbox env):

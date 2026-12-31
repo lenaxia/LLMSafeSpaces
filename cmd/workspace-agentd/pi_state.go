@@ -62,6 +62,11 @@ type piSessionState struct {
 
 	lastMessageAt time.Time
 	lastEventAt   time.Time
+	// lastWorkAt: the last WORK event (message/tool/turn streaming —
+	// never the agent lifecycle, retry, or session-info frames). Backs
+	// statusz activity_ages, the controller drain's no-progress clock
+	// (tsk-atomic-lantern-rushes).
+	lastWorkAt time.Time
 
 	tokens       agentd.SessionTokens
 	model        string
@@ -101,6 +106,9 @@ type piSessionState struct {
 // (session_info_changed.name) decode from it.
 func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 	s.lastEventAt = now
+	if !piLifecycleEvent[rec.Type] {
+		s.lastWorkAt = now
+	}
 	s.genParts, s.genErr = -2, "" // no breaker observation from this event
 	switch rec.Type {
 	case "agent_start":
@@ -143,6 +151,18 @@ func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 			s.title = top.Name
 		}
 	}
+}
+
+// piLifecycleEvent lists the pi record types that carry no turn WORK —
+// lifecycle and retry churn a wedged child can repeat — so they never
+// advance lastWorkAt.
+var piLifecycleEvent = map[string]bool{
+	"agent_start":          true,
+	"agent_end":            true,
+	"agent_settled":        true,
+	"auto_retry_start":     true,
+	"auto_retry_end":       true,
+	"session_info_changed": true,
 }
 
 // applyMessageEnd stamps the #1685 message clock and folds usage. The
@@ -561,8 +581,8 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 			}
 			snap.BusyAges[id] = secs
 			activity := -1
-			if !s.lastEventAt.IsZero() {
-				activity = int(now.Sub(s.lastEventAt).Seconds())
+			if !s.lastWorkAt.IsZero() {
+				activity = int(now.Sub(s.lastWorkAt).Seconds())
 				if activity < 0 {
 					activity = 0
 				}

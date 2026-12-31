@@ -86,7 +86,16 @@ type sessionStatusTracker struct {
 	// with a message 20 minutes ago are HEALTHY by this signal. prune()
 	// owns deletion.
 	lastMessageAt map[string]time.Time
-	promptTokens  map[string]int64 // session ID → current context size (input + cache.read + cache.write)
+	// lastWorkAt records when the stream last carried WORK for the
+	// session (tsk-atomic-lantern-rushes): a part update (streaming
+	// text, tool call/result), a message, or a step's usage — never a
+	// session.status / session.execution.* lifecycle frame. A wedged
+	// harness that keeps re-emitting status for a dead turn (the
+	// d8bed486 class) stays alive by lastEventAt but makes no work, so
+	// statusz activity_ages (the controller drain's no-progress clock)
+	// reads this map only. prune() owns deletion.
+	lastWorkAt   map[string]time.Time
+	promptTokens map[string]int64 // session ID → current context size (input + cache.read + cache.write)
 	// idleObservedAt stamps when session.status=idle was last OBSERVED
 	// for the session (#1672 r2): strictly-newer observed-idle evidence
 	// beats the cached harness registry in the busy-floor composition,
@@ -128,6 +137,7 @@ func newSessionStatusTracker() *sessionStatusTracker {
 		busySince:      make(map[string]time.Time),
 		lastEventAt:    make(map[string]time.Time),
 		lastMessageAt:  make(map[string]time.Time),
+		lastWorkAt:     make(map[string]time.Time),
 		promptTokens:   make(map[string]int64),
 		idleObservedAt: make(map[string]time.Time),
 		connected:      make(chan struct{}),
@@ -209,6 +219,18 @@ func (t *sessionStatusTracker) noteActivity(sessionID string) {
 	}
 }
 
+// noteWork stamps WORK progress (part, tool, message, usage — never a
+// lifecycle/status frame) and the any-event activity signal with it.
+func (t *sessionStatusTracker) noteWork(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	t.lastWorkAt[sessionID] = time.Now()
+	t.mu.Unlock()
+	t.noteActivity(sessionID)
+}
+
 // noteMessage stamps MESSAGE-LEVEL progress (#1685): only the classifier
 // at the wire seam decides what counts (LLM-completed or user-sent);
 // every other caller is wrong by construction.
@@ -265,20 +287,20 @@ func (t *sessionStatusTracker) busyPartitions(stallBound time.Duration) (progres
 }
 
 // activityAges returns, for each given session ID, the seconds since the
-// stream last carried ANY event for it (lastEventAt; the busy mark when
-// no event was stamped — busyPartitions' fallback), or -1 when neither
-// stamp exists. Feeds statusz ActivityAges (the controller drain's
-// no-progress clock — tsk-atomic-lantern-rushes).
+// stream last carried WORK for it (lastWorkAt: a part, tool call/result,
+// message, or step usage), or -1 when none was ever stamped. Status and
+// execution lifecycle frames never count — a harness re-marking a wedged
+// turn busy is not progress — and there is no busy-mark fallback for the
+// same reason (a re-busied session's mark is fresh by construction).
+// Feeds statusz activity_ages, the controller drain's no-progress clock
+// (tsk-atomic-lantern-rushes).
 func (t *sessionStatusTracker) activityAges(ids []string) map[string]int {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	now := time.Now()
 	out := make(map[string]int, len(ids))
 	for _, id := range ids {
-		last, ok := t.lastEventAt[id]
-		if !ok {
-			last, ok = t.busySince[id]
-		}
+		last, ok := t.lastWorkAt[id]
 		if !ok {
 			out[id] = -1
 			continue
@@ -429,6 +451,7 @@ func (t *sessionStatusTracker) prune(activeIDs []string) {
 			delete(t.statuses, id)
 			delete(t.promptTokens, id)
 			delete(t.lastEventAt, id)
+			delete(t.lastWorkAt, id)
 			delete(t.lastMessageAt, id)
 			delete(t.idleObservedAt, id)
 		}
@@ -663,6 +686,11 @@ func (t *sessionStatusTracker) processEvent(data string) {
 		case "session.status":
 			t.handleSessionStatus(nested.Payload.Properties)
 		default:
+			// Non-lifecycle nested frames are work (parts, messages,
+			// usage) — the drain's progress clock.
+			if sid := wire.SessionIDFromProps(nested.Payload.Properties); !sessionLifecycleFrame[nested.Payload.Type] {
+				t.noteWork(sid)
+			}
 			// #1685: message-level progress stamps on the nested (legacy)
 			// stream shape too — same classifier, same definition.
 			if sid, ok := wire.ParseMessageLevelProgress(nested.Payload.Type, nested.Payload.Properties); ok {
@@ -672,7 +700,7 @@ func (t *sessionStatusTracker) processEvent(data string) {
 				log.Warn("usage event claims tokens but fails to decode — wire drift?",
 					zap.Error(err), zap.String("eventType", nested.Payload.Type))
 			} else if ok {
-				t.noteActivity(u.SessionID)
+				t.noteWork(u.SessionID)
 				t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
 			}
 		}
@@ -689,6 +717,7 @@ func (t *sessionStatusTracker) processEvent(data string) {
 		// degradation — the sessionstate fold is the richer authority).
 		if sid, ok := wire.ParseMessageLevelProgress(evt.Type, props); ok {
 			t.noteMessage(sid)
+			t.noteWork(sid)
 		}
 		// Per-step usage (statusz ContextUsed until the usage-authority
 		// cutover), both generations through the wire seam: the 2.x
@@ -702,13 +731,13 @@ func (t *sessionStatusTracker) processEvent(data string) {
 			log.Warn("usage event claims tokens but fails to decode — wire drift?",
 				zap.Error(err), zap.String("eventType", evt.Type))
 		} else if ok {
-			t.noteActivity(u.SessionID)
+			t.noteWork(u.SessionID)
 			t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
 		} else if u, ok, err := wire.ParseStepUsageProps(evt.Type, props); err != nil {
 			log.Warn("usage event claims tokens but fails to decode — wire drift?",
 				zap.Error(err), zap.String("eventType", evt.Type))
 		} else if ok {
-			t.noteActivity(u.SessionID)
+			t.noteWork(u.SessionID)
 			t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
 		} else if sid := wire.SessionIDFromProps(props); sid != "" {
 			// #1342: non-usage part updates (streaming text/tool output)
@@ -717,9 +746,28 @@ func (t *sessionStatusTracker) processEvent(data string) {
 			// re-derived here. Generation-neutral: the 2.x streaming
 			// family (session.text.*, session.tool.*, …) carries the
 			// same sessionID field inside the normalized payload.
-			t.noteActivity(sid)
+			// Session-lifecycle frames prove liveness, not work.
+			if sessionLifecycleFrame[evt.Type] {
+				t.noteActivity(sid)
+			} else {
+				t.noteWork(sid)
+			}
 		}
 	}
+}
+
+// sessionLifecycleFrame lists the session-scoped frame types that carry
+// no turn WORK (metadata/lifecycle churn a wedged harness can repeat
+// indefinitely). They stamp liveness (lastEventAt) but never the drain's
+// work clock (lastWorkAt). session.status and session.execution.* are
+// dispatched to their own handlers, which also stamp liveness only.
+var sessionLifecycleFrame = map[string]bool{
+	"session.updated": true,
+	"session.created": true,
+	"session.deleted": true,
+	"session.renamed": true,
+	"session.idle":    true,
+	"session.error":   true,
 }
 
 func (t *sessionStatusTracker) handleSessionStatus(props json.RawMessage) {

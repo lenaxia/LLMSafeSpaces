@@ -40,8 +40,12 @@ import (
 //     un-busied renders idle and never holds the drain; the controller
 //     keeps no busy notion of its own.
 //   - PROGRESS is statusz ActivityAges: per busy session, seconds since the
-//     harness last carried ANY event for it (stream part, tool call/result,
-//     message, status — presence-ordinal advances ride the same events).
+//     harness last carried WORK for it (stream part, tool call/result,
+//     message, step usage — presence-ordinal advances ride the same
+//     events). Lifecycle frames (repeated session.status busy/retry,
+//     session.execution.*, session.updated) never count, so a harness
+//     re-marking a wedged turn busy (the d8bed486 class) cannot hold the
+//     drain to the cap.
 //     The drain ends when NO busy session has shown activity for the
 //     no-progress window (default 5m, --session-drain-no-progress-window):
 //     the turns are cut by the graceful pod deletion and the replacement
