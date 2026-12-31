@@ -55,6 +55,9 @@ export interface BoardPressure {
   /** The memory guard's hysteresis band (above the floor, below the
    * release mark). */
   recovering?: boolean;
+  /** The reporter cannot read the workspace's memory (fail-loud state):
+   * admission defers conservatively — never "no pressure". */
+  memory_source_unavailable?: boolean;
   /** Utilization fractions 0..1 from the latest sample. */
   cpu?: number;
   memory?: number;
