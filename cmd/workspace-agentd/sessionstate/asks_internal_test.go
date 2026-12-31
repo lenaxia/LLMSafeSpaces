@@ -3,6 +3,7 @@ package sessionstate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,7 @@ func (s *askTestStore) set(sid string, seed SessionSeed) {
 type resumeCall struct{ sid, id, text string }
 
 type askRig struct {
+	stamps  int // AnswerEnvelope calls (each stamp is numbered — a re-drive must reuse the first)
 	store   *askTestStore
 	dir     string
 	resumes []resumeCall
@@ -87,6 +89,13 @@ func (r *askRig) authority(t *testing.T) *Authority {
 		AnswerResumer: func(_ context.Context, sid, id, text string) error {
 			r.resumes = append(r.resumes, resumeCall{sid, id, text})
 			return nil
+		},
+		// The envelope seam (package main wires agentmessage.Stamp):
+		// a numbered marker line stands in for the envelope so a
+		// re-drive can prove it re-sent the FIRST stamp's bytes.
+		AnswerEnvelope: func(_, inputID, text string) (string, error) {
+			r.stamps++
+			return fmt.Sprintf("[envelope #%d %s]\n%s", r.stamps, inputID, text), nil
 		},
 	})
 	if err != nil {
@@ -423,5 +432,67 @@ func TestAsks_ReaperDoesNotActAfterAReseedInsideItsWindow(t *testing.T) {
 	}
 	if got := string(in.GetMetadata()[RecoveredDetailMetadataKey]); got != RecoveredDetailHarnessRestart {
 		t.Fatalf("the ask must carry the reseed's recovery (%q), not a late reaper re-present: %q", RecoveredDetailHarnessRestart, got)
+	}
+}
+
+// tsk-outland-yoke-covers: the recovered answer is stamped ONCE, before it
+// persists, and a re-drive in a fresh process re-sends those exact bytes —
+// the original envelope (origin ask_answer, its queuedAt) survives the
+// reseed instead of being re-stamped with the re-drive's time.
+func TestAsks_RedriveResendsTheFirstStampVerbatim(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+
+	a.cfg.AnswerResumer = func(context.Context, string, string, string) error {
+		return errors.New("harness unreachable (injected)")
+	}
+	_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"All MY workspaces"}},
+	}})
+	if err == nil {
+		t.Fatal("the failed resume must surface as an error")
+	}
+	_ = a.Close()
+
+	b := r.authority(t)
+	if err := b.Reseed(ctx, ReseedReasonBoot); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.resumes) != 1 {
+		t.Fatalf("one re-driven resume, got %+v", r.resumes)
+	}
+	if !strings.HasPrefix(r.resumes[0].text, "[envelope #1 frm_q1]\n") {
+		t.Fatalf("the re-drive must re-send the FIRST stamp verbatim (never re-stamp): %q", r.resumes[0].text)
+	}
+	if r.stamps != 1 {
+		t.Fatalf("the answer is stamped exactly once (before it persists), got %d stamps", r.stamps)
+	}
+}
+
+// A nil AnswerEnvelope refuses the recovered answer — never a bare,
+// unattributed resume — and the card stays answerable.
+func TestAsks_RecoveredAnswerWithoutEnvelopeSeamIsRefused(t *testing.T) {
+	r := newAskRig(t)
+	a := r.authority(t)
+	ctx := context.Background()
+	_ = a.Reseed(ctx, ReseedReasonBoot)
+	r.store.set("ses_a", SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	_ = a.Reseed(ctx, ReseedReasonGenerationChange)
+	a.cfg.AnswerEnvelope = nil
+	_, err := a.act(ctx, &abiv1.ActionRequest{SessionId: "ses_a", Action: &abiv1.ActionRequest_AnswerQuestion{
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_q1", OptionIds: []string{"x"}},
+	}})
+	if err == nil {
+		t.Fatal("a recovered answer without an envelope seam must be refused")
+	}
+	if len(r.resumes) != 0 {
+		t.Fatalf("nothing may be sent bare: %+v", r.resumes)
+	}
+	if _, ok := pendingOf(a, "ses_a"); !ok {
+		t.Fatal("the refused card stays answerable")
 	}
 }

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31
 **Session:** tsk-outland-yoke-covers — structured origin on every user-role message, one required helper, a lint that enumerates every prompt writer, the UI badge and queued/ran display (PR #2752)
-**Status:** In Progress (PR #2752 in review; review r1 findings addressed)
+**Status:** In Progress (PR #2752 in review; review r1 and r2 findings addressed)
 
 ---
 
@@ -37,6 +37,11 @@ The outbox worker, the delivery ledger (now `SendForDelivery`), the Act send, ad
 ### Review r1 (tonal-prospect-scores)
 
 Rebased onto main (conflict: `sessionstate_pi_wiring.go` Send → SendForDelivery, kept #2745's call + the pass-through mark); shape-based sink + `Requeue` sink with testdata cases; worklog back to the NNNN sentinel in this template; analyzer doc no longer lists AcceptStamped as a sink.
+
+### Review r2 (pitchy-quadrant-masks + the CI review bot)
+
+- **The lint walks package-level func literals** (`var X = func(…){…}`, composite-literal fields): each outermost literal is its own scope. testdata `ClosureWriter` / `ClosureTable` (flagged) and `ClosureStamped` (clean) pin it. Inventory unchanged (38 sites — the tree had no such writer).
+- **The recovered-ask envelope is required and tested on the real wiring.** A nil `AnswerEnvelope` now refuses the answer (`ErrNoAnswerEnvelope`; the card stays answerable) instead of sending bare text. `Authority.StampRecoveredAnswer` exposes the seam; `TestAnswerRecovered_RealWiringStampsAskAnswer` (package main) builds the authority with the real `newStateAuthority` and asserts origin `ask_answer`, the ask id as eventId and queuedAt. Mutation-checked: deleting the `AnswerEnvelope:` wiring line reddens it. `TestAsks_RedriveResendsTheFirstStampVerbatim` (sessionstate) proves a re-drive in a fresh process re-sends the FIRST stamp's bytes (one stamp total — the original queuedAt survives); `TestAsks_RecoveredAnswerWithoutEnvelopeSeamIsRefused` pins the refusal.
 
 ---
 
@@ -104,6 +109,7 @@ None. Pre-existing local failures unrelated to this change (fail on a clean orig
 - `api/internal/services/outbox/accept_stamped_test.go`
 - `api/internal/services/outbox/outbox.go`
 - `cmd/promptoriginlint/main.go`
+- `cmd/workspace-agentd/answer_envelope_wiring_test.go`
 - `cmd/workspace-agentd/mcp_tools.go`
 - `cmd/workspace-agentd/mcp_tools_test.go`
 - `cmd/workspace-agentd/origin_plugin_e2e_integration_test.go`
@@ -114,6 +120,7 @@ None. Pre-existing local failures unrelated to this change (fail on a clean orig
 - `cmd/workspace-agentd/session_notifier_delivery_test.go`
 - `cmd/workspace-agentd/session_notifier_wiring_e2e_test.go`
 - `cmd/workspace-agentd/sessionstate/asks.go`
+- `cmd/workspace-agentd/sessionstate/asks_internal_test.go`
 - `cmd/workspace-agentd/sessionstate/authority.go`
 - `cmd/workspace-agentd/sessionstate_pi_wiring.go`
 - `cmd/workspace-agentd/sessionstate_wiring.go`

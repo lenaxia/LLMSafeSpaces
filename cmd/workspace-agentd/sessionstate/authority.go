@@ -240,7 +240,8 @@ type Config struct {
 	// ask id as eventId) BEFORE it persists — so a re-drive re-sends the
 	// same bytes and the original queuedAt survives. Wired by package
 	// main (agentmessage.Stamp; the module seal keeps that import out of
-	// sessionstate). Nil = the bare text (tests, pre-envelope builds).
+	// sessionstate). Nil refuses recovered answers (ErrNoAnswerEnvelope) —
+	// never a bare, unattributed resume.
 	AnswerEnvelope func(sessionID, inputID, text string) (string, error)
 	// LostAskConfirmSweeps / LostAskConfirmSpan / LostAskRegistrationGrace
 	// bound the lost-input reaper (TurnLifecycle.tla A3; 221's tail-part-

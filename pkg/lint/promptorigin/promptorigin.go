@@ -28,6 +28,10 @@
 //     sink — it takes the Envelope and stamps inside);
 //   - a call through a func-typed field named AnswerResumer (arg 3).
 //
+// Every function body is walked — FuncDecls and package-level func
+// literals alike (`var X = func(…){…}`, closures in composite-literal
+// fields); a literal is its own scope for the assignment rule below.
+//
 // The text argument of every sink must be PROVABLY STAMPED:
 //
 //  1. a call to agentmessage.Stamp / agentmessage.Compose (via a local
@@ -150,13 +154,8 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		allow := passthroughLines(pass.Fset, f)
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			own := ownSinkParam(pass, fd)
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
+		check := func(body *ast.BlockStmt, own *types.Var) {
+			ast.Inspect(body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -168,7 +167,7 @@ func run(pass *analysis.Pass) (any, error) {
 				line := pass.Fset.Position(call.Pos()).Line
 				class := "missing"
 				switch {
-				case stamped(pass, fd, call.Args[idx], 0):
+				case stamped(pass, body, call.Args[idx], 0):
 					class = "stamped"
 				case own != nil && isParamRef(pass, call.Args[idx], own):
 					class = "forwarded"
@@ -181,6 +180,27 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 				return true
 			})
+		}
+		for _, d := range f.Decls {
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				if decl.Body != nil {
+					check(decl.Body, ownSinkParam(pass, decl))
+				}
+			case *ast.GenDecl:
+				// Package-level func literals (`var X = func(…){…}`,
+				// closures in composite-literal fields): each outermost
+				// literal is its own scope — a sink inside one is a
+				// prompt writer like any other (review r2).
+				ast.Inspect(decl, func(n ast.Node) bool {
+					lit, ok := n.(*ast.FuncLit)
+					if !ok {
+						return true
+					}
+					check(lit.Body, nil)
+					return false
+				})
+			}
 		}
 	}
 	if inventory {
@@ -425,8 +445,8 @@ func reachesStamp(pass *analysis.Pass, body *ast.BlockStmt) bool {
 	return found
 }
 
-// stamped reports whether e provably holds stamped text inside fd.
-func stamped(pass *analysis.Pass, fd *ast.FuncDecl, e ast.Expr, depth int) bool {
+// stamped reports whether e provably holds stamped text inside body.
+func stamped(pass *analysis.Pass, body *ast.BlockStmt, e ast.Expr, depth int) bool {
 	if depth > 4 {
 		return false
 	}
@@ -438,12 +458,12 @@ func stamped(pass *analysis.Pass, fd *ast.FuncDecl, e ast.Expr, depth int) bool 
 		if !ok {
 			return false
 		}
-		rhs := assignmentsOf(pass, fd, obj)
+		rhs := assignmentsOf(pass, body, obj)
 		if len(rhs) == 0 {
 			return false
 		}
 		for _, r := range rhs {
-			if !stamped(pass, fd, r, depth+1) {
+			if !stamped(pass, body, r, depth+1) {
 				return false
 			}
 		}
@@ -452,10 +472,10 @@ func stamped(pass *analysis.Pass, fd *ast.FuncDecl, e ast.Expr, depth int) bool 
 	return false
 }
 
-// assignmentsOf collects every RHS assigned to obj inside fd (a tuple
+// assignmentsOf collects every RHS assigned to obj inside body (a tuple
 // assignment from one call contributes that call). A nil entry (an
 // unanalyzable assignment) makes the caller fail closed.
-func assignmentsOf(pass *analysis.Pass, fd *ast.FuncDecl, obj *types.Var) []ast.Expr {
+func assignmentsOf(pass *analysis.Pass, body *ast.BlockStmt, obj *types.Var) []ast.Expr {
 	var out []ast.Expr
 	bad := false
 	match := func(id ast.Expr) bool {
@@ -469,7 +489,7 @@ func assignmentsOf(pass *analysis.Pass, fd *ast.FuncDecl, obj *types.Var) []ast.
 		}
 		return o == obj
 	}
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.AssignStmt:
 			for i, l := range s.Lhs {

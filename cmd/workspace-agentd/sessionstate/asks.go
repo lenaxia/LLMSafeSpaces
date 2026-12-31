@@ -41,6 +41,7 @@ package sessionstate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -336,15 +337,29 @@ func (a *Authority) resurfaceRecoveredLocked(keep map[string]*abiv1.InputRequest
 }
 
 // recoveredAnswerPrompt is recoveredAnswerText behind its origin
-// envelope (cfg.AnswerEnvelope). The stamped text is what persists
+// envelope (StampRecoveredAnswer). The stamped text is what persists
 // (markAnswered) and what a re-drive re-sends verbatim — the ORIGINAL
 // queuedAt survives reseeds.
 func (a *Authority) recoveredAnswerPrompt(sid string, in *abiv1.InputRequest, ans *abiv1.AnswerInputAction) (string, error) {
-	text := recoveredAnswerText(in, ans)
+	return a.StampRecoveredAnswer(sid, in.GetId(), recoveredAnswerText(in, ans))
+}
+
+// ErrNoAnswerEnvelope refuses a recovered answer when no envelope seam is
+// wired: an unattributed "Continue from where you left off…" is exactly
+// the message tsk-outland-yoke-covers exists to prevent, so the answer is
+// refused (the card stays answerable) rather than sent bare.
+var ErrNoAnswerEnvelope = errors.New("sessionstate: no AnswerEnvelope wired — a recovered answer is never sent without its origin envelope")
+
+// StampRecoveredAnswer runs the configured AnswerEnvelope seam (origin
+// ask_answer, the ask id as eventId) over a recovered answer's resume
+// text. Exported so the production wiring (package main's
+// newStateAuthority) is testable end to end; a nil seam is
+// ErrNoAnswerEnvelope.
+func (a *Authority) StampRecoveredAnswer(sessionID, inputID, text string) (string, error) {
 	if a.cfg.AnswerEnvelope == nil {
-		return text, nil
+		return "", ErrNoAnswerEnvelope
 	}
-	return a.cfg.AnswerEnvelope(sid, in.GetId(), text)
+	return a.cfg.AnswerEnvelope(sessionID, inputID, text)
 }
 
 // recoveredAnswerText renders the resume prompt that carries a recovered

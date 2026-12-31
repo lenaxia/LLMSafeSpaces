@@ -156,3 +156,25 @@ func RequeueMarked(ctx context.Context, p PiAdapter, held []string) {
 	//lsp:prompt-passthrough the drained originals re-posted verbatim
 	_ = p.Requeue(ctx, "", "", "s", held)
 }
+
+// ClosureWriter is a package-level func literal: a sink inside it is a
+// prompt writer like any other (review r2 — the walk once visited only
+// FuncDecl bodies).
+var ClosureWriter = func(ctx context.Context, a Adapter) {
+	_, _ = a.Send(ctx, "", "", "s", "Continue", session.SendOpts{}) // want `the text passed to Adapter.Send carries no origin`
+}
+
+// ClosureStamped stamps inside its own literal scope: clean.
+var ClosureStamped = func(ctx context.Context, a Adapter) {
+	text, _ := agentmessage.Stamp("Continue", agentmessage.Envelope{Origin: "user", Component: "c"})
+	_, _ = a.Send(ctx, "", "", "s", text, session.SendOpts{})
+}
+
+// ClosureTable holds a writer in a composite-literal field.
+var ClosureTable = struct {
+	Fire func(ctx context.Context, a Adapter)
+}{
+	Fire: func(ctx context.Context, a Adapter) {
+		_, _ = a.SendAsync(ctx, "", "", "s", "Continue", session.SendOpts{}) // want `the text passed to Adapter.SendAsync carries no origin`
+	},
+}
