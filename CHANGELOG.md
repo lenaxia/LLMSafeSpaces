@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
+- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
+  run) no longer leaves the page on a spinner forever. It shows the cause
+  with Back and Retry. A failed node-runs load no longer reads as "No node
+  runs recorded.", and a refused cancel (409 once the run is already
+  terminal) is shown and refreshes the run's status.
+
 ### Changed
 
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
@@ -634,11 +640,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   badge, a project banner and a sidebar workspace indicator. The SprintBoard
   TLA+ model adds IC-BP1..3.
 
-- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
-  run) no longer leaves the page on a spinner forever. It shows the cause
-  with Back and Retry. A failed node-runs load no longer reads as "No node
-  runs recorded.", and a refused cancel (409 once the run is already
-  terminal) is shown and refreshes the run's status.
 - Metering: the billing export's partial-failure warning logged its error
   as a stray key (`INVALID_KEY_0` … `MISSING_VALUE`), so the failure cause
   and the retry counters were unreadable. It now logs `error=<cause>` with
