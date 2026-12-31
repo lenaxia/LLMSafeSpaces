@@ -693,6 +693,15 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// every bounded retry's wait lands as a live part frame on the
 	// session surface (the pi seam's mirror).
 	notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the busy branch's
+	// detached fire (and the pi boundary watcher's, and both idle
+	// branches) publishes its start/completion/failure typed onto the
+	// session surface through the same late-bound posture (the authority
+	// exists only from here on; compactSession's callers run long after).
+	// The ATOMIC seat (the #2515 review-r1 follow-up): the store is
+	// race-clean against the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a
 }
 

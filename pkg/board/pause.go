@@ -297,6 +297,9 @@ func (s *Service) inFlightUnder(ctx context.Context, predicate, id string) []inF
 // surface the informational note.
 func (s *Service) ReportResourcePressure(ctx context.Context, workspaceID string, sample PressureSample) error {
 	sample.At = time.Now().UTC()
+	if sample.MemSourceUnavailable {
+		pressureMemoryBlindSamples.Inc()
+	}
 	h := s.pressureHub()
 	h.mu.Lock()
 	h.samples[workspaceID] = sample
@@ -530,7 +533,7 @@ func (s *Service) decorateTaskPressure(t *Task, workspaceID string, ready bool) 
 		// the workspace is below the spawn-admission floor. The note
 		// carries the numbers (the same string the mint site logs).
 		note := sample.Summary()
-		if sample.SpawnDefer {
+		if sample.MemoryDeferred() {
 			if note != "" {
 				note += "; "
 			}

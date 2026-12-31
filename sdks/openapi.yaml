@@ -6545,6 +6545,36 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+    get:
+      tags: [workflows]
+      summary: List runs of an organization workflow (org admin, most recent 20)
+      operationId: listOrgWorkflowRuns
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Run list (fixed page size 20, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkflowRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /orgs/{id}/triggers:
     get:
       tags: [triggers]
@@ -6683,6 +6713,80 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/fires:
+    get:
+      tags: [triggers]
+      summary: List recent fires of an organization trigger (org admin, most recent 50)
+      operationId: listOrgTriggerFires
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Fire history (fixed page size 50, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fires]
+                properties:
+                  fires:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TriggerFire"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/rotate-secret:
+    post:
+      tags: [triggers]
+      summary: Rotate an organization webhook trigger's HMAC secret (org admin)
+      description: |
+        Generates a new secret and returns the plaintext exactly once
+        (`whsec_` + 64 hex chars). The previous secret stops validating
+        immediately. Webhook-source triggers only.
+      operationId: rotateOrgTriggerSecret
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: New secret (display once — never retrievable again)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhookSecret, webhookUrl]
+                properties:
+                  webhookSecret:
+                    type: string
+                    example: whsec_a1b2c3...
+                  webhookUrl:
+                    type: string
+                    example: /api/v1/hooks/0b6bd7e2-...
+        "400":
+          description: Trigger is not a webhook trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -14724,7 +14828,7 @@ components:
           description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27); or, for a backlog row the claim predicates exclude structurally (2026-12-28), "project_inactive", "project_paused", "epic_draft", "epic_paused", "epic_inactive", "cooldown" (the row's retry backoff), "slot_cooldown" (the project's throttle pause)
         waiting_detail:
           type: string
-          description: Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap — 8 live claims of cap 8 (counted across all the owner's workspaces)". Absent when waiting_on is absent.
+          description: 'Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap: 8 live claims of cap 8 (counted across all the owner''s workspaces)". Absent when waiting_on is absent.'
         waiting_reasons:
           type: array
           description: "Informational (design 0082 §4.8, S1) — EVERY gate that currently blocks a ready-shaped backlog row, structural and capacity together (waiting_on keeps its single first-match value unchanged). Codes: the structural waiting_on codes (all that match), project_slots (the project is at worker_slots), concurrency_limit (owner and/or instance cap — one entry each), worker_cap, memory_guard, backpressure. Capacity details name the holders, e.g. \"owner at 12/12: 091fa3f6 ×11, aacdc929 ×1 (…)\", \"project at 1/1: tsk-…\", \"workspace fleet 25/25: <project> ×N\". Absent when nothing blocks the row."
@@ -14896,6 +15000,14 @@ components:
           format: date-time
           nullable: true
           description: Cooldown gating claim candidacy — provider-throttle 429s and #1813 failure backoff (doubling per consecutive failure)
+        requeuedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "tsk-torrid-pulley-types: set while the row sits in backlog after a fail verdict (or RC2's closed-unmerged re-entry) re-queued it; dispatch picks such rows ahead of never-started backlog in the same project, FIFO by this key (an ordering key, not a priority field). Cleared by the next claim."
+        reviewRounds:
+          type: integer
+          description: "The story's fail-verdict review rounds; the round that reaches board.reviewRoundCap (default 5) fails the story for a human instead of re-queuing. rearm resets it."
         stage_entered_at:
           type: string
           format: date-time
@@ -15234,6 +15346,9 @@ components:
         recovering:
           type: boolean
           description: The memory guard's hysteresis band — available above the floor, below the release mark
+        memory_source_unavailable:
+          type: boolean
+          description: The reporter cannot read the workspace's memory (fail-loud state) — admission defers conservatively, never read as no pressure
         cpu:
           type: number
           description: CPU utilization fraction (0..1) from the latest sample

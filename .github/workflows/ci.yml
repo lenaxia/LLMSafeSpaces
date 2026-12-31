@@ -592,11 +592,11 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin) + the design 0082 S1 waiting_reasons §8.2.13 + incident-replay starvation pins
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin) + the 2026-12-30 fail-verdict requeue (tsk-torrid-pulley-types) + the design 0082 S1 waiting_reasons §8.2.13 + incident-replay starvation pins
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictBounce_|TestVerdictApprove_|TestVerdictRefusal_|TestPin_0082S1_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictRequeue_|TestVerdictApprove_|TestVerdictRefusal_|TestReviewerEventWait_|TestPin_0082S1_)' ./pkg/board/
 
       - name: The #2535 pool-deadlock pins (TestNudgePoolDeadlockSuite — ladder-nudge, quiet-wake and rc1 busy-belt double-acquire over a 1–3 conn board pool)
         # test-audit S2: the born-red #2535 suite was path-gated to
@@ -609,6 +609,15 @@ jobs:
 
       - name: Board REST foreign-id perimeter (PR #2644 authz finding — every /me board route answers a foreign project/epic/task id with the miss 404)
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationBoardForeignIDs404' ./api/internal/handlers/
+
+      - name: The ghost-row delete pins (tsk-lacy-henna-squeals — a harness not-found tombstones the row, never re-minted; an indeterminate answer leaves it)
+        # The #2411 executor-restoration pattern; a skip would still
+        # print ok, so the step demands both PASS lines.
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestIntegrationGhostDelete' ./api/internal/handlers/ | tee /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_TombstonesAndNeverReMints' /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_IndeterminateLeavesRow' /tmp/ghostdel.log
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
@@ -932,6 +941,27 @@ jobs:
       - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
+
+      # Audit S3: the IRSA empty-credential incident (0.44.77; fixes
+      # #2534 runtime reload, #2540 boot sweep, #2569 generation flip) on
+      # the REAL binary — the precedence that turned an empty key into a
+      # total outage ("type:key is checked before SigV4") lives inside the
+      # binary, invisible to fakes. Boot with an IRSA-backed bedrock
+      # provider against a fake SigV4 endpoint, push an
+      # env_secrets_changed batch, restart onto the same data dir, flip a
+      # V1 mis-latch; GET /api/credential must hold no empty key and a
+      # turn must authenticate after each. Reverting any one fix reddens
+      # it. 2.x-only (the credential routes): the grep turns a t.Skip red.
+      - name: "Run the IRSA credential-delivery leg (real opencode at the Dockerfile pin, fake SigV4 endpoint)"
+        if: env.PIN_IS_2X == 'true'
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestV2CredentialDelivery_' ./cmd/workspace-agentd/ | tee /tmp/irsa-leg.log
+          if ! grep -q -- "--- PASS: TestV2CredentialDelivery_IRSAReloadNoEmptyKey " /tmp/irsa-leg.log; then
+            echo "::error title=IRSA leg did not run::TestV2CredentialDelivery_IRSAReloadNoEmptyKey did not PASS (skipped or absent)"
+            exit 1
+          fi
+          echo "- TestV2CredentialDelivery_IRSAReloadNoEmptyKey: PASS" >> "$GITHUB_STEP_SUMMARY"
 
       # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
       # judged against what the REAL binary writes — the

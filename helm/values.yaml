@@ -2157,6 +2157,10 @@ board:
   # Attempts-cap N: the (N+1)th claim attempt escalates to pending_input
   # instead of granting (lease lapse → attempts++ → at-cap escalation).
   attemptsCap: 3
+  # Review-round cap (tsk-torrid-pulley-types): a fail verdict re-queues
+  # the story to backlog (no strike, no attempt); the fail verdict that
+  # reaches this many review rounds lands the story failed for a human.
+  reviewRoundCap: 5
   # Lease window in seconds (000050 seamless lease): wall-clock is the
   # DEATH detector, not the liveness detector — the reconciler renews on
   # observed assignee movement and runs the nudge ladder on quiet, so
