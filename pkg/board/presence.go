@@ -143,7 +143,7 @@ type PresenceChannelIn struct {
 	// HarnessGeneration identifies the supervised harness child run
 	// (opencode/pi) this publisher is attached to — opaque, new on every
 	// child respawn or container restart, UNCHANGED across a sidecar-only
-	// restart (migration 000074). Stamped on every session row this
+	// restart (migration 000076). Stamped on every session row this
 	// publication lands and on the channel row; the chain reconcile's
 	// same-generation leg (resume_reconcile.go) matches a row's
 	// generation to the channel's CURRENT one. Empty = an older publisher
