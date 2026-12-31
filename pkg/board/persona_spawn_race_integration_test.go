@@ -382,7 +382,7 @@ func (s *BoardSuite) TestPersonaSpawnRace_S6_VerdictChannelHoldsReviewersToken()
 	reviewerToken := *row.ClaimToken
 
 	// The spawned reviewer's surface: agent actor holding its claim
-	// token — the fail verdict applies (the bounce).
+	// token — the fail verdict applies (the requeue to backlog).
 	out, v, err := svc.RecordVerdict(ctx, s.agent("", reviewerToken), "", c.ShortID, board.VerdictInput{
 		Verdict:  board.VerdictFail,
 		Reviewer: "spawned-reviewer",
@@ -390,8 +390,9 @@ func (s *BoardSuite) TestPersonaSpawnRace_S6_VerdictChannelHoldsReviewersToken()
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied, "the reviewer's token-bearing verdict applies")
-	s.Equal(board.StageInProgress, out.Stage)
-	_ = out
+	s.Equal(board.StageBacklog, out.Stage)
+	_, err = svc.ClaimNext(ctx, "w-"+ws, ws) // the re-queued story's next claim
+	s.Require().NoError(err)
 
 	// Re-enter in_review for the guard's negative arms.
 	_, err = svc.MoveStage(ctx, s.agent("", row2Token(s, task)), "", c.ShortID, board.StageInReview, "", "")
@@ -412,7 +413,7 @@ func (s *BoardSuite) TestPersonaSpawnRace_S6_VerdictChannelHoldsReviewersToken()
 	s.Require().Error(err, "an agent-surface verdict without a token refuses (the claim-token fence — the real in-flight protection)")
 }
 
-// row2Token fetches the row's current claim token (the bounce's mint).
+// row2Token fetches the row's current claim token (the re-queued story's claim).
 func row2Token(s *BoardSuite, task *board.Task) string {
 	row := s.rawTask(task.ID)
 	s.Require().NotNil(row.ClaimToken)

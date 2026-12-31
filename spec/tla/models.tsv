@@ -20,12 +20,14 @@
 #                 Omitted = the MC_<Model> convention.
 #
 # Expected-violation configs (NEG_*.cfg) are NOT rows here: see spec/tla/negatives.tsv.
+# Per-config wall-clock budgets (default 600 s) are NOT a column here: see spec/tla/timeouts.tsv.
 #
 # model                     distinct  max_distinct  max_prunes  [module]
-MC_SprintBoard              1003727   1310000       1530000
+MC_SprintBoard              1051566   1370000       930000
+MC_SprintBoardRequeue       132934    173000        84000   SprintBoard
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
-MC_FailureAccounting        4156      5400        500
+MC_FailureAccounting        4704      6100        500
 MC_SessionTurnLifecycle     213824    280000        1000
 MC_TurnLifecycle            141689    185000        1000
 MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecycle
@@ -36,3 +38,4 @@ MC_WorkspaceLifecycle       2021      2700          100
 MC_SessionIndexReconcile    369044    480000        100
 MC_HarnessOffer            241       320           100
 MC_PresenceOrdinal         1934      2600          100
+MC_RequeueFairness          448       600           100

@@ -150,11 +150,29 @@ func activeEventWaitSQL(task, boundParam string) string {
 			  AND be.created_at > now() - make_interval(secs=>` + boundParam + `::float8)))`
 }
 
-// eventWaitActiveTx reports, inside a reaper's write transaction (after
-// verdictAnsweredTx locked the row), whether the row's event-wait is
-// active and what it waits on (the declared prose). A reaper that ends
-// such a claim because its session is gone ends it WITHOUT a strike.
+// eventWaitActiveTx reports, inside a reaper's write transaction, whether
+// the row's event-wait is active and what it waits on (the declared
+// prose). A reaper that ends such a claim because its session is gone
+// ends it WITHOUT a strike.
+//
+// It takes the task row lock itself, for every stage (verdictAnsweredTx
+// locks only in_review rows), and reads the wait in a SEPARATE statement
+// after the lock is held. Under READ COMMITTED each statement takes a
+// fresh snapshot, so a board_wait that commits while this transaction
+// waits for the lock is visible to the read — its wait_on write AND the
+// wait_declared row minted in the same transaction. One statement with
+// FOR UPDATE would re-check the locked row but evaluate the
+// board_events subquery against the pre-wait snapshot. The guarded
+// UPDATE that follows runs under the same lock, so the no-strike
+// decision and the write see one row state.
 func eventWaitActiveTx(ctx context.Context, tx pgx.Tx, taskID string, bound time.Duration) (bool, string, error) {
+	var locked int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE`, taskID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, "", nil
+		}
+		return false, "", err
+	}
 	var active bool
 	var reason string
 	err := tx.QueryRow(ctx, `SELECT `+activeEventWaitSQL("t", "$2")+`, COALESCE(t.wait_reason, '')

@@ -232,3 +232,37 @@ orchestrator then decided the design:
   (new), `spec/tla/NEG_ReviewerReapStrikesEventWaiter.cfg` (new),
   `spec/tla/models.tsv`, `spec/tla/negatives.tsv`, `spec/tla/README.md`
 - `CHANGELOG.md`, `design/0082_2026-12-29_board-admission-hierarchy.md`
+
+---
+
+## Revision (2026-12-31, second round): lock the wait read; merge #2730
+
+### Work Completed
+
+- **Review finding `eventwait-read-unlocked-in-progress`.**
+  - The bug: for an in_progress victim, `verdictAnsweredTx` takes no lock (its
+    SQL is guarded on `stage='in_review'`), and the wait read was a plain
+    SELECT. A `board_wait` committing between that read and the guarded
+    UPDATE was missed, and the strike was charged.
+  - `eventWaitActiveTx` now locks the task row (`SELECT 1 … FOR UPDATE`) for
+    every stage first, then reads the wait in a separate statement.
+  - Why separate: under READ COMMITTED that statement takes a fresh
+    snapshot, so it sees both the committed `wait_on` and its
+    `wait_declared` row. A single `FOR UPDATE` statement would evaluate the
+    `board_events` subquery against the pre-wait snapshot.
+- **Merged origin/main**, bringing in #2737 (per-config TLC budgets and
+  `-workers auto`) and #2730 (fail-verdict requeue). Conflict changes:
+  - `NEG_VerdictBounceGated` is removed upstream.
+  - `PhantomReap` carries the new `rounds` and `requeuedAt` variables.
+  - The new `MC_SprintBoardRequeue` and `NEG_RequeueNeverRepicked` configs
+    get both no-strike constants.
+
+### Tests Run
+
+- **Race window:** `TestPhantomReap_WaitCommittedInReadToWriteWindow_NoStrike`
+  holds a concurrent declaration (`wait_on` plus `wait_declared`) on the row,
+  starts the sweep, and commits mid-sweep. The release then costs no strike.
+  The test is red with the lock statement removed.
+- **TLC, lane flags** (`-coverage 1`, `-workers auto`):
+  - `MC_SprintBoard`: 1,051,566 distinct states, 558,575 pruned, 1,218 s.
+  - `MC_SprintBoardRequeue`: 132,934 distinct states, 53,068 pruned.

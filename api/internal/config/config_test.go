@@ -761,6 +761,7 @@ func TestConfig_Canary_EnabledWithoutClassesFailsClosed(t *testing.T) {
 // in Load's viper layer).
 func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_ATTEMPTSCAP", "5")
+	t.Setenv("LLMSAFESPACES_BOARD_REVIEWROUNDCAP", "7")
 	t.Setenv("LLMSAFESPACES_BOARD_LEASESECONDS", "42")
 	t.Setenv("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS", "43")
 	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "7")
@@ -788,6 +789,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	cfg := &Config{Board: struct {
 		Enabled                     bool `mapstructure:"enabled"`
 		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		ReviewRoundCap              int  `mapstructure:"reviewRoundCap"`
 		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
 		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`
@@ -826,7 +828,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600, NoAdvanceHeartbeatCap: 3}}
 	applyBoardEnvOverrides(cfg)
 
-	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.LeaseSeconds != 42 ||
+	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.ReviewRoundCap != 7 || cfg.Board.LeaseSeconds != 42 ||
 		cfg.Board.HeartbeatLapseSeconds != 43 ||
 		cfg.Board.NoAdvanceHeartbeatCap != 7 ||
 		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.QuietWakeSeconds != 600 || cfg.Board.DeadClaimGraceSeconds != 450 ||
@@ -880,6 +882,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 	cfg := &Config{Board: struct {
 		Enabled                     bool `mapstructure:"enabled"`
 		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		ReviewRoundCap              int  `mapstructure:"reviewRoundCap"`
 		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
 		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`

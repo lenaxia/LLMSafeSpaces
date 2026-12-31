@@ -230,3 +230,65 @@ func (s *BoardSuite) TestReviewerEventWait_GoneSession_ReleasedWithoutStrike() {
 	}
 	s.hasEventWith(a.ID, "reclaim", board.ReclaimReasonSessionLostWhileWaiting)
 }
+
+// THE RACE WINDOW (review finding eventwait-read-unlocked-in-progress): a
+// board_wait that commits between the reaper's no-strike read and its
+// guarded UPDATE must be seen. The declaration is held open in a
+// concurrent transaction that owns the task row (its wait_on write and its
+// wait_declared row, as declareWaitTx does), the sweep starts, and the
+// declaration commits while the sweep is in flight. The reaper's wait read
+// takes the row lock first, so it waits for the commit and then sees the
+// wait: released without a strike. With an unlocked read the reaper saw
+// "no wait", blocked only at the UPDATE, and charged the strike.
+func (s *BoardSuite) TestPhantomReap_WaitCommittedInReadToWriteWindow_NoStrike() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "phantom-race-waiter", nil, false)
+	s.svc = board.NewService(s.pool, s.cfg, board.WithWorkerSpawner(s.spawner.Spawn))
+	c := s.claimRegistered(ws)
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	s.deleteIndexedSession(ws, "sess-"+c.Task.ShortID)
+
+	decl, err := s.pool.Begin(ctx)
+	s.Require().NoError(err)
+	defer func() { _ = decl.Rollback(ctx) }()
+	_, err = decl.Exec(ctx, `UPDATE tasks SET wait_on='event', wait_reason='CI on PR 2579 (race)' WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+	_, err = decl.Exec(ctx, `
+		INSERT INTO board_events (id, project_id, item_kind, item_id, action, actor, payload)
+		VALUES (gen_random_uuid()::text, $1, 'task', $2, 'wait_declared', '{"kind":"user"}'::jsonb,
+		        '{"condition":{"text":"ci_green(2579)"}}'::jsonb)`, c.ProjectID, c.TaskID)
+	s.Require().NoError(err)
+
+	type out struct {
+		res board.SweepResult
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := s.phantomRecon(nil).Sweep(ctx)
+		done <- out{res, err}
+	}()
+	select {
+	case o := <-done:
+		s.FailNow("the sweep finished while the declaration held the row", "%+v", o)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	s.Require().NoError(decl.Commit(ctx))
+
+	var o out
+	select {
+	case o = <-done:
+	case <-time.After(30 * time.Second):
+		s.FailNow("the sweep never finished after the declaration committed")
+	}
+	s.Require().NoError(o.err)
+	require.Equal(s.T(), 1, o.res.PhantomReaps, "the gone session's claim is still released")
+	row := s.rawTask(c.TaskID)
+	s.Require().Nil(row.ClaimToken)
+	s.EqualValues(0, row.FailureCount, "the wait committed in the read-to-write window is honored: no strike")
+	s.hasEventWith(c.TaskID, "reclaim", board.ReclaimReasonSessionLostWhileWaiting)
+	s.hasEventWith(c.TaskID, "reclaim", "session lost while waiting on CI on PR 2579 (race)")
+}
