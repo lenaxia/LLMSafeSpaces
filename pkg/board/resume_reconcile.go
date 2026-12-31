@@ -59,7 +59,7 @@ import (
 //	             STILL the workspace's live channel generation (fresh
 //	             channel beat), where that generation started at or
 //	             before the claim mint (the child that hosted the claim
-//	             has not been restarted since — migration 000074), OR
+//	             has not been restarted since — migration 000076), OR
 //	           - membership in the workspace's LIVE session set
 //	             (SessionLiveSource — the pod's own process registry:
 //	             the wsstate ACTIVE set, admission + TTL + the
