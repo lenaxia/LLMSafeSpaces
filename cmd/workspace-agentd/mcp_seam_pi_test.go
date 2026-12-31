@@ -216,7 +216,10 @@ func TestMCPRenameSession_PiHarness_RoundTrip(t *testing.T) {
 // SessionSummary.Time reads (mcp_tools.go renders created with
 // time.UnixMilli). A seconds-scale emit misrenders as 1970 — the pins
 // redden on exactly that (review r1: pi-seam-time-unit-seconds).
-var pinKnownInstant = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+// Relative to now, whole seconds (RFC3339 round-trip): a fixed calendar
+// date aged past the 30-day bound below and turned the pin red on
+// 2026-12-31 with no code change.
+var pinKnownInstant = time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
 
 // piSeamPlantFileClock chtimes the persisted session file to the known
 // instant — the bridge lists mtime and the adapter's ListSessions
