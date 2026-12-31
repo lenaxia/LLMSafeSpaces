@@ -77,13 +77,16 @@ func (s *BoardSuite) TestVerdict_1832_FailBounceAttemptsUnchanged() {
 		}, "")
 	s.Require().NoError(err)
 	require.True(s.T(), v.Applied)
-	require.Equal(s.T(), board.StageInProgress, out.Stage)
+	require.Equal(s.T(), board.StageBacklog, out.Stage, "tsk-torrid-pulley-types: a fail verdict re-queues to backlog")
 
+	// The re-queued story's next claim: still attempts-neutral.
+	c2 := s.claimOrFail(ws)
+	require.Equal(s.T(), t.ID, c2.TaskID)
 	after := s.rawTask(t.ID)
 	require.Equal(s.T(), before.Attempts, after.Attempts,
-		"the amended #1832 semantics: a review bounce NEVER increments attempts — it is an iteration inside the verdict chain")
-	require.NotEmpty(s.T(), after.ClaimToken, "the bounce re-arms a fresh claim")
-	require.NotEqual(s.T(), c.ClaimToken, after.ClaimToken, "a NEW token, not the review-era one")
+		"the amended #1832 semantics: a review round NEVER increments attempts — it is an iteration inside the verdict chain")
+	require.NotNil(s.T(), after.ClaimToken, "the re-queued story's claim holds a fresh token")
+	require.NotEqual(s.T(), c.ClaimToken, *after.ClaimToken, "a NEW token, not the review-era one")
 
 	chain, err := s.svc.TaskVerdicts(ctx, s.owner(), "", c.ShortID)
 	s.Require().NoError(err)
