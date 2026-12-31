@@ -397,6 +397,151 @@ func (s *BoardSuite) TestAdopt_ExpiredClaimForceCleared() {
 	s.Equal(wsDest, c2.WorkspaceID)
 }
 
+// KILL-TEST adopt-8b (C2's expired arm, the full release —
+// tsk-solvent-hammer-upholds): the force-clear is the shared
+// claimReleaseSQL, not a three-column subset. A dead claim that carried
+// an event-wait, a persona provenance stamp, an armed nudge and an
+// attempts-increment flag leaves an unclaimed backlog row with every
+// claim-episode column NULL (the pre-fix write left the lease, the
+// wait, the persona and the nudge on the row) and stage_entered_at
+// stamped by the move.
+func (s *BoardSuite) TestAdopt_ExpiredClaimReleasesEveryClaimColumn() {
+	ctx := context.Background()
+	wsSource := s.seedWorkspace()
+	wsDest := s.seedWorkspace()
+	p := s.seedProject(wsSource, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	story := s.seedTask(e, "claimed-expired-dressed", nil, false)
+
+	c := s.claimWith(s.svc, wsSource)
+	s.Equal(story.ID, c.TaskID)
+	var attemptsBefore int
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT attempts FROM tasks WHERE id=$1`, story.ID).Scan(&attemptsBefore))
+
+	// Dress the dead claim with every episode column a release owns.
+	_, err := s.pool.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at=now()-interval '1 second',
+			wait_on='event', wait_reason='PR 1 merge',
+			claim_persona='reviewer', claim_incremented_attempts=true,
+			nudge_id='nudge-dead', nudged_at=now()-interval '1 minute', last_heartbeat_at=now()-interval '2 minutes',
+			busy_renews=2, no_advance_renews=1, implementer_session='ses-dead-implementer',
+			stage_entered_at=now()-interval '1 hour'
+		WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
+	s.deleteWorkspaceRow(wsSource)
+
+	_, err = s.svc.AdoptProject(ctx, s.owner(), p.ID, wsDest, "adopt-req-expired-dressed")
+	s.Require().NoError(err)
+
+	var (
+		stage                                              string
+		token, lease, assignee, implementer, persona       *string
+		waitOn, waitReason, nudgeID, nudgedAt, heartbeatAt *string
+		incremented                                        bool
+		busy, noAdvance, attempts                          int
+		enteredRecently                                    bool
+	)
+	s.Require().NoError(s.pool.QueryRow(ctx, `
+		SELECT stage, claim_token::text, lease_expires_at::text, assignee_session, implementer_session, claim_persona,
+			wait_on, wait_reason, nudge_id, nudged_at::text, last_heartbeat_at::text,
+			claim_incremented_attempts, busy_renews, no_advance_renews, attempts,
+			stage_entered_at > now()-interval '1 minute'
+		FROM tasks WHERE id=$1`, story.ID).Scan(&stage, &token, &lease, &assignee, &implementer, &persona,
+		&waitOn, &waitReason, &nudgeID, &nudgedAt, &heartbeatAt,
+		&incremented, &busy, &noAdvance, &attempts, &enteredRecently))
+	s.Equal(board.StageBacklog, stage)
+	s.Nil(token, "claim_token cleared")
+	s.Nil(lease, "lease_expires_at cleared — an unclaimed row carries no lease")
+	s.Nil(assignee, "assignee_session cleared")
+	s.Nil(implementer, "implementer_session cleared (backlog: no review affinity to keep)")
+	s.Nil(persona, "claim_persona cleared — every token-clearing write NULLs it")
+	s.Nil(waitOn, "wait_on cleared — an event-wait never survives onto an unclaimed row")
+	s.Nil(waitReason, "wait_reason cleared")
+	s.Nil(nudgeID, "nudge_id cleared")
+	s.Nil(nudgedAt, "nudged_at cleared")
+	s.Nil(heartbeatAt, "last_heartbeat_at cleared")
+	s.False(incremented, "claim_incremented_attempts reset")
+	s.Zero(busy)
+	s.Zero(noAdvance)
+	s.Equal(attemptsBefore, attempts, "attempts UNCHANGED — still no failure overlay")
+	s.True(enteredRecently, "stage_entered_at stamped by the move to backlog")
+	s.Equal(float64(1), s.adoptEventPayload()["cleared_claims"])
+}
+
+// KILL-TEST adopt-7b (C2, the reviewer arm — tsk-solvent-hammer-upholds):
+// design 0078 §C2 refuses ANY unexpired claim. An in_review row carrying
+// a live reviewer-persona claim refuses adoption (GuardClaimLive, the
+// row named) exactly as a live in_progress claim does — the pre-fix
+// guard only looked at in_progress and adopted straight past it.
+func (s *BoardSuite) TestAdopt_LiveReviewerClaimRefused() {
+	ctx := context.Background()
+	wsSource := s.seedWorkspace()
+	wsDest := s.seedWorkspace()
+	p := s.seedProject(wsSource, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	story := s.seedTask(e, "under-review-live", nil, false)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE tasks SET stage='in_review', stage_entered_at=now(),
+			claim_token=gen_random_uuid(), lease_expires_at=now()+interval '1 hour',
+			claim_persona='reviewer', assignee_session='ses-reviewer', implementer_session='ses-implementer'
+		WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
+	s.deleteWorkspaceRow(wsSource)
+
+	_, err = s.svc.AdoptProject(ctx, s.owner(), p.ID, wsDest, "")
+	s.Require().Error(err)
+	var ge *board.GuardError
+	require.ErrorAs(s.T(), err, &ge)
+	s.Equal(board.GuardClaimLive, ge.Code)
+	s.Contains(ge.Detail, story.ShortID, "the refusal names the live reviewer row by short id")
+
+	row := s.reloadTask(story.ID)
+	s.Equal(board.StageInReview, row.Stage)
+	s.NotEmpty(row.ClaimToken, "the refused adoption is a no-op: the reviewer claim is intact")
+	s.Equal(wsSource, s.projectTarget(p.ID))
+	s.Equal(0, s.countEvents("adopt_project"))
+}
+
+// KILL-TEST adopt-8c (C2's expired arm on in_review): a DEAD reviewer
+// claim clears in place — the row stays in_review UNCLAIMED (the
+// reconciler's unclaimed-in_review pass re-mints the reviewer) with the
+// implementer kept (the bounce's affinity input), and counts as cleared.
+func (s *BoardSuite) TestAdopt_ExpiredReviewerClaimClearedInPlace() {
+	ctx := context.Background()
+	wsSource := s.seedWorkspace()
+	wsDest := s.seedWorkspace()
+	p := s.seedProject(wsSource, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	story := s.seedTask(e, "under-review-dead", nil, false)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE tasks SET stage='in_review', stage_entered_at=now(),
+			claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second',
+			claim_persona='reviewer', assignee_session='ses-reviewer', implementer_session='ses-implementer',
+			nudge_id='nudge-dead', nudged_at=now()
+		WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
+	s.deleteWorkspaceRow(wsSource)
+
+	_, err = s.svc.AdoptProject(ctx, s.owner(), p.ID, wsDest, "")
+	s.Require().NoError(err)
+
+	var stage string
+	var token, lease, persona, assignee, implementer, nudgeID *string
+	s.Require().NoError(s.pool.QueryRow(ctx, `
+		SELECT stage, claim_token::text, lease_expires_at::text, claim_persona, assignee_session, implementer_session, nudge_id
+		FROM tasks WHERE id=$1`, story.ID).Scan(&stage, &token, &lease, &persona, &assignee, &implementer, &nudgeID))
+	s.Equal(board.StageInReview, stage, "a dead reviewer claim does not move the row")
+	s.Nil(token)
+	s.Nil(lease)
+	s.Nil(persona)
+	s.Nil(assignee)
+	s.Nil(nudgeID)
+	s.Require().NotNil(implementer, "implementer_session kept — the bounce's re-dispatch target")
+	s.Equal("ses-implementer", *implementer)
+	s.Equal(float64(1), s.adoptEventPayload()["cleared_claims"])
+}
+
 // KILL-TEST adopt-9 (pin 6, the interleaving arm): the existence check
 // and the rebind are SERIALIZED against the only concurrent
 // deleted_at writer. While the workspace row is locked (the same row

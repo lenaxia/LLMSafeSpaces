@@ -197,9 +197,7 @@ func (s *Service) salvageDeposeAtCap(ctx context.Context, tx pgx.Tx, projectID s
 	// cleared by their exits.
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-			claim_incremented_attempts=false, claim_persona=NULL,
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
+			`+claimReleaseSQL+`,
 			pending_origin=NULL, pending_input=false,
 			attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL,
 			cooldown_until=now()+make_interval(secs=>$2::float8),

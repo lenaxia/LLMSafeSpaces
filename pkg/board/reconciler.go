@@ -1363,11 +1363,8 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// converges by the wait's own exits, never by ours.
 			tag, err := tx.Exec(ctx, `
 				UPDATE tasks SET stage='failed', stage_entered_at=now(),
-					pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL,
-				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-				busy_renews=0, no_advance_renews=0,
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-					claim_incremented_attempts=false, claim_persona=NULL,
+					pending_origin='escalated', pending_input=false,
+					`+claimReleaseSQL+`,
 					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, v.id)
 			if err != nil {
@@ -1433,10 +1430,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var failuresAfter int32
 		err := tx.QueryRow(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-				claim_incremented_attempts=false, claim_persona=NULL,
-				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-				wait_on=NULL, wait_reason=NULL,
+				`+claimReleaseSQL+`,
 				last_attempt_failed=true,
 				`+failureEpisodeCountSQL+`, last_failure_at=now(),
 				`+failureEpisodeCooldownSQL("$2")+`
@@ -2108,8 +2102,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			// Config removed mid-flight: converge to today's unclaimed
 			// in_review shape (no accounting, no transition).
 			tag, err := tx.Exec(ctx, `
-				UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, claim_persona=NULL,
-					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL
+				UPDATE tasks SET `+claimEndSQL+`
 				WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()`, v.id)
 			if err != nil {
 				_ = tx.Rollback(ctx)
@@ -2196,8 +2189,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
-			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
-				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
+			UPDATE tasks SET `+claimReleaseKeepImplementerSQL+`,
 				`+answeredLastAttemptFailedSQL("$3")+`,
 				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
 				`+failureEpisodeCooldownSQL("$2")+`
@@ -2897,15 +2889,14 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				}
 				tag, err := tx.Exec(ctx, `
 					UPDATE tasks SET stage='done', stage_entered_at=now(),
-						claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
+						`+claimEndSQL+`,
 						failure_count=0, last_attempt_failed=false, last_failure_at=NULL,
 						-- a stage move resolves the flag with the move
 						-- (updateStageTx's rule): a drift_review-parked row
 						-- whose criteria were met while parked must not
 						-- land done still flagged (review round 2,
 						-- finding 4's sibling).
-						pending_input=false, pending_origin=NULL,
-						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL
+						pending_input=false, pending_origin=NULL
 					WHERE id=$1 AND stage='in_review' AND `+claimPredicate, claimArgs...)
 				if err != nil {
 					_ = tx.Rollback(ctx)
@@ -3578,10 +3569,7 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-			claim_incremented_attempts=false, claim_persona=NULL,
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-			wait_on=NULL, wait_reason=NULL,
+			`+claimReleaseSQL+`,
 			last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
 			cooldown_until=now()+make_interval(secs=>$2::float8)
 		WHERE id=$1 AND stage='in_progress' AND nudge_id=$3 AND NOT pending_input`,

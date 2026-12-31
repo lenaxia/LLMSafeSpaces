@@ -931,11 +931,14 @@ func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, dest
 		// named by short id); the claim's worker died with the source
 		// pod, but the lease has not lapsed — the reconciler's global
 		// lapse sweep or the caller's depose owns that window (bounded
-		// by the lease TTL).
+		// by the lease TTL). Both claimed stages count: an in_progress
+		// worker claim AND an in_review reviewer-persona claim (design
+		// 0078 §C2 refuses ANY unexpired claim).
 		liveRows, err := tx.Query(ctx, `
 			SELECT short_id FROM tasks
-			WHERE project_id=$1 AND stage='in_progress'
-			  AND claim_token IS NOT NULL AND lease_expires_at > now()`, p.ID)
+			WHERE project_id=$1 AND stage IN ('in_progress','in_review')
+			  AND claim_token IS NOT NULL AND lease_expires_at > now()
+			ORDER BY short_id`, p.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -960,10 +963,27 @@ func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, dest
 		// transaction: provably dead — the source pod is gone, the claim
 		// cannot renew. Clear without failure-marking: attempts are
 		// UNCHANGED, no failure event, no cooldown touched (the S5
-		// depose philosophy).
-		clearedCmd, err := tx.Exec(ctx, `
-			UPDATE tasks SET stage='backlog', claim_token=NULL, assignee_session=NULL
-			WHERE project_id=$1 AND stage='in_progress'
+		// depose philosophy). The clear is the full claim release
+		// (claim_release.go): a dead claim's lease, persona provenance,
+		// nudge ladder and typed wait never survive onto the row.
+		// in_progress rows return to backlog; in_review rows (a dead
+		// reviewer-persona claim) stay in_review UNCLAIMED with
+		// implementer_session kept — the reconciler's unclaimed-in_review
+		// pass re-mints the reviewer, the bounce keeps its target. A
+		// pending_input row is a human wait (its token is kept by design,
+		// 000050) — it carries through untouched; its exits are the
+		// manager moves.
+		clearedProgress, err := tx.Exec(ctx, `
+			UPDATE tasks SET stage='backlog', stage_entered_at=now(), `+claimReleaseSQL+`
+			WHERE project_id=$1 AND stage='in_progress' AND NOT pending_input
+			  AND claim_token IS NOT NULL
+			  AND (lease_expires_at IS NULL OR lease_expires_at <= now())`, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		clearedReview, err := tx.Exec(ctx, `
+			UPDATE tasks SET `+claimReleaseKeepImplementerSQL+`
+			WHERE project_id=$1 AND stage='in_review' AND NOT pending_input
 			  AND claim_token IS NOT NULL
 			  AND (lease_expires_at IS NULL OR lease_expires_at <= now())`, p.ID)
 		if err != nil {
@@ -981,7 +1001,7 @@ func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, dest
 			"id":                p.ID,
 			"from_workspace_id": sourceWS,
 			"to_workspace_id":   destWorkspaceID,
-			"cleared_claims":    clearedCmd.RowsAffected(),
+			"cleared_claims":    clearedProgress.RowsAffected() + clearedReview.RowsAffected(),
 		}, nil
 	})
 	if err != nil {

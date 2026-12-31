@@ -406,9 +406,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			// implementer's token+lease end here; identity retained),
 			// then the persona mint layers the reviewer-class claim on
 			// top — one transaction, claim-before-spawn.
-			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-				`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
-				 implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
+			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage, claimEndSQL,
+				`, implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
 			if err == nil {
 				var token string
 				token, err = s.personaClaimMintTx(ctx, tx, taskID, StageInReview, entryPersona.Label())
@@ -428,17 +427,16 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 				}
 			}
 		} else {
-			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-				`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
-				 implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
+			resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage, claimEndSQL,
+				`, implementer_session=assignee_session`+reset_overlay, evidenceURL, actor)
 		}
 
 	case from == StageInProgress && toStage == StageDone:
 		if err := s.doneGuard(cur, evidenceURL); err != nil {
 			return res, nudge{}, err
 		}
-		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
+		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage, claimEndSQL,
+			reset_overlay, evidenceURL, actor)
 		if err == nil {
 			// M1 (#2265): the terminal write ends this claim — the row's
 			// session identities become archive candidates (census at
@@ -547,8 +545,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if err := s.doneGuard(cur, evidenceURL); err != nil {
 			return res, nudge{}, err
 		}
-		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
-			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
+		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage, claimEndSQL,
+			reset_overlay, evidenceURL, actor)
 		if err == nil {
 			// M1: the review ENDED and the work ended — both sessions
 			// (the reviewer's assignee stamp + the captured implementer)
@@ -695,9 +693,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 					return res, nudge{}, err
 				}
 			}
-			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog,
-				`claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-				 claim_incremented_attempts=false, attempts=0, review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
+			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog, claimReleaseSQL,
+				`, attempts=0, review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
 		}
 
 	case (from == StageInProgress || from == StageInReview) && toStage == StageFailed:
@@ -715,10 +712,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		s.collectArchiveCandidates(&postNudge, cur, ArchiveReasonFailed)
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_input=false, pending_origin=NULL,
-				wait_on=NULL, wait_reason=NULL,
-				nudge_id=NULL, nudged_at=NULL,
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-				claim_incremented_attempts=false, claim_persona=NULL,
+				`+claimReleaseSQL+`,
 				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
 			WHERE id=$1 AND stage=$2`, taskID, from)
 		if err != nil {
@@ -939,14 +933,18 @@ func (s *Service) doneCascade(ctx context.Context, tx pgx.Tx, t *Task, evidenceU
 // transition clears the flag + nudge state (the flag ops above never
 // route through here — a stage move off a flagged row resolves the
 // flag with the move).
-func (s *Service) updateStageTx(ctx context.Context, tx pgx.Tx, taskID, from, toStage, extra, evidenceURL string, actor Actor) (string, error) {
+//
+// release is the claim-release fragment (claim_release.go) the move
+// ends its claim with — every caller is a claim-ending transition, and
+// the variant (identity retained vs cleared) is the caller's explicit
+// choice; extra (", col=…" or "") layers the site's own columns.
+func (s *Service) updateStageTx(ctx context.Context, tx pgx.Tx, taskID, from, toStage, release, extra, evidenceURL string, actor Actor) (string, error) {
 	// Typed wait: every STAGE transition is a worker-anchored advance
 	// (or the human exit) — the wait clears with the move (migration
 	// 000060's "any worker-anchored advance clears it"; the flag ops
-	// above never route through here).
-	extra += `, pending_origin=NULL, pending_input=false, wait_on=NULL, wait_reason=NULL, nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0`
+	// above never route through here) — release carries the clear.
 	tag, err := tx.Exec(ctx, `
-		UPDATE tasks SET stage=$2, stage_entered_at=now(), `+extra+`
+		UPDATE tasks SET stage=$2, stage_entered_at=now(), `+release+`, pending_origin=NULL, pending_input=false`+extra+`
 		WHERE id=$1 AND stage=$3`, taskID, toStage, from)
 	if err != nil {
 		return "", err
@@ -1453,9 +1451,7 @@ func (s *Service) ReportThrottle(ctx context.Context, actor Actor, taskID, short
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 				cooldown_until=now()+make_interval(secs=>$2::float8),
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-				claim_incremented_attempts=false, claim_persona=NULL,
-				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
+				`+claimReleaseSQL+`,
 				attempts = attempts - CASE WHEN claim_incremented_attempts THEN 1 ELSE 0 END
 			WHERE id=$1 AND stage='in_progress' AND claim_token=$3`,
 			t.ID, retryAfter.Seconds(), actor.ClaimToken)
