@@ -338,16 +338,55 @@ func (a *Adapter) DeleteSession(ctx context.Context, userID, workspaceID, sessio
 // streamingBehavior, so the default send always sets it from the
 // admission too (prompt during streaming without it is an error).
 func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	msg, _, err := a.SendForDelivery(ctx, userID, workspaceID, sessionID, text, opts)
+	return msg, err
+}
+
+// DeliveryDisposition is how pi took a prompt. The agentd admitter
+// reads it because only some dispositions make a message durable: pi
+// persists a user entry when the message is DELIVERED into a run, and
+// a queued message lives only in the child's memory until then.
+type DeliveryDisposition string
+
+const (
+	// DeliveryUnknown: no disposition was read (the command failed
+	// before pi answered).
+	DeliveryUnknown DeliveryDisposition = ""
+	// DeliveryStarted: a run started with the prompt, so pi persisted
+	// the user entry at the run start.
+	DeliveryStarted DeliveryDisposition = DeliveryDisposition(dispositionStarted)
+	// DeliveryQueued: pi holds the message in the child's in-memory
+	// queue. It is NOT durable: an abort's drain, a child exit or an
+	// idle reap can empty that queue before it is delivered.
+	DeliveryQueued DeliveryDisposition = DeliveryDisposition(dispositionQueued)
+	// DeliveryHandled: an extension or input handler consumed it; no
+	// user entry will ever exist.
+	DeliveryHandled DeliveryDisposition = DeliveryDisposition(dispositionHandled)
+	// DeliveryDeduped: the bridge's key ledger answered for a key it
+	// already forwarded to this child generation. It never reached pi
+	// on this call and proves nothing about persistence.
+	DeliveryDeduped DeliveryDisposition = "deduped"
+	// DeliveryDedupedStarted: a deduped answer whose original forward
+	// started a run, so pi persisted the user entry then. Durable.
+	DeliveryDedupedStarted DeliveryDisposition = DeliveryDisposition(dispositionDedupedStarted)
+)
+
+// SendForDelivery is Send plus the disposition pi answered with. The
+// settle wait is identical; the extra return lets a durable caller
+// (the agentd admitter) tell "persisted" from "held in pi's memory".
+// When the call fails AFTER pi accepted the prompt (the settle wait
+// expired), the disposition is still reported alongside the error.
+func (a *Adapter) SendForDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, DeliveryDisposition, error) {
 	if err := validateSessionID(sessionID); err != nil {
-		return nil, err
+		return nil, DeliveryUnknown, err
 	}
 	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, DeliveryUnknown, err
 	}
 	if opts.Model != nil {
 		if err := a.setSessionModel(ctx, c, opts.Model); err != nil {
-			return nil, err
+			return nil, DeliveryUnknown, err
 		}
 	}
 
@@ -355,8 +394,9 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 	// prompt to avoid missing a fast completion").
 	events, err := c.Events(ctx)
 	if err != nil {
-		return nil, err
+		return nil, DeliveryUnknown, err
 	}
+	disposition := DeliveryUnknown
 
 	// attempt performs ONE full request — the identical deliver + settle
 	// + authoritative-read sequence, re-issued verbatim on a retryable
@@ -371,7 +411,8 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 		if err != nil {
 			return nil, err
 		}
-		if resp == dispositionHandled {
+		disposition = DeliveryDisposition(resp)
+		if resp == dispositionHandled || resp == dispositionDeduped || resp == dispositionDedupedStarted {
 			// An extension/input handler consumed the prompt; no run
 			// starts ("If it is handled, no run started for this prompt,
 			// so don't wait for agent_settled", rpc.md). The handler's own
@@ -418,14 +459,16 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 		// steer/queue admissions keep their single-attempt semantics
 		// byte-identical: the 429 retry is the DEFAULT prompt's defense
 		// (a steer rides an in-flight run the retry loop must not re-issue).
-		return attempt()
+		msg, err := attempt()
+		return msg, disposition, err
 	}
 	// The provider-429 first line of defense: a retryable 429 waits its
 	// instructed interval (bounded backoff when none parses), emits the
 	// normalized notice part per retry, and re-issues THIS request; a
 	// quota 429 fails fast; exhaustion returns the structured failed
 	// turn (last verbatim + attempts-made) — never a silent empty turn.
-	return agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
+	msg, err := agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
+	return msg, disposition, err
 }
 
 // SendAsync delivers without waiting: the disposition response is the
@@ -461,52 +504,198 @@ func (a *Adapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID,
 
 // Abort preserves the platform's queued-input-survives contract
 // (adapter.go: non-destructive abort; queued input survives and runs
-// on the NEXT wake). pi's abort alone diverges: "abort continues
-// queued messages when they remain in the session" (rpc-commands.md),
-// which would run the queue immediately. The pi-documented dance
-// (its own Esc behavior) is clear_queue → abort → restore; the
-// adapter restores by re-queueing each drained message as a follow_up
-// — delivered only when the agent next runs, exactly the contract.
+// on the NEXT wake). pi's own Esc dance is clear_queue → abort →
+// restore; the adapter restores by re-queueing each drained message as
+// a follow_up, delivered when the agent next runs. pi 1.10 does not
+// continue queued messages after an aborted run
+// (AgentSession._startRun's `while (!this._agentRunAbortRequested)`),
+// so the restored queue waits for the next wake.
+//
+// Every drained message is restored, in order, exactly once
+// (tsk-level-seasoning-seizes):
+//   - a SECOND clear_queue after the abort collects any message that
+//     reached pi between the first drain and the abort's settle (an
+//     abort racing a send: the unconditional interrupt never takes
+//     the admission lock), so it is restored behind the older ones
+//     instead of being left out of the drain;
+//   - the restore (Requeue) runs on its own budget, retries each
+//     message against a freshly attached child (a pi child restart
+//     between the drain and the re-queue lands the message in the new
+//     child), and returns a *RequeueError naming every message it
+//     could not restore. It never only logs.
 func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
-	if err := validateSessionID(sessionID); err != nil {
-		return err
-	}
-	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
-	if err != nil {
-		return err
-	}
-	var drained []string
-	if data, qerr := call(ctx, c, cmdClearQueue()); qerr == nil {
-		q := piQueueData{}
-		if decodeInto(data, &q) == nil {
-			drained = append(drained, q.Steering...)
-			drained = append(drained, q.FollowUp...)
-		}
-	}
-	// clear_queue failure is tolerated: an abort must still stop the
-	// in-flight work (the queue re-queue below is then skipped — a
-	// queue pi keeps may still run, the documented pi-side divergence).
-	if _, aerr := call(ctx, c, cmdAbort()); aerr != nil {
-		if len(drained) > 0 {
-			// Abort failed after draining: restore the queue rather
-			// than dropping the user's input on a failed command.
-			a.requeue(ctx, c, drained)
-		}
-		return aerr
-	}
-	if agent.IsPauseAbort(ctx) {
+	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
+	if err == nil && agent.IsPauseAbort(ctx) {
 		// The pause-mode abort (design 0082 §4.7 MF-F): the worker is
 		// losing its seat, so the drained input must NOT run as a new
-		// turn. Nothing durable can hold it adapter-side; it is dropped,
-		// loudly (the board delivers the next turn itself).
-		if len(drained) > 0 {
-			a.logger.Warn("pi pause-mode abort: drained queue dropped (not re-queued)",
-				zap.String("session_id", sessionID), zap.Int("dropped", len(drained)))
+		// turn and is not re-queued here. It is not lost either: an
+		// owner message rides an agentd ledger row that stays held until
+		// pi persists it, and the pi bridge releases a drained key that
+		// nobody re-queued to that row's re-drive, which delivers it.
+		if len(held) > 0 {
+			a.logger.Warn("pi pause-mode abort: drained queue not re-queued (ledger-backed messages are re-delivered by their held rows)",
+				zap.String("session_id", sessionID), zap.Int("drained", len(held)))
 		}
 		return nil
 	}
-	a.requeue(ctx, c, drained)
+	if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return err
+}
+
+// AbortHold is the design 0082 MF-F pause-mode abort: the same drain →
+// abort → drain as Abort, but the drained messages are NOT re-queued
+// (a HALT delivered next would run them). They are returned in order
+// and the caller OWNS them: it must hand them back through Requeue
+// (with the RESUME delivery), and if it cannot hold them it must
+// Requeue them at once. Dropping them is never allowed (§4.7).
+//
+// If the abort itself fails, the run goes on, so there is nothing to
+// hold: the drained messages are restored here and the error returned
+// with no held messages.
+func (a *Adapter) AbortHold(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
+	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
+			return nil, errors.Join(err, rerr)
+		}
+		return nil, err
+	}
+	return held, nil
+}
+
+// abortAndDrain runs clear_queue → abort → clear_queue and returns the
+// drained messages in pi's order (steering before follow-up, each in
+// queue order; the first drain before the second). On an abort
+// failure it returns the first drain together with the error.
+func (a *Adapter) abortAndDrain(ctx context.Context, userID, workspaceID, sessionID string) ([]string, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	// A clear_queue failure is tolerated: the abort must still stop the
+	// in-flight work, and the second drain below collects whatever the
+	// first one could not.
+	held, qerr := a.drainQueue(ctx, c)
+	if qerr != nil {
+		a.logger.Warn("pi abort: clear_queue before abort failed; draining again after it",
+			zap.String("session", sessionID), zap.Error(qerr))
+	}
+	if _, aerr := call(ctx, c, cmdAbort()); aerr != nil {
+		return held, aerr
+	}
+	late, qerr := a.drainQueue(ctx, c)
+	if qerr != nil {
+		a.logger.Warn("pi abort: clear_queue after abort failed; a message queued during the abort stays in pi's queue",
+			zap.String("session", sessionID), zap.Error(qerr))
+	}
+	return append(held, late...), nil
+}
+
+// drainQueue is one clear_queue: pi empties both queues and returns
+// their texts. A success whose data cannot be decoded is an error:
+// pi has already emptied the queue, so the texts are gone and the
+// caller must know.
+func (a *Adapter) drainQueue(ctx context.Context, c SessionClient) ([]string, error) {
+	data, err := call(ctx, c, cmdClearQueue())
+	if err != nil {
+		return nil, err
+	}
+	q := piQueueData{}
+	if err := decodeInto(data, &q); err != nil {
+		a.logger.Error("pi abort: clear_queue emptied the queue but its response did not decode; the drained messages cannot be restored",
+			zap.Int("bytes", len(data)), zap.Error(err))
+		return nil, fmt.Errorf("pi clear_queue: undecodable drain: %w", err)
+	}
+	out := make([]string, 0, len(q.Steering)+len(q.FollowUp))
+	out = append(out, q.Steering...)
+	out = append(out, q.FollowUp...)
+	return out, nil
+}
+
+// RequeueError reports the drained messages a restore could not hand
+// back to pi. Pending is in order, starting at the first failure; the
+// messages before it were restored.
+type RequeueError struct {
+	Pending []string
+	Err     error
+}
+
+func (e *RequeueError) Error() string {
+	return fmt.Sprintf("pi requeue: %d drained message(s) not restored: %v", len(e.Pending), e.Err)
+}
+
+func (e *RequeueError) Unwrap() error { return e.Err }
+
+// Requeue tunables (vars for tests).
+var (
+	// requeueBudget bounds one whole restore. It is detached from the
+	// caller's context: an abort that used up the caller's deadline
+	// must not cancel the restore of what it drained.
+	requeueBudget = 30 * time.Second
+	// requeueAttempts bounds the tries per message.
+	requeueAttempts = 4
+	// requeueBackoff is the first retry delay; it doubles per retry.
+	requeueBackoff = 250 * time.Millisecond
+)
+
+// Requeue hands drained messages back to pi as follow_ups, in order.
+// Each message is retried against a freshly attached child, so a child
+// that restarted after the drain receives it. It stops at the first
+// message that cannot be restored, so order is never broken, and
+// returns a *RequeueError with that message and every later one.
+//
+// A follow_up whose response is lost may have been queued anyway, so a
+// retry can, rarely, queue a message twice. That is the chosen side:
+// a duplicate is visible and recoverable, a dropped message is not.
+func (a *Adapter) Requeue(ctx context.Context, userID, workspaceID, sessionID string, texts []string) error {
+	if len(texts) == 0 {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueBudget)
+	defer cancel()
+	for i, t := range texts {
+		if err := a.requeueOne(rctx, userID, workspaceID, sessionID, t); err != nil {
+			pending := append([]string(nil), texts[i:]...)
+			a.logger.Error("pi requeue: drained messages could not be restored",
+				zap.String("session", sessionID),
+				zap.Int("restored", i),
+				zap.Int("pending", len(pending)),
+				zap.Error(err))
+			return &RequeueError{Pending: pending, Err: err}
+		}
+	}
 	return nil
+}
+
+func (a *Adapter) requeueOne(ctx context.Context, userID, workspaceID, sessionID, text string) error {
+	backoff := requeueBackoff
+	var last error
+	for i := 0; i < requeueAttempts; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.Join(last, ctx.Err())
+			case <-time.After(backoff):
+			}
+			backoff *= 2
+		}
+		c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
+		if err != nil {
+			last = err
+			continue
+		}
+		if _, err := call(ctx, c, cmdFollowUp(text)); err != nil {
+			last = err
+			continue
+		}
+		return nil
+	}
+	return last
 }
 
 // Release stops the session's live child WITHOUT attaching or
@@ -521,14 +710,6 @@ func (a *Adapter) Release(ctx context.Context, userID, workspaceID, sessionID st
 		return err
 	}
 	return a.transport.Release(ctx, userID, workspaceID, sessionID)
-}
-
-func (a *Adapter) requeue(ctx context.Context, c SessionClient, texts []string) {
-	for _, t := range texts {
-		if _, err := call(ctx, c, cmdFollowUp(t)); err != nil {
-			a.logger.Warn("pi abort: requeue failed", zap.Error(err))
-		}
-	}
 }
 
 // deliver sends the text with the admission-mapped command and returns
@@ -564,6 +745,14 @@ func (a *Adapter) deliver(ctx context.Context, c SessionClient, text string, opt
 			return "", fmt.Errorf("pi %s: response carried no disposition", commandName(cmd))
 		}
 		return dispositionStarted, nil
+	}
+	if d.Deduped {
+		// The bridge's synthetic answer for a key it already forwarded
+		// (pi_bridge_dedupe.go): nothing reached pi on this call.
+		if d.Forwarded == dispositionStarted {
+			return dispositionDedupedStarted, nil
+		}
+		return dispositionDeduped, nil
 	}
 	return d.Disposition, nil
 }

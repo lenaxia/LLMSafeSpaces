@@ -126,4 +126,4 @@ None.
 - `frontend/src/hooks/useContractStream.ts`
 - `frontend/src/hooks/useContractStream.test.tsx`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-30_contract-stream-late-joiner-snapshot.md`
+- `worklogs/1594_2026-12-30_contract-stream-late-joiner-snapshot.md`
