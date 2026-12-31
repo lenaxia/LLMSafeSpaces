@@ -190,7 +190,7 @@ func (s *BoardSuite) TestResumeReconcile_SameGenerationLeg_DegradedShapesAreNoEv
 }
 
 // TestPresenceStore_HarnessGenerationColumns — the store's generation
-// writes (migration 000074): the generation lands on rows and channel; the
+// writes (migration 000076): the generation lands on rows and channel; the
 // channel's start instant is write time minus age and stays at the
 // EARLIEST rendering for one generation (later beats only drift later); a
 // new generation overwrites it; a publisher without the fields nulls both.
