@@ -30,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint probes for the parent and refuses a session the harness has lost.
   TLA+: new knob `ReapTombstones`, invariant `ReapedTombstoned` and
   `NEG_ReapWithoutTombstone` (357,732 distinct states).
+- **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
+  (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
+  `in_progress`, so an idle reviewer on an `in_review` claim could not say
+  it was waiting on `ci_green(<pr>)`. The stale-lease chain check reaped it
+  300 s after its claim clock (+1 strike), and each replacement reviewer hit
+  the same wall up to the attempts cap. A reviewer can now declare
+  `board_wait{waitOn:event}` on its `in_review` claim (token-checked; user
+  waits stay `in_progress`-only). While the wait is active, the persona
+  lease lapse is held in place and the chain check holds the claim. Past
+  `EventWaitMax` the claim is released (the owner question's exits would
+  move the story without a verdict). The reviewer's verdict clears the wait
+  whether it applies or is refused, so an answered reviewer is still
+  released without a strike. A reviewer without a wait is reaped as before.
+  `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
+  `NEG_ReviewerEventWaitReaped`.
 ### Added
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).

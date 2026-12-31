@@ -137,6 +137,11 @@ func boardCharterPrompt(c *board.Claim) string {
 			b.WriteString("A verdict response with applied=false means the transition was REFUSED — the task did NOT\n")
 			b.WriteString("move. Read its notice / verdict.nextStep and act on it (e.g. unmet criteria: flag the ones\n")
 			b.WriteString("you verified via setCriteriaMet with your claim token, then record the verdict again).\n")
+			// tsk-tonal-sitar-generates: a reviewer may event-wait on the
+			// PR's CI (the in_review claim is held while declared); the
+			// verdict clears the wait.
+			b.WriteString("Waiting on the PR's CI? Declare board_wait {waitOn: \"event\", condition: \"ci_green(<pr>)\"} with\n")
+			b.WriteString("your claim token and end the turn — your claim is held; recording your verdict clears the wait.\n")
 		}
 	} else {
 		b.WriteString("Work the task to completion: when the work is done, move the task to in_review with\n")
