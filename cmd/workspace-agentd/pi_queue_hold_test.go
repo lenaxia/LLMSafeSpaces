@@ -213,6 +213,40 @@ func TestPiBridgeDedupe_RedriveBetweenRestartAndRequeueDedupes(t *testing.T) {
 	require.Equal(t, 2, h.count("follow_up"), "every drained message re-queued exactly once")
 }
 
+// The restore re-admits the key and clears its drained mark in ONE
+// lock section. A re-drive landing the instant the restore releases
+// b.mu must see the key in the ledger and dedupe as "queued". A restore
+// split into remove-then-admit leaves the key in neither place at that
+// point, and the re-drive would be forwarded: a duplicate.
+func TestPiBridgeDedupe_RedriveAtRestoreUnlockDedupes(t *testing.T) {
+	h := &scriptedHandle{gen: 1, reply: map[string]string{
+		"prompt":      `{"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}`,
+		"follow_up":   `{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued"}}`,
+		"clear_queue": `{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":["status"]}}`,
+	}}
+	post := newScriptedBridge(t, h)
+	post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
+	post(`{"type":"clear_queue"}`)
+	h.mu.Lock()
+	h.gen = 2
+	h.mu.Unlock()
+
+	var atUnlock map[string]any
+	bridgeRestoreUnlockedHook = func(key string) {
+		require.Equal(t, "msg_ob_s", key)
+		atUnlock = post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
+	}
+	t.Cleanup(func() { bridgeRestoreUnlockedHook = nil })
+	post(`{"type":"follow_up","message":"status"}`)
+
+	require.NotNil(t, atUnlock, "the hook ran inside the restore")
+	require.True(t, deduped(atUnlock), "a re-drive at the restore's unlock dedupes")
+	d, _ := atUnlock["data"].(map[string]any)
+	require.Equal(t, "queued", d["forwarded"], "the row stays held: pi only queued the re-queued copy")
+	require.Equal(t, 1, h.count("prompt"), "no re-drive reached the child")
+	require.Equal(t, 1, h.count("follow_up"))
+}
+
 // After an abort the child is idle holding the re-queued messages (pi
 // does not run them until the next wake). The idle reap must not
 // release it: pi's queue is in memory, and releasing the child drops

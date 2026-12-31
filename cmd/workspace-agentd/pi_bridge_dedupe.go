@@ -302,6 +302,12 @@ const bridgeDrainedMax = 256
 // tests.
 var bridgeDrainedRestoreGrace = 30 * time.Second
 
+// bridgeRestoreUnlockedHook, when set, runs right after a keyless
+// re-queue restored a drained key and released b.mu: the point where a
+// restore split into two lock sections would leave the key in neither
+// the drained set nor the ledger. Test-only (nil in production).
+var bridgeRestoreUnlockedHook func(key string)
+
 // bridgeDrainedRetention bounds how long a reprompted entry is kept to
 // swallow a late re-queue.
 const bridgeDrainedRetention = 10 * time.Minute
@@ -443,12 +449,14 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 		}
 		b.mu.Lock()
 		d := b.drained[sessionID]
+		restored := ""
 		for i, dk := range d {
 			if dk.reprompted {
 				continue // kept only to swallow a late re-queue
 			}
 			if (key != "" && dk.key == key) || (key == "" && dk.text == bridgeMessageOf(cmd)) {
 				if key == "" {
+					restored = dk.key
 					l.admitText(dk.key, bridgeMessageOf(cmd))
 					l.setDisposition(dk.key, "queued") // re-queued: in pi's memory again, not persisted
 				}
@@ -460,6 +468,9 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 			delete(b.drained, sessionID)
 		}
 		b.mu.Unlock()
+		if restored != "" && bridgeRestoreUnlockedHook != nil {
+			bridgeRestoreUnlockedHook(restored)
+		}
 	}
 }
 
