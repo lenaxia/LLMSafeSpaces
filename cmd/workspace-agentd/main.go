@@ -680,6 +680,7 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 	// reset, authority reseed, and #1632 r1's episode re-arm) — wire it
 	// unconditionally; each consumer is nil-guarded.
 	proc.onChildStarted = func() {
+		presenceGeneration.childStarted(time.Now())
 		if sseTracker != nil {
 			sseTracker.onOpencodeGenerationStart()
 		}

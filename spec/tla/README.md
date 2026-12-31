@@ -301,6 +301,27 @@ the whole chain:
   `DeadLease`. The hold is pinned by the PG integration tests
   `TestResumeReconcile_ActiveEventWaitHoldsClaim` and
   `TestResumeReconcile_EventWaitDeadHolder`. Follow-up: split `sessGone` so
+  TLC can check the hold.
+  **Scope note (2026-12-29, #2717): the same-generation leg is NOT modeled
+  either.** Production also holds a claim whose session has a non-dead
+  presence row published under the harness generation (one run of the
+  supervised opencode/pi child) that is still the workspace's live channel
+  generation, when that generation started at or before the claim mint
+  (migration `000076`). This is how an idle agentd-spawned worker with no
+  declared wait survives: such workers are never in the wsstate ACTIVE set.
+  The model's `sessGone` already reads as "the process that hosted the claim
+  is gone". In production that is a generation change, which this leg treats
+  as no evidence, so the model's `Resume` reaps exactly the claims the leg
+  stops holding. The divergence is the interval while the generation is live
+  and the session idle. There, production holds and the model has no state
+  to express it. Unlike the event-wait hold there is no max-wait clock: the
+  hold lasts exactly as long as the evidence (the child keeps running and
+  the channel keeps beating), with the lease TTL and the quiet-wake ladder
+  owning the episode meanwhile. Pinned by the PG integration tests
+  `TestResumeReconcile_SameGenerationIdleWorkerHeld_RefreshKilledReaped`,
+  `TestResumeReconcile_SameGeneration_InGenerationReseedDoesNotVouch` and
+  `TestResumeReconcile_SameGenerationLeg_DegradedShapesAreNoEvidence`. The
+  same `sessGone` split would let TLC check it.
   TLC can check the hold. The hold's release by the wake's dead-subscriber
   verdict (`pkg/board/dead_subscriber.go`: a provable wake 404 or
   session-index miss clears `wait_on`, so the next sweep reaps) is unmodeled

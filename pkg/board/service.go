@@ -1935,8 +1935,16 @@ func (s *Service) GetTaskInWorkspace(ctx context.Context, workspaceID, taskID, s
 // that was already admitted, and refusing it would strand a reviewed
 // story with its implementer idle. Those re-claims are counted here
 // once minted, so the drive admits nothing new until the census drops
-// back below the cap; the census can briefly exceed the cap, never
-// grow past it through admission.
+// back below the cap.
+//
+// The cap is consult-then-mint and is NOT serialized per owner: the
+// drive's fleet lock is per WORKSPACE (claimOnce, engine.go), and
+// task_start consults the census before taking that lock. Two
+// admissions for one owner in different workspaces, or task_start
+// racing the drive, can both read the census below the cap and both
+// mint: a bounded transient overshoot (at most one per concurrent
+// admitter), the same window shape the fleet cap's note in engine.go
+// describes. The cap is a backpressure bound, never an exact ceiling.
 const claimCapCensusSQL = `
 	SELECT
 	  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
