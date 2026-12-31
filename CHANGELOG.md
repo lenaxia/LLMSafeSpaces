@@ -42,6 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A question form showed up read-only, and busy/streaming were dead on
+  a second tab or device** (tsk-senior-yacht-speeds). The API holds one
+  pod contract stream per workspace and only the first subscriber got
+  its snapshot. Anyone who joined after that got deltas first, and the
+  browser dropped and rejoined the same held stream forever, so its view
+  never seeded (in prod only 4 of 166 connections started with a
+  snapshot). Now a subscriber that joins a seeded stream makes the API
+  reconnect upstream. The new snapshot goes to every subscriber, and
+  joiners get no deltas until they have one. Joiners arriving together
+  share a single reconnect. The browser also backs off delta-first
+  reconnects (250ms doubling to 30s) and logs
+  `contract-stream.unseeded` after 5 tries.
+
 - **A claim waiting on CI could be struck as a phantom after its session
   was pruned** (tsk-thematic-cathedral-squeals). The worker-session
   retainer (cap 50 per workspace, 1h grace) could hard-delete the session
