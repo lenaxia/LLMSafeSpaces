@@ -100,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /workspaces/:id/sessions/orphaned/purge` (optional `sessionIds`)
   re-probes each row, then deletes it through the normal session delete. A
   session that answers alive is never listed as orphaned and never purged.
-  Migration `000075` adds `session_index.orphan_confirmations` and
+  Migration `000076` adds `session_index.orphan_confirmations` and
   `orphaned_at`. The TLA+ model gains the `ProbeKept` knob, the
   `NoLiveOrphaned` invariant, and the `NEG_OrphanWithoutProbe` counterexample
   regression; the state space is unchanged (369,044 distinct states, with S4).

@@ -61,7 +61,7 @@ the NEG trace and `OperatorPurge` ↔ code.
 
 ## Work completed
 
-### Schema (migration 000075)
+### Schema (migration 000076)
 `session_index.orphan_confirmations integer NOT NULL DEFAULT 0` and
 `orphaned_at timestamptz`. The down migration drops both; the next pass
 re-derives them.
@@ -175,7 +175,7 @@ Local runs:
 
 ## Notes for the merge
 - Rebased onto S4 (#2706, merged): the migration is renumbered to 000074
-  (S4 took 000073), then to 000075 (#2730's board_fail_requeue took 000074). `CountTopLevelSessions` carries both exclusions: S4's
+  (S4 took 000073), then to 000076 (#2730's board_fail_requeue took 000074, #2748's users_sessions_revoked_at took 000075). `CountTopLevelSessions` carries both exclusions: S4's
   tombstone `NOT EXISTS` and S5's `orphaned_at IS NULL`. The model carries
   S4's `TombNeverLive` and `DeleteEffectsFault` alongside S5's `ProbeKept`
   arm; the MC count is S4's 369,044 and S5 leaves it unchanged.
