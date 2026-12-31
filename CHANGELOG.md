@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     finishes" on a message queued behind a delivery in flight. The server
     already reported this (`blockedByInFlight`); the UI did not show it.
 
+- **The Security scan's Trivy job failed on every PR**: js-yaml 4.3.2 in
+  `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
+  4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
+
 - **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
   anti-entropy S5). A ghost is a session_index row whose session the harness
   no longer has. `HardDeleteSession` sent the agent-side delete first and
@@ -86,6 +90,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share a single reconnect. The browser also backs off delta-first
   reconnects (250ms doubling to 30s) and logs
   `contract-stream.unseeded` after 5 tries.
+
+- **Org admins can rotate an org trigger's webhook secret and read org fire
+  and run history** (tsk-crimson-border-scores, code dive 2026-12-31). The
+  handlers existed but had no route, so a leaked org webhook secret could only
+  be fixed by deleting and recreating the trigger. New routes, behind the
+  same auth and org-admin check as the other org trigger and workflow routes:
+  `GET /api/v1/orgs/{id}/triggers/{triggerId}/fires`,
+  `POST /api/v1/orgs/{id}/triggers/{triggerId}/rotate-secret` and
+  `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
+  `sdks/openapi.yaml`.
 
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
