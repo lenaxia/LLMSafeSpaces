@@ -168,10 +168,13 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
     expect(result.current.queuedMessages).toHaveLength(1);
     expect(result.current.queuedMessages[0]!.id).toBe("msg_1");
     expect(result.current.queuedMessages[0]!.status).toBe("error");
-    expect(result.current.queuedMessages[0]!.error).toContain("busy delivering");
+    expect(result.current.queuedMessages[0]!.notice).toContain("busy delivering");
   });
 
-  it("dismiss on 503 keeps the pill (the entry will still deliver)", async () => {
+  // A 503 is now only a store failure (a running delivery no longer
+  // blocks a dismissal): the outcome is unknown, so the pill stays with a
+  // notice — and is NOT relabelled as failed (tsk-windy-spectacle-speeds).
+  it("dismiss on 503 keeps the pill with a notice, not as failed", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
 
@@ -183,23 +186,89 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
 
     expect(messagesApi.deleteQueueMessage).toHaveBeenCalledWith("ws-1", "ses-1", "msg_test_1");
     expect(result.current.queuedMessages).toHaveLength(1);
-    expect(result.current.queuedMessages[0]!.error).toContain("busy delivering");
+    expect(result.current.queuedMessages[0]!.status).toBe("pending");
+    expect(result.current.queuedMessages[0]!.notice).toContain("busy delivering");
   });
 
-  // The pre-emptive-removal bug's most common trigger: dismissing a
-  // PENDING pill while its delivery is contended.
-  it("dismiss on 503 of a pending pill keeps it (markError surfaces the hint)", async () => {
+  it("dismiss 409 already_delivered removes the pill (it is in the conversation)", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
-
-    await act(async () => { await result.current.enqueue("pending-contended"); });
-
-    (messagesApi.deleteQueueMessage as ReturnType<typeof vi.fn>).mockRejectedValue(err503());
+    await act(async () => { await result.current.enqueue("late"); });
+    (messagesApi.deleteQueueMessage as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiClientError(409, { error: "Too late to dismiss", code: "already_delivered" }),
+    );
     await act(async () => { await result.current.dismiss("msg_test_1"); });
+    expect(result.current.queuedMessages).toHaveLength(0);
+  });
 
+  it("dismiss 502 agent_unconfirmed keeps the pill with a Stop suggestion through refreshes", async () => {
+    const { result } = render();
+    await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
+    await act(async () => { await result.current.enqueue("held by pi"); });
+    (messagesApi.deleteQueueMessage as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiClientError(502, { error: "the agent did not confirm", code: "agent_unconfirmed" }),
+    );
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [] });
+    await act(async () => { await result.current.dismiss("msg_test_1"); });
+    await act(async () => { await result.current.refreshQueue(); });
     expect(result.current.queuedMessages).toHaveLength(1);
-    expect(result.current.queuedMessages[0]!.status).toBe("error");
-    expect(result.current.queuedMessages[0]!.error).toContain("busy delivering");
+    expect(result.current.queuedMessages[0]!.suggestStop).toBe(true);
+    expect(result.current.queuedMessages[0]!.notice).toContain("did not confirm");
+  });
+
+  it("retry 409 session_stuck keeps the pill, says Stop first, never re-enqueues", async () => {
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ id: "srv_b", text: "B", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending", blockedByInFlight: true, lastError: "transient delivery failure: context deadline exceeded" }],
+    });
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]!.status).toBe("pending");
+    expect(result.current.queuedMessages[0]!.retryError).toContain("deadline exceeded");
+
+    (messagesApi.retryQueueMessage as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiClientError(409, { error: "The session is stuck. Stop the session first, then retry.", code: "session_stuck" }),
+    );
+    await act(async () => { await result.current.retry("srv_b"); });
+    expect(messagesApi.queueMessage).not.toHaveBeenCalled();
+    expect(result.current.queuedMessages[0]!.notice).toContain("Stop the session first");
+    expect(result.current.queuedMessages[0]!.suggestStop).toBe(true);
+  });
+
+  // Review r1: a benign notice must not pin a pill the server no longer
+  // lists (its message was delivered and the sent event was missed); a
+  // notice that needs the user does.
+  it("a benign retry notice does not keep a pill the server stopped listing", async () => {
+    const { result } = render();
+    await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
+    await act(async () => { await result.current.enqueue("behind"); });
+    (messagesApi.retryQueueMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ status: "queued", message: "Will retry as soon as the message ahead of it is delivered." });
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [] });
+    await act(async () => { await result.current.retry("msg_test_1"); });
+    await act(async () => { await result.current.refreshQueue(); });
+    expect(result.current.queuedMessages).toHaveLength(0);
+  });
+
+  it("carries the server's hold age so a long wait reads as stuck", async () => {
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ id: "srv_w", text: "W", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending", blockedByInFlight: true, inFlightForMs: 900000 }],
+    });
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]!.waitingForMs).toBe(900000);
+    const { queueDisplayState } = await import("./useMessageQueue");
+    expect(queueDisplayState(result.current.queuedMessages[0]!)).toBe("stuck");
+  });
+
+  it("retry 202 queued says it will retry after the message ahead", async () => {
+    const { result } = render();
+    await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
+    await act(async () => { await result.current.enqueue("behind"); });
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ id: "msg_test_1", text: "behind", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending", blockedByInFlight: true }],
+    });
+    (messagesApi.retryQueueMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ status: "queued", message: "Will retry as soon as the message ahead of it is delivered." });
+    await act(async () => { await result.current.retry("msg_test_1"); });
+    expect(result.current.queuedMessages[0]!.notice).toContain("Will retry");
   });
 
   // #1320 r1 missing-case 3: the reconcile safety net the network-error
@@ -227,7 +296,7 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
 
     expect(result.current.queuedMessages).toHaveLength(1);
     expect(result.current.queuedMessages[0]!.id).toBe("msg_test_1");
-    expect(result.current.queuedMessages[0]!.status).toBe("error");
+    expect(result.current.queuedMessages[0]!.notice).toContain("Could not confirm");
   });
 
   // #1320 r1 finding 1: the local re-enqueue fall-through must carry a
@@ -280,7 +349,7 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
     expect(call![4]).toBe("cmid-srv");
   });
 
-  it("dismiss on non-503 error keeps the pill as error-status (unknown outcome; safe beats tidy)", async () => {
+  it("dismiss on non-503 error keeps the pill with a notice (unknown outcome; safe beats tidy)", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
 
@@ -292,11 +361,12 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
 
     // r4: the old claim — remove locally, refresh reconciles — is FALSE
     // for delivering/verifying entries (the display contract excludes
-    // them from the re-add set): the pill must stay, error-marked so it
-    // survives refreshQueue, until the sent-event or a manual dismiss.
+    // them from the re-add set): the pill must stay, carried through
+    // refreshQueue by its notice, until the sent-event or a manual
+    // dismiss.
     expect(result.current.queuedMessages).toHaveLength(1);
-    expect(result.current.queuedMessages[0]!.status).toBe("error");
-    expect(result.current.queuedMessages[0]!.error).toContain("outcome unknown");
+    expect(result.current.queuedMessages[0]!.status).toBe("pending");
+    expect(result.current.queuedMessages[0]!.notice).toContain("Could not confirm");
   });
 
   it("retry re-enqueues message text", async () => {
@@ -367,8 +437,7 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
 
     expect(result.current.queuedMessages).toHaveLength(1);
     expect(result.current.queuedMessages[0]!.id).toBe("msg_a");
-    expect(result.current.queuedMessages[0]!.status).toBe("error");
-    expect(result.current.queuedMessages[0]!.error).toContain("delivery in progress");
+    expect(result.current.queuedMessages[0]!.notice).toContain("dismiss it again");
   });
 
   // r4 finding 1: error pills (e.g. a dismiss-503 hinted pill) were
@@ -394,10 +463,10 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
 
     expect(result.current.queuedMessages).toHaveLength(1);
     expect(result.current.queuedMessages[0]!.id).toBe("msg_hint");
-    expect(result.current.queuedMessages[0]!.error).toContain("delivery in progress");
+    expect(result.current.queuedMessages[0]!.notice).toContain("dismiss it again");
   });
 
-  it("clearAll on unknown-outcome deletes keeps the pills error-marked (safe beats tidy)", async () => {
+  it("clearAll on unknown-outcome deletes keeps the pills with a notice (safe beats tidy)", async () => {
     const { result } = render();
     await waitFor(() => expect(messagesApi.getQueue).toHaveBeenCalled());
 
@@ -408,8 +477,7 @@ describe("useMessageQueue (refresh-based reconciliation)", () => {
     await act(async () => { await result.current.clearAll(); });
 
     expect(result.current.queuedMessages).toHaveLength(1);
-    expect(result.current.queuedMessages[0]!.status).toBe("error");
-    expect(result.current.queuedMessages[0]!.error).toContain("outcome unknown");
+    expect(result.current.queuedMessages[0]!.notice).toContain("Could not confirm");
   });
 
   it("removeById removes a message by id regardless of status", async () => {

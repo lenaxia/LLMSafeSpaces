@@ -827,6 +827,9 @@ func piActionSurface() []abiv1.ActionType {
 		abiv1.ActionType_ACTION_TYPE_DELETE_SESSION,
 		abiv1.ActionType_ACTION_TYPE_RENAME_SESSION,
 		abiv1.ActionType_ACTION_TYPE_COMPACT,
+		// tsk-windy-spectacle-speeds: an authority-level verb (ledger
+		// rows) with a pi leg (RemoveQueued: pi's own queue).
+		abiv1.ActionType_ACTION_TYPE_DISMISS_DELIVERY,
 	}
 }
 
@@ -916,6 +919,55 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	default:
 		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
 	}
+}
+
+// RemoveQueued is the dismiss_delivery harness leg
+// (sessionstate.QueuedMessageRemover, tsk-windy-spectacle-speeds): it
+// takes the dismissed message out of pi's in-memory queue and
+// re-queues the others in order. A message no longer in the queue may
+// already have started a turn; the admission oracle says whether its
+// user entry exists.
+func (o piActor) RemoveQueued(ctx context.Context, sessionID, messageID, text string, since time.Time) (sessionstate.QueueRemoval, error) {
+	removed, err := o.seam.adapter.RemoveQueued(ctx, "", "", sessionID, func(q string) bool {
+		return piQueuedTextMatches(q, text)
+	})
+	if err != nil {
+		return sessionstate.QueueAbsent, err
+	}
+	if removed {
+		return sessionstate.QueueRemoved, nil
+	}
+	id, rerr := piResolveAdmittedEntry(ctx, o.seam.adapter, o.seam.deliveries, sessionID, messageID, withDiskNotice(text), since)
+	if rerr == nil && id == "" && withDiskNotice(text) != text {
+		id, rerr = piResolveAdmittedEntry(ctx, o.seam.adapter, o.seam.deliveries, sessionID, messageID, text, since)
+	}
+	if rerr != nil {
+		// Unverifiable: the message is not in pi's queue and agentd will
+		// not send it again, so it cannot run in the future either way.
+		if o.seam.log != nil {
+			o.seam.log.Warn("sessionstate: pi dismiss: transcript check failed after the queue removal",
+				zap.String("session", sessionID), zap.String("message", messageID), zap.Error(rerr))
+		}
+		return sessionstate.QueueAbsent, nil
+	}
+	if id != "" {
+		return sessionstate.QueueDelivered, nil
+	}
+	return sessionstate.QueueAbsent, nil
+}
+
+// piDiskNoticePrefix opens every disk notice withDiskNotice prepends.
+const piDiskNoticePrefix = "System notice: your workspace disk is at "
+
+// piQueuedTextMatches reports whether a text pi holds queued is the
+// ledger row's text: verbatim, or as the admitter sent it with a disk
+// notice in front (the notice depends on the disk at send time).
+func piQueuedTextMatches(queued, text string) bool {
+	if queued == text {
+		return true
+	}
+	notice, ok := strings.CutSuffix(queued, "\n\n"+text)
+	return ok && strings.HasPrefix(notice, piDiskNoticePrefix)
 }
 
 // errPiActionUnsupported renders the typed verdict for the frozen-union

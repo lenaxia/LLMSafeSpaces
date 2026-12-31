@@ -208,15 +208,17 @@ func TestOpencodeActionSurface_Declaration(t *testing.T) {
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusBadRequest})
 	_, actions := opencodeActionSurface(probeClient(), "pw")
 	// #1372 + #2145: the unconditional declaration grew from the pinned
-	// trio to trio + the four sessions verbs + compact (V1 summarize);
+	// trio to trio + the four sessions verbs + compact (V1 summarize) +
+	// dismiss_delivery (tsk-windy-spectacle-speeds, authority-level);
 	// the probed switchAgent rides on top.
-	require.Len(t, actions, 9)
+	require.Len(t, actions, 10)
+	assert.Contains(t, actions, abiv1.ActionType_ACTION_TYPE_DISMISS_DELIVERY)
 	assert.Contains(t, actions, abiv1.ActionType_ACTION_TYPE_COMPACT,
 		"#2145: compact is declared unconditionally — it rides the V1 summarize route, not the absent V2 endpoint")
 
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusNoContent})
 	_, actions = opencodeActionSurface(probeClient(), "pw")
-	require.Len(t, actions, 8, "the unconditional verbs survive absent V2 routes (compact included — #2145)")
+	require.Len(t, actions, 9, "the unconditional verbs survive absent V2 routes (compact included — #2145; dismiss_delivery — tsk-windy-spectacle-speeds)")
 	assert.Contains(t, actions, abiv1.ActionType_ACTION_TYPE_COMPACT)
 }
 

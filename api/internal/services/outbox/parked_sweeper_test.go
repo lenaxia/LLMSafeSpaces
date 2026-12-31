@@ -891,9 +891,10 @@ func TestParkGuard_FailedMasksAdmittedPlusOne(t *testing.T) {
 	assert.Equal(t, int32(1), delivered.Load())
 }
 
-// TestRetryContendedIsBusyNotMissing (review r3 finding 4): a contended
-// retry reports busy — never 404-shaped absence.
-func TestRetryContendedIsBusyNotMissing(t *testing.T) {
+// TestRetryContendedIsQueuedNotMissing (review r3 finding 4, amended by
+// tsk-windy-spectacle-speeds): a contended retry is never 404-shaped
+// absence; it is recorded and applied as soon as the lock frees.
+func TestRetryContendedIsQueuedNotMissing(t *testing.T) {
 	s, _ := newTestService(t)
 	seedParkedEntry(t, s, "ws-1", "ses-1", "e1", 5, "context deadline exceeded")
 
@@ -903,10 +904,17 @@ func TestRetryContendedIsBusyNotMissing(t *testing.T) {
 
 	token, ok := s.acquireLock(context.Background(), "ws-1", "ses-1")
 	require.True(t, ok)
-	defer s.releaseLock(context.Background(), "ws-1", "ses-1", token)
 
-	assert.Equal(t, RetryBusy, s.Retry(context.Background(), "ws-1", "ses-1", "e1"),
-		"contention is busy, not not-found")
+	assert.Equal(t, RetryQueued, s.Retry(context.Background(), "ws-1", "ses-1", "e1"),
+		"contention queues the retry, it is not not-found")
+	s.releaseLock(context.Background(), "ws-1", "ses-1", token)
+
+	delivered := ""
+	s.DeliverOnce(context.Background(), "ws-1", "ses-1", func(_ context.Context, _, _ string, e Entry) error {
+		delivered = e.ID
+		return nil
+	})
+	assert.Equal(t, "e1", delivered, "the queued retry re-armed the entry once the lock freed")
 }
 
 // TestRecoverVsSweepBootOverlap (review r5 finding 1, the REAL
@@ -1017,12 +1025,14 @@ func TestRecoverDefersWhenLockHeldPastBudget(t *testing.T) {
 	assert.Equal(t, 1, s.Recover(context.Background()), "next pass (lock free) requeues")
 }
 
-// TestDismissContendedIsBusyNotMissing (review r4 finding 1): a
-// contended dismiss reports busy — never a 404-shaped absence, and the
-// entry survives.
-func TestDismissContendedIsBusyNotMissing(t *testing.T) {
+// TestDismissContendedIsMarkedNotMissing (review r4 finding 1, amended
+// by tsk-windy-spectacle-speeds): a contended dismiss is never a
+// 404-shaped absence, and no longer a 503 the user must retry behind a
+// stuck delivery: the entry is marked dismissed, hidden from List, and
+// the next lock holder drops it without delivering it.
+func TestDismissContendedIsMarkedNotMissing(t *testing.T) {
 	s, _ := newTestService(t)
-	seedParkedEntry(t, s, "ws-1", "ses-1", "e1", 5, "context deadline exceeded")
+	seedQueueEntry(t, s, "ws-1", "ses-1", "e1", StatusPending)
 
 	oldEvery, oldBudget := sweepLockRetryEvery, sweepLockRetryBudget
 	sweepLockRetryEvery, sweepLockRetryBudget = time.Millisecond, 5*time.Millisecond
@@ -1030,11 +1040,21 @@ func TestDismissContendedIsBusyNotMissing(t *testing.T) {
 
 	token, ok := s.acquireLock(context.Background(), "ws-1", "ses-1")
 	require.True(t, ok)
-	defer s.releaseLock(context.Background(), "ws-1", "ses-1", token)
 
-	assert.Equal(t, DismissBusy, s.Dismiss(context.Background(), "ws-1", "ses-1", "e1"),
-		"contention is busy, not not-found")
-	require.Len(t, readQueueEntries(t, s, "ws-1", "ses-1"), 1, "nothing silently dropped")
+	assert.Equal(t, DismissMarked, s.Dismiss(context.Background(), "ws-1", "ses-1", "e1"),
+		"contention marks the entry, it is not not-found")
+	listed, err := s.List(context.Background(), "ws-1", "ses-1")
+	require.NoError(t, err)
+	assert.Empty(t, listed, "a dismissed entry is not listed")
+
+	s.releaseLock(context.Background(), "ws-1", "ses-1", token)
+	delivered := false
+	s.DeliverOnce(context.Background(), "ws-1", "ses-1", func(context.Context, string, string, Entry) error {
+		delivered = true
+		return nil
+	})
+	assert.False(t, delivered, "the lock holder drops a dismissed entry")
+	assert.Empty(t, readQueueEntries(t, s, "ws-1", "ses-1"), "purged once the lock frees")
 }
 
 // TestLoopLiveness_NamePinnedOnScrapeSurface (r1 finding 2): the API's

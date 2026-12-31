@@ -46,6 +46,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Queue: Dismiss and Retry on a stuck or "failed" queued message now work,
+  pi included** (tsk-windy-spectacle-speeds). Dismiss used to remove only the
+  platform outbox entry and answered 503 while a delivery held the session
+  (a stuck turn holds it for up to 10 minutes); a message already handed to
+  pi's own queue ran anyway when the turn ended. Retry answered 404 for the
+  entries the queue showed as failing, because those are pending entries with
+  a last error, and retry only took error entries.
+  - Dismiss marks the entry dismissed first (the delivery path drops a marked
+    entry instead of sending or restoring it), then removes it under a bounded
+    lock wait. It no longer waits out a running delivery.
+  - When the message may already be on the pod, the API calls the new
+    `dismiss_delivery` ABI action. agentd fails the entry's ledger rows,
+    refuses any later delivery of it, cancels its running admission, and on
+    pi takes the message out of pi's queue (`clear_queue`, then the other
+    messages are re-queued in order, exactly once). Answers: 204 removed,
+    409 `already_delivered` (the agent already started on it), 502
+    `agent_unconfirmed` (the agent did not answer; Stop the session), 202 when
+    an older agentd cannot withdraw a copy it holds. opencode keeps no queue
+    of its own; its store decides "already delivered".
+  - Retry re-arms pending entries too (attempts, backoff and error reset). A
+    retry behind another delivery is recorded and applied when the lock frees
+    (202); behind a delivery holding the session for 2 minutes or more it
+    answers 409 `session_stuck` ("Stop the session first"); for the entry
+    being delivered, 409 `delivering`.
+  - The queue UI labels entries by their real state: "Waiting behind a
+    running turn" (Dismiss), "Not sent yet — retrying automatically" (Retry
+    now, Dismiss), and "Failed to send" only for error entries (Retry,
+    Dismiss). A stuck-session answer offers Stop session. An action whose
+    outcome is unknown leaves a notice on the message instead of marking it
+    failed.
+
 - **A worker that had just answered its lease nudge was reaped as a stale
   lease, and its next stage write read "backlog→in_review is not
   enumerated"** (tsk-solvent-sunrise-verifies). After a workspace restart

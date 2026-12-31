@@ -64,6 +64,8 @@ func actVerb(m *abiv1.ActionRequest) (abiv1.ActionType, string, bool) {
 		return abiv1.ActionType_ACTION_TYPE_DELETE_SESSION, "action.delete_session", true
 	case *abiv1.ActionRequest_RenameSession:
 		return abiv1.ActionType_ACTION_TYPE_RENAME_SESSION, "action.rename_session", true
+	case *abiv1.ActionRequest_DismissDelivery:
+		return abiv1.ActionType_ACTION_TYPE_DISMISS_DELIVERY, "action.dismiss_delivery", true
 	default:
 		return abiv1.ActionType_ACTION_TYPE_UNSPECIFIED, "action.unknown", false
 	}
@@ -116,6 +118,12 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 	//     #1396 answer carve-out exists to keep open.
 	if m.GetAnswerQuestion() != nil {
 		return a.actAnswer(ctx, m)
+	}
+	// dismiss_delivery (tsk-windy-spectacle-speeds) takes the session
+	// lock only for a bounded wait: a dismissal must answer promptly
+	// while a stuck admission holds the lock.
+	if m.GetDismissDelivery() != nil {
+		return a.actDismissDelivery(ctx, m)
 	}
 	if ia := m.GetInterrupt(); ia != nil {
 		// Design 0081 §3A: the system stuck-input reason is agentd's own
@@ -359,6 +367,10 @@ func validateAction(m *abiv1.ActionRequest) error {
 	case *abiv1.ActionRequest_DeleteSession:
 		if m.GetSessionId() == "" {
 			return connect.NewError(connect.CodeInvalidArgument, errText("delete_session requires session_id"))
+		}
+	case *abiv1.ActionRequest_DismissDelivery:
+		if m.GetSessionId() == "" || a.DismissDelivery.GetEntryId() == "" {
+			return connect.NewError(connect.CodeInvalidArgument, errText("dismiss_delivery requires session_id and entry_id"))
 		}
 	case *abiv1.ActionRequest_RenameSession:
 		if m.GetSessionId() == "" {

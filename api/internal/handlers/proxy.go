@@ -175,6 +175,10 @@ type ProxyHandler struct {
 	// any background reader; #1732 added the first — keeping the flag
 	// lock-free beats threading it through every reader).
 	agentdTerminus atomic.Bool
+	// agentDismiss withdraws a dismissed queue entry on the pod (the
+	// dismiss_delivery Act verb, tsk-windy-spectacle-speeds); nil =
+	// the Act transport. Tests inject it.
+	agentDismiss func(ctx context.Context, workspaceID, sessionID, entryID string) (agentDismissOutcome, error)
 
 	// Usage billing sinks (SetUsageBilling; guarded by usageBillingMu).
 	usageBillingMu sync.Mutex

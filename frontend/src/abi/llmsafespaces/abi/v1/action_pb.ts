@@ -21,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file llmsafespaces/abi/v1/action.proto.
  */
 export const file_llmsafespaces_abi_v1_action: GenFile = /*@__PURE__*/
-  fileDesc("CiFsbG1zYWZlc3BhY2VzL2FiaS92MS9hY3Rpb24ucHJvdG8SFGxsbXNhZmVzcGFjZXMuYWJpLnYxIugECg1BY3Rpb25SZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSOgoJaW50ZXJydXB0GAIgASgLMiUubGxtc2FmZXNwYWNlcy5hYmkudjEuSW50ZXJydXB0QWN0aW9uSAASPwoMc3dpdGNoX21vZGVsGAMgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoTW9kZWxBY3Rpb25IABI/Cgxzd2l0Y2hfYWdlbnQYBCABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hBZ2VudEFjdGlvbkgAEkIKD2Fuc3dlcl9xdWVzdGlvbhgFIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkFuc3dlcklucHV0QWN0aW9uSAASNgoHY29tcGFjdBgGIAEoCzIjLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNvbXBhY3RBY3Rpb25IABJDCg5jcmVhdGVfc2Vzc2lvbhgHIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNyZWF0ZVNlc3Npb25BY3Rpb25IABIwCgRzZW5kGAggASgLMiAubGxtc2FmZXNwYWNlcy5hYmkudjEuU2VuZEFjdGlvbkgAEkMKDmRlbGV0ZV9zZXNzaW9uGAkgASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuRGVsZXRlU2Vzc2lvbkFjdGlvbkgAEkMKDnJlbmFtZV9zZXNzaW9uGAogASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuUmVuYW1lU2Vzc2lvbkFjdGlvbkgAQggKBmFjdGlvbiKcAQoPSW50ZXJydXB0QWN0aW9uEjUKBnJlYXNvbhgBIAEoDjIlLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkludGVycnVwdFJlYXNvbhIYCgtpZl90dXJuX3NlcRgCIAEoA0gAiAEBEhgKC2lmX3JldmlzaW9uGAMgASgESAGIAQFCDgoMX2lmX3R1cm5fc2VxQg4KDF9pZl9yZXZpc2lvbiJCChFTd2l0Y2hNb2RlbEFjdGlvbhItCgVtb2RlbBgBIAEoCzIeLmxsbXNhZmVzcGFjZXMuYWJpLnYxLk1vZGVsUmVmIiUKEVN3aXRjaEFnZW50QWN0aW9uEhAKCGFnZW50X2lkGAEgASgJIqMBChFBbnN3ZXJJbnB1dEFjdGlvbhIQCghpbnB1dF9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJEhgKC2N1c3RvbV90ZXh0GAMgASgJSACIAQESEgoFcmVwbHkYBCABKAlIAYgBARIUCgdtZXNzYWdlGAUgASgJSAKIAQFCDgoMX2N1c3RvbV90ZXh0QggKBl9yZXBseUIKCghfbWVzc2FnZSIPCg1Db21wYWN0QWN0aW9uIiQKE0NyZWF0ZVNlc3Npb25BY3Rpb24SDQoFdGl0bGUYASABKAkiSQoKU2VuZEFjdGlvbhIMCgR0ZXh0GAEgASgJEi0KBW1vZGVsGAIgASgLMh4ubGxtc2FmZXNwYWNlcy5hYmkudjEuTW9kZWxSZWYiFQoTRGVsZXRlU2Vzc2lvbkFjdGlvbiIkChNSZW5hbWVTZXNzaW9uQWN0aW9uEg0KBXRpdGxlGAEgASgJIo8FCgxBY3Rpb25SZXN1bHQSEgoKc2Vzc2lvbl9pZBgBIAEoCRI6CglpbnRlcnJ1cHQYAiABKAsyJS5sbG1zYWZlc3BhY2VzLmFiaS52MS5JbnRlcnJ1cHRSZXN1bHRIABI/Cgxzd2l0Y2hfbW9kZWwYAyABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hNb2RlbFJlc3VsdEgAEj8KDHN3aXRjaF9hZ2VudBgEIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlN3aXRjaEFnZW50UmVzdWx0SAASQgoPYW5zd2VyX3F1ZXN0aW9uGAUgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuQW5zd2VySW5wdXRSZXN1bHRIABI2Cgdjb21wYWN0GAYgASgLMiMubGxtc2FmZXNwYWNlcy5hYmkudjEuQ29tcGFjdFJlc3VsdEgAEkMKDmNyZWF0ZV9zZXNzaW9uGAggASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuQ3JlYXRlU2Vzc2lvblJlc3VsdEgAEjAKBHNlbmQYCSABKAsyIC5sbG1zYWZlc3BhY2VzLmFiaS52MS5TZW5kUmVzdWx0SAASQwoOZGVsZXRlX3Nlc3Npb24YCiABKAsyKS5sbG1zYWZlc3BhY2VzLmFiaS52MS5EZWxldGVTZXNzaW9uUmVzdWx0SAASQwoOcmVuYW1lX3Nlc3Npb24YCyABKAsyKS5sbG1zYWZlc3BhY2VzLmFiaS52MS5SZW5hbWVTZXNzaW9uUmVzdWx0SAASFwoKZWZmZWN0X3NlcRgHIAEoBEgBiAEBQggKBnJlc3VsdEINCgtfZWZmZWN0X3NlcSIRCg9JbnRlcnJ1cHRSZXN1bHQiQgoRU3dpdGNoTW9kZWxSZXN1bHQSLQoFbW9kZWwYASABKAsyHi5sbG1zYWZlc3BhY2VzLmFiaS52MS5Nb2RlbFJlZiIlChFTd2l0Y2hBZ2VudFJlc3VsdBIQCghhZ2VudF9pZBgBIAEoCSIlChFBbnN3ZXJJbnB1dFJlc3VsdBIQCghpbnB1dF9pZBgBIAEoCSIPCg1Db21wYWN0UmVzdWx0IkUKE0NyZWF0ZVNlc3Npb25SZXN1bHQSLgoHc2Vzc2lvbhgBIAEoCzIdLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlNlc3Npb24iPAoKU2VuZFJlc3VsdBIuCgdtZXNzYWdlGAEgASgLMh0ubGxtc2FmZXNwYWNlcy5hYmkudjEuTWVzc2FnZSIVChNEZWxldGVTZXNzaW9uUmVzdWx0IhUKE1JlbmFtZVNlc3Npb25SZXN1bHQquAEKD0ludGVycnVwdFJlYXNvbhIgChxJTlRFUlJVUFRfUkVBU09OX1VOU1BFQ0lGSUVEEAASGQoVSU5URVJSVVBUX1JFQVNPTl9VU0VSEAESJwojSU5URVJSVVBUX1JFQVNPTl9TWVNURU1fU1RVQ0tfSU5QVVQQAhIjCh9JTlRFUlJVUFRfUkVBU09OX1NZU1RFTV9SRVNUQVJUEAMSGgoWSU5URVJSVVBUX1JFQVNPTl9BRE1JThAEQjFaL2dpdGh1Yi5jb20vbGVuYXhpYS9sbG1zYWZlc3BhY2VzL3BrZy9hYmkvdjE7YWJpYgZwcm90bzM", [file_llmsafespaces_abi_v1_contract]);
+  fileDesc("CiFsbG1zYWZlc3BhY2VzL2FiaS92MS9hY3Rpb24ucHJvdG8SFGxsbXNhZmVzcGFjZXMuYWJpLnYxIrEFCg1BY3Rpb25SZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSOgoJaW50ZXJydXB0GAIgASgLMiUubGxtc2FmZXNwYWNlcy5hYmkudjEuSW50ZXJydXB0QWN0aW9uSAASPwoMc3dpdGNoX21vZGVsGAMgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoTW9kZWxBY3Rpb25IABI/Cgxzd2l0Y2hfYWdlbnQYBCABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Td2l0Y2hBZ2VudEFjdGlvbkgAEkIKD2Fuc3dlcl9xdWVzdGlvbhgFIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkFuc3dlcklucHV0QWN0aW9uSAASNgoHY29tcGFjdBgGIAEoCzIjLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNvbXBhY3RBY3Rpb25IABJDCg5jcmVhdGVfc2Vzc2lvbhgHIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkNyZWF0ZVNlc3Npb25BY3Rpb25IABIwCgRzZW5kGAggASgLMiAubGxtc2FmZXNwYWNlcy5hYmkudjEuU2VuZEFjdGlvbkgAEkMKDmRlbGV0ZV9zZXNzaW9uGAkgASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuRGVsZXRlU2Vzc2lvbkFjdGlvbkgAEkMKDnJlbmFtZV9zZXNzaW9uGAogASgLMikubGxtc2FmZXNwYWNlcy5hYmkudjEuUmVuYW1lU2Vzc2lvbkFjdGlvbkgAEkcKEGRpc21pc3NfZGVsaXZlcnkYCyABKAsyKy5sbG1zYWZlc3BhY2VzLmFiaS52MS5EaXNtaXNzRGVsaXZlcnlBY3Rpb25IAEIICgZhY3Rpb24inAEKD0ludGVycnVwdEFjdGlvbhI1CgZyZWFzb24YASABKA4yJS5sbG1zYWZlc3BhY2VzLmFiaS52MS5JbnRlcnJ1cHRSZWFzb24SGAoLaWZfdHVybl9zZXEYAiABKANIAIgBARIYCgtpZl9yZXZpc2lvbhgDIAEoBEgBiAEBQg4KDF9pZl90dXJuX3NlcUIOCgxfaWZfcmV2aXNpb24iQgoRU3dpdGNoTW9kZWxBY3Rpb24SLQoFbW9kZWwYASABKAsyHi5sbG1zYWZlc3BhY2VzLmFiaS52MS5Nb2RlbFJlZiIlChFTd2l0Y2hBZ2VudEFjdGlvbhIQCghhZ2VudF9pZBgBIAEoCSKjAQoRQW5zd2VySW5wdXRBY3Rpb24SEAoIaW5wdXRfaWQYASABKAkSEgoKb3B0aW9uX2lkcxgCIAMoCRIYCgtjdXN0b21fdGV4dBgDIAEoCUgAiAEBEhIKBXJlcGx5GAQgASgJSAGIAQESFAoHbWVzc2FnZRgFIAEoCUgCiAEBQg4KDF9jdXN0b21fdGV4dEIICgZfcmVwbHlCCgoIX21lc3NhZ2UiDwoNQ29tcGFjdEFjdGlvbiIkChNDcmVhdGVTZXNzaW9uQWN0aW9uEg0KBXRpdGxlGAEgASgJIkkKClNlbmRBY3Rpb24SDAoEdGV4dBgBIAEoCRItCgVtb2RlbBgCIAEoCzIeLmxsbXNhZmVzcGFjZXMuYWJpLnYxLk1vZGVsUmVmIhUKE0RlbGV0ZVNlc3Npb25BY3Rpb24iJAoTUmVuYW1lU2Vzc2lvbkFjdGlvbhINCgV0aXRsZRgBIAEoCSIpChVEaXNtaXNzRGVsaXZlcnlBY3Rpb24SEAoIZW50cnlfaWQYASABKAki2AUKDEFjdGlvblJlc3VsdBISCgpzZXNzaW9uX2lkGAEgASgJEjoKCWludGVycnVwdBgCIAEoCzIlLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkludGVycnVwdFJlc3VsdEgAEj8KDHN3aXRjaF9tb2RlbBgDIAEoCzInLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlN3aXRjaE1vZGVsUmVzdWx0SAASPwoMc3dpdGNoX2FnZW50GAQgASgLMicubGxtc2FmZXNwYWNlcy5hYmkudjEuU3dpdGNoQWdlbnRSZXN1bHRIABJCCg9hbnN3ZXJfcXVlc3Rpb24YBSABKAsyJy5sbG1zYWZlc3BhY2VzLmFiaS52MS5BbnN3ZXJJbnB1dFJlc3VsdEgAEjYKB2NvbXBhY3QYBiABKAsyIy5sbG1zYWZlc3BhY2VzLmFiaS52MS5Db21wYWN0UmVzdWx0SAASQwoOY3JlYXRlX3Nlc3Npb24YCCABKAsyKS5sbG1zYWZlc3BhY2VzLmFiaS52MS5DcmVhdGVTZXNzaW9uUmVzdWx0SAASMAoEc2VuZBgJIAEoCzIgLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlNlbmRSZXN1bHRIABJDCg5kZWxldGVfc2Vzc2lvbhgKIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLkRlbGV0ZVNlc3Npb25SZXN1bHRIABJDCg5yZW5hbWVfc2Vzc2lvbhgLIAEoCzIpLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlJlbmFtZVNlc3Npb25SZXN1bHRIABJHChBkaXNtaXNzX2RlbGl2ZXJ5GAwgASgLMisubGxtc2FmZXNwYWNlcy5hYmkudjEuRGlzbWlzc0RlbGl2ZXJ5UmVzdWx0SAASFwoKZWZmZWN0X3NlcRgHIAEoBEgBiAEBQggKBnJlc3VsdEINCgtfZWZmZWN0X3NlcSIRCg9JbnRlcnJ1cHRSZXN1bHQiQgoRU3dpdGNoTW9kZWxSZXN1bHQSLQoFbW9kZWwYASABKAsyHi5sbG1zYWZlc3BhY2VzLmFiaS52MS5Nb2RlbFJlZiIlChFTd2l0Y2hBZ2VudFJlc3VsdBIQCghhZ2VudF9pZBgBIAEoCSIlChFBbnN3ZXJJbnB1dFJlc3VsdBIQCghpbnB1dF9pZBgBIAEoCSIPCg1Db21wYWN0UmVzdWx0IkUKE0NyZWF0ZVNlc3Npb25SZXN1bHQSLgoHc2Vzc2lvbhgBIAEoCzIdLmxsbXNhZmVzcGFjZXMuYWJpLnYxLlNlc3Npb24iPAoKU2VuZFJlc3VsdBIuCgdtZXNzYWdlGAEgASgLMh0ubGxtc2FmZXNwYWNlcy5hYmkudjEuTWVzc2FnZSIVChNEZWxldGVTZXNzaW9uUmVzdWx0IhUKE1JlbmFtZVNlc3Npb25SZXN1bHQicgoVRGlzbWlzc0RlbGl2ZXJ5UmVzdWx0EjUKB291dGNvbWUYASABKA4yJC5sbG1zYWZlc3BhY2VzLmFiaS52MS5EaXNtaXNzT3V0Y29tZRIiChpyZW1vdmVkX2Zyb21faGFybmVzc19xdWV1ZRgCIAEoCCq4AQoPSW50ZXJydXB0UmVhc29uEiAKHElOVEVSUlVQVF9SRUFTT05fVU5TUEVDSUZJRUQQABIZChVJTlRFUlJVUFRfUkVBU09OX1VTRVIQARInCiNJTlRFUlJVUFRfUkVBU09OX1NZU1RFTV9TVFVDS19JTlBVVBACEiMKH0lOVEVSUlVQVF9SRUFTT05fU1lTVEVNX1JFU1RBUlQQAxIaChZJTlRFUlJVUFRfUkVBU09OX0FETUlOEAQqlAEKDkRpc21pc3NPdXRjb21lEh8KG0RJU01JU1NfT1VUQ09NRV9VTlNQRUNJRklFRBAAEhsKF0RJU01JU1NfT1VUQ09NRV9SRU1PVkVEEAESHQoZRElTTUlTU19PVVRDT01FX05PVF9GT1VORBACEiUKIURJU01JU1NfT1VUQ09NRV9BTFJFQURZX0RFTElWRVJFRBADQjFaL2dpdGh1Yi5jb20vbGVuYXhpYS9sbG1zYWZlc3BhY2VzL3BrZy9hYmkvdjE7YWJpYgZwcm90bzM", [file_llmsafespaces_abi_v1_contract]);
 
 /**
  * @generated from message llmsafespaces.abi.v1.ActionRequest
@@ -89,6 +89,12 @@ export type ActionRequest = Message<"llmsafespaces.abi.v1.ActionRequest"> & {
      */
     value: RenameSessionAction;
     case: "renameSession";
+  } | {
+    /**
+     * @generated from field: llmsafespaces.abi.v1.DismissDeliveryAction dismiss_delivery = 11;
+     */
+    value: DismissDeliveryAction;
+    case: "dismissDelivery";
   } | { case: undefined; value?: undefined };
 };
 
@@ -320,6 +326,31 @@ export const RenameSessionActionSchema: GenMessage<RenameSessionAction> = /*@__P
   messageDesc(file_llmsafespaces_abi_v1_action, 9);
 
 /**
+ * DismissDeliveryAction withdraws one outbox entry the user dismissed
+ * (tsk-windy-spectacle-speeds): every ledger row of the entry that is
+ * still ledgered fails as dismissed, a later Deliver of the entry is
+ * refused, and a copy the harness holds in its own queue (pi's
+ * follow-up/steering queue) is removed with the other queued messages
+ * kept in order. It never waits behind an in-flight admission for
+ * longer than a short bound.
+ *
+ * @generated from message llmsafespaces.abi.v1.DismissDeliveryAction
+ */
+export type DismissDeliveryAction = Message<"llmsafespaces.abi.v1.DismissDeliveryAction"> & {
+  /**
+   * @generated from field: string entry_id = 1;
+   */
+  entryId: string;
+};
+
+/**
+ * Describes the message llmsafespaces.abi.v1.DismissDeliveryAction.
+ * Use `create(DismissDeliveryActionSchema)` to create a new message.
+ */
+export const DismissDeliveryActionSchema: GenMessage<DismissDeliveryAction> = /*@__PURE__*/
+  messageDesc(file_llmsafespaces_abi_v1_action, 10);
+
+/**
  * @generated from message llmsafespaces.abi.v1.ActionResult
  */
 export type ActionResult = Message<"llmsafespaces.abi.v1.ActionResult"> & {
@@ -385,6 +416,12 @@ export type ActionResult = Message<"llmsafespaces.abi.v1.ActionResult"> & {
      */
     value: RenameSessionResult;
     case: "renameSession";
+  } | {
+    /**
+     * @generated from field: llmsafespaces.abi.v1.DismissDeliveryResult dismiss_delivery = 12;
+     */
+    value: DismissDeliveryResult;
+    case: "dismissDelivery";
   } | { case: undefined; value?: undefined };
 
   /**
@@ -402,7 +439,7 @@ export type ActionResult = Message<"llmsafespaces.abi.v1.ActionResult"> & {
  * Use `create(ActionResultSchema)` to create a new message.
  */
 export const ActionResultSchema: GenMessage<ActionResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 10);
+  messageDesc(file_llmsafespaces_abi_v1_action, 11);
 
 /**
  * @generated from message llmsafespaces.abi.v1.InterruptResult
@@ -415,7 +452,7 @@ export type InterruptResult = Message<"llmsafespaces.abi.v1.InterruptResult"> & 
  * Use `create(InterruptResultSchema)` to create a new message.
  */
 export const InterruptResultSchema: GenMessage<InterruptResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 11);
+  messageDesc(file_llmsafespaces_abi_v1_action, 12);
 
 /**
  * @generated from message llmsafespaces.abi.v1.SwitchModelResult
@@ -432,7 +469,7 @@ export type SwitchModelResult = Message<"llmsafespaces.abi.v1.SwitchModelResult"
  * Use `create(SwitchModelResultSchema)` to create a new message.
  */
 export const SwitchModelResultSchema: GenMessage<SwitchModelResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 12);
+  messageDesc(file_llmsafespaces_abi_v1_action, 13);
 
 /**
  * @generated from message llmsafespaces.abi.v1.SwitchAgentResult
@@ -449,7 +486,7 @@ export type SwitchAgentResult = Message<"llmsafespaces.abi.v1.SwitchAgentResult"
  * Use `create(SwitchAgentResultSchema)` to create a new message.
  */
 export const SwitchAgentResultSchema: GenMessage<SwitchAgentResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 13);
+  messageDesc(file_llmsafespaces_abi_v1_action, 14);
 
 /**
  * @generated from message llmsafespaces.abi.v1.AnswerInputResult
@@ -466,7 +503,7 @@ export type AnswerInputResult = Message<"llmsafespaces.abi.v1.AnswerInputResult"
  * Use `create(AnswerInputResultSchema)` to create a new message.
  */
 export const AnswerInputResultSchema: GenMessage<AnswerInputResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 14);
+  messageDesc(file_llmsafespaces_abi_v1_action, 15);
 
 /**
  * @generated from message llmsafespaces.abi.v1.CompactResult
@@ -479,7 +516,7 @@ export type CompactResult = Message<"llmsafespaces.abi.v1.CompactResult"> & {
  * Use `create(CompactResultSchema)` to create a new message.
  */
 export const CompactResultSchema: GenMessage<CompactResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 15);
+  messageDesc(file_llmsafespaces_abi_v1_action, 16);
 
 /**
  * @generated from message llmsafespaces.abi.v1.CreateSessionResult
@@ -496,7 +533,7 @@ export type CreateSessionResult = Message<"llmsafespaces.abi.v1.CreateSessionRes
  * Use `create(CreateSessionResultSchema)` to create a new message.
  */
 export const CreateSessionResultSchema: GenMessage<CreateSessionResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 16);
+  messageDesc(file_llmsafespaces_abi_v1_action, 17);
 
 /**
  * SendResult carries the completed assistant message — the synchronous
@@ -517,7 +554,7 @@ export type SendResult = Message<"llmsafespaces.abi.v1.SendResult"> & {
  * Use `create(SendResultSchema)` to create a new message.
  */
 export const SendResultSchema: GenMessage<SendResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 17);
+  messageDesc(file_llmsafespaces_abi_v1_action, 18);
 
 /**
  * @generated from message llmsafespaces.abi.v1.DeleteSessionResult
@@ -530,7 +567,7 @@ export type DeleteSessionResult = Message<"llmsafespaces.abi.v1.DeleteSessionRes
  * Use `create(DeleteSessionResultSchema)` to create a new message.
  */
 export const DeleteSessionResultSchema: GenMessage<DeleteSessionResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 18);
+  messageDesc(file_llmsafespaces_abi_v1_action, 19);
 
 /**
  * @generated from message llmsafespaces.abi.v1.RenameSessionResult
@@ -543,7 +580,32 @@ export type RenameSessionResult = Message<"llmsafespaces.abi.v1.RenameSessionRes
  * Use `create(RenameSessionResultSchema)` to create a new message.
  */
 export const RenameSessionResultSchema: GenMessage<RenameSessionResult> = /*@__PURE__*/
-  messageDesc(file_llmsafespaces_abi_v1_action, 19);
+  messageDesc(file_llmsafespaces_abi_v1_action, 20);
+
+/**
+ * @generated from message llmsafespaces.abi.v1.DismissDeliveryResult
+ */
+export type DismissDeliveryResult = Message<"llmsafespaces.abi.v1.DismissDeliveryResult"> & {
+  /**
+   * @generated from field: llmsafespaces.abi.v1.DismissOutcome outcome = 1;
+   */
+  outcome: DismissOutcome;
+
+  /**
+   * removed_from_harness_queue: a copy was taken out of the harness's
+   * own queue (pi), the other queued messages re-queued in order.
+   *
+   * @generated from field: bool removed_from_harness_queue = 2;
+   */
+  removedFromHarnessQueue: boolean;
+};
+
+/**
+ * Describes the message llmsafespaces.abi.v1.DismissDeliveryResult.
+ * Use `create(DismissDeliveryResultSchema)` to create a new message.
+ */
+export const DismissDeliveryResultSchema: GenMessage<DismissDeliveryResult> = /*@__PURE__*/
+  messageDesc(file_llmsafespaces_abi_v1_action, 21);
 
 /**
  * InterruptReason says who asked and why — recorded on the interrupt
@@ -585,4 +647,44 @@ export enum InterruptReason {
  */
 export const InterruptReasonSchema: GenEnum<InterruptReason> = /*@__PURE__*/
   enumDesc(file_llmsafespaces_abi_v1_action, 0);
+
+/**
+ * DismissOutcome is what a dismissal found.
+ *
+ * @generated from enum llmsafespaces.abi.v1.DismissOutcome
+ */
+export enum DismissOutcome {
+  /**
+   * @generated from enum value: DISMISS_OUTCOME_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The message will never be delivered: its rows are failed as
+   * dismissed (and any copy in the harness queue was removed).
+   *
+   * @generated from enum value: DISMISS_OUTCOME_REMOVED = 1;
+   */
+  REMOVED = 1,
+
+  /**
+   * agentd had no row for the entry; it refuses any later Deliver of it.
+   *
+   * @generated from enum value: DISMISS_OUTCOME_NOT_FOUND = 2;
+   */
+  NOT_FOUND = 2,
+
+  /**
+   * Too late: the harness already took the message into a turn.
+   *
+   * @generated from enum value: DISMISS_OUTCOME_ALREADY_DELIVERED = 3;
+   */
+  ALREADY_DELIVERED = 3,
+}
+
+/**
+ * Describes the enum llmsafespaces.abi.v1.DismissOutcome.
+ */
+export const DismissOutcomeSchema: GenEnum<DismissOutcome> = /*@__PURE__*/
+  enumDesc(file_llmsafespaces_abi_v1_action, 1);
 

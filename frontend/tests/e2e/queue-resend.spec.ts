@@ -382,7 +382,7 @@ test.describe("queue re-send (#1320: contended-delivery 503s + dedupe identity)"
       () => page.getByRole("button", { name: "Stop generating" }).first(),
       () => queue.calls.delete,
     );
-    await expect(page.getByText(/delivery in progress/i).first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(/could not clear this message yet/i).first()).toBeVisible({ timeout: 20_000 });
 
     // The queued "plain entry" also renders an optimistic transcript
     // bubble — pill removal is asserted via the QUEUE SECTION, not the
@@ -390,7 +390,7 @@ test.describe("queue re-send (#1320: contended-delivery 503s + dedupe identity)"
     // survivor, hinted), the confirmed entry's pill is gone.
     await expect(page.getByText("1 message queued")).toBeVisible({ timeout: 5000 });
     await expect(page.getByText(ERR_ENTRY.text).first()).toBeVisible();
-    await expect(page.getByText(/delivery in progress/i).first()).toBeVisible();
+    await expect(page.getByText(/could not clear this message yet/i).first()).toBeVisible();
     expect(queue.calls.delete).toBe(2);
   });
 

@@ -1,15 +1,45 @@
 import { useState, useEffect } from "react";
-import type { QueuedMessage } from "../../hooks/useMessageQueue";
+import { queueDisplayState, type QueuedMessage } from "../../hooks/useMessageQueue";
 import { cn } from "../../lib/utils";
 
 interface Props {
   messages: QueuedMessage[];
   onRetry: (id: string) => void;
   onDismiss: (id: string) => void;
+  /** Stops the session's running turn — offered when a queue action's
+   * remedy is a Stop (the session is stuck behind a delivery). */
+  onStop?: () => void;
   isMobile: boolean;
 }
 
-export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) {
+const actionClass = "text-xs font-medium underline hover:no-underline";
+
+// Each pill offers only the actions that work in its state
+// (queueDisplayState; tsk-windy-spectacle-speeds).
+function QueueActions({ m, onRetry, onDismiss, onStop }: { m: QueuedMessage; onRetry: (id: string) => void; onDismiss: (id: string) => void; onStop?: () => void }) {
+  const state = queueDisplayState(m);
+  const canRetry = state === "failed" || state === "retrying";
+  const offerStop = (state === "stuck" || m.suggestStop) && onStop;
+  return (
+    <div className="flex gap-2 mt-1.5">
+      {canRetry && (
+        <button type="button" aria-label="Retry" className={actionClass} onClick={() => onRetry(m.id)}>
+          {state === "retrying" ? "Retry now" : "Retry"}
+        </button>
+      )}
+      <button type="button" aria-label="Dismiss" className={actionClass} onClick={() => onDismiss(m.id)}>
+        Dismiss
+      </button>
+      {offerStop && (
+        <button type="button" aria-label="Stop session" className={actionClass} onClick={onStop}>
+          Stop session
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function QueueSection({ messages, onRetry, onDismiss, onStop, isMobile }: Props) {
   const [open, setOpen] = useState(!isMobile);
   const count = messages.length;
 
@@ -72,36 +102,34 @@ export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) 
                           opacity-* here fails it (light has only 0.09:1
                           of headroom over 4.5). */}
                       <p className="line-through text-sm">{m.text}</p>
-                      {m.error && <p className="text-xs mt-1">{m.error}</p>}
-                      <div className="flex gap-2 mt-1.5">
-                        <button
-                          type="button"
-                          aria-label="Retry"
-                          className="text-xs font-medium underline hover:no-underline"
-                          onClick={() => onRetry(m.id)}
-                        >
-                          Retry
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Dismiss"
-                          className="text-xs font-medium underline hover:no-underline"
-                          onClick={() => onDismiss(m.id)}
-                        >
-                          Dismiss
-                        </button>
-                      </div>
+                      <p className="text-xs mt-1" data-testid="queue-state-failed">
+                        Failed to send{m.error ? `: ${m.error}` : ""}
+                      </p>
                     </>
                   ) : (
                     <>
                       <p className="text-sm">{m.text}</p>
-                      {m.waitingBehindTurn && (
-                        <p className="text-xs mt-1" data-testid="queue-waiting-behind-turn">
-                          Waiting for the running turn — sends when it finishes
+                      {queueDisplayState(m) === "stuck" ? (
+                        <p className="text-xs mt-1" data-testid="queue-state-stuck">
+                          The session looks stuck behind a running turn — stop it to send this message
                         </p>
-                      )}
+                      ) : m.waitingBehindTurn ? (
+                        <p className="text-xs mt-1" data-testid="queue-waiting-behind-turn">
+                          Waiting behind a running turn — sends when it finishes
+                        </p>
+                      ) : m.retryError ? (
+                        <p className="text-xs mt-1" data-testid="queue-state-retrying">
+                          Not sent yet — retrying automatically ({m.retryError})
+                        </p>
+                      ) : null}
                     </>
                   )}
+                  {m.notice && (
+                    <p className="text-xs mt-1 font-medium" role="status" data-testid="queue-notice">
+                      {m.notice}
+                    </p>
+                  )}
+                  <QueueActions m={m} onRetry={onRetry} onDismiss={onDismiss} onStop={onStop} />
                 </div>
               </div>
             ))

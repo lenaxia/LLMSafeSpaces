@@ -358,11 +358,13 @@ func TestOutbox_RetryQueueMessage_NoOutbox(t *testing.T) {
 	assert.Equal(t, http.StatusNotImplemented, w.Code)
 }
 
-// TestOutbox_DismissEndpoint_ContendedIs503Not404 (#1316 r4 finding
-// 1, handler level): while a delivery or sweep holds the session lock,
-// DELETE /queue/:id reports 503 busy — never a false 404 — and the
-// entry survives for the retry.
-func TestOutbox_DismissEndpoint_ContendedIs503Not404(t *testing.T) {
+// TestOutbox_DismissEndpoint_ContendedIsDismissedNot404 (#1316 r4
+// finding 1, handler level; amended by tsk-windy-spectacle-speeds):
+// while a delivery or sweep holds the session lock, DELETE /queue/:id
+// is never a false 404, and no longer a 503 the user must repeat behind
+// a stuck delivery — the entry is marked dismissed (gone from the
+// queue, dropped by the lock holder) and the dismissal answers 204.
+func TestOutbox_DismissEndpoint_ContendedIsDismissedNot404(t *testing.T) {
 	env := newOutboxTestEnv(t)
 	env.router.DELETE("/api/v1/workspaces/:id/sessions/:sessionId/queue/:messageId", env.handler.DeleteQueueMessage)
 	env.router.GET("/api/v1/workspaces/:id/sessions/:sessionId/queue", env.handler.ListQueue)
@@ -386,12 +388,11 @@ func TestOutbox_DismissEndpoint_ContendedIs503Not404(t *testing.T) {
 	require.Equal(t, outbox.StatusError, entries[0].Status)
 
 	// Simulate a held session lock (delivery/sweep): Dismiss's bounded
-	// retry expires and reports busy — the handler must not claim 404.
+	// wait expires, the dismissed mark stands.
 	require.NoError(t, env.outboxMiniredis().Set("outboxlock:ws-1:ses_1", "lk_someone_else"))
 	w2 := env.do(http.MethodDelete, "/api/v1/workspaces/ws-1/sessions/ses_1/queue/"+entries[0].ID, nil)
-	require.Equal(t, http.StatusServiceUnavailable, w2.Code)
-	assert.Contains(t, w2.Body.String(), "busy")
+	require.Equal(t, http.StatusNoContent, w2.Code, w2.Body.String())
 
 	after, _ := ob.List(context.Background(), "ws-1", "ses_1")
-	require.Len(t, after, 1, "the dismissal was not silently applied")
+	require.Empty(t, after, "a dismissed entry is not listed")
 }

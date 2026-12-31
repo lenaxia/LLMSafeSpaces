@@ -274,11 +274,15 @@ export const messagesApi = {
     }> }>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue`);
     return res;
   },
+  // 204 = gone everywhere; 202 carries a warning (an older workspace
+  // agent could not withdraw a copy it already held).
   deleteQueueMessage: (workspaceId: string, sessionId: string, messageId: string) =>
-    api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue/${messageId}`),
+    api.delete<{ status?: string; warning?: string } | void>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue/${messageId}`),
   // D3 (#907): re-arm a terminal-error outbox entry server-side (resets
   // attempts, clears nextAttemptAt) — preferred over client-side
   // re-enqueue, which loses the entry's history and dedupe identity.
+  // 204 = re-armed; 202 = recorded, applies once the message ahead of
+  // it is delivered.
   retryQueueMessage: (workspaceId: string, sessionId: string, messageId: string) =>
-    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue/${messageId}/retry`),
+    api.post<{ status?: string; message?: string } | void>(`/workspaces/${workspaceId}/sessions/${sessionId}/queue/${messageId}/retry`),
 };

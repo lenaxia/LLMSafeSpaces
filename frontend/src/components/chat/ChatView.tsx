@@ -142,6 +142,7 @@ export function ChatView({ messages, streaming, streamParts, disabled, onSend, o
               messages={queuedMessages}
               onRetry={onQueueRetry}
               onDismiss={onQueueDismiss}
+              onStop={onAbort}
               isMobile={isMobile}
             />
           )}

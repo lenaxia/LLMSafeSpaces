@@ -89,6 +89,63 @@ func (InterruptReason) EnumDescriptor() ([]byte, []int) {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{0}
 }
 
+// DismissOutcome is what a dismissal found.
+type DismissOutcome int32
+
+const (
+	DismissOutcome_DISMISS_OUTCOME_UNSPECIFIED DismissOutcome = 0
+	// The message will never be delivered: its rows are failed as
+	// dismissed (and any copy in the harness queue was removed).
+	DismissOutcome_DISMISS_OUTCOME_REMOVED DismissOutcome = 1
+	// agentd had no row for the entry; it refuses any later Deliver of it.
+	DismissOutcome_DISMISS_OUTCOME_NOT_FOUND DismissOutcome = 2
+	// Too late: the harness already took the message into a turn.
+	DismissOutcome_DISMISS_OUTCOME_ALREADY_DELIVERED DismissOutcome = 3
+)
+
+// Enum value maps for DismissOutcome.
+var (
+	DismissOutcome_name = map[int32]string{
+		0: "DISMISS_OUTCOME_UNSPECIFIED",
+		1: "DISMISS_OUTCOME_REMOVED",
+		2: "DISMISS_OUTCOME_NOT_FOUND",
+		3: "DISMISS_OUTCOME_ALREADY_DELIVERED",
+	}
+	DismissOutcome_value = map[string]int32{
+		"DISMISS_OUTCOME_UNSPECIFIED":       0,
+		"DISMISS_OUTCOME_REMOVED":           1,
+		"DISMISS_OUTCOME_NOT_FOUND":         2,
+		"DISMISS_OUTCOME_ALREADY_DELIVERED": 3,
+	}
+)
+
+func (x DismissOutcome) Enum() *DismissOutcome {
+	p := new(DismissOutcome)
+	*p = x
+	return p
+}
+
+func (x DismissOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DismissOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_llmsafespaces_abi_v1_action_proto_enumTypes[1].Descriptor()
+}
+
+func (DismissOutcome) Type() protoreflect.EnumType {
+	return &file_llmsafespaces_abi_v1_action_proto_enumTypes[1]
+}
+
+func (x DismissOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DismissOutcome.Descriptor instead.
+func (DismissOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{1}
+}
+
 type ActionRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -103,6 +160,7 @@ type ActionRequest struct {
 	//	*ActionRequest_Send
 	//	*ActionRequest_DeleteSession
 	//	*ActionRequest_RenameSession
+	//	*ActionRequest_DismissDelivery
 	Action        isActionRequest_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -233,6 +291,15 @@ func (x *ActionRequest) GetRenameSession() *RenameSessionAction {
 	return nil
 }
 
+func (x *ActionRequest) GetDismissDelivery() *DismissDeliveryAction {
+	if x != nil {
+		if x, ok := x.Action.(*ActionRequest_DismissDelivery); ok {
+			return x.DismissDelivery
+		}
+	}
+	return nil
+}
+
 type isActionRequest_Action interface {
 	isActionRequest_Action()
 }
@@ -273,6 +340,10 @@ type ActionRequest_RenameSession struct {
 	RenameSession *RenameSessionAction `protobuf:"bytes,10,opt,name=rename_session,json=renameSession,proto3,oneof"`
 }
 
+type ActionRequest_DismissDelivery struct {
+	DismissDelivery *DismissDeliveryAction `protobuf:"bytes,11,opt,name=dismiss_delivery,json=dismissDelivery,proto3,oneof"`
+}
+
 func (*ActionRequest_Interrupt) isActionRequest_Action() {}
 
 func (*ActionRequest_SwitchModel) isActionRequest_Action() {}
@@ -290,6 +361,8 @@ func (*ActionRequest_Send) isActionRequest_Action() {}
 func (*ActionRequest_DeleteSession) isActionRequest_Action() {}
 
 func (*ActionRequest_RenameSession) isActionRequest_Action() {}
+
+func (*ActionRequest_DismissDelivery) isActionRequest_Action() {}
 
 // InterruptAction aborts the in-flight turn. Non-destructive (I7): it
 // mutates turn projection state only and NEVER entry states — admitted
@@ -762,6 +835,57 @@ func (x *RenameSessionAction) GetTitle() string {
 	return ""
 }
 
+// DismissDeliveryAction withdraws one outbox entry the user dismissed
+// (tsk-windy-spectacle-speeds): every ledger row of the entry that is
+// still ledgered fails as dismissed, a later Deliver of the entry is
+// refused, and a copy the harness holds in its own queue (pi's
+// follow-up/steering queue) is removed with the other queued messages
+// kept in order. It never waits behind an in-flight admission for
+// longer than a short bound.
+type DismissDeliveryAction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EntryId       string                 `protobuf:"bytes,1,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DismissDeliveryAction) Reset() {
+	*x = DismissDeliveryAction{}
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DismissDeliveryAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DismissDeliveryAction) ProtoMessage() {}
+
+func (x *DismissDeliveryAction) ProtoReflect() protoreflect.Message {
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DismissDeliveryAction.ProtoReflect.Descriptor instead.
+func (*DismissDeliveryAction) Descriptor() ([]byte, []int) {
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *DismissDeliveryAction) GetEntryId() string {
+	if x != nil {
+		return x.EntryId
+	}
+	return ""
+}
+
 type ActionResult struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -776,6 +900,7 @@ type ActionResult struct {
 	//	*ActionResult_Send
 	//	*ActionResult_DeleteSession
 	//	*ActionResult_RenameSession
+	//	*ActionResult_DismissDelivery
 	Result isActionResult_Result `protobuf_oneof:"result"`
 	// effect_seq is the seq of the event the action produced, when knowable
 	// before the response returns (action-result ↔ event causal linkage is a
@@ -787,7 +912,7 @@ type ActionResult struct {
 
 func (x *ActionResult) Reset() {
 	*x = ActionResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[10]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -799,7 +924,7 @@ func (x *ActionResult) String() string {
 func (*ActionResult) ProtoMessage() {}
 
 func (x *ActionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[10]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -812,7 +937,7 @@ func (x *ActionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionResult.ProtoReflect.Descriptor instead.
 func (*ActionResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{10}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ActionResult) GetSessionId() string {
@@ -910,6 +1035,15 @@ func (x *ActionResult) GetRenameSession() *RenameSessionResult {
 	return nil
 }
 
+func (x *ActionResult) GetDismissDelivery() *DismissDeliveryResult {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_DismissDelivery); ok {
+			return x.DismissDelivery
+		}
+	}
+	return nil
+}
+
 func (x *ActionResult) GetEffectSeq() uint64 {
 	if x != nil && x.EffectSeq != nil {
 		return *x.EffectSeq
@@ -957,6 +1091,10 @@ type ActionResult_RenameSession struct {
 	RenameSession *RenameSessionResult `protobuf:"bytes,11,opt,name=rename_session,json=renameSession,proto3,oneof"`
 }
 
+type ActionResult_DismissDelivery struct {
+	DismissDelivery *DismissDeliveryResult `protobuf:"bytes,12,opt,name=dismiss_delivery,json=dismissDelivery,proto3,oneof"`
+}
+
 func (*ActionResult_Interrupt) isActionResult_Result() {}
 
 func (*ActionResult_SwitchModel) isActionResult_Result() {}
@@ -975,6 +1113,8 @@ func (*ActionResult_DeleteSession) isActionResult_Result() {}
 
 func (*ActionResult_RenameSession) isActionResult_Result() {}
 
+func (*ActionResult_DismissDelivery) isActionResult_Result() {}
+
 type InterruptResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -983,7 +1123,7 @@ type InterruptResult struct {
 
 func (x *InterruptResult) Reset() {
 	*x = InterruptResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[11]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -995,7 +1135,7 @@ func (x *InterruptResult) String() string {
 func (*InterruptResult) ProtoMessage() {}
 
 func (x *InterruptResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[11]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1008,7 +1148,7 @@ func (x *InterruptResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterruptResult.ProtoReflect.Descriptor instead.
 func (*InterruptResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{11}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{12}
 }
 
 type SwitchModelResult struct {
@@ -1020,7 +1160,7 @@ type SwitchModelResult struct {
 
 func (x *SwitchModelResult) Reset() {
 	*x = SwitchModelResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[12]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1032,7 +1172,7 @@ func (x *SwitchModelResult) String() string {
 func (*SwitchModelResult) ProtoMessage() {}
 
 func (x *SwitchModelResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[12]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1045,7 +1185,7 @@ func (x *SwitchModelResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwitchModelResult.ProtoReflect.Descriptor instead.
 func (*SwitchModelResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{12}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SwitchModelResult) GetModel() *ModelRef {
@@ -1064,7 +1204,7 @@ type SwitchAgentResult struct {
 
 func (x *SwitchAgentResult) Reset() {
 	*x = SwitchAgentResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[13]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +1216,7 @@ func (x *SwitchAgentResult) String() string {
 func (*SwitchAgentResult) ProtoMessage() {}
 
 func (x *SwitchAgentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[13]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +1229,7 @@ func (x *SwitchAgentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwitchAgentResult.ProtoReflect.Descriptor instead.
 func (*SwitchAgentResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{13}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SwitchAgentResult) GetAgentId() string {
@@ -1108,7 +1248,7 @@ type AnswerInputResult struct {
 
 func (x *AnswerInputResult) Reset() {
 	*x = AnswerInputResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[14]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1120,7 +1260,7 @@ func (x *AnswerInputResult) String() string {
 func (*AnswerInputResult) ProtoMessage() {}
 
 func (x *AnswerInputResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[14]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1133,7 +1273,7 @@ func (x *AnswerInputResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnswerInputResult.ProtoReflect.Descriptor instead.
 func (*AnswerInputResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{14}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AnswerInputResult) GetInputId() string {
@@ -1151,7 +1291,7 @@ type CompactResult struct {
 
 func (x *CompactResult) Reset() {
 	*x = CompactResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[15]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1163,7 +1303,7 @@ func (x *CompactResult) String() string {
 func (*CompactResult) ProtoMessage() {}
 
 func (x *CompactResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[15]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1176,7 +1316,7 @@ func (x *CompactResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactResult.ProtoReflect.Descriptor instead.
 func (*CompactResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{15}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{16}
 }
 
 type CreateSessionResult struct {
@@ -1188,7 +1328,7 @@ type CreateSessionResult struct {
 
 func (x *CreateSessionResult) Reset() {
 	*x = CreateSessionResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[16]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1200,7 +1340,7 @@ func (x *CreateSessionResult) String() string {
 func (*CreateSessionResult) ProtoMessage() {}
 
 func (x *CreateSessionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[16]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1213,7 +1353,7 @@ func (x *CreateSessionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSessionResult.ProtoReflect.Descriptor instead.
 func (*CreateSessionResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{16}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CreateSessionResult) GetSession() *Session {
@@ -1235,7 +1375,7 @@ type SendResult struct {
 
 func (x *SendResult) Reset() {
 	*x = SendResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[17]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1247,7 +1387,7 @@ func (x *SendResult) String() string {
 func (*SendResult) ProtoMessage() {}
 
 func (x *SendResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[17]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1260,7 +1400,7 @@ func (x *SendResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResult.ProtoReflect.Descriptor instead.
 func (*SendResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{17}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SendResult) GetMessage() *Message {
@@ -1278,7 +1418,7 @@ type DeleteSessionResult struct {
 
 func (x *DeleteSessionResult) Reset() {
 	*x = DeleteSessionResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[18]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1290,7 +1430,7 @@ func (x *DeleteSessionResult) String() string {
 func (*DeleteSessionResult) ProtoMessage() {}
 
 func (x *DeleteSessionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[18]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1303,7 +1443,7 @@ func (x *DeleteSessionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSessionResult.ProtoReflect.Descriptor instead.
 func (*DeleteSessionResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{18}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{19}
 }
 
 type RenameSessionResult struct {
@@ -1314,7 +1454,7 @@ type RenameSessionResult struct {
 
 func (x *RenameSessionResult) Reset() {
 	*x = RenameSessionResult{}
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[19]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1326,7 +1466,7 @@ func (x *RenameSessionResult) String() string {
 func (*RenameSessionResult) ProtoMessage() {}
 
 func (x *RenameSessionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[19]
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1339,14 +1479,68 @@ func (x *RenameSessionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenameSessionResult.ProtoReflect.Descriptor instead.
 func (*RenameSessionResult) Descriptor() ([]byte, []int) {
-	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{19}
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{20}
+}
+
+type DismissDeliveryResult struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Outcome DismissOutcome         `protobuf:"varint,1,opt,name=outcome,proto3,enum=llmsafespaces.abi.v1.DismissOutcome" json:"outcome,omitempty"`
+	// removed_from_harness_queue: a copy was taken out of the harness's
+	// own queue (pi), the other queued messages re-queued in order.
+	RemovedFromHarnessQueue bool `protobuf:"varint,2,opt,name=removed_from_harness_queue,json=removedFromHarnessQueue,proto3" json:"removed_from_harness_queue,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *DismissDeliveryResult) Reset() {
+	*x = DismissDeliveryResult{}
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DismissDeliveryResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DismissDeliveryResult) ProtoMessage() {}
+
+func (x *DismissDeliveryResult) ProtoReflect() protoreflect.Message {
+	mi := &file_llmsafespaces_abi_v1_action_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DismissDeliveryResult.ProtoReflect.Descriptor instead.
+func (*DismissDeliveryResult) Descriptor() ([]byte, []int) {
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *DismissDeliveryResult) GetOutcome() DismissOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return DismissOutcome_DISMISS_OUTCOME_UNSPECIFIED
+}
+
+func (x *DismissDeliveryResult) GetRemovedFromHarnessQueue() bool {
+	if x != nil {
+		return x.RemovedFromHarnessQueue
+	}
+	return false
 }
 
 var File_llmsafespaces_abi_v1_action_proto protoreflect.FileDescriptor
 
 const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\n" +
-	"!llmsafespaces/abi/v1/action.proto\x12\x14llmsafespaces.abi.v1\x1a#llmsafespaces/abi/v1/contract.proto\"\xe4\x05\n" +
+	"!llmsafespaces/abi/v1/action.proto\x12\x14llmsafespaces.abi.v1\x1a#llmsafespaces/abi/v1/contract.proto\"\xbe\x06\n" +
 	"\rActionRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12E\n" +
@@ -1359,7 +1553,8 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\x04send\x18\b \x01(\v2 .llmsafespaces.abi.v1.SendActionH\x00R\x04send\x12R\n" +
 	"\x0edelete_session\x18\t \x01(\v2).llmsafespaces.abi.v1.DeleteSessionActionH\x00R\rdeleteSession\x12R\n" +
 	"\x0erename_session\x18\n" +
-	" \x01(\v2).llmsafespaces.abi.v1.RenameSessionActionH\x00R\rrenameSessionB\b\n" +
+	" \x01(\v2).llmsafespaces.abi.v1.RenameSessionActionH\x00R\rrenameSession\x12X\n" +
+	"\x10dismiss_delivery\x18\v \x01(\v2+.llmsafespaces.abi.v1.DismissDeliveryActionH\x00R\x0fdismissDeliveryB\b\n" +
 	"\x06action\"\xbb\x01\n" +
 	"\x0fInterruptAction\x12=\n" +
 	"\x06reason\x18\x01 \x01(\x0e2%.llmsafespaces.abi.v1.InterruptReasonR\x06reason\x12#\n" +
@@ -1393,7 +1588,9 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\x05model\x18\x02 \x01(\v2\x1e.llmsafespaces.abi.v1.ModelRefR\x05model\"\x15\n" +
 	"\x13DeleteSessionAction\"+\n" +
 	"\x13RenameSessionAction\x12\x14\n" +
-	"\x05title\x18\x01 \x01(\tR\x05title\"\x96\x06\n" +
+	"\x05title\x18\x01 \x01(\tR\x05title\"2\n" +
+	"\x15DismissDeliveryAction\x12\x19\n" +
+	"\bentry_id\x18\x01 \x01(\tR\aentryId\"\xf0\x06\n" +
 	"\fActionResult\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12E\n" +
@@ -1406,7 +1603,8 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\x04send\x18\t \x01(\v2 .llmsafespaces.abi.v1.SendResultH\x00R\x04send\x12R\n" +
 	"\x0edelete_session\x18\n" +
 	" \x01(\v2).llmsafespaces.abi.v1.DeleteSessionResultH\x00R\rdeleteSession\x12R\n" +
-	"\x0erename_session\x18\v \x01(\v2).llmsafespaces.abi.v1.RenameSessionResultH\x00R\rrenameSession\x12\"\n" +
+	"\x0erename_session\x18\v \x01(\v2).llmsafespaces.abi.v1.RenameSessionResultH\x00R\rrenameSession\x12X\n" +
+	"\x10dismiss_delivery\x18\f \x01(\v2+.llmsafespaces.abi.v1.DismissDeliveryResultH\x00R\x0fdismissDelivery\x12\"\n" +
 	"\n" +
 	"effect_seq\x18\a \x01(\x04H\x01R\teffectSeq\x88\x01\x01B\b\n" +
 	"\x06resultB\r\n" +
@@ -1425,13 +1623,21 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"SendResult\x127\n" +
 	"\amessage\x18\x01 \x01(\v2\x1d.llmsafespaces.abi.v1.MessageR\amessage\"\x15\n" +
 	"\x13DeleteSessionResult\"\x15\n" +
-	"\x13RenameSessionResult*\xb8\x01\n" +
+	"\x13RenameSessionResult\"\x94\x01\n" +
+	"\x15DismissDeliveryResult\x12>\n" +
+	"\aoutcome\x18\x01 \x01(\x0e2$.llmsafespaces.abi.v1.DismissOutcomeR\aoutcome\x12;\n" +
+	"\x1aremoved_from_harness_queue\x18\x02 \x01(\bR\x17removedFromHarnessQueue*\xb8\x01\n" +
 	"\x0fInterruptReason\x12 \n" +
 	"\x1cINTERRUPT_REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15INTERRUPT_REASON_USER\x10\x01\x12'\n" +
 	"#INTERRUPT_REASON_SYSTEM_STUCK_INPUT\x10\x02\x12#\n" +
 	"\x1fINTERRUPT_REASON_SYSTEM_RESTART\x10\x03\x12\x1a\n" +
-	"\x16INTERRUPT_REASON_ADMIN\x10\x04B1Z/github.com/lenaxia/llmsafespaces/pkg/abi/v1;abib\x06proto3"
+	"\x16INTERRUPT_REASON_ADMIN\x10\x04*\x94\x01\n" +
+	"\x0eDismissOutcome\x12\x1f\n" +
+	"\x1bDISMISS_OUTCOME_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17DISMISS_OUTCOME_REMOVED\x10\x01\x12\x1d\n" +
+	"\x19DISMISS_OUTCOME_NOT_FOUND\x10\x02\x12%\n" +
+	"!DISMISS_OUTCOME_ALREADY_DELIVERED\x10\x03B1Z/github.com/lenaxia/llmsafespaces/pkg/abi/v1;abib\x06proto3"
 
 var (
 	file_llmsafespaces_abi_v1_action_proto_rawDescOnce sync.Once
@@ -1445,64 +1651,70 @@ func file_llmsafespaces_abi_v1_action_proto_rawDescGZIP() []byte {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescData
 }
 
-var file_llmsafespaces_abi_v1_action_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_llmsafespaces_abi_v1_action_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_llmsafespaces_abi_v1_action_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_llmsafespaces_abi_v1_action_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_llmsafespaces_abi_v1_action_proto_goTypes = []any{
-	(InterruptReason)(0),        // 0: llmsafespaces.abi.v1.InterruptReason
-	(*ActionRequest)(nil),       // 1: llmsafespaces.abi.v1.ActionRequest
-	(*InterruptAction)(nil),     // 2: llmsafespaces.abi.v1.InterruptAction
-	(*SwitchModelAction)(nil),   // 3: llmsafespaces.abi.v1.SwitchModelAction
-	(*SwitchAgentAction)(nil),   // 4: llmsafespaces.abi.v1.SwitchAgentAction
-	(*AnswerInputAction)(nil),   // 5: llmsafespaces.abi.v1.AnswerInputAction
-	(*CompactAction)(nil),       // 6: llmsafespaces.abi.v1.CompactAction
-	(*CreateSessionAction)(nil), // 7: llmsafespaces.abi.v1.CreateSessionAction
-	(*SendAction)(nil),          // 8: llmsafespaces.abi.v1.SendAction
-	(*DeleteSessionAction)(nil), // 9: llmsafespaces.abi.v1.DeleteSessionAction
-	(*RenameSessionAction)(nil), // 10: llmsafespaces.abi.v1.RenameSessionAction
-	(*ActionResult)(nil),        // 11: llmsafespaces.abi.v1.ActionResult
-	(*InterruptResult)(nil),     // 12: llmsafespaces.abi.v1.InterruptResult
-	(*SwitchModelResult)(nil),   // 13: llmsafespaces.abi.v1.SwitchModelResult
-	(*SwitchAgentResult)(nil),   // 14: llmsafespaces.abi.v1.SwitchAgentResult
-	(*AnswerInputResult)(nil),   // 15: llmsafespaces.abi.v1.AnswerInputResult
-	(*CompactResult)(nil),       // 16: llmsafespaces.abi.v1.CompactResult
-	(*CreateSessionResult)(nil), // 17: llmsafespaces.abi.v1.CreateSessionResult
-	(*SendResult)(nil),          // 18: llmsafespaces.abi.v1.SendResult
-	(*DeleteSessionResult)(nil), // 19: llmsafespaces.abi.v1.DeleteSessionResult
-	(*RenameSessionResult)(nil), // 20: llmsafespaces.abi.v1.RenameSessionResult
-	(*ModelRef)(nil),            // 21: llmsafespaces.abi.v1.ModelRef
-	(*Session)(nil),             // 22: llmsafespaces.abi.v1.Session
-	(*Message)(nil),             // 23: llmsafespaces.abi.v1.Message
+	(InterruptReason)(0),          // 0: llmsafespaces.abi.v1.InterruptReason
+	(DismissOutcome)(0),           // 1: llmsafespaces.abi.v1.DismissOutcome
+	(*ActionRequest)(nil),         // 2: llmsafespaces.abi.v1.ActionRequest
+	(*InterruptAction)(nil),       // 3: llmsafespaces.abi.v1.InterruptAction
+	(*SwitchModelAction)(nil),     // 4: llmsafespaces.abi.v1.SwitchModelAction
+	(*SwitchAgentAction)(nil),     // 5: llmsafespaces.abi.v1.SwitchAgentAction
+	(*AnswerInputAction)(nil),     // 6: llmsafespaces.abi.v1.AnswerInputAction
+	(*CompactAction)(nil),         // 7: llmsafespaces.abi.v1.CompactAction
+	(*CreateSessionAction)(nil),   // 8: llmsafespaces.abi.v1.CreateSessionAction
+	(*SendAction)(nil),            // 9: llmsafespaces.abi.v1.SendAction
+	(*DeleteSessionAction)(nil),   // 10: llmsafespaces.abi.v1.DeleteSessionAction
+	(*RenameSessionAction)(nil),   // 11: llmsafespaces.abi.v1.RenameSessionAction
+	(*DismissDeliveryAction)(nil), // 12: llmsafespaces.abi.v1.DismissDeliveryAction
+	(*ActionResult)(nil),          // 13: llmsafespaces.abi.v1.ActionResult
+	(*InterruptResult)(nil),       // 14: llmsafespaces.abi.v1.InterruptResult
+	(*SwitchModelResult)(nil),     // 15: llmsafespaces.abi.v1.SwitchModelResult
+	(*SwitchAgentResult)(nil),     // 16: llmsafespaces.abi.v1.SwitchAgentResult
+	(*AnswerInputResult)(nil),     // 17: llmsafespaces.abi.v1.AnswerInputResult
+	(*CompactResult)(nil),         // 18: llmsafespaces.abi.v1.CompactResult
+	(*CreateSessionResult)(nil),   // 19: llmsafespaces.abi.v1.CreateSessionResult
+	(*SendResult)(nil),            // 20: llmsafespaces.abi.v1.SendResult
+	(*DeleteSessionResult)(nil),   // 21: llmsafespaces.abi.v1.DeleteSessionResult
+	(*RenameSessionResult)(nil),   // 22: llmsafespaces.abi.v1.RenameSessionResult
+	(*DismissDeliveryResult)(nil), // 23: llmsafespaces.abi.v1.DismissDeliveryResult
+	(*ModelRef)(nil),              // 24: llmsafespaces.abi.v1.ModelRef
+	(*Session)(nil),               // 25: llmsafespaces.abi.v1.Session
+	(*Message)(nil),               // 26: llmsafespaces.abi.v1.Message
 }
 var file_llmsafespaces_abi_v1_action_proto_depIdxs = []int32{
-	2,  // 0: llmsafespaces.abi.v1.ActionRequest.interrupt:type_name -> llmsafespaces.abi.v1.InterruptAction
-	3,  // 1: llmsafespaces.abi.v1.ActionRequest.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelAction
-	4,  // 2: llmsafespaces.abi.v1.ActionRequest.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentAction
-	5,  // 3: llmsafespaces.abi.v1.ActionRequest.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputAction
-	6,  // 4: llmsafespaces.abi.v1.ActionRequest.compact:type_name -> llmsafespaces.abi.v1.CompactAction
-	7,  // 5: llmsafespaces.abi.v1.ActionRequest.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionAction
-	8,  // 6: llmsafespaces.abi.v1.ActionRequest.send:type_name -> llmsafespaces.abi.v1.SendAction
-	9,  // 7: llmsafespaces.abi.v1.ActionRequest.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionAction
-	10, // 8: llmsafespaces.abi.v1.ActionRequest.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionAction
-	0,  // 9: llmsafespaces.abi.v1.InterruptAction.reason:type_name -> llmsafespaces.abi.v1.InterruptReason
-	21, // 10: llmsafespaces.abi.v1.SwitchModelAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	21, // 11: llmsafespaces.abi.v1.SendAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	12, // 12: llmsafespaces.abi.v1.ActionResult.interrupt:type_name -> llmsafespaces.abi.v1.InterruptResult
-	13, // 13: llmsafespaces.abi.v1.ActionResult.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelResult
-	14, // 14: llmsafespaces.abi.v1.ActionResult.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentResult
-	15, // 15: llmsafespaces.abi.v1.ActionResult.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputResult
-	16, // 16: llmsafespaces.abi.v1.ActionResult.compact:type_name -> llmsafespaces.abi.v1.CompactResult
-	17, // 17: llmsafespaces.abi.v1.ActionResult.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionResult
-	18, // 18: llmsafespaces.abi.v1.ActionResult.send:type_name -> llmsafespaces.abi.v1.SendResult
-	19, // 19: llmsafespaces.abi.v1.ActionResult.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionResult
-	20, // 20: llmsafespaces.abi.v1.ActionResult.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionResult
-	21, // 21: llmsafespaces.abi.v1.SwitchModelResult.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	22, // 22: llmsafespaces.abi.v1.CreateSessionResult.session:type_name -> llmsafespaces.abi.v1.Session
-	23, // 23: llmsafespaces.abi.v1.SendResult.message:type_name -> llmsafespaces.abi.v1.Message
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	3,  // 0: llmsafespaces.abi.v1.ActionRequest.interrupt:type_name -> llmsafespaces.abi.v1.InterruptAction
+	4,  // 1: llmsafespaces.abi.v1.ActionRequest.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelAction
+	5,  // 2: llmsafespaces.abi.v1.ActionRequest.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentAction
+	6,  // 3: llmsafespaces.abi.v1.ActionRequest.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputAction
+	7,  // 4: llmsafespaces.abi.v1.ActionRequest.compact:type_name -> llmsafespaces.abi.v1.CompactAction
+	8,  // 5: llmsafespaces.abi.v1.ActionRequest.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionAction
+	9,  // 6: llmsafespaces.abi.v1.ActionRequest.send:type_name -> llmsafespaces.abi.v1.SendAction
+	10, // 7: llmsafespaces.abi.v1.ActionRequest.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionAction
+	11, // 8: llmsafespaces.abi.v1.ActionRequest.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionAction
+	12, // 9: llmsafespaces.abi.v1.ActionRequest.dismiss_delivery:type_name -> llmsafespaces.abi.v1.DismissDeliveryAction
+	0,  // 10: llmsafespaces.abi.v1.InterruptAction.reason:type_name -> llmsafespaces.abi.v1.InterruptReason
+	24, // 11: llmsafespaces.abi.v1.SwitchModelAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	24, // 12: llmsafespaces.abi.v1.SendAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	14, // 13: llmsafespaces.abi.v1.ActionResult.interrupt:type_name -> llmsafespaces.abi.v1.InterruptResult
+	15, // 14: llmsafespaces.abi.v1.ActionResult.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelResult
+	16, // 15: llmsafespaces.abi.v1.ActionResult.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentResult
+	17, // 16: llmsafespaces.abi.v1.ActionResult.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputResult
+	18, // 17: llmsafespaces.abi.v1.ActionResult.compact:type_name -> llmsafespaces.abi.v1.CompactResult
+	19, // 18: llmsafespaces.abi.v1.ActionResult.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionResult
+	20, // 19: llmsafespaces.abi.v1.ActionResult.send:type_name -> llmsafespaces.abi.v1.SendResult
+	21, // 20: llmsafespaces.abi.v1.ActionResult.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionResult
+	22, // 21: llmsafespaces.abi.v1.ActionResult.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionResult
+	23, // 22: llmsafespaces.abi.v1.ActionResult.dismiss_delivery:type_name -> llmsafespaces.abi.v1.DismissDeliveryResult
+	24, // 23: llmsafespaces.abi.v1.SwitchModelResult.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	25, // 24: llmsafespaces.abi.v1.CreateSessionResult.session:type_name -> llmsafespaces.abi.v1.Session
+	26, // 25: llmsafespaces.abi.v1.SendResult.message:type_name -> llmsafespaces.abi.v1.Message
+	1,  // 26: llmsafespaces.abi.v1.DismissDeliveryResult.outcome:type_name -> llmsafespaces.abi.v1.DismissOutcome
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_llmsafespaces_abi_v1_action_proto_init() }
@@ -1521,10 +1733,11 @@ func file_llmsafespaces_abi_v1_action_proto_init() {
 		(*ActionRequest_Send)(nil),
 		(*ActionRequest_DeleteSession)(nil),
 		(*ActionRequest_RenameSession)(nil),
+		(*ActionRequest_DismissDelivery)(nil),
 	}
 	file_llmsafespaces_abi_v1_action_proto_msgTypes[1].OneofWrappers = []any{}
 	file_llmsafespaces_abi_v1_action_proto_msgTypes[4].OneofWrappers = []any{}
-	file_llmsafespaces_abi_v1_action_proto_msgTypes[10].OneofWrappers = []any{
+	file_llmsafespaces_abi_v1_action_proto_msgTypes[11].OneofWrappers = []any{
 		(*ActionResult_Interrupt)(nil),
 		(*ActionResult_SwitchModel)(nil),
 		(*ActionResult_SwitchAgent)(nil),
@@ -1534,14 +1747,15 @@ func file_llmsafespaces_abi_v1_action_proto_init() {
 		(*ActionResult_Send)(nil),
 		(*ActionResult_DeleteSession)(nil),
 		(*ActionResult_RenameSession)(nil),
+		(*ActionResult_DismissDelivery)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_llmsafespaces_abi_v1_action_proto_rawDesc), len(file_llmsafespaces_abi_v1_action_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   20,
+			NumEnums:      2,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -45,7 +45,7 @@ describe("QueueSection", () => {
       />,
     );
     expect(screen.getAllByTestId("queue-waiting-behind-turn")).toHaveLength(1);
-    expect(screen.getByText(/Waiting for the running turn/)).toBeInTheDocument();
+    expect(screen.getByText(/Waiting behind a running turn/)).toBeInTheDocument();
   });
 
   it("renders error messages with line-through text", () => {
@@ -85,7 +85,10 @@ describe("QueueSection", () => {
     expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
   });
 
-  it("does not show retry/dismiss on pending messages", () => {
+  // tsk-windy-spectacle-speeds: a queued message can be dismissed in
+  // every state (the server withdraws it everywhere); retry is offered
+  // only where it does something.
+  it("offers Dismiss but not Retry on a plain pending message", () => {
     render(
       <QueueSection
         messages={[makeMsg()]}
@@ -95,7 +98,7 @@ describe("QueueSection", () => {
       />,
     );
     expect(screen.queryByLabelText("Retry")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Dismiss")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
   });
 
   it("retry click calls onRetry with message id", async () => {
@@ -192,8 +195,116 @@ describe("QueueSection display contract (TUI parity)", () => {
         isMobile={false}
       />,
     );
-    expect(screen.getByText("agent unreachable")).toBeInTheDocument();
+    expect(screen.getByText(/Failed to send: agent unreachable/)).toBeInTheDocument();
     expect(screen.getByLabelText("Retry")).toBeInTheDocument();
     expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
+  });
+});
+
+// tsk-windy-spectacle-speeds: the owner saw entries the server was still
+// retrying (pending, lastError) and entries waiting behind a wedged turn
+// rendered as failed, with actions that could not work.
+describe("QueueSection states match the server", () => {
+  it("waiting behind a running turn: labelled so, not failed; Dismiss only", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, retryError: "transient delivery failure: context deadline exceeded" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-waiting-behind-turn")).toHaveTextContent("Waiting behind a running turn");
+    expect(screen.queryByTestId("queue-state-failed")).not.toBeInTheDocument();
+    expect(screen.getByText("hello").className).not.toContain("line-through");
+    expect(screen.queryByLabelText("Retry")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
+  });
+
+  it("retrying (pending with a lastError): not failed; Retry now and Dismiss", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    render(
+      <QueueSection
+        messages={[makeMsg({ retryError: "transient delivery failure: context deadline exceeded" })]}
+        onRetry={onRetry}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-state-retrying")).toHaveTextContent("retrying automatically");
+    expect(screen.queryByTestId("queue-state-failed")).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("Retry"));
+    expect(onRetry).toHaveBeenCalledWith("msg_test");
+    expect(screen.getByLabelText("Retry")).toHaveTextContent("Retry now");
+  });
+
+  it("failed only for real error entries", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ status: "error", error: "retry bound reached" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-state-failed")).toHaveTextContent("Failed to send: retry bound reached");
+    expect(screen.getByLabelText("Retry")).toBeInTheDocument();
+  });
+
+  it("a stuck-session notice offers Stop", async () => {
+    const user = userEvent.setup();
+    const onStop = vi.fn();
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, notice: "The session is stuck. Stop the session first, then retry.", suggestStop: true })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        onStop={onStop}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-notice")).toHaveTextContent("The session is stuck");
+    await user.click(screen.getByLabelText("Stop session"));
+    expect(onStop).toHaveBeenCalled();
+  });
+
+  // Review r1: the owner's wedge (pending + blockedByInFlight + lastError
+  // behind a long-held session) must surface the Stop remedy without
+  // the user first trying a Retry.
+  it("stuck behind a long-running delivery: says so and offers Stop session + Dismiss, no Retry", async () => {
+    const user = userEvent.setup();
+    const onStop = vi.fn();
+    render(
+      <QueueSection
+        messages={[makeMsg({ waitingBehindTurn: true, waitingForMs: 15 * 60 * 1000, retryError: "transient delivery failure: context deadline exceeded" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        onStop={onStop}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getByTestId("queue-state-stuck")).toHaveTextContent("stuck behind a running turn");
+    expect(screen.queryByTestId("queue-waiting-behind-turn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("queue-state-failed")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Retry")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Stop session"));
+    expect(onStop).toHaveBeenCalled();
+  });
+
+  it("a short wait behind a turn is not stuck", () => {
+    render(
+      <QueueSection messages={[makeMsg({ waitingBehindTurn: true, waitingForMs: 30 * 1000 })]} onRetry={vi.fn()} onDismiss={vi.fn()} onStop={vi.fn()} isMobile={false} />,
+    );
+    expect(screen.getByTestId("queue-waiting-behind-turn")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Stop session")).not.toBeInTheDocument();
+  });
+
+  it("no Stop button without a stop notice", () => {
+    render(
+      <QueueSection messages={[makeMsg({ waitingBehindTurn: true })]} onRetry={vi.fn()} onDismiss={vi.fn()} onStop={vi.fn()} isMobile={false} />,
+    );
+    expect(screen.queryByLabelText("Stop session")).not.toBeInTheDocument();
   });
 });
