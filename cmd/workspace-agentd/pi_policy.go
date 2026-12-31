@@ -636,7 +636,7 @@ func (p *processPerSessionPolicy) makeRoomLocked() ([]*supervisedPiChild, bool) 
 	if fleetCap <= 0 || len(p.children) < fleetCap {
 		return nil, false
 	}
-	busy := p.agg.busySessions()
+	busy := p.agg.unreleasableSessions()
 	now := time.Now()
 	type capVictim struct {
 		id    string
@@ -647,7 +647,7 @@ func (p *processPerSessionPolicy) makeRoomLocked() ([]*supervisedPiChild, bool) 
 	victims := make([]capVictim, 0, len(p.children))
 	for id, s := range p.children {
 		if busy[id] {
-			continue // an in-flight turn is never killed for capacity
+			continue // an in-flight turn, or a child holding queued input, is never killed for capacity
 		}
 		cmdAt := s.lastCommandTime()
 		if !cmdAt.IsZero() && now.Sub(cmdAt) < piCapEvictQuietWindow {

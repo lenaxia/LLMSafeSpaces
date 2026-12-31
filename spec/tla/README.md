@@ -685,6 +685,30 @@ pin-tested: every piece below is born-red under its mutation.
 | `NoLossAcrossTear` (liveness) | **the 2026-12-15 incident class (the ABI Events lane torn mid-stream)** — every minted event is EVENTUALLY APPLIED: the tear may drop the in-flight window, but the replay ring retains it and the reconnect (WF over ReplayTorn, the bounded-tears premise) re-queues it; the silent-drop mutant (MutT — the reconnect that discards torn) reddens this |
 | `PostBumpRedriveDelivers` (liveness) | **the bridgeDedupeState contract's teeth** — every key admitted in an older generation and not yet landed in the current one EVENTUALLY LANDS: the reset ledger means the re-drive is never behind a retained key; a stale key can never swallow a post-respawn re-drive (the LOST-message anti-pattern). Mutation MutG — the bump that does NOT clear the ledger — leaves the stale key permanently behind the retained row and reddens this together with LedgerScoped |
 
+### Scope note: the held queued window (tsk-level-seasoning-seizes, PR #2745)
+
+The model's `"queued"` ledger row is the agentd row while pi holds the prompt
+in the child's in-memory queue. Since PR #2745 that row stays **LEDGERED
+(held)** for the whole window and reaches ADMITTED only once pi has persisted
+the user entry. A deduped repeat no longer admits unless its first forward
+started a run. This narrows the code to the model's existing abstraction
+(queued until the boundary lands it, then delivered); no invariant changes.
+
+Out of the model's scope, pinned by tests:
+
+- the outbox removing its entry on admission;
+- the held-row re-drive (2 s → 60 s backoff, 24 h horizon, exempt from the
+  sweep's admission deadline);
+- the abort's `clear_queue` → `abort` → `clear_queue` drain and its re-queue
+  (order, retry against a fresh child, the bridge carrying drained keys across
+  a restart);
+- the pause-mode `AbortHold`;
+- the reap / fleet-cap guard on a child holding queued input.
+
+Pins: `pkg/agent/pi/abort_requeue_test.go`,
+`cmd/workspace-agentd/pi_abort_requeue_test.go`, `pi_queue_hold_test.go`,
+`sessionstate/held_admission_test.go`, `queued_window_suite_test.go`.
+
 ### The four findings the checker forced out
 
 1. **The retry-starvation theorem (the model proved it before the fix):**

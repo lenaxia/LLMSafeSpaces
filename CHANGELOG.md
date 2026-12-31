@@ -83,6 +83,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address opencode through `getAgentAddr()` (still `localhost:4096` in
   production).
 
+### Fixed
+
+- **pi: an owner message queued during a long turn could be lost when the
+  turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
+  delivery admitted, and the outbox removed its entry, when pi had only
+  queued the message in the child's memory: on the settle the send was
+  waiting for (an abort's settle ends that wait with the message still
+  queued), or on the bridge's dedupe answer to a re-drive. pi's in-memory
+  queue then held the only copy, and an abort's drain that missed it, a
+  failed re-queue, the idle reap or a crash dropped it.
+  - A pi delivery is admitted only once pi has written the user entry.
+    Until then the agentd ledger row stays held (ledgered; the outbox keeps
+    its entry). Held re-drives do not use up the retry ladder and are not
+    swept to failed. If the child is replaced, the re-drive re-prompts the
+    new child.
+  - `Abort` drains again after the abort, so a message that reached pi
+    during the abort is restored behind the older ones. The re-queue runs
+    on its own budget, retries each message against a freshly attached
+    child, and returns an error naming every message it could not restore
+    instead of only logging.
+  - The pi bridge forgets a dedupe key when pi refuses the prompt, and
+    carries keys across an abort's drain and re-queue, so a re-drive
+    neither drops nor duplicates a re-queued message.
+  - The idle reap and the fleet cap never release a child that holds
+    queued input.
+  - The pause-mode abort (`agent.WithPauseAbort`) still does not re-queue
+    drained input, but an owner message is no longer dropped: the bridge
+    releases a drained key nobody re-queued within 30 s to the held
+    ledger row, which re-delivers it once. New `pi.Adapter.AbortHold` /
+    `Requeue` for a RESUME-carried hold (design 0082 §4.7).
+
 ## [0.44.83] - 2026-12-30
 
 ### Fixed
