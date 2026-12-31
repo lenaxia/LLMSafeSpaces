@@ -60,7 +60,7 @@ Pre-fix (ChatPage.tsx stashed): **4 RED / 1 guard-green**. Post-fix: **5/5 GREEN
 
 ## Files
 
-`cmd/workspace-agentd/compact.go` (the typed surface + both opencode branches), `cmd/workspace-agentd/compact_pi_boundary.go` (the watcher's fire), `cmd/workspace-agentd/sessionstate_wiring.go` + `cmd/workspace-agentd/sessionstate_pi_wiring.go` (the late-bound publisher), `cmd/workspace-agentd/compact_2469_test.go` (NEW, the Go pin family), `frontend/src/pages/ChatPage.tsx` (state + gate + reset + banner), `frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx` (NEW, the frontend pin family), `frontend/src/pages/ChatPage.hookcount.test.tsx` (the conscious 85→86 bump), `CHANGELOG.md` ([Unreleased] → Fixed), `worklogs/NNNN_2026-12-25_2469-compact-silent-failure-indicator.md` (NEW), `COORDINATE.md` (the claim row).
+`cmd/workspace-agentd/compact.go` (the typed surface + both opencode branches), `cmd/workspace-agentd/compact_pi_boundary.go` (the watcher's fire), `cmd/workspace-agentd/sessionstate_wiring.go` + `cmd/workspace-agentd/sessionstate_pi_wiring.go` (the late-bound publisher), `cmd/workspace-agentd/compact_2469_test.go` (NEW, the Go pin family), `frontend/src/pages/ChatPage.tsx` (state + gate + reset + banner), `frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx` (NEW, the frontend pin family), `frontend/src/pages/ChatPage.hookcount.test.tsx` (the conscious 85→86 bump), `CHANGELOG.md` ([Unreleased] → Fixed), `worklogs/1597_2026-12-25_2469-compact-silent-failure-indicator.md` (NEW), `COORDINATE.md` (the claim row).
 
 ## Review round 0 (CHANGES_REQUESTED) — the correctness finding
 
