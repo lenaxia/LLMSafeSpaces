@@ -591,6 +591,18 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 			// out: the message is held, not failed.
 			return "", fmt.Errorf("%w (pi %s, then: %v)", sessionstate.ErrAdmissionHeld, disposition, err)
 		}
+		if piDeliveryAccepted(disposition) {
+			// tsk-rested-sodium-pricks: pi accepted the prompt and started
+			// a run with it (the user entry is persisted at run start).
+			// The error is the SETTLE wait's — the turn outlived the
+			// admission deadline, it did not fail. That is a delivery:
+			// admit now. Failing here re-drove the row while the turn ran
+			// (each re-drive's oracle read queues behind the busy child
+			// and fails closed), the ladder exhausted, the row went
+			// FAILED, and the live turn dropped out of the ledger's
+			// tracking while the outbox entry read "failed".
+			return a.admitAcceptedPastSettle(ctx, sessionID, messageID, base, since, disposition, err), nil
+		}
 		return "", err
 	}
 	// The same record on the settled path (uniform shape, one
@@ -635,6 +647,47 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 // dedupe answer): neither may admit a row without the persisted entry.
 func piDeliveryHeldInMemory(d pi.DeliveryDisposition) bool {
 	return d == pi.DeliveryQueued || d == pi.DeliveryDeduped
+}
+
+// piDeliveryAccepted reports the dispositions under which pi has taken
+// the prompt into a run and persisted its user entry: the delivery
+// happened, whatever the settle wait that follows reports.
+func piDeliveryAccepted(d pi.DeliveryDisposition) bool {
+	return d == pi.DeliveryStarted || d == pi.DeliveryDedupedStarted
+}
+
+// piAcceptedEntryReadBudget bounds the correlation-id read of an
+// admission whose settle wait outlived the admission deadline (that
+// deadline has already expired; the read gets its own budget).
+const piAcceptedEntryReadBudget = 10 * time.Second
+
+// admitAcceptedPastSettle resolves the admission of a prompt pi
+// accepted whose settle wait failed (the turn is still running, or the
+// post-settle read failed). The correlation id is read from the
+// session FILE (the store-evidence read the promotion sweep uses), not
+// the RPC get_entries, which pi answers only after the in-flight turn.
+// A miss admits without a correlation id: pi's own disposition is the
+// proof of delivery, and the row is promoted or turn-ended by the
+// session's own events and sweeps.
+func (a piAdmitter) admitAcceptedPastSettle(admitCtx context.Context, sessionID, messageID, text string, since time.Time, disposition pi.DeliveryDisposition, settleErr error) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(admitCtx), piAcceptedEntryReadBudget)
+	defer cancel()
+	id := ""
+	if msgs, err := a.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID); err == nil {
+		id = piMatchAdmittedEntry(msgs, a.seam.deliveries, sessionID, messageID, text, since)
+	} else if a.seam.log != nil {
+		a.seam.log.Warn("sessionstate: pi admit — session file read failed; admitting the accepted prompt without a correlation id",
+			zap.String("session", sessionID), zap.String("message", messageID), zap.Error(err))
+	}
+	if a.seam.log != nil {
+		a.seam.log.Info("sessionstate: pi admit — prompt accepted, the turn outlived the admission deadline; admitted (the turn stays tracked and stoppable)",
+			zap.String("session", sessionID),
+			zap.String("message", messageID),
+			zap.String("disposition", string(disposition)),
+			zap.String("entry", id),
+			zap.NamedError("settle", settleErr))
+	}
+	return id
 }
 
 // errPiAdmitUnverifiable is the admitter's fail-closed verdict for an
@@ -735,6 +788,12 @@ func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, deliveries *pi.D
 		}
 		return "", fmt.Errorf("%w (%s)", errPiAdmitUnverifiable, err)
 	}
+	return piMatchAdmittedEntry(msgs, deliveries, sessionID, messageID, text, since), nil
+}
+
+// piMatchAdmittedEntry is the oracle's match over one transcript read
+// (both passes; see piResolveAdmittedEntry). "" is a miss.
+func piMatchAdmittedEntry(msgs []session.Message, deliveries *pi.DeliveryLedger, sessionID, messageID, text string, since time.Time) string {
 	// Pass 1 — the keyed delivery metadata (#2273): the durable
 	// record this key's own admissions wrote, resolved against the
 	// transcript this same healthy read fetched — the FIRST user
@@ -749,7 +808,7 @@ func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, deliveries *pi.D
 		floor := rec.At.Add(-piAdmitOracleSkew)
 		for i := 0; i < len(msgs); i++ {
 			if msgs[i].Type == session.MessageUser && msgs[i].Text == rec.Text && !msgs[i].CreatedAt.Before(floor) {
-				return msgs[i].ID, nil // the keyed hit: this entry's own prior landing
+				return msgs[i].ID // the keyed hit: this entry's own prior landing
 			}
 		}
 	}
@@ -763,12 +822,12 @@ func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, deliveries *pi.D
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Type == session.MessageUser && msgs[i].Text == text {
 			if !msgs[i].CreatedAt.Before(floor) {
-				return msgs[i].ID, nil
+				return msgs[i].ID
 			}
-			return "", nil // older than the window: a prior delivery's entry, not this row's re-drive
+			return "" // older than the window: a prior delivery's entry, not this row's re-drive
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // piAdmitOracleSkew is the text-scan window's clock-skew bound:

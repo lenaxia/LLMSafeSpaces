@@ -289,8 +289,10 @@ func TestMCPSessionMetadata_PiHarness_TimestampsMilli(t *testing.T) {
 		known.Format(time.RFC3339), created.Format(time.RFC3339))
 	age, err := time.ParseDuration(doc.Sessions[0].Age)
 	require.NoError(t, err, "age must be a duration: %q", doc.Sessions[0].Age)
-	require.Less(t, age, 30*24*time.Hour,
-		"age must track the persisted instant (~days), never the ~56-year 1970 misread")
+	// Relative to the planted instant (a fixed date, so its age grows
+	// with the wall clock); a 1970 misread is decades off.
+	require.InDelta(t, time.Since(known).Seconds(), age.Seconds(), time.Hour.Seconds(),
+		"age must track the persisted instant, never the ~56-year 1970 misread (got %s)", age)
 	_ = srv
 }
 
