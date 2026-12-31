@@ -524,11 +524,13 @@ func (s *Service) IssueTokenAndUnlockDEK(ctx context.Context, userID string, ttl
 // Not exposed on the AuthService interface — callers outside the auth package use
 // GenerateToken, which always uses the configured tokenDuration.
 func (s *Service) GenerateTokenWithDuration(userID string, duration time.Duration) (string, error) {
+	now := time.Now()
 	claims := jwt.MapClaims{
-		"sub": userID,
-		"jti": uuid.New().String(),
-		"exp": time.Now().Add(duration).Unix(),
-		"iat": time.Now().Unix(),
+		"sub":                         userID,
+		"jti":                         uuid.New().String(),
+		"exp":                         now.Add(duration).Unix(),
+		"iat":                         now.Unix(),
+		utilities.IssuedAtMillisClaim: now.UnixMilli(),
 	}
 	if iss := s.config.Auth.JWTIssuer; iss != "" {
 		claims["iss"] = iss
@@ -659,11 +661,13 @@ func (s *Service) validateTokenAndMatchedKey(ctx context.Context, tokenString, c
 		}
 	}
 
-	// G18 (Epic 17): Defense-in-depth revocation check by jti AFTER parsing.
-	// RevokeToken stores under both token:<hash> (fast-path above) AND
-	// token:<jti> (this check). The jti check protects against eviction of
-	// the hash-key cache entry (e.g., Redis memory pressure) — without it,
-	// revocation could be silently bypassed under cache pressure.
+	// G18 (Epic 17): revocation check by jti AFTER parsing. RevokeToken
+	// stores under both token:<hash> (fast-path above) AND token:<jti> (this
+	// check), so a lost hash-key entry alone does not un-revoke. Both keys
+	// live in the same Redis under the same eviction policy, so these
+	// markers are only a fast path: the durable guarantee for
+	// RevokeAllUserSessions is the users.sessions_revoked_at epoch checked
+	// by AuthMiddleware (sessionRevokedByEpoch).
 	if jti, ok := claims["jti"].(string); ok && jti != "" {
 		if status, gerr := s.cacheService.Get(ctx, "token:"+jti); gerr == nil && status == "revoked" {
 			return "", -1, errors.New("token has been revoked")
@@ -1176,7 +1180,12 @@ func (s *Service) Login(ctx context.Context, req types.LoginRequest) (*types.Aut
 // fast-path in ValidateToken must also see the revocation). Best-effort:
 // errors AND panics are swallowed (test mocks for cacheService panic on
 // unexpected calls; login must never fail because session tracking is
-// unavailable). The set is capped at 50 entries.
+// unavailable). The set is capped at 50 entries and the read-modify-write
+// is not atomic, so an entry can be lost: this list is only an
+// optimisation (it makes the revocation visible on the token-cache fast
+// path). Revocation itself never depends on it — the durable
+// users.sessions_revoked_at epoch rejects every token issued before it,
+// tracked or not.
 func (s *Service) trackUserSession(ctx context.Context, userID, jti, token string, ttl time.Duration) {
 	if jti == "" {
 		return
@@ -1210,18 +1219,64 @@ func (s *Service) maxSessionRevocationTTL() time.Duration {
 	return ttl
 }
 
-// RevokeAllUserSessions revokes all outstanding JWTs for a user by writing
-// "revoked" under each tracked jti key AND hash key (both paths that
-// ValidateToken checks). Used by password-reset confirm (US-49.5) so a
-// stolen JWT stops working after the victim resets their password.
+// RevokeAllUserSessions revokes every outstanding JWT for a user. Used by
+// password-reset confirm (US-49.5) so a stolen JWT stops working after the
+// victim resets their password (OWASP).
+//
+// The AUTHORITATIVE step is the durable epoch: users.sessions_revoked_at is
+// set to now, and AuthMiddleware rejects every JWT issued at or before it
+// (sessionRevokedByEpoch). It is written first, and its failure is the only
+// error returned — without it nothing is revoked durably.
+//
+// The Redis "revoked" markers under each tracked jti key AND hash key are
+// then written as a fast path (they make the token-validation cache reject
+// the token before the user lookup). They are best-effort: a cache read or
+// write failure, an untracked session (the 50-entry cap, a lost concurrent
+// tracking write) or a later eviction of the markers cannot re-validate a
+// token, because the epoch still rejects it. Those failures are logged.
 func (s *Service) RevokeAllUserSessions(ctx context.Context, userID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
+	if s.dbService == nil {
+		return errors.New("revoke sessions: no database to persist the revocation epoch")
+	}
+	revokedAt := time.Now()
+	if err := s.dbService.UpdateUser(ctx, userID, types.UserUpdates{SessionsRevokedAt: &revokedAt}); err != nil {
+		return fmt.Errorf("revoke sessions: persist revocation epoch: %w", err)
+	}
+
+	s.writeSessionRevocationMarkers(ctx, userID)
+
+	// Epic 56: keep durable jwt_sessions consistent with the revocation.
+	// Defense-in-depth against a future rehydrate path bug; the epoch is
+	// already authoritative, so a failure is logged, not returned.
+	if s.keyService != nil {
+		if err := s.keyService.DeleteDurableSessionsForUser(ctx, userID); err != nil && s.logger != nil {
+			s.logger.Warn("RevokeAllUserSessions: durable jwt_sessions delete failed (epoch still revokes)",
+				"user_id", userID, "error", err.Error())
+		}
+	}
+	return nil
+}
+
+// writeSessionRevocationMarkers writes the Redis "revoked" fast-path
+// markers for every tracked session of the user. Best-effort; see
+// RevokeAllUserSessions.
+func (s *Service) writeSessionRevocationMarkers(ctx context.Context, userID string) {
+	warn := func(msg string, err error) {
+		if s.logger != nil {
+			s.logger.Warn("RevokeAllUserSessions: "+msg+" (epoch still revokes)", "user_id", userID, "error", err.Error())
+		}
+	}
 	key := "user-sessions:" + userID
 	var entries []string
-	if err := s.cacheService.GetObject(ctx, key, &entries); err != nil || len(entries) == 0 {
-		return nil
+	if err := s.cacheService.GetObject(ctx, key, &entries); err != nil {
+		warn("reading tracked sessions failed", err)
+		return
+	}
+	if len(entries) == 0 {
+		return
 	}
 
 	revokedTTL := s.maxSessionRevocationTTL()
@@ -1229,24 +1284,50 @@ func (s *Service) RevokeAllUserSessions(ctx context.Context, userID string) erro
 		parts := strings.SplitN(entry, "|", 2)
 		jti := parts[0]
 		// Write jti key — catches the jti-based revocation check in ValidateToken.
-		_ = s.cacheService.Set(ctx, "token:"+jti, "revoked", revokedTTL)
-		// Write hash key — catches the hash-key fast-path in ValidateToken
-		// (which returns the cached value as userID; "revoked" is not a valid
-		// userID so the middleware rejects the request).
+		if err := s.cacheService.Set(ctx, "token:"+jti, "revoked", revokedTTL); err != nil {
+			warn("writing jti revocation marker failed", err)
+		}
+		// Write hash key — catches the hash-key fast-path in ValidateToken.
 		if len(parts) > 1 {
-			_ = s.cacheService.Set(ctx, parts[1], "revoked", revokedTTL)
+			if err := s.cacheService.Set(ctx, parts[1], "revoked", revokedTTL); err != nil {
+				warn("writing hash revocation marker failed", err)
+			}
 		}
 	}
-	_ = s.cacheService.Delete(ctx, key)
-
-	// Epic 56: keep durable jwt_sessions consistent with the Redis-side
-	// revocation markers. Best-effort — the auth-layer revocation is
-	// already authoritative; this is defense-in-depth against a future
-	// rehydrate path bug.
-	if s.keyService != nil {
-		_ = s.keyService.DeleteDurableSessionsForUser(ctx, userID)
+	if err := s.cacheService.Delete(ctx, key); err != nil {
+		warn("clearing tracked sessions failed", err)
 	}
-	return nil
+}
+
+// sessionRevokedByEpoch reports whether a JWT was issued at or before the
+// user's durable session-revocation epoch (users.sessions_revoked_at, set
+// by RevokeAllUserSessions). API keys are not sessions and are never
+// matched. A JWT whose issue time cannot be read fails closed. Issue times
+// are compared at millisecond resolution (the iat_ms claim; legacy tokens
+// fall back to iat*1000, which can only round earlier, i.e. towards
+// rejection).
+//
+// Clock skew: the epoch comes from the resetting replica's clock and
+// iat_ms from the issuing replica's. There is deliberately no grace
+// margin. Skew in one direction can reject a login made within the skew
+// window after a reset; that is a transient lockout and the user can log
+// in again. Skew in the other direction can let a token minted within the
+// window before the reset pass. A grace margin would widen that second
+// window, so the check stays strict and relies on NTP-synced replicas
+// (millisecond skew). Reading the epoch from the DB's NOW() would not
+// remove the skew either, only move it to between the DB and the issuers.
+func (s *Service) sessionRevokedByEpoch(tokenString string, user *types.User) bool {
+	if user == nil || user.SessionsRevokedAt == nil {
+		return false
+	}
+	if utilities.IsAPIKey(tokenString, s.config.Auth.APIKeyPrefix) {
+		return false
+	}
+	issuedAtMs := utilities.ExtractIssuedAtMillis(tokenString)
+	if issuedAtMs == 0 {
+		return true
+	}
+	return issuedAtMs <= user.SessionsRevokedAt.UnixMilli()
 }
 
 func (s *Service) recordFailedAttempt(ctx context.Context, email string) {
@@ -1548,6 +1629,14 @@ func (s *Service) AuthMiddleware() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "account suspended"})
 				return
 			}
+			// Durable session revocation (password reset): reject a JWT
+			// issued before the user's revocation epoch, whatever the
+			// Redis markers say (they may have failed or been evicted).
+			if s.sessionRevokedByEpoch(tokenString, user) {
+				metrics.RecordAuthFailure("revoked_token")
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session revoked"})
+				return
+			}
 			// Active user. Clear any stale revocation marker (an unsuspend
 			// whose ClearUserSuspended failed) so the next request is not
 			// falsely flagged. Best-effort: a Redis failure here only leaves
@@ -1589,7 +1678,7 @@ func (s *Service) OptionalAuthMiddleware() gin.HandlerFunc {
 				// GetUser already authoritatively resolves suspension.
 				if s.dbService != nil {
 					if user, gerr := s.dbService.GetUser(c.Request.Context(), userID); gerr == nil && user != nil {
-						if user.Status == types.UserStatusSuspended {
+						if user.Status == types.UserStatusSuspended || s.sessionRevokedByEpoch(tokenString, user) {
 							suspended = true
 						} else {
 							c.Set("userRole", user.Role)
