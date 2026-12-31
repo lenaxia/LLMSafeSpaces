@@ -1,0 +1,232 @@
+name: Flake nightly (real-binary legs)
+
+# Coverage audit S10 / gap 9 (test-audit/01-matrix.md §4–§5). The
+# real-binary integration legs of ci.yml's origin-plugin-pin job run
+# ONCE per PR on a 4-vCPU runner. Their races open only under scheduling
+# jitter: TestIntegration1722 failed 4 of 183 freeze-pin jobs (#2566),
+# and nothing tracked per-test failure rates, so the first signal was a
+# red merge gate on an unrelated PR and a misattributed regression hunt.
+#
+# This lane runs every Go leg of that job -count=N (default 5) under
+# three stress profiles (hack/flake-leg.sh), all with GOMAXPROCS=1:
+#   gomaxprocs1  GOMAXPROCS=1 alone
+#   cpuquota     + a cgroup CPU quota (default 50% of one CPU) on the test,
+#                its opencode child and one busy loop that keeps the group
+#                at the quota (the step fails if nr_throttled stays 0)
+#   netlag       + loopback latency, tc netem 100ms ± 50ms on lo
+# Against the pre-#2566 TestIntegration1722 (the S10 revert test),
+# cpuquota failed 1/5 and netlag 5/5, both with the #2566 CI signature.
+# The report job (cmd/flakereport) tallies every test's pass/fail across
+# the cells, adds the previous scheduled nights (a 14-night rolling
+# window, read back from their flake-summary artifacts), publishes the
+# per-test failure-rate table to the run summary and the flake-summary
+# artifact, and opens or updates one `flaky-test` issue per test whose
+# window failure rate is above 1% (hack/flake-issues.sh).
+#
+# The leg list mirrors ci.yml's origin-plugin-pin `go test` steps and is
+# pinned to it by tests/ghaworkflows/flake_nightly_test.go: a new
+# real-binary leg there fails that test until it is added here. Not
+# here: LEG 5 (a shell contract script) and the #2480 Playwright cell.
+#
+# On scheduled and dispatched runs, leg jobs fail when a test fails, so a
+# red night IS the flake signal. The issues are the durable record.
+# Pull-request runs (this lane's own files changed) execute the full
+# matrix, but a cell fails there only on HARNESS INTEGRITY: the cgroup
+# move failed, the quota never throttled, netem is not on lo, or the leg
+# produced no test verdict. A failing test is a warning plus a row in the
+# report, and no issue is filed (DRY_RUN). The lane's findings (e.g.
+# #2621) must not block its own PRs (TEST_FAILURES_GATE, hack/flake-leg.sh).
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "Repetitions per leg (-count)"
+        default: "5"
+      quota_pct:
+        description: "cpuquota profile: % of one CPU for the test + opencode"
+        default: "50"
+      lag_ms:
+        description: "netlag profile: loopback delay in ms (jitter = half)"
+        default: "100"
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/flake-nightly.yml
+      - hack/flake-leg.sh
+      - hack/flake-issues.sh
+      - cmd/flakereport/**
+      - pkg/flakereport/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  COUNT: ${{ inputs.count || '5' }}
+  QUOTA_PCT: ${{ inputs.quota_pct || '50' }}
+  LAG_MS: ${{ inputs.lag_ms || '100' }}
+
+jobs:
+  legs:
+    name: "${{ matrix.leg.id }} / ${{ matrix.profile }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # 27 cells: cap the fan-out so a run never takes the repository's
+      # whole runner allowance from PR CI.
+      max-parallel: 6
+      matrix:
+        profile: [gomaxprocs1, cpuquota, netlag]
+        leg:
+          - { id: v2-lifecycle, pkg: ./pkg/agent/opencode/, run: TestV2LifecycleIntegration, binary: pin, needs_2x: true }
+          - { id: origin-plugin, pkg: ./pkg/agent/opencode/, run: TestOriginPlugin, binary: pin, needs_2x: false }
+          - { id: mcp-tools-reach-model, pkg: ./pkg/agent/opencode/, run: TestMCPToolsReachModel, binary: pin, needs_2x: false }
+          - { id: permission-tier, pkg: ./pkg/agent/opencode/, run: "TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome", binary: pin, needs_2x: false }
+          - { id: origin-e2e, pkg: ./cmd/workspace-agentd/, run: TestOriginE2E, binary: pin, needs_2x: false }
+          - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
+          - { id: session-title, pkg: ./pkg/agent/opencode/, run: "TestV2SessionTitle_|TestV2SessionParent_", binary: pin, needs_2x: true }
+          - { id: ocstorage-gc, pkg: ./pkg/ocstorage/, run: TestIntegration_RealOpencodeStorageGC, binary: pin, needs_2x: true }
+          - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Same binaries as ci.yml's origin-plugin-pin: the Dockerfile pin
+      # (production) and the frozen V1 floor for the #1722 leg.
+      - name: Fetch the opencode binary for this leg
+        run: |
+          set -euo pipefail
+          pin="$(grep -oP 'ARG OPENCODE_VERSION=\K[0-9.]+' runtimes/opencode/Dockerfile | head -1)"
+          if [ "${pin%%.*}" -ge 2 ]; then echo "PIN_IS_2X=true" >> "$GITHUB_ENV"; else echo "PIN_IS_2X=false" >> "$GITHUB_ENV"; fi
+          case "${{ matrix.leg.binary }}" in
+            pin) version="${pin}" ;;
+            v1) version="1.18.35" ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/opencode" && cd "$RUNNER_TEMP/opencode"
+          curl -fsSL --retry 5 \
+            "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" \
+            -o oc.tar.gz
+          tar -xzf oc.tar.gz opencode
+          echo "OPENCODE_BINARY=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
+          echo "OPENCODE_VERSION_USED=${version}" >> "$GITHUB_ENV"
+
+      # 2.x-only legs disarm at a 1.x Dockerfile pin, as in ci.yml.
+      - name: Arm the leg
+        id: arm
+        run: |
+          if [ "${{ matrix.leg.needs_2x }}" = "true" ] && [ "${PIN_IS_2X}" != "true" ]; then
+            echo "armed=false" >> "$GITHUB_OUTPUT"
+            echo "- ${{ matrix.leg.id }}: disarmed (2.x-only leg, 1.x pin)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "armed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Compiled unthrottled; only the test binary runs under the profile.
+      - name: Build the leg's test binary
+        if: steps.arm.outputs.armed == 'true'
+        run: go test -c -tags=integration -o "$RUNNER_TEMP/leg.test" "${{ matrix.leg.pkg }}"
+
+      - name: "Run -count=${{ env.COUNT }} under ${{ matrix.profile }}"
+        if: steps.arm.outputs.armed == 'true'
+        env:
+          LEG_ID: ${{ matrix.leg.id }}
+          LEG_PKG: ${{ matrix.leg.pkg }}
+          LEG_RUN: ${{ matrix.leg.run }}
+          LEG_TEST_BINARY: ${{ runner.temp }}/leg.test
+          PROFILE: ${{ matrix.profile }}
+          FLAKE_OUT: ${{ runner.temp }}/flake-out
+          TEST_FAILURES_GATE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+        run: |
+          case "${PROFILE}" in
+            cpuquota) extra=", cpu.max ${QUOTA_PCT}% + 1 in-group busy loop" ;;
+            netlag) extra=", lo netem ${LAG_MS}ms ± $((LAG_MS / 2))ms" ;;
+            *) extra="" ;;
+          esac
+          echo "- \`${LEG_ID}/${PROFILE}\`: opencode v${OPENCODE_VERSION_USED}, -count=${COUNT}, GOMAXPROCS=1${extra}" >> "$GITHUB_STEP_SUMMARY"
+          bash hack/flake-leg.sh
+
+      - name: Upload the leg's test2json stream
+        if: always() && steps.arm.outputs.armed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-results-${{ matrix.leg.id }}-${{ matrix.profile }}
+          path: ${{ runner.temp }}/flake-out/
+          retention-days: 30
+          if-no-files-found: warn
+
+  report:
+    name: Flake report (per-test failure rates)
+    needs: [legs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: flake-results-*
+          path: cells
+
+      # The rolling window: earlier SCHEDULED nights only (a PR or a
+      # branch dispatch is not main's history). Best-effort: a night
+      # whose artifact expired or never uploaded is skipped.
+      - name: Fetch earlier nights' summaries
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p history
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow flake-nightly.yml --event schedule \
+            --status completed --limit 20 --json databaseId --jq '.[].databaseId' |
+          while read -r id; do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" -n flake-summary -D "history/$id" 2>/dev/null || true
+          done
+          echo "history nights: $(find history -name flake-summary.json | wc -l)"
+
+      - name: Build the report
+        run: |
+          set -euo pipefail
+          go run ./cmd/flakereport -cells cells -history history -window 14 -threshold 0.01 \
+            -run-id "$GITHUB_RUN_ID" -sha "$GITHUB_SHA" \
+            -run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            -out flake-out
+          cat flake-out/flake-report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "--- flaky.tsv ---"; cat flake-out/flaky.tsv
+
+      - name: Publish the report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-summary
+          path: flake-out/
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Open / update flaky-test issues (> 1% over the window)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && '0' || '1' }}
+        run: bash hack/flake-issues.sh flake-out/flaky.tsv flake-out
