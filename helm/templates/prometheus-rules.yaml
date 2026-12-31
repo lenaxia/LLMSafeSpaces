@@ -601,6 +601,58 @@ spec:
               "harness enabled-set read failed" API log line; GET /api/v1/harnesses reports
               fallback=true with the read error while this persists.
 
+        {{- /* Session anti-entropy S3 (root-cause report 01 §1.2, §5 S3):
+              the session-index reconcile pass's undecided reap
+              candidates. Overdue: a row the pass has left undecided (by-ID
+              probe indeterminate, or not reached by the probe budget) for
+              reconcileDeferAlertPasses (K = 10) consecutive passes counts
+              reap_deferred_overdue on every further pass, so this fires on
+              the K-th pass (no `for`: the K passes are the hold). A
+              harness list failure decides nothing and does not advance a
+              row's streak, so a down pod does not page here. */}}
+        - alert: LLMSafeSpacesSessionReconcileDeferredOverdue
+          expr: |
+            sum(increase(session_index_reconcile_outcomes_total{job=~"{{ $apiJob }}", outcome="reap_deferred_overdue"}[10m])) > 0
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Session-index ghost rows undecided for more than 10 reconcile passes"
+            description: >-
+              The session-index reconcile pass has reap candidates (index rows the harness
+              list omits) that stayed undecided for 10 or more consecutive passes: their
+              by-ID probe keeps answering indeterminate, or the backlog is larger than the
+              probe budget reaches. The rows stay counted toward the 75-session quota.
+              session_index_reconcile_deferred_rows and
+              session_index_reconcile_oldest_deferred_passes (max by workspace_id) name the
+              workspaces; the API "reap candidates undecided past the alert threshold" log
+              line carries sample ids and the probe error.
+
+        {{- /* The 74/75 signature (report 01 §1.2): the pass keeps
+              deferring reaps on indeterminate probes while nothing is
+              reaped. Fleet-wide (the counter has no workspace label); the
+              per-row Overdue alert above is the per-workspace signal. The
+              `or vector(0)` arm makes a never-incremented reaped series
+              count as flat. */}}
+        - alert: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+          expr: |
+            sum(increase(session_index_reconcile_outcomes_total{job=~"{{ $apiJob }}", outcome="reap_deferred_probe"}[1h])) > 0
+            and
+            (sum(increase(session_index_reconcile_outcomes_total{job=~"{{ $apiJob }}", outcome="reaped"}[1h])) or vector(0)) == 0
+          for: 1h
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Session-index reconcile defers reaps while reaping nothing"
+            description: >-
+              For over an hour the session-index reconcile pass has deferred ghost-row reaps
+              (reap_deferred_probe growing) while reaping none (reaped flat). The by-ID probe
+              is answering indeterminate for rows that will never resolve on their own, the
+              class behind the 74/75 incident. Check the "reap deferred — by-ID probe
+              indeterminate" API log line's sampleError and
+              session_index_reconcile_deferred_rows.
+
     - name: llmsafespaces.controller
       rules:
         # #863: page-on-any. The counter increments once per failure

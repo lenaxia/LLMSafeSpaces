@@ -1034,7 +1034,9 @@ func cellWaitRefusals(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) {
 		// stage-personas opt-out). The claim's token+lease end here.
 		_, err := w.svc.MoveStage(context.Background(), w.worker(), "", w.task.ShortID, board.StageInReview, "evidence", "")
 		require.NoError(t, err)
-		// The wedge class: board_wait enters a wait from in_progress ONLY.
+		// The wedge class: a USER-wait enters from in_progress ONLY (an
+		// in_review reviewer claim may declare an EVENT-wait —
+		// tsk-tonal-sitar-generates; the user-wait refusal is unchanged).
 		_, err = w.svc.DeclareWait(context.Background(), w.worker(), "", w.task.ShortID, board.WaitOnUser, "the reviewer needs a scope call", "", "")
 		require.Error(t, err)
 		var guard *board.GuardError
