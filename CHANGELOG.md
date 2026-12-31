@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
+- PG integration pins (`TestPin_UWR_*`, tsk-thematic-trinket-scores):
+  after any exit from a worker-declared `waitOn: user` wait, the
+  reconciler records no more `user_wait_rewake` events. The exits
+  covered are the worker's own retraction, the manager re-claim and
+  re-queue, a new claim, a verdict bounce then done, failed, and the
+  delete of the story, its epic or its project. They run in the
+  board PG suite.
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
