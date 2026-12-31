@@ -89,6 +89,15 @@ import (
 //     record-only contract; the reap composes after it: the episode's
 //     evidence is recorded AND the blockage ends in the same sweep
 //     instead of a lease lifetime later.
+//   - A phantom whose event-wait was ACTIVE (declared, younger than
+//     EventWaitMax — activeEventWaitSQL) is released WITHOUT a strike
+//     (2026-12-30, tsk-thematic-cathedral-squeals): a reviewer idling on
+//     CI lost its session to the #1966 retainer and the reap struck it.
+//     The session is definitively gone, so the claim is not held — nobody
+//     can finish it — but losing a session while waiting by design is not
+//     a failed attempt. Reason session_lost_while_waiting; the story
+//     re-queues as for any reap. A phantom without an active wait keeps
+//     the strike.
 
 // phantomVictim is one scanned phantom claim (the arm's own row shape —
 // the sibling arms' unlocked-scan + guarded-write discipline).
@@ -199,6 +208,12 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			_ = tx.Rollback(ctx)
 			return applied, err
 		}
+		waiting, waitReason, err := eventWaitActiveTx(ctx, tx, v.id, s.cfg.eventWaitMaxOrDefault())
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, err
+		}
+		noStrike := answered || waiting
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET
@@ -211,7 +226,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
 			RETURNING failure_count`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -220,14 +235,21 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			return applied, err
 		}
 		reason := reclaimReasonFor(answered, ReclaimReasonPhantomOwner)
+		if waiting && !answered {
+			reason = ReclaimReasonSessionLostWhileWaiting
+		}
+		payload := map[string]any{"task_id": v.id, "stage": v.stage,
+			"reason":              reason,
+			"assignee":            v.assignee,
+			"failure_count":       failuresAfter,
+			"verdict_answered":    answered,
+			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
+		if waiting {
+			payload["waiting_on"] = waitReason
+			payload["detail"] = sessionLostWhileWaitingReason(waitReason)
+		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:phantom:"+v.id+":"+v.episode,
-			"reclaim", "task", v.id, sys,
-			map[string]any{"task_id": v.id, "stage": v.stage,
-				"reason":              reason,
-				"assignee":            v.assignee,
-				"failure_count":       failuresAfter,
-				"verdict_answered":    answered,
-				"last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
+			"reclaim", "task", v.id, sys, payload)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, err
@@ -244,6 +266,13 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		phantomReaps.Inc()
 		if answered {
 			verdictAnsweredReleases.Inc()
+		}
+		if waiting && !answered {
+			slog.WarnContext(ctx, "board: phantom claim released without a strike — "+sessionLostWhileWaitingReason(waitReason),
+				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
+				"assignee", v.assignee, "failure_count", failuresAfter)
+			applied++
+			continue
 		}
 		slog.WarnContext(ctx, "board: phantom claim reaped — the owning session does not resolve in the session index (the real worker is no longer blocked)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
