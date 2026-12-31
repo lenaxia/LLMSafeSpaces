@@ -28,7 +28,16 @@ package app
 //     (mid-lease workers; default 1h) are never deleted. Bounded by
 //     design: when the floor excludes every candidate the prune
 //     deletes nothing and the next create retries — the floor is a
-//     guard, never a queue to drain past.
+//     guard, never a queue to drain past;
+//   - claim shield (design 0082 §12 Q8 condition 2): a session that a
+//     non-terminal board task names as its assignee_session or
+//     implementer_session is never deleted, whatever its age. The grace
+//     floor alone was not enough: a worker or reviewer idling on a
+//     declared event-wait (CI) for over an hour lost its session, and
+//     with it the session_index row the reapers key on, so the phantom
+//     reap struck its live claim (2026-12-30). A shielded row still
+//     counts toward the cap; the listing's ClaimReferenced signal and
+//     the re-verification both refuse it.
 //
 // Best-effort like the #1915 marks: any failure logs and the spawn's
 // outcome is untouched.
@@ -114,6 +123,9 @@ func (r *boardWorkerRetainer) prune(ctx context.Context, workspaceID, podIP, kee
 			slog.WarnContext(ctx, "board: worker retention: refusing non-worker row in candidate list",
 				"workspaceID", workspaceID, "sessionId", row.SessionID)
 			continue
+		}
+		if row.ClaimReferenced {
+			continue // a live claim row names it — the claim shield
 		}
 		if time.Since(row.UpdatedAt) < r.grace {
 			continue // mid-lease worker — the grace floor

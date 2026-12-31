@@ -27,16 +27,18 @@ import (
 //
 //   - FAIL → refused:backpressure (tsk-dual-snorkel-covers, 4 reaps in
 //     23 min; tsk-wayward-spangle-loses): the bounce re-claim passed the
-//     slot gate on a project at worker_slots. Fixed at the source: the
-//     verdict bounce is slot-gate exempt (stage.go's bounce arm ruling).
+//     slot gate on a project at worker_slots. Fixed at the source: a
+//     fail verdict mints nothing — it re-queues the story to backlog
+//     (requeue.go, owner decision 2026-12-30; #2720's interim slot-gate
+//     exemption is gone), so no gate can refuse it.
 //   - APPROVE → refused:done_guard (tsk-wooden-nutmeg-stencils, escalated
 //     at failure_count 5): a criterion the orchestrator accepted was
 //     never checked off, and the Done guard refused every approve.
 //
 // THE AUDIT (every refusal a VALID verdict can still meet after the
-// slot-gate fix): fail → task_paused (the bounce mint refuses on a
-// paused row, kept by ruling); fail/approve → stage_transition (a raced
-// writer moved the row); approve → task_paused (forward writes refuse
+// requeue): fail → stage_transition (a raced writer moved the row, or the
+// row is pending_input-flagged); fail on a wrap-up row → input; approve →
+// stage_transition; approve → task_paused (forward writes refuse
 // while paused); approve → done_guard (criteria unmet / no evidence).
 // The agent surface's claim_token check refuses BEFORE any record (a
 // 409, no verdict — the reviewer is told its claim is gone). Each of the
@@ -172,7 +174,7 @@ func verdictRefusalNextStep(kind VerdictKind, code string, unmet []int, evidence
 		return "the row moved under your verdict (another writer won): re-read the story with board_read before acting. Your verdict is recorded; this costs no strike."
 	}
 	if kind == VerdictFail {
-		return "the bounce did NOT happen: your verdict is recorded. Re-read the story with board_read; this costs no strike."
+		return "the requeue did NOT happen: your verdict is recorded. Re-read the story with board_read; this costs no strike."
 	}
 	return "the story did NOT move: your verdict is recorded. Re-read the story with board_read; this costs no strike."
 }
@@ -180,7 +182,7 @@ func verdictRefusalNextStep(kind VerdictKind, code string, unmet []int, evidence
 // VerdictNotice is the plain-language headline a verdict response
 // carries beside {task, verdict}: "" when the transition applied; a
 // TRANSITION REFUSED line (the transition, the reason, the next step)
-// when it did not — so a reviewer never believes a refused bounce or
+// when it did not — so a reviewer never believes a refused requeue or
 // done happened.
 func VerdictNotice(v *Verdict) string {
 	if v == nil || v.Applied {
@@ -188,7 +190,7 @@ func VerdictNotice(v *Verdict) string {
 	}
 	target := StageDone
 	if v.Verdict == VerdictFail {
-		target = StageInProgress
+		target = StageBacklog
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "TRANSITION REFUSED (applied=false, %s): your %s verdict was RECORDED but the story stayed %s — the move to %s did not happen.",
