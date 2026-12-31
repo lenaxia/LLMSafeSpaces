@@ -874,7 +874,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 
 	// Epic 53: MCP server routes (all three scopes).
 	registerMCPRoutes(router, services, cfg)
-	registerWorkflowRoutes(router, services, cfg)
+	registerWorkflowRoutes(router, services, cfg, proxyHandler)
 
 	// AuthMiddleware + AdminGuard so only users.role='admin' can call them.
 	// US-43.18: the same group also hosts the dashboard list endpoints
@@ -2626,11 +2626,15 @@ func registerWorkspaceWorkflowRoutes(idGroup *gin.RouterGroup, cfg RouterConfig)
 	idGroup.GET("/session-origins", cfg.UserWorkflowsHandler.ListSessionOrigins)
 }
 
-func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig) {
+func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig, proxyHandler *handlers.ProxyHandler) {
+	// Run and fire records carry captured agent outputs: their JSON is
+	// phrase-only per record workspace (full session ids are retired).
+	recordScrub := middleware.SessionIDScrubByRecord(sessionPhraseObserver(proxyHandler))
 	// User-scope workflow routes.
 	if cfg.UserWorkflowsHandler != nil {
 		g := router.Group("/api/v1/me/workflows")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.GET("", cfg.UserWorkflowsHandler.UserList)
 		g.POST("", cfg.UserWorkflowsHandler.UserCreate)
 		g.GET("/:id", cfg.UserWorkflowsHandler.UserGet)
@@ -2644,6 +2648,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	if cfg.OrgWorkflowsHandler != nil && cfg.OrgsHandler != nil {
 		g := router.Group("/api/v1/orgs/:id/workflows")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.Use(middleware.OrgAdminGuard(cfg.OrgsHandler))
 		g.GET("", cfg.OrgWorkflowsHandler.OrgList)
 		g.POST("", cfg.OrgWorkflowsHandler.OrgCreate)
@@ -2658,6 +2663,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	if cfg.UserTriggersHandler != nil {
 		g := router.Group("/api/v1/me/triggers")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.GET("", cfg.UserTriggersHandler.UserList)
 		g.POST("", cfg.UserTriggersHandler.UserCreate)
 		g.GET("/:id", cfg.UserTriggersHandler.UserGet)

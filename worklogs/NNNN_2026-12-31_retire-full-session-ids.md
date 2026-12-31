@@ -30,7 +30,8 @@ omitted until it has a phrase.
   rows / presence deltas without a phrase are omitted, board subscription
   `subscriber`/`attributed_session` render as phrases or are omitted,
   force-abort echoes the phrase, `/sessions/active` lists phrases.
-  `X-Session-Ref-Resolved` now carries the phrase.
+  `X-Session-Ref-Resolved` now carries the phrase. Workflow run / trigger
+  fire records are scrubbed per record workspace (`SessionIDScrubByRecord`).
 - **Board** (`pkg/board/phrase_read.go`): `resolveSessionPhrases` = the index
   lookup, then the registrar's `Observe` for misses (bounded, 25 per read);
   unknown fields are omitted. `AssigneeSessionDeprecated` /

@@ -37,8 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     new session could not be registered, instead of returning the harness id.
     JSON responses under `/workspaces/:id`, the user and workspace event
     streams and `contract-events` drop the additive `internal_session_id` and
-    render every session id as its phrase. `X-Session-Ref-Resolved` now
-    carries the phrase.
+    render every session id as its phrase. Workflow run and trigger fire
+    records (`/me/workflows`, `/orgs/:id/workflows`, `/me/triggers`) are
+    scrubbed per record workspace. `X-Session-Ref-Resolved` now carries the
+    phrase.
 
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
   (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the

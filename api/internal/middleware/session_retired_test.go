@@ -135,3 +135,53 @@ func TestSessionIDScrub_JSONResponsesArePhraseOnly(t *testing.T) {
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/stream", nil))
 	assert.True(t, strings.HasPrefix(w.Body.String(), "data: raw passthrough"))
 }
+
+// wsObserver answers phrases per workspace (the by-record scrub must use
+// each record's own workspace, never a route param).
+type wsObserver map[string]map[string]string
+
+func (o wsObserver) Observe(_ context.Context, ws, id string) string { return o[ws][id] }
+
+func (o wsObserver) KnownResolver(_ context.Context, ws string) sessionref.KnownPhraseResolver {
+	return func(id string) string { return o[ws][id] }
+}
+
+func TestSessionIDScrubByRecord_PerRecordWorkspace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	obs := wsObserver{
+		"ws-a": {"ses_run_a": "amber-falcon-glides"},
+		"ws-b": {"ses_run_b": "brave-osprey-lands"},
+	}
+	router := gin.New()
+	g := router.Group("/api/v1/orgs/:id/workflows", middleware.SessionIDScrubByRecord(obs))
+	g.GET("/runs", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"runs": []gin.H{
+				{"workspaceId": "ws-a", "output": gin.H{"sessionId": "ses_run_a", "text": "done in ses_run_a"}},
+				{"workspaceId": "ws-b", "output": gin.H{"sessionId": "ses_run_b"}},
+				// The org id in the route must never be used as a workspace.
+				{"workspaceId": "ws-a", "output": gin.H{"sessionId": "ses_run_b"}},
+			},
+			"orphan": gin.H{"sessionId": "ses_run_a"},
+		})
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/orgs/ws-a/workflows/runs", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	out := w.Body.String()
+	assert.NotContains(t, out, "ses_run_", "no harness id leaves")
+	var body struct {
+		Runs []struct {
+			Output map[string]any `json:"output"`
+		} `json:"runs"`
+		Orphan map[string]any `json:"orphan"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "amber-falcon-glides", body.Runs[0].Output["sessionId"])
+	assert.Equal(t, "done in amber-falcon-glides", body.Runs[0].Output["text"])
+	assert.Equal(t, "brave-osprey-lands", body.Runs[1].Output["sessionId"])
+	_, present := body.Runs[2].Output["sessionId"]
+	assert.False(t, present, "a session of another workspace is omitted (resolved per record workspace)")
+	_, present = body.Orphan["sessionId"]
+	assert.False(t, present, "outside any workspace record: omitted, never raw")
+}
