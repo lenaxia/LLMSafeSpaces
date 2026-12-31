@@ -300,6 +300,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle board workers without a declared wait are no longer reaped as
+  refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
+  live-process leg is the wsstate ACTIVE set, but only the user proxy
+  path admits sessions to it, so agentd-spawned workers had no evidence
+  once their turn went idle. The presence publisher now stamps the
+  harness generation (one run of the supervised opencode/pi child:
+  `harnessGeneration` + its age, migration `000074`). The reconcile
+  treats a non-dead presence row from the workspace's current, fresh
+  generation as liveness when that generation started before the claim
+  was minted. A worker killed by a child respawn or a pod refresh is
+  still reaped, because the new generation started after the mint. A
+  sidecar-only restart re-derives the same generation from the
+  supervisor, so its live workers are kept. Admitting workers to the
+  ACTIVE set was rejected because it is the turn-concurrency set (see
+  `pkg/board/resume_reconcile.go`).
 - **A dead wake subscriber releases its claims' event-waits** (#2699 review
   residual). Since #2699 the stale-lease chain check holds an event-waiting
   claim while its session has a `session_index` row. When that row outlived
