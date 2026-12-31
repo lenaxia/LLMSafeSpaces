@@ -14885,6 +14885,14 @@ components:
           format: date-time
           nullable: true
           description: Cooldown gating claim candidacy — provider-throttle 429s and #1813 failure backoff (doubling per consecutive failure)
+        requeuedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "tsk-torrid-pulley-types: set while the row sits in backlog after a fail verdict (or RC2's closed-unmerged re-entry) re-queued it; dispatch picks such rows ahead of never-started backlog in the same project, FIFO by this key (an ordering key, not a priority field). Cleared by the next claim."
+        reviewRounds:
+          type: integer
+          description: "The story's fail-verdict review rounds; the round that reaches board.reviewRoundCap (default 5) fails the story for a human instead of re-queuing. rearm resets it."
         stage_entered_at:
           type: string
           format: date-time
