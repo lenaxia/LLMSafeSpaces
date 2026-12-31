@@ -138,22 +138,32 @@ func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot 
 				warnings = append(warnings, agentConfigConflictWarning(c))
 			}
 		}
+		// #2759: the last materialize's per-entry skip set (the marker
+		// the boot and reload materialize write beside the secrets env
+		// file — a tmpfs read, the modelWarnPath marker's class). Same
+		// loud-twice rule as config conflicts: a warning line AND the
+		// structured field the controller mirrors into SecretsDelivery.
+		materializeSkips := readMaterializeSkips(materializeSkipsPath(secretsEnvPathFromEnv()))
+		for _, s := range materializeSkips {
+			warnings = append(warnings, materializeSkipWarning(s))
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(agentd.HealthzResponse{
-			Healthy:         true,
-			Version:         buildVersion,
-			CommitSHA:       buildCommit,
-			BuildTime:       buildTime,
-			UptimeSeconds:   int(time.Since(startedAt).Seconds()),
-			Delivery:        agentd.DeliveryCapability,
-			SpawnEnv:        spawnEnv,
-			PendingApply:    pendingApply,
-			Relay:           relay,
-			LegacyScrub:     legacyScrub,
-			Supervisor:      supervisor,
-			PiChildren:      piChildren,
-			ConfigConflicts: configConflicts,
-			Warnings:        warnings,
+			Healthy:          true,
+			Version:          buildVersion,
+			CommitSHA:        buildCommit,
+			BuildTime:        buildTime,
+			UptimeSeconds:    int(time.Since(startedAt).Seconds()),
+			Delivery:         agentd.DeliveryCapability,
+			SpawnEnv:         spawnEnv,
+			PendingApply:     pendingApply,
+			Relay:            relay,
+			LegacyScrub:      legacyScrub,
+			Supervisor:       supervisor,
+			PiChildren:       piChildren,
+			ConfigConflicts:  configConflicts,
+			MaterializeSkips: materializeSkips,
+			Warnings:         warnings,
 		})
 	}
 }

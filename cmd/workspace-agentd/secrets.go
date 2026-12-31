@@ -674,6 +674,7 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 	m := &secrets.Materializer{FS: secrets.RealFS(), Paths: cfg.toPaths(), CrossUID: cfg.crossUID, Revision: effectiveRev}
 	result, err := m.Materialize(secretsList)
 	reportResult(stderr, result)
+	recordMaterializeSkips(materializeSkipsPath(cfg.toPaths().SecretsEnvPath), result, stderr)
 
 	if err != nil && !errors.Is(err, secrets.ErrPartialFailure) {
 		_, _ = fmt.Fprintf(stderr, "materialize: %v\n", err)
@@ -1206,6 +1207,7 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 
 	m := &secrets.Materializer{FS: secrets.RealFS(), Paths: cfg.toPaths(), CrossUID: cfg.crossUID, Revision: rev}
 	result, mErr := m.Materialize(batch)
+	recordMaterializeSkips(materializeSkipsPath(cfg.toPaths().SecretsEnvPath), result, os.Stderr)
 
 	// A legacy batch: whatever revisioned pull the live state came
 	// from, the legacy set supersedes it — invalidate the anchor

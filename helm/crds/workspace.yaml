@@ -292,6 +292,36 @@ spec:
                             description: Where the uid-1000 escalation
                               moved the foreign file (the user's bytes
                               are preserved); empty while unresolved.
+                    skippedEntries:
+                      type: array
+                      maxItems: 32
+                      description: |
+                        Per-entry materialize skip set mirrored from
+                        agentd's healthz materializeSkips (#2759): each
+                        secrets-batch entry the last materialize did not
+                        land — skipped on validation (e.g. an MCP server
+                        name outside the shared charset) or failed on
+                        I/O — with the materializer's redacted reason.
+                        Empty means every entry landed.
+                      items:
+                        type: object
+                        required: [type, name, outcome]
+                        properties:
+                          type:
+                            type: string
+                            description: The batch entry type (e.g.
+                              mcp-server, env-secret).
+                          name:
+                            type: string
+                            description: The entry name as delivered.
+                          outcome:
+                            type: string
+                            description: skipped (validation) or failed
+                              (I/O).
+                          reason:
+                            type: string
+                            description: The materializer's redacted
+                              reason (never secret material).
                 agentSupervisor:
                   type: object
                   description: |

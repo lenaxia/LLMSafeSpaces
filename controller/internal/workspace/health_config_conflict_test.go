@@ -103,3 +103,54 @@ func TestCheckAgentHealth_UnreachablePod_ClearsConflicts(t *testing.T) {
 	assert.Nil(t, ws.Status.SecretsDelivery,
 		"a dead pod's conflict state is unknown — never carried forward (the US-70.1 evidence rule)")
 }
+
+// TestCheckAgentHealth_MirrorsMaterializeSkips (#2759): agentd's
+// per-entry materialize skip set (healthz materializeSkips — e.g. an
+// MCP server whose name fails the shared charset) lands in
+// status.secretsDelivery.skippedEntries, and its warning line rides the
+// AgentHealthy condition message. Pre-fix the skip surfaced only in the
+// init-container log.
+func TestCheckAgentHealth_MirrorsMaterializeSkips(t *testing.T) {
+	r, ws, _ := setupSpawnEnvHealthTest(t, agentd.HealthzResponse{
+		Healthy:  true,
+		SpawnEnv: &agentd.SpawnEnvHealth{SpawnedRev: "rev-1"},
+		Warnings: []string{
+			`secret entry mcp-server/LiteLLM skipped: name "LiteLLM" contains invalid characters (allowed: lowercase a-z, 0-9, dots, underscores, hyphens)`,
+		},
+		MaterializeSkips: []agentd.MaterializeSkip{{
+			Type: "mcp-server", Name: "LiteLLM", Outcome: "skipped",
+			Reason: `name "LiteLLM" contains invalid characters (allowed: lowercase a-z, 0-9, dots, underscores, hyphens)`,
+		}},
+	})
+
+	r.checkAgentHealth(context.Background(), ws)
+
+	require.NotNil(t, ws.Status.SecretsDelivery)
+	assert.Equal(t, "rev-1", ws.Status.SecretsDelivery.SpawnedRev, "the spawn-env slice is untouched")
+	skips := ws.Status.SecretsDelivery.SkippedEntries
+	require.Len(t, skips, 1)
+	assert.Equal(t, v1.SecretsDeliveryEntrySkip{
+		Type: "mcp-server", Name: "LiteLLM", Outcome: "skipped",
+		Reason: `name "LiteLLM" contains invalid characters (allowed: lowercase a-z, 0-9, dots, underscores, hyphens)`,
+	}, skips[0])
+
+	cond := findCondition(ws, v1.WorkspaceConditionAgentHealthy)
+	require.NotNil(t, cond)
+	assert.Contains(t, cond.Message, "secret entry mcp-server/LiteLLM skipped")
+}
+
+// TestCheckAgentHealth_NoMaterializeSkips_NoField: a clean scrape
+// leaves skippedEntries empty (current-state semantics), and an
+// oversized set from a skewed agentd is bounded to the CRD maxItems.
+func TestCheckAgentHealth_NoMaterializeSkips_NoField(t *testing.T) {
+	r, ws, _ := setupSpawnEnvHealthTest(t, agentd.HealthzResponse{
+		Healthy:  true,
+		SpawnEnv: &agentd.SpawnEnvHealth{SpawnedRev: "rev-1"},
+	})
+	r.checkAgentHealth(context.Background(), ws)
+	require.NotNil(t, ws.Status.SecretsDelivery)
+	assert.Empty(t, ws.Status.SecretsDelivery.SkippedEntries)
+
+	many := make([]agentd.MaterializeSkip, maxSkippedEntries+3)
+	assert.Len(t, skippedEntriesFromHealthz(many), maxSkippedEntries)
+}

@@ -301,6 +301,27 @@ type HealthzResponse struct {
 	// Healthy (the remedy is the escalation + the level-triggered
 	// retry, never a liveness kill).
 	ConfigConflicts []AgentConfigConflict `json:"configConflicts,omitempty"`
+	// MaterializeSkips (#2759) is the per-entry non-materialized set of
+	// the LAST secrets materialize (boot or reload): each batch entry
+	// the materializer skipped (validation — e.g. an invalid name) or
+	// failed (I/O), with its redacted reason. Read off the marker the
+	// materialize run writes beside the secrets env file, so the boot
+	// materialize in the init container is reported too. Nil when every
+	// entry landed. Every record ALSO renders a Warnings line; the
+	// controller mirrors the set into the Workspace's SecretsDelivery
+	// surface (skippedEntries). Observability only: never affects
+	// Healthy.
+	MaterializeSkips []MaterializeSkip `json:"materializeSkips,omitempty"`
+}
+
+// MaterializeSkip is one batch entry the last materialize did not land
+// (#2759). Reason is the materializer's redacted reason — never secret
+// material.
+type MaterializeSkip struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // LegacyScrubHealth is the US-72.6 scrub slice of HealthzResponse: the
