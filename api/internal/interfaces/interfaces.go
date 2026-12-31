@@ -198,7 +198,6 @@ type MetricsService interface {
 	RecordError(errorType, endpoint, code string)
 	IncrementActiveConnections(connType string, userID string)
 	DecrementActiveConnections(connType string, userID string)
-	RecordResourceUsage(workspaceID string, cpu float64, memoryBytes int64)
 	Start() error
 	Stop() error
 }

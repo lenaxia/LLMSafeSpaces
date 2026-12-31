@@ -238,14 +238,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(llmsafespaces_workspaces_suspended_total{job=~\"__LLMSAFESPACES_API_JOB__\"})",
+          "expr": "max(llmsafespaces_workspaces_suspended{job=~\"__LLMSAFESPACES_CTRL_JOB__\"})",
           "legendFormat": "suspended",
           "refId": "A"
         }
       ],
       "title": "Suspended Workspaces (PVC retained)",
       "type": "stat",
-      "description": "Workspaces in Suspended phase. Each retains a PVC consuming storage. High count = storage waste. Action: evict long-idle suspended workspaces or implement idle-eviction policy."
+      "description": "Workspaces in Suspended phase. Each retains a PVC consuming storage. High count = storage waste. Action: evict long-idle suspended workspaces or implement idle-eviction policy. Source: controller gauge counted from its workspace cache at scrape time (max, not sum: every controller replica reports the same fleet count)."
     },
     {
       "datasource": {

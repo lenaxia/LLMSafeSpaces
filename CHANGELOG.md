@@ -42,6 +42,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Dead API metrics: the suspended-workspaces panel always read 0 and
+  lockouts were never counted** (tsk-hilly-plaza-stencils, code dive
+  2026-12-31). Several metrics were registered but nothing wrote to them:
+  - `llmsafespaces_auth_lockouts_total` now counts once per lockout, on the
+    failed login that reaches `auth.lockoutAttempts`. Attempts refused while
+    the account is locked do not count again.
+  - The operational dashboard's "Suspended Workspaces (PVC retained)" panel
+    now reads a new controller gauge, `llmsafespaces_workspaces_suspended`.
+    The controller counts it from its workspace cache at each scrape, and the
+    panel takes `max` across controller replicas. The API's unwritten
+    `llmsafespaces_workspaces_suspended_total` is removed.
+  - Removed API metrics that had no writer and no dashboard:
+    `llmsafespaces_service_startup_duration_seconds`,
+    `llmsafespaces_session_duration_seconds`, `workspaces_created_total`,
+    `workspaces_terminated_total` and `workspace_resource_usage`. The
+    controller's `llmsafespaces_workspaces_created_total` is unaffected.
+  - A test now fails if any collector in `api/internal/services/metrics` has
+    no writer that production code calls.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
