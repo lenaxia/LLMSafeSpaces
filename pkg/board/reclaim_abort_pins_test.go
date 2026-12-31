@@ -124,7 +124,7 @@ func (s *BoardSuite) TestPin_S8_1_ReclaimAbortsDeposedSession() {
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c.TaskID)
-	oldHolder := s.reloadTask(task.ID).AssigneeSession
+	oldHolder := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(oldHolder, "the spawn stamped the assignee")
 
 	// At abort time the reclaim must ALREADY be committed (the delete
@@ -182,7 +182,7 @@ func (s *BoardSuite) TestPin_S8_1_ReclaimAbortsDeposedSession() {
 	c2, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c2.TaskID)
-	freshHolder := s.reloadTask(task.ID).AssigneeSession
+	freshHolder := s.rawAssignee(task.ID)
 	s.Require().NotEqual(oldHolder, freshHolder, "the fresh claim minted a fresh session")
 
 	lives.set(freshHolder, dead())
@@ -214,7 +214,7 @@ func (s *BoardSuite) TestPin_S8_2_WedgeVerdictAbortsDeposedSession() {
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c.TaskID)
-	holder := s.reloadTask(task.ID).AssigneeSession
+	holder := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(holder, liveQuiet())
@@ -259,7 +259,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 		c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 		s.Require().NoError(err)
 		s.Equal(task.ID, c.TaskID)
-		holder := s.reloadTask(task.ID).AssigneeSession
+		holder := s.rawAssignee(task.ID)
 
 		lives := &fakeLiveness{}
 		lives.set(holder, liveMoving())
@@ -321,7 +321,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 		svc := s.s8Svc(spawner, aborter)
 		_, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 		s.Require().NoError(err)
-		holder := s.reloadTask(task.ID).AssigneeSession
+		holder := s.rawAssignee(task.ID)
 
 		lives := &fakeLiveness{}
 		lives.set(holder, liveQuiet())
@@ -423,7 +423,7 @@ func (s *BoardSuite) TestPin_S8_5_PersonaLapseAbortsReviewer() {
 	_, err = svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
 
-	reviewer := s.reloadTask(task.ID).AssigneeSession
+	reviewer := s.rawAssignee(task.ID)
 	s.Require().NotEqual(c.Assignee, reviewer, "the reviewer persona is a FRESH session")
 	s.Require().NotNil(s.rawTask(task.ID).ClaimToken, "the in_review entry minted the reviewer claim")
 
@@ -479,7 +479,7 @@ func (s *BoardSuite) TestPin_S8_5b_PersonaConfigClearedAbortsReviewer() {
 	s.Require().NoError(err)
 	_, err = svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	reviewer := s.reloadTask(task.ID).AssigneeSession
+	reviewer := s.rawAssignee(task.ID)
 	s.Require().NotEqual(c.Assignee, reviewer)
 
 	// The persona config is REMOVED mid-flight: the lapse pass takes the
@@ -543,8 +543,8 @@ func (s *BoardSuite) TestPin_S8_6_BatchAndDeliveryErrorLegs() {
 		s.Require().NoError(err)
 		c2, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 		s.Require().NoError(err)
-		holderA := s.reloadTask(c1.TaskID).AssigneeSession
-		holderB := s.reloadTask(c2.TaskID).AssigneeSession
+		holderA := s.rawAssignee(c1.TaskID)
+		holderB := s.rawAssignee(c2.TaskID)
 
 		lives := &fakeLiveness{}
 		lives.set(holderA, dead())
@@ -580,7 +580,7 @@ func (s *BoardSuite) TestPin_S8_6_BatchAndDeliveryErrorLegs() {
 		c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 		s.Require().NoError(err)
 		s.Equal(task.ID, c.TaskID)
-		holder := s.reloadTask(task.ID).AssigneeSession
+		holder := s.rawAssignee(task.ID)
 
 		lives := &fakeLiveness{}
 		lives.set(holder, dead())
@@ -621,7 +621,7 @@ func (s *BoardSuite) TestPin_S8_7_FaultedReclaimNeverAborts() {
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c.TaskID)
-	holder := s.reloadTask(task.ID).AssigneeSession
+	holder := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(holder, dead())
@@ -680,7 +680,7 @@ func (s *BoardSuite) TestPin_S8_8_DriftDoneAbortsDeposedReviewer() {
 	s.Require().NoError(err)
 	_, err = svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	reviewer := s.reloadTask(task.ID).AssigneeSession
+	reviewer := s.rawAssignee(task.ID)
 	s.Require().NotEqual(c.Assignee, reviewer, "the persona mint stamped the reviewer")
 	s.Require().NotNil(s.rawTask(task.ID).ClaimToken, "the in_review row holds a live claim")
 
@@ -730,7 +730,7 @@ func (s *BoardSuite) TestPin_S8_9_ReentryAbortsDeposedReviewer() {
 	s.Require().NoError(err)
 	_, err = svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	reviewer := s.reloadTask(task.ID).AssigneeSession
+	reviewer := s.rawAssignee(task.ID)
 	s.Require().NotEqual(c.Assignee, reviewer)
 
 	s.drift.set(89, board.PRState{Closed: true, URL: "https://git.example/89"})
@@ -780,7 +780,7 @@ func (s *BoardSuite) TestPin_S8_10_DoneSettleAbortsAnchoredReviewer() {
 	s.Require().Equal(subject.ID, cs.TaskID)
 	_, err = svc.MoveStage(context.Background(), s.agent(cs.Assignee, cs.ClaimToken), "", cs.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	subjectReviewer := s.reloadTask(subject.ID).AssigneeSession
+	subjectReviewer := s.rawAssignee(subject.ID)
 
 	// The anchored review task: worker → in_review (ITS reviewer claim).
 	cr, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
@@ -788,7 +788,7 @@ func (s *BoardSuite) TestPin_S8_10_DoneSettleAbortsAnchoredReviewer() {
 	s.Require().Equal(review.ID, cr.TaskID)
 	_, err = svc.MoveStage(context.Background(), s.agent(cr.Assignee, cr.ClaimToken), "", cr.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	reviewReviewer := s.reloadTask(review.ID).AssigneeSession
+	reviewReviewer := s.rawAssignee(review.ID)
 	s.Require().NotEqual(cs.Assignee, reviewReviewer)
 
 	// The manager completes the subject (a HUMAN move — the subject's
@@ -879,7 +879,7 @@ func (s *BoardSuite) TestPin_S8_11_DriftDoneCapturePoint() {
 	s.Require().NoError(err)
 	_, err = svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
-	staleReviewer := s.reloadTask(task.ID).AssigneeSession
+	staleReviewer := s.rawAssignee(task.ID)
 
 	// Sweep 1: the drift consult replaces the claim MID-SWEEP — the
 	// snapshot's token is stale by the UPDATE, the predicate misses.
@@ -996,7 +996,7 @@ func (s *BoardSuite) TestPin_S8_13_V3GraphReclaimAbortsDeposedSession() {
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c.TaskID)
-	oldHolder := s.reloadTask(task.ID).AssigneeSession
+	oldHolder := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(oldHolder, "the spawn stamped the assignee")
 
 	// The v3 coverage gate's two inputs: the channel beat (fresh —
@@ -1070,7 +1070,7 @@ func (s *BoardSuite) TestPin_S8_14_DeliveryFailureReclaimAbortsDeposedSession() 
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Equal(task.ID, c.TaskID)
-	oldHolder := s.reloadTask(task.ID).AssigneeSession
+	oldHolder := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(oldHolder)
 
 	var mu sync.Mutex

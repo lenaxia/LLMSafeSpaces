@@ -153,7 +153,7 @@ func (s *BoardSuite) TestPin_BPB_LeaseUnderBackpressureIsHeldNotWedged() {
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "starved-worker", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	hub := board.NewPressureHub()

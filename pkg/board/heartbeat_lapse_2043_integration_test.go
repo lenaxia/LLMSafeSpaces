@@ -91,7 +91,7 @@ func (s *BoardSuite) TestPin_2043A_RenewalWritesRenewedClockNotProgress() {
 	s.Require().NotNil(claimed, "the claim mint anchors last_progress_at")
 
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveMoving())
+	lives.set(s.rawAssignee(task.ID), liveMoving())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 
@@ -130,7 +130,7 @@ func (s *BoardSuite) TestPin_2043B_LapseOverridesAllRenewalEvidence() {
 			task := s.seedTask(e, "lapse-"+shape.name, nil, false)
 
 			c := s.claimOrFail(ws)
-			assignee := s.reloadTask(task.ID).AssigneeSession
+			assignee := s.rawAssignee(task.ID)
 			s.Require().NotEmpty(assignee)
 			lives := &fakeLiveness{}
 			lives.set(assignee, shape.obs)
@@ -189,7 +189,7 @@ func (s *BoardSuite) TestPin_2043C_HeartbeatNeverResetsLapseArm() {
 	task := s.seedTask(e, "lapse-count-only", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveMoving())
 	nudger := &fakeNudger{}
@@ -234,7 +234,7 @@ func (s *BoardSuite) TestPin_2043D_NilProgressIsLapsedByDefault() {
 
 	s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveMoving())
+	lives.set(s.rawAssignee(task.ID), liveMoving())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 
@@ -260,7 +260,7 @@ func (s *BoardSuite) TestPin_2043E_ArmTouchesNoAccounting() {
 
 	s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveMoving())
+	lives.set(s.rawAssignee(task.ID), liveMoving())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 
@@ -301,7 +301,7 @@ func (s *BoardSuite) TestPin_2043F_OrdinaryNudgeCarriesNoLapseReason() {
 
 	s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveQuiet())
+	lives.set(s.rawAssignee(task.ID), liveQuiet())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 

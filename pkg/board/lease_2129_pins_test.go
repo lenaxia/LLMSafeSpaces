@@ -67,7 +67,7 @@ func (s *BoardSuite) TestPin_2129_AbortedSweepDeliversNoSentinel() {
 	poison := s.seedTask(e, "2129-abort-poison", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(quiet.ID).AssigneeSession
+	assignee := s.rawAssignee(quiet.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The poison row: an identity-less in_progress victim whose
@@ -167,7 +167,7 @@ func (s *BoardSuite) TestPin_2129_HeartbeatInDeliveryLagIsResponseArm() {
 	task := s.seedTask(e, "2129-lag-response", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	// Contrast half: a periodic heartbeat on a nudge-less row is
@@ -232,7 +232,7 @@ func (s *BoardSuite) TestPin_2129_ReclaimCommitFailureEmitsNothing() {
 	task := s.seedTask(e, "2129-reclaim-commit-fail", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	lives := &fakeLiveness{}

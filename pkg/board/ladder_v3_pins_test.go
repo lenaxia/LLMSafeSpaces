@@ -191,7 +191,7 @@ func (s *BoardSuite) claimForV3(title string) (ws string, taskID, assignee, toke
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, title, nil, false)
 	c := s.claimOrFail(ws)
-	assignee = s.reloadTask(task.ID).AssigneeSession
+	assignee = s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee, "the spawn stamp landed")
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '2 seconds' WHERE id=$1`, task.ID)

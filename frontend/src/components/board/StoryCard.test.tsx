@@ -82,10 +82,6 @@ describe("StoryCard — session ref click-through (2026-10-29 owner ruling)", ()
     expect(screen.queryByTestId("assignee-link-tsk-bbbb0002")).toBeNull();
   });
 });
-    fireEvent.click(screen.getByTestId("assignee-link-tsk-bbbb0002"));
-    expect(screen.getByTestId("chat-route-probe").textContent).toBe("ws-1/ses_ed9183a46ffeRiNw2PddpL5dAA");
-  });
-});
 
 describe("TaskCard — busy badge honesty (RC-C S2: the spinner tells the truth)", () => {
   it("claimed+busy (assignee_busy=true) renders the spinning Agent working indicator", () => {

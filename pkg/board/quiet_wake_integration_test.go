@@ -135,7 +135,7 @@ func (s *BoardSuite) TestPin_QW_A_24hLeaseQuietHolderNudgedBornRed() {
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '24 hours' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20)}, // idle 20m — past any sane threshold
@@ -189,7 +189,7 @@ func (s *BoardSuite) TestPin_QW_B_BusyAndUnknownQuietNeverWake() {
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '24 hours' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20), BusySeconds: quietMinutes(20)}, // busy: mid-turn attestation
@@ -214,7 +214,7 @@ func (s *BoardSuite) TestPin_QW_C_LeaseDueRowBelongsToTheLadder() {
 	_, c := s.seedClaimedTask("quiet-wake-ownership")
 	// The suite's 200ms lease lapses immediately: the row is lease-DUE.
 	time.Sleep(300 * time.Millisecond)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20)},
@@ -239,7 +239,7 @@ func (s *BoardSuite) TestPin_QW_D_ReWakeCadence() {
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '24 hours' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20)},
@@ -275,7 +275,7 @@ func (s *BoardSuite) TestPin_QW_E_SuspendedWorkspaceCandidatesSkipped() {
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '24 hours' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20)},
@@ -298,7 +298,7 @@ func (s *BoardSuite) TestPin_QW_F_DeliveryFailureReclaimsClaim() {
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET lease_expires_at = now() + interval '24 hours' WHERE id=$1`, c.TaskID)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	quiet := &fakeQuietSource{answers: map[string]board.AssigneeQuietAnswer{
 		assignee: {QuietSeconds: quietMinutes(20)},

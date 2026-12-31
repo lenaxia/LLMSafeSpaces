@@ -507,7 +507,7 @@ func (s *BoardSuite) TestPin_EventWait_LeaseHeldNotLaddered() {
 
 	c := s.claimOrFail(ws)
 	s.Require().Equal(t1.ID, c.TaskID)
-	assignee := s.reloadTask(t1.ID).AssigneeSession
+	assignee := s.rawAssignee(t1.ID)
 	s.Require().NotEmpty(assignee)
 	s.declareEvent(s.T(), c, "PR 2083 merge", "pr_merged(2083)")
 
@@ -543,7 +543,7 @@ func (s *BoardSuite) TestPin_UserWait_FreezesLadder_Unchanged() {
 
 	c := s.claimOrFail(ws)
 	s.Require().Equal(t1.ID, c.TaskID)
-	assignee := s.reloadTask(t1.ID).AssigneeSession
+	assignee := s.rawAssignee(t1.ID)
 	s.Require().NotEmpty(assignee)
 	_, err := s.svc.DeclareWait(context.Background(), s.agent(assignee, c.ClaimToken),
 		"", c.ShortID, board.WaitOnUser, "owner decision: cut scope", "", "")

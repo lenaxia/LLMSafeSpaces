@@ -44,7 +44,7 @@ func (s *BoardSuite) TestSessionHung_RecordsEventWithIdentityMetricsAndStory() {
 	before := s.rawTask(c.TaskID)
 
 	out, err := store.RecordSessionHung(context.Background(), ws, board.SessionHungIn{
-		SessionID:           c.Task.AssigneeSession,
+		SessionID:           s.rawAssignee(c.TaskID),
 		OldestBusySeconds:   7354,
 		LastProgressSeconds: 7388,
 	})
@@ -62,12 +62,12 @@ func (s *BoardSuite) TestSessionHung_RecordsEventWithIdentityMetricsAndStory() {
 	s.Equal(before.Attempts, row.Attempts, "no attempt burn")
 
 	evt := s.sessionHungPayload(c.TaskID)
-	s.Equal(c.Task.AssigneeSession, evt["session_id"], "the session identity rides the payload")
+	s.Equal(s.rawAssignee(c.TaskID), evt["session_id"], "the session identity rides the payload")
 	s.EqualValues(7354, evt["oldest_busy_seconds"], "the busy-age metric rides the payload")
 	s.EqualValues(7388, evt["last_progress_seconds"], "the message-silence metric rides the payload")
 	s.Equal("notify_only", evt["policy"])
 	s.Equal(c.Task.ShortID, evt["short_id"], "the claim's story rides the payload")
-	s.Contains(evt["detail"], c.Task.AssigneeSession, "the rendered detail carries the session identity")
+	s.Contains(evt["detail"], s.rawAssignee(c.TaskID), "the rendered detail carries the session identity")
 	s.Contains(evt["detail"], "7354", "the rendered detail carries the hang metric")
 }
 
@@ -89,7 +89,7 @@ func (s *BoardSuite) TestSessionHung_DeterministicEventIDPerWindow() {
 	})
 
 	out, err := store.RecordSessionHung(context.Background(), ws, board.SessionHungIn{
-		SessionID: c.Task.AssigneeSession, OldestBusySeconds: 7200, LastProgressSeconds: 7300,
+		SessionID: s.rawAssignee(c.TaskID), OldestBusySeconds: 7200, LastProgressSeconds: 7300,
 	})
 	s.Require().NoError(err)
 	s.True(out.Acted)
@@ -104,7 +104,7 @@ func (s *BoardSuite) TestSessionHung_DeterministicEventIDPerWindow() {
 	// dedup re-record — the cross-replica path is real, the per-replica
 	// sweep cooldowns are in-memory while the window bucket is shared).
 	out2, err := store.RecordSessionHung(context.Background(), ws, board.SessionHungIn{
-		SessionID: c.Task.AssigneeSession, OldestBusySeconds: 7400, LastProgressSeconds: 7500,
+		SessionID: s.rawAssignee(c.TaskID), OldestBusySeconds: 7400, LastProgressSeconds: 7500,
 	})
 	s.Require().NoError(err)
 	s.False(out2.Acted, "the dedup re-record publishes nothing — the outcome must not claim a wake that never landed")
@@ -136,7 +136,7 @@ func (s *BoardSuite) TestSessionHung_PublishesCommittedEvent() {
 	})
 
 	out, err := store.RecordSessionHung(context.Background(), ws, board.SessionHungIn{
-		SessionID: c.Task.AssigneeSession, OldestBusySeconds: 7354, LastProgressSeconds: 7388,
+		SessionID: s.rawAssignee(c.TaskID), OldestBusySeconds: 7354, LastProgressSeconds: 7388,
 	})
 	s.Require().NoError(err)
 	s.Require().True(out.Acted)
@@ -155,7 +155,7 @@ func (s *BoardSuite) TestSessionHung_PublishesCommittedEvent() {
 	ws2, c2 := s.seedClaimedTask("d6-wake-nil-publisher")
 	store2 := board.NewSessionHungStore(s.pool)
 	out2, err := store2.RecordSessionHung(context.Background(), ws2, board.SessionHungIn{
-		SessionID: c2.Task.AssigneeSession, OldestBusySeconds: 7354, LastProgressSeconds: 7388,
+		SessionID: s.rawAssignee(c2.TaskID), OldestBusySeconds: 7354, LastProgressSeconds: 7388,
 	})
 	s.Require().NoError(err)
 	s.True(out2.Acted)

@@ -115,7 +115,7 @@ func (s *BoardSuite) TestPin_EWB_EventWaitActiveSession_V2Veto_NoStuckTurn() {
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "ew-b-v2-veto", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	s.declareEventWait(task.ID, assignee, c.ClaimToken)
 
@@ -193,7 +193,7 @@ func (s *BoardSuite) TestPin_EWD_EventWaitMaxIsConfigurable() {
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "ew-d-knob", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.declareEventWait(task.ID, assignee, c.ClaimToken)
 	s.ageEventWait(task.ID, 2*time.Hour)
 
@@ -215,7 +215,7 @@ func (s *BoardSuite) TestPin_EWE_NonWaitingRow_LadderUnchanged() {
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "ew-e-no-wait", nil, false)
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	lives := &fakeLiveness{}
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true})
 	nudger := &fakeNudger{}
@@ -241,7 +241,7 @@ func (s *BoardSuite) TestPin_EWF_EventWaitDeclarationRowAbsent_EscalatesUnmeasur
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "ew-f-absent-declaration", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	s.declareEventWait(task.ID, assignee, c.ClaimToken)
 
@@ -276,7 +276,7 @@ func (s *BoardSuite) TestPin_EWG_EventWaitUnderPressure_PressureHoldsThenExpiryE
 	e := s.seedEpic(p, board.EpicActive)
 	task := s.seedTask(e, "ew-g-pressure-composition", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	hub := board.NewPressureHub()

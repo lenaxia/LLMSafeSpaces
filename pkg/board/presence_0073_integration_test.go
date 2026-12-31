@@ -173,7 +173,7 @@ func (s *BoardSuite) TestPin_0073_AskLoopEscalatesAtCap_NeverUnbounded() {
 	task := s.seedTask(e, "0073-ask-loop", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	store := board.NewPresenceStore(s.pool)
@@ -253,7 +253,7 @@ func (s *BoardSuite) TestPin_0073_StageArmClosesThePublicationLagRace() {
 	task := s.seedTask(e, "0073-ask-loop-stage", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	store := board.NewPresenceStore(s.pool)
@@ -288,7 +288,7 @@ func (s *BoardSuite) TestPin_0073_NoPresenceRow_TodaysBehaviorVerbatim() {
 	task := s.seedTask(e, "0073-flag-off-coupling", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	store := board.NewPresenceStore(s.pool)
 	s.recon.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {

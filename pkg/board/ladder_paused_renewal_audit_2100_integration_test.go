@@ -72,7 +72,7 @@ func (s *BoardSuite) renewEvents(taskID string) []map[string]any {
 func (s *BoardSuite) TestPin_2100R3_PausedRowLapsesNotRenews() {
 	_, c := s.seedClaimedTask("paused-ladder-exempt")
 	taskID := c.TaskID
-	assignee := s.reloadTask(taskID).AssigneeSession
+	assignee := s.rawAssignee(taskID)
 	require.NotEmpty(s.T(), assignee)
 
 	_, err := s.svc.PauseTask(context.Background(), s.owner(), taskID, "", "")
@@ -92,7 +92,7 @@ func (s *BoardSuite) TestPin_2100R3_PausedRowLapsesNotRenews() {
 	s.Equal(board.StageBacklog, s.rawTask(taskID).Stage,
 		"BORN-RED: the paused row LAPSES at its first expiry sweep (pause.go: a long pause naturally reclaims — the paused flag parks the re-queued row in backlog); pre-fix the ladder renewed it forever")
 	s.Nil(s.rawTask(taskID).ClaimToken, "the lapse clears the dead claim")
-	s.Empty(s.reloadTask(taskID).AssigneeSession, "the lapse releases the assignee")
+	s.Empty(s.rawAssignee(taskID), "the lapse releases the assignee")
 	s.Equal(0, nudger.count(), "PAUSE MUST PAUSE the ladder: no sentinel was ever sent to a worker the HALT directive already stopped")
 	s.Zero(lives.askedFor(assignee),
 		"the paused row never reached the observation plane either — the arms it is exempt from are exactly the arms that consult it")
@@ -117,7 +117,7 @@ func (s *BoardSuite) TestPin_2100R3_PausedRowLapsesNotRenews() {
 func (s *BoardSuite) TestPin_2100R3_UnpausedRowStillTakesTheLadder() {
 	_, c := s.seedClaimedTask("unpaused-still-nudged")
 	taskID := c.TaskID
-	assignee := s.reloadTask(taskID).AssigneeSession
+	assignee := s.rawAssignee(taskID)
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -161,7 +161,7 @@ func (s *BoardSuite) TestPin_2100R3_PauseScopeIsEffective() {
 		s.Run(kind.name, func() {
 			_, c := s.seedClaimedTask("pause-scope-" + kind.name)
 			taskID := c.TaskID
-			assignee := s.reloadTask(taskID).AssigneeSession
+			assignee := s.rawAssignee(taskID)
 			var projectID, epicID string
 			s.Require().NoError(s.pool.QueryRow(context.Background(),
 				`SELECT project_id::text, epic_id::text FROM tasks WHERE id=$1`, taskID).Scan(&projectID, &epicID))
@@ -189,7 +189,7 @@ func (s *BoardSuite) TestPin_2100R3_PauseScopeIsEffective() {
 func (s *BoardSuite) TestPin_2100R4_RenewalMintsAuditEvent() {
 	_, c := s.seedClaimedTask("renew-audit")
 	taskID := c.TaskID
-	assignee := s.reloadTask(taskID).AssigneeSession
+	assignee := s.rawAssignee(taskID)
 	s.armLiveLease(taskID)
 
 	lives := &fakeLiveness{}
@@ -231,7 +231,7 @@ func (s *BoardSuite) TestPin_2100R4_RenewalMintsAuditEvent() {
 func (s *BoardSuite) TestPin_2100R4_RenewalCadenceIsDistinctRows() {
 	_, c := s.seedClaimedTask("renew-audit-cadence")
 	taskID := c.TaskID
-	assignee := s.reloadTask(taskID).AssigneeSession
+	assignee := s.rawAssignee(taskID)
 	s.armLiveLease(taskID)
 
 	lives := &fakeLiveness{}

@@ -50,7 +50,7 @@ func (s *BoardSuite) TestPin_2127_AutoStageNamesTheAsk() {
 	task := s.seedTask(e, "2127-permission-stall", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
@@ -86,7 +86,7 @@ func (s *BoardSuite) TestPin_2127_AutoStageQuestionNamesTheAsk() {
 	task := s.seedTask(e, "2127-question-stall", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingQuestions: 1})
 	res := s.sweep()
@@ -108,7 +108,7 @@ func (s *BoardSuite) TestPin_2127_CouplingIsWorkspaceScoped() {
 	task := s.seedTask(e, "2127-scope", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
 	s.sweep()
@@ -126,7 +126,7 @@ func (s *BoardSuite) TestPin_2127_NoAskNoStageNoReason() {
 	task := s.seedTask(e, "2127-quiet", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.pending.setState(assignee, board.PendingInputState{})
 
 	res := s.sweep()
@@ -151,7 +151,7 @@ func (s *BoardSuite) TestPin_2127_ReasonRefreshesOnClassChange() {
 	task := s.seedTask(e, "2127-class-change", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	// Stage on a permission ask.
 	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
@@ -185,7 +185,7 @@ func (s *BoardSuite) TestPin_2127_DeclaredReasonNotClobbered() {
 	task := s.seedTask(e, "2127-declared", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	// The worker declares a user-wait with its own reason.
 	declared := "owner decision: runtime bump scope"

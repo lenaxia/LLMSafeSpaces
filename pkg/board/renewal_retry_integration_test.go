@@ -175,7 +175,7 @@ func (s *BoardSuite) armLapse(taskID string) {
 func (s *BoardSuite) TestPin_RP_RenewalWriteFailureDefersNotWedges() {
 	// --- leg 1: the RENEW write exhausts --------------------------------
 	_, c := s.seedClaimedTask("rp-exhausted-renew")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	s.Require().NotEmpty(assignee)
 	s.expireLease(c.TaskID)
 
@@ -224,7 +224,7 @@ func (s *BoardSuite) TestPin_RP_RenewalWriteFailureDefersNotWedges() {
 
 	// --- leg 2: the DEFER write exhausts (the consult-degraded victim) --
 	_, c2 := s.seedClaimedTask("rp-exhausted-defer")
-	assignee2 := s.reloadTask(c2.TaskID).AssigneeSession
+	assignee2 := s.rawAssignee(c2.TaskID)
 	s.Require().NotEmpty(assignee2)
 	s.expireLease(c2.TaskID)
 
@@ -264,7 +264,7 @@ func (s *BoardSuite) TestPin_RP_RenewalWriteFailureDefersNotWedges() {
 func (s *BoardSuite) TestPin_RP_ConsultFailureNeverReadsAsQuiet() {
 	// --- leg 1: the degraded consult DEFERS -----------------------------
 	_, c := s.seedClaimedTask("rp-consult-degraded")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	s.Require().NotEmpty(assignee)
 	s.expireLease(c.TaskID)
 
@@ -301,7 +301,7 @@ func (s *BoardSuite) TestPin_RP_ConsultFailureNeverReadsAsQuiet() {
 
 	// --- leg 2: the #2047 boundary — an HONEST unknown still nudges -----
 	_, c2 := s.seedClaimedTask("rp-consult-unknown")
-	assignee2 := s.reloadTask(c2.TaskID).AssigneeSession
+	assignee2 := s.rawAssignee(c2.TaskID)
 	s.Require().NotEmpty(assignee2)
 	s.expireLease(c2.TaskID)
 
@@ -322,7 +322,7 @@ func (s *BoardSuite) TestPin_RP_ConsultFailureNeverReadsAsQuiet() {
 	// --- leg 3: the #2043 compose bound — the fault cannot shield a -----
 	// --- progress-lapsed worker (the landed row-side truth outranks it) -
 	_, c3 := s.seedClaimedTask("rp-consult-lapsed")
-	assignee3 := s.reloadTask(c3.TaskID).AssigneeSession
+	assignee3 := s.rawAssignee(c3.TaskID)
 	s.Require().NotEmpty(assignee3)
 	s.expireLease(c3.TaskID)
 	s.armLapse(c3.TaskID)
@@ -351,7 +351,7 @@ func (s *BoardSuite) TestPin_RP_ConsultFailureNeverReadsAsQuiet() {
 func (s *BoardSuite) TestPin_RP_RetryBackoffBounded() {
 	// --- leg 1: a transient fault is absorbed (fail twice, land third) --
 	_, c := s.seedClaimedTask("rp-transient-fault")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	s.Require().NotEmpty(assignee)
 	s.expireLease(c.TaskID)
 
@@ -384,7 +384,7 @@ func (s *BoardSuite) TestPin_RP_RetryBackoffBounded() {
 
 	// --- leg 2: the backoff is CLAMPED ≤1s (no lock-holding storm) ------
 	_, c2 := s.seedClaimedTask("rp-backoff-clamp")
-	assignee2 := s.reloadTask(c2.TaskID).AssigneeSession
+	assignee2 := s.rawAssignee(c2.TaskID)
 	s.Require().NotEmpty(assignee2)
 	s.expireLease(c2.TaskID)
 
@@ -425,7 +425,7 @@ func (s *BoardSuite) TestPin_RP_RetryBackoffBounded() {
 // defeated pre-fix — every aborted pass re-decided and lost again).
 func (s *BoardSuite) TestPin_RP_SweepAbortCounterObservable() {
 	_, c := s.seedClaimedTask("rp-sweep-abort")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	s.Require().NotEmpty(assignee)
 	s.expireLease(c.TaskID)
 

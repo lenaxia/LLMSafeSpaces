@@ -235,7 +235,7 @@ func (s *BoardSuite) TestPin_Lease1_LiveWorkerNeverLapses() {
 	task := s.seedTask(e, "live-worker", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee, "the harness spawner stamps the assignee")
 
 	lives := &fakeLiveness{}
@@ -279,7 +279,7 @@ func (s *BoardSuite) TestPin_Lease2_QuietRowNudgedOnceNotReclaimed() {
 	task := s.seedTask(e, "quiet-worker", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -342,7 +342,7 @@ func (s *BoardSuite) TestPin_Lease3_WedgeVerdictFailsAndRearms() {
 	task := s.seedTask(e, "wedged-worker", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -417,7 +417,7 @@ func (s *BoardSuite) TestPin_Lease4_PostSentinelActivityRenewsAndClears() {
 			task := s.seedTask(e, "answered-worker", nil, false)
 
 			c := s.claimOrFail(ws)
-			assignee := s.reloadTask(task.ID).AssigneeSession
+			assignee := s.rawAssignee(task.ID)
 
 			lives := &fakeLiveness{}
 			lives.set(assignee, liveQuiet())
@@ -460,7 +460,7 @@ func (s *BoardSuite) TestPin_Lease5_DeadEvidenceFastReclaimNoNudgeWasted() {
 	task := s.seedTask(e, "dead-worker", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, dead())
@@ -677,7 +677,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 		task := s.seedTask(e, "hb-or", nil, false)
 
 		c := s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		lives.set(assignee, liveQuiet())
 		nudger := &fakeNudger{}
@@ -815,7 +815,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		task := s.seedTask(e, "busy-sleep", nil, false)
 
 		c := s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		nudger := &fakeNudger{}
 		recon := s.pinRecon(lives, nudger.Send)
@@ -859,7 +859,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		task := s.seedTask(e, "busy-then-quiet", nil, false)
 
 		s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		nudger := &fakeNudger{}
 		recon := s.pinRecon(lives, nudger.Send)
@@ -909,7 +909,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		task := s.seedTask(e, "busy-forever", nil, false)
 
 		s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		nudger := &fakeNudger{}
 		recon := s.pinRecon(lives, nudger.Send)
@@ -960,7 +960,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		task := s.seedTask(e, "busy-move-busy", nil, false)
 
 		s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		nudger := &fakeNudger{}
 		recon := s.pinRecon(lives, nudger.Send)
@@ -1002,7 +1002,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_NudgeDeliveryFailureFallsBack() {
 	task := s.seedTask(e, "delivery-fail", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -1030,7 +1030,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_FlaggedRowsSuspendTheLadder() {
 	task := s.seedTask(e, "flagged-row", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.pending.set(assignee, true)
 	res := s.sweep()
 	s.Equal(1, res.PendingStaged)
@@ -1100,7 +1100,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 		return nil
 	}
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveQuiet())
+	lives.set(s.rawAssignee(task.ID), liveQuiet())
 	recon := s.pinRecon(lives, nudger)
 
 	s.expireLease(task.ID)
@@ -1138,7 +1138,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_ReclaimClearsEpisodeSlots() {
 	task := s.seedTask(e, "slot-inherit", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	// Episode 1: quiet → nudged.
 	lives := &fakeLiveness{}

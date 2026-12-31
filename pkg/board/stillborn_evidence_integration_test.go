@@ -111,7 +111,7 @@ func (s *BoardSuite) TestStillborn_WedgeVerdictOwnsCorpses() {
 	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Require().NotNil(c.Task)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The ladder asks; the corpse cannot answer (no turn can start, no

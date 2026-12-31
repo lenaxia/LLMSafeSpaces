@@ -42,7 +42,10 @@ func TestMCPSessionRead_StripsIdentityStamps(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
-	body, err := mcpSessionRead(context.Background(), "test-pw", "ses_1", 50)
+	// Full session ids are retired inputs: address the session by its
+	// phrase (the replica maps it to the harness id).
+	withShortIDStore(t).put("amber-falcon-glides", "ses_1")
+	body, err := mcpSessionRead(context.Background(), "test-pw", "amber-falcon-glides", 50)
 	assert.NoError(t, err)
 
 	// Pin (a): the served view carries zero identity keys in tool args.
@@ -83,7 +86,10 @@ func TestMCPSessionRead_HygieneComposesWithImageStrip(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 	defer agentAddrAtomic.Store(old)
 
-	body, err := mcpSessionRead(context.Background(), "test-pw", "ses_1", 50)
+	// Full session ids are retired inputs: address the session by its
+	// phrase (the replica maps it to the harness id).
+	withShortIDStore(t).put("amber-falcon-glides", "ses_1")
+	body, err := mcpSessionRead(context.Background(), "test-pw", "amber-falcon-glides", 50)
 	assert.NoError(t, err)
 	assert.NotContains(t, body, "base64", "the #1307 image strip still fires")
 	assert.Contains(t, body, "shot.png")
