@@ -315,6 +315,91 @@ func TestBusyTruthPin_StaleBusyAfterReconnectGoesRed(t *testing.T) {
 	}))
 }
 
+// TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite: the 2026-12-14
+// stale-busy-after-reconnect shape REDS the suite through the REAL
+// pipeline — the production authority, its REAL ABI surface, and the
+// REAL client fold — not merely at the comparator layer (the pin above
+// proves the comparator can red; THIS pin proves the DEFECT SURVIVES
+// the machinery into the surfaces the suite asserts, and the suite's
+// three-surface busy-truth contract catches it). The scripted defect
+// (fakeharness.go's markDefect) suppresses ONE state mark while the
+// harness's ACTUAL phase — the busy-truth oracle — advances regardless:
+// exactly the incident substrate, a harness whose truth the stream's
+// consumers never learn. First-hand A/B recorded in the suite's
+// verification worklog.
+func TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite(t *testing.T) {
+	for _, h := range RegistryHandles() {
+		h := h
+		t.Run(string(h.ID), func(t *testing.T) {
+			// ARM 1 — the stale-idle arm (the owner-observed shape,
+			// "not properly reconnect its sse stream to show busy status"):
+			// the turn-open BUSY mark never reaches the stream; the
+			// reconnecting fold (the session-view surface — the live path
+			// trusts the harness-attested mark by contract) reads
+			// stale-idle across a forced mid-turn disconnect + honored
+			// replay, while the turn runs. The suite's own comparator, fed
+			// the SAME fold surface the matrix asserts, must name the
+			// violation with the incident class.
+			w := newWorld(t, h, worldOptions{sessions: 1})
+			w.harness.defect = markDefectBusy
+			sid := w.sessions[0]
+			c := w.newClient()
+			c.attach()
+			c.waitFoldSeeded("arm 1: the seed")
+			w.harness.beginTurn(sid)
+			w.harness.streamDeltas(sid, 2)
+			c.waitFoldSeq(w.currentSeq(), "arm 1: the stream still flows (only the busy mark is suppressed)")
+			dropCursor := c.foldSeq()
+			c.detach("born-red arm 1: the forced mid-turn disconnect")
+			w.harness.streamDeltas(sid, 2) // the gap's events — the replay's payload (the replay contract is NOT the defect's casualty)
+			c.attach()
+			c.waitFoldSeq(w.currentSeq(), "arm 1: the honored resume replayed the gap")
+			frontier, _, shape, shapeOK := w.ledger.openingOf(c.conn)
+			require.True(t, shapeOK, "arm 1: the healing opening is booked")
+			require.Equal(t, dropCursor, frontier, "arm 1: the resume presented exactly the tear's cursor")
+			require.Equal(t, openingResume, shape, "arm 1: the cursor is in-ring — the HONORED resume served the gap (the defect rides the replayed payload, not a snapshot)")
+			foldTruth := c.truthFromFold(sid)
+			v := compareBusyTruth("fold", PhaseTurnStream, foldTruth)
+			require.NotNil(t, v, "arm 1 (%s): the suppressed busy mark MUST read as the stale-idle violation on the reconnecting fold — the 2026-12-14 shape survived the pipeline and the suite MUST catch it (fold truth: status=%s busy=%v inFlight=%d seq=%d)",
+				h.ID, foldTruth.status, foldTruth.busy, foldTruth.inFlight, foldTruth.seq)
+			require.Contains(t, v.Error(), "stale-idle-after-reconnect", "arm 1: the diagnosis names the incident class")
+			require.Contains(t, v.Error(), "the platform reads NOT-busy mid-turn", "arm 1: the diagnosis names the live-turn never-idle guard")
+			require.NoError(t, w.ledger.verify(), "arm 1: the defect suppresses a MARK, not the accounting — the episode still accounts cleanly (no loss, no duplication)")
+
+			// ARM 2 — the phantom-busy arm (the 2026-12-18 storm shape):
+			// the turn-end IDLE declaration never reaches the stream; the
+			// settle witness lands, the harness's ACTUAL phase settles, and
+			// every surface still answers busy — phantom busy, red on ALL
+			// three surfaces (the derived surfaces have no mark of their
+			// own to lose: the record still holds the busy mark and the
+			// parts the suppressed declaration would have cleared).
+			w2 := newWorld(t, h, worldOptions{sessions: 1})
+			w2.harness.defect = markDefectIdle
+			sid2 := w2.sessions[0]
+			c2 := w2.newClient()
+			c2.attach()
+			c2.waitFoldSeeded("arm 2: the seed")
+			w2.harness.beginTurn(sid2)
+			w2.harness.streamDeltas(sid2, 2)
+			partID, callID := w2.harness.beginTool(sid2)
+			w2.harness.completeTool(sid2, partID, callID)
+			w2.harness.endTurn(sid2) // the witness lands (pi: session.updated); the IDLE declaration is the suppressed defect
+			c2.waitFoldSeq(w2.currentSeq(), "arm 2: every emitted event folded (the settle witness included)")
+			require.Equal(t, PhaseIdle, w2.harness.phase(sid2), "arm 2: the harness's ACTUAL phase settled — the oracle is not the defect's casualty")
+			for surface, truth := range map[string]sessionTruth{
+				"fold":           c2.truthFromFold(sid2),
+				"authority":      w2.authorityTruth(sid2),
+				"fresh-snapshot": c2.snapshotTruth(sid2),
+			} {
+				v2 := compareBusyTruth(surface, PhaseIdle, truth)
+				require.NotNil(t, v2, "arm 2 (%s): the suppressed idle declaration MUST read as the phantom-busy violation on %s — the storm shape survived the pipeline and the suite MUST catch it", h.ID, surface)
+				require.Contains(t, v2.Error(), "phantom busy", "arm 2: the diagnosis names the phantom on %s", surface)
+			}
+			require.NoError(t, w2.ledger.verify(), "arm 2: the episode still accounts cleanly")
+		})
+	}
+}
+
 // TestBusyArmFloor_ZeroCycleHandoverGoesRed pins the real legs' arm-
 // coverage floor (the 2026-12-18 r1 review's zero-run finding): a
 // settle-arm handover with the reconnect-while-busy arm NEVER exercised

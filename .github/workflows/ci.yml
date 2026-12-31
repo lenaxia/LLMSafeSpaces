@@ -619,6 +619,15 @@ jobs:
       - name: Board REST foreign-id perimeter (PR #2644 authz finding — every /me board route answers a foreign project/epic/task id with the miss 404)
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationBoardForeignIDs404' ./api/internal/handlers/
 
+      - name: The ghost-row delete pins (tsk-lacy-henna-squeals — a harness not-found tombstones the row, never re-minted; an indeterminate answer leaves it)
+        # The #2411 executor-restoration pattern; a skip would still
+        # print ok, so the step demands both PASS lines.
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestIntegrationGhostDelete' ./api/internal/handlers/ | tee /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_TombstonesAndNeverReMints' /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_IndeterminateLeavesRow' /tmp/ghostdel.log
+
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
 
