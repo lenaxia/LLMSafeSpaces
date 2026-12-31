@@ -870,3 +870,90 @@ tests:
             exp_annotations:
               summary: "Fail-closed relay batches (zero LLM credentials delivered)"
               description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector."
+
+  # ── Session anti-entropy S3: session-index reconcile backlog ──────────
+  # A row undecided past K passes counts reap_deferred_overdue every pass
+  # → fires on the first evaluation that sees an increase (no `for`).
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_overdue"}'
+        values: '0 0 0 2 4 6 8 10 12 14 16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index ghost rows undecided for more than 10 reconcile passes"
+              description: 'The session-index reconcile pass has reap candidates (index rows the harness list omits) that stayed undecided for 10 or more consecutive passes: their by-ID probe keeps answering indeterminate, or the backlog is larger than the probe budget reaches. The rows stay counted toward the 75-session quota. session_index_reconcile_deferred_rows and session_index_reconcile_oldest_deferred_passes (max by workspace_id) name the workspaces; the API "reap candidates undecided past the alert threshold" log line carries sample ids and the probe error.'
+
+  # Deferrals alone (inside K) and the other outcomes must NOT fire the
+  # overdue alert: it keys on reap_deferred_overdue only.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x20'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_probe_budget_deferred"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts: []
+
+  # The 74/75 signature: reap_deferred_probe +55 per pass, reaped never
+  # incremented (no series at all — the `or vector(0)` arm) → fires once
+  # `for: 1h` has held.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="kept_for_operator"}'
+        values: '0+11x180'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index reconcile defers reaps while reaping nothing"
+              description: 'For over an hour the session-index reconcile pass has deferred ghost-row reaps (reap_deferred_probe growing) while reaping none (reaped flat). The by-ID probe is answering indeterminate for rows that will never resolve on their own, the class behind the 74/75 incident. Check the "reap deferred — by-ID probe indeterminate" API log line''s sampleError and session_index_reconcile_deferred_rows.'
+
+  # Same, with a reaped series that exists but stays flat → fires.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reaped"}'
+        values: '7+0x180'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index reconcile defers reaps while reaping nothing"
+              description: 'For over an hour the session-index reconcile pass has deferred ghost-row reaps (reap_deferred_probe growing) while reaping none (reaped flat). The by-ID probe is answering indeterminate for rows that will never resolve on their own, the class behind the 74/75 incident. Check the "reap deferred — by-ID probe indeterminate" API log line''s sampleError and session_index_reconcile_deferred_rows.'
+
+  # Deferring while still reaping (the pass is making progress) → silent.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reaped"}'
+        values: '0+1x180'
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts: []
