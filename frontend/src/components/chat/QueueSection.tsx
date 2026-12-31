@@ -93,7 +93,14 @@ export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) 
                       </div>
                     </>
                   ) : (
-                    <p className="text-sm">{m.text}</p>
+                    <>
+                      <p className="text-sm">{m.text}</p>
+                      {m.waitingBehindTurn && (
+                        <p className="text-xs mt-1" data-testid="queue-waiting-behind-turn">
+                          Waiting for the running turn — sends when it finishes
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

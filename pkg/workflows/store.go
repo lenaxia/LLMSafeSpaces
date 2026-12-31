@@ -1402,7 +1402,35 @@ type WorkerSessionRow struct {
 	// UpdatedAt drives the grace floor (never delete rows updated
 	// recently — mid-lease workers).
 	UpdatedAt time.Time
+	// ClaimReferenced: a board task row that is not terminal (stage
+	// neither done nor failed) names this session as its
+	// assignee_session or implementer_session, in either identity form
+	// (the raw harness id or the #1756 phrase). The retainer never
+	// deletes such a session, whatever its age (design 0082 §12 Q8
+	// condition 2): a worker idling on a declared event-wait past the
+	// grace floor still owns its claim, and deleting its session drops
+	// the session_index row the reapers key on. The row still counts
+	// toward the cap.
+	ClaimReferenced bool
 }
+
+// workerClaimReferencedSQL is the claim-reference predicate over
+// session_index alias si, shared by the listing and the single-row
+// re-verification. Cross-table read: tasks/projects are the board's
+// tables in the same database. A raw-id match is workspace-agnostic (the
+// conservative side: a match keeps the session); the phrase form is
+// scoped to the project's target workspace (phrases are unique per
+// workspace only).
+const workerClaimReferencedSQL = `EXISTS (
+			SELECT 1 FROM tasks t
+			JOIN projects p ON p.id = t.project_id
+			WHERE t.stage NOT IN ('done','failed')
+			  AND (t.assignee_session = si.session_id
+			       OR t.implementer_session = si.session_id
+			       OR (COALESCE(si.short_id, '') <> ''
+			           AND p.target_workspace_id::text = si.workspace_id
+			           AND (lower(t.assignee_session) = lower(si.short_id)
+			                OR lower(t.implementer_session) = lower(si.short_id)))))`
 
 // workerSessionPredicate is the SQL worker classifier shared by the
 // listing and the single-row re-verification — deliberately inline in
@@ -1425,7 +1453,8 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 		       COALESCE(si.parent_session_id, '') <> '' AS parented,
 		       si.archived,
 		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
-		       si.updated_at
+		       si.updated_at,
+		       `+workerClaimReferencedSQL+` AS claim_referenced
 		FROM session_index si
 		LEFT JOIN session_origins so
 		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
@@ -1442,7 +1471,7 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 	var out []WorkerSessionRow
 	for rows.Next() {
 		var r WorkerSessionRow
-		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt, &r.ClaimReferenced); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1456,7 +1485,9 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 // immediately before a hard delete, so a classification that flipped
 // or vanished between the listing and the delete refuses the eviction.
 // Archived rows refuse alongside the dead — the archived shield and
-// the re-verification leg agree.
+// the re-verification leg agree. A session a live claim row references
+// refuses too (design 0082 §12 Q8 condition 2): a claim minted between
+// the listing and the delete still shields its session.
 func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
 	var isWorker bool
 	err := s.pool.QueryRow(ctx, `
@@ -1469,6 +1500,7 @@ func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID stri
 			  AND si.deleted_at IS NULL
 			  AND si.archived = false
 			  AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')
+			  AND NOT `+workerClaimReferencedSQL+`
 		)
 	`, workspaceID, sessionID).Scan(&isWorker)
 	return isWorker, err

@@ -17,6 +17,12 @@ import { formatBytes } from "../../lib/format";
 // is presentation-only).
 const SURFACED_AUTOMATIC_RATIO = 0.95;
 
+// Rows whose shown figure is below this are noise (owner report
+// 2026-12-30: a long list of 0-byte/tiny rows pushed "Free … now" off a
+// phone screen). They are folded behind a toggle; refused/error rows are
+// always shown because they explain failures. Totals still include them.
+export const NEGLIGIBLE_ROW_BYTES = 100 * 1024;
+
 // The strip is intentionally dumb about disk math: ChatPage feeds it
 // the same status fields DiskUsageBar renders.
 interface Props {
@@ -55,10 +61,24 @@ function classLabel(cls: string): string {
   return CLASS_LABELS[cls] ?? cls;
 }
 
+type ReportClass = DiskRecoveryReport["classes"][number];
+
+// Freed rows show bytesFreed (the honest figure — a partial sweep credits
+// less than measured); every other status shows the measured figure.
+function shownBytes(c: ReportClass): number {
+  return c.status === "freed" ? c.bytesFreed : c.bytes;
+}
+
+function isNegligible(c: ReportClass): boolean {
+  if (c.status === "refused" || c.status === "error") return false;
+  return shownBytes(c) < NEGLIGIBLE_ROW_BYTES;
+}
+
 export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }: Props) {
   const queryClient = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
+  const [showSmall, setShowSmall] = useState(false);
   // #1686: the critical banner is dismissible. A dismissal lasts for the
   // current critical EPISODE (the continuous stretch at >=95%); dropping
   // below the threshold ends the episode and re-arms the banner, so the
@@ -104,6 +124,7 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
     setPrevWorkspaceId(workspaceId);
     setPhase({ kind: "idle" });
     setError(null);
+    setShowSmall(false);
     setDismissedEpisode(false);
     setPrevCritical(critical);
     return null;
@@ -122,6 +143,7 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
     // another workspace are dropped (review r2 race fix).
     const target = workspaceId;
     setPhase({ kind: "busy", dryRun });
+    setShowSmall(false);
     mutation.mutate(
       { dryRun },
       {
@@ -160,6 +182,9 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
   const reclaimable = reportClasses
     .filter((c) => c.status === "would_free" || c.status === "freed")
     .reduce((sum, c) => sum + c.bytes, 0) ?? 0;
+  const smallClasses = reportClasses.filter(isNegligible);
+  const smallTotal = smallClasses.reduce((sum, c) => sum + shownBytes(c), 0);
+  const visibleClasses = showSmall ? reportClasses : reportClasses.filter((c) => !isNegligible(c));
 
   // The dismissible compact banner only shows while critical and not
   // dismissed; an in-flight phase (busy/report) keeps the strip mounted so
@@ -229,40 +254,11 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
       )}
 
       {report && !report.alreadyBelowTarget && reportClasses.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <table className="w-full max-w-2xl text-left tabular-nums">
-            <thead>
-              <tr className="text-[10px] uppercase tracking-wider text-muted-foreground/70">
-                <th className="pr-2 font-medium">Cache</th>
-                <th className="pr-2 font-medium">{report.dryRun ? "Would free" : "Freed"}</th>
-                <th className="font-medium">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportClasses.map((c) => (
-                <tr key={c.class} className="align-top">
-                  <td className="pr-2">{classLabel(c.class)}</td>
-                  {/* Freed rows show bytesFreed (the honest figure — a
-                      partial sweep credits less than measured); every
-                      other status shows the measured figure. */}
-                  <td className="pr-2">{formatBytes(c.status === "freed" ? c.bytesFreed : c.bytes)}</td>
-                  <td className="text-muted-foreground">
-                    {c.status === "would_free" && "reclaimable"}
-                    {c.status === "freed" && (c.bytesFreed < c.bytes ? `freed (${c.reason ?? "partial"})` : "freed")}
-                    {c.status === "not_present" && (c.reason ? `not present (${c.reason})` : "not present")}
-                    {/* #1744: pinned classes keep their measured bytes visible —
-                        the operator's "why is the disk still full" answer. */}
-                    {c.status === "in_use" && `in use (${c.reason ?? "open handles"})`}
-                    {c.status === "skipped_target_met" && "skipped — target met"}
-                    {c.status === "refused" && <span className="text-red-500">refused ({c.reason})</span>}
-                    {c.status === "error" && <span className="text-red-500">error ({c.reason})</span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="flex flex-col gap-1" data-testid="disk-recover-report">
+          {/* The action row sits ABOVE the table so a long list can never
+              push it off a phone screen. */}
           {report.dryRun ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2" data-testid="disk-recover-actions">
               <button
                 className="rounded-md border border-orange-500/40 bg-orange-500/20 px-2 py-0.5 font-medium hover:bg-orange-500/30"
                 onClick={() => run(false)}
@@ -276,8 +272,54 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
               </span>
             </div>
           ) : (
-            <div className="text-muted-foreground">
+            <div className="text-muted-foreground" data-testid="disk-recover-actions">
               Freed {formatBytes(report.bytesFreed)} — disk now at {Math.round(report.afterRatio * 100)}%.
+            </div>
+          )}
+          {visibleClasses.length > 0 && (
+            <div className="max-h-[50vh] overflow-y-auto" data-testid="disk-recover-table-scroll">
+              <table className="w-full max-w-2xl text-left tabular-nums" data-testid="disk-recover-table">
+                <thead>
+                  <tr className="text-[10px] uppercase tracking-wider text-muted-foreground/70">
+                    <th className="pr-2 font-medium">Cache</th>
+                    <th className="pr-2 font-medium">{report.dryRun ? "Would free" : "Freed"}</th>
+                    <th className="font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleClasses.map((c) => (
+                    <tr key={c.class} className="align-top">
+                      <td className="pr-2">{classLabel(c.class)}</td>
+                      <td className="pr-2">{formatBytes(shownBytes(c))}</td>
+                      <td className="text-muted-foreground">
+                        {c.status === "would_free" && "reclaimable"}
+                        {c.status === "freed" && (c.bytesFreed < c.bytes ? `freed (${c.reason ?? "partial"})` : "freed")}
+                        {c.status === "not_present" && (c.reason ? `not present (${c.reason})` : "not present")}
+                        {/* #1744: pinned classes keep their measured bytes visible —
+                            the operator's "why is the disk still full" answer. */}
+                        {c.status === "in_use" && `in use (${c.reason ?? "open handles"})`}
+                        {c.status === "skipped_target_met" && "skipped — target met"}
+                        {c.status === "refused" && <span className="text-red-500">refused ({c.reason})</span>}
+                        {c.status === "error" && <span className="text-red-500">error ({c.reason})</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {smallClasses.length > 0 && (
+            <div className="text-muted-foreground" data-testid="disk-recover-small-summary">
+              {smallClasses.length} small {smallClasses.length === 1 ? "item" : "items"}{" "}
+              {showSmall ? "shown" : "hidden"} (total {formatBytes(smallTotal)}){" "}
+              <button
+                className="underline hover:no-underline"
+                onClick={() => setShowSmall((v) => !v)}
+                aria-expanded={showSmall}
+                data-testid="disk-recover-small-toggle"
+              >
+                {showSmall ? "hide" : "show"}
+              </button>
             </div>
           )}
         </div>
