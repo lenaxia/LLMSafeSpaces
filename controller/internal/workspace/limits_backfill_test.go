@@ -23,7 +23,7 @@ import (
 )
 
 // Explicit workspace limits — the legacy-limits migration
-// (design NNNN_2026-12-27_explicit-workspace-limits §3).
+// (design 0083_2026-12-27_explicit-workspace-limits §3).
 
 const migrationNS = "llmsafespaces"
 

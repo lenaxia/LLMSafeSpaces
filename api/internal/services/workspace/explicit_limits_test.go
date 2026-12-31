@@ -25,7 +25,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
-// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+// Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
 // the create path writes all four values, caps/limit>=request are 422s,
 // per-workspace resize is bounded, applied on restart, and audit-logged.
 

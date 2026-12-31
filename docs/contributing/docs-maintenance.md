@@ -52,7 +52,7 @@ changes.
 | `docs/operator/networking.md` | `controller/internal/workspace/network_policy.go`, `helm/templates/workspace-network-policy.yaml` |
 | `docs/operator/runtime-environments.md` | `runtimes/base/Dockerfile`, `controller/internal/webhooks/workspace_webhook.go` (registry allowlist) |
 | `docs/operator/multi-tenant.md` | `controller/internal/webhooks/pod_tenant_quota_webhook.go`, `helm/values.yaml` (gvisor section) |
-| `docs/operator/oidc-sso.md` | `api/internal/services/sso/sso.go`, `api/migrations/000038_org_sso_configs.up.sql` |
+| `docs/operator/oidc-sso.md` | `api/internal/services/sso/sso.go`, `api/migrations/000001_initial_schema.up.sql` |
 | `docs/operator/inference-relay.md` | `controller/internal/relay/`, `cmd/relay-router/`, `cmd/relay-proxy/` |
 | `docs/operator/monitoring.md` | `helm/dashboards/`, `helm/templates/podmonitor-*.yaml` |
 | `docs/operator/upgrading.md` | `CHANGELOG.md`, `api/migrations/` (new migrations = upgrade consideration) |

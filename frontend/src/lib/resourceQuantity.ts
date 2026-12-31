@@ -1,5 +1,5 @@
 /** Workspace resource quantities (explicit workspace limits, design
- * NNNN_2026-12-27_explicit-workspace-limits).
+ * 0083_2026-12-27_explicit-workspace-limits).
  *
  * Mirrors pkg/settings/resources.go CPUMillis / MemoryMi exactly: the
  * same accept-set as the settings patterns, the CRD and the webhook

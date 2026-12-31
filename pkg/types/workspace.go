@@ -251,7 +251,7 @@ type RefreshWorkspaceResult struct {
 }
 
 // WorkspaceResourceValues is the four-value resource model of a workspace
-// (explicit workspace limits, design NNNN_2026-12-27): the GUARANTEED
+// (explicit workspace limits, design 0083_2026-12-27): the GUARANTEED
 // values (Kubernetes requests — what the scheduler packs by) and the
 // MAXIMUM values (Kubernetes limits — what the workspace can use).
 type WorkspaceResourceValues struct {

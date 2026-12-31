@@ -112,7 +112,7 @@ data:
       {{- with .Values.workspace.defaultStorageClass }}
       defaultStorageClass: {{ . | quote }}
       {{- end }}
-      {{- /* Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+      {{- /* Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
            the SAME caps the controller's validating webhook reads
            (controller-deployment.yaml --max-workspace-*), so the API rejects
            create/resize/settings saves above them with a clear 422 instead

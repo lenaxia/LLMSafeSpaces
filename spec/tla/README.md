@@ -1,16 +1,20 @@
-# Sprint Board, Session-Propagation & Generation-Breaker TLA+ Models
+# TLA+ Models of the Platform's Distributed Mechanisms
 
-Formal models of the platform's three core distributed mechanisms, written and
-**machine-checked with TLC** (complete state-space exploration, no errors):
+Formal models of the platform's distributed mechanisms (the board, session state,
+turns, the image factory and the workspace phase machine), written and
+**machine-checked with TLC** (complete state-space exploration, no errors). Every
+`MC_*.cfg` row in `models.tsv` runs in the CI lane:
 
 | Model | States | Verified |
 |---|---|---|
 | `SprintBoard.tla` | 1,051,566 distinct (`MC_SprintBoard`) + 132,934 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 16 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 7 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
-| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
+| `FailureAccounting.tla` | 4,704 distinct | 4 safety invariants + 1 transition property + 1 liveness property (one claim episode, one failure count; no verdict from an absent registry); 1 counterexample regression (`NEG_AnsweredStrike`) that must keep failing |
+| `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties ([design 0081](../../design/0081_2026-12-27_server-authoritative-turn-lifecycle.md), amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `WorkspaceLifecycle.tla` | 2,021 distinct | 5 safety invariants + 2 action properties + 4 liveness properties (the controller's workspace phase machine); 5 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `RequeueFairness.tla` | 448 distinct | 4 safety invariants + 1 action property + 2 liveness properties (the fail-verdict requeue's ordering in both directions); 1 counterexample regression (`NEG_RequeueUncapped.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
@@ -22,10 +26,12 @@ Run them:
 java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoard.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropagation
 java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
+java -cp tla2tools.jar tlc2.TLC -config MC_FailureAccounting.cfg FailureAccounting       # also NEG_AnsweredStrike (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_WorkspaceLifecycle.cfg WorkspaceLifecycle       # also its 5 NEG_*.cfg (EXPECTED to fail; negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
 java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
@@ -1199,7 +1205,8 @@ ends quiescent.
 
 ## TurnLifecycle.tla — the server-authoritative turn lifecycle (design 0081, PR-3/PR-4 spec)
 
-This is the implementation spec for design note 0081. `SessionTurnLifecycle.tla`
+This is the implementation spec for design note 0081
+(`design/0081_2026-12-27_server-authoritative-turn-lifecycle.md`). `SessionTurnLifecycle.tla`
 (above) reproduces the 2026-12-26 incident and checks an abstract fix. This module
 checks the concrete protocol: the code for PR-3 (the interrupt protocol) and PR-4
 (durable asks) is written against its invariants.
@@ -1683,7 +1690,7 @@ InvalidRequestError`. 11 rows were history-bearing subagent rows the harness
 deleted. The model pins the protocol that converges both classes without ever
 reaping a live session, and one counterexample regression for each defense
 the incident (or its history) removed. The root-cause analysis and the
-evidence are in the worklog `worklogs/NNNN_2026-12-27_session-index-antientropy-root-cause.md`.
+evidence are in the worklog `worklogs/1573_2026-12-27_session-index-antientropy-root-cause.md`.
 **Bounds.** Three ids (`a`, `b` harness-shaped; `f` foreign), a miss
 threshold of 2, a probe budget of **1 per pass** (so rows contend for the
 budget), and at most `MaxEnv = 4` environment events: creates, deletes,

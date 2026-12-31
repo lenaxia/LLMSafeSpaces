@@ -2779,7 +2779,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 // WorkspaceAccessMiddleware; dryRun=true renders report-before-free).
 // Both are optional wirings: absent handlers simply do not register.
 // registerWorkspaceResourceRoutes mounts GET/PATCH /workspaces/:id/resources
-// (explicit workspace limits, design NNNN_2026-12-27): the per-workspace
+// (explicit workspace limits, design 0083_2026-12-27): the per-workspace
 // guaranteed + maximum CPU/memory. Owner or org admin (the idGroup's
 // WorkspaceAccessMiddleware + the service's verifyOwner). A resize is
 // bounded by limit >= request and the cluster caps (422 naming the field),

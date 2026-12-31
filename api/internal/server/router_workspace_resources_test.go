@@ -27,7 +27,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
-// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+// Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
 // GET/PATCH /workspaces/:id/resources driven through the REAL wiring —
 // WorkspaceAccessMiddleware → registerWorkspaceResourceRoutes → the real
 // *workspace.Service (real instance settings, real caps from config) → the

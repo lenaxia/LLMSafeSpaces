@@ -95,7 +95,7 @@ func (h *SettingsHandler) SetAdminSetting(c *gin.Context) {
 		// Workspace resource rules (limit >= request, cluster caps): the
 		// value is well-formed but semantically refused — a 422 naming the
 		// offending field, the same status create/resize use for the
-		// same rules (design NNNN_2026-12-27_explicit-workspace-limits §2).
+		// same rules (design 0083_2026-12-27_explicit-workspace-limits §2).
 		var resErr *settings.ResourceError
 		if errors.As(err, &resErr) {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "field": resErr.Field})

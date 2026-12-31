@@ -136,7 +136,7 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		if err := r.ensureWorkspaceEgressNetworkPolicy(ctx, workspace); err != nil {
 			logger.Error(err, "Failed to ensure per-workspace egress NetworkPolicy (continuing)")
 		}
-		// Explicit limits (design NNNN_2026-12-27_explicit-workspace-limits
+		// Explicit limits (design 0083_2026-12-27_explicit-workspace-limits
 		// §3): never build a pod from a CR the one-time legacy-limits
 		// backfill has not reached yet — it would run at limit == request
 		// instead of the limit it ran with before. Backfill it inline and

@@ -20,7 +20,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
-// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits).
+// Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits).
 //
 // Every Workspace CR the API writes carries all four resource values —
 // guaranteed (request) and maximum (limit) for CPU and memory. The values

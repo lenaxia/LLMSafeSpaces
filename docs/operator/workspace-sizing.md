@@ -10,7 +10,7 @@ Every workspace states two numbers for each of CPU and memory:
 | **Maximum CPU** | `workspace.defaultResources.cpuLimit` | `limits.cpu` | `4.0` | The most a workspace can use. Above it, the workspace is throttled, not killed. |
 
 The API writes all four values into every new Workspace resource, so there is no hidden
-multiplier. Before explicit limits (design `NNNN_2026-12-27_explicit-workspace-limits`), the
+multiplier. Before explicit limits (design `0083_2026-12-27_explicit-workspace-limits`), the
 controller silently set every limit to 4× the request. Existing workspaces were migrated once,
 on the first controller start of this version, to the limit they were already running with.
 See [Upgrading](#upgrading-from-the-derived-4-limit).

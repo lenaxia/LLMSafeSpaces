@@ -259,7 +259,7 @@ type Config struct {
 	// (settings audit S5).
 	//
 	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
-	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
+	// 0083_2026-12-27): the cluster caps on a workspace's guaranteed and
 	// maximum CPU/memory. Sourced from the SAME Helm values the
 	// controller's validating webhook reads (webhooks.maxWorkspace
 	// {CPUMillicores,MemoryMi} → API ConfigMap workspace.max*), defaulting

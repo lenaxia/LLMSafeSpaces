@@ -156,7 +156,7 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-  # Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits
+  # Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits
   # §3): the one-time legacy-limits backfill records completion in this
   # marker ConfigMap (read uncached — no list/watch needed). Scoped
   # get/update + unscoped create (create cannot be resourceNames-scoped).

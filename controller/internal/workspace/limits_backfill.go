@@ -18,7 +18,7 @@ import (
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
-// Legacy-limits migration (design NNNN_2026-12-27_explicit-workspace-limits §3).
+// Legacy-limits migration (design 0083_2026-12-27_explicit-workspace-limits §3).
 //
 // Before explicit workspace limits, the pod builder derived every
 // workspace's limit as a hidden 4x of its request whenever the CR had no

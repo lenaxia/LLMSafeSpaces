@@ -744,7 +744,7 @@ Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL
 - `workspace.maxStorageSize` — removed. PVC size is set once at creation and never changed; the admission webhook (`webhooks.maxWorkspaceStorageGi: 1024 Gi` in `values.yaml`) is the correct infrastructure-level ceiling. A dynamic DB-backed cap that only applied to the API path added complexity without meaningful safety.
 - `workspace.defaultResources.ephemeralStorage` — removed alongside the entire ephemeral-storage concept (see "Ephemeral storage — not set on the pod" below).
 
-### Workspace CPU/memory — explicit guaranteed + maximum (design `NNNN_2026-12-27_explicit-workspace-limits`)
+### Workspace CPU/memory — explicit guaranteed + maximum (design `0083_2026-12-27_explicit-workspace-limits`)
 
 - **Model.** Every Workspace CR the API writes carries all four values: `spec.resources.{cpu,memory}` = guaranteed (request — what the scheduler and tenant quota pack by) and `spec.resources.{cpuLimit,memoryLimit}` = maximum (limit). The controller renders them verbatim (`resourceRequirementsFor`); **there is no derived limit** (the old hidden 4× `burstFactor` is deleted). A CR stating no limit (hand-made kubectl only) runs at limit == request. Packing ratio = maximum ÷ guaranteed, shown in the admin settings UI.
 - **Validation** (`pkg/settings/resources.go`, one rule set): maximum ≥ guaranteed, every value ≤ the cluster caps, settings patterns. Enforced on admin save (`InstanceService.Set` cross-key check → `*settings.ResourceError` → `SetAdminSetting` 422 with `field`), on create/Refresh compute (422 naming the bad default, no CR written), and on per-workspace resize (422 naming the field).
@@ -1730,7 +1730,7 @@ npm exposes no endpoint that positively pre-proves creation rights, so the pipel
 
 ### Model
 
-One row per org in `org_sso_configs` (`api/migrations/000038_org_sso_configs.up.sql`), keyed by `org_id`. The org admin supplies the IdP wiring; the platform owns the client secret at rest.
+One row per org in `org_sso_configs` (`api/migrations/000001_initial_schema.up.sql`), keyed by `org_id`. The org admin supplies the IdP wiring; the platform owns the client secret at rest.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -1876,7 +1876,7 @@ The state-cookie signing key is `deriveServerKey("oidc-state-cookie")` (`api/int
 | Handler integration tests + fake IdP helpers | `api/internal/handlers/org_sso_test.go`, `org_sso_idp_helpers_test.go` |
 | Store interface + Postgres impl | `api/internal/services/database/pg_org_store.go` (interface `OrgStore:32`, SSO impl `1660-1830`) |
 | Store tests | `api/internal/services/database/pg_org_store_sso_test.go` |
-| Schema migration | `api/migrations/000038_org_sso_configs.up.sql` |
+| Schema migration | `api/migrations/000001_initial_schema.up.sql` |
 | API DTOs | `pkg/types/orgs.go:203-242` |
 | Router registration | `api/internal/server/router.go:633-635, 1234-1238` |
 | Service wiring (KEK, state key) | `api/internal/app/app.go:445-459` |

@@ -1810,7 +1810,7 @@ func (s *Service) applyWorkspaceDefaults(ctx context.Context, crd *v1.Workspace)
 	}
 
 	// Resources: explicit guaranteed + maximum values (design
-	// NNNN_2026-12-27_explicit-workspace-limits) — all four are written,
+	// 0083_2026-12-27_explicit-workspace-limits) — all four are written,
 	// there is no derived limit anywhere. Validated by the caller
 	// (CreateWorkspace → validateWorkspaceResources) so a bad default is a
 	// 422, never a webhook denial.
