@@ -149,8 +149,16 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 			if !lockWithin(lock, a.interruptLockWait()) {
 				waited := time.Since(lockStart)
 				if user && ia.IfTurnSeq != nil {
-					a.noteStopAtLock(m.GetSessionId(), ia, waited, StopOutcomeLatched)
-					return a.latchUserStop(m.GetSessionId(), ia)
+					// Logged after the latch decides: it can still find the
+					// named turn already ended (stale), and the log line must
+					// agree with the counted outcome.
+					res, err := a.latchUserStop(m.GetSessionId(), ia)
+					outcome := StopOutcomeLatched
+					if err != nil {
+						outcome = StopOutcomeStale
+					}
+					a.noteStopAtLock(m.GetSessionId(), ia, waited, outcome)
+					return res, err
 				}
 				a.noteStopAtLock(m.GetSessionId(), ia, waited, StopOutcomeRefused)
 				a.countStop(StopOutcomeRefused)
