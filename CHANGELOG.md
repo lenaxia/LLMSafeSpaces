@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
+- Canceling a workflow run is now final (coverage audit L1). The run status
+  write had no state guard, so a run canceled through
+  `POST /runs/:runId/cancel` while its last node was executing was then
+  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
+  race was also possible: a cancel that read `running` overwrote a success
+  that committed just after the read. Terminal statuses (`succeeded`,
+  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
+  any status write to a terminal run, and the first terminal outcome stands.
+  The cancel API answers 409 when it loses that race. A run canceled mid-run
+  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
+  failure count, or counts toward its auto-disable threshold.
+
 ### Changed
 
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
@@ -304,17 +316,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Canceling a workflow run is now final (coverage audit L1). The run status
-  write had no state guard, so a run canceled through
-  `POST /runs/:runId/cancel` while its last node was executing was then
-  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
-  race was also possible: a cancel that read `running` overwrote a success
-  that committed just after the read. Terminal statuses (`succeeded`,
-  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
-  any status write to a terminal run, and the first terminal outcome stands.
-  The cancel API answers 409 when it loses that race. A run canceled mid-run
-  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
-  failure count, or counts toward its auto-disable threshold.
 - **Idle board workers without a declared wait are no longer reaped as
   refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
   live-process leg is the wsstate ACTIVE set, but only the user proxy
