@@ -542,6 +542,53 @@ func (s *BoardSuite) TestAdopt_ExpiredReviewerClaimClearedInPlace() {
 	s.Equal(float64(1), s.adoptEventPayload()["cleared_claims"])
 }
 
+// KILL-TEST adopt-8d (C2's expired arm, the human-wait carve-out): a
+// pending_input row keeps its token by design (000050) — its exits are
+// the manager moves — so an expired-lease flagged row carries through
+// adoption untouched and is not counted as cleared. The pre-fix write
+// moved it to backlog with pending_input still true.
+func (s *BoardSuite) TestAdopt_PendingInputRowCarriesThrough() {
+	ctx := context.Background()
+	wsSource := s.seedWorkspace()
+	wsDest := s.seedWorkspace()
+	p := s.seedProject(wsSource, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	story := s.seedTask(e, "flagged-expired", nil, false)
+
+	c := s.claimWith(s.svc, wsSource)
+	s.Equal(story.ID, c.TaskID)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at=now()-interval '1 second',
+			pending_input=true, pending_origin='worker',
+			wait_on='user', wait_reason='which schema?'
+		WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
+	s.deleteWorkspaceRow(wsSource)
+
+	_, err = s.svc.AdoptProject(ctx, s.owner(), p.ID, wsDest, "adopt-req-flagged")
+	s.Require().NoError(err)
+
+	var (
+		stage         string
+		token, waitOn *string
+		origin        *string
+		pending       bool
+	)
+	s.Require().NoError(s.pool.QueryRow(ctx, `
+		SELECT stage, claim_token::text, pending_input, pending_origin, wait_on
+		FROM tasks WHERE id=$1`, story.ID).Scan(&stage, &token, &pending, &origin, &waitOn))
+	s.Equal(board.StageInProgress, stage, "a human-wait row is not requeued by adoption")
+	s.Require().NotNil(token, "the flagged row keeps its token (000050)")
+	s.Equal(c.ClaimToken, *token)
+	s.True(pending, "pending_input untouched")
+	s.Require().NotNil(origin)
+	s.Equal("worker", *origin)
+	s.Require().NotNil(waitOn)
+	s.Equal("user", *waitOn)
+	s.Equal(wsDest, s.projectTarget(p.ID), "adoption itself proceeds")
+	s.Equal(float64(0), s.adoptEventPayload()["cleared_claims"])
+}
+
 // KILL-TEST adopt-9 (pin 6, the interleaving arm): the existence check
 // and the rebind are SERIALIZED against the only concurrent
 // deleted_at writer. While the workspace row is locked (the same row

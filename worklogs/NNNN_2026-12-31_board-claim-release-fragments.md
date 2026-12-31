@@ -33,3 +33,27 @@
   - New `TestAdopt_ExpiredClaimReleasesEveryClaimColumn`, `TestAdopt_LiveReviewerClaimRefused` and `TestAdopt_ExpiredReviewerClaimClearedInPlace` fail against the old `service.go` and pass with the fix.
 - Mutation: a raw `claim_token=NULL` put back into service.go fails the scan, with file and line named.
 - No `spec/tla` change, so the SprintBoard TLA lane is unaffected (it triggers on `spec/tla/**` and runs nightly).
+- Review round 1: added `TestAdopt_PendingInputRowCarriesThrough`, which pins the pending_input carve-out. An expired flagged row keeps its stage, token, flag and user-wait, and `cleared_claims==0`. Mutation: dropping `AND NOT pending_input` from the in_progress clear makes it fail.
+
+## Key Decisions
+
+- **Three fragments, not two.** The task proposed `claimReleaseSQL` plus a keep-implementer variant. Forward exits (→in_review, →done) also need a variant that keeps *both* identities (in_review captures `implementer_session=assignee_session`, done keeps both as the archive record), so `claimEndSQL` is the shared base and the other two build on it.
+- **`updateStageTx` takes the release fragment as a parameter.** Every caller now has to choose a variant explicitly instead of getting a hidden append.
+- **Adoption's in_review clear keeps the row in in_review.** Moving a dead reviewer claim to backlog would drop review progress. The reconciler's unclaimed in_review pass already re-mints the reviewer.
+- **pending_input rows are excluded from adoption's clear.** A human wait keeps its token by design (000050), and the manager moves are its only exits.
+- **The scan allowlist is `claim_release.go` alone.** Test files are excluded because fixtures legitimately seed raw column states.
+
+## Blockers
+
+None.
+
+## Next Steps
+
+- Orchestrator merges PR #2753 once it is approved and CI is green.
+
+## Files Modified
+
+- `pkg/board/claim_release.go` (new), `pkg/board/claim_release_scan_test.go` (new)
+- `pkg/board/{depose,generation_health,phantom_reap,quota_evict,rearm,reconciler,requeue,resume_reconcile,review,salvage,service,stage,wrapup}.go`
+- `pkg/board/adopt_integration_test.go`
+- `CHANGELOG.md`
