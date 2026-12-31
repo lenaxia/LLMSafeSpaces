@@ -559,6 +559,11 @@ func runSessionStateWatchdog(ctx context.Context, workspaceID string, a *session
 			// bridge below — the SINGLE export path, so reseed-embedded
 			// sweeps (whose outcomes never appear in this loop's return)
 			// are counted identically (r2-2).
+			// #2761: the in-flight stall watchdog — event silence and
+			// blocked-delivery starvation run the #2045 recovery ladder
+			// (interrupt first; a wedge the abort did not clear requests
+			// the supervised restart through the canary's storm guard).
+			runInFlightWatchdogPass(ctx, workspaceID, a, pkgAdmissionWatch)
 			stats := a.CheckStalls(ctx)
 			if stats.WakeFailures > 0 {
 				sessionStateMetrics.wakeFailures.Add(float64(stats.WakeFailures))

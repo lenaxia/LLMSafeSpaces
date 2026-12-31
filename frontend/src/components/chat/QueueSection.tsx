@@ -1,26 +1,83 @@
 import { useState, useEffect } from "react";
-import type { QueuedMessage } from "../../hooks/useMessageQueue";
+import { stuckTurnInfo, type QueuedMessage } from "../../hooks/useMessageQueue";
 import { cn } from "../../lib/utils";
+import { Button } from "../ui/Button";
 
 interface Props {
   messages: QueuedMessage[];
   onRetry: (id: string) => void;
   onDismiss: (id: string) => void;
   isMobile: boolean;
+  /** #2761: the chat's existing Stop/abort action, offered by the
+   * stuck-turn banner. Without it the banner renders without a button. */
+  onStop?: () => void;
 }
 
-export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) {
+function formatCountdown(ms: number): string {
+  const total = Math.ceil(ms / 1000);
+  const m = Math.floor(total / 60);
+  const sec = total % 60;
+  return `${m}:${sec.toString().padStart(2, "0")}`;
+}
+
+/** #2761: compact delivery-retry visibility for a pending pill, e.g.
+ * "waiting · retry 3 · next 0:42". Null when there is nothing to say. */
+export function retryLabel(m: QueuedMessage, nowMs: number): string | null {
+  const r = m.retryInfo;
+  if (!r) return null;
+  const count = m.waitingBehindTurn && r.blockedPasses !== undefined
+    ? r.blockedPasses
+    : (r.attempts ?? 0) + (r.transientFails ?? 0);
+  const next = r.nextAttemptAt ? Date.parse(r.nextAttemptAt) : NaN;
+  const parts: string[] = [];
+  if (count > 0) parts.push(`retry ${count}`);
+  if (!Number.isNaN(next) && next > nowMs) parts.push(`next ${formatCountdown(next - nowMs)}`);
+  if (parts.length === 0) return null;
+  return [m.waitingBehindTurn ? "waiting" : "pending", ...parts].join(" · ");
+}
+
+export function QueueSection({ messages, onRetry, onDismiss, isMobile, onStop }: Props) {
   const [open, setOpen] = useState(!isMobile);
   const count = messages.length;
+  const [now, setNow] = useState(() => Date.now());
+  // Tick only while something time-dependent is on screen (a blocked
+  // entry's stall age or a backoff countdown).
+  const ticking = messages.some((m) => m.status === "pending" && (m.waitingBehindTurn || m.retryInfo?.nextAttemptAt));
 
   useEffect(() => {
     if (count === 0) setOpen(false);
   }, [count]);
 
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [ticking]);
+
   if (count === 0 && !open) return null;
+
+  const stuck = stuckTurnInfo(messages, now);
 
   return (
     <div className="border-t border-border">
+      {stuck && (
+        <div
+          role="alert"
+          data-testid="stuck-turn-banner"
+          className="flex items-center justify-between gap-4 border-b border-border bg-muted/50 px-4 py-2 text-sm text-muted-foreground"
+        >
+          <span>
+            Turn stuck since {stuck.since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            {onStop ? " — Stop?" : ""}
+          </span>
+          {onStop && (
+            <Button size="sm" variant="destructive" onClick={onStop} aria-label="Stop stuck turn">
+              Stop
+            </Button>
+          )}
+        </div>
+      )}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -72,7 +129,13 @@ export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) 
                           opacity-* here fails it (light has only 0.09:1
                           of headroom over 4.5). */}
                       <p className="line-through text-sm">{m.text}</p>
-                      {m.error && <p className="text-xs mt-1">{m.error}</p>}
+                      {m.deadLetter ? (
+                        <p className="text-xs mt-1" data-testid="queue-dead-letter" title={m.error}>
+                          Not delivered (dead-letter)
+                        </p>
+                      ) : (
+                        m.error && <p className="text-xs mt-1">{m.error}</p>
+                      )}
                       <div className="flex gap-2 mt-1.5">
                         <button
                           type="button"
@@ -100,6 +163,17 @@ export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) 
                           Waiting for the running turn — sends when it finishes
                         </p>
                       )}
+                      {m.deadLetter && (
+                        <p className="text-xs mt-1" data-testid="queue-dead-letter-held" title={m.error}>
+                          Past the delivery cap (dead-letter) — the workspace still holds this message
+                        </p>
+                      )}
+                      {(() => {
+                        const label = retryLabel(m, now);
+                        return label && (
+                          <p className="text-xs mt-1" data-testid="queue-retry-info">{label}</p>
+                        );
+                      })()}
                     </>
                   )}
                 </div>

@@ -76,6 +76,9 @@ type stopIntent struct {
 	latchedAt time.Time
 	// suppressLogged makes the auto-resume suppression log once per stop.
 	suppressLogged bool
+	// bySystem marks a stop the #2761 in-flight watchdog issued (the
+	// hold is the same; only the log names it).
+	bySystem bool
 }
 
 // isUserInterrupt reports whether an Act interrupt is the user's (the
@@ -112,6 +115,7 @@ func (a *Authority) noteUserStop(sessionID string) {
 	st := a.stopIntentLocked(sessionID)
 	st.stoppedAt = stopIntentClock()
 	st.suppressLogged = false
+	st.bySystem = false
 }
 
 // clearStopIntent drops the session's latch and recent stop: the user
@@ -251,6 +255,7 @@ func (a *Authority) UserStopHold(sessionID, who string) bool {
 			zap.String("session", sessionID),
 			zap.String("supervisor", who),
 			zap.Bool("latched", latched),
+			zap.Bool("watchdogStop", st.bySystem),
 			zap.Duration("sinceStop", now.Sub(st.stoppedAt)),
 			zap.Duration("window", UserStopResumeWindow))
 	}

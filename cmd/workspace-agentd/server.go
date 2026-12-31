@@ -227,6 +227,7 @@ func buildStatuszHandler(
 	supervisorSnapshot func() *agentd.SupervisorStatus,
 	configLanded func() *agentd.ConfigLandedReport,
 	seamRouting func() *agentd.SeamRoutingReport,
+	turnStalls ...func() map[string]agentd.TurnStall,
 ) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -389,6 +390,12 @@ func buildStatuszHandler(
 		// shapes, tests).
 		if seamRouting != nil {
 			resp.SeamRouting = seamRouting()
+		}
+		// #2761: the in-flight stall watchdog's per-session rows.
+		for _, fn := range turnStalls {
+			if fn != nil {
+				resp.TurnStalls = fn()
+			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 	})
@@ -829,7 +836,7 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	if deps.harnessStatus != nil {
 		statuszHandler = buildPiStatuszHandler(deps, configLanded, seamRouting)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting, turnStallsFor(deps.stateAuthority))
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 

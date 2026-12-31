@@ -2606,6 +2606,9 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		"LLMSafeSpacesStalledEntries",
 		"LLMSafeSpacesWakeFailures",
 		"LLMSafeSpacesDeliveryLatencyBudget",
+		// #2761: a delivery starved behind an in-flight turn the
+		// watchdog's ladder did not clear.
+		"LLMSafeSpacesQueueStarvedBehindTurn",
 		"LLMSafeSpacesHighInferenceCostRate",
 		"LLMSafeSpacesWorkspaceDiskUsageHigh",
 		"LLMSafeSpacesLegacyAPIKeysRemaining",

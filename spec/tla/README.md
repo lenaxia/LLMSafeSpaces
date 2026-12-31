@@ -14,6 +14,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol); 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `RequeueFairness.tla` | 448 distinct | 4 safety invariants + 1 action property + 2 liveness properties (the fail-verdict requeue's ordering in both directions); 1 counterexample regression (`NEG_RequeueUncapped.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
+| `InFlightStall.tla` | 1,964 distinct | 2 safety invariants + 1 liveness property (the #2761 in-flight stall watchdog: queued deliveries drain past a wedged turn; a stopped turn is never resumed); 3 counterexample regressions (`NEG_NoStallWatchdog`, `NEG_SilenceOnly`, `NEG_WatchdogStopNoHold`) that must keep failing |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
 
 Run them:
@@ -33,6 +34,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoardRequeue.cfg SprintBoard   
 java -cp tla2tools.jar tlc2.TLC -config NEG_RequeueNeverRepicked.cfg SprintBoard               # EXPECTED to fail (also NEG_RefusedVerdictStrike)
 java -cp tla2tools.jar tlc2.TLC -config MC_RequeueFairness.cfg RequeueFairness                 # also NEG_RequeueUncapped (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
+java -cp tla2tools.jar tlc2.TLC -config MC_InFlightStall.cfg InFlightStall                     # also NEG_NoStallWatchdog, NEG_SilenceOnly, NEG_WatchdogStopNoHold (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
 ```
 
@@ -83,6 +85,7 @@ machine-checked in CI:
   | `MC_HarnessOffer` | 241 | 320 | 100 |
   | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
   | `MC_RequeueFairness` | 448 | 600 | 100 |
+  | `MC_InFlightStall` | 1,964 | 2,600 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1866,6 +1869,41 @@ explicit end-of-run stutter).
 | `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
 | `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
 | `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
+
+## InFlightStall.tla — a wedged turn never starves the queue (#2761)
+The formal leg of #2761 (2026-12-31, a pi session): a turn went in flight
+and never resolved; the messages queued behind it stayed blocked, and the
+#2045 admission canary never fired because a blocked delivery never
+attempts. The fixed protocol (`cmd/workspace-agentd/sessionstate/inflight_watchdog.go`):
+two signals declare an in-flight turn a wedge suspect — **event silence**
+(no harness event for the bound) and **blocked starvation** (a delivery
+blocked past the bound while the turn made no progress — a child that only
+re-emits status heartbeats is never silent). The ladder is interrupt first;
+an abort that does not clear the wedge (a no-op or an error) escalates to the
+supervised restart. Every watchdog stop — the landed or no-op abort, and the
+escalation that cuts the turn — stamps the stop hold, so the #1732
+auto-resume never re-prompts the wedged turn; a user send clears it
+(re-engagement, `stop_intent.go`).
+The model: one session; a `Tick` ages three capped clocks (event silence,
+progress silence, the oldest blocked delivery — capped at `Bound + 1`, only
+"past the bound" matters); a healthy turn eventually finishes (weak
+fairness), a wedged one never does and may keep heartbeating. The knobs
+`Watchdog` / `Starvation` / `HoldOnWatchdogStop` select the code under check.
+| Property | The production discipline it pins |
+|---|---|
+| `QueueDrains` (liveness, WF on the watchdog, the escalation, admission and the resume decision) | A delivery blocked behind an in-flight turn is eventually admitted — whatever the abort's outcome. |
+| `NeverResumeStoppedTurn` | Auto-resume never re-prompts a turn the user or the watchdog stopped with no send since. |
+**State space:** `Bound = 2`, `MaxSends = 2`, `MaxWedges = 2`, `MaxStops = 1`.
+**1,964 distinct / 2,600 max_distinct / 100 max_prunes.**
+**The counterexample regressions** (lane-enforced, `negatives.tsv`):
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_NoStallWatchdog` | `QueueDrains` | `Watchdog = FALSE` (the incident) | **Send** ×2 → **Admit** → **Wedge** → **UserStop** (the abort does not land) → **Tick**…: the second message waits behind the wedged turn forever |
+| `NEG_SilenceOnly` | `QueueDrains` | `Starvation = FALSE`: the silence signal alone | **Wedge** with heartbeats → **Send**: every `Tick` resets the event clock, the turn is never silent, the queue starves |
+| `NEG_WatchdogStopNoHold` | `NeverResumeStoppedTurn` | `HoldOnWatchdogStop = FALSE` | **Send** → **Admit** → **Tick** ×3 (silent past the bound) → **AbortNoop** → **Escalate** → **AutoResume**: the restart's cut turn — the one the watchdog stopped — is re-prompted |
+Outside the model: restarts other than the escalation (OOM, deploy) keep
+#1732's resume semantics; the abort grace and the 30-minute storm guard are
+abstracted to ordering (the escalation follows a non-landing abort).
 
 ## Scope notes
 

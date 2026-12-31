@@ -277,6 +277,47 @@ func (w *admissionWatch) noteSuspect(sessionID string) bool {
 	return true
 }
 
+// requestStallRestart is the #2761 in-flight watchdog's escalation:
+// the sessions whose wedged turn survived the ladder's abort request
+// ONE supervised restart through the same fire trigger and the same
+// fire-anchored storm guard as the admission ring (at most one fired
+// wedge restart per storm window per workspace, whichever detector
+// asked). Each session is declared a suspect (the shared per-window
+// dedupe). Reports whether the restart fired.
+func (w *admissionWatch) requestStallRestart(sessions []string) bool {
+	if w == nil || len(sessions) == 0 {
+		return false
+	}
+	for _, sid := range sessions {
+		w.noteSuspect(sid)
+	}
+	now := w.now()
+	w.mu.Lock()
+	var fire func([]string)
+	suppressed := false
+	if w.lastFire.IsZero() || now.Sub(w.lastFire) >= w.storm {
+		w.lastFire = now
+		fire = w.fire
+	} else {
+		suppressed = true
+	}
+	w.mu.Unlock()
+	if suppressed {
+		pkgOpsMetrics.RecordRestartSuppressed(workspaceIDFromEnv(), RestartReasonPromptPathWedge)
+		log.Info("in-flight stall watchdog: restart request suppressed by the wedge storm guard",
+			zap.Strings("sessions", sessions), zap.Duration("stormGuard", w.storm))
+		return false
+	}
+	if fire == nil {
+		log.Warn("in-flight stall watchdog: no restart trigger wired — observability only",
+			zap.Strings("sessions", sessions))
+		return false
+	}
+	suspects := append([]string(nil), sessions...)
+	go fire(suspects)
+	return true
+}
+
 // suspect reports whether the session currently holds ≥threshold
 // strikes inside the window.
 func (w *admissionWatch) suspect(sessionID string) bool {

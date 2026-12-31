@@ -176,6 +176,12 @@ type sessionRecord struct {
 	// #2047 context + the FrameSilenceBound input): the last
 	// worker-activity event (message/part) fold time.
 	lastFrameAt time.Time
+	// turnStartedAt / lastProgressAt are the #2761 in-flight watchdog's
+	// clocks (inflight_watchdog.go): the harness-attested busy rising
+	// edge, and the last harness event that was not a status/update
+	// frame (a status-only heartbeat is not progress).
+	turnStartedAt  time.Time
+	lastProgressAt time.Time
 	// askEpisodes counts COMPLETED ask-resolution cycles (§3.3 F2 — the
 	// ask-episode budget's input; askSince anchors the current episode).
 	askEpisodes int

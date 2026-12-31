@@ -38,3 +38,6 @@ NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
 NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
 NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
 NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError
+NEG_NoStallWatchdog           InFlightStall    QueueDrains
+NEG_SilenceOnly               InFlightStall    QueueDrains
+NEG_WatchdogStopNoHold        InFlightStall    NeverResumeStoppedTurn

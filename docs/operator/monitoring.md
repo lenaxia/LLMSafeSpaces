@@ -109,12 +109,19 @@ The delivery-ledger projection exports its own health surface (design 0055 R5):
 | `llmsafespaces_wake_failures_total` | Counter | — | Errored stall-wake attempts (the wake is a store reseed; failure = harness/store unreachable). |
 | `llmsafespaces_sessionstate_dropped_events` / `_parser_failures` / `_panics_contained` | Gauge | — | Cumulative projection containment counters. |
 | `llmsafespaces_sessionstate_subscribers` | Gauge | — | Active ABI stream subscribers (on-demand consumption health). |
+| `llmsafespaces_inflight_event_silence_seconds` | Gauge | `workspace_id` | #2761: longest harness event silence (pi RPC child / opencode stream) over the in-flight sessions at the last watchdog pass. |
+| `llmsafespaces_inflight_oldest_blocked_delivery_seconds` | Gauge | `workspace_id` | #2761: age of the oldest delivery blocked (ledgered, not admitted) behind an in-flight turn. |
+| `llmsafespaces_turn_inflight_duration_seconds` | Histogram | — | #2761: in-flight duration of completed turns (busy rising edge to settle). |
+| `llmsafespaces_inflight_wedge_suspects_total` | Counter | `signal` | #2761: in-flight turns declared wedged — `event_silence` (no harness event for `LLMSAFESPACES_INFLIGHT_STALL_BOUND`, default 10m) or `blocked_starvation` (a delivery blocked past `LLMSAFESPACES_BLOCKED_STARVATION_BOUND`, default 10m, with no turn progress). |
+| `llmsafespaces_inflight_wedge_aborts_total` / `_escalations_total` | Counter | `outcome` / — | #2761: the recovery ladder's interrupts (landed/failed) and the wedges the abort did not clear, escalated to the supervised restart (the #2045 storm guard applies). |
+| `llmsafespaces_outbox_dead_letters_total` | Counter | — | API: #2761 outbox entries dead-lettered at a cap (attempts, transient failures, or blocked > 1h) — kept visible for retry/dismiss. |
 
 ##### Session-state alert triage
 
 - **`LLMSafeSpacesSeqStalled`** (critical): seq stalled >5m **with ledgered work pending** — starvation or a wedged harness, not an idle pod. Triage: check CFS throttling (`container_cpu_cfs_throttled_periods_total` for the pod) and the watchdog suppression counter; if starved, the watchdog is deliberately suppressing restarts — free CPU or evict the noisy neighbor. If not starved, exec into the pod and `curl :4097` GetSnapshot — a wedged opencode with a live agentd needs the stranded-entry path.
 - **`LLMSafespacesStalledEntries`** (warning): an admitted entry crossed the promotion deadline and the wake (store reseed) did not resolve it. The user-visible turn is stranded: `GetDeliveryStatus(entryId, attempt)` on the pod's ABI to read the row; if the transcript never landed, replay the entry (the outbox re-arms at attempt+1 only on `failed` — a stalled row needs manual re-drive or the [authority flip/park runbook](../runbooks/authority-flip.md)).
 - **`LLMSafespacesWakeFailures`** (warning): the reseed behind the wake is failing — opencode unreachable or store read errors. The stalled entries will not self-resolve; fix the harness path first (agentd logs `stall wake failed`).
+- **`LLMSafeSpacesQueueStarvedBehindTurn`** (warning, #2761): a queued message has been blocked behind an in-flight turn for over 20m. The in-flight stall watchdog should have aborted the turn at ~10m (log line `in-flight turn declared a wedge suspect`) and escalated to a supervised restart if the abort did not clear it. Check `llmsafespaces_inflight_wedge_aborts_total{outcome="failed"}` and the restart storm guard (`agentd_workspace_restarts_suppressed_total`); Stop the session from the chat (the banner offers it) or suspend/resume the workspace.
 - **`LLMSafeSpacesDeliveryLatencyBudget`** (warning): Deliver-ack p99 > 1s sustained — fsync latency on the platform volume or WAL contention. Every send on the pod slows; check the volume's write latency and ledger WAL compaction (`ledger.compact` runs at retention boundaries).
 
 #### Event bus (design 0072, S3)

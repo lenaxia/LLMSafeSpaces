@@ -91,6 +91,26 @@ type Entry struct {
 	// from "frozen behind a stale lock".
 	BlockedByInFlight bool          `json:"blockedByInFlight,omitempty"`
 	InFlightFor       time.Duration `json:"inFlightFor,omitempty"`
+	// BlockedSince (#2761, List-only) is the session's blocked-since
+	// anchor on blocked entries: the oldest first delivery attempt among
+	// the session's non-terminal entries.
+	BlockedSince time.Time `json:"-"`
+
+	// #2761: delivery retry visibility. FirstAttemptAt stamps the
+	// entry's first stage-out (the blocked-since anchor: a pass that
+	// ends without completion leaves the entry blocked from here on);
+	// BlockedPasses counts delivery passes that ended without completion
+	// (transient failures, agentd-owned re-polls, definitive failures)
+	// so a queue re-served for an hour no longer reads "attempts: 1".
+	// DeadLetter marks an entry that hit a cap (MaxAttempts,
+	// MaxTransientFailures, or MaxBlockedAge since its first attempt) —
+	// parked as error with the marker when the pod's ledger does not hold
+	// it, or (the ledger still owns admission) marked in place and left
+	// with the pod: never re-POSTed (exactly-once), never dropped.
+	FirstAttemptAt   time.Time `json:"firstAttemptAt,omitempty"`
+	BlockedPasses    int       `json:"blockedPasses,omitempty"`
+	DeadLetter       bool      `json:"deadLetter,omitempty"`
+	DeadLetterReason string    `json:"deadLetterReason,omitempty"`
 }
 
 // Status values.
@@ -146,6 +166,9 @@ var (
 	// failures never mint attempt numbers (#1316 review round 2), so
 	// they need their own convergence bound.
 	MaxTransientFailures = 20
+	// MaxBlockedAge (#2761) caps how long an entry may stay blocked
+	// (since its first delivery attempt) before it is dead-lettered.
+	MaxBlockedAge = time.Hour
 )
 
 // ErrCapped is returned when the session's outbox is at Cap.
@@ -173,6 +196,11 @@ var (
 		Name: "llmsafespaces_outbox_step_failures_total",
 		Help: "Outbox moves abandoned because the copy step failed (stage_out: entry stays pending; restore/recover: entry stays staged until the next boot's Recover).",
 	}, []string{"step"})
+	// outboxDeadLetters counts entries dead-lettered at a cap (#2761).
+	outboxDeadLetters = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_outbox_dead_letters_total",
+		Help: "Outbox entries dead-lettered at a cap (#2761): max attempts, max transient failures, or blocked past the max age since the first delivery attempt. Every count is a message the user must retry or dismiss — never silently dropped.",
+	})
 )
 
 // metricsEveryNTicks bounds the Redis chatter of gauge refresh (one
@@ -288,6 +316,10 @@ const (
 // per-session lock with a timeout-bounded context.
 type Verifier func(ctx context.Context, workspaceID, sessionID string, e Entry) Verdict
 
+// DeadLetterHook fires when an entry is first dead-lettered (#2761):
+// the session-visible marker (SSE + the session alert) rides it.
+type DeadLetterHook func(workspaceID, sessionID string, e Entry)
+
 // DeliveredHook fires exactly once per entry on confirmed delivery —
 // the synchronous 2xx path and the verified path. Concurrent completers
 // (this replica's loops or a peer's) are serialized by the atomic
@@ -324,6 +356,9 @@ type Service struct {
 	// onStaged fires when an entry is staged out for delivery
 	// (nil = no-op). See StagedHook.
 	onStaged StagedHook
+	// onDeadLetter fires when an entry is first dead-lettered
+	// (nil = no-op). See DeadLetterHook.
+	onDeadLetter DeadLetterHook
 	// ledgerProbe is the agentd ledger truth source for #1316's parked
 	// sweeper and park guard; nil (adapter mode) disables both.
 	ledgerProbe LedgerProbe
@@ -349,6 +384,33 @@ func (s *Service) SetOnDelivered(h DeliveredHook) { s.onDelivered = h }
 
 // SetOnStaged wires the picked-up-for-delivery hook. Call before Run.
 func (s *Service) SetOnStaged(h StagedHook) { s.onStaged = h }
+
+// SetOnDeadLetter wires the dead-letter hook. Call before Run.
+func (s *Service) SetOnDeadLetter(h DeadLetterHook) { s.onDeadLetter = h }
+
+// markDeadLetter stamps the dead-letter marker (idempotent) and reports
+// whether this call set it — the hook fires once per entry.
+func markDeadLetter(e *Entry, reason string) bool {
+	if e.DeadLetter {
+		return false
+	}
+	e.DeadLetter = true
+	e.DeadLetterReason = reason
+	return true
+}
+
+// blockedPastCap reports whether the entry has been blocked longer than
+// MaxBlockedAge since its first delivery attempt.
+func blockedPastCap(e Entry, now time.Time) bool {
+	return !e.FirstAttemptAt.IsZero() && now.Sub(e.FirstAttemptAt) >= MaxBlockedAge
+}
+
+func (s *Service) fireOnDeadLetter(ws, ses string, e Entry) {
+	outboxDeadLetters.Inc()
+	if s.onDeadLetter != nil {
+		s.onDeadLetter(ws, ses, e)
+	}
+}
 
 // lastErrUnverifiable marks entries parked after MaxVerifyAttempts of
 // inconclusive verification while the agent was unreachable — the
@@ -522,10 +584,12 @@ func (s *Service) List(ctx context.Context, workspaceID, sessionID string) ([]En
 	// Frozen-queue signal only matters when something is waiting.
 	if pending > 0 {
 		if held, holdAge, lerr := s.lockHeldFor(ctx, workspaceID, sessionID); lerr == nil && held {
+			since := blockedSince(out)
 			for i := range out {
 				if out[i].Status == StatusPending {
 					out[i].BlockedByInFlight = true
 					out[i].InFlightFor = holdAge
+					out[i].BlockedSince = since
 				}
 			}
 		}
@@ -772,6 +836,9 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 	s.client.LRem(ctx, qk, 1, vals[idx])
 
 	e.LastAttemptAt = now
+	if e.FirstAttemptAt.IsZero() {
+		e.FirstAttemptAt = now
+	}
 	// Picked-up signal, fired while the entry is staged and the POST is
 	// about to start: frontends clear the queue pill here rather than at
 	// turn-end delivery. Fire-and-forget by contract (the hook must not
@@ -796,6 +863,9 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		}
 		return true
 	}
+	// #2761: every pass that ends without completion ages the entry
+	// visibly (the counter the frontend renders beside the backoff).
+	e.BlockedPasses++
 	var amb *AmbiguousError
 	if errors.As(derr, &amb) && s.verifier != nil {
 		// Unknown outcome: the send may have persisted (opencode
@@ -819,7 +889,14 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		// against a row the sweeper could never find).
 		e.Status = StatusDelivering
 		e.NextAttemptAt = time.Now().UTC().Add(ownsAdmissionRePollBackoff)
+		// #2761: past the cap the entry is marked (visible) but stays
+		// with the pod — agentd still owns admission, so a re-POST
+		// would break exactly-once.
+		fire := blockedPastCap(e, now) && markDeadLetter(&e, "blocked past the cap; the workspace still holds this message and may deliver it")
 		s.restoreStaged(bctx, qk, dKey(ws, ses), idx, staged, e)
+		if fire {
+			s.fireOnDeadLetter(ws, ses, e)
+		}
 		return true
 	}
 	var terminal *TerminalDeliveryError
@@ -840,22 +917,28 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 		// Transient failures converge on their own bounded budget.
 		e.LastError = derr.Error()
 		e.TransientFails++
-		if e.TransientFails >= MaxTransientFailures {
+		fire := false
+		if e.TransientFails >= MaxTransientFailures || blockedPastCap(e, now) {
 			if completes, holds := s.parkGuard(bctx, ws, ses, e); completes || holds {
 				s.applyParkGuardDisposition(completes, bctx, ws, ses, qk, dKey(ws, ses), idx, staged, e, now)
 				return true
 			}
 			e.Status = StatusError
+			fire = markDeadLetter(&e, deadLetterReason(e, now))
 		} else {
 			e.Status = StatusPending
 			e.NextAttemptAt = now.Add(backoffFor(e.TransientFails))
 		}
 		s.restoreStaged(bctx, qk, dKey(ws, ses), idx, staged, e)
+		if fire {
+			s.fireOnDeadLetter(ws, ses, e)
+		}
 		return true
 	}
 	e.Attempts++
 	e.LastError = derr.Error()
-	if e.Attempts >= MaxAttempts {
+	fire := false
+	if e.Attempts >= MaxAttempts || blockedPastCap(e, now) {
 		// #1316 park guard: never park an entry the ledger still holds.
 		// Admission ownership is agentd's — an error pill here fuels the
 		// retry → re-admission cycle (ses_f73747f8).
@@ -864,11 +947,15 @@ func (s *Service) deliverOne(ctx context.Context, ws, ses string, d Deliverer) b
 			return true
 		}
 		e.Status = StatusError
+		fire = markDeadLetter(&e, deadLetterReason(e, now))
 	} else {
 		e.Status = StatusPending
 		e.NextAttemptAt = now.Add(backoffFor(e.Attempts))
 	}
 	s.restoreStaged(bctx, qk, dKey(ws, ses), idx, staged, e)
+	if fire {
+		s.fireOnDeadLetter(ws, ses, e)
+	}
 	return true
 }
 
@@ -1223,6 +1310,11 @@ func (s *Service) Retry(ctx context.Context, workspaceID, sessionID, id string) 
 			e.TransientFails = 0
 			e.LastError = ""
 			e.NextAttemptAt = time.Time{}
+			// #2761: a retry is a fresh delivery window.
+			e.FirstAttemptAt = time.Time{}
+			e.BlockedPasses = 0
+			e.DeadLetter = false
+			e.DeadLetterReason = ""
 			s.client.LSet(ctx, qk, int64(i), string(mustMarshal(e)))
 			return RetryUpdated
 		}
@@ -1247,4 +1339,37 @@ func sanitize(s string) string {
 func mustMarshal(e Entry) []byte {
 	b, _ := json.Marshal(e)
 	return b
+}
+
+// deadLetterReason names the cap an entry hit (#2761).
+func deadLetterReason(e Entry, now time.Time) string {
+	switch {
+	case blockedPastCap(e, now):
+		return fmt.Sprintf("blocked for %s since the first delivery attempt (cap %s, %d delivery passes)", now.Sub(e.FirstAttemptAt).Round(time.Second), MaxBlockedAge, e.BlockedPasses)
+	case e.TransientFails >= MaxTransientFailures:
+		return fmt.Sprintf("%d transient delivery failures (cap %d)", e.TransientFails, MaxTransientFailures)
+	default:
+		return fmt.Sprintf("%d delivery attempts failed (cap %d)", e.Attempts, MaxAttempts)
+	}
+}
+
+// blockedSince is the session's blocked-since anchor for List (#2761):
+// the oldest first-attempt stamp among the session's non-terminal
+// entries (the head delivery that has not completed). Zero when none.
+func blockedSince(entries []Entry) time.Time {
+	var since time.Time
+	for _, e := range entries {
+		switch e.Status {
+		case StatusPending, StatusDelivering, StatusVerifying:
+		default:
+			continue
+		}
+		if e.FirstAttemptAt.IsZero() {
+			continue
+		}
+		if since.IsZero() || e.FirstAttemptAt.Before(since) {
+			since = e.FirstAttemptAt
+		}
+	}
+	return since
 }

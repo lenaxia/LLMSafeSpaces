@@ -317,6 +317,13 @@ type Config struct {
 	// ask_episodes; the engine's pendingCoupling escalates origin
 	// ask_loop at the cap instead of re-arming. Zero = 3.
 	AskEpisodeCap int
+	// InFlightStallBound / BlockedStarvationBound (#2761) are the
+	// in-flight watchdog's bounds (inflight_watchdog.go). An explicit
+	// positive value wins; unset resolves the env knobs
+	// LLMSAFESPACES_INFLIGHT_STALL_BOUND /
+	// LLMSAFESPACES_BLOCKED_STARVATION_BOUND (seconds), else 10m each.
+	InFlightStallBound     time.Duration
+	BlockedStarvationBound time.Duration
 }
 
 // BoardTurnEndFacts is the board seam's verdict for one observed turn
@@ -441,6 +448,20 @@ type Authority struct {
 	// stopLatchAbortFails counts latched aborts that failed every attempt
 	// (a.mu-guarded, Metrics-exposed).
 	stopLatchAbortFails int64
+
+	// #2761: the in-flight watchdog's ladder state and counters
+	// (inflight_watchdog.go; a.mu-guarded). wedgeSuspects is keyed by
+	// signal; maxInFlightSilence / oldestBlockedDelivery are the last
+	// pass's gauges; turnDurations buffers completed turns' in-flight
+	// durations for the metrics bridge.
+	wedges                map[string]*wedgeEpisode
+	wedgeSuspects         map[string]int64
+	wedgeAborts           int64
+	wedgeAbortFails       int64
+	wedgeEscalations      int64
+	maxInFlightSilence    time.Duration
+	oldestBlockedDelivery time.Duration
+	turnDurations         []time.Duration
 
 	droppedEvents     int64
 	parserFailures    int64
@@ -574,6 +595,12 @@ func New(cfg Config) (*Authority, error) {
 	// fall to PermissionAskBoundDefault — never a zero bound.
 	if cfg.PermissionAskBound <= 0 {
 		cfg.PermissionAskBound = permissionAskDenyBoundEnv()
+	}
+	if cfg.InFlightStallBound <= 0 {
+		cfg.InFlightStallBound = envSeconds("LLMSAFESPACES_INFLIGHT_STALL_BOUND", InFlightStallBoundDefault)
+	}
+	if cfg.BlockedStarvationBound <= 0 {
+		cfg.BlockedStarvationBound = envSeconds("LLMSAFESPACES_BLOCKED_STARVATION_BOUND", BlockedStarvationBoundDefault)
 	}
 	dir := cfg.PlatformDir
 	if dir == "" {
@@ -1420,6 +1447,18 @@ type Metrics struct {
 	// rate is the PVC-degradation signal).
 	DeliveryCompactRows  int64
 	DeliveryCompactFails int64
+	// #2761 — the in-flight watchdog. WedgeSuspects is cumulative per
+	// signal (event_silence | blocked_starvation); Aborts/AbortFailures/
+	// Escalations count the ladder's steps. MaxEventSilenceSeconds is the
+	// longest harness event silence over the in-flight sessions at the
+	// last pass; OldestBlockedDeliverySeconds the oldest blocked
+	// (LEDGERED) delivery's age on an in-flight session.
+	WedgeSuspects                map[string]int64
+	WedgeAborts                  int64
+	WedgeAbortFailures           int64
+	WedgeEscalations             int64
+	MaxEventSilenceSeconds       float64
+	OldestBlockedDeliverySeconds float64
 }
 
 func (a *Authority) Metrics() Metrics {
@@ -1475,6 +1514,15 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceInterruptedAtReseed = a.presenceInterruptedAtReseed
 	m.DeliveryCompactRows = a.compactRowsCum.Load()
 	m.DeliveryCompactFails = a.compactFailsCum.Load()
+	m.WedgeSuspects = map[string]int64{}
+	for k, v := range a.wedgeSuspects {
+		m.WedgeSuspects[k] = v
+	}
+	m.WedgeAborts = a.wedgeAborts
+	m.WedgeAbortFailures = a.wedgeAbortFails
+	m.WedgeEscalations = a.wedgeEscalations
+	m.MaxEventSilenceSeconds = a.maxInFlightSilence.Seconds()
+	m.OldestBlockedDeliverySeconds = a.oldestBlockedDelivery.Seconds()
 	return m
 }
 

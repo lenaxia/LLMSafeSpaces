@@ -61,6 +61,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     grows while `reaped` stays flat).
   - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
     NEGs stay red.
+
+- **A wedged in-flight turn starved the chat's queue until a manual Stop**
+  (#2761). On a pi session a turn went in flight and never resolved; every
+  message queued behind it stayed pending (`blockedByInFlight`) and the
+  chat re-polled the same queue forever. The #2045 wedge restart never
+  fired: it counts admission failures, and a blocked delivery never
+  attempts. Now:
+  - agentd's in-flight stall watchdog declares the turn wedged when the
+    harness (the pi RPC child or the opencode stream) sends nothing for 10
+    minutes, or when a queued message has waited 10 minutes behind a turn
+    that made no progress (a child emitting only status heartbeats). It
+    runs the #2045 recovery ladder: interrupt first, then the supervised
+    restart if the abort does not clear it (the existing storm guard
+    applies). Bounds: `LLMSAFESPACES_INFLIGHT_STALL_BOUND` and
+    `LLMSAFESPACES_BLOCKED_STARVATION_BOUND` (seconds). A tool that declared
+    a deadline is left alone until it passes; a tool with no declared
+    deadline gets three times the bound. A turn waiting on a question is
+    never judged.
+  - The watchdog never prompts. Its stop holds auto-resume off, the same
+    way a user Stop does, so the wedged turn is not resumed.
+  - `/queue` says why and since when a message waits: `blockedSince`,
+    `turnStartedAt` and `blockedReason` (`turn_in_flight`, `turn_stalled`,
+    `delivery_lock`), plus its retry counters, backoff and caps. The chat
+    shows "Turn stuck since T — Stop?"; that Stop keeps the queue.
+  - A message blocked for over an hour, or past the attempt caps, is
+    dead-lettered: it stays in the queue with a marker and its retry and
+    dismiss buttons, and a `message_dead_letter` session alert is recorded.
+    If the workspace still holds it, it stays with the workspace (never
+    re-sent, so it cannot be duplicated).
+  - New metrics: `llmsafespaces_inflight_event_silence_seconds`,
+    `llmsafespaces_inflight_oldest_blocked_delivery_seconds`,
+    `llmsafespaces_turn_inflight_duration_seconds`,
+    `llmsafespaces_inflight_wedge_{suspects,aborts,escalations}_total` and
+    `llmsafespaces_outbox_dead_letters_total`; new alert
+    `LLMSafeSpacesQueueStarvedBehindTurn`. Model-checked in
+    `spec/tla/InFlightStall.tla`.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this

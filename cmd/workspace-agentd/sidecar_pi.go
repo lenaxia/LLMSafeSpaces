@@ -179,6 +179,10 @@ func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLa
 		if seamRouting != nil {
 			resp.SeamRouting = seamRouting()
 		}
+		// #2761: the in-flight stall watchdog's per-session rows.
+		if fn := turnStallsFor(deps.stateAuthority); fn != nil {
+			resp.TurnStalls = fn()
+		}
 		// #2165 [Am. 12]: the session-state authority's degradation
 		// line — mounted-but-degraded is named on statusz, never the
 		// silent-absence posture.

@@ -14,7 +14,7 @@ vi.mock("../api/messages", () => ({
 
 import { messagesApi } from "../api/messages";
 import { ApiClientError } from "../api/client";
-import { useMessageQueue } from "./useMessageQueue";
+import { useMessageQueue, stuckTurnInfo, type QueuedMessage } from "./useMessageQueue";
 
 function err503() {
   return new ApiClientError(503, { error: "session busy delivering; retry shortly" });
@@ -598,5 +598,97 @@ describe("useMessageQueue files (Epic 68 U1.6.8)", () => {
     await act(async () => { await result.current.retry("msg_r1"); });
 
     expect(messagesApi.queueMessage).toHaveBeenCalledWith("ws-1", "ses-1", "retry me", files, expect.any(String));
+  });
+});
+
+// #2761: stall visibility fields from GET /queue.
+describe("useMessageQueue stall fields (#2761)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [] });
+  });
+
+  const base = { id: "msg_s", text: "next", session_id: "ses-1", workspace_id: "ws-1", enqueued_at: "", retry_count: 0, status: "pending" };
+
+  it("maps the new fields and refreshes them on a kept entry", async () => {
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ messages: [{
+        ...base, blockedByInFlight: true, attempts: 1, transientFails: 2, blockedPasses: 3,
+        blockedSince: "2026-12-31T10:00:00Z", turnStartedAt: "2026-12-31T09:58:00Z",
+        blockedReason: "turn_in_flight", maxAttempts: 5, maxTransientFailures: 10,
+        nextAttemptAt: "2026-12-31T10:05:00Z",
+      }] })
+      .mockResolvedValueOnce({ messages: [{
+        ...base, status: "error", blockedByInFlight: false, attempts: 5, blockedReason: "some_future_reason",
+        deadLetter: true, lastError: "dead-letter: turn never settled",
+      }] });
+
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]).toMatchObject({
+      waitingBehindTurn: true,
+      blockedSince: "2026-12-31T10:00:00Z",
+      turnStartedAt: "2026-12-31T09:58:00Z",
+      blockedReason: "turn_in_flight",
+      retryInfo: { attempts: 1, transientFails: 2, blockedPasses: 3, nextAttemptAt: "2026-12-31T10:05:00Z", maxAttempts: 5, maxTransientFailures: 10 },
+    });
+    expect(result.current.queuedMessages[0]!.deadLetter).toBeUndefined();
+
+    await act(async () => { await result.current.refreshQueue(); });
+    const m = result.current.queuedMessages[0]!;
+    expect(m.status).toBe("error");
+    expect(m.error).toBe("dead-letter: turn never settled");
+    expect(m.deadLetter).toBe(true);
+    expect(m.waitingBehindTurn).toBe(false);
+    expect(m.blockedSince).toBeUndefined();
+    expect(m.blockedReason).toBe("turn_in_flight"); // unknown degrades
+    expect(m.retryInfo).toMatchObject({ attempts: 5 });
+  });
+
+  it("a dead-lettered entry the workspace still holds (delivering) stays visible", async () => {
+    (messagesApi.getQueue as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ messages: [
+      { ...base, id: "msg_held", status: "delivering", deadLetter: true, deadLetterReason: "blocked past the cap" },
+      { ...base, id: "msg_plain", status: "delivering" },
+    ] });
+    const { result } = render();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+    expect(result.current.queuedMessages[0]).toMatchObject({ id: "msg_held", deadLetter: true });
+  });
+});
+
+describe("stuckTurnInfo (#2761)", () => {
+  const now = Date.parse("2026-12-31T12:00:00Z");
+  const min = 60 * 1000;
+  function q(overrides: Partial<QueuedMessage>): QueuedMessage {
+    return { id: "m", text: "t", status: "pending", sessionId: "ses-1", waitingBehindTurn: true, ...overrides };
+  }
+
+  it("turn_stalled is stuck immediately", () => {
+    const since = new Date(now - 1000).toISOString();
+    expect(stuckTurnInfo([q({ blockedReason: "turn_stalled", blockedSince: since })], now)?.since.getTime()).toBe(now - 1000);
+  });
+
+  it("turn_in_flight under the threshold is not stuck", () => {
+    expect(stuckTurnInfo([q({ blockedReason: "turn_in_flight", turnStartedAt: new Date(now - 9 * min).toISOString() })], now)).toBeNull();
+  });
+
+  it("turn_in_flight at/over the threshold is stuck; turnStartedAt wins over blockedSince", () => {
+    const res = stuckTurnInfo([
+      q({ id: "a", turnStartedAt: new Date(now - 15 * min).toISOString(), blockedSince: new Date(now - 11 * min).toISOString() }),
+      q({ id: "b", blockedSince: new Date(now - 20 * min).toISOString() }),
+    ], new Date(now));
+    expect(res?.since.getTime()).toBe(now - 15 * min);
+    expect(stuckTurnInfo([q({ blockedSince: new Date(now - 10 * min).toISOString() })], now)?.since.getTime()).toBe(now - 10 * min);
+  });
+
+  it("honours a custom threshold", () => {
+    expect(stuckTurnInfo([q({ blockedSince: new Date(now - 2 * min).toISOString() })], now, min)).not.toBeNull();
+  });
+
+  it("non-blocked or non-pending entries are never stuck", () => {
+    const old = new Date(now - 60 * min).toISOString();
+    expect(stuckTurnInfo([q({ waitingBehindTurn: false, blockedReason: "turn_stalled", blockedSince: old })], now)).toBeNull();
+    expect(stuckTurnInfo([q({ status: "error", blockedReason: "turn_stalled", blockedSince: old })], now)).toBeNull();
+    expect(stuckTurnInfo([], now)).toBeNull();
   });
 });

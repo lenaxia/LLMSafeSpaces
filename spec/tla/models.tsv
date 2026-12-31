@@ -39,3 +39,4 @@ MC_SessionIndexReconcile    369044    480000        100
 MC_HarnessOffer            241       320           100
 MC_PresenceOrdinal         1934      2600          100
 MC_RequeueFairness          448       600           100
+MC_InFlightStall           1964      2600          100

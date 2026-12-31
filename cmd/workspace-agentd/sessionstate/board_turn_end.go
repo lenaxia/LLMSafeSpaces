@@ -99,6 +99,10 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	// store-derived and synthetic events never feed the ordinals).
 	if sid != "" {
 		a.accountPresenceEventLocked(evt, sid)
+		// #2761: the in-flight watchdog's turn-start and progress clocks.
+		if rec := a.sessions[sid]; rec != nil {
+			a.noteHarnessActivityLocked(rec, evt, wasBusy)
+		}
 	}
 	if sid == "" || !wasBusy {
 		return
@@ -106,6 +110,8 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	if rec := a.sessions[sid]; rec == nil || rec.busy {
 		return // no busy→idle transition on this event
 	}
+	// #2761: the turn's in-flight duration (the histogram's input).
+	a.noteTurnEndedLocked(a.sessions[sid])
 	// The empty-turn breaker's turn-end observation (2026-12-13): the
 	// turn's harness-attested parts count + last error text, reported
 	// BEFORE the reset the next turn-start applies. The hook is the

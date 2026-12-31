@@ -27,7 +27,100 @@ export type QueuedMessage = {
    * it is queued behind the running turn and sends when that turn
    * settles. Refreshed on every queue refresh. */
   waitingBehindTurn?: boolean;
+  /** #2761: when this session's delivery became blocked (RFC3339). */
+  blockedSince?: string;
+  /** #2761: the in-flight turn's start as reported by agentd (RFC3339). */
+  turnStartedAt?: string;
+  /** #2761: why delivery is blocked; unknown server strings degrade to
+   * "turn_in_flight". */
+  blockedReason?: BlockedReason;
+  /** #2761: delivery-pass counters and caps, refreshed every refresh. */
+  retryInfo?: RetryInfo;
+  /** #2761: the entry hit the delivery cap (status "error"). */
+  deadLetter?: boolean;
 };
+
+export type BlockedReason = "turn_in_flight" | "turn_stalled" | "delivery_lock";
+
+export type RetryInfo = {
+  attempts?: number;
+  transientFails?: number;
+  blockedPasses?: number;
+  /** RFC3339 backoff gate for the next delivery pass. */
+  nextAttemptAt?: string;
+  maxAttempts?: number;
+  maxTransientFailures?: number;
+};
+
+type ServerQueueEntry = Awaited<ReturnType<typeof messagesApi.getQueue>>["messages"][number];
+
+function normalizeBlockedReason(r: string | undefined): BlockedReason | undefined {
+  if (r === undefined || r === "") return undefined;
+  return r === "turn_stalled" || r === "delivery_lock" ? r : "turn_in_flight";
+}
+
+/** The #2761 stall fields of a server entry, mapped onto QueuedMessage. */
+function serverStallFields(m: ServerQueueEntry): Pick<QueuedMessage, "waitingBehindTurn" | "blockedSince" | "turnStartedAt" | "blockedReason" | "retryInfo" | "deadLetter"> {
+  const hasRetry = [m.attempts, m.transientFails, m.blockedPasses, m.nextAttemptAt, m.maxAttempts, m.maxTransientFailures]
+    .some((v) => v !== undefined);
+  return {
+    waitingBehindTurn: m.blockedByInFlight === true,
+    blockedSince: m.blockedSince,
+    turnStartedAt: m.turnStartedAt,
+    blockedReason: normalizeBlockedReason(m.blockedReason),
+    retryInfo: hasRetry
+      ? {
+          attempts: m.attempts,
+          transientFails: m.transientFails,
+          blockedPasses: m.blockedPasses,
+          nextAttemptAt: m.nextAttemptAt,
+          maxAttempts: m.maxAttempts,
+          maxTransientFailures: m.maxTransientFailures,
+        }
+      : undefined,
+    deadLetter: m.deadLetter === true ? true : undefined,
+  };
+}
+
+function parseTime(s: string | undefined): number | undefined {
+  if (!s) return undefined;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? undefined : t;
+}
+
+export const STUCK_TURN_THRESHOLD_MS = 10 * 60 * 1000;
+
+/**
+ * #2761: non-null when a pending entry waits behind a turn that looks
+ * wedged — the server flags it turn_stalled, or it has been blocked for
+ * at least thresholdMs. `since` is the earliest turnStartedAt across the
+ * stuck entries, else the earliest blockedSince.
+ */
+export function stuckTurnInfo(
+  queue: QueuedMessage[],
+  now: Date | number = Date.now(),
+  thresholdMs: number = STUCK_TURN_THRESHOLD_MS,
+): { since: Date } | null {
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  let stuck = false;
+  let turnStart: number | undefined;
+  let blockedStart: number | undefined;
+  for (const m of queue) {
+    if (m.status !== "pending" || !m.waitingBehindTurn) continue;
+    const ts = parseTime(m.turnStartedAt);
+    const bs = parseTime(m.blockedSince);
+    const start = ts ?? bs;
+    const isStuck = m.blockedReason === "turn_stalled" ||
+      (start !== undefined && nowMs - start >= thresholdMs);
+    if (!isStuck) continue;
+    stuck = true;
+    if (ts !== undefined) turnStart = turnStart === undefined ? ts : Math.min(turnStart, ts);
+    if (bs !== undefined) blockedStart = blockedStart === undefined ? bs : Math.min(blockedStart, bs);
+  }
+  if (!stuck) return null;
+  const since = turnStart ?? blockedStart;
+  return since === undefined ? null : { since: new Date(since) };
+}
 
 const RESTART_PHASES = ["Creating", "Pending", "Suspending"];
 
@@ -54,12 +147,14 @@ export function useMessageQueue(
         // missing, "pending", "error", or a future unknown status —
         // displays (degraded to pending), so a server newer than this
         // client never silently vanishes entries.
+        // #2761: a dead-lettered entry always displays — even one the
+        // workspace still holds (status delivering): never invisible.
         const displayed = res.messages.filter((m) => {
           const st = m.status ?? "";
-          return st !== "delivering" && st !== "verifying";
+          return m.deadLetter === true || (st !== "delivering" && st !== "verifying");
         });
         const redisIds = new Set(displayed.map((m) => m.id));
-        const blocked = new Map(displayed.map((m) => [m.id, m.blockedByInFlight === true]));
+        const server = new Map(displayed.map((m) => [m.id, m]));
         const kept = prev
           .filter((m) =>
             m.status === "error" ||
@@ -67,10 +162,16 @@ export function useMessageQueue(
             m.sessionId !== sessionId,
           )
           .map((m) => {
-            const waiting = blocked.get(m.id);
-            return waiting === undefined || waiting === (m.waitingBehindTurn ?? false)
-              ? m
-              : { ...m, waitingBehindTurn: waiting };
+            const srv = server.get(m.id);
+            if (!srv) return m;
+            const next: QueuedMessage = { ...m, ...serverStallFields(srv) };
+            // A server-side error (e.g. dead-letter) promotes a kept
+            // pending pill; a local error hint is never demoted.
+            if (srv.status === "error" && m.status !== "error") {
+              next.status = "error";
+              next.error = srv.lastError;
+            }
+            return next;
           });
         const existingIds = new Set(kept.map((m) => m.id));
         const added: QueuedMessage[] = displayed
@@ -87,7 +188,7 @@ export function useMessageQueue(
             // The server's dedupe identity for this entry — a later
             // local re-enqueue reuses it (#1320).
             clientMessageID: m.clientMessageID,
-            waitingBehindTurn: m.blockedByInFlight === true,
+            ...serverStallFields(m),
           }));
         return [...kept, ...added];
       });
