@@ -52,7 +52,7 @@ export function ResourcePackingSummary({ value }: Props) {
       <p className="text-xs text-muted-foreground mt-1">
         Nodes are packed by the guaranteed values; a workspace can burst up to its maximum when the node has room.
         Under node memory pressure, workspaces furthest above their guaranteed memory are evicted first.
-        Changes apply to new workspaces; existing ones adopt them on Refresh compute.
+        Changes apply to new workspaces; existing ones adopt them on Refresh compute (a workspace sized larger keeps its size).
       </p>
     </div>
   );

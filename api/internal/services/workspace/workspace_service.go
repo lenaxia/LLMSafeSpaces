@@ -1130,7 +1130,9 @@ func (s *Service) RestartWorkspace(ctx context.Context, userID, workspaceID stri
 // defaults when configured): Resources.{CPU,CPULimit,Memory,MemoryLimit}
 // (skipped when the workspace was resized per-workspace —
 // AnnotationCustomResources — so refresh never clobbers a deliberate
-// resize), MaxActiveSessions. SecurityLevel is not re-stamped (no
+// resize; and skipped, with the marker backfilled, when the workspace is
+// sized above the defaults without the marker — refresh never shrinks a
+// workspace, tsk-level-keystone-wiggles), MaxActiveSessions. SecurityLevel is not re-stamped (no
 // setting backs it; settings audit S6 / F16). Storage.StorageClassName is
 // NOT re-applied (the PVC's class is immutable; settings audit S5 / F9).
 // Fields the platform has no opinion on (empty/zero default) are left
@@ -1288,13 +1290,33 @@ func (s *Service) reapplyComputeDefaults(ctx context.Context, crd *v1.Workspace)
 	// Explicit limits: all four values (guaranteed + maximum) converge to
 	// the instance defaults — unless an owner/admin resized this workspace
 	// (AnnotationCustomResources), whose deliberate values refresh keeps.
+	//
+	// tsk-level-keystone-wiggles: a refresh is a restart, and a restart
+	// must never shrink a workspace. A CR without the marker whose size
+	// exceeds the defaults on any value (sized by kubectl/an operator, or
+	// resized before the marker existed) is custom-sized in fact: its spec
+	// is kept as-is and the marker is backfilled, so every later refresh,
+	// the resources UI and the admin apply-defaults run all see it as
+	// custom. Only workspaces at or below the defaults converge (adopting
+	// raised defaults — the use case refresh exists for).
 	if crd.Annotations[v1.AnnotationCustomResources] != "true" {
 		r, ok, err := s.defaultResources(ctx)
 		if err != nil {
 			return err
 		}
 		if ok {
-			crd.Spec.Resources = mergeResources(crd.Spec.Resources, r)
+			if sizedAboveDefaults(crd.Spec.Resources, r) {
+				if crd.Annotations == nil {
+					crd.Annotations = map[string]string{}
+				}
+				crd.Annotations[v1.AnnotationCustomResources] = "true"
+				s.logger.Info("Refresh compute kept a workspace sized above the defaults; custom-resources marker backfilled",
+					"workspaceID", crd.Name,
+					"resources", fmt.Sprintf("%+v", fromCRDResources(crd.Spec.Resources)),
+					"defaults", fmt.Sprintf("%+v", r))
+			} else {
+				crd.Spec.Resources = mergeResources(crd.Spec.Resources, r)
+			}
 		}
 	}
 

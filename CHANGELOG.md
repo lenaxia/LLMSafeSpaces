@@ -42,6 +42,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refresh compute never shrinks a workspace** (tsk-level-keystone-wiggles).
+  Refresh compute re-applied the instance resource defaults to every workspace
+  without the `llmsafespaces.dev/custom-resources` marker, so a workspace sized
+  up outside the resize API (or before the marker existed) dropped to the
+  defaults on the next refresh — workspace aacdc929 would have gone from
+  8 CPU / 16Gi to 4 CPU / 4Gi on a routine restart. A workspace without the
+  marker that is larger than the defaults on any value now keeps its spec
+  unchanged, and the marker is backfilled so the resources UI, later refreshes
+  and the admin apply-defaults run treat it as custom. Workspaces at or below
+  the defaults still adopt them. This covers the agent's own
+  `refresh_workspace` MCP tool, which runs the same refresh path.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
