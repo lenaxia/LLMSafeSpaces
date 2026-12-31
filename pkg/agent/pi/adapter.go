@@ -525,6 +525,19 @@ func (a *Adapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID,
 //     could not restore. It never only logs.
 func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
 	held, err := a.abortAndDrain(ctx, userID, workspaceID, sessionID)
+	if err == nil && agent.IsPauseAbort(ctx) {
+		// The pause-mode abort (design 0082 §4.7 MF-F): the worker is
+		// losing its seat, so the drained input must NOT run as a new
+		// turn and is not re-queued here. It is not lost either: an
+		// owner message rides an agentd ledger row that stays held until
+		// pi persists it, and the pi bridge releases a drained key that
+		// nobody re-queued to that row's re-drive, which delivers it.
+		if len(held) > 0 {
+			a.logger.Warn("pi pause-mode abort: drained queue not re-queued (ledger-backed messages are re-delivered by their held rows)",
+				zap.String("session_id", sessionID), zap.Int("drained", len(held)))
+		}
+		return nil
+	}
 	if rerr := a.Requeue(ctx, userID, workspaceID, sessionID, held); rerr != nil {
 		return errors.Join(err, rerr)
 	}

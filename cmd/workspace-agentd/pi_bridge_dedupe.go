@@ -284,10 +284,73 @@ func (l *bridgeDedupeLedger) keysForTexts(texts []string) []bridgeDrainedKey {
 type bridgeDrainedKey struct {
 	key  string
 	text string
+	at   time.Time // when the drain took it out of the child
+	// reprompted: the restore grace passed with no re-queue, and the
+	// delivery ledger's re-drive re-prompted the key. A late keyless
+	// re-queue of the same text is then swallowed (exactly once).
+	reprompted bool
 }
 
 // bridgeDrainedMax bounds one session's drained-key memory.
 const bridgeDrainedMax = 256
+
+// bridgeDrainedRestoreGrace is how long a drained key waits for the
+// abort's re-queue before a re-drive may re-prompt it. An ordinary
+// Abort re-queues within its own budget (pkg/agent/pi requeueBudget);
+// a pause-mode abort never re-queues, and a failed restore leaves the
+// message nowhere: past the grace the re-drive delivers it. Var for
+// tests.
+var bridgeDrainedRestoreGrace = 30 * time.Second
+
+// bridgeDrainedRetention bounds how long a reprompted entry is kept to
+// swallow a late re-queue.
+const bridgeDrainedRetention = 10 * time.Minute
+
+// claimDrainedForReprompt reports whether a keyed re-drive may reach
+// the child although its key is still admitted: the key was drained
+// out of the child, the restore grace has passed, and nothing put it
+// back. The key is released from the ledger and marked reprompted.
+func (b *piBridge) claimDrainedForReprompt(sessionID string, generation uint64, key string) bool {
+	if key == "" {
+		return false
+	}
+	now := time.Now()
+	b.mu.Lock()
+	claimed := false
+	for i := range b.drained[sessionID] {
+		dk := &b.drained[sessionID][i]
+		if dk.key == key && !dk.reprompted && now.Sub(dk.at) >= bridgeDrainedRestoreGrace {
+			dk.reprompted = true
+			dk.at = now
+			claimed = true
+			break
+		}
+	}
+	b.mu.Unlock()
+	if claimed {
+		b.dedupeLedgerFor(sessionID, generation).unadmit(key)
+	}
+	return claimed
+}
+
+// swallowRepromptedRequeue reports (and consumes) a keyless re-queue
+// whose drained key a re-drive already re-prompted: forwarding it would
+// queue the message twice.
+func (b *piBridge) swallowRepromptedRequeue(sessionID, text string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := b.drained[sessionID]
+	for i, dk := range d {
+		if dk.reprompted && dk.text == text {
+			b.drained[sessionID] = append(d[:i:i], d[i+1:]...)
+			if len(b.drained[sessionID]) == 0 {
+				delete(b.drained, sessionID)
+			}
+			return true
+		}
+	}
+	return false
+}
 
 // trackDrainAndRestore keeps the dedupe ledger true across an abort's
 // drain and re-queue (tsk-level-seasoning-seizes). The adapter's
@@ -304,9 +367,11 @@ const bridgeDrainedMax = 256
 //   - a keyed forward clears its key's drained mark (the message was
 //     re-prompted directly).
 //
-// A drained key keeps its admission in the old generation until then:
-// a held (pause-mode) drain is still deduped, and a generation change
-// lets the re-drive re-prompt it, so it is never lost.
+// A drained key that is NOT re-queued within bridgeDrainedRestoreGrace
+// (a pause-mode abort, which never re-queues, or a restore that failed)
+// is released to the delivery ledger's held re-drive, which re-prompts
+// it: the message is never lost. A keyless re-queue that arrives after
+// that re-prompt is swallowed, so it is not delivered twice.
 func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key string, cmd map[string]any, resp []byte) {
 	switch commandTypeOf(cmd) {
 	case "clear_queue":
@@ -327,11 +392,21 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 		if len(keys) == 0 {
 			return
 		}
+		now := time.Now()
+		for i := range keys {
+			keys[i].at = now
+		}
 		b.mu.Lock()
 		if b.drained == nil {
 			b.drained = map[string][]bridgeDrainedKey{}
 		}
-		d := append(b.drained[sessionID], keys...)
+		kept := b.drained[sessionID][:0:0]
+		for _, dk := range b.drained[sessionID] {
+			if !dk.reprompted || now.Sub(dk.at) < bridgeDrainedRetention {
+				kept = append(kept, dk)
+			}
+		}
+		d := append(kept, keys...)
 		if len(d) > bridgeDrainedMax {
 			d = d[len(d)-bridgeDrainedMax:]
 		}
@@ -342,6 +417,9 @@ func (b *piBridge) trackDrainAndRestore(sessionID string, generation uint64, key
 		d := b.drained[sessionID]
 		restored := ""
 		for i, dk := range d {
+			if dk.reprompted {
+				continue // kept only to swallow a late re-queue
+			}
 			if (key != "" && dk.key == key) || (key == "" && dk.text == bridgeMessageOf(cmd)) {
 				restored = dk.key
 				b.drained[sessionID] = append(d[:i:i], d[i+1:]...)

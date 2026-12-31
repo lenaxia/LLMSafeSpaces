@@ -233,3 +233,32 @@ func TestPiBridgeDedupe_NoopCarriesForwardedDisposition(t *testing.T) {
 	post(`{"type":"follow_up","message":"second"}`)
 	require.Equal(t, "queued", forwarded(post(`{"type":"prompt","message":"second","dedupeKey":"k2"}`)))
 }
+
+// A drained key nobody re-queues (the pause-mode abort, or a failed
+// restore) is released to the re-drive after the grace, and a late
+// keyless re-queue of the same message is then swallowed: delivered
+// exactly once, never lost.
+func TestPiBridgeDedupe_UnrestoredDrainIsRepromptedOnce(t *testing.T) {
+	h := &scriptedHandle{gen: 1, reply: map[string]string{
+		"prompt":      `{"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}`,
+		"follow_up":   `{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued"}}`,
+		"clear_queue": `{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":["status"]}}`,
+	}}
+	post := newScriptedBridge(t, h)
+	post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
+	post(`{"type":"clear_queue"}`) // the pause-mode abort: no re-queue follows
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"inside the grace the re-drive still dedupes (an ordinary abort's re-queue is on its way)")
+
+	prev := bridgeDrainedRestoreGrace
+	bridgeDrainedRestoreGrace = 0
+	t.Cleanup(func() { bridgeDrainedRestoreGrace = prev })
+	require.False(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"past the grace the re-drive re-prompts the drained message")
+	require.Equal(t, 2, h.count("prompt"))
+	require.True(t, deduped(post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
+		"re-prompted once; later re-drives dedupe again")
+
+	post(`{"type":"follow_up","message":"status"}`) // a late re-queue of the same message
+	require.Equal(t, 0, h.count("follow_up"), "the late re-queue is swallowed: no second copy")
+}

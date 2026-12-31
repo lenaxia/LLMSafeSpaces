@@ -381,6 +381,18 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		writeJSONBridge(w, attachErrorStatus(err), map[string]any{"error": err.Error()})
 		return
 	}
+	if key == "" && commandTypeOf(cmd) == "follow_up" && b.swallowRepromptedRequeue(id, bridgeMessageOf(cmd)) {
+		// A late re-queue of a drained message the delivery ledger
+		// already re-prompted: answer as queued, do not queue it twice.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"type":"response","command":"follow_up","success":true,"data":{"disposition":"queued","restored":"redrive"}}`))
+		return
+	}
+	if b.claimDrainedForReprompt(id, handle.Generation(), key) {
+		b.log.Info("pi bridge: re-prompting a drained message that was not re-queued (pause-mode abort or failed restore)",
+			zap.String("session", id), zap.String("dedupeKey", key))
+	}
 	if key != "" {
 		if !b.dedupeLedgerFor(id, handle.Generation()).admitText(key, bridgeMessageOf(cmd)) {
 			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())

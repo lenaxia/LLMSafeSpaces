@@ -39,6 +39,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
 // piAbortCountCmds counts one command type in the fake child's log.
@@ -239,5 +241,36 @@ func TestPiQueuedMessage_ChildReleasedWhileQueued_IsRedelivered(t *testing.T) {
 
 	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 2 },
 		20*time.Second, 50*time.Millisecond, "the held row re-prompts the new child")
+	piAbortRequireDeliveredInOrderOnce(t, base, pw, fixture, sid, []string{"status"}, entries)
+}
+
+// TestPiPauseModeAbort_OwnerMessageIsRedelivered: the shipped
+// pause-mode abort (agent.WithPauseAbort, #2730) does not re-queue the
+// drained input. An owner message must still not be lost: its ledger
+// row stays held, the bridge releases the drained key after the grace,
+// and the re-drive delivers it, exactly once.
+func TestPiPauseModeAbort_OwnerMessageIsRedelivered(t *testing.T) {
+	piAdmitterTimeoutBudget = 300 * time.Millisecond
+	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+	dupDeliveryFastHeld(t)
+	prevGrace := bridgeDrainedRestoreGrace
+	bridgeDrainedRestoreGrace = 300 * time.Millisecond
+	t.Cleanup(func() { bridgeDrainedRestoreGrace = prevGrace })
+	authority, seam, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+	const pw = "pi-auth-pin-pw"
+	sid := "pauseabort"
+	piAuthSessionFile(t, fixture, sid)
+
+	entries := piAbortQueueDuringLongTurn(t, base, pw, fixture, sid, []string{"status"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, seam.adapter.Abort(agent.WithPauseAbort(ctx), "", "", sid))
+	require.Equal(t, 0, piAbortCountCmds(fixture, sid, "follow_up"), "the pause-mode abort re-queues nothing")
+
+	require.Eventually(t, func() bool { return piAuthCountPrompts(t, fixture, sid) == 2 },
+		20*time.Second, 50*time.Millisecond, "the held row re-prompts the drained owner message")
+	dupDeliveryRequireHeld(t, base, pw, entries[0], 1)
 	piAbortRequireDeliveredInOrderOnce(t, base, pw, fixture, sid, []string{"status"}, entries)
 }

@@ -94,6 +94,14 @@ lines and the outbox completion timestamp for that entry.
 - `go test -race -count=5` over the abort, queued-window, duplicate-delivery, boot-replay, bridge and
   reap pins: green.
 
+- Main gained #2730's pause-mode abort (`agent.WithPauseAbort` on `Abort`: drained input dropped).
+  Merged in: `Abort` with the pause mark drains (both drains) and does not re-queue, and an owner
+  message is not lost: its ledger row stays held, and the bridge releases a drained key nobody
+  re-queued within 30 s (`bridgeDrainedRestoreGrace`) to the held re-drive, which re-prompts it; a
+  late keyless re-queue of that message is swallowed (exactly once). This also recovers a failed
+  ordinary restore. Pins: `TestPiPauseModeAbort_OwnerMessageIsRedelivered`,
+  `TestPiBridgeDedupe_UnrestoredDrainIsRepromptedOnce`. Design 0082 §4.7 updated.
+
 ---
 
 ## Key Decisions
