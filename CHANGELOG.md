@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Security scan's Trivy job failed on every PR**: js-yaml 4.3.2 in
+  `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
+  4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
   `in_progress`, so an idle reviewer on an `in_review` claim could not say
