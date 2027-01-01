@@ -41,6 +41,7 @@ import (
 	abiclient "github.com/lenaxia/llmsafespaces/pkg/abi/abiclient"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 type phraseIntegrationParser struct{}
@@ -62,16 +63,32 @@ func (t phraseIntegrationTransport) RoundTrip(r *http.Request) (*http.Response, 
 }
 
 // countingSessionDB embeds the real database.Service and counts the
-// registration seam calls (the only way to observe a mint attempt when
-// the DB is deliberately unreachable).
+// registry's DB seam calls (the only way to observe an identity attempt
+// when the DB is deliberately unreachable): ensureCalls counts births
+// (EnsureSessionRegistered) and update-only phrase reads
+// (EnsureSessionPhrase, ID1's Observe) alike; birthCalls only births.
 type countingSessionDB struct {
 	*database.Service
 	ensureCalls int32
+	birthCalls  int32
 }
 
-func (c *countingSessionDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+func (c *countingSessionDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	atomic.AddInt32(&c.ensureCalls, 1)
-	return c.Service.EnsureSessionRegistered(ctx, workspaceID, sessionID, harnessType)
+	atomic.AddInt32(&c.birthCalls, 1)
+	return c.Service.EnsureSessionRegistered(ctx, workspaceID, sessionID, birth)
+}
+
+func (c *countingSessionDB) EnsureSessionPhrase(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	atomic.AddInt32(&c.ensureCalls, 1)
+	return c.Service.EnsureSessionPhrase(ctx, workspaceID, sessionID)
+}
+
+func createdPhrase(t *testing.T, si *sessionindex.Service, ctx context.Context, workspaceID, sessionID string) string {
+	t.Helper()
+	phrase, err := si.Create(ctx, workspaceID, sessionID, types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode"})
+	require.NoError(t, err)
+	return phrase
 }
 
 type phraseIntegrationEnv struct {
@@ -101,7 +118,7 @@ func newPhraseIntegrationEnv(t *testing.T) *phraseIntegrationEnv {
 	}
 	env.session = sessionindex.New(env.db, nil)
 	ctx := h.NewContext()
-	env.phrase = env.session.Register(ctx, env.workspace, env.harnessID, "opencode")
+	env.phrase = createdPhrase(t, env.session, ctx, env.workspace, env.harnessID)
 	require.NotEmpty(t, env.phrase, "the harness id must mint a phrase in the real index")
 
 	auth, err := sessionstate.New(sessionstate.Config{
@@ -283,7 +300,7 @@ func TestIntegrationUsageStream_LegacyFrameTranslatesToPhrase(t *testing.T) {
 	env := newPhraseIntegrationEnv(t)
 
 	legacyHarness := "ses_legacy_" + env.h.ID()
-	legacyPhrase := env.session.Register(env.h.NewContext(), env.workspace, legacyHarness, "opencode")
+	legacyPhrase := createdPhrase(t, env.session, env.h.NewContext(), env.workspace, legacyHarness)
 	require.NotEmpty(t, legacyPhrase, "the legacy harness id must have a real index row")
 	require.NotEqual(t, env.phrase, legacyPhrase)
 
@@ -381,6 +398,7 @@ func TestIntegrationUsageStream_DeadIndexDegradesLegacyAndGuardsTranslated(t *te
 	require.Equal(t, harnessID, data["internal_session_id"])
 	require.Equal(t, int32(1), atomic.LoadInt32(&db.ensureCalls),
 		"a translated frame attempted a registration against a dead index")
+	require.Zero(t, atomic.LoadInt32(&db.birthCalls), "ID1: the bridge's translation never births a row")
 }
 
 func waitForUserEvent(t *testing.T, sub *eventbroker.Subscriber, pred func(apitypes.WorkspaceSSEEvent) bool) apitypes.WorkspaceSSEEvent {

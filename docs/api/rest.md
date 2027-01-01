@@ -203,6 +203,13 @@ The agent can ask the caller a question or request permission for an action (fil
 
 Question request IDs start with `que_`; permission request IDs start with `per_`.
 
+**Recovered asks.** A harness restart (a credential or env reload, OOM, drain, pod move) drops the harness's in-memory ask. agentd keeps a durable copy (`/platform/pending-asks.json`) and shows the ask again after the restart as *recovered* (metadata `llmsafespaces.recovered`). Reply, reject and permission reply work on a recovered ask like on a live one:
+
+- The API resolves the ask's session from the harness registry, then the inbox record, then agentd's own pending set, so a recovered ask is answerable even after its inbox record expired. An ask none of the three holds returns `404`.
+- The answer goes through agentd: it resumes the session once with the answer and deletes the durable copy, so the ask does not come back after a reseed or an agentd restart. A recovered ask is never answered with an inbox late-answer chat message (`202 queued`). That path is only for asks agentd no longer holds.
+- Dismissing the ask's inbox record (`DELETE /workspaces/:id/sessions/:sessionId/inbox/:requestID`) also rejects agentd's copy.
+- A recovered ask expires **24 hours** after it was first asked (a fixed constant, `recoveredAskTTL`, not configurable, matching the inbox record TTL). After that agentd retires it instead of showing it again, and clears a card that is still on screen. A live ask (one the harness still holds) never expires. Retirements are counted as `llmsafespaces_durable_asks_total{outcome="expired"}`.
+
 ---
 
 ## Events
