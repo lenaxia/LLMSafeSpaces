@@ -217,7 +217,8 @@ func TestStopLatch_NonUserConditionalStillRefusedWhileAdmitting(t *testing.T) {
 		}},
 	})
 	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
-	require.False(t, a.UserStopHold("s1", "test"), "an admin interrupt is not a user Stop")
+	require.True(t, a.UserStopHold("s1", "test"),
+		"an admin force-abort is not latched, but auto-resume honors it (tsk-ember-pelican-supports)")
 	a.IngestForTest(busy("s1"))
 	time.Sleep(50 * time.Millisecond)
 	require.Zero(t, actor.interrupts())

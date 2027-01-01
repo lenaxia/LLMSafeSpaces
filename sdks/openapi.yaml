@@ -1483,9 +1483,13 @@ paths:
       tags: [sessions]
       summary: Abort the current agent operation
       description: |
-        Destructively interrupts the in-flight turn through the agent
-        adapter. Queued input is not preserved; stranded-input recovery
-        is the delivery outbox ledger's concern.
+        Interrupts the in-flight turn. Queued input survives the stop and
+        runs on the next wake. On pi, an agent process that does not
+        complete the abort within the stop bound (default 10s) is killed
+        and restarted from the session file; force skips the cooperative
+        abort and kills it at once (opencode answers force with its
+        normal abort). The status says what happened: 204 aborted, 200
+        killed (with outcome and detail), 202 latched.
       operationId: abortSession
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -1504,10 +1508,32 @@ paths:
                 ifTurnSeq:
                   type: integer
                   format: int64
+                  description: Stop only while this turn is still in flight (409 stale_turn otherwise).
                 ifRevision:
                   type: integer
                   format: int64
+                  description: Stop only if the session has not changed since this revision.
+                force:
+                  type: boolean
+                  description: Kill the session's agent process at once instead of the cooperative abort (pi; opencode answers force with its normal abort).
       responses:
+        "200":
+          description: |
+            The stop killed the session's agent process (pi): it did not
+            complete the abort within the stop bound, or force was set. The
+            turn is stopped; the session's history is kept and the next send
+            starts a fresh process.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [killed]
+                  detail:
+                    type: string
         "202":
           description: |
             Stop accepted but latched: a turn was being admitted, and it is
@@ -10039,7 +10065,13 @@ paths:
     post:
       tags: [admin]
       summary: Force-abort an active session (admin)
-      description: Emits session.status/aborted SSE events to the workspace; audit insert is best-effort.
+      description: |
+        Asks the workspace's agentd to force the stop (on pi the session's
+        agent process is killed at once and agentd's live state cleared),
+        then clears the busy marker and emits session.status/aborted SSE
+        events to the workspace; audit insert is best-effort. When agentd
+        is unreachable only the busy marker is cleared (outcome
+        marker_only).
       operationId: adminForceAbortSession
       parameters:
         - name: workspaceId
@@ -10062,6 +10094,16 @@ paths:
                   sessionId:
                     type: string
                   workspaceId:
+                    type: string
+                  outcome:
+                    type: string
+                    enum: [aborted, killed, latched, marker_only]
+                    description: |
+                      What the stop did: aborted / killed (the agent process
+                      was killed and restarted) / marker_only (agentd was
+                      unreachable or its stop failed: only the busy marker
+                      was cleared).
+                  detail:
                     type: string
         "400":
           $ref: "#/components/responses/BadRequest"

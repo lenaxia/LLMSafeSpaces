@@ -1,0 +1,286 @@
+DELETE	/api/v1/account/passkeys/:id	handler-scoped	gap	DELETE … WHERE id AND user_id (services/passkey/pg_store.go:122); no foreign-id test
+DELETE	/api/v1/admin/agent-roles/:id	platform-admin	-
+DELETE	/api/v1/admin/debug/pprof/*path	platform-admin	-
+DELETE	/api/v1/admin/image-factory/bases/:name/:version	platform-admin	-
+DELETE	/api/v1/admin/image-factory/extensions/:id	platform-admin	-
+DELETE	/api/v1/admin/image-factory/known-failures/:hash/:baseName	platform-admin	-
+DELETE	/api/v1/admin/mcp-servers/:id	platform-admin	-
+DELETE	/api/v1/admin/mcp-servers/:id/auto-apply/:targetType	platform-admin	-
+DELETE	/api/v1/admin/mcp-servers/:id/auto-apply/:targetType/:targetId	platform-admin	-
+DELETE	/api/v1/admin/mcp-servers/:id/bindings/:workspaceId	platform-admin	-
+DELETE	/api/v1/admin/provider-credentials/:id	platform-admin	-
+DELETE	/api/v1/admin/provider-credentials/:id/auto-apply/:targetType/:targetId	platform-admin	-
+DELETE	/api/v1/auth/api-keys/:id	handler-scoped	gap	GetAPIKey(userID, keyID) (services/auth/auth.go:1407); foreign id answers 500, no foreign-id test
+DELETE	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
+DELETE	/api/v1/image-factory/configs/:hash	handler-scoped	api/internal/handlers/imagefactory_scope_test.go:TestCanMutateScope_NonOrgMember_CannotDeleteOrgConfig	org configs pinned; member-scope owner filter (database/imagefactory.go:588) unpinned
+DELETE	/api/v1/me/board/subscriptions/:subId	handler-scoped	gap	owner-scoped EXISTS in pkg/board/subscriptions.go:647; no foreign-id test
+DELETE	/api/v1/me/epics/:id	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+DELETE	/api/v1/me/mcp-servers/:id	handler-scoped	gap	owner = caller (mcp_servers.go:271; pkg/secrets/mcp_store.go owner-scoped SQL); no foreign-id test
+DELETE	/api/v1/me/mcp-servers/:id/bindings/:workspaceId	handler-scoped	api/internal/handlers/mcp_servers_test.go:TestUnbind_RejectsForeignServer	foreign server 404
+DELETE	/api/v1/me/prompts/:id	handler-scoped	api/internal/handlers/user_prompts_test.go:TestUserPrompts_OwnerScoping	WHERE user_id AND id (pg_user_prompt_store.go:79)
+DELETE	/api/v1/me/tasks/:id	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+DELETE	/api/v1/me/tasks/:id/dependencies/:dependsOnId	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+DELETE	/api/v1/me/triggers/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+DELETE	/api/v1/me/workflows/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
+DELETE	/api/v1/orgs/:id	org-admin	-
+DELETE	/api/v1/orgs/:id/agent-roles/:roleId	org-admin	-
+DELETE	/api/v1/orgs/:id/credentials/:credID	org-admin	-
+DELETE	/api/v1/orgs/:id/credentials/:credID/auto-apply	org-admin	-
+DELETE	/api/v1/orgs/:id/invitations/:invID	org-admin	-
+DELETE	/api/v1/orgs/:id/mcp-servers/:serverId	org-admin	-
+DELETE	/api/v1/orgs/:id/mcp-servers/:serverId/bindings/:workspaceId	org-admin	-
+DELETE	/api/v1/orgs/:id/members/:userID	org-admin	-
+DELETE	/api/v1/orgs/:id/policies/:key	org-admin	-
+DELETE	/api/v1/orgs/:id/sso	org-admin	-
+DELETE	/api/v1/orgs/:id/triggers/:triggerId	org-admin	-
+DELETE	/api/v1/orgs/:id/workflows/:workflowId	org-admin	-
+DELETE	/api/v1/provider-credentials/:id	handler-scoped	gap	owner-scoped SQL (pkg/secrets/pg_credential_store.go:466); foreign id → 204 no-op; no foreign-id test
+DELETE	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	gap	credential owner-scoped + wsOwnerCheck (user_provider_credentials.go:386,396); no foreign-id test
+DELETE	/api/v1/secrets/:id	handler-scoped	pkg/secrets/force_revoke_test.go:TestForceRevokeSecret_NotFoundAndForeignSecret	foreign → not found, bindings unchanged
+DELETE	/api/v1/workspaces/:id	workspace	-
+DELETE	/api/v1/workspaces/:id/agent-role	workspace	-
+DELETE	/api/v1/workspaces/:id/env/:name	workspace	-
+DELETE	/api/v1/workspaces/:id/sessions/:sessionId	workspace	-
+DELETE	/api/v1/workspaces/:id/sessions/:sessionId/inbox/:requestID	workspace	-
+DELETE	/api/v1/workspaces/:id/sessions/:sessionId/queue/:messageId	workspace	-
+DELETE	/internal/v1/automation/board/epics/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/board/subscriptions	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/board/subscriptions/:subId	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/board/tasks/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/board/tasks/:id/dependencies/:dependsOnId	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/triggers/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+DELETE	/internal/v1/automation/workflows/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PATCH	/api/v1/admin/debug/pprof/*path	platform-admin	-
+PATCH	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
+PATCH	/api/v1/image-factory/configs/:hash	handler-scoped	api/internal/handlers/imagefactory_scope_test.go:TestCanMutateScope_NonOrgMember_CannotDeleteOrgConfig	org configs pinned; member-scope owner filter (database/imagefactory.go:588) unpinned
+PATCH	/api/v1/me/epics/:id	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+PATCH	/api/v1/me/projects/:id	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+PATCH	/api/v1/me/tasks/:id	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+PATCH	/api/v1/workspaces/:id/resources	workspace	-
+PATCH	/internal/v1/automation/board/epics/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PATCH	/internal/v1/automation/board/projects/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PATCH	/internal/v1/automation/board/tasks/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/api/v1/account/passkeys/enroll/begin	authed	-
+POST	/api/v1/account/passkeys/enroll/finish	authed	-
+POST	/api/v1/account/passkeys/recovery-codes/regenerate	authed	-
+POST	/api/v1/admin/agent-roles	platform-admin	-
+POST	/api/v1/admin/authority/park	platform-admin	-
+POST	/api/v1/admin/authority/unpark	platform-admin	-
+POST	/api/v1/admin/billing/dlq/:id/discard	platform-admin	-
+POST	/api/v1/admin/billing/dlq/:id/retry	platform-admin	-
+POST	/api/v1/admin/debug/pprof/*path	platform-admin	-
+POST	/api/v1/admin/email/test	platform-admin	-
+POST	/api/v1/admin/image-factory/bases	platform-admin	-
+POST	/api/v1/admin/image-factory/configs	platform-admin	-
+POST	/api/v1/admin/image-factory/extensions	platform-admin	-
+POST	/api/v1/admin/mcp-servers	platform-admin	-
+POST	/api/v1/admin/mcp-servers/:id/auto-apply	platform-admin	api/internal/server/authz_matrix_test.go:TestAuthzMatrix_MCPAutoApplyScope	#2562: body target scoped to the server owner (types.ResolveMCPAutoApplyTarget); executed cells in the pin
+POST	/api/v1/admin/mcp-servers/:id/bindings	platform-admin	-
+POST	/api/v1/admin/orgs/:id/suspend	platform-admin	-
+POST	/api/v1/admin/orgs/:id/unsuspend	platform-admin	-
+POST	/api/v1/admin/provider-credentials	platform-admin	-
+POST	/api/v1/admin/provider-credentials/:id/auto-apply	platform-admin	-
+POST	/api/v1/admin/relay/aws-creds	platform-admin	-
+POST	/api/v1/admin/relay/deploy	platform-admin	-
+POST	/api/v1/admin/relay/gcp-creds	platform-admin	-
+POST	/api/v1/admin/relay/oci-creds	platform-admin	-
+POST	/api/v1/admin/relay/pause	platform-admin	-
+POST	/api/v1/admin/relay/resume	platform-admin	-
+POST	/api/v1/admin/relay/rotate/:id	platform-admin	-
+POST	/api/v1/admin/users/:id/suspend	platform-admin	-
+POST	/api/v1/admin/users/:id/unsuspend	platform-admin	-
+POST	/api/v1/admin/workspaces/:workspaceId/sessions/:sessionId/force-abort	platform-admin	-
+POST	/api/v1/admin/workspaces/apply-defaults	platform-admin	-
+POST	/api/v1/auth/api-keys	authed	-
+POST	/api/v1/auth/login	public	-	password credential exchange — issues the session
+POST	/api/v1/auth/logout	public	-	ends the presented session only (no foreign target)
+POST	/api/v1/auth/lookup	public	-	login discovery: routes an email to its sign-in method
+POST	/api/v1/auth/passkey/login/begin	public	-	WebAuthn login ceremony (challenge)
+POST	/api/v1/auth/passkey/login/finish	public	-	WebAuthn login ceremony (the assertion is the credential)
+POST	/api/v1/auth/passkey/recover	public	-	recovery-code sign-in (the code is the credential)
+POST	/api/v1/auth/passkey/register/begin	public	-	passkey signup ceremony, behind registrationGateMiddleware
+POST	/api/v1/auth/passkey/register/finish	public	-	passkey signup ceremony, behind registrationGateMiddleware
+POST	/api/v1/auth/password-reset/confirm	public	-	the single-use reset token is the credential
+POST	/api/v1/auth/password-reset/request	public	-	issues a reset email for the submitted address
+POST	/api/v1/auth/register	public	-	password signup
+POST	/api/v1/auth/unlock-dek	authed	-
+POST	/api/v1/auth/verify-email	public	-	the email-verification token is the credential
+POST	/api/v1/auth/verify-email/resend	public	-	re-sends a verification email
+POST	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
+POST	/api/v1/image-factory/configs	authed	-
+POST	/api/v1/invitations/:token/accept	handler-scoped	api/internal/handlers/invitations_test.go:TestInvitations_Accept_EmailMismatch_Returns403	caller email must match the invitation
+POST	/api/v1/invitations/:token/decline	handler-scoped	api/internal/handlers/invitations_test.go:TestInvitations_Decline_EmailMismatch_Returns403	requireInvitee caller-email match + pending-state guard (#2649); foreign invitee 403
+POST	/api/v1/me/board/subscriptions	handler-scoped	api/internal/handlers/board_subscriptions_rest_test.go:TestBoardREST_SubscribeGuards	entity must be the caller's (pkg/board/subscriptions.go:357), foreign → 404
+POST	/api/v1/me/epics/:id/ack-wrapup	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/activate	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/archive	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/pause	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/tasks	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/epics/:id/unarchive	handler-scoped	gap	requireOwner (pkg/board/service.go:525) — foreign id answers 403 not the existence-hiding 404; EpicActivate can 409 on a foreign epic before the owner check (service.go:1213); no foreign-id test
+POST	/api/v1/me/mcp-servers	authed	-
+POST	/api/v1/me/mcp-servers/:id/auto-apply	handler-scoped	api/internal/server/authz_matrix_test.go:TestAuthzMatrix_MCPAutoApplyScope	#2562: body target scoped to the server owner (types.ResolveMCPAutoApplyTarget); executed cells in the pin
+POST	/api/v1/me/mcp-servers/:id/bindings	handler-scoped	api/internal/handlers/mcp_servers_test.go:TestBind_RejectsForeignServer	foreign server 404; a foreign workspaceId in the body is checked (mcp_servers.go:651) but unpinned
+POST	/api/v1/me/projects	authed	-
+POST	/api/v1/me/projects/:id/adopt	handler-scoped	pkg/board/adopt_integration_test.go:TestAdopt_ForeignProjectPlain404	PG-integration; destination workspace also owner-checked (TestAdopt_ForeignDestinationRefused)
+POST	/api/v1/me/projects/:id/archive	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/epics	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/import-plan	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/pause	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/resume	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/projects/:id/unarchive	handler-scoped	gap	resolveProject(actor.UserID) + requireOwner (pkg/board/service.go:748) — foreign id 404; no foreign-id test
+POST	/api/v1/me/prompts	authed	-
+POST	/api/v1/me/runs/:runId/cancel	handler-scoped	api/internal/handlers/workflows_run_scope_test.go:TestRunScope_CancelForeignRun_404AndUntouched	authorizeRun owner check run→workflow→owner, platform-admin bypass (#2649); foreign run 404, row untouched
+POST	/api/v1/me/tasks/:id/dependencies	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/depose	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/move-stage	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/pause	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/rearm	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/resume	handler-scoped	pkg/board/depose_integration_test.go:TestDepose_EnumeratedRefusals	PG-integration; taskProjectForActor → requireOwner (pkg/board/pause.go:574) — the test drives the manager surface through the same guard
+POST	/api/v1/me/tasks/:id/start	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/verdict	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/:id/wrapup-verdict	handler-scoped	gap	requireOwner in pkg/board (service.go:1546, stage.go:58, engine.go:175, …) — foreign id 403; no foreign-id test
+POST	/api/v1/me/tasks/bulk-delete	handler-scoped	pkg/board/bulk_delete_integration_test.go:TestBulk_DeleteTripleEqualityNeverDisclose	PG-integration; body ids — foreign rows never deleted
+POST	/api/v1/me/tasks/bulk-move-stage	handler-scoped	pkg/board/bulk_integration_test.go:TestBulk_ForeignRowNeverDisclosed	PG-integration; body ids — foreign rows answer not_found, untouched
+POST	/api/v1/me/tasks/bulk-start	handler-scoped	pkg/board/bulk_integration_test.go:TestBulk_ForeignRowNeverDisclosed	PG-integration; body ids — foreign rows answer not_found, untouched
+POST	/api/v1/me/triggers	handler-scoped	api/internal/handlers/triggers_workspace_phrase_1757_test.go:TestTriggerCreate_PhraseTarget_ForeignPhraseMasksAs404	FINDING: body workspaceId is existence-checked only (triggers.go:789) — cross-owner targets are refused at fire time by design (#1440); foreign workflowId unpinned
+POST	/api/v1/me/triggers/:id/rotate-secret	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+POST	/api/v1/me/workflows	handler-scoped	gap	owner = caller; FINDING: targetWorkspaceId existence-only (workflows.go:315) — fire-time refusal by design (#1440)
+POST	/api/v1/me/workflows/:id/runs	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
+POST	/api/v1/orgs	handler-admin	-	org creation is platform-admin only (design 0031 D1), checked in OrgsHandler.Create
+POST	/api/v1/orgs/:id/agent-roles	org-admin	-
+POST	/api/v1/orgs/:id/billing/checkout	org-admin	-
+POST	/api/v1/orgs/:id/billing/portal	org-admin	-
+POST	/api/v1/orgs/:id/credentials	org-admin	-
+POST	/api/v1/orgs/:id/credentials/:credID/auto-apply	org-admin	-
+POST	/api/v1/orgs/:id/image-factory/configs	org-admin	-
+POST	/api/v1/orgs/:id/invitations	org-admin	-
+POST	/api/v1/orgs/:id/invitations/:invID/resend	org-admin	-
+POST	/api/v1/orgs/:id/invitations/:invID/verify-user	org-admin	-
+POST	/api/v1/orgs/:id/mcp-servers	org-admin	-
+POST	/api/v1/orgs/:id/mcp-servers/:serverId/auto-apply	org-admin	api/internal/server/authz_matrix_test.go:TestAuthzMatrix_MCPAutoApplyScope	#2562: body target scoped to the server owner (types.ResolveMCPAutoApplyTarget); executed cells in the pin
+POST	/api/v1/orgs/:id/mcp-servers/:serverId/bindings	org-admin	-
+POST	/api/v1/orgs/:id/members	org-admin	-
+POST	/api/v1/orgs/:id/members/:userID/verify	org-admin	-
+POST	/api/v1/orgs/:id/sso/domains/:domain/verify	org-admin	-
+POST	/api/v1/orgs/:id/sso/verification-token/rotate	org-admin	-
+POST	/api/v1/orgs/:id/triggers	org-admin	-
+POST	/api/v1/orgs/:id/triggers/:triggerId/rotate-secret	org-admin	-
+POST	/api/v1/orgs/:id/workflows	org-admin	-
+POST	/api/v1/orgs/:id/workflows/:workflowId/runs	org-admin	-
+POST	/api/v1/probe-models	authed	-
+POST	/api/v1/provider-credentials	authed	-
+POST	/api/v1/provider-credentials/:id/bind/:workspaceId	handler-scoped	api/internal/handlers/user_provider_credentials_test.go:TestUserProviderCredentials_Bind_OwnershipCheck	credential and workspace both owner-checked (wsOwnerCheck)
+POST	/api/v1/secrets	authed	-
+POST	/api/v1/secrets/:id/reveal	handler-scoped	pkg/secrets/secret_service_extended_test.go:TestSecretService_EncryptionIsolation	service-level: another user cannot decrypt
+POST	/api/v1/users/me/agents/reload	authed	-
+POST	/api/v1/webhooks/stripe	credential	-	Stripe-Signature HMAC verified by StripeWebhookHandler
+POST	/api/v1/workspaces	handler-scoped	gap	body orgId must be an org the caller belongs to (services/workspace/workspace_service.go:464) — no foreign-orgId test
+POST	/api/v1/workspaces/:id/activate	workspace	-
+POST	/api/v1/workspaces/:id/agent/reload	workspace	-
+POST	/api/v1/workspaces/:id/disk-recover	workspace	-
+POST	/api/v1/workspaces/:id/fs-audit	workspace	-
+POST	/api/v1/workspaces/:id/input-snapshot	workspace	-
+POST	/api/v1/workspaces/:id/notifications/:askID/ack	workspace	-
+POST	/api/v1/workspaces/:id/permission/:requestID/reply	workspace	-
+POST	/api/v1/workspaces/:id/question/:requestID/reject	workspace	-
+POST	/api/v1/workspaces/:id/question/:requestID/reply	workspace	-
+POST	/api/v1/workspaces/:id/refresh-compute	workspace	-
+POST	/api/v1/workspaces/:id/reload-secrets	workspace	-
+POST	/api/v1/workspaces/:id/restart	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/abort	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/actions	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/message	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/prompt	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/queue	workspace	-
+POST	/api/v1/workspaces/:id/sessions/:sessionId/queue/:messageId/retry	workspace	-
+POST	/api/v1/workspaces/:id/sessions/new	workspace	-
+POST	/api/v1/workspaces/:id/sessions/status-snapshot	workspace	-
+POST	/api/v1/workspaces/:id/suspend	workspace	-
+POST	/api/v1/workspaces/:id/terminal/ticket	workspace	-
+POST	/api/v1/workspaces/:id/uploads	workspace	-
+POST	/internal/image-factory/builds/:id/callback	credential	-	per-build callback_token, constant-time compared in ImageFactoryHandler
+POST	/internal/v1/automation/board/epics/:id/ack-wrapup	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/epics/:id/activate	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/epics/:id/archive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/epics/:id/pause	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/epics/:id/tasks	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/epics/:id/unarchive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/generation-health	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/presence	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/adopt	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/archive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/epics	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/import-plan	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/pause	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/resume	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/projects/:id/unarchive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/resource-pressure	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/subscriptions	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/dependencies	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/depose	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/move-stage	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/pause	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/rearm	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/:id/resume	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/delete-bulk	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/heartbeat	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/move-stage	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/move-stage-bulk	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/set-criteria-met	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/throttle	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/verdict	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/wait	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/board/tasks/wrapup-verdict	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/triggers	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/triggers/:id/rotate-secret	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/workflows	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/workflows/:id/runs	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/automation/workspace/refresh	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/pod-bootstrap	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/session-archive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/session-delete	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/session-register	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/workspace-rename	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PUT	/api/v1/admin/agent-roles/:id	platform-admin	-
+PUT	/api/v1/admin/debug/pprof/*path	platform-admin	-
+PUT	/api/v1/admin/image-factory/known-failures/:hash/:baseName	platform-admin	-
+PUT	/api/v1/admin/image-factory/platform-config	platform-admin	-
+PUT	/api/v1/admin/mcp-servers/:id	platform-admin	-
+PUT	/api/v1/admin/prompt	platform-admin	-
+PUT	/api/v1/admin/provider-credentials/:id	platform-admin	-
+PUT	/api/v1/admin/settings/:key	platform-admin	-
+PUT	/api/v1/hooks/:webhookId	credential	-	per-trigger webhook secret signature (WebhookReceiverHandler); non-POST answers 405
+PUT	/api/v1/me/board/config	authed	-
+PUT	/api/v1/me/mcp-servers/:id	handler-scoped	gap	owner = caller (mcp_servers.go:271; pkg/secrets/mcp_store.go owner-scoped SQL); no foreign-id test
+PUT	/api/v1/me/projects/:id/config	handler-scoped	api/internal/handlers/board_config_integration_test.go:TestIntegrationBoardConfig	PG-integration; foreign PUT → 404
+PUT	/api/v1/me/prompts/:id	handler-scoped	api/internal/handlers/user_prompts_test.go:TestUserPrompts_OwnerScoping	WHERE user_id AND id (pg_user_prompt_store.go:79)
+PUT	/api/v1/me/triggers/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:427); no foreign-id test
+PUT	/api/v1/me/workflows/:id	handler-scoped	gap	owner-scoped SQL (pkg/workflows/store.go:263); body target workspace existence-only (workflows.go:479,692, fire-time refusal #1440); no foreign-id test
+PUT	/api/v1/orgs/:id	org-admin	-
+PUT	/api/v1/orgs/:id/agent-roles/:roleId	org-admin	-
+PUT	/api/v1/orgs/:id/credentials/:credID	org-admin	-
+PUT	/api/v1/orgs/:id/mcp-servers/:serverId	org-admin	-
+PUT	/api/v1/orgs/:id/members/:userID	org-admin	-
+PUT	/api/v1/orgs/:id/policies/:key	org-admin	-
+PUT	/api/v1/orgs/:id/prompt	org-admin	-
+PUT	/api/v1/orgs/:id/sso	org-admin	-
+PUT	/api/v1/orgs/:id/triggers/:triggerId	org-admin	-
+PUT	/api/v1/orgs/:id/workflows/:workflowId	org-admin	-
+PUT	/api/v1/secrets/:id	handler-scoped	gap	AND user_id (pkg/secrets/pg_secret_store.go:54); no foreign-id test
+PUT	/api/v1/users/me/settings/:key	authed	-	:key names one of the caller's own settings
+PUT	/api/v1/workspaces/:id	workspace	-
+PUT	/api/v1/workspaces/:id/agent-role	workspace	-
+PUT	/api/v1/workspaces/:id/bindings	workspace	-
+PUT	/api/v1/workspaces/:id/dev-preview	workspace	-
+PUT	/api/v1/workspaces/:id/env	workspace	-
+PUT	/api/v1/workspaces/:id/harness	workspace	-
+PUT	/api/v1/workspaces/:id/model	workspace	-
+PUT	/api/v1/workspaces/:id/prompt	workspace	-
+PUT	/api/v1/workspaces/:id/sessions/:sessionId/archived	workspace	-
+PUT	/api/v1/workspaces/:id/sessions/:sessionId/seen	workspace	-
+PUT	/api/v1/workspaces/:id/sessions/:sessionId/title	workspace	-
+PUT	/internal/v1/automation/board/config	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PUT	/internal/v1/automation/triggers/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PUT	/internal/v1/automation/workflows/:id	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+PUT	/internal/v1/harnesses/enabled	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity

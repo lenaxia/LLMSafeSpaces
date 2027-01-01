@@ -118,6 +118,103 @@ func joinReady(t *testing.T, addr, workspaceID string) {
 		3*time.Second, 20*time.Millisecond, "the join's consumer group exists")
 }
 
+// fakeBusClock is the breaker's injected clock: it moves only when the
+// test advances it, so an open breaker stays open (or reopens) exactly
+// when the test says — never when the runner is slow.
+type fakeBusClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newFakeBusClock() *fakeBusClock {
+	return &fakeBusClock{t: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeBusClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeBusClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// testBusPublishBudget is the tests' per-call publish budget: generous,
+// so one slow miniredis publish on a starved runner cannot trip the
+// breaker by accident (the CI_RUNNER rollback flake). Tests that want
+// the breaker open kill the transport on purpose.
+const testBusPublishBudget = time.Minute
+
+// newTestBusClient wires the transport with the fake breaker clock and
+// the generous budget (the production pause window is unchanged).
+func newTestBusClient(t *testing.T, addr string) (*boardBusClient, *fakeBusClock) {
+	t.Helper()
+	clock := newFakeBusClock()
+	tr := newBoardBusClient(addr, "", "board events",
+		withBoardBusClock(clock.Now), withBoardBusWindows(testBusPublishBudget, boardBusBreakerPause))
+	require.NotNil(t, tr)
+	return tr, clock
+}
+
+// busDeliveries records the drainers' settled outcomes (the publisher's
+// delivery hooks): a test waits for exactly the deliveries it caused,
+// then asserts — no polling against a wall-clock deadline.
+type eventOutcome struct {
+	evt board.Event
+	err error
+}
+
+type stampOutcome struct {
+	ev  board.StampEvent
+	err error
+}
+
+type busDeliveries struct {
+	events chan eventOutcome
+	stamps chan stampOutcome
+}
+
+// deliveryHangGuard only turns a missing delivery into a failure
+// instead of a suite hang; nothing in the product races it.
+const deliveryHangGuard = time.Minute
+
+func newTestBusPublisher(t *testing.T, tr *boardBusClient, scope boardScopeSource, v1 board.EventPublisher, opts ...boardBusPublisherOption) (*boardBusPublisher, *busDeliveries) {
+	t.Helper()
+	d := &busDeliveries{events: make(chan eventOutcome, 4*boardBusQueue), stamps: make(chan stampOutcome, 4*boardBusQueue)}
+	opts = append(opts, withBoardBusDeliveryHooks(
+		func(evt board.Event, err error) { d.events <- eventOutcome{evt, err} },
+		func(ev board.StampEvent, err error) { d.stamps <- stampOutcome{ev, err} },
+	))
+	pub := newBoardBusPublisher(tr, scope, v1, opts...)
+	require.NotNil(t, pub)
+	return pub, d
+}
+
+func (d *busDeliveries) nextEvent(t *testing.T) eventOutcome {
+	t.Helper()
+	select {
+	case o := <-d.events:
+		return o
+	case <-time.After(deliveryHangGuard):
+		t.Fatal("the event drainer never settled the delivery")
+		return eventOutcome{}
+	}
+}
+
+func (d *busDeliveries) nextStamp(t *testing.T) stampOutcome {
+	t.Helper()
+	select {
+	case o := <-d.stamps:
+		return o
+	case <-time.After(deliveryHangGuard):
+		t.Fatal("the stamp drainer never settled the delivery")
+		return stampOutcome{}
+	}
+}
+
 // --- the publisher ----------------------------------------------------------
 
 // UNARMED: nil transport → nil publisher → the wiring installs v1
@@ -140,20 +237,18 @@ func TestBoardBusPublisher_UnarmedIsV1Verbatim(t *testing.T) {
 // topic task.{id}.stage_changed.
 func TestBoardBusPublisher_BusFirstRetiresV1OnSuccess(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
-	require.NotNil(t, tr)
+	tr, _ := newTestBusClient(t, mr.Addr())
 	spy := &v1Spy{}
-	pub := newBoardBusPublisher(tr, staticScope{}, spy.publisher)
-	require.NotNil(t, pub)
+	pub, got := newTestBusPublisher(t, tr, staticScope{}, spy.publisher)
 	publisher := boardBusPublisherOrV1(pub, spy.publisher)
 
 	publisher(testEvent("move_stage"))
 
-	require.Eventually(t, func() bool { return len(busStreamEntries(t, mr.Addr(), "ws-1")) >= 2 }, 2*time.Second, 10*time.Millisecond,
-		"both entries land on the workspace stream")
+	require.NoError(t, got.nextEvent(t).err, "the bus takes the event")
 	assert.Zero(t, spy.count(), "the v1 point-to-point leg is NOT called when the bus takes the event (retired on success)")
 
 	entries := busStreamEntries(t, mr.Addr(), "ws-1")
+	require.Len(t, entries, 2, "both entries land on the workspace stream")
 	var boardEntry, stageEntry map[string]string
 	for _, e := range entries {
 		switch e["topic"] {
@@ -182,65 +277,95 @@ func TestBoardBusPublisher_BusFirstRetiresV1OnSuccess(t *testing.T) {
 
 // THE FALLBACK PIN: a dead transport hands the event to v1 VERBATIM —
 // per-event, never a drop (design 0072 §9.3's preserve-the-fallback).
+// The breaker runs on the fake clock: open, fail-fast and reopen are
+// asserted as outcomes, never as elapsed wall time.
 func TestBoardBusPublisher_FallbackOnPublishFailure(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, clock := newTestBusClient(t, mr.Addr())
 	spy := &v1Spy{}
-	pub := newBoardBusPublisher(tr, staticScope{}, spy.publisher)
+	pub, got := newTestBusPublisher(t, tr, staticScope{}, spy.publisher)
 	publisher := boardBusPublisherOrV1(pub, spy.publisher)
 
 	publisher(testEvent("create_task")) // lands on the bus
-	require.Eventually(t, func() bool { return len(busStreamEntries(t, mr.Addr(), "ws-1")) == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, got.nextEvent(t).err)
+	assert.Len(t, busStreamEntries(t, mr.Addr(), "ws-1"), 1)
 	assert.Zero(t, spy.count())
 
 	mr.Close()
 	evt := testEvent("update_task")
 	evt.ID = "evt-2"
 	publisher(evt)
-	require.Eventually(t, func() bool { return spy.count() == 1 }, 2*time.Second, 10*time.Millisecond,
-		"the failed publish falls back to v1 — the event is never dropped")
+	o := got.nextEvent(t)
+	require.Error(t, o.err, "the dead transport refuses the publish")
+	require.NotErrorIs(t, o.err, errBoardBusPaused, "the first failure is a real attempt — it is what trips the breaker")
+	require.Equal(t, 1, spy.count(), "the failed publish falls back to v1 — the event is never dropped")
 	spy.mu.Lock()
-	require.NotEmpty(t, spy.seen)
 	assert.Equal(t, "evt-2", spy.seen[0].ID, "v1 receives the event verbatim")
 	spy.mu.Unlock()
+	require.True(t, tr.breakerOpen(), "the failed publish opens the breaker")
 
-	// The breaker: while open, the next event fails fast to v1.
-	start := time.Now()
+	// While open, the next event fails fast to v1: no dial, no budget.
 	publisher(testEvent("delete_task"))
-	require.Eventually(t, func() bool { return spy.count() == 2 }, 2*time.Second, 10*time.Millisecond)
-	assert.Less(t, time.Since(start), 500*time.Millisecond, "the open breaker fails fast (no per-event budget against a dead transport)")
+	require.ErrorIs(t, got.nextEvent(t).err, errBoardBusPaused, "the open breaker fails fast (no per-event budget against a dead transport)")
+	require.Equal(t, 2, spy.count())
+
+	// The window is the pause: one tick short it still holds...
+	clock.Advance(boardBusBreakerPause - time.Nanosecond)
+	require.True(t, tr.breakerOpen(), "the breaker holds for the whole pause window")
+	publisher(testEvent("archive_task"))
+	require.ErrorIs(t, got.nextEvent(t).err, errBoardBusPaused)
+	require.Equal(t, 3, spy.count())
+
+	// ...and at the window it closes: the next event retries the
+	// transport (still dead, so it falls back and re-trips).
+	clock.Advance(time.Nanosecond)
+	require.False(t, tr.breakerOpen(), "the breaker closes after one pause window")
+	publisher(testEvent("restore_task"))
+	o = got.nextEvent(t)
+	require.Error(t, o.err)
+	require.NotErrorIs(t, o.err, errBoardBusPaused, "a closed breaker lets the publish retry the transport")
+	require.Equal(t, 4, spy.count())
+	require.True(t, tr.breakerOpen(), "the retry's failure re-opens the breaker")
 }
 
 // Scope-resolution failure: the v1 leg's own lookup decides (degraded
 // exactly as today — the bus never invents a scope).
 func TestBoardBusPublisher_ScopeFailureFallsBack(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	spy := &v1Spy{}
-	pub := newBoardBusPublisher(tr, staticScope{}, spy.publisher)
+	pub, got := newTestBusPublisher(t, tr, staticScope{}, spy.publisher)
 	publisher := boardBusPublisherOrV1(pub, spy.publisher)
 
 	evt := testEvent("create_task")
 	evt.ProjectID = "prj-unknown"
 	publisher(evt)
-	require.Eventually(t, func() bool { return spy.count() == 1 }, 2*time.Second, 10*time.Millisecond,
-		"an unresolved scope hands the event to v1")
+	require.Error(t, got.nextEvent(t).err)
+	require.Equal(t, 1, spy.count(), "an unresolved scope hands the event to v1")
 	assert.Empty(t, busStreamEntries(t, mr.Addr(), "ws-1"))
 }
 
 // Overflow of the hand-off channel: NEVER drop a deliverable event
 // while the v1 leg exists.
+//
+// Deterministic (the CI_RUNNER rollback flake: a 2s Eventually raced
+// the 30s breaker one slow miniredis publish could open): the overflow
+// is counted synchronously, the flush is awaited delivery by delivery
+// through the drainer's hook, and the generous test budget keeps a slow
+// publish from tripping the breaker mid-flush.
 func TestBoardBusPublisher_OverflowFallsBack(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	scope := staticScope{gate: make(chan struct{})}
 	spy := &v1Spy{}
-	pub := newBoardBusPublisher(tr, scope, spy.publisher)
+	pub, got := newTestBusPublisher(t, tr, scope, spy.publisher)
 	publisher := boardBusPublisherOrV1(pub, spy.publisher)
 
+	const total = boardBusQueue + 3
 	// The drainer is parked on the gate: the buffer (boardBusQueue)
-	// absorbs what it can, the excess overflows straight to v1.
-	for i := 0; i < boardBusQueue+3; i++ {
+	// absorbs what it can, the excess overflows straight to v1 (inline,
+	// on the caller's goroutine — so the count below is settled).
+	for i := 0; i < total; i++ {
 		publisher(testEvent("create_task"))
 	}
 	// The overflow COUNT is scheduling-dependent by design — the parked
@@ -257,25 +382,35 @@ func TestBoardBusPublisher_OverflowFallsBack(t *testing.T) {
 	// The no-drop totals: the bus takes the buffer (+ the drainer's
 	// in-flight event), v1 took the overflow — the counts sum to the
 	// published total. Nothing was lost anywhere.
-	wantBus := boardBusQueue + 3 - overflowed
-	require.Eventually(t, func() bool {
-		return len(busStreamEntries(t, mr.Addr(), "ws-1")) == wantBus
-	}, 2*time.Second, 10*time.Millisecond, "buffer+drainer events flush to the bus; no event dropped")
+	wantBus := total - overflowed
+	for i := 0; i < wantBus; i++ {
+		require.NoError(t, got.nextEvent(t).err, "buffered delivery %d goes to the bus", i)
+	}
+	assert.Equal(t, overflowed, spy.count(), "no buffered event fell back — v1 holds only the overflow")
+	assert.Len(t, busStreamEntries(t, mr.Addr(), "ws-1"), wantBus, "buffer+drainer events flush to the bus; no event dropped")
+	assert.Equal(t, total, spy.count()+len(busStreamEntries(t, mr.Addr(), "ws-1")), "every published event landed exactly once")
+	select {
+	case o := <-got.events:
+		t.Fatalf("a delivery beyond the buffered set: %+v", o)
+	default:
+	}
 }
 
 // The stamp projection: task.{id}.stamped with the SSE scope.
 func TestBoardBusPublisher_StampSink(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
-	pub := newBoardBusPublisher(tr, staticScope{}, func(board.Event) {})
+	tr, _ := newTestBusClient(t, mr.Addr())
+	pub, got := newTestBusPublisher(t, tr, staticScope{}, func(board.Event) {})
 
 	pub.StampEventSink(context.Background(), board.StampEvent{
 		TaskID: "task-1", TaskShortID: "tsk-one", ProjectID: "prj-1",
 		Assignee: "sess-w", Origin: "spawn", LagSeconds: 0.019,
 	})
 
-	require.Eventually(t, func() bool { return len(busStreamEntries(t, mr.Addr(), "ws-1")) == 1 }, 2*time.Second, 10*time.Millisecond)
-	e := busStreamEntries(t, mr.Addr(), "ws-1")[0]
+	require.NoError(t, got.nextStamp(t).err)
+	entries := busStreamEntries(t, mr.Addr(), "ws-1")
+	require.Len(t, entries, 1)
+	e := entries[0]
 	assert.Equal(t, eventbus.TaskStampedTopic("task-1"), e["topic"])
 	assert.Equal(t, "sess-w", e[eventbus.FieldStampAssignee])
 	assert.Equal(t, "spawn", e[eventbus.FieldStampOrigin])
@@ -296,7 +431,7 @@ func TestBoardBusPublisher_StampSink(t *testing.T) {
 // the user copy) — the full stack over real transport legs.
 func TestBoardSSEJoin_E2EFrameParity(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 
 	broker := eventbroker.NewUserEventBroker()
 	sub, err := broker.SubscribeUser("user-1")
@@ -339,7 +474,7 @@ func TestBoardSSEJoin_E2EFrameParity(t *testing.T) {
 // A landed stamp reaches SSE as an assignee_stamped board.event frame.
 func TestBoardSSEJoin_StampFrame(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	broker := eventbroker.NewUserEventBroker()
 	sub, err := broker.SubscribeUser("user-1")
 	require.NoError(t, err)
@@ -379,7 +514,7 @@ func TestBoardSSEJoin_StampFrame(t *testing.T) {
 // settled events), and the lease family never crosses the join.
 func TestBoardSSEJoin_StartLiveAndPatterns(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	broker := eventbroker.NewUserEventBroker()
 	sub, err := broker.SubscribeUser("user-1")
 	require.NoError(t, err)
@@ -425,7 +560,7 @@ func TestBoardSSEJoin_StartLiveAndPatterns(t *testing.T) {
 // across the run.
 func TestBoardSSEJoin_DiscoveryAddsWorkspace(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	broker := eventbroker.NewUserEventBroker()
 	sub, err := broker.SubscribeUser("user-1")
 	require.NoError(t, err)
@@ -433,6 +568,9 @@ func TestBoardSSEJoin_DiscoveryAddsWorkspace(t *testing.T) {
 
 	var mu sync.Mutex
 	served := map[string]bool{"ws-1": true}
+	// The discovery cadence is driven by hand: the test no longer waits
+	// out (and races) the 30s production ticker.
+	ticks := make(chan time.Time)
 	join := newBoardSSEJoin(tr, handlers.BoardEventBusHandler(broker, nil, busTestLogger{}),
 		func(context.Context) ([]string, error) {
 			mu.Lock()
@@ -442,7 +580,7 @@ func TestBoardSSEJoin_DiscoveryAddsWorkspace(t *testing.T) {
 				out = append(out, id)
 			}
 			return out, nil
-		})
+		}, withBoardSSEJoinTicks(ticks))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go join.Start(ctx)
@@ -450,20 +588,28 @@ func TestBoardSSEJoin_DiscoveryAddsWorkspace(t *testing.T) {
 	require.Eventually(t, func() bool { return joinGroupCount(t, mr.Addr(), "ws-1") == 1 },
 		3*time.Second, 20*time.Millisecond)
 
-	// A second workspace appears: discovery serves a consumer for it
-	// within one interval.
+	// A second workspace appears: the next discovery tick serves a
+	// consumer for it. The second send returns only once the loop is
+	// back in its select, i.e. the tick's syncOnce has registered the
+	// consumer.
 	mu.Lock()
 	served["ws-2"] = true
 	mu.Unlock()
+	ticks <- time.Time{}
+	ticks <- time.Time{}
+	join.mu.Lock()
+	_, armed := join.live["ws-2"]
+	join.mu.Unlock()
+	require.True(t, armed, "the discovery tick registers a consumer for the new workspace")
 	require.Eventually(t, func() bool { return joinGroupCount(t, mr.Addr(), "ws-2") == 1 },
-		3*boardSSEJoinInterval/2+2*time.Second, 50*time.Millisecond, "discovery arms a consumer for the new workspace")
+		3*time.Second, 20*time.Millisecond, "the new workspace's consumer group exists")
 }
 
 // The group is per-replica and destroyed at teardown: a graceful
 // shutdown leaves no stalled sse-* group for the S3 detector to flag.
 func TestBoardSSEJoin_TeardownDestroysGroup(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	join := newBoardSSEJoin(tr, handlers.BoardEventBusHandler(eventbroker.NewUserEventBroker(), nil, busTestLogger{}),
 		func(context.Context) ([]string, error) { return []string{"ws-1"}, nil })
 	require.NotNil(t, join)
@@ -497,18 +643,20 @@ func (busTestLogger) Warn(string, ...interface{}) {}
 // never opens the transport-wide breaker).
 func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
-	pub := newBoardBusPublisher(tr, staticScope{}, func(board.Event) {})
+	tr, _ := newTestBusClient(t, mr.Addr())
+	pub, got := newTestBusPublisher(t, tr, staticScope{}, func(board.Event) {})
 	publisher := pub.Publisher()
 
 	eventsBefore := boardBusEventsPublished.Value()
 	stageBefore := boardBusStagePublished.Value()
 
+	// Each publish is awaited through the drainer's hook, which fires
+	// after the delivery (stream writes AND counter increments) has
+	// settled — the counts below are exact, never a polled snapshot.
 	publisher(testEvent("move_stage")) // actor kind=user
 
-	require.Eventually(t, func() bool {
-		return boardBusStagePublished.Value() == stageBefore+1
-	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, got.nextEvent(t).err)
+	assert.Equal(t, stageBefore+1, boardBusStagePublished.Value())
 	assert.Equal(t, eventsBefore+1, boardBusEventsPublished.Value(),
 		"the board.event entry counts once in the events counter")
 	for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
@@ -523,9 +671,8 @@ func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 	sysEvt.ID = "engine:forged-by-client"
 	sysEvt.Actor = []byte(`{"kind":"system"}`)
 	publisher(sysEvt)
-	require.Eventually(t, func() bool {
-		return boardBusStagePublished.Value() == stageBefore+2
-	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, got.nextEvent(t).err)
+	assert.Equal(t, stageBefore+2, boardBusStagePublished.Value())
 	for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
 		if e["topic"] == eventbus.TaskStageTopic("task-1") && e[eventbus.FieldBoardEventID] == "engine:forged-by-client" {
 			assert.Equal(t, "system", e[eventbus.FieldStageSource],
@@ -541,23 +688,16 @@ func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 	noActor.ID = "evt-noactor"
 	noActor.Actor = []byte(`{not json`)
 	publisher(noActor)
-	require.Eventually(t, func() bool {
-		for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
-			if e["topic"] == eventbus.TaskStageTopic("task-1") && e[eventbus.FieldBoardEventID] == "evt-noactor" {
-				if e[eventbus.FieldStageSource] != "" {
-					return false
-				}
-				// publishSoft orders the stream write BEFORE the
-				// counter increment — the entry being visible does
-				// not mean the count has landed. Wait for the
-				// noactor increment too, or the garbage-step pin
-				// below reads THIS event's own late increment as a
-				// violation (CI race: expected 4 / actual 5).
-				return boardBusStagePublished.Value() == stageBefore+3
-			}
+	require.NoError(t, got.nextEvent(t).err)
+	assert.Equal(t, stageBefore+3, boardBusStagePublished.Value(), "the noactor stage entry counted")
+	var noActorEntry map[string]string
+	for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
+		if e["topic"] == eventbus.TaskStageTopic("task-1") && e[eventbus.FieldBoardEventID] == "evt-noactor" {
+			noActorEntry = e
 		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond, "an unparseable actor publishes an EMPTY source (the count landed too)")
+	}
+	require.NotNil(t, noActorEntry, "the noactor stage entry landed")
+	assert.Empty(t, noActorEntry[eventbus.FieldStageSource], "an unparseable actor publishes an EMPTY source")
 
 	// An unparseable committed payload skips the vocabulary entry (the
 	// board.event entry still lands — it IS the row).
@@ -566,14 +706,14 @@ func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 	garbage.ID = "evt-garbage"
 	garbage.Payload = []byte(`{not json`)
 	publisher(garbage)
-	require.Eventually(t, func() bool {
-		for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
-			if e["topic"] == eventbus.BoardEventTopic("prj-1") && e[eventbus.FieldBoardEventID] == "evt-garbage" {
-				return true
-			}
+	require.NoError(t, got.nextEvent(t).err)
+	garbageLanded := false
+	for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
+		if e["topic"] == eventbus.BoardEventTopic("prj-1") && e[eventbus.FieldBoardEventID] == "evt-garbage" {
+			garbageLanded = true
 		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond, "the board.event entry for the row lands")
+	}
+	assert.True(t, garbageLanded, "the board.event entry for the row lands")
 	assert.Equal(t, stageNow, boardBusStagePublished.Value(),
 		"an unparseable payload publishes NO stage_changed entry")
 }
@@ -587,7 +727,7 @@ func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 // healed-wire re-arm proves the next sync actually retries.
 func TestBoardSSEJoin_ConsumerRetiresOnWireFailure(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	join := newBoardSSEJoin(tr, handlers.BoardEventBusHandler(eventbroker.NewUserEventBroker(), nil, busTestLogger{}),
 		func(context.Context) ([]string, error) { return []string{"ws-1"}, nil })
 	require.NotNil(t, join)
@@ -646,13 +786,15 @@ func (b *blockingScope) scopeForTask(ctx context.Context, taskID string) (boardB
 // never the drainer: the NEXT stamp on the healed scope lands on the
 // stream. Without the budget this pin hangs the suite (the wedged
 // delivery never resolves) — the starvation defect cannot return
-// silently.
+// silently. The budget is injected short: the hung read answers only
+// when the budget's ctx dies, so the outcome does not depend on how
+// long the runner takes (no Eventually racing the 5s production budget).
 func TestBoardBusPublisher_ScopeBudgetBoundsAWedgedDelivery(t *testing.T) {
 	mr := miniredis.RunT(t)
-	tr := newBoardBusClient(mr.Addr(), "", "board events")
+	tr, _ := newTestBusClient(t, mr.Addr())
 	scope := blockingScope{}
 	scope.blockTask.Store(true)
-	pub := newBoardBusPublisher(tr, &scope, func(board.Event) {})
+	pub, got := newTestBusPublisher(t, tr, &scope, func(board.Event) {}, withBoardBusScopeBudget(50*time.Millisecond))
 
 	failedBefore := boardBusStampsFailed.Value()
 	pub.StampEventSink(context.Background(), board.StampEvent{
@@ -662,9 +804,8 @@ func TestBoardBusPublisher_ScopeBudgetBoundsAWedgedDelivery(t *testing.T) {
 
 	// The wedged delivery resolves through the budget: the scope read
 	// dies with the ctx, the stamp drops, the counter says so.
-	require.Eventually(t, func() bool { return boardBusStampsFailed.Value() == failedBefore+1 },
-		boardBusScopeBudget+3*time.Second, 25*time.Millisecond,
-		"the wedged scope read costs ONE budget — the stamp drop is counted")
+	require.ErrorIs(t, got.nextStamp(t).err, context.DeadlineExceeded, "the wedged scope read dies with the delivery budget")
+	assert.Equal(t, failedBefore+1, boardBusStampsFailed.Value(), "the wedged scope read costs ONE budget — the stamp drop is counted")
 
 	// The drainer SURVIVES: heal the scope, the next stamp lands.
 	scope.blockTask.Store(false)
@@ -672,12 +813,12 @@ func TestBoardBusPublisher_ScopeBudgetBoundsAWedgedDelivery(t *testing.T) {
 		TaskID: "task-1", TaskShortID: "tsk-one", ProjectID: "prj-1",
 		Assignee: "sess-w", Origin: "backfill", LagSeconds: 2,
 	})
-	require.Eventually(t, func() bool {
-		for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
-			if e["topic"] == eventbus.TaskStampedTopic("task-1") && e[eventbus.FieldStampOrigin] == "backfill" {
-				return true
-			}
+	require.NoError(t, got.nextStamp(t).err, "the drainer delivers the next healthy stamp — no process-lifetime starvation")
+	landed := false
+	for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
+		if e["topic"] == eventbus.TaskStampedTopic("task-1") && e[eventbus.FieldStampOrigin] == "backfill" {
+			landed = true
 		}
-		return false
-	}, 3*time.Second, 10*time.Millisecond, "the drainer delivers the next healthy stamp — no process-lifetime starvation")
+	}
+	assert.True(t, landed, "the healthy stamp is on the stream")
 }
