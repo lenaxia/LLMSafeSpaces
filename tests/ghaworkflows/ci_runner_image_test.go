@@ -63,8 +63,9 @@ func TestCIRunnerImage_PinnedAndAmd64(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^FROM ghcr\.io/actions/actions-runner:[0-9.]+@sha256:[0-9a-f]{64}$`).Match(df) {
 		t.Error("Dockerfile: base must be ghcr.io/actions/actions-runner:<version>@sha256:<digest>")
 	}
-	if !regexp.MustCompile(`(?m)^USER runner$`).Match(df) {
-		t.Error("Dockerfile: must end as the non-root runner user")
+	users := regexp.MustCompile(`(?m)^USER\s+(\S+)\s*$`).FindAllSubmatch(df, -1)
+	if len(users) == 0 || string(users[len(users)-1][1]) != "runner" {
+		t.Error("Dockerfile: the last USER directive must be the non-root runner user")
 	}
 	// Every downloaded artifact version has a sha256 next to it.
 	for _, m := range regexp.MustCompile(`(?m)^ARG ([A-Z_]+)_VERSION=`).FindAllStringSubmatch(string(df), -1) {
@@ -79,7 +80,13 @@ func TestCIRunnerImage_PinnedAndAmd64(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^\s+platforms: linux/amd64$`).Match(wf) {
 		t.Error("ci-runner-image.yml: must build linux/amd64 only (the ci-runners NodePool is amd64)")
 	}
-	if !regexp.MustCompile(`(?m)^\s+runs-on: ubuntu-24\.04$`).Match(wf) {
-		t.Error("ci-runner-image.yml: publishing stays GitHub-hosted (runs-on: ubuntu-24.04)")
+	runsOn := regexp.MustCompile(`(?m)^\s+runs-on:\s*(.+?)\s*$`).FindAllSubmatch(wf, -1)
+	if len(runsOn) == 0 {
+		t.Error("ci-runner-image.yml: no runs-on found")
+	}
+	for _, r := range runsOn {
+		if string(r[1]) != "ubuntu-24.04" {
+			t.Errorf("ci-runner-image.yml: runs-on %q — every job publishes, so every job stays GitHub-hosted (ubuntu-24.04)", r[1])
+		}
 	}
 }
