@@ -19,6 +19,7 @@ NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
 NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
 NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
 NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
+NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_RequeueNeverRepicked  SprintBoard          RequeuedEventuallyRepicked
@@ -40,3 +41,4 @@ NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
 NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
 NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
 NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError
+NEG_ReapAfterHeartbeat        StaleLeaseReap   NoReapOfFreshHeartbeat

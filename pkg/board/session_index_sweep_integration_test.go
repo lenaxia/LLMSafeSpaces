@@ -53,21 +53,27 @@ import (
 )
 
 // sweepRegistrar is the pin's stand-in for the production
-// sessionindex.Service.Register wrapper — the SAME wire contract (the
-// best-effort ""-on-failure wrapper over the design-0066 mint), mints a
-// real 3-word phrase row in session_index. The mint discipline's own
-// pins live with the database service; this pin watches the SWEEP call
-// the seam and the row land.
+// sessionindex.Service.Adopt (session anti-entropy ID1) — the SAME wire
+// contract: a by-id harness probe (here: the harnessGone set answers
+// "gone", every other id "live"), then, only on live, a real 3-word
+// phrase row in session_index. The mint discipline's own pins live with
+// the database service; this pin watches the SWEEP call the seam and the
+// row land (or not).
 type sweepRegistrar struct {
-	pool  *pgxpool.Pool
-	mu    sync.Mutex
-	calls []string
+	pool        *pgxpool.Pool
+	mu          sync.Mutex
+	calls       []string
+	harnessGone map[string]bool
 }
 
-func (r *sweepRegistrar) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
+func (r *sweepRegistrar) Adopt(ctx context.Context, workspaceID, sessionID string) string {
 	r.mu.Lock()
 	r.calls = append(r.calls, sessionID)
+	gone := r.harnessGone[sessionID]
 	r.mu.Unlock()
+	if gone {
+		return ""
+	}
 	phrase, err := shortid.MintPhrase()
 	if err != nil {
 		return ""
@@ -390,5 +396,27 @@ func (s *BoardSuite) TestPin_IndexSweepNeverRemintsTombstoned() {
 	s.Require().Equal(0, res.SessionIndexRepairs, "a tombstoned session is never re-registered")
 	s.Require().Empty(reg.registeredCalls(), "the registrar is never called for a deleted session")
 	s.Require().Empty(s.indexPhraseFor(ws, assignee), "no index row came back")
+	s.Require().GreaterOrEqual(res.PhantomReaps, 1, "the dead claim is the phantom reap's verdict")
+}
+
+// TestPin_IndexSweepNeverMintsForASessionTheHarnessLacks — session
+// anti-entropy ID1: the #2470 re-mint is gone. A claim whose session the
+// harness does not hold (deleted harness-side, never tombstoned here) is
+// resolved through the registry's adopter, whose by-id probe answers
+// gone — so no row is created, and the claim stays the phantom reap's
+// verdict. Pre-ID1 the sweep's Register minted a row for any claimed id.
+func (s *BoardSuite) TestPin_IndexSweepNeverMintsForASessionTheHarnessLacks() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool, harnessGone: map[string]bool{assignee: true}}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal([]string{assignee}, reg.registeredCalls(), "the gap went to the adopter")
+	s.Require().Equal(0, res.SessionIndexRepairs, "a session the harness lacks is never adopted")
+	s.Require().Empty(s.indexPhraseFor(ws, assignee), "no index row was minted")
 	s.Require().GreaterOrEqual(res.PhantomReaps, 1, "the dead claim is the phantom reap's verdict")
 }

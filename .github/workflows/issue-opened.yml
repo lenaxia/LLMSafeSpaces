@@ -4,6 +4,9 @@ on:
   issues:
     types: [opened]
 
+permissions:
+  contents: read
+
 jobs:
   respond:
     # Bot-filed issues (e.g. agentic-actor-coder[bot]) are owned by platform worker lanes.

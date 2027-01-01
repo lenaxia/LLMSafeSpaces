@@ -1483,12 +1483,12 @@ func TestDeleteSessionTree_SQLStructure(t *testing.T) {
 }
 
 func TestUpsertSessionContextUsed(t *testing.T) {
-	t.Run("happy_path_upserts_context_used", func(t *testing.T) {
+	t.Run("happy_path_updates_context_used", func(t *testing.T) {
 		service, mock, cleanup := setupMockDB(t)
 		defer cleanup()
 
-		mock.ExpectExec(`INSERT INTO session_index`).
-			WithArgs("ws-1", "ses_abc", sqlmock.AnyArg(), int64(12500)).
+		mock.ExpectExec(`UPDATE session_index SET context_used`).
+			WithArgs("ws-1", "ses_abc", int64(12500)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		err := service.UpsertSessionContextUsed(context.Background(), "ws-1", "ses_abc", 12500)
@@ -1500,8 +1500,8 @@ func TestUpsertSessionContextUsed(t *testing.T) {
 		service, mock, cleanup := setupMockDB(t)
 		defer cleanup()
 
-		mock.ExpectExec(`INSERT INTO session_index`).
-			WithArgs("ws-1", "ses_abc", sqlmock.AnyArg(), int64(0)).
+		mock.ExpectExec(`UPDATE session_index SET context_used`).
+			WithArgs("ws-1", "ses_abc", int64(0)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		err := service.UpsertSessionContextUsed(context.Background(), "ws-1", "ses_abc", 0)
@@ -1513,8 +1513,8 @@ func TestUpsertSessionContextUsed(t *testing.T) {
 		service, mock, cleanup := setupMockDB(t)
 		defer cleanup()
 
-		mock.ExpectExec(`INSERT INTO session_index`).
-			WithArgs("ws-1", "ses_abc", sqlmock.AnyArg(), int64(5000)).
+		mock.ExpectExec(`UPDATE session_index SET context_used`).
+			WithArgs("ws-1", "ses_abc", int64(5000)).
 			WillReturnError(fmt.Errorf("connection refused"))
 
 		err := service.UpsertSessionContextUsed(context.Background(), "ws-1", "ses_abc", 5000)
