@@ -50,6 +50,12 @@ message InterruptAction {
   // (SessionSnapshot.revision). Required for SYSTEM_STUCK_INPUT, which
   // executes only when nothing touched the session since.
   optional uint64 if_revision = 3;
+  // force skips the cooperative abort: the harness process serving the
+  // session is killed at once (where the harness has a per-session
+  // process — pi; opencode serves every session from one process and
+  // answers force with its normal abort). The session's persisted
+  // transcript survives and the next send attaches a fresh process.
+  bool force = 4;
 }
 
 // InterruptReason says who asked and why — recorded on the interrupt
@@ -139,6 +145,22 @@ message InterruptResult {
   // nothing was aborted yet — that turn is aborted as soon as it goes live
   // (tsk-spatial-coach-picnics). False means the interrupt was executed.
   bool latched = 1;
+  // outcome says what an executed stop did (tsk-ember-pelican-supports):
+  // the harness aborted the turn, or the harness process did not complete
+  // the abort in time (or force was set) and was killed. Unset on a
+  // latched stop.
+  InterruptOutcome outcome = 2;
+}
+
+// InterruptOutcome is what an executed interrupt did.
+enum InterruptOutcome {
+  INTERRUPT_OUTCOME_UNSPECIFIED = 0;
+  // The harness aborted the turn (the cooperative abort completed).
+  INTERRUPT_OUTCOME_ABORTED = 1;
+  // The harness process serving the session was killed: it did not
+  // complete the abort within the escalation bound, or force was set.
+  // The transcript survives; the next send starts a fresh process.
+  INTERRUPT_OUTCOME_KILLED = 2;
 }
 
 message SwitchModelResult {
