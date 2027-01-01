@@ -9,32 +9,47 @@ who can put it there, and how to switch back.
 
 | Job class | `runs-on` | Examples |
 |---|---|---|
-| **Heavy** (self-hosted-eligible) | `${{ needs.runner.outputs.label }}` | ci.yml `test`, `test-full`, `board-generation-suite`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
-| **Heavy, hosted carve-out** | `${{ matrix.profile == 'netlag' && 'ubuntu-24.04' \|\| needs.runner.outputs.label }}` | flake-nightly `legs`: the netlag cells run `tc netem` on lo (needs CAP_NET_ADMIN, which the runner pods lack) so they stay GitHub-hosted |
-| **Pinned self-hosted** | a literal self-hosted label, gated `if: needs.runner.outputs.trusted == 'true'` | ci-runner-canary (`llmsafespaces-ci`); `lenaxia-dind-runner` lanes (shared-folder-spike, US-70 pool, dind smoke) |
+| **Heavy** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full`, `board-generation-suite`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
+| **Heavy, hosted carve-out** | `matrix.profile == 'netlag' && 'ubuntu-24.04' \|\| ` + the shared trusted expression | flake-nightly `legs`: the netlag cells run `tc netem` on lo (needs CAP_NET_ADMIN, which the runner pods lack) so they stay GitHub-hosted |
+| **Pinned self-hosted** | a literal self-hosted label, gated `if:` on the shared trusted predicate | ci-runner-canary (`llmsafespaces-ci`); `lenaxia-dind-runner` lanes (shared-folder-spike, US-70 pool, dind smoke) |
 | **Publishing** | a literal GitHub-hosted label (or a matrix of them), always | image build/push and manifest merges, release.yml (all jobs), base-image, image-build, publish-relay-binaries, docs deploy, signing, SBOM, chart, SDK publishes |
 | **Everything else** | a literal GitHub-hosted label | lint, change detection, review/AI callers, bump bots, trackers |
 
-Each workflow that has a heavy job calls the reusable runner-selection
-workflow as its `runner` job:
+There is no runner-selection job. Each heavy job decides its runner itself,
+in `runs-on`, with one shared expression:
 
 ```yaml
-jobs:
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-  test:
-    needs: [runner, changes]
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
 ```
 
-`ci-runner.yml` runs one small GitHub-hosted job that runs
-`hack/ci-trusted-actor.sh` and returns two outputs:
+and each pinned self-hosted job gates on the same predicate:
 
-- `label`: the repo variable `vars.CI_RUNNER` when the run is trusted and the
-  variable is set, and `ubuntu-24.04` (GitHub-hosted) in every other case;
-- `trusted`: `true` / `false`.
+```yaml
+    if: ${{ <trusted> }}
+```
 
-`vars.CI_RUNNER` is read in exactly one place, `ci-runner.yml`.
+`<trusted>` is the trust rule below, written as a GitHub expression with the
+allowlist inlined as `fromJSON('[...]')`. It is long, so nobody types it:
+`hack/ci-trusted-actor.sh` renders it from the allowlist and the workflows
+carry verbatim copies.
+
+- `hack/ci-trusted-actor.sh runs-on` / `if` prints the current expressions.
+- `hack/ci-trusted-actor.sh sync` rewrites every copy in `.github/workflows`
+  (the `runs-on:` lines that read `vars.CI_RUNNER`, and the `if:` lines that
+  test `github.triggering_actor`), keeping any hosted carve-out prefix.
+- `hack/ci-trusted-actor.sh check` exits non-zero if any copy has drifted.
+
+The result is `vars.CI_RUNNER` when the run is trusted and the variable is set,
+and `ubuntu-24.04` (GitHub-hosted) in every other case. An unset or empty
+variable is falsy, so it falls through to the hosted label.
+`vars.CI_RUNNER` appears only inside copies of this expression.
+
+**Why no selector job.** #2786 first did this in a reusable `ci-runner.yml`
+job (`runner / Select runner`) that every heavy job `needs:`. That job ran
+GitHub-hosted, once per workflow, so each PR still spent about six hosted
+jobs just choosing runners, against the account's cap of about 20
+concurrent hosted jobs. Every heavy job also waited behind the hosted backlog
+for it. Evaluating the rule in `runs-on` costs no job and no wait.
 
 ### Runner image
 
@@ -55,7 +70,8 @@ it in a step or add it to the Dockerfile **and** the toolset check in
 ## Trust boundary
 
 **The trusted-actor allowlist** lives in one place, the `TRUSTED_ACTORS` array in
-`hack/ci-trusted-actor.sh`:
+`hack/ci-trusted-actor.sh`. To change it, edit the array, run
+`hack/ci-trusted-actor.sh sync`, and update the pin in the test. The list:
 
 - `lenaxia` (the owner)
 - `agentic-actor-coder[bot]` (the agentic-actor bot that authors PRs)
@@ -72,6 +88,11 @@ it in a step or add it to the Dockerfile **and** the toolset check in
 | `schedule` | always trusted, because it runs default-branch code and takes no PR input |
 | anything else (`pull_request_target`, `issue_comment`, `workflow_run`, …) | never trusted |
 
+The trust boundary lives in each job's `runs-on` (and the pinned jobs' `if:`),
+so no other job's output can widen it. Logins compare case-insensitively, like
+all GitHub expression string comparisons. GitHub logins are case-insensitive
+too, so `Lenaxia` is the same account as `lenaxia`.
+
 An untrusted run is **not skipped**. Its heavy jobs run on GitHub-hosted
 `ubuntu-24.04`. The pinned self-hosted jobs are skipped instead, because they
 have no hosted equivalent.
@@ -79,10 +100,11 @@ have no hosted equivalent.
 **Guarantees that `tests/ghaworkflows/self_hosted_runners_test.go` checks on
 every workflow:**
 
-1. Every job that can land on a self-hosted runner is either a heavy job that
-   takes `runs-on` from `needs.runner.outputs.label`, or a pinned job whose `if:`
-   leads with `needs.runner.outputs.trusted == 'true' && …`. Both kinds must
-   list `runner` in `needs`. The set of heavy jobs is pinned exactly.
+1. Every job that can land on a self-hosted runner is either a heavy job whose
+   `runs-on` is exactly the shared expression, or a pinned job whose `if:` is
+   exactly the shared predicate, both as rendered by the script. The set of
+   heavy jobs is pinned exactly. No workflow has a selector job
+   (`ci-runner.yml` is gone) and nothing reads `needs.runner`.
 2. No self-hosted-eligible job is in a `pull_request_target` workflow.
 3. No publishing job can select a self-hosted runner. A job counts as
    publishing if any of these is true:
@@ -97,13 +119,16 @@ every workflow:**
    comment. First-party `./` refs are exempt. So is `lenaxia/ai-workflows@vX.Y.Z`:
    it is the owner's repo, and its propagation bot rewrites those refs to the
    new tag on every release.
-7. The allowlist and the script's decisions are pinned by a table of cases
-   (fork PRs, untrusted authors, pushers and re-runs, `pull_request_target`,
-   unset or malformed variable).
+7. The allowlist is pinned. The expression text the workflows carry is run
+   through a small GitHub-expression evaluator (`gha_expr_test.go`) against a
+   truth table: fork PRs, untrusted authors, pushers and re-runs, push to main,
+   `merge_group`, `schedule`, `pull_request_target`, and an unset or empty
+   variable. A mutation test checks that dropping any one clause of the
+   predicate turns at least one row red.
 
 **Limits of the in-repo guard.** On `pull_request` events, GitHub runs the
-PR's own copy of the workflow files and the script. Someone who can get a run
-started could edit both. So the in-repo guard mainly stops an ordinary PR
+PR's own copy of the workflow files, including the expression. Someone who can
+get a run started could edit it. So the in-repo guard mainly stops an ordinary PR
 (one that changes code but not CI) from running on the self-hosted runners.
 The hard boundary is enforced outside the repo:
 
@@ -126,8 +151,11 @@ The hard boundary is enforced outside the repo:
   or set it to `ubuntu-24.04`. The next run is back on GitHub-hosted runners.
   No code change is needed. Runs already queued on the old label finish (or
   can be cancelled) on the runners they were given.
-- A value that is not a single runner label (for example a JSON array) is
-  ignored, with a warning, and the job falls back to `ubuntu-24.04`.
+- The variable is used verbatim as one label. A value that is not a real
+  runner label (for example a JSON array, which #2786's script used to reject)
+  does not widen trust, because untrusted runs never read it. But trusted jobs
+  then wait for a runner that does not exist until the variable is fixed or
+  deleted.
 
 ## Token permissions
 

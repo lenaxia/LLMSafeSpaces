@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **CI: flake-nightly netlag cells stay on GitHub-hosted runners.** They run `tc netem` on loopback, which needs CAP_NET_ADMIN; the `llmsafespaces-ci` runner pods don't have it. `flake-nightly.yml` `legs` now uses `runs-on: ${{ matrix.profile == 'netlag' && 'ubuntu-24.04' || needs.runner.outputs.label }}`, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it.
+- **CI: flake-nightly netlag cells stay on GitHub-hosted runners.** They run `tc netem` on loopback, which needs CAP_NET_ADMIN; the `llmsafespaces-ci` runner pods don't have it. `flake-nightly.yml` `legs` now puts `matrix.profile == 'netlag' && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: netlag resolves to `ubuntu-24.04` for every row of the trust table.
 - **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
 - **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
   - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
   - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
   - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
+  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
+  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
+  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
+  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
 
 ### Fixed
 

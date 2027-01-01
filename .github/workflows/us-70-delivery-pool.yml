@@ -58,12 +58,6 @@ env:
   FAULT_COUNT: "8"
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   us70-delivery-pool:
     name: US-70 delivery pool (runsc + fault injection, SUSPEND_SECONDS=3600)
     # lenaxia-dind-runner (ops-prod #2385): repo-scoped (lenaxia/LLMSafeSpaces) PRIVILEGED runner set —
@@ -72,8 +66,7 @@ jobs:
     # this workflow's only trigger set. The 2-core GitHub-hosted runner
     # could not absorb the RESUME_SCALE=100 batch (pool runs 10-16: API
     # crash-loops, provisioner starvation — see the run-10 comment below).
-    needs: [runner]
-    if: needs.runner.outputs.trusted == 'true'
+    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
     runs-on: lenaxia-dind-runner
     # 300m: the pool runs TWO ~1h dwells (the #1087 gate in the delivery
     # suite's AC-2 and the faults suite's F4b JWT-exp sleep) — hard dwells
