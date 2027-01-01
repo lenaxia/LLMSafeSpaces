@@ -9,9 +9,8 @@ package handlers
 // SSE projection leg: the board.event frame's actor session id is
 // phrase-translated at emission (the #1817/#1821 SSE precedent — the
 // adjacent site the #1922 sweep found; the frontend does not render the
-// actor today, but the stream is user/agent-readable). Degraded shape
-// follows markDeprecatedSessionID exactly: raw passthrough +
-// session_id_deprecated flag while the session is cold.
+// actor today, but the stream is user/agent-readable). A session the
+// index does not know has its id omitted — full session ids never leave.
 //
 // Function name rides the TestIntegrationBoardSSELiveProjection prefix
 // so the existing CI step's -run filter executes it (secrets-integration
@@ -165,10 +164,9 @@ func TestIntegrationBoardSSELiveProjectionActorPhrase(t *testing.T) {
 	assert.NotContains(t, warmActor, "session_id_deprecated", "warm actor carries no deprecation flag")
 
 	coldActor := awaitFrame(coldTask.ID)
-	assert.Equal(t, coldRaw, coldActor["session_id"],
-		"the cold window passes the raw harness id through (never worse)")
-	assert.Equal(t, "true", coldActor["session_id_deprecated"],
-		"the degraded actor carries session_id_deprecated (the #1821 markDeprecatedSessionID shape)")
+	assert.NotContains(t, coldActor, "session_id",
+		"an unregistered session's id is omitted — full session ids never leave")
+	assert.NotContains(t, coldActor, "session_id_deprecated", "no deprecation flag on the wire")
 }
 
 // TestIntegrationBoardSSELiveProjectionPayloadPhrase pins the payload
@@ -320,8 +318,7 @@ func TestIntegrationBoardSSELiveProjectionPayloadPhrase(t *testing.T) {
 	assert.Nil(t, warmSnap["assignee_session_deprecated"], "warm snapshot carries no deprecation flag")
 
 	coldSnap := awaitDelete(coldTask.ID)
-	assert.Equal(t, coldRaw, coldSnap["assignee_session"],
-		"the cold window passes the raw id through the snapshot (never worse)")
-	assert.Equal(t, true, coldSnap["assignee_session_deprecated"],
-		"the degraded snapshot carries assignee_session_deprecated")
+	assert.Nil(t, coldSnap["assignee_session"],
+		"an unregistered assignee is omitted from the snapshot — full session ids never leave")
+	assert.Nil(t, coldSnap["assignee_session_deprecated"], "no deprecation flag on the wire")
 }

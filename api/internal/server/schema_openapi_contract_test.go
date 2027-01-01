@@ -97,9 +97,8 @@ var parityAllowlist = map[string]map[string]string{
 		// internals that ride the JSON row; spec-declaring them is
 		// follow-up work, tracked by their presence HERE — the gap is
 		// explicit, never silent):
-		"claim_incremented_attempts":  "engine accounting detail (the #1832 provenance flag) — pre-existing wire-only",
-		"assignee_session_deprecated": "#1948 dual-accept mirror — pre-existing wire-only",
-		"claim_persona":               "stage-persona provenance — pre-existing wire-only",
+		"claim_incremented_attempts": "engine accounting detail (the #1832 provenance flag) — pre-existing wire-only",
+		"claim_persona":              "stage-persona provenance — pre-existing wire-only",
 		// Spec-only fields, pre-existing drift (documented on BoardTask
 		// but not serialized by board.Task itself):
 		"mutated_criterion": "pre-existing spec-only (criteria-check payload shape), not this lane",
