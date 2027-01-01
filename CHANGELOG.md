@@ -27,6 +27,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The board's pressure gate refused every claim for ~5 hours and
+  nobody was told** (tsk-orient-rodeo-indicates). On 2027-01-02 a
+  workspace's disk reached 96%. The gate deferred every new claim mint
+  into it (story claims, re-claims, reviewer spawns) from 00:29 to
+  05:30 PT while two VIP stories sat in backlog with free slots. The
+  `backpressure_started` wake went only to PROJECT watches and could be
+  filtered away. The orchestrator watched its epics, so the only place
+  the gate showed was a field in a `board_list` response.
+  - `board_health` has a top-level **`pressure`** block: `active`,
+    `deferring`, `since`, `deferring_seconds`, `cpu_pct` / `memory_pct` /
+    `disk_pct`, `reasons`, `gated`, `reopen_when` and `top_consumers`.
+  - A new `pressure_notice` board event wakes the workspace's **manager
+    lane**: every session with a project OR epic `subscribe_board` edge
+    in the workspace's projects. The wake ignores the events filter, and
+    each session gets one wake per notice. It fires when the episode
+    starts (`backpressure_started`), at most every 30 min while it lasts
+    (`backpressure_continuing`, new), and when it lifts
+    (`backpressure_cleared`). The per-project transition rows stay as the
+    audit record and no longer wake anyone, so nothing is delivered twice.
+  - The notice says what to do: the reasons, the reopen threshold (agentd
+    now sends its hysteresis exit marks) and, for disk, the top 5 space
+    consumers directly under `/workspace` and `/tmp` on the workspace
+    volume. agentd measures these in the background only while disk is
+    at or above its exit mark (85%). Each measurement runs at most every
+    10 min and has an entry and time budget; a walk that hits the budget
+    is reported as partial. The engine caps the list at 5.
+  - Metrics `board_pressure_gate_deferring_seconds{workspace_id}` (how
+    long the gate has been deferring; absent while open) and
+    `board_pressure_notices_total{phase}`. New alert
+    `LLMSafeSpacesBoardPressureGateDeferring` fires after 10 minutes of
+    deferral, with a promtool scenario.
+  - New embedded doc `sprint-board-patterns/board-pressure-and-admission.md`.
+    The orchestrator charter's backpressure guidance is updated.
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

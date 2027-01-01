@@ -195,6 +195,21 @@ type BoardPressure struct {
 	Gated string `json:"gated,omitempty"`
 	// SampledAt is the latest pressure sample's receipt time.
 	SampledAt *time.Time `json:"sampled_at,omitempty"`
+	// DeferringSince is when the pressure gate began deferring claim
+	// mints continuously (the episode's start while active; the raw
+	// verdict's start inside the start dwell). Nil when the gate is open.
+	DeferringSince *time.Time `json:"deferring_since,omitempty"`
+	// ReopenWhen states the reopen threshold per deferring dimension
+	// ("disk below 85% (now 96%)") — what must become true for claim
+	// admission to reopen (2027-01-02: say what to do).
+	ReopenWhen []string `json:"reopen_when,omitempty"`
+	// TopConsumers are the top space consumers on the workspace volume
+	// (agentd-measured while disk is at/above its exit mark; bounded to
+	// PressureTopConsumersMax). TopConsumersPartial: the walk hit its
+	// budget (sizes are lower bounds); TopConsumersAt: measured when.
+	TopConsumers        []DiskConsumer `json:"top_consumers,omitempty"`
+	TopConsumersPartial bool           `json:"top_consumers_partial,omitempty"`
+	TopConsumersAt      *time.Time     `json:"top_consumers_at,omitempty"`
 }
 
 // Summary renders the one-line human form (event detail, logs).
@@ -250,6 +265,12 @@ type pressureEntry struct {
 	since    time.Time // the active episode's start (rawSince at the start)
 	reasons  []string  // the latest deferring observation's reasons
 	history  []pressureInterval
+	// activatedAt is when the current episode went ACTIVE (the started
+	// notice's moment — the continuing notices' cadence anchor);
+	// noticeRepeats is the last continuing notice's index (pressure_
+	// notice.go: one notice per repeat window, never one per sweep).
+	activatedAt   time.Time
+	noticeRepeats int
 }
 
 // pressureTracker holds the per-workspace debounced state.
@@ -319,6 +340,8 @@ func (t *pressureTracker) observe(ws string, raw bool, reasons []string, now tim
 	case !e.active && raw && now.Sub(e.rawSince) >= d.startDwell:
 		e.active = true
 		e.since = e.rawSince
+		e.activatedAt = now
+		e.noticeRepeats = 0
 		return &pressureTransition{workspaceID: ws, started: true, since: e.since, at: now, reasons: e.reasons}
 	case e.active && !raw && now.Sub(e.rawSince) >= d.clearDwell && now.Sub(e.since) >= d.minActive:
 		e.active = false
@@ -347,8 +370,22 @@ type pressureSnapshot struct {
 	active   bool
 	raw      bool
 	since    time.Time
+	rawSince time.Time
 	lastSeen time.Time
 	reasons  []string
+}
+
+// gateSince is when the pressure gate began deferring continuously:
+// the episode's start while active (the clear dwell still gates), else
+// the raw verdict's start while the guard defers inside the start dwell.
+func (p pressureSnapshot) gateSince() (time.Time, bool) {
+	switch {
+	case p.active:
+		return p.since, true
+	case p.raw:
+		return p.rawSince, true
+	}
+	return time.Time{}, false
 }
 
 func (t *pressureTracker) snapshot(ws string) pressureSnapshot {
@@ -358,7 +395,7 @@ func (t *pressureTracker) snapshot(ws string) pressureSnapshot {
 	if e == nil {
 		return pressureSnapshot{}
 	}
-	return pressureSnapshot{tracked: true, active: e.active, raw: e.raw, since: e.since,
+	return pressureSnapshot{tracked: true, active: e.active, raw: e.raw, since: e.since, rawSince: e.rawSince,
 		lastSeen: e.lastSeen, reasons: append([]string(nil), e.reasons...)}
 }
 
@@ -438,11 +475,16 @@ type PressureHub struct {
 	mu      sync.RWMutex
 	samples map[string]PressureSample
 	track   *pressureTracker
+	// gauged is the workspace label set the gate-deferring gauge
+	// currently carries (pressure_notice.go) — pruned when a workspace
+	// leaves the tracker so a stale series never outlives its episode.
+	gaugeMu sync.Mutex
+	gauged  map[string]bool
 }
 
 // NewPressureHub builds an empty hub.
 func NewPressureHub() *PressureHub {
-	return &PressureHub{samples: map[string]PressureSample{}, track: newPressureTracker()}
+	return &PressureHub{samples: map[string]PressureSample{}, track: newPressureTracker(), gauged: map[string]bool{}}
 }
 
 // WithPressureHub shares one pressure hub across Services (the API
@@ -501,6 +543,7 @@ func (s *Service) rawAdmissionDeferred(ctx context.Context, workspaceID string) 
 // log, events) when it caused one.
 func (s *Service) observePressure(ctx context.Context, workspaceID string, raw bool, reasons []string, now time.Time) {
 	tr := s.pressureState().observe(workspaceID, raw, reasons, now, s.cfg.pressureDebounce())
+	s.setGateDeferringGauge(workspaceID, now)
 	if tr == nil {
 		return
 	}
@@ -517,10 +560,13 @@ func (s *Service) SweepPressure(ctx context.Context) {
 
 func (s *Service) sweepPressureAt(ctx context.Context, now time.Time) {
 	tracker := s.pressureState()
-	for _, ws := range tracker.workspaces(now) {
+	tracked := tracker.workspaces(now)
+	for _, ws := range tracked {
 		raw, _, reasons := s.rawAdmissionDeferred(ctx, ws)
 		s.observePressure(ctx, ws, raw, reasons, now)
+		s.maybeContinuingNotice(ctx, ws, now)
 	}
+	s.pruneGateDeferringGauge(tracked)
 	backpressureActive.Set(float64(tracker.activeCount()))
 }
 
@@ -574,6 +620,14 @@ func (s *Service) BoardPressureFor(workspaceID string) *BoardPressure {
 		}
 		at := sample.At
 		out.SampledAt = &at
+		if deferred {
+			out.ReopenWhen = pressureReopenWhen(sample)
+		}
+		if len(sample.DiskTopConsumers) > 0 {
+			out.TopConsumers = clampTopConsumers(sample.DiskTopConsumers)
+			out.TopConsumersPartial = sample.DiskTopPartial
+			out.TopConsumersAt = sample.DiskTopAt
+		}
 	} else {
 		// No fresh sample: the tracker's last word (the CRD backstop's
 		// verdict, or the stale reporter's last reasons).
@@ -584,6 +638,9 @@ func (s *Service) BoardPressureFor(workspaceID string) *BoardPressure {
 	}
 	if out.Reasons == nil {
 		out.Reasons = []string{}
+	}
+	if gs, ok := snap.gateSince(); ok {
+		out.DeferringSince = &gs
 	}
 	return out
 }
@@ -619,6 +676,16 @@ func (s *Service) firePressureTransition(ctx context.Context, tr pressureTransit
 			tr.workspaceID, dur, tr.since.UTC().Format(time.RFC3339))
 	}
 	slog.WarnContext(ctx, "board: "+detail, "workspace_id", tr.workspaceID, "transition", tr.action())
+	// 2027-01-02: the manager-lane notice (pressure_notice.go) — the
+	// per-project rows below stay the audit/project-read record; the
+	// notice is what reaches the workspace's manager/orchestrator.
+	if tr.started {
+		s.emitPressureNotice(ctx, pressureNotice{workspaceID: tr.workspaceID, phase: PressureNoticeStarted,
+			since: tr.since, at: tr.at, state: state})
+	} else {
+		s.emitPressureNotice(ctx, pressureNotice{workspaceID: tr.workspaceID, phase: PressureNoticeLifted,
+			since: tr.since, at: tr.at, state: state})
+	}
 
 	if s.store == nil || s.store.pool == nil {
 		return
@@ -711,6 +778,7 @@ func healthBackpressureOf(states []*BoardPressure) *HealthBackpressure {
 // cost; the per-project reads still carry each project's state).
 func (s *Service) healthBackpressure(ctx context.Context, h *Health, query string, arg any) {
 	h.Backpressure = healthBackpressureOf(nil)
+	h.Pressure = healthPressureOf(nil, time.Now())
 	rows, err := s.q().Query(ctx, query, arg)
 	if err != nil {
 		slog.WarnContext(ctx, "board: backpressure health census failed (line rendered empty)", "error", err.Error())
@@ -725,4 +793,5 @@ func (s *Service) healthBackpressure(ctx context.Context, h *Health, query strin
 	}
 	rows.Close()
 	h.Backpressure = healthBackpressureOf(states)
+	h.Pressure = healthPressureOf(states, time.Now())
 }

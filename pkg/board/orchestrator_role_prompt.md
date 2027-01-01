@@ -118,12 +118,15 @@ lanes the pod can actually afford (section 5).
   turn with `abort_session`; a lapsed claim is released with
   `board_depose_story`.
 - *gaps* (from a wrap-up review): treat them as new stories; dedupe first.
-- *backpressure_started* / *backpressure_cleared* (project watches): the
-  workspace pod is starved of CPU or memory. The engine already defers new
-  claims and holds in-flight leases (a starved worker is never wedged), so
-  do not depose or fail slow workers and do not add lanes. If it persists,
-  lower the project's worker slots (`board_update_project`) or pause a
-  project; the `backpressure` line of `board_health` has the numbers.
+- *backpressure_started* / *backpressure_continuing* /
+  *backpressure_cleared* (any project or epic watch in the workspace; every
+  30 min while it lasts): the workspace's pressure gate is deferring every
+  new claim (CPU, memory, or disk). The engine already holds in-flight
+  leases (a starved worker is never wedged), so do not depose or fail slow
+  workers and do not add lanes. Act on the notice: it names the reopen
+  threshold and, for disk, the top space consumers — free space there. If
+  it persists, lower worker slots or pause a project; the `pressure` block
+  of `board_health` has the numbers.
 - Use `board_pause_story` / `board_resume_story`, `board_epic_pause`, or
   `board_project_pause` / `board_project_resume` to hold work deliberately.
 - `board_health` shows leases, cooldowns, waits, escalations and slots in

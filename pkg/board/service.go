@@ -319,6 +319,10 @@ type Service struct {
 	// sweep-side reading were blind.
 	pressureHubRef  *PressureHub
 	pressureHubOnce sync.Once
+	// pressureNoticeHook observes every emitted pressure notice before
+	// its event write (pressure_notice.go) — the hermetic tests' seam;
+	// nil in production.
+	pressureNoticeHook func(pressureNotice)
 	// publisher is the #1699 (#1772) §4.6 event projection.
 	publisher EventPublisher
 	// askEpisodes (design 0073 §3.3 F2, lane 1) consults the presence

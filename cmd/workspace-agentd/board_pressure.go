@@ -157,14 +157,34 @@ func sampleBoardPressureFrom(st *boardPressureState, th boardPressureThresholds,
 		st.disk = hysteresis(st.disk, diskRate, th.diskEnter, th.diskExit)
 	}
 
+	now := time.Now()
 	sample := map[string]any{
-		"at":        time.Now().UTC().Format(time.RFC3339Nano),
+		"at":        now.UTC().Format(time.RFC3339Nano),
 		"cpu":       st.cpu,
 		"memory":    st.mem,
 		"disk":      st.disk,
 		"cpu_rate":  round3(cpuRate),
 		"mem_rate":  round3(memRate),
 		"disk_rate": round3(diskRate),
+		// 2027-01-02: the hysteresis exit marks ride the sample so the
+		// engine's pressure notice states the reopen threshold.
+		"cpu_reopen_below":  th.cpuExit,
+		"mem_reopen_below":  th.memExit,
+		"disk_reopen_below": th.diskExit,
+	}
+	// 2027-01-02: the top space consumers on the workspace volume —
+	// measured in the background only while disk is at/above its exit
+	// mark (disk_consumers.go); the latest finished walk rides the
+	// sample.
+	if diskOK {
+		boardDiskConsumers.refreshIfDue(diskRate, th.diskExit, now)
+		if r := boardDiskConsumers.snapshot(now); len(r.top) > 0 && (st.disk || diskRate >= th.diskExit) {
+			sample["disk_top_consumers"] = r.top
+			sample["disk_top_at"] = r.at.Format(time.RFC3339Nano)
+			if r.partial {
+				sample["disk_top_partial"] = true
+			}
+		}
 	}
 	if mr.Source != "" {
 		sample["mem_source"] = mr.Source

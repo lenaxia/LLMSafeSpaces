@@ -905,6 +905,36 @@ tests:
         alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
         exp_alerts: []
 
+  # ── BoardPressureGateDeferring (2027-01-02, cluster thread 149) ─────
+  # The gauge is the gate's deferral age: +60 s per minute. Under 10m it
+  # is quiet; past 10m it fires per workspace (max across replicas);
+  # the lift deletes the series and the alert resolves.
+  - interval: 1m
+    input_series:
+      - series: 'board_pressure_gate_deferring_seconds{job="test-release-llmsafespaces-api",instance="a",workspace_id="091fa3f6"}'
+        values: '0+60x15 _x10'
+      - series: 'board_pressure_gate_deferring_seconds{job="test-release-llmsafespaces-api",instance="b",workspace_id="091fa3f6"}'
+        values: '0+30x15 _x10'
+      - series: 'board_pressure_gate_deferring_seconds{job="test-release-llmsafespaces-api",instance="a",workspace_id="ws-brief"}'
+        values: '0+60x5 _x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LLMSafeSpacesBoardPressureGateDeferring
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LLMSafeSpacesBoardPressureGateDeferring
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: board
+              workspace_id: "091fa3f6"
+            exp_annotations:
+              summary: "Board pressure gate deferring claim mints for more than 10 minutes"
+              description: "The board's pressure gate for workspace 091fa3f6 has refused every new claim mint (story claims, re-claims, reviewer spawns) for 12m 0s. board_health's pressure block names the resource, the reopen threshold and the top space consumers; the workspace's manager lane received a board notice (repeated every 30m). Relieve the named resource; admission reopens by itself below the threshold."
+      - eval_time: 24m
+        alertname: LLMSafeSpacesBoardPressureGateDeferring
+        exp_alerts: []
+
   # The 74/75 signature: reap_deferred_probe +55 per pass, reaped never
   # incremented (no series at all — the `or vector(0)` arm) → fires once
   # `for: 1h` has held.

@@ -297,6 +297,9 @@ func (s *Service) inFlightUnder(ctx context.Context, predicate, id string) []inF
 // surface the informational note.
 func (s *Service) ReportResourcePressure(ctx context.Context, workspaceID string, sample PressureSample) error {
 	sample.At = time.Now().UTC()
+	// Pod-reported and unbounded on the wire: clamp the top-consumers
+	// list before it rides any surface (pressure_notice.go).
+	sample.DiskTopConsumers = clampTopConsumers(sample.DiskTopConsumers)
 	if sample.MemSourceUnavailable {
 		pressureMemoryBlindSamples.Inc()
 	}

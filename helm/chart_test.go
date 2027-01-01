@@ -2647,6 +2647,10 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// scenarios in tests/alerts_promtool_test.yaml.
 		"LLMSafeSpacesSessionReconcileDeferredOverdue",
 		"LLMSafeSpacesSessionReconcileDeferredReapedFlat",
+		// 2027-01-02 (cluster thread 149): the board pressure gate
+		// deferring claim mints past 10 minutes (promtool scenario in
+		// tests/alerts_promtool_test.yaml).
+		"LLMSafeSpacesBoardPressureGateDeferring",
 		// #2141: the aged-arg poison-posture alert — the drift
 		// detector's standing guard (expr/shape pinned by
 		// TestAgedArgRecentToolCalls_DriftAlertRenders in

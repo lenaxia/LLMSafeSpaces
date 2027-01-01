@@ -3,12 +3,17 @@
 
 package app
 
-// board_backpressure_wake_test.go — the 2026-12-27 backpressure
-// delivery pins: the engine's debounced backpressure_started /
-// backpressure_cleared rows (item_kind project) reach the PROJECT's
-// subscribe_board watchers as wakes carrying the numbers, stay LOCAL
-// (no epic/story storm), honor the events filter (an advisory, not an
-// exception), and a non-project row is acked unread.
+// board_backpressure_wake_test.go — the pressure gate's delivery pins.
+//
+// 2026-12-27 shipped the debounced backpressure_started / _cleared rows
+// (one per project) as project-LOCAL, filterable wakes. 2027-01-02
+// (cluster thread 149): a 96% disk gate refused every claim mint for ~5h
+// and the orchestrator — watching its EPICS — was never told. The wake
+// now rides ONE pressure_notice row per (workspace, episode, phase) to
+// the workspace's MANAGER LANE: every project AND epic edge in the
+// workspace's projects, filter-immune, one wake per subscriber. Story
+// edges and other workspaces' edges are not stormed; the per-project
+// transition rows are acked unread (never a double wake).
 
 import (
 	"encoding/json"
@@ -22,18 +27,22 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
-func backpressureEvent(id, action string) board.Event {
-	detail := "backpressure started on workspace ws-1 (since 2026-12-27T07:30:00Z): backpressure: cpu 100%, memory 99%; memory guard: available 187.8 MiB below the spawn-admission floor 2.4 GiB (limit 16.0 GiB) — " + board.PressureGated
-	if action == board.ActionBackpressureCleared {
-		detail = "backpressure cleared on workspace ws-1 after 42m0s (since 2026-12-27T07:30:00Z) — claim admission reopened; lease aging resumed"
+func pressureNoticeEvent(id, phase string) board.Event {
+	detail := "BOARD PRESSURE GATE DEFERRING on workspace ws-1 since 2027-01-02T08:29:00Z: backpressure: disk 96%. Gated: " +
+		board.PressureGated + ". Reopens when: disk below 85% (now 96%). Top space consumers on the workspace volume: /workspace/wt-a 21.0 GiB, /tmp/build 4.0 GiB."
+	switch phase {
+	case board.PressureNoticeContinuing:
+		detail = "BOARD PRESSURE GATE STILL DEFERRING on workspace ws-1 for 30m0s (since 2027-01-02T08:29:00Z): backpressure: disk 96%. Top space consumers on the workspace volume: /workspace/wt-a 21.0 GiB."
+	case board.PressureNoticeLifted:
+		detail = "BOARD PRESSURE GATE LIFTED on workspace ws-1 after 5h1m0s (deferring since 2027-01-02T08:29:00Z) — claim admission reopened; ready stories are claimed on the next drive."
 	}
-	payload := `{"workspace_id":"ws-1","detail":` + quoteJSON(detail) + `}`
+	payload := `{"workspace_id":"ws-1","phase":"` + phase + `","detail":` + quoteJSON(detail) + `}`
 	return board.Event{
 		ID: id, ProjectID: "prj-1", ItemKind: "project", ItemID: "prj-1",
-		Action:    action,
+		Action:    board.ActionPressureNotice,
 		Actor:     []byte(`{"kind":"system","surface":"engine"}`),
 		Payload:   []byte(payload),
-		CreatedAt: time.Date(2026, 12, 27, 7, 31, 0, 0, time.UTC),
+		CreatedAt: time.Date(2027, 1, 2, 8, 30, 0, 0, time.UTC),
 	}
 }
 
@@ -42,83 +51,120 @@ func quoteJSON(s string) string {
 	return string(b)
 }
 
-func TestBoardBackpressureWake_StartedAndClearedReachProjectWatchers(t *testing.T) {
+// The incident's exact shape: the orchestrator watches only its EPIC
+// (with a narrowing filter) — it still receives started, continuing,
+// and the lift; the project watcher too; each exactly once.
+func TestBoardPressureNotice_ReachesEpicOnlyManager(t *testing.T) {
 	h := newMatcherHarness(t)
-	h.db.addEdge("project", "prj-1", "ses-orch", nil)
-	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
-	h.db.epicProject["epc-1"] = "prj-1"
-	h.db.shorts["project:prj-1"] = "prj-amber-falcon-glides"
+	h.db.addEdge("epic", "epc-1", "ses-orch", []string{board.SubEventCompleted}) // done-only epic watch
+	h.db.setEpicProject("epc-1", "prj-1")
+	h.db.addEdge("project", "prj-1", "ses-proj", nil)
+	h.db.addEdge("task", "tsk-1", "ses-story", nil) // a story watch is not the manager lane
+	h.db.setTaskProject("tsk-1", "prj-1")
+	// Another workspace's manager is not told.
+	h.db.scopes["prj-2"] = boardBusScope{owner: "user-1", workspaceID: "ws-2"}
+	h.db.addEdge("project", "prj-2", "ses-other", nil)
+	h.db.setShort("project", "prj-1", "prj-amber-falcon-glides")
 
-	h.pub(backpressureEvent("bp-start-1", board.ActionBackpressureStarted))
-	recs := h.requireRecordsFor(t, "bp-start-1", 1, "the project watcher gets exactly one started wake")
-	rec := recs[0]
-	assert.Equal(t, board.SubEventBackpressureStarted, rec.Event)
-	assert.Equal(t, "ses-orch", rec.Subscriber, "local to the project's own watchers — the epic watcher is not stormed")
-	assert.Equal(t, "project", rec.EntityKind)
-	assert.Equal(t, "prj-amber-falcon-glides", rec.EntityShortID)
-	assert.Contains(t, rec.Detail, "cpu 100%, memory 99%", "the numbers ride the wake")
-	assert.Contains(t, rec.Detail, "deferred", "what is gated rides the wake")
+	h.pub(pressureNoticeEvent("pn-start", board.PressureNoticeStarted))
+	recs := h.requireRecordsFor(t, "pn-start", 2, "the epic watcher AND the project watcher")
+	subs := map[string]bool{}
+	for _, r := range recs {
+		subs[r.Subscriber] = true
+		assert.Equal(t, board.SubEventBackpressureStarted, r.Event)
+		assert.Equal(t, "prj-amber-falcon-glides", r.EntityShortID)
+		assert.Contains(t, r.Detail, "disk 96%", "the numbers ride the wake")
+		assert.Contains(t, r.Detail, "Reopens when: disk below 85%", "the reopen threshold rides the wake")
+		assert.Contains(t, r.Detail, "/workspace/wt-a 21.0 GiB", "the top consumers ride the wake")
+		assert.Contains(t, r.Detail, "deferred", "what is gated rides the wake")
+	}
+	assert.True(t, subs["ses-orch"], "filter-immune: a done-only epic watch still hears the gate")
+	assert.True(t, subs["ses-proj"])
 
-	h.pub(backpressureEvent("bp-clear-1", board.ActionBackpressureCleared))
-	recs = h.requireRecordsFor(t, "bp-clear-1", 1, "the clear is announced too")
+	h.pub(pressureNoticeEvent("pn-cont-1", board.PressureNoticeContinuing))
+	recs = h.requireRecordsFor(t, "pn-cont-1", 2, "the repeat reaches the same lane")
+	assert.Equal(t, board.SubEventBackpressureContinuing, recs[0].Event)
+
+	h.pub(pressureNoticeEvent("pn-lift", board.PressureNoticeLifted))
+	recs = h.requireRecordsFor(t, "pn-lift", 2, "the lift is announced too")
 	assert.Equal(t, board.SubEventBackpressureCleared, recs[0].Event)
 	assert.Contains(t, recs[0].Detail, "admission reopened")
 
-	// Delivered: the subscriber's body names the event.
+	// A redelivery of the same event id mints nothing new.
+	h.pub(pressureNoticeEvent("pn-start", board.PressureNoticeStarted))
 	h.pass(t)
-	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-orch") == 2 }, 3*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-orch") == 3 }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, 3, h.sender.inboxCount("ses-orch"), "exactly started + continuing + lifted")
 	h.sender.mu.Lock()
 	inbox := append([]string(nil), h.sender.inbox["ses-orch"]...)
 	h.sender.mu.Unlock()
-	// Delivery order across two wakes is not part of the contract (the
-	// pass may deliver either first) — assert each is present.
-	var sawStarted, sawCleared bool
+	var sawStarted, sawContinuing, sawCleared bool
 	for _, body := range inbox {
 		sawStarted = sawStarted || strings.Contains(body, "BOARD WAKE: project prj-amber-falcon-glides backpressure_started (by system).")
+		sawContinuing = sawContinuing || strings.Contains(body, "BOARD WAKE: project prj-amber-falcon-glides backpressure_continuing (by system).")
 		sawCleared = sawCleared || strings.Contains(body, "BOARD WAKE: project prj-amber-falcon-glides backpressure_cleared (by system).")
 	}
-	assert.True(t, sawStarted, "the started wake body names the event: %q", inbox)
-	assert.True(t, sawCleared, "the cleared wake body names the event: %q", inbox)
-	assert.Zero(t, h.sender.inboxCount("ses-epic"))
+	assert.True(t, sawStarted, "%q", inbox)
+	assert.True(t, sawContinuing, "%q", inbox)
+	assert.True(t, sawCleared, "%q", inbox)
+	assert.Zero(t, h.sender.inboxCount("ses-story"), "story edges are not stormed")
+	assert.Zero(t, h.sender.inboxCount("ses-other"), "another workspace's manager is not told")
 }
 
-// An advisory, not an exception: a done-only project watch narrows it
-// away; a watch naming it receives it.
-func TestBoardBackpressureWake_FilterApplies(t *testing.T) {
+// A session holding BOTH a project edge and an epic edge in the
+// workspace receives ONE wake per notice.
+func TestBoardPressureNotice_OneWakePerSubscriber(t *testing.T) {
 	h := newMatcherHarness(t)
-	h.db.addEdge("project", "prj-1", "ses-done-only", []string{board.SubEventCompleted})
-	h.db.addEdge("project", "prj-1", "ses-bp", []string{board.SubEventBackpressureStarted})
-
-	h.pub(backpressureEvent("bp-start-2", board.ActionBackpressureStarted))
-	recs := h.requireRecordsFor(t, "bp-start-2", 1, "only the watch that names it")
-	assert.Equal(t, "ses-bp", recs[0].Subscriber)
-
-	h.pub(backpressureEvent("bp-clear-2", board.ActionBackpressureCleared))
-	h.pass(t)
-	time.Sleep(50 * time.Millisecond)
-	assert.Empty(t, h.recordsFor(t, "bp-clear-2"), "neither edge named backpressure_cleared")
+	h.db.addEdge("project", "prj-1", "ses-orch", nil)
+	h.db.addEdge("epic", "epc-1", "ses-orch", nil)
+	h.db.addEdge("epic", "epc-2", "ses-orch", nil)
+	h.db.setEpicProject("epc-1", "prj-1")
+	h.db.setEpicProject("epc-2", "prj-1")
+	h.pub(pressureNoticeEvent("pn-dedup", board.PressureNoticeStarted))
+	recs := h.requireRecordsFor(t, "pn-dedup", 1, "one wake per subscriber")
+	assert.Equal(t, "ses-orch", recs[0].Subscriber)
 }
 
-func TestBoardBackpressureWake_NonProjectAckedUnread(t *testing.T) {
+// The per-project transition rows stay the audit record — acked unread,
+// never a double wake next to the notice.
+func TestBoardPressureNotice_TransitionRowsAckedUnread(t *testing.T) {
 	h := newMatcherHarness(t)
-	evt := backpressureEvent("bp-task", board.ActionBackpressureStarted)
-	evt.ItemKind = "task"
-	evt.ItemID = "task-1"
-	h.pub(evt)
+	h.db.addEdge("project", "prj-1", "ses-orch", nil)
+	for _, action := range []string{board.ActionBackpressureStarted, board.ActionBackpressureCleared} {
+		h.pub(board.Event{ID: "bp-" + action, ProjectID: "prj-1", ItemKind: "project", ItemID: "prj-1",
+			Action: action, Actor: []byte(`{"kind":"system"}`), Payload: []byte(`{"workspace_id":"ws-1"}`)})
+	}
 	h.pass(t)
-	h.requireRecordCount(t, 0, "a non-project backpressure row never wakes")
+	h.requireRecordCount(t, 0, "the transition rows never wake")
 	assert.Equal(t, 0, h.db.consults, "acked unread — zero matcher cost")
 }
 
-// The admission vocabulary: project watches may name both events; a
-// story or epic watch refuses them loudly (they never reach those
-// edges).
+func TestBoardPressureNotice_NonProjectOrUnknownPhaseAckedUnread(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("project", "prj-1", "ses-orch", nil)
+	evt := pressureNoticeEvent("pn-task", board.PressureNoticeStarted)
+	evt.ItemKind = "task"
+	h.pub(evt)
+	h.pub(pressureNoticeEvent("pn-bogus", "bogus"))
+	h.pass(t)
+	h.requireRecordCount(t, 0, "a non-project or unknown-phase notice never wakes")
+	h.db.mu.Lock()
+	defer h.db.mu.Unlock()
+	assert.Equal(t, 0, h.db.laneConsults)
+}
+
+// The admission vocabulary: project AND epic watches may name the
+// three wakes (they arrive filter-immune regardless); a story watch
+// refuses them loudly.
 func TestBoardBackpressureWake_AdmissionVocabulary(t *testing.T) {
-	proj := board.SubscriptionEventVocabulary(board.SubEntityProject)
-	assert.Contains(t, proj, board.SubEventBackpressureStarted)
-	assert.Contains(t, proj, board.SubEventBackpressureCleared)
+	for _, kind := range []string{board.SubEntityProject, board.SubEntityEpic} {
+		v := board.SubscriptionEventVocabulary(kind)
+		assert.Contains(t, v, board.SubEventBackpressureStarted, kind)
+		assert.Contains(t, v, board.SubEventBackpressureContinuing, kind)
+		assert.Contains(t, v, board.SubEventBackpressureCleared, kind)
+	}
 	assert.NotContains(t, board.SubscriptionEventVocabulary(board.SubEntityTask), board.SubEventBackpressureStarted)
-	assert.NotContains(t, board.SubscriptionEventVocabulary(board.SubEntityEpic), board.SubEventBackpressureStarted)
-	assert.False(t, board.SubscriptionExceptionEvent(board.SubEventBackpressureStarted), "advisory, not an exception")
-	assert.False(t, board.SubscriptionTerminalEvent(board.SubEventBackpressureCleared), "the edge survives the clear")
+	assert.True(t, board.SubscriptionBackpressureEvent(board.SubEventBackpressureContinuing))
+	assert.False(t, board.SubscriptionTerminalEvent(board.SubEventBackpressureCleared), "the edge survives the lift")
 }
