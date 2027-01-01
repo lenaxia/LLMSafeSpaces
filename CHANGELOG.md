@@ -57,6 +57,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **MCP server names: one lowercase charset, enforced at the API** (#2759,
+  `tsk-crystal-bloom-refrains`). A server named with uppercase letters (such
+  as `LiteLLM`) used to pass the API and the DB, then agentd skipped it, and
+  the skip was logged only in the pod's init container. Now:
+  - create and update reject such names with a 400. The rule is
+    `validation.ValidateSecretName`: lowercase a-z, 0-9, dots, underscores
+    and hyphens, no leading dot or hyphen, at most 63 characters;
+  - migration 000077 lowercases existing mixed-case names unless the result
+    collides with another name in the same scope. A colliding row is left
+    unchanged and reported in the migration output. The DB CHECK is
+    tightened to the same rule;
+  - a server whose name still fails the rule is skipped when the batch is
+    built, with an `mcp_name_invalid` audit row.
+
+
 - **A workspace lost all presence for ~2 minutes after an agentd restart**
   (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
   re-derivation published a `suspended_ask` row with no `turnStartedAt`

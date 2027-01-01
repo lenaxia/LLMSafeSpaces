@@ -8,21 +8,6 @@ import (
 	"testing"
 )
 
-func TestValidMCPServerName(t *testing.T) {
-	valid := []string{"a", "github-tools", "wiki_server", "server-1", "ABC123", "x" + repeat("_", 61) + "y"}
-	for _, n := range valid {
-		if !ValidMCPServerName(n) {
-			t.Errorf("expected %q to be valid", n)
-		}
-	}
-	invalid := []string{"", "-leading", "has space", "dot.dot", "ünïcödé", repeat("a", 65)}
-	for _, n := range invalid {
-		if ValidMCPServerName(n) {
-			t.Errorf("expected %q to be invalid", n)
-		}
-	}
-}
-
 func TestValidMCPServerTransport(t *testing.T) {
 	for _, tr := range []string{MCPServerTransportHTTP, MCPServerTransportSSE, MCPServerTransportStdio} {
 		if !ValidMCPServerTransport(tr) {
@@ -123,12 +108,4 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
-}
-
-func repeat(s string, n int) string {
-	out := ""
-	for i := 0; i < n; i++ {
-		out += s
-	}
-	return out
 }

@@ -493,6 +493,58 @@ func TestOrgUpdate_KillSwitchFailClosed(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
+// --- #2759: one MCP server name charset (validation.ValidateSecretName) ---
+
+func TestValidateMCPServerName_LowercaseOnlyCharset(t *testing.T) {
+	for _, n := range []string{"a", "litellm", "github-tools", "wiki_server", "server-1", "my.server", "_x", "x" + strings.Repeat("_", 61) + "y"} {
+		assert.NoError(t, validateMCPServerName(n), "%q must be accepted", n)
+	}
+	for _, n := range []string{"", "LiteLLM", "ABC123", "-leading", ".leading", "has space", "ünïcödé", strings.Repeat("a", 64)} {
+		err := validateMCPServerName(n)
+		if assert.Error(t, err, "%q must be rejected", n) {
+			assert.Contains(t, err.Error(), "invalid name")
+			assert.Contains(t, err.Error(), "lowercase a-z, 0-9, dots, underscores, hyphens", "the 400 names the allowed charset")
+		}
+	}
+}
+
+func TestAdminCreate_UppercaseNameRejected400(t *testing.T) {
+	store := &stubMCPStore{}
+	h := NewAdminMCPServersHandler(store, &stubEncryptor{})
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("userID", "admin-1")
+	c.Request = httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"LiteLLM","transport":"http","url":"https://wiki.example.com/mcp"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	h.AdminCreate(c)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "lowercase a-z")
+	assert.Nil(t, store.created, "a rejected name writes no row")
+}
+
+func TestOrgUpdate_UppercaseNameRejected400(t *testing.T) {
+	store := &stubMCPStore{
+		servers: []*secrets.MCPServerRow{
+			{ID: "srv-1", OwnerType: "org", OwnerID: "org-1", Name: "wiki", Transport: "http", Enabled: true},
+		},
+	}
+	h := NewOrgMCPServersHandler(store, &stubEncryptor{}, &stubMcpOrgChecker{})
+	h.SetSettings(&stubSettings{allowOrgAdmin: true})
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: "org-1"}, {Key: "serverId", Value: "srv-1"}}
+	c.Request = httptest.NewRequest("PUT", "/", strings.NewReader(`{"name":"LiteLLM"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	h.OrgUpdate(c)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "lowercase a-z")
+	assert.Equal(t, "wiki", store.servers[0].Name, "a rejected rename leaves the row untouched")
+}
+
 func TestValidateMCPServerUpdate_SSRFReject(t *testing.T) {
 	ssrfURL := "http://169.254.169.254/latest/meta-data/"
 	req := &types.UpdateMCPServerRequest{URL: &ssrfURL}
