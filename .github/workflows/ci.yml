@@ -16,8 +16,8 @@ on:
   # Merge queue (docs/ci/required-checks.md): the queue tests each PR once
   # against main plus the PRs ahead of it. A merge_group run is a PR-like
   # verification run: it never publishes images (every publish step gates
-  # on event_name being neither pull_request nor merge_group), and the
-  # docs-only fast path applies to it as it does to a PR.
+  # on event_name being neither pull_request nor merge_group), and it runs
+  # the full set (the path filters apply to pull_request only).
   merge_group:
     types: [checks_requested]
   # Manual trigger so a branch can produce a registry-pushed image set

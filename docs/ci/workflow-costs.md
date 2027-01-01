@@ -199,6 +199,7 @@ Jobs that run downstream of a gate and inherit it: `coverage-delta`
 
 | Job | Median | Before: on a PR | After: on a PR | Real inputs |
 |---|---|---|---|---|
+| Select runner (`runner`, from #2786) | 0.2m | always | always | the actor and `vars.CI_RUNNER` |
 | Detect changed inputs (`changes`) | 0.2m | always | always | the diff |
 | Lint | 6.0m | always | always | the whole tree: repolint (worklog and migration numbering, ledgers), gofmt/goimports, golangci-lint, helm render, OpenAPI validation (moved here from `test`) |
 | Test (-short, with coverage) (`test`) | 22.6m | non-docs | **never** (main, merge groups, dispatch) | all Go code, the docs Go tests read |
@@ -281,21 +282,24 @@ is pinned by `secrets_integration_paths_test.go`. It ran on 3 of the last
 and it includes #2770's five `Required:` aggregators (about 0.2m each)
 and the TLA `changes` job. Counts are jobs that get a runner. Minutes are
 job-minutes from the medians above, with `test-full` estimated at 24m
-once it carries coverage.
+once it carries coverage. The CI columns include #2786's `runner` job on
+both sides (it is on main now). The "All PR workflows" columns do not:
+each workflow that calls `ci-runner.yml` adds one 0.2m `runner` job
+whenever it triggers, on both sides, so the differences stand.
 
 | PR shape | CI jobs | CI job-min | All PR workflows: jobs | All: job-min |
 |---|---|---|---|---|
-| Docs only | 3 → 4 | 6.4 → 6.6 | 9 → 13 | 17.1 → 17.3 |
-| Go tests only | 31 → 9 | 141.6 → 55.7 | 38 → 20 | 164.0 → 78.8 |
-| Frontend only | 31 → 11 | 141.6 → 68.1 | 38 → 21 | 154.1 → 80.6 |
-| Go code (api + pkg) | 31 → 19 | 141.6 → 87.2 | 39 → 31 | 186.3 → 132.6 |
-| Go code (controller) | 31 → 17 | 141.6 → 77.3 | 40 → 30 | 194.2 → 130.6 |
-| Dockerfile / runtime | 31 → 25 | 141.6 → 91.4 | 38 → 36 | 171.6 → 121.7 |
-| TLA spec only | 31 → 9 | 141.6 → 55.7 | 38 → 19 | 163.7 → 77.8 |
-| **Mean of the last 60 merged PRs** | **30.1 → 15.8** | **137.1 → 77.8** | **38.5 → 28.1** | **181.0 → 119.1** |
+| Docs only | 4 → 5 | 6.6 → 6.8 | 9 → 13 | 17.1 → 17.3 |
+| Go tests only | 32 → 10 | 141.8 → 55.9 | 38 → 20 | 164.0 → 78.8 |
+| Frontend only | 32 → 12 | 141.8 → 68.3 | 38 → 21 | 154.1 → 80.6 |
+| Go code (api + pkg) | 32 → 20 | 141.8 → 87.4 | 39 → 31 | 186.3 → 132.6 |
+| Go code (controller) | 32 → 18 | 141.8 → 77.5 | 40 → 30 | 194.2 → 130.6 |
+| Dockerfile / runtime | 32 → 26 | 141.8 → 91.6 | 38 → 36 | 171.6 → 121.7 |
+| TLA spec only | 32 → 10 | 141.8 → 55.9 | 38 → 19 | 163.7 → 77.8 |
+| **Mean of the last 60 merged PRs** | **31.1 → 16.8** | **137.3 → 78.0** | **38.5 → 28.1** | **181.0 → 119.1** |
 
 For the last 60 merged PRs, the same simulation on their real file lists
-cuts CI's running jobs per PR by about half (30.1 → 15.8) and total PR
+cuts CI's running jobs per PR by about half (31.1 → 16.8) and total PR
 job-minutes by a third (181 → 119). At about 20 concurrent jobs, CI fits
 roughly one PR at a time today and about two after.
 

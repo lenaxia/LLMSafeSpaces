@@ -1,12 +1,18 @@
 # NNNN — per-PR CI cost: path filters, one Go suite, single-arch PR builds
 
+**Date:** 2027-01-01
+**Session:** Branch `ci/path-filtered-ci` (PR #2784)
+**Status:** Complete (awaiting CI)
+
+## Objective
+
 Story `tsk-basic-okra-rockets`. This is the owner's "too many PRs backing
 up" concern (2026-12-31). One CI run on a code PR was 31 running jobs (39
 check entries), and the account runs about 20 jobs at once, so CI got
 through about one PR at a time. This change is stacked on #2770 (the
 `Required: <workflow>` aggregators).
 
-## Changes
+## Work Completed
 
 - **`docs/ci/workflow-costs.md`** inventories every workflow that
   triggers on `pull_request`: jobs, median durations, hit rates, the real
@@ -46,9 +52,41 @@ through about one PR at a time. This change is stacked on #2770 (the
   - no inherited skips;
   - the doc's filter list and gated-jobs table equal the workflows.
 
+## Key Decisions
+
+- **Job-level gates, not workflow-level `paths`,** on every required
+  workflow, so each `Required: <workflow>` aggregator reports on every PR.
+- **Coverage on PRs comes from the race suite** (`-race -coverprofile`),
+  so `Coverage delta` keeps working on PRs without a second Go suite.
+- **The TLA lane's per-PR path filter moved into `.github/ci-filters.txt`**
+  (`tla spec/tla/**`). `spec/tla/lane_script_test.go`'s
+  `TestLane_EntryPointsAgree` pinned the old workflow-level
+  `'spec/tla/**'` string; it now pins the `tla` gate in the workflow and
+  the filter line in `ci-filters.txt`.
+
 ## Effect (last 60 merged PRs, simulated on their real file lists)
 
-CI: 30.1 → 15.8 running jobs and 137 → 78 job-minutes per PR. All PR
+CI: 31.1 → 16.8 running jobs and 137 → 78 job-minutes per PR (counting
+#2786's `runner` job on both sides). All PR
 workflows: 38.5 → 28.1 jobs and 181 → 119 job-minutes. A docs-only PR
 goes 9 → 13 jobs, because of #2770's five aggregators and the TLA
 `changes` job.
+
+## Tests Run
+
+- `go test ./tests/ghaworkflows/ ./spec/tla/ ./scripts/ ./local/`
+  green after merging main (#2788).
+- CI on PR #2784 (the `Test (full suite, race detector)` leg caught the
+  stale TLA pin above; fixed in this change).
+
+## Files Modified
+
+- `.github/ci-filters.txt`, `hack/ci-filters.sh`, `hack/ci-required-gate.sh`
+- `.github/workflows/`: `ci.yml`, `e2e-pr.yml`, `pi-e2e.yml`,
+  `posture-gate.yml`, `secrets-integration.yml`, `security-scan.yml`,
+  `tla-model-checking.yml`, `workspace-lifecycle-integration.yml`
+- `docs/ci/workflow-costs.md`, `docs/ci/required-checks.md`,
+  `docs/ci/merge-queue-ruleset.json`
+- `tests/ghaworkflows/ci_filters_test.go`, `required_checks_test.go`,
+  `self_hosted_runners_test.go`; `local/posture_gate_workflow_test.go`;
+  `scripts/pin_bump_gate_test.go`; `spec/tla/lane_script_test.go`
