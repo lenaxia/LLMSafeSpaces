@@ -54,12 +54,6 @@ permissions:
   contents: read
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   # The path gate (hack/ci-paths-changed.sh). push/schedule/dispatch
   # bypass it in the tlc `if:`; the lane skips only on an explicit
   # "false", and a detection failure fails this job (visible, retryable).
@@ -85,8 +79,8 @@ jobs:
 
   tlc:
     name: TLC — all MC_*.cfg models
-    needs: [runner, changes]
-    runs-on: ${{ needs.runner.outputs.label }}
+    needs: [changes]
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.run != 'false'
     # The job budget covers the largest per-config TLC budget
     # (spec/tla/timeouts.tsv: MC_SprintBoard 1800 s) plus the rest of the lane
@@ -128,7 +122,7 @@ jobs:
   required:
     name: "Required: TLA model checking"
     if: always()
-    needs: [runner, changes, tlc]
+    needs: [changes, tlc]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
