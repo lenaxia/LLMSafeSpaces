@@ -118,7 +118,7 @@ type TriggerRow struct {
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	// DisabledReason says why the PLATFORM disabled the trigger
-	// (migration 000078): one of the DisabledReason* constants. "" when
+	// (migration 000079): one of the DisabledReason* constants. "" when
 	// enabled or owner-disabled; re-enabling clears it.
 	DisabledReason string
 }

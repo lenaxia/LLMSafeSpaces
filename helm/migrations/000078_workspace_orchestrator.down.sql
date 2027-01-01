@@ -1,4 +1,4 @@
--- Reverse of 000077: drop the workspace orchestrator pointer.
+-- Reverse of 000078: drop the workspace orchestrator pointer.
 ALTER TABLE public.workspaces
     DROP COLUMN IF EXISTS orchestrator_changed_at,
     DROP COLUMN IF EXISTS orchestrator_note,

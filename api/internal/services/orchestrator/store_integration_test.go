@@ -41,7 +41,7 @@ func newPG(t *testing.T, legacy bool) *pgFixture {
 		VALUES ($1, $2, 'orch-ws', 'default', now(), now())`, ws, user)
 	require.NoError(t, err)
 	if legacy {
-		// A workspace created before migration 000077: the column is NULL.
+		// A workspace created before migration 000078: the column is NULL.
 		_, err = h.Pool().Exec(ctx, `UPDATE workspaces SET orchestrator_session_id = NULL WHERE id = $1`, ws)
 		require.NoError(t, err)
 	}
@@ -80,7 +80,7 @@ func TestIntegration_Orchestrator_NewWorkspaceDefaultsPending(t *testing.T) {
 	f := newPG(t, false)
 	st, err := f.store.Get(f.ctx, f.ws)
 	require.NoError(t, err)
-	assert.True(t, st.Pointer.IsPending(), "migration 000077's column default: every new workspace starts pending")
+	assert.True(t, st.Pointer.IsPending(), "migration 000078's column default: every new workspace starts pending")
 }
 
 func TestIntegration_Orchestrator_CASIsCompareAndSet(t *testing.T) {

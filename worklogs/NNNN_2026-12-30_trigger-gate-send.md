@@ -29,7 +29,7 @@ workspace orchestrator pointer).
    harness arm. An untyped delivery error, followed by a probe answering
    Gone, is permanent.
 6. **The breaker's own auto-disable records `consecutive_failures`**, and
-   re-enabling a trigger clears the reason (migration 000078).
+   re-enabling a trigger clears the reason (migration 000079).
 
 ## Validation
 

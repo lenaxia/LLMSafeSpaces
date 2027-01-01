@@ -1,4 +1,4 @@
--- 000078_trigger_disabled_reason (tsk-junior-henna-wounds)
+-- 000079_trigger_disabled_reason (tsk-junior-henna-wounds)
 --
 -- Why the platform disabled a trigger: 'destination_not_found' or
 -- 'workspace_not_found' (a gate send's permanent destination failure),

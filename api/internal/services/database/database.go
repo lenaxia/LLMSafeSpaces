@@ -1193,6 +1193,12 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 // The origin compare casts uuid → text (session_origins.workspace_id is
 // uuid, session_index.workspace_id is text — the ListSessionIndex join's
 // form).
+//
+// Plus one exclusion (session anti-entropy S5): ORPHANED rows —
+// history-bearing rows whose session the reconcile pass's by-ID probe
+// confirmed gone on N passes (orphaned_at set; a list miss alone never
+// sets it). They are the operator's call (GET .../sessions/orphaned,
+// the purge), not sessions.
 func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
@@ -1200,6 +1206,7 @@ func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string)
 		 WHERE si.workspace_id = $1
 		   AND si.parent_session_id IS NULL
 		   AND si.deleted_at IS NULL
+		   AND si.orphaned_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
 		                   WHERE st.workspace_id = si.workspace_id
 		                     AND st.session_id = si.session_id)
