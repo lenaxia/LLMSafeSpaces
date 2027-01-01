@@ -9,28 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-### Security
-
-- **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
-- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
-  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
-  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
-  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
-  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
-  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
-  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
-  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
-- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
-  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
-  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
-  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
-  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
-  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
-
-## [0.44.84] - 2027-01-01
-
-### Fixed
-
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A
@@ -66,43 +44,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   pi has no question or permission surface, so only opencode is affected.
   The handlers and agentd's ask store are harness-neutral.
-- Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
-
-### Changed
-
-- **Board, a reviewer's fail verdict re-queues the story to backlog**
-  (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
-  story in_review → in_progress with a fresh implementer claim, and #2720 made
-  that claim exempt from the slot gate, so a project could run over its
-  `worker_slots`. Now:
-  - the fail verdict ends the reviewer's claim and moves the story to backlog.
-    Nothing is minted, so #2720's slot-gate exemption and board_health's
-    `verdict_bounces` column are removed. A refused verdict still costs no
-    strike, and the verdict response still says why it was refused;
-  - dispatch picks re-queued stories ahead of never-started stories in the
-    same project, first-in first-out (`requeued_at`, an ordering key in the
-    candidate query, not a priority field). Fair share between projects is
-    unchanged, and the claim passes every normal gate;
-  - the next claim resumes the previous implementer's session when it is
-    still alive; otherwise it spawns a fresh worker. It never waits for that
-    session. The latest fail findings lead the worker's turn and charter;
-  - a requeue is not a failure (`failure_count` unchanged) and the next claim
-    uses no attempt. A per-story review-round cap (`board.reviewRoundCap`,
-    default 5) ends the loop: the round that reaches it fails the story for a
-    human ("review-round cap reached"). `rearm` resets the count;
-  - if the implementer's turn is still running when the fail verdict lands,
-    it gets the pause-mode abort and a HALT before the story moves;
-  - RC2's closed-unmerged drift re-entry re-queues the same way, and the
-    dead-implementer fallback is gone (a fresh spawn is the normal path);
-  - migration `000074_board_fail_requeue` adds `tasks.requeued_at` and
-    `tasks.review_rounds`;
-  - design 0082 drops the bounce and the drift re-entry from the continuation
-    class (§13.7); TLA+: SprintBoard's fail transition is in_review → backlog
-    (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
-    neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
-
-### Fixed
-
 - **Session index, observations minted rows for sessions the harness never
   held** (session anti-entropy ID1, tsk-wooden-nutmeg-stencils; absorbs S6 and
   S7's birth half): `PUT /seen`, `PUT /title`, the busy snapshot, usagestream,
@@ -150,6 +91,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose rows are all refused is a 400. agentd treats a refusal as a
   partial outcome: only landed rows are marked published, refused rows
   re-send next tick, and refused dead reaps re-queue.
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - S3 left `MC_SessionIndexReconcile` unchanged (369,044 states at the
+    time, four NEGs red); ID1 above later brought it to 357,732 states and
+    a fifth NEG.
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
+
+### Security
+
+- **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
+- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
+  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
+  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
+  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
+  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
+  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
+  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
+  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
+  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
+  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
+  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
+
+## [0.44.84] - 2027-01-01
+
+### Fixed
+
+- Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
+
+### Changed
+
+- **Board, a reviewer's fail verdict re-queues the story to backlog**
+  (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
+  story in_review → in_progress with a fresh implementer claim, and #2720 made
+  that claim exempt from the slot gate, so a project could run over its
+  `worker_slots`. Now:
+  - the fail verdict ends the reviewer's claim and moves the story to backlog.
+    Nothing is minted, so #2720's slot-gate exemption and board_health's
+    `verdict_bounces` column are removed. A refused verdict still costs no
+    strike, and the verdict response still says why it was refused;
+  - dispatch picks re-queued stories ahead of never-started stories in the
+    same project, first-in first-out (`requeued_at`, an ordering key in the
+    candidate query, not a priority field). Fair share between projects is
+    unchanged, and the claim passes every normal gate;
+  - the next claim resumes the previous implementer's session when it is
+    still alive; otherwise it spawns a fresh worker. It never waits for that
+    session. The latest fail findings lead the worker's turn and charter;
+  - a requeue is not a failure (`failure_count` unchanged) and the next claim
+    uses no attempt. A per-story review-round cap (`board.reviewRoundCap`,
+    default 5) ends the loop: the round that reaches it fails the story for a
+    human ("review-round cap reached"). `rearm` resets the count;
+  - if the implementer's turn is still running when the fail verdict lands,
+    it gets the pause-mode abort and a HALT before the story moves;
+  - RC2's closed-unmerged drift re-entry re-queues the same way, and the
+    dead-implementer fallback is gone (a fresh spawn is the normal path);
+  - migration `000074_board_fail_requeue` adds `tasks.requeued_at` and
+    `tasks.review_rounds`;
+  - design 0082 drops the bounce and the drift re-entry from the continuation
+    class (§13.7); TLA+: SprintBoard's fail transition is in_review → backlog
+    (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
+    neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
+
+### Fixed
+
 - **Chat Stop shows every outcome and never drops queued messages**
   (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
   and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
@@ -184,29 +207,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
-
-- **Session-index reconcile: probes make progress across passes** (session
-  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
-  candidates one at a time, in the same index order, under a 15 s deadline.
-  It re-probed permanently indeterminate rows on every pass, so a slow pod
-  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
-  time. Candidates are probed oldest-served first, and that order persists
-  across passes in wsstate. Decided rows (kept for the operator, confirmed
-  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
-  probe converge in 4 probe passes.
-  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
-    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
-  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
-    `reap_deferred_overdue` counts once per pass for every row still
-    undecided after 10 passes.
-  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
-    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
-    grows while `reaped` stays flat).
-  - S3 left `MC_SessionIndexReconcile` unchanged (369,044 states at the
-    time, four NEGs red); ID1 above later brought it to 357,732 states and
-    a fifth NEG.
-  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
-    NEGs stay red.
 
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
