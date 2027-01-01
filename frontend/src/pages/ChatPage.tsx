@@ -1552,6 +1552,7 @@ export function ChatPage() {
       {isReady && (
         <HealthBanner
           credentialState={status?.credentialState}
+          relayCredentials={status?.relayCredentials}
           agentHealth={status?.agentHealth}
         />
       )}

@@ -61,7 +61,8 @@ func TestUS72M2E2E_RowsInOrder(t *testing.T) {
 		"zero relay_staging_not_ready degrades", // AC4 (superseded text, still must hold when staging is healthy)
 		"the RAW canary key",
 		"relay_fallback_deliveries_total",
-		"False relay_fallback_delivery", // the M4 seam contract
+		"False relay_fallback_delivery",      // the M4 seam contract
+		"condition_row CredentialsDelivered", // on the API's condition, not the controller's CredentialsStaged
 	} {
 		if !strings.Contains(src, marker) {
 			t.Errorf("the e2e must assert %q", marker)

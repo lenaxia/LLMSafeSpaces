@@ -1,9 +1,35 @@
 import { AlertTriangle, Info, Wifi } from "lucide-react";
-import type { CredentialState, AgentHealth } from "../../api/types";
+import type { CredentialState, AgentHealth, RelayCredentials } from "../../api/types";
 
 interface Props {
   credentialState?: CredentialState;
+  relayCredentials?: RelayCredentials;
   agentHealth?: AgentHealth;
+}
+
+// Relay-only key delivery: "delivered" (the API's CredentialsDelivered)
+// predicts whether AI calls work, so it leads; "staged" (the controller's
+// CredentialsStaged) is shown as the staging-side detail. A staged=True
+// workspace whose last batch delivered nothing must never read as fine.
+function relayLabels(relay?: RelayCredentials): string[] {
+  if (!relay) return [];
+  const rows: string[] = [];
+  const { delivered, staged } = relay;
+  if (delivered?.status === "False") {
+    rows.push(
+      delivered.reason === "relay_fallback_delivery"
+        ? "Relay credentials not delivered — this workspace is running on the raw-key fallback (migration mode)"
+        : `AI credentials not delivered to this workspace (${delivered.reason ?? "unknown"}) — AI calls will fail until delivery recovers`,
+    );
+  }
+  if (staged?.status === "False") {
+    rows.push(
+      `Credential staging failed (${staged.reason ?? "unknown"})${
+        delivered?.status === "True" ? " — the last delivered credentials stay in use" : ""
+      }`,
+    );
+  }
+  return rows;
 }
 
 function credentialLabel(state?: CredentialState) {
@@ -66,14 +92,15 @@ function warningRows(health?: AgentHealth): string[] {
   return health?.warnings ?? [];
 }
 
-export function HealthBanner({ credentialState, agentHealth }: Props) {
+export function HealthBanner({ credentialState, relayCredentials, agentHealth }: Props) {
   const credIssue = credentialLabel(credentialState);
+  const relayRows = relayLabels(relayCredentials);
   const agentIssues = agentLabel(agentHealth);
   const agentNodes = Array.isArray(agentIssues) ? agentIssues : agentIssues ? [agentIssues] : [];
   const warnings = warningRows(agentHealth);
   const degraded = agentHealth?.status === "Degraded";
 
-  if (!credIssue && agentNodes.length === 0 && warnings.length === 0) return null;
+  if (!credIssue && relayRows.length === 0 && agentNodes.length === 0 && warnings.length === 0) return null;
 
   return (
     <div className="flex flex-col gap-1 border-b border-border bg-yellow-500/5 px-4 py-2 text-sm">
@@ -83,6 +110,15 @@ export function HealthBanner({ credentialState, agentHealth }: Props) {
           {credIssue.node}
         </div>
       )}
+      {relayRows.map((row) => (
+        <div
+          key={`relay-${row}`}
+          className="flex items-center gap-2 text-yellow-600 dark:text-yellow-400"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
+          <span>{row}</span>
+        </div>
+      ))}
       {agentNodes.map((node) => (
         <div
           key={node}

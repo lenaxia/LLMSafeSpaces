@@ -357,6 +357,14 @@ spec:
                     properties:
                       type:
                         type: string
+                        description: |
+                          Condition type (free-form; see workspace_types.go). Relay-only
+                          key delivery has two credential conditions with one writer
+                          each: CredentialsStaged (controller — sealed into llm-relay
+                          and a token handed off) and CredentialsDelivered (API — the
+                          pod's last secret batch carried usable relay credentials;
+                          False/<reason> means AI calls fail). CredentialsDelivered is
+                          the one that predicts whether AI calls work.
                       status:
                         type: string
                         enum: ["True", "False", "Unknown"]

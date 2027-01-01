@@ -91,7 +91,9 @@ var workspaceStopTool = mcp.NewTool("workspace_stop",
 var workspaceStatusTool = mcp.NewTool("workspace_status",
 	mcp.WithDescription("Get a workspace's status: phase, conditions, agent health, and the supervisor restart history "+
 		"(restart count, last restart reason/verdict/time, suppressed restart count). Useful after an interrupted task — "+
-		"an agent restarted by the supervisor explains interrupted work."),
+		"an agent restarted by the supervisor explains interrupted work. Under relay-only key delivery, relayCredentials "+
+		"carries both credential conditions: delivered (CredentialsDelivered — the pod's last batch carried usable "+
+		"credentials; False means AI calls fail) and staged (CredentialsStaged — the controller sealed and handed them off)."),
 	mcp.WithString("workspace_id", mcp.Required(), mcp.Description("Workspace ID")),
 )
 

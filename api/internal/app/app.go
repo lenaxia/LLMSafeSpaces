@@ -1355,7 +1355,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		)
 		podBootstrapHandler.SetLogger(log)
 		// Design 0061 §6 (M4): surface the relay batch outcome on the
-		// Workspace CRD — the CredentialsStaged condition writer. Wired
+		// Workspace CRD — the CredentialsDelivered condition writer. Wired
 		// only when the concrete workspace service exists (its
 		// UpdateStatus path is the writer); otherwise the handler stays
 		// pre-M4 byte-identical. The write itself is flag-gated inside

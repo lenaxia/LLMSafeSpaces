@@ -23,14 +23,13 @@ import (
 )
 
 // Design 0061 §6 (M4): the batch-build outcome surfaces on the Workspace
-// CRD as the EXISTING CredentialsStaged condition — False/<reason> on a
-// degraded batch, True on the next clean batch — via the same status
-// path the controller's conditions ride (UpdateStatus). The reason is an
-// INPUT (relay_staging_not_ready today; M2's relay_fallback_delivery
-// slots in without touching this writer).
+// CRD as the CredentialsDelivered condition (the API is its only writer)
+// — False/<reason> on a degraded batch, True on the next clean batch.
+// The reason is an INPUT (relay_staging_not_ready,
+// relay_fallback_delivery) passed through verbatim.
 func TestReportRelayBatchOutcome_DegradeWritesFalseWithReason(t *testing.T) {
-	f := newStagedCondFixture(t)
-	crd := stagedCondCRD("ws-1")
+	f := newDeliveredCondFixture(t)
+	crd := deliveredCondCRD("ws-1")
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	var persisted *v1.Workspace
 	f.ws.On("UpdateStatus", mock.Anything, mock.Anything).
@@ -41,7 +40,7 @@ func TestReportRelayBatchOutcome_DegradeWritesFalseWithReason(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, persisted)
 
-	cond := findStagedCond(t, persisted)
+	cond := findDeliveredCond(t, persisted)
 	assert.Equal(t, "False", cond.Status)
 	assert.Equal(t, "relay_staging_not_ready", cond.Reason)
 	assert.Contains(t, cond.Message, "relay_staging_not_ready",
@@ -50,8 +49,8 @@ func TestReportRelayBatchOutcome_DegradeWritesFalseWithReason(t *testing.T) {
 }
 
 func TestReportRelayBatchOutcome_CleanBatchWritesTrue(t *testing.T) {
-	f := newStagedCondFixture(t)
-	crd := stagedCondCRD("ws-1")
+	f := newDeliveredCondFixture(t)
+	crd := deliveredCondCRD("ws-1")
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	var persisted *v1.Workspace
 	f.ws.On("UpdateStatus", mock.Anything, mock.Anything).
@@ -61,21 +60,19 @@ func TestReportRelayBatchOutcome_CleanBatchWritesTrue(t *testing.T) {
 	err := f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", "")
 	require.NoError(t, err)
 
-	cond := findStagedCond(t, persisted)
+	cond := findDeliveredCond(t, persisted)
 	assert.Equal(t, "True", cond.Status)
-	assert.Equal(t, v1.ReasonCredentialsStaged, cond.Reason)
+	assert.Equal(t, v1.ReasonCredentialsDelivered, cond.Reason)
 }
 
-// The controller's setCondition semantics (health.go): a repeated
-// same-state write refreshes the message WITHOUT bumping
-// LastTransitionTime — no spurious transition flapping between the
-// controller's staging writes and the API's batch writes.
+// A repeated same-state write refreshes a stale message WITHOUT bumping
+// LastTransitionTime.
 func TestReportRelayBatchOutcome_SameStatePreservesTransitionTime(t *testing.T) {
-	f := newStagedCondFixture(t)
+	f := newDeliveredCondFixture(t)
 	first := metav1.NewTime(metav1.Now().Add(-time.Hour))
-	crd := stagedCondCRD("ws-1")
+	crd := deliveredCondCRD("ws-1")
 	crd.Status.Conditions = []v1.WorkspaceCondition{{
-		Type: v1.WorkspaceConditionCredentialsStaged, Status: "False",
+		Type: v1.WorkspaceConditionCredentialsDelivered, Status: "False",
 		Reason: "relay_staging_not_ready", Message: "old message",
 		LastTransitionTime: first,
 	}}
@@ -87,7 +84,7 @@ func TestReportRelayBatchOutcome_SameStatePreservesTransitionTime(t *testing.T) 
 
 	require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", "relay_staging_not_ready"))
 
-	cond := findStagedCond(t, persisted)
+	cond := findDeliveredCond(t, persisted)
 	assert.Equal(t, first, cond.LastTransitionTime,
 		"same status+reason must not bump LastTransitionTime")
 	assert.NotEqual(t, "old message", cond.Message, "message still refreshes")
@@ -96,11 +93,14 @@ func TestReportRelayBatchOutcome_SameStatePreservesTransitionTime(t *testing.T) 
 // A status write racing the controller retries on conflict — the
 // service's established RetryOnConflict pattern (resume path).
 func TestReportRelayBatchOutcome_RetriesOnConflict(t *testing.T) {
-	f := newStagedCondFixture(t)
+	f := newDeliveredCondFixture(t)
 	conflict := apierrors.NewConflict(
 		schema.GroupResource{Group: "llmsafespaces.io", Resource: "workspaces"},
 		"ws-1", assert.AnError)
-	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(stagedCondCRD("ws-1"), nil)
+	// A fresh object per Get, as the API server returns: the retry
+	// re-applies the upsert to the re-read state.
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(deliveredCondCRD("ws-1"), nil).Once()
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(deliveredCondCRD("ws-1"), nil).Once()
 	f.ws.On("UpdateStatus", mock.Anything, mock.Anything).Return(nil, conflict).Once()
 	f.ws.On("UpdateStatus", mock.Anything, mock.Anything).Return(nil, nil).Once()
 
@@ -110,7 +110,7 @@ func TestReportRelayBatchOutcome_RetriesOnConflict(t *testing.T) {
 }
 
 func TestReportRelayBatchOutcome_MissingWorkspaceIsAnError(t *testing.T) {
-	f := newStagedCondFixture(t)
+	f := newDeliveredCondFixture(t)
 	f.ws.On("Get", mock.Anything, "ws-404", mock.Anything).
 		Return(nil, apierrors.NewNotFound(
 			schema.GroupResource{Group: "llmsafespaces.io", Resource: "workspaces"}, "ws-404"))
@@ -121,7 +121,7 @@ func TestReportRelayBatchOutcome_MissingWorkspaceIsAnError(t *testing.T) {
 
 // --- fixture ---------------------------------------------------------------
 
-func newStagedCondFixture(t *testing.T) struct {
+func newDeliveredCondFixture(t *testing.T) struct {
 	svc *Service
 	ws  *kmocks.MockWorkspaceInterface
 } {
@@ -154,7 +154,7 @@ func newStagedCondFixture(t *testing.T) struct {
 	}{svc: svc, ws: ws}
 }
 
-func stagedCondCRD(name string) *v1.Workspace {
+func deliveredCondCRD(name string) *v1.Workspace {
 	return &v1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 		Spec:       v1.WorkspaceSpec{Runtime: "python:3.11", Owner: v1.WorkspaceOwner{UserID: "user-1"}},
@@ -162,14 +162,14 @@ func stagedCondCRD(name string) *v1.Workspace {
 	}
 }
 
-func findStagedCond(t *testing.T, ws *v1.Workspace) v1.WorkspaceCondition {
+func findDeliveredCond(t *testing.T, ws *v1.Workspace) v1.WorkspaceCondition {
 	t.Helper()
 	for _, c := range ws.Status.Conditions {
-		if c.Type == v1.WorkspaceConditionCredentialsStaged {
+		if c.Type == v1.WorkspaceConditionCredentialsDelivered {
 			return c
 		}
 	}
-	t.Fatal("CredentialsStaged condition not found on persisted status")
+	t.Fatal("CredentialsDelivered condition not found on persisted status")
 	return v1.WorkspaceCondition{}
 }
 
@@ -179,11 +179,11 @@ func findStagedCond(t *testing.T, ws *v1.Workspace) v1.WorkspaceCondition {
 // LastTransitionTime — the transition clock is real state, not an
 // artifact of append-order.
 func TestReportRelayBatchOutcome_FalseToTrueBumpsTransitionTime(t *testing.T) {
-	f := newStagedCondFixture(t)
+	f := newDeliveredCondFixture(t)
 	first := metav1.NewTime(metav1.Now().Add(-time.Hour))
-	crd := stagedCondCRD("ws-1")
+	crd := deliveredCondCRD("ws-1")
 	crd.Status.Conditions = []v1.WorkspaceCondition{{
-		Type: v1.WorkspaceConditionCredentialsStaged, Status: "False",
+		Type: v1.WorkspaceConditionCredentialsDelivered, Status: "False",
 		Reason: "relay_staging_not_ready", Message: "degraded",
 		LastTransitionTime: first,
 	}}
@@ -194,19 +194,19 @@ func TestReportRelayBatchOutcome_FalseToTrueBumpsTransitionTime(t *testing.T) {
 		Return(nil, nil).Once()
 
 	require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", ""))
-	cond := findStagedCond(t, persisted)
+	cond := findDeliveredCond(t, persisted)
 	assert.Equal(t, "True", cond.Status)
 	assert.True(t, cond.LastTransitionTime.After(first.Time),
 		"a False→True heal is a real transition")
 }
 
 func TestReportRelayBatchOutcome_TrueToFalseBumpsTransitionTime(t *testing.T) {
-	f := newStagedCondFixture(t)
+	f := newDeliveredCondFixture(t)
 	first := metav1.NewTime(metav1.Now().Add(-time.Hour))
-	crd := stagedCondCRD("ws-1")
+	crd := deliveredCondCRD("ws-1")
 	crd.Status.Conditions = []v1.WorkspaceCondition{{
-		Type: v1.WorkspaceConditionCredentialsStaged, Status: "True",
-		Reason: v1.ReasonCredentialsStaged, Message: "3 provider(s) staged at revision r7",
+		Type: v1.WorkspaceConditionCredentialsDelivered, Status: "True",
+		Reason: v1.ReasonCredentialsDelivered, Message: v1.CredentialsDeliveredMessage(""),
 		LastTransitionTime: first,
 	}}
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
@@ -216,23 +216,20 @@ func TestReportRelayBatchOutcome_TrueToFalseBumpsTransitionTime(t *testing.T) {
 		Return(nil, nil).Once()
 
 	require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", "relay_staging_not_ready"))
-	cond := findStagedCond(t, persisted)
+	cond := findDeliveredCond(t, persisted)
 	assert.Equal(t, "False", cond.Status)
 	assert.True(t, cond.LastTransitionTime.After(first.Time),
 		"a True→False degrade is a real transition")
 }
 
-// The revision-in-message contract (workspace_types.go: "True carries
-// the staged revision in its message"): True already standing at
-// ReasonCredentialsStaged is a NO-OP — no UpdateStatus at all, so the
-// controller's revision-carrying message stands until its next pass.
-// The API's True exists to heal a prior False, not to re-assert.
+// An unchanged condition is a NO-OP — no UpdateStatus at all, so
+// every clean pod bootstrap does not rewrite the object.
 func TestReportRelayBatchOutcome_AlreadyTrueIsANoWrite(t *testing.T) {
-	f := newStagedCondFixture(t)
-	crd := stagedCondCRD("ws-1")
+	f := newDeliveredCondFixture(t)
+	crd := deliveredCondCRD("ws-1")
 	crd.Status.Conditions = []v1.WorkspaceCondition{{
-		Type: v1.WorkspaceConditionCredentialsStaged, Status: "True",
-		Reason: v1.ReasonCredentialsStaged, Message: "3 provider(s) staged at revision r7",
+		Type: v1.WorkspaceConditionCredentialsDelivered, Status: "True",
+		Reason: v1.ReasonCredentialsDelivered, Message: v1.CredentialsDeliveredMessage(""),
 		LastTransitionTime: metav1.NewTime(metav1.Now().Add(-time.Minute)),
 	}}
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
@@ -240,6 +237,46 @@ func TestReportRelayBatchOutcome_AlreadyTrueIsANoWrite(t *testing.T) {
 
 	require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", ""))
 	f.ws.AssertNumberOfCalls(t, "UpdateStatus", 0)
+}
+
+// One writer per condition: the API's degrade never touches the
+// controller's CredentialsStaged — neither its status/reason/message
+// nor its transition clock — and never creates it.
+func TestReportRelayBatchOutcome_NeverWritesCredentialsStaged(t *testing.T) {
+	for _, reason := range []string{"relay_staging_not_ready", "relay_fallback_delivery", ""} {
+		t.Run("reason="+reason, func(t *testing.T) {
+			f := newDeliveredCondFixture(t)
+			staged := v1.WorkspaceCondition{
+				Type: v1.WorkspaceConditionCredentialsStaged, Status: "True",
+				Reason: v1.ReasonCredentialsStaged, Message: "3 provider(s) staged at revision r7",
+				LastTransitionTime: metav1.NewTime(metav1.Now().Add(-time.Hour)),
+			}
+			crd := deliveredCondCRD("ws-1")
+			crd.Status.Conditions = []v1.WorkspaceCondition{staged}
+			f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
+			var persisted *v1.Workspace
+			f.ws.On("UpdateStatus", mock.Anything, mock.Anything).
+				Run(func(args mock.Arguments) { persisted = args.Get(1).(*v1.Workspace) }).
+				Return(nil, nil).Once()
+
+			require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", reason))
+			require.NotNil(t, persisted)
+			require.Len(t, persisted.Status.Conditions, 2)
+			assert.Equal(t, staged, persisted.Status.Conditions[0], "CredentialsStaged is the controller's")
+			findDeliveredCond(t, persisted)
+		})
+	}
+
+	f := newDeliveredCondFixture(t)
+	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(deliveredCondCRD("ws-1"), nil)
+	var persisted *v1.Workspace
+	f.ws.On("UpdateStatus", mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) { persisted = args.Get(1).(*v1.Workspace) }).
+		Return(nil, nil).Once()
+	require.NoError(t, f.svc.ReportRelayBatchOutcome(context.Background(), "ws-1", "relay_staging_not_ready"))
+	for _, c := range persisted.Status.Conditions {
+		assert.NotEqual(t, v1.WorkspaceConditionCredentialsStaged, c.Type, "the API must never create CredentialsStaged")
+	}
 }
 
 // The client-initialization failure propagates as a loud error, not a

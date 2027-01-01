@@ -132,6 +132,7 @@ Three new condition types on the Workspace CRD (alongside `CredentialsAvailable`
 | Condition | Meaning | Set by |
 |---|---|---|
 | `CredentialsStaged` | envelope + token staged for every bound BYO provider; carries the staged revision | controller reconciler |
+| `CredentialsDelivered` *(added 2027-01-01, design 0061 §6 amendment)* | the pod's last secret batch carried usable relay credentials — predicts whether AI calls work | API pod-bootstrap path (sole writer) |
 | `CredentialStale` | token expired / staged Secret absent / batch not applying the staged revision / corruption-class resolve failure (wrong or corrupt keypair lineage — §4.2's one escalating cause) (resolve fails closed) | controller, from reconcile + agentd degrade codes |
 | `CredentialRejected` | router explicitly rejected a token (bad scope, sanitization refusal) — an operator-visible anomaly signal | controller, from router rejection telemetry |
 

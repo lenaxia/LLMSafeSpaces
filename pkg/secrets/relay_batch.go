@@ -57,13 +57,13 @@ const DegradeRelayStagingNotReady = "relay_staging_not_ready"
 // fallback outcome — staging was not ready at batch time and the batch
 // delivered PRE-FLIP RAW-KEY entries instead (counted per provider by
 // relay_fallback_deliveries_total, audited relay_fallback_delivery).
-// NON-NIL by contract: the M4 CredentialsStaged hook surfaces it as
+// NON-NIL by contract: the M4 CredentialsDelivered hook surfaces it as
 // False/relay_fallback_delivery so the migration is per-workspace
 // visible (the counter alerts; the condition explains).
 const DegradeRelayFallbackDelivery = "relay_fallback_delivery"
 
 // IsRelayDegrade reports whether a BuildDegrade belongs to the relay
-// tier (design 0061 §6/M4): the CredentialsStaged condition mirrors
+// tier (design 0061 §6/M4): the CredentialsDelivered condition mirrors
 // the RELAY outcome only — a DEK-tier degrade (dek_unwrap_failed,
 // owner_no_keys) says nothing about relay staging (admin/org providers
 // were still relay-rewritten and delivered) and must NOT surface as a
@@ -217,7 +217,7 @@ func (s *SecretService) RelayTokensForTest() RelayTokenSource { return s.relayTo
 // RelayOnlyEnabled reports whether the relay-only token source is
 // installed (the deployment's relayOnlyKeyDelivery flag reached the API
 // server). Design 0061 §6/M4: the pod-bootstrap condition hook gates on
-// this before writing CredentialsStaged — under flag-off the condition
+// this before writing CredentialsDelivered — under flag-off the condition
 // must stay absent (the W15 contract), so the relay paths' callers
 // assert the flag rather than duplicate it.
 func (s *SecretService) RelayOnlyEnabled() bool { return s.relayTokens != nil }
@@ -235,7 +235,7 @@ func (s *SecretService) relayHandoffOpt(ctx context.Context, workspaceID string)
 // (design 0061 §4, M2 semantics):
 //   - flag off / handoff staged: nil (unchanged);
 //   - not ready (absent/err) + MIGRATION: the NON-NIL fallback degrade
-//     (the M4 seam contract — CredentialsStaged=False/relay_fallback_delivery)
+//     (the M4 seam contract — CredentialsDelivered=False/relay_fallback_delivery)
 //     while the batch DELIVERS raw keys (buildCredentialEntries' mute is
 //     lifted); the per-provider fallback counting lives at the entry
 //     site, where the slug is known;

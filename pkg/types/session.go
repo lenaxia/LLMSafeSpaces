@@ -201,6 +201,19 @@ type WorkspaceConditionResult struct {
 	Message string `json:"message,omitempty"`
 }
 
+// RelayCredentialsResult is the relay-only key-delivery slice of the
+// workspace status DTO: the two halves of "do this workspace's AI calls
+// have credentials". Staged (the controller's CredentialsStaged) says the
+// credentials were sealed into llm-relay and a token handed off;
+// Delivered (the API's CredentialsDelivered) says the pod's last secret
+// batch actually carried them — Delivered is the one that predicts
+// whether AI calls work. Each is nil when its condition is absent
+// (relay-only delivery disabled, or no batch yet).
+type RelayCredentialsResult struct {
+	Staged    *WorkspaceConditionResult `json:"staged,omitempty"`
+	Delivered *WorkspaceConditionResult `json:"delivered,omitempty"`
+}
+
 // SupervisorStatusResult is the supervisor/watchdog agent-restart slice
 // of the workspace status DTO (#1760). AgentRestarts is a lifetime
 // count since the pod's agentd boot (supervisor-watchdog restarts plus

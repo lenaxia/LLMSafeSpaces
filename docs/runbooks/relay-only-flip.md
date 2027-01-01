@@ -14,6 +14,30 @@ the stop conditions, and the rollback.
   envelope Secrets in `llm-relay` and stages per-pod tokens
   (`CredentialsStaged` / `CredentialStale` / `CredentialRejected`
   conditions; revocation = Secret deletion).
+- The API records whether each pod's secret batch actually carried the
+  relay credentials as `CredentialsDelivered` (`True` on a clean batch,
+  `False/<reason>` — `relay_staging_not_ready`, `relay_fallback_delivery`
+  — on a degrade).
+
+### Reading the two credential conditions
+
+| `CredentialsStaged` (controller) | `CredentialsDelivered` (API) | Meaning |
+|---|---|---|
+| True | True | healthy: sealed, handed off, and delivered |
+| True | False/`relay_staging_not_ready` | staged, but the pod's last batch carried no token — **AI calls fail**; force a fresh batch (suspend → activate) and check the handoff Secret `workspace-relay-<ws>` |
+| True | False/`relay_fallback_delivery` | migration mode: the pod got its raw key instead of a token (works, but not key-free) |
+| False/<reason> | True | staging is failing now; the pod still holds the last delivered credentials — fix staging before they expire |
+| False/<reason> | False/<reason> | nothing usable staged or delivered — AI calls fail |
+| any | absent | the pod has not fetched a batch since the flip (or the flag is off) |
+
+`CredentialsDelivered` predicts whether AI calls work; `CredentialsStaged`
+only says the controller's half is done. Both show in
+`GET /api/v1/workspaces/<id>/status` as `relayCredentials.{staged,delivered}`,
+in the MCP `workspace_status` tool, and in the chat health banner.
+
+```bash
+kubectl get workspace <ws> -o jsonpath='{range .status.conditions[?(@.type=="CredentialsStaged")]}{.type}={.status}/{.reason}{"\n"}{end}{range .status.conditions[?(@.type=="CredentialsDelivered")]}{.type}={.status}/{.reason}{"\n"}{end}'
+```
 - The API's batch builder emits `apiKey = token`, `baseURL = router URL`
   for llm-provider entries — the raw provider key never enters the pod
   (K1).
@@ -41,7 +65,8 @@ validates mechanics; the fleet waves validate SLO:
 
 1. **Canary one Active workspace** with a bound BYO credential:
    suspend → activate (fresh pod, fresh batch), then verify:
-   - `CredentialsStaged=True` on the Workspace;
+   - `CredentialsStaged=True` **and** `CredentialsDelivered=True` on the
+     Workspace;
    - in-pod: `agent-config.json` apiKey is the token, baseURL is the
      router; **zero raw-key bytes** in any uid-1000-readable path
      (the drill's `sweep_hits` is the reference sweep);
@@ -108,8 +133,9 @@ re-seal path — expect one staging pass per workspace).
   never enters the pod" holds for the frontable kinds; the US-72.6 sweep
   scopes accordingly.
 - **Relay conditions freeze on flag-off:** the staging pass no-ops when
-  the controller runs without the relay flags, and no cleanup branch
-  removes `CredentialsStaged`/`CredentialStale`/`CredentialRejected`
+  the controller runs without the relay flags, the API stops writing
+  `CredentialsDelivered` once its relay source is off, and no cleanup branch
+  removes `CredentialsStaged`/`CredentialsDelivered`/`CredentialStale`/`CredentialRejected`
   from existing Workspace CRs — they persist as inert metadata after a
   rollback. Ignore or clear manually.
 - **`CredentialStaged=False/PubUnreadable` is ambiguous (KMS wiring
@@ -237,7 +263,7 @@ Verify (in order; stop and roll back on any failure):
    Secret / `llm-relay-hpke-key` Forbidden). It creates and deletes one
    throwaway namespace.
 4. Canary one workspace (the "Live-fleet canary" steps above):
-   suspend → activate, `CredentialsStaged=True`, `agent-config.json`
+   suspend → activate, `CredentialsStaged=True` and `CredentialsDelivered=True`, `agent-config.json`
    apiKey is a token and baseURL the router, zero raw-key bytes in the
    pod (`local/us-72-rogue-agent-sweep.sh` is the reference sweep), one
    chat turn through the router.

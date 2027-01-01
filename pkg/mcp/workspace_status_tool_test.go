@@ -100,3 +100,30 @@ func TestWorkspaceStatus_APIError(t *testing.T) {
 	assert.True(t, result.IsError)
 	mockClient.AssertExpectations(t)
 }
+
+// Relay-only key delivery: the tool surfaces both credential conditions
+// (staged = controller, delivered = API) and its description names
+// delivered as the one that predicts whether AI calls work.
+func TestWorkspaceStatus_RelayCredentialsSurface(t *testing.T) {
+	desc := workspaceStatusTool.Description
+	assert.Contains(t, desc, "CredentialsDelivered")
+	assert.Contains(t, desc, "CredentialsStaged")
+	assert.Contains(t, desc, "False means AI calls fail")
+
+	h, mockClient := newTestHandlers()
+	ctx := context.Background()
+	raw := json.RawMessage(`{
+		"phase": "Active",
+		"relayCredentials": {
+			"staged": {"type": "CredentialsStaged", "status": "True", "reason": "CredentialsStaged"},
+			"delivered": {"type": "CredentialsDelivered", "status": "False", "reason": "relay_staging_not_ready"}
+		}
+	}`)
+	mockClient.On("GetWorkspaceStatus", ctx, "ws-123").Return(raw, nil)
+
+	result, err := h.workspaceStatus(ctx, makeReq("workspace_status", map[string]any{"workspace_id": "ws-123"}))
+	require.NoError(t, err)
+	text := result.Content[0].(mcp.TextContent).Text
+	assert.Contains(t, text, `"delivered":{"type":"CredentialsDelivered","status":"False","reason":"relay_staging_not_ready"}`)
+	assert.Contains(t, text, `"staged":{"type":"CredentialsStaged","status":"True"`)
+}

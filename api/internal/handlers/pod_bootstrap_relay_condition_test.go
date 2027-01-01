@@ -25,7 +25,8 @@ import (
 )
 
 // Design 0061 §6 (M4): the pod-bootstrap batch outcome writes the
-// CredentialsStaged condition on the Workspace CRD. The hook is
+// CredentialsDelivered condition on the Workspace CRD (the API is its
+// only writer; CredentialsStaged is the controller's). The hook is
 // flag-gated (relay-only off ⇒ never writes — the W15 condition-absent
 // contract) and sink-gated (no writer wired ⇒ byte-identical pre-M4
 // handler). The degrade reason passes through verbatim: M2's
@@ -213,11 +214,15 @@ func TestPodBootstrap_RelayCondition_RealServiceWritesCondition(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.NotNil(t, persisted, "the real writer must persist via UpdateStatus")
 	for _, c := range persisted.Status.Conditions {
-		if c.Type == crdv1.WorkspaceConditionCredentialsStaged {
+		assert.NotEqual(t, crdv1.WorkspaceConditionCredentialsStaged, c.Type,
+			"the API must never write the controller's CredentialsStaged")
+	}
+	for _, c := range persisted.Status.Conditions {
+		if c.Type == crdv1.WorkspaceConditionCredentialsDelivered {
 			assert.Equal(t, "False", c.Status)
 			assert.Equal(t, "relay_staging_not_ready", c.Reason)
 			return
 		}
 	}
-	t.Fatal("CredentialsStaged condition not written through the real service")
+	t.Fatal("CredentialsDelivered condition not written through the real service")
 }

@@ -895,7 +895,7 @@ jobs:
       - name: Run the M2/M4 migration-fallback e2e (design 0061 §10, #1548 AC1/AC4)
         # The migration scenario + the fallback arm, live: tokens stage on
         # the first post-flip reconcile; tearing the handoff delivers the
-        # counted raw-key fallback and CredentialsStaged=False/
+        # counted raw-key fallback and CredentialsDelivered=False/
         # relay_fallback_delivery. Self-contained (seeds its own workspace
         # + canary). ARMED on the drill chain (flipped posture + mock-llm
         # + router image) — an un-shaped or drill-failed release leaves
