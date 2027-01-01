@@ -29,6 +29,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
+  `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
+  self-hosted PR runs (53115940479, 53097307127) and forced the
+  `vars.CI_RUNNER` rollback. Its 2 s `Eventually` raced the 30 s breaker:
+  one slow miniredis publish (over the 2 s budget) opened it, and the rest
+  of the flush went to v1.
+  - `api/internal/app/board_bus.go`: test-only options inject the breaker's
+    clock and windows (`withBoardBusClock`, `withBoardBusWindows`), the
+    delivery scope budget (`withBoardBusScopeBudget`), per-delivery hooks
+    (`withBoardBusDeliveryHooks`) and the SSE join's discovery ticks
+    (`withBoardSSEJoinTicks`). The open breaker returns `errBoardBusPaused`.
+    Production callers pass no options; defaults (2 s budget, 30 s pause,
+    5 s scope budget, 30 s discovery) are unchanged.
+  - The publisher tests wait for each delivery through the hook, then
+    assert exact outcomes. The breaker test drives a fake clock (open,
+    fail fast, hold for the full window, reopen) and no longer measures
+    elapsed time. The same fix applies to the stamp, stage-changed,
+    scope-budget (was an `Eventually` against the 5 s budget) and
+    discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A
