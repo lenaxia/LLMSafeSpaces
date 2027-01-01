@@ -791,8 +791,8 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, e.task.ShortID, subOut["short_id"])
 		assert.Equal(t, bswPiPhrase, subOut["subscriber"],
 			"the wire resolves the subscriber and renders its phrase")
-		assert.Equal(t, bswPiSub, subOut["attributed_session"],
-			"the RESOLVED pi session id is the wire's sessionId (stamped by the platform, never self-declared)")
+		assert.Equal(t, bswPiPhrase, subOut["attributed_session"],
+			"the attribution is the platform-stamped caller, rendered as its phrase (full session ids never leave)")
 
 		// The registry: the edge armed under the canonical raw id (the
 		// store production keeps — phrases never stored).
@@ -1004,7 +1004,7 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(bswMCPText(t, res)), &subOut))
 		assert.Equal(t, "subscribed", subOut["status"])
 		assert.Equal(t, bswOcPhrase, subOut["subscriber"])
-		assert.Equal(t, bswOcSub, subOut["attributed_session"])
+		assert.Equal(t, bswOcPhrase, subOut["attributed_session"], "the attribution renders as the phrase, never the raw id")
 	})
 
 	// (5) THE TERMINAL LEG — the human answers the question (the
