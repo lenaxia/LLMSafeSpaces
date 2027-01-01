@@ -46,6 +46,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Chat Stop shows every outcome and never drops queued messages**
+  (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
+  and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
+  It also cleared the queue on every Stop, even a failed one. Now:
+  - a banner shows the result of each Stop: stopping, stopped, latched (a
+    turn was being admitted and will be stopped as soon as it starts, #2746),
+    already finished (409), or failed (with **Retry stop**, plus **Force
+    stop** when the failed stop was the turn-conditional one);
+  - a conditional stop that fails retryably (5xx, 429, or a network error)
+    is retried once unconditionally, which does not wait on the admission
+    lock. A 409 is not retried automatically, because 0081 §3A forbids
+    stopping the next turn; Force stop offers that instead;
+  - Stop keeps queued messages, which run after the stop. **Stop and discard
+    queued messages** is a separate choice next to the queue, and it clears
+    the queue only once the stop is accepted;
+  - `POST …/abort` answers **202 `{"latched":true}`** for agentd's latch
+    answer (new ABI field `InterruptResult.latched`) and 204 for an executed
+    stop, as before. The header **Force Stop** reports through the same banner
+    instead of `window.alert`.
+
+- **A worker that had just answered its lease nudge was reaped as a stale
+  lease, and its next stage write read "backlog→in_review is not
+  enumerated"** (tsk-solvent-sunrise-verifies). After a workspace restart
+  the worker's heartbeat extended its lease, and 7s later the stale-lease
+  chain reconcile reaped the claim for "no live-process evidence"; the
+  story was re-dispatched as duplicate work although its PR was CI-green.
+  A heartbeat inside the reap window now counts as live-process evidence:
+  the scan skips the claim, and the reap's write re-checks under the row
+  lock that the token, the lease, and the heartbeat clock are the ones the
+  scan acted on. A worker whose claim was reaped now gets a 409
+  `claim_reaped` on its next stage write or heartbeat, naming when and why
+  and telling it to stop (the story was re-queued). New TLA+ model
+  `StaleLeaseReap.tla` with the counterexample regression
+  `NEG_ReapAfterHeartbeat`.
+
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
   candidates one at a time, in the same index order, under a 15 s deadline.
@@ -65,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     grows while `reaped` stays flat).
   - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
     NEGs stay red.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
@@ -89,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
   4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
 
+
+
 - **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
   anti-entropy S5). A ghost is a session_index row whose session the harness
   no longer has. `HardDeleteSession` sent the agent-side delete first and
@@ -101,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (timeout, 5xx, harness down) still fails the delete and leaves the
   row with no tombstone. An id the index does not hold keeps its not-found
   answer. Live deletes are unchanged.
+
 - **SECURITY: a password reset could leave a stolen session valid**
   (tsk-level-zinc-thirsts). Session revocation lived only in Redis
   `revoked` markers. A cache read error at reset time counted as success,
@@ -113,6 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   login right after the reset still works. The Redis markers remain as a
   fast path. A failed revocation is logged at Error and counted
   (`llmsafespaces_password_reset_session_revocation_failures_total`).
+
 - **A question form showed up read-only, and busy/streaming were dead on
   a second tab or device** (tsk-senior-yacht-speeds). The API holds one
   pod contract stream per workspace and only the first subscriber got
@@ -166,6 +206,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
+
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
