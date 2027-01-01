@@ -2028,6 +2028,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Runner model">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#runner-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runner image
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2295,6 +2312,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Runner model">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#runner-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runner image
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2404,6 +2438,19 @@ workflow as its <code>runner</code> job:</p>
 <li><code>trusted</code>: <code>true</code> / <code>false</code>.</li>
 </ul>
 <p><code>vars.CI_RUNNER</code> is read in exactly one place, <code>ci-runner.yml</code>.</p>
+<h3 id="runner-image">Runner image<a class="headerlink" href="#runner-image" title="Permanent link">&para;</a></h3>
+<p>The <code>llmsafespaces-ci</code> runners use <code>ghcr.io/lenaxia/llmsafespaces-ci-runner</code>,
+built from <code>.github/ci-runner-image/Dockerfile</code> by <code>ci-runner-image.yml</code>
+(GitHub-hosted, amd64 only) and pinned by digest in llmsafespaces-ops-prod
+<code>ci-cluster/apps/arc-runners/helm-release.yaml</code>. It is <code>actions-runner</code> plus
+the ubuntu-24.04 hosted tools that heavy jobs call without installing them
+(kubectl, make/gcc/g++, psql, redis-cli, node/npm, yq, docker compose, helm,
+kind, buf, protoc, shellcheck, and the usual CLI utilities). Go, Java and
+Python still come from the <code>setup-*</code> actions. The bare <code>actions-runner</code>
+image lacks these, so jobs failed only on self-hosted runners.</p>
+<p>A heavy job that starts using a new preinstalled tool must either install
+it in a step or add it to the Dockerfile <strong>and</strong> the toolset check in
+<code>ci-runner-canary.yml</code>, then move the digest pin in ops-prod.</p>
 <h2 id="trust-boundary">Trust boundary<a class="headerlink" href="#trust-boundary" title="Permanent link">&para;</a></h2>
 <p><strong>The trusted-actor allowlist</strong> lives in one place, the <code>TRUSTED_ACTORS</code> array in
 <code>hack/ci-trusted-actor.sh</code>:</p>
@@ -2531,7 +2578,7 @@ breaking any workflow.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 05:25:23 UTC"><span class="timeago" datetime="2027-01-01T05:25:23+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 05:25:23 UTC">2027-01-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 08:02:01 UTC"><span class="timeago" datetime="2027-01-01T08:02:01+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 08:02:01 UTC">2027-01-01</span>
   </span>
 
     
