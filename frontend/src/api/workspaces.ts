@@ -68,6 +68,22 @@ export interface SessionQuota {
   reason?: string;
 }
 
+// Session anti-entropy S5: GET /workspaces/:id/sessions/orphaned — the
+// history-bearing rows the reconcile pass confirmed gone at the harness
+// (probe-confirmed on N passes; excluded from the top-level quota).
+export interface OrphanedSessions {
+  sessions: SessionListItem[];
+  count: number;
+}
+
+// POST /workspaces/:id/sessions/orphaned/purge. Mirrors
+// handlers.PurgeOrphanedResponse.
+export interface PurgeOrphanedResult {
+  purged: string[];
+  skipped: { id: string; reason: "not_orphaned" | "live" | "probe_indeterminate" | "delete_failed" }[];
+  remaining: number;
+}
+
 export interface SessionAlert {
   id: string;
   workspaceId: string;
@@ -165,6 +181,15 @@ export const workspacesApi = {
       })),
   // S8: both session caps with their live counts (session list strip).
   getSessionQuota: (id: string) => api.get<SessionQuota>(`/workspaces/${id}/session-quota`),
+  // S5: the orphaned rows (the sidebar's "Orphaned (n)" group) and their
+  // purge (no ids: every orphaned row).
+  getOrphanedSessions: (id: string) =>
+    api.get<OrphanedSessions>(`/workspaces/${id}/sessions/orphaned`),
+  purgeOrphanedSessions: (id: string, sessionIds?: string[]) =>
+    api.post<PurgeOrphanedResult>(
+      `/workspaces/${id}/sessions/orphaned/purge`,
+      sessionIds && sessionIds.length > 0 ? { sessionIds } : undefined,
+    ),
   // D6 (#998): persisted hung-session alerts (24h retention server-side).
   getAlerts: (id: string) =>
     api.get<{ alerts: SessionAlert[] }>(`/workspaces/${id}/alerts`).then((r) => r.alerts ?? []),
