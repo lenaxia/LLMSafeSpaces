@@ -154,6 +154,39 @@ type tailOrdinals struct {
 	newestMs             int64
 }
 
+// openTurnStart is the store's clock for the tail's OPEN turn: the
+// newest user prompt after the last turn-closing record (the turn the
+// restart interrupted began there), else the oldest record after that
+// boundary. Zero when the tail carries no clock for it.
+func (t PresenceTail) openTurnStart() time.Time {
+	start := len(t.Messages)
+	for i := len(t.Messages) - 1; i >= 0; i-- {
+		if t.Messages[i].Kind == "idle" {
+			break
+		}
+		start = i
+	}
+	var first, prompt int64
+	for _, m := range t.Messages[start:] {
+		if m.AtMs <= 0 {
+			continue
+		}
+		if first == 0 {
+			first = m.AtMs
+		}
+		if m.Kind == "user" {
+			prompt = m.AtMs
+		}
+	}
+	if prompt == 0 {
+		prompt = first
+	}
+	if prompt == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(prompt)
+}
+
 func (t PresenceTail) ordinals() tailOrdinals {
 	var o tailOrdinals
 	for _, m := range t.Messages {
