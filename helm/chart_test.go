@@ -3420,7 +3420,7 @@ func TestWorkspace_DefaultRender_CarriesCapsWithoutStorageClass(t *testing.T) {
 	cfg := configYAML(t, cm)
 	// Match `workspace:` only at the start of a line (top-level block) —
 	// a plain Contains check would match nested keys.
-	require.Regexp(t, `(?m)^workspace:\n  maxCPUMillicores: 16000\n  maxMemoryMi: 65536$`, cfg,
+	require.Regexp(t, `(?m)^workspace:\n  maxCPUMillicores: 16000\n  maxMemoryMi: 65536\n  maxStorageGi: 1024$`, cfg,
 		"the webhook caps must reach the API config by default; config.yaml was:\n%s", cfg)
 	require.NotContains(t, cfg, "defaultStorageClass:",
 		"defaultStorageClass must NOT render when empty (default); config.yaml was:\n%s", cfg)
@@ -3434,13 +3434,16 @@ func TestWorkspace_Caps_MirrorWebhookValues(t *testing.T) {
 	docs := helmTemplate(t, `webhooks:
   maxWorkspaceCPUMillicores: 8000
   maxWorkspaceMemoryMi: 0
+  maxWorkspaceStorageGi: 100
 `)
 	cfg := configYAML(t, findAPIConfigMap(t, docs))
 	require.Contains(t, cfg, "maxCPUMillicores: 8000", "config.yaml was:\n%s", cfg)
 	require.Contains(t, cfg, "maxMemoryMi: 0", "config.yaml was:\n%s", cfg)
+	require.Contains(t, cfg, "maxStorageGi: 100", "config.yaml was:\n%s", cfg)
 	args := findControllerArgs(t, docs)
 	require.Contains(t, args, "--max-workspace-cpu-millicores=8000")
 	require.Contains(t, args, "--max-workspace-memory-mi=0")
+	require.Contains(t, args, "--max-workspace-storage-gi=100")
 }
 
 // TestWorkspace_DefaultStorageClass_RendersBlock asserts that when the

@@ -24,6 +24,20 @@ export interface WorkspaceResourcesResult {
   maxCPUMillicores: number;
   maxMemoryMi: number;
   appliesOnRestart: boolean;
+  /** spec.storage.size, e.g. "30Gi". */
+  storageSize: string;
+  /** Effective storage grow cap in GiB (platform cap clamped to the
+   * namespace PVC LimitRange max); 0 = uncapped. */
+  maxStorageGi: number;
+}
+
+/** PATCH /workspaces/:id {storageSize} — online, grow-only. */
+export interface WorkspaceStorageResult {
+  storageSize: string;
+  previousStorageSize: string;
+  maxStorageGi: number;
+  maxStorageSource?: "platform" | "limitRange";
+  online: boolean;
 }
 
 export type UpdateWorkspaceResourcesRequest =
@@ -140,6 +154,10 @@ export const workspacesApi = {
     api.get<WorkspaceResourcesResult>(`/workspaces/${id}/resources`),
   updateResources: (id: string, body: UpdateWorkspaceResourcesRequest) =>
     api.patch<WorkspaceResourcesResult>(`/workspaces/${id}/resources`, body),
+  // Online storage grow (grow-only, bounded by the effective cap); the
+  // pod is not restarted.
+  growStorage: (id: string, storageSize: string) =>
+    api.patch<WorkspaceStorageResult>(`/workspaces/${id}`, { storageSize }),
   // #1735: archived sessions are opt-in on the API listing — the
   // sidebar renders an Archived group, so its callers pass
   // { includeArchived: true } explicitly.

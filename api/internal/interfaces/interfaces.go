@@ -219,6 +219,10 @@ type WorkspaceService interface {
 	// cluster caps, applied on the next pod rebuild, audit-logged.
 	GetWorkspaceResources(ctx context.Context, userID, workspaceID string) (*types.WorkspaceResourcesResult, error)
 	UpdateWorkspaceResources(ctx context.Context, userID, workspaceID string, req types.UpdateWorkspaceResourcesRequest) (*types.WorkspaceResourcesResult, error)
+	// UpdateWorkspace is PATCH /workspaces/:id: the online, grow-only
+	// storage grow (spec.storage.size + the storage_size column), bounded
+	// by the platform cap clamped to the namespace PVC LimitRange max.
+	UpdateWorkspace(ctx context.Context, userID, workspaceID string, req types.UpdateWorkspaceRequest) (*types.WorkspaceStorageResult, error)
 	GetWorkspaceStatus(ctx context.Context, userID, workspaceID string) (*types.WorkspaceStatusResult, error)
 	ActivateWorkspace(ctx context.Context, userID, workspaceID string) (*types.ActivateWorkspaceResponse, error)
 	// EnsureSession's harness param is the bind-once first-session

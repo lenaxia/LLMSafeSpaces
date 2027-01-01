@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -715,6 +716,9 @@ func (v *WorkspaceValidator) Handle(ctx context.Context, req admission.Request) 
 	if err := v.validateOwnerImmutable(req, ws); err != nil {
 		return admission.Denied(err.Error())
 	}
+	if err := v.validateStorageGrowOnly(req, ws); err != nil {
+		return admission.Denied(err.Error())
+	}
 
 	// 8. F1.2.2 — Status must not be set by the user. On CREATE only the
 	//    controller (via status subresource) is allowed to populate the
@@ -797,6 +801,31 @@ func (v *WorkspaceValidator) validateOwnerImmutable(req admission.Request, ws *v
 		return fmt.Errorf(
 			"spec.owner is immutable (was userID=%q orgID=%q, attempted userID=%q orgID=%q) — workspace ownership is set once at create",
 			old.Spec.Owner.UserID, old.Spec.Owner.OrgID, ws.Spec.Owner.UserID, ws.Spec.Owner.OrgID)
+	}
+	return nil
+}
+
+// validateStorageGrowOnly denies an UPDATE that lowers spec.storage.size:
+// the controller grows the PVC online but never shrinks it, so a smaller
+// spec would misstate the volume (and the metered size). A missing
+// OldObject skips the check, matching validateOwnerImmutable.
+func (v *WorkspaceValidator) validateStorageGrowOnly(req admission.Request, ws *v1.Workspace) error {
+	if req.Operation != "UPDATE" || len(req.OldObject.Raw) == 0 {
+		return nil
+	}
+	old := &v1.Workspace{}
+	if err := v.Decoder.DecodeRaw(req.OldObject, old); err != nil {
+		return fmt.Errorf("decoding old workspace for storage comparison: %w", err)
+	}
+	oldQ, oldErr := resource.ParseQuantity(old.Spec.Storage.Size)
+	newQ, newErr := resource.ParseQuantity(ws.Spec.Storage.Size)
+	if oldErr != nil || newErr != nil {
+		return nil
+	}
+	if newQ.Cmp(oldQ) < 0 {
+		return fmt.Errorf(
+			"spec.storage.size cannot shrink (was %s, attempted %s) — workspace storage grows online but never shrinks",
+			old.Spec.Storage.Size, ws.Spec.Storage.Size)
 	}
 	return nil
 }

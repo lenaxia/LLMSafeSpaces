@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cpuMillis, memoryMi, packingRatio, formatRatio, validateResources } from "./resourceQuantity";
+import { cpuMillis, memoryMi, packingRatio, formatRatio, validateResources, storageMi, validateStorageGrow, canGrowStorage } from "./resourceQuantity";
 
 const caps = { maxCPUMillicores: 16000, maxMemoryMi: 65536 };
 
@@ -34,5 +34,30 @@ describe("resourceQuantity (twin of pkg/settings/resources.go)", () => {
     expect(validateResources({ cpu: "500m", cpuLimit: "32.0", memory: "2Gi", memoryLimit: "16Gi" }, caps)?.message).toMatch(/cluster maximum 16000m/);
     expect(validateResources({ cpu: "500m", cpuLimit: "4", memory: "2Gi", memoryLimit: "16Gi" }, caps)?.field).toBe("cpuLimit");
     expect(validateResources({ cpu: "100.0", cpuLimit: "200.0", memory: "1Gi", memoryLimit: "1024Gi" }, { maxCPUMillicores: 0, maxMemoryMi: 0 })).toBeNull();
+  });
+});
+
+describe("storage grow helpers", () => {
+  it("storageMi parses the Gi/Mi accept-set", () => {
+    expect(storageMi("30Gi")).toBe(30720);
+    expect(storageMi("512Mi")).toBe(512);
+    expect(storageMi("30G")).toBeNull();
+    expect(storageMi("0Gi")).toBeNull();
+  });
+
+  it("validateStorageGrow: grow ok, shrink and over-cap refused", () => {
+    expect(validateStorageGrow("60Gi", "30Gi", 100)).toBeNull();
+    expect(validateStorageGrow("102400Mi", "30Gi", 100)).toBeNull();
+    expect(validateStorageGrow("20Gi", "30Gi", 100)).toMatch(/cannot shrink/);
+    expect(validateStorageGrow("101Gi", "30Gi", 100)).toMatch(/exceeds the maximum 100Gi/);
+    expect(validateStorageGrow("5000Gi", "30Gi", 0)).toBeNull();
+    expect(validateStorageGrow("abc", "30Gi", 100)).toMatch(/integer with Gi or Mi/);
+  });
+
+  it("canGrowStorage: below the cap or uncapped", () => {
+    expect(canGrowStorage("30Gi", 100)).toBe(true);
+    expect(canGrowStorage("100Gi", 100)).toBe(false);
+    expect(canGrowStorage("30Gi", 0)).toBe(true);
+    expect(canGrowStorage("", 100)).toBe(false);
   });
 });

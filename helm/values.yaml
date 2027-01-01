@@ -1359,7 +1359,12 @@ webhooks:
   # maxWorkspaceStorageGi: maximum requested workspace storage in GiB.
   # Storage requests above this are rejected at admission. 0 disables
   # the upper bound. The CRD pattern `^[0-9]+(Gi|Mi)$` already
-  # enforces shape; this enforces magnitude.
+  # enforces shape; this enforces magnitude. The same value reaches the
+  # API (workspace.maxStorageGi), which bounds create AND the online grow
+  # (PATCH /workspaces/:id {storageSize}) by the SMALLER of this and the
+  # workspace namespace's PersistentVolumeClaim LimitRange max (read per
+  # request). Set it to match the LimitRange (e.g. 100 when the LimitRange
+  # forbids PVCs over 100Gi) so the webhook and the API agree.
   maxWorkspaceStorageGi: 1024
   #
   # G4 (F1.2.3) — Spec.Resources caps. The CRD pattern lets through

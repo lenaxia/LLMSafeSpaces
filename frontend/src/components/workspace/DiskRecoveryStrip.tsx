@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { workspacesApi } from "../../api/workspaces";
 import type { DiskRecoveryReport } from "../../api/types";
 import { formatBytes } from "../../lib/format";
+import { canGrowStorage, DISK_GROW_HINT_RATIO } from "../../lib/resourceQuantity";
 
 // #1601 — the mechanical disk-recovery surface.
 //
@@ -109,6 +110,24 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
   const critical = known && ratio >= SURFACED_AUTOMATIC_RATIO;
   const pct = known ? Math.min(100, Math.floor(ratio * 100)) : 0;
 
+  // Online storage grow hint: from ~85% usage, when the workspace is
+  // below the effective storage cap, one line suggests growing the disk
+  // (Settings → Resources). The resources read is only made at that tier.
+  const growTier = known && ratio >= DISK_GROW_HINT_RATIO;
+  const storage = useQuery({
+    queryKey: ["workspace-resources", workspaceId],
+    queryFn: () => workspacesApi.getResources(workspaceId!),
+    enabled: !!workspaceId && growTier,
+    staleTime: 60_000,
+  });
+  const growHint =
+    growTier && !!storage.data?.storageSize && canGrowStorage(storage.data.storageSize, storage.data.maxStorageGi)
+      ? `This workspace's ${storage.data.storageSize} disk can grow online${
+          storage.data.maxStorageGi > 0 ? ` (up to ${storage.data.maxStorageGi}Gi)` : ""
+        } — Settings → Resources → Disk size.`
+      : null;
+  const [hintDismissed, setHintDismissed] = useState(false);
+
   const mutation = useMutation({
     mutationFn: ({ dryRun }: { dryRun: boolean }) => workspacesApi.recoverDisk(workspaceId!, dryRun),
   });
@@ -126,6 +145,7 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
     setError(null);
     setShowSmall(false);
     setDismissedEpisode(false);
+    setHintDismissed(false);
     setPrevCritical(critical);
     return null;
   }
@@ -191,7 +211,21 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
   // results never vanish mid-interaction even if usage dipped.
   const showBanner = critical && !dismissedEpisode;
 
-  if (!showBanner && !inFlight) return null;
+  if (!showBanner && !inFlight) {
+    if (!growHint || hintDismissed) return null;
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-2 border-b border-border px-4 py-0.5 text-[11px] text-muted-foreground"
+        data-testid="disk-grow-hint"
+      >
+        <span>Disk at {pct}%. {growHint}</span>
+        <button className="ml-auto underline hover:no-underline" onClick={() => setHintDismissed(true)}>
+          Dismiss
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -208,6 +242,11 @@ export function DiskRecoveryStrip({ workspaceId, diskUsedBytes, diskTotalBytes }
         {showBanner && (
           <span className="text-muted-foreground">
             Free known-reproducible caches (build caches only — files, source, and logs are never touched).
+          </span>
+        )}
+        {showBanner && growHint && (
+          <span className="text-muted-foreground" data-testid="disk-grow-hint">
+            {growHint}
           </span>
         )}
         <span className="ml-auto flex items-center gap-2">

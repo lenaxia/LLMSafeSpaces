@@ -121,6 +121,11 @@ data:
            (16000 / 65536), 0 = cap disabled on both sides. */}}
       maxCPUMillicores: {{ if hasKey .Values.webhooks "maxWorkspaceCPUMillicores" }}{{ .Values.webhooks.maxWorkspaceCPUMillicores | int64 }}{{ else }}16000{{ end }}
       maxMemoryMi: {{ if hasKey .Values.webhooks "maxWorkspaceMemoryMi" }}{{ .Values.webhooks.maxWorkspaceMemoryMi | int64 }}{{ else }}65536{{ end }}
+      {{- /* Storage grow cap: the same webhooks.maxWorkspaceStorageGi the
+           controller webhook reads (unset = 1024, 0 = disabled). The API
+           additionally clamps it to the workspace namespace's
+           PersistentVolumeClaim LimitRange max at validation time. */}}
+      maxStorageGi: {{ if hasKey .Values.webhooks "maxWorkspaceStorageGi" }}{{ .Values.webhooks.maxWorkspaceStorageGi | int64 }}{{ else }}1024{{ end }}
     {{- if .Values.imageFactory }}
     imageFactory:
       {{- with .Values.imageFactory.provider }}

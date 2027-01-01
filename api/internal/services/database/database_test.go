@@ -624,6 +624,20 @@ func TestUpdateWorkspace(t *testing.T) {
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("storage_size_updated", func(t *testing.T) {
+		service, mock, cleanup := setupMockDB(t)
+		defer cleanup()
+
+		size := "60Gi"
+		mock.ExpectExec("UPDATE workspaces SET updated_at = NOW\\(\\), storage_size = \\$1 WHERE id = \\$2").
+			WithArgs(size, "ws-grow").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		err := service.UpdateWorkspace(context.Background(), "ws-grow", types.WorkspaceUpdates{StorageSize: &size})
+		assert.NoError(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("no_fields_is_noop", func(t *testing.T) {
 		service, mock, cleanup := setupMockDB(t)
 		defer cleanup()

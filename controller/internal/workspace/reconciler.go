@@ -372,6 +372,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 			return hRes, hErr
 		}
+		if err := r.reconcilePVCSize(ctx, workspace); err != nil {
+			countReconcileError("Workspace", "pvc_resize")
+			observeReconcileDuration("Workspace", "error", time.Since(start))
+			return ctrl.Result{}, err
+		}
 		switch workspace.Status.Phase {
 		case "", v1.WorkspacePhasePending:
 			result, err = r.handlePending(ctx, workspace)

@@ -221,8 +221,43 @@ webhooks:
   maxWorkspaceStorageGi: 1024
 ```
 
-!!! note "PVCs are never resized"
-    A PVC's size is set once at creation. Changing `defaultStorageSize` does not affect existing PVCs. Online PVC expansion is not implemented in the controller; if you need to grow a workspace, create a new one and migrate.
+The API applies the same cap, lowered to the workspace namespace's PersistentVolumeClaim `LimitRange` max when one exists. It reads the `LimitRange` on every request, so the effective cap is:
+
+```
+effective cap = min(webhooks.maxWorkspaceStorageGi, LimitRange[type=PersistentVolumeClaim].max.storage)
+```
+
+A create or a grow above the effective cap gets a 422 `storage_exceeds_cap` that names the binding cap (for example `exceeds the namespace LimitRange "workspace-limits" max (100Gi)`). The request is never accepted only to fail later at PVC admission. Set `webhooks.maxWorkspaceStorageGi` to the LimitRange max (for example `100` when the LimitRange forbids PVCs over 100Gi) so the admission webhook agrees for direct `kubectl` writes too. If a grow can't read the LimitRange, the API answers 503 `storage_cap_unavailable`. A create in the same situation fails open to the platform cap, the same posture as the create-time container LimitRange pre-check.
+
+### Growing a workspace (online PVC expansion)
+
+Changing `defaultStorageSize` does not affect existing PVCs. To grow one workspace, the owner (or an org admin) sends:
+
+```bash
+curl -X PATCH "$API/api/v1/workspaces/$WS" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"storageSize":"60Gi"}'
+```
+
+The same control is in the UI under the workspace kebab → **Settings → Resources → Disk size**. From about 85% disk usage, when the workspace is below the effective cap, the chat header shows a one-line hint pointing there.
+
+- **Grow-only.** A smaller size gets a 422 `storage_shrink_refused`. The same size is a no-op that still re-syncs the stored size. The admission webhook also denies any UPDATE that lowers `spec.storage.size`.
+- **What is written.** The Workspace CR `spec.storage.size` and the `workspaces.storage_size` column (which metering reads), audit-logged as `workspace.storage.update`.
+- **The controller.** On each reconcile (any phase after Pending, Suspended included) it compares `spec.storage.size` with the PVC's `spec.resources.requests.storage`. When the spec is larger, it patches the request up. When the spec is smaller, it does nothing: a PVC is never shrunk. The CSI resizer grows the volume, then the kubelet grows the filesystem while the pod keeps running (no restart for online-capable drivers such as ext4/xfs on Longhorn or EBS).
+- **Conditions.** The Workspace mirrors the grow's progress. Both conditions are removed once the grow completes:
+
+| Condition | Status / reason | Meaning |
+|---|---|---|
+| `Resizing` | `True` / `ResizeRequested` | The PVC request exceeds its capacity; waiting for the resizer. |
+| `Resizing` | `True` / `ResizeInProgress` | The PVC reports `Resizing` (message copied from the PVC). |
+| `Resizing` | `False` / `ResizeRefused` | The apiserver refused the PVC patch (a LimitRange max, a StorageClass without `allowVolumeExpansion: true`). A Warning event is emitted once per refusal. |
+| `FileSystemResizePending` | `True` / `FileSystemResizePending` | The volume grew; the kubelet has not yet grown the filesystem. |
+
+```bash
+kubectl -n "$NS" get workspace "$WS" -o jsonpath='{range .status.conditions[?(@.type=="Resizing")]}{.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+**Prerequisite:** the workspace's StorageClass must set `allowVolumeExpansion: true`. Otherwise every grow ends as `Resizing=False/ResizeRefused` and the PVC keeps its size. The API does not pre-check the StorageClass.
 
 ### Resource caps
 
@@ -294,13 +329,13 @@ This is the full path a `storageSize` value takes from API request to PVC:
 
 **Side effects of changing `defaultStorageSize`:**
 
-- Affects only **new** workspaces. Existing PVCs are never resized.
+- Affects only **new** workspaces. Existing workspaces grow only through an explicit per-workspace grow (see [Growing a workspace](#growing-a-workspace-online-pvc-expansion)).
 - Takes effect immediately on the next workspace creation — no redeploy needed.
-- The hard ceiling is `webhooks.maxWorkspaceStorageGi` (default `1024 Gi`), enforced at the Kubernetes admission layer for all paths including direct `kubectl apply`.
+- The hard ceiling is `webhooks.maxWorkspaceStorageGi` (default `1024 Gi`), enforced at the Kubernetes admission layer for all paths including direct `kubectl apply`. The API also applies the namespace PVC LimitRange max.
 
 ### Removed settings
 
-- `workspace.maxStorageSize` — removed. PVC size is set once at creation; the webhook ceiling is the correct infrastructure-level control.
+- `workspace.maxStorageSize` — removed. The webhook ceiling (clamped by the API to the namespace PVC LimitRange max) is the infrastructure-level control for create and grow.
 - `workspace.defaultResources.ephemeralStorage` — removed alongside the entire ephemeral-storage concept (see below).
 
 ---

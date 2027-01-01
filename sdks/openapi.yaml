@@ -283,6 +283,65 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [workspaces]
+      summary: Grow a workspace's storage online
+      description: |
+        Grows the workspace's volume: writes the Workspace resource's
+        spec.storage.size and the stored storage size (what metering
+        reads). The controller then grows the PVC request and the volume
+        and filesystem grow online — the pod is NOT restarted; the
+        Workspace's Resizing / FileSystemResizePending conditions report
+        progress. Grow-only: a smaller size is a 422
+        `storage_shrink_refused`; the same size is an idempotent no-op.
+        Bounded by the effective cap — the smaller of the platform cap
+        (Helm `webhooks.maxWorkspaceStorageGi`) and the workspace
+        namespace's PersistentVolumeClaim LimitRange max, read per request
+        — a larger size is a 422 `storage_exceeds_cap` naming the cap. An
+        unreadable LimitRange is a 503 `storage_cap_unavailable`.
+        Audit-logged as `workspace.storage.update`. Owner or org admin.
+      operationId: updateWorkspace
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceRequest"
+      responses:
+        "200":
+          description: Storage grown (or already at that size)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceStorageResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The workspace is terminating
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Malformed size, a shrink, or a size above the effective cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The namespace LimitRange could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [workspaces]
       summary: Delete a workspace
@@ -11787,6 +11846,43 @@ components:
         appliesOnRestart:
           type: boolean
           description: Always true — values apply on the next pod rebuild
+        storageSize:
+          type: string
+          description: The workspace's storage size (spec.storage.size)
+          example: 30Gi
+        maxStorageGi:
+          type: integer
+          format: int64
+          description: Effective storage grow cap in GiB — the smaller of the platform cap and the namespace PVC LimitRange max (0 = uncapped)
+    UpdateWorkspaceRequest:
+      type: object
+      required: [storageSize]
+      properties:
+        storageSize:
+          type: string
+          pattern: "^[1-9][0-9]*(Gi|Mi)$"
+          description: The new storage size; must be >= the current size and <= the effective cap
+          example: 60Gi
+    WorkspaceStorageResult:
+      type: object
+      properties:
+        storageSize:
+          type: string
+          example: 60Gi
+        previousStorageSize:
+          type: string
+          example: 30Gi
+        maxStorageGi:
+          type: integer
+          format: int64
+          description: Effective cap in GiB (0 = uncapped)
+        maxStorageSource:
+          type: string
+          enum: [platform, limitRange]
+          description: Which cap binds
+        online:
+          type: boolean
+          description: Always true — the volume grows without a pod restart
     UpdateWorkspaceResourcesRequest:
       type: object
       description: Omitted fields keep their current value. resetToDefaults cannot be combined with explicit values.

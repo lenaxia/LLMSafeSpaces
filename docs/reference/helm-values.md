@@ -344,7 +344,7 @@ Validating webhooks for Workspace and RuntimeEnvironment. **Requires cert-manage
 | `webhooks.timeoutSeconds` | int | `10` | Max 30s. |
 | `webhooks.allowedImageRegistries` | list | `["ghcr.io/lenaxia/"]` | Registry prefixes a Workspace runtime image reference must match. Empty = only RuntimeEnvironment-name references allowed. |
 | `webhooks.allowedStorageClassNames` | list | `[]` | If non-empty, `spec.storage.storageClassName` must be one of these on create (or a class-changing update). Unset = `[workspace.defaultStorageClass]` when pinned, otherwise any. An explicit list must include the pin. |
-| `webhooks.maxWorkspaceStorageGi` | int | `1024` | Max workspace storage in GiB. 0 disables. |
+| `webhooks.maxWorkspaceStorageGi` | int | `1024` | Max workspace storage in GiB (create and online grow). 0 disables. The API also applies the namespace PVC LimitRange max, so set this to match it. |
 | `webhooks.maxWorkspaceCPUMillicores` | int | `16000` | Max CPU per workspace. 0 disables. |
 | `webhooks.maxWorkspaceMemoryMi` | int | `65536` | Max memory per workspace. 0 disables. |
 | `webhooks.tenantQuota.maxWorkspacesPerTenant` | int | `0` | Max concurrent workspace pods per tenant (Epic 51 S51.2). 0 = disabled. Recommended: 10-20. |

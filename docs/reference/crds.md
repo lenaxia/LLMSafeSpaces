@@ -62,7 +62,7 @@ A `Workspace` is the unit of lifecycle management. It owns a PVC and (when activ
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `size` | string | *required* | PVC size. Pattern `^[1-9][0-9]*(Gi|Mi)$`. Capped by webhook `maxWorkspaceStorageGi` (default 1024). |
+| `size` | string | *required* | PVC size. Pattern `^[1-9][0-9]*(Gi|Mi)$`. Capped by webhook `maxWorkspaceStorageGi` (default 1024). Grow-only after create: a larger value grows the PVC online (see the `Resizing` / `FileSystemResizePending` conditions); a smaller one is denied. |
 | `storageClassName` | string | *nil* | StorageClass. Must match `webhooks.allowedStorageClassNames` if non-empty. |
 | `accessMode` | enum `ReadWriteOnce` \| `ReadWriteMany` | `ReadWriteOnce` | RWO = one pod at a time (default). RWX requires a storage class that supports it (NFS, CephFS). |
 
@@ -168,7 +168,7 @@ Controller-owned except where noted. Each field has exactly one writer (US-23.3 
 
 #### WorkspaceConditionType
 
-`Ready` · `PVCReady` · `PodRunning` · `Suspended` · `CredentialsAvailable` · `AgentHealthy` · `ProviderReady` · `DiskPressure` · `MemoryPressure`
+`Ready` · `PVCReady` · `PodRunning` · `Suspended` · `CredentialsAvailable` · `AgentHealthy` · `ProviderReady` · `DiskPressure` · `MemoryPressure` · `Resizing` · `FileSystemResizePending`
 
 #### WorkspaceCondition
 

@@ -2785,8 +2785,29 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 // bounded by limit >= request and the cluster caps (422 naming the field),
 // written to the CR without restarting the pod (applied on the next pod
 // rebuild), and audit-logged. Extracted for the same gocyclo reason as
-// registerWorkspaceMaintenanceRoutes.
+// registerWorkspaceMaintenanceRoutes. It also mounts PATCH /workspaces/:id
+// {storageSize}: the online grow-only storage grow (same authz), bounded by
+// the platform cap clamped to the namespace PVC LimitRange max (422
+// storage_exceeds_cap / storage_shrink_refused).
 func registerWorkspaceResourceRoutes(idGroup *gin.RouterGroup, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService) {
+	idGroup.PATCH("", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		var req types.UpdateWorkspaceRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "request body must be JSON: {storageSize}"})
+			return
+		}
+		res, err := wsSvc.UpdateWorkspace(c.Request.Context(), userID, c.Param("id"), req)
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
 	idGroup.GET("/resources", func(c *gin.Context) {
 		userID := authSvc.GetUserID(c)
 		if userID == "" {

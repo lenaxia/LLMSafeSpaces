@@ -168,6 +168,15 @@ jobs:
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
 
+      # Online storage grow: spec.storage.size > the PVC request → the
+      # production Reconcile patches the request up (bound-claim update
+      # validation + the PersistentVolumeClaimResize admission are real
+      # apiserver semantics); a spec shrink is ignored; the PVC's
+      # Resizing / FileSystemResizePending conditions are mirrored and
+      # cleared; a refused grow surfaces Resizing=False/ResizeRefused.
+      - name: Run envtest PVC resize tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestPVCResize -v
+
       # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
       # under rbac.scope=cluster. Applies the chart's rendered RBAC to a
       # real RBAC-authorizing apiserver and, as the controller SA: the
