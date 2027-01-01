@@ -34,12 +34,18 @@ jobs:
           must_fail curl -sS -m 3 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60'
           must_fail curl -sS -m 3 http://169.254.169.254/latest/meta-data/
           must_fail curl -sS -m 3 http://169.254.170.23/v1/credentials
-          must_fail docker run --rm public.ecr.aws/docker/library/alpine:3 wget -q -T 3 -O- http://169.254.169.254/latest/meta-data/
+          # Pull first so a pull failure can't masquerade as "blocked".
+          docker pull -q public.ecr.aws/docker/library/alpine:3
+          out=$(docker run --rm public.ecr.aws/docker/library/alpine:3 sh -c 'wget -q -T 3 -O- http://169.254.169.254/latest/meta-data/ >/dev/null 2>&1; echo rc=$?')
+          echo "dind container IMDS probe: $out"; [ "$out" != "rc=0" ] || { echo "FAIL (reachable from DinD)"; exit 1; }
       - name: No Kubernetes service-account token
         run: |
-          test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
-          if env | grep -q '^KUBERNETES_SERVICE_HOST='; then echo "FAIL: service env injected"; exit 1; fi
-          echo "ok: no SA token, no service env"
+          # KUBERNETES_SERVICE_HOST is always injected by the kubelet (not a
+          # credential); what matters is that no token is mounted anywhere.
+          test ! -e /var/run/secrets/kubernetes.io/serviceaccount
+          if grep -rls 'eyJ' /var/run/secrets /run/secrets 2>/dev/null; then echo "FAIL: token-like file found"; exit 1; fi
+          mount | grep -i serviceaccount && { echo "FAIL: SA mount"; exit 1; } || true
+          echo "ok: no service-account token mounted"
       - name: Kube API unreachable (ClusterIP, private endpoint, public endpoint)
         env:
           EKS_ENDPOINT_HOST: ${{ inputs.eks_endpoint_host }}
