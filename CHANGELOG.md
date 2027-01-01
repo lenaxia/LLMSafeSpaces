@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
+  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
+  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
+  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
+  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
+  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
+  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+
 ### Fixed
 
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
@@ -60,6 +71,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a server whose name still fails the rule is skipped when the batch is
     built, with an `mcp_name_invalid` audit row.
 
+
+- **A workspace lost all presence for ~2 minutes after an agentd restart**
+  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
+  re-derivation published a `suspended_ask` row with no `turnStartedAt`
+  (a reseeded ask has no busy-mark), the board writer refused it, and one
+  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
+  now sends the interrupted turn's start read from the harness store tail
+  (the open turn's user prompt); with no clock at all the row publishes
+  the boot rule's `unknown`. The presence endpoint now validates rows
+  individually: the valid rows and the beat land, refused rows come back
+  per row in `rejected` (index, session, error), and only a publication
+  whose rows are all refused is a 400. agentd treats a refusal as a
+  partial outcome: only landed rows are marked published, refused rows
+  re-send next tick, and refused dead reaps re-queue.
 - **Chat Stop shows every outcome and never drops queued messages**
   (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
   and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
