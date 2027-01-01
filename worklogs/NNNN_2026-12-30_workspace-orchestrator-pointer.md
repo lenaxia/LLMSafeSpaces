@@ -64,6 +64,10 @@ orchestrator".
   (default, CAS, eligibility, backfill ranking including the
   nothing-active-today fallback, tombstone heal through the real store, cap
   exemption); handler, workflow, app and agentd tests; frontend dialog tests.
+- After the ID1 merge (#2714), the provisioner births the row through the
+  registry's `Create` with `created` evidence. `proxy_orchestrator_provision_test.go`
+  drives a real converge through the real registry (mock DB) and fails when
+  that `Create` is skipped or loses its evidence.
 
 ## Follow-up
 
