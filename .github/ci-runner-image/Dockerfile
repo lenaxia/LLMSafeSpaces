@@ -98,5 +98,11 @@ RUN for t in kubectl make gcc g++ cc xz zip unzip wget rsync file nc lsof \
  && docker compose version && kubectl version --client && node --version && npm --version \
  && helm version --short && kind version && yq --version && buf --version && protoc --version
 
+# Hosted runners set ImageOS; setup-go (and other setup-* caches) put it in
+# the cache key. Without it every self-hosted job missed the hosted Go
+# module/build cache and re-uploaded its own (Board suite 485-647 s vs 185 s
+# hosted on the first runs).
+ENV ImageOS=ubuntu24
+
 WORKDIR /home/runner
 USER runner
