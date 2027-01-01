@@ -50,16 +50,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   envtest:
     name: CRD defaults + webhook integration (envtest)
-    needs: [runner]
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -176,6 +169,12 @@ jobs:
       # cleared; a refused grow surfaces Resizing=False/ResizeRefused.
       - name: Run envtest PVC resize tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestPVCResize -v
+
+      # LC1 (#2635): a Suspended CR never keeps a pod (pre-Active suspend heal + orphan sweep), and the
+      # workspace ServiceAccount converges its IRSA annotation. Real-apiserver pins; without this step they
+      # ran nowhere in CI (the #1448 unwired-envtest class).
+      - name: Run envtest LC1 suspend-heal / orphan-pod / IRSA-convergence tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestLC1_ -v
 
       # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
       # under rbac.scope=cluster. Applies the chart's rendered RBAC to a

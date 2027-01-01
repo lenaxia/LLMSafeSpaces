@@ -1933,9 +1933,15 @@ func (s *Service) EnsureSession(ctx context.Context, userID, workspaceID, harnes
 	// #1756 §1: the response's identifier IS the phrase; the harness
 	// id leaves default output (it degrades into
 	// DeprecatedSessionId only when the seam could not mint).
+	//
+	// ID1: the registry's Create, with the harness's create response as
+	// the existence evidence (the harness create came first, above).
 	shortID := ""
 	if s.sessionIndex != nil {
-		shortID = s.sessionIndex.Register(ctx, workspaceID, sessionID, boundHarness)
+		shortID, _ = s.sessionIndex.Create(ctx, workspaceID, sessionID, types.SessionBirth{
+			Evidence: types.SessionEvidenceCreated,
+			Harness:  boundHarness,
+		})
 	}
 	resp := &types.EnsureSessionResponse{
 		WorkspaceID:    workspaceID,
@@ -2274,17 +2280,17 @@ func (s *Service) MarkSessionSeen(ctx context.Context, userID, workspaceID, sess
 	if s.sessionIndex == nil {
 		return nil
 	}
-	// Design 0066 §4.2: last-seen is a row-creating upsert shape —
-	// register through the seam first (review r1 finding 1).
-	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
+	// ID1: last-seen is an update-only registry observation — an
+	// unknown or deleted id writes no row and answers 404.
 	return deletedSessionNotFound(sessionID, s.sessionIndex.UpdateLastSeen(ctx, workspaceID, sessionID))
 }
 
-// deletedSessionNotFound maps the S4 tombstone refusal to a 404: the
-// session was deleted, and a late /seen or /title must neither re-mint
-// its row nor read as a server fault.
+// deletedSessionNotFound maps the registry's observation refusals to a
+// 404: a session that was deleted (S4 tombstone) or that the registry
+// has no row for (ID1: observations never mint) is not found, and a /seen
+// or /title on it must neither mint a row nor read as a server fault.
 func deletedSessionNotFound(sessionID string, err error) error {
-	if errors.Is(err, types.ErrSessionTombstoned) {
+	if errors.Is(err, types.ErrSessionTombstoned) || errors.Is(err, types.ErrSessionUnknown) {
 		return apierrors.NewNotFoundError("session", sessionID, err)
 	}
 	return err
@@ -2362,9 +2368,8 @@ func (s *Service) RenameSession(ctx context.Context, userID, workspaceID, sessio
 	if s.sessionIndex == nil {
 		return nil
 	}
-	// Design 0066 §4.2: title-rename is a row-creating upsert shape —
-	// register through the seam first (review r1 finding 1).
-	s.sessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
+	// ID1: a rename is an update-only registry observation — an
+	// unknown or deleted id writes no row and answers 404.
 	return deletedSessionNotFound(sessionID, s.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title))
 }
 
