@@ -609,3 +609,28 @@ func TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative(t *testing
 	require.NotEmpty(t, charterOrderViolations(h, charterKey),
 		"the pin's checker MUST redden on a build whose charter does not wait on the verification")
 }
+
+// TestPin_MS_DetachedCharter_RidesTheVerifiedHarness pins the root
+// cause of the 2027-01-02 self-hosted red (tsk-rugged-railroad-wounds):
+// the detached charter used to resolve the agent addr and the 2.x
+// generation latch when its goroutine STARTED, so a late-scheduled
+// delivery from one spawn landed on whatever harness the process
+// pointed at by then (in CI: the next test's fake, as ses_1's charter
+// ahead of that spawn's own verification). The charter is now bound to
+// the seam client the spawn verified on. Deterministic: the process
+// state is flipped to a second harness and generation BEFORE the launch
+// — no scheduling is involved — and the charter must still land on the
+// verified one.
+func TestPin_MS_DetachedCharter_RidesTheVerifiedHarness(t *testing.T) {
+	verified := newModelApplyHarness(t) // 1.x: the harness the spawn verified on
+	pointAgentAddrAt(t, verified.srv.URL)
+	seam := seamClientWithPassword(testAuthPassword) // bound at spawn, as execAgentNode does
+
+	other := newModelApplyHarnessV2(t) // the process now points at a 2.x harness
+	pointAgentAddrAt(t, other.srv.URL)
+
+	startBoardWorkerCharter(seam, "ses_1", "", "work the charter", "board:p-1", "board-worker", "t-1-w-bound")
+	waitForCharter(t, verified)
+	require.Empty(t, other.msgs(), "a detached charter never re-resolves the harness: it rides the client its stamp was verified on: %v", other.served())
+	require.Empty(t, other.served(), "the foreign harness saw no request at all")
+}

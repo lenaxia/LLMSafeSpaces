@@ -4,7 +4,8 @@
 # Each row builds agentd with the charter NOT waiting on the model-stamp
 # verification, runs the ordering pins COUNT times (default 20), and
 # expects every run RED. A green run means the pin does not guard the
-# order.
+# order. M4 re-introduces the root cause (the detached charter resolving
+# the harness lazily instead of riding the verified seam client).
 #
 # Usage: scripts/model_stamp_order_mutation_matrix.sh [COUNT]
 set -u
@@ -12,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 COUNT="${1:-20}"
 SRC=cmd/workspace-agentd/workflow_execute.go
-PINS='TestPin_MS_V2Generation_FreshSpawnStampVerification'
+PINS='TestPin_MS_V2Generation_FreshSpawnStampVerification|TestPin_MS_DetachedCharter_RidesTheVerifiedHarness'
 
 if ! git diff --quiet -- "$SRC"; then
   echo "REFUSING: $SRC is dirty and the matrix reverts it."
@@ -68,6 +69,13 @@ p='$SRC'; s=open(p).read(); L='$LAUNCH'.encode().decode('unicode_escape')
 a='				writeWorkflowErrorSession(w, http.StatusOK, code, detail, sessionID, \"\")\n				return\n'
 assert s.count(a)==1
 s=s.replace(a,L.replace('\t\t','\t\t\t\t',1)+a)
+open(p,'w').write(s)"
+
+row M4 "the detached charter re-resolves the harness at goroutine start" "
+p='$SRC'; s=open(p).read()
+a='_, err := seam.SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)'
+assert s.count(a)==1
+s=s.replace(a,'_, err := seamClientWithPassword(testAuthPassword).SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)')
 open(p,'w').write(s)"
 
 if [ -s /tmp/model-stamp-order-mut-failures.log ]; then
