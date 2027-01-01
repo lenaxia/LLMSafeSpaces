@@ -60,6 +60,17 @@ func withStopClock(t *testing.T) *stopClock {
 // wait is short.
 func stopLatchRig(t *testing.T) (*sessionstate.Authority, *recordingActor, *blockingAdmitter, func(ctx context.Context, req *abiv1.ActionRequest) error, func(entry string, attempt uint32)) {
 	t.Helper()
+	a, actor, admitter, actResult, deliver := stopLatchRigResult(t)
+	act := func(ctx context.Context, req *abiv1.ActionRequest) error {
+		_, err := actResult(ctx, req)
+		return err
+	}
+	return a, actor, admitter, act, deliver
+}
+
+// stopLatchRigResult is stopLatchRig whose act also returns the result.
+func stopLatchRigResult(t *testing.T) (*sessionstate.Authority, *recordingActor, *blockingAdmitter, func(ctx context.Context, req *abiv1.ActionRequest) (*abiv1.ActionResult, error), func(entry string, attempt uint32)) {
+	t.Helper()
 	actor := &recordingActor{}
 	admitter := newBlockingAdmitter()
 	a := actionsAuthority(t, actor, allActions(), admitter, func(c *sessionstate.Config) {
@@ -69,9 +80,12 @@ func stopLatchRig(t *testing.T) (*sessionstate.Authority, *recordingActor, *bloc
 	t.Cleanup(func() { once.Do(func() { close(admitter.release) }) })
 	_, h := a.Handler()
 	c := newAuthedServer(t, h)
-	act := func(ctx context.Context, req *abiv1.ActionRequest) error {
-		_, err := c.Act(ctx, connect.NewRequest(req))
-		return err
+	act := func(ctx context.Context, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+		res, err := c.Act(ctx, connect.NewRequest(req))
+		if err != nil {
+			return nil, err
+		}
+		return res.Msg, nil
 	}
 	deliver := func(entry string, attempt uint32) {
 		_, err := c.Deliver(context.Background(), connect.NewRequest(&abiv1.DeliveryRequest{
@@ -160,6 +174,32 @@ func TestStopLatch_NamedTurnLive_AbortsNow_StaleTurnStays409(t *testing.T) {
 	require.NoError(t, act(ctx, userStop(3)))
 	require.Eventually(t, func() bool { return actor.interrupts() == 1 }, 2*time.Second, 5*time.Millisecond,
 		"the live named turn is aborted without waiting for its admission's lock")
+}
+
+// tsk-basic-abbey-rambles: the latch answer is distinguishable from an
+// executed stop, so the UI can say "will stop as the turn starts"
+// instead of "stopped".
+func TestStopLatch_ResultSaysLatchedOnlyWhenLatched(t *testing.T) {
+	withStopClock(t)
+	_, _, admitter, act, deliver := stopLatchRigResult(t)
+	ctx := context.Background()
+
+	deliver("e-1", 1)
+	awaitAdmission(t, admitter)
+	res, err := act(ctx, userStop(1))
+	require.NoError(t, err)
+	require.True(t, res.GetInterrupt().GetLatched(), "a stop racing an admission answers latched")
+
+	// A live named turn is aborted at once: not latched.
+	a2, actor2, _, act2, _ := stopLatchRigResult(t)
+	a2.SetSessionTurnForTest("s1", 3)
+	lock := a2.SessionLockForTest("s1")
+	lock.Lock()
+	defer lock.Unlock()
+	res, err = act2(ctx, userStop(3))
+	require.NoError(t, err)
+	require.False(t, res.GetInterrupt().GetLatched(), "an executed stop is not latched")
+	require.Eventually(t, func() bool { return actor2.interrupts() == 1 }, 2*time.Second, 5*time.Millisecond)
 }
 
 // A non-user conditional interrupt keeps the retryable refusal: only

@@ -91,9 +91,15 @@ func (h *ProxyHandler) actSend(ctx context.Context, workspaceID, sessionID, text
 
 // actAbort interrupts the in-flight turn through Act — the existing
 // interrupt verb IS the V1 abort route (D1: no new verb for abort).
-func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string, pre abortPrecondition) error {
-	_, err := h.actSessionAction(ctx, workspaceID, sessionID, map[string]any{"interrupt": pre.interruptAction()})
-	return err
+// latched reports agentd's latch answer (tsk-spatial-coach-picnics): the
+// stop was accepted while a turn was still being admitted, and that turn
+// is aborted as soon as it goes live — nothing was stopped yet.
+func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string, pre abortPrecondition) (latched bool, err error) {
+	res, err := h.actSessionAction(ctx, workspaceID, sessionID, map[string]any{"interrupt": pre.interruptAction()})
+	if err != nil {
+		return false, err
+	}
+	return res.GetInterrupt().GetLatched(), nil
 }
 
 // abortPrecondition is the client's view of the turn its stop targets
