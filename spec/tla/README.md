@@ -15,6 +15,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `RequeueFairness.tla` | 448 distinct | 4 safety invariants + 1 action property + 2 liveness properties (the fail-verdict requeue's ordering in both directions); 1 counterexample regression (`NEG_RequeueUncapped.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
+| `StaleLeaseReap.tla` | 311 distinct | 2 safety invariants (the stale-lease reap against a concurrent heartbeat — a fresh heartbeat is never reaped); 1 counterexample regression (`NEG_ReapAfterHeartbeat.cfg`) that must keep failing |
 
 Run them:
 
@@ -34,6 +35,7 @@ java -cp tla2tools.jar tlc2.TLC -config NEG_RequeueNeverRepicked.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_RequeueFairness.cfg RequeueFairness                 # also NEG_RequeueUncapped (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
+java -cp tla2tools.jar tlc2.TLC -config MC_StaleLeaseReap.cfg StaleLeaseReap                   # also NEG_ReapAfterHeartbeat (EXPECTED to fail)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -1930,6 +1932,43 @@ explicit end-of-run stutter).
 | `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
 | `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
 | `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
+
+## StaleLeaseReap.tla — a fresh heartbeat is live-process evidence
+
+The formal leg of tsk-solvent-sunrise-verifies (the 2026-12-30 restart
+incident): the restart cut a worker's turn and the boot presence republish
+marked it idle; the worker answered its lease nudge (`board_heartbeat` 200
+`extended:true`, 12:54:24) and the stale-lease chain reconcile reaped it 7s
+later for "no live-process evidence". The reap
+(`pkg/board/resume_reconcile.go`) is not atomic: it SCANS the row, CONSULTS
+the live session set outside any transaction, then WRITES under the row lock,
+and a heartbeat can land between any two steps. `SprintBoard.tla` cannot see
+this race (its reaper reads the `sessGone` oracle atomically and its
+`Heartbeat` requires `~sessGone`), so the race is modeled here. The model:
+one row, discrete time, the claim mint, the nudge response (lease extended,
+`last_heartbeat_at` stamped), the scan (snapshots token + lease), and the
+guarded write. `ScanHonorsHeartbeat` / `RecheckUnderLock` select the code under check.
+
+| Property | The production discipline it pins |
+|---|---|
+| `NoReapOfFreshHeartbeat` | No reap lands on a claim whose heartbeat is inside the window. The guarded write re-checks under the row lock that the row is the snapshot the scan acted on (same token, same lease) and that `last_heartbeat_at` is outside the window. |
+| `TypeOK` | the types hold. |
+
+**State space:** `MaxTime = 4`, `MaxTokens = 2`, `LeaseTime = 2`, `Window = 2`.
+**311 distinct / 410 max_distinct / 100 max_prunes.** The constraint prunes
+nothing (every action is bounded by the constants; `Done` is the explicit
+end-of-run stutter).
+
+**Scope:** the reaped worker's typed `claim_reaped` answer
+(`pkg/board/claim_reaped.go`) is a response-shape property with no
+interleaving to explore. It is pinned by the PG test
+`TestPin_ClaimReaped_TypedAnswer`, not modeled.
+
+**The counterexample regression** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_ReapAfterHeartbeat` | `NoReapOfFreshHeartbeat` | `RecheckUnderLock = FALSE`: the pre-fix write re-checked only the token and a live lease | **Claim** → **ReapScan** (no fresh heartbeat) → **Heartbeat** (the nudge answered) → **ReapWrite**: the live worker reaped |
 
 ## Scope notes
 
