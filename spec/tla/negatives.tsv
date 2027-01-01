@@ -22,6 +22,9 @@ NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
 NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_DestroyBeforeRewrap   KeyRotation          EveryDEKDecryptable
+NEG_BlindWriteRewrap      KeyRotation          CASNoLostUpdate
+NEG_BlindRotateWrite      KeyRotation          NoLostUpdate
 NEG_RequeueNeverRepicked  SprintBoard          RequeuedEventuallyRepicked
 NEG_NoRecoveryCap             WorkspaceLifecycle   RecoveryBounded
 NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
