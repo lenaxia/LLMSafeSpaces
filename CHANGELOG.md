@@ -208,6 +208,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
 
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
+
 - **A Stop pressed while a turn was being admitted was refused, then
   auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
   session the owner's Stop got a 502 ("a turn is being admitted for this
