@@ -55,6 +55,10 @@ import (
 // audit timeline).
 const manualCloseReasonMax = 2000
 
+// manualClosePRRefMax bounds the PR reference (a URL or #N; it rides
+// the transition's evidence_url and the audit event verbatim).
+const manualClosePRRefMax = 512
+
 // manualCloseInput is the close's caller-supplied input.
 type manualCloseInput struct {
 	reason string
@@ -88,6 +92,9 @@ func (s *Service) manualCloseTx(ctx context.Context, tx pgx.Tx, actor Actor, cur
 		return res, nudge{}, &GuardError{Code: GuardInput, Detail: "the manual close reason exceeds 2000 characters"}
 	}
 	prRef := strings.TrimSpace(mc.prRef)
+	if utf8.RuneCountInString(prRef) > manualClosePRRefMax {
+		return res, nudge{}, &GuardError{Code: GuardInput, Detail: "the manual close prRef exceeds 512 characters"}
+	}
 	evidence := prRef
 	if evidence == "" {
 		evidence = evidenceURL

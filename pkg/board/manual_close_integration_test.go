@@ -8,6 +8,7 @@ package board_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
@@ -221,4 +222,40 @@ func (s *BoardSuite) TestManualClose_BlockedStoryClosesUnblocked() {
 	s.Equal(board.StageDone, row.Stage)
 	s.False(row.IsBlocked, "a done row is never blocked")
 	s.Equal(board.StageBacklog, s.rawTask(a.ID).Stage)
+}
+
+// The input bounds: the reason is capped at 2000 runes and the PR
+// reference at 512 (both ride the audit trail verbatim). Each boundary
+// passes; one rune over refuses with invalid_input and writes nothing.
+func (s *BoardSuite) TestManualClose_InputBounds() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	// Multi-byte runes: the bound counts runes, not bytes.
+	runes := func(n int) string { return strings.Repeat("é", n) }
+
+	over := s.seedTask(e, "reason-over", nil, false)
+	_, err := s.svc.MoveStageWith(ctx, s.owner(), over.ID, "", board.StageDone, board.MoveStageOptions{Reason: runes(2001)})
+	s.requireGuard(err, board.GuardInput)
+	s.Equal(board.StageBacklog, s.rawTask(over.ID).Stage)
+	s.Equal(0, s.countTransitions(over.ID, board.StageDone))
+
+	at := s.seedTask(e, "reason-at", nil, false)
+	_, err = s.svc.MoveStageWith(ctx, s.owner(), at.ID, "", board.StageDone, board.MoveStageOptions{Reason: runes(2000)})
+	s.Require().NoError(err, "exactly 2000 runes is inside the bound")
+	s.Equal(board.StageDone, s.rawTask(at.ID).Stage)
+
+	prOver := s.seedTask(e, "prref-over", nil, false)
+	_, err = s.svc.MoveStageWith(ctx, s.owner(), prOver.ID, "", board.StageDone, board.MoveStageOptions{Reason: "landed", PRRef: runes(513)})
+	s.requireGuard(err, board.GuardInput)
+	s.Equal(board.StageBacklog, s.rawTask(prOver.ID).Stage)
+	s.Equal(0, s.countTransitions(prOver.ID, board.StageDone))
+
+	prAt := s.seedTask(e, "prref-at", nil, false)
+	_, err = s.svc.MoveStageWith(ctx, s.owner(), prAt.ID, "", board.StageDone, board.MoveStageOptions{Reason: "landed", PRRef: runes(512)})
+	s.Require().NoError(err, "exactly 512 runes is inside the bound")
+	ev := s.transitionEvidence(prAt.ID, board.StageDone)
+	s.Require().NotNil(ev)
+	s.Equal(runes(512), *ev)
 }

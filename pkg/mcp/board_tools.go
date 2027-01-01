@@ -348,7 +348,7 @@ var boardMoveStageTool = mcp.NewTool("board_move_stage",
 	mcp.WithString("to_stage", mcp.Required(), mcp.Enum(boardMoveTargets...), mcp.Description("Target stage")),
 	mcp.WithString("evidence_url", mcp.Description("Artifact link for THIS transition (required for done)")),
 	mcp.WithString("reason", mcp.Description("The manual close only (backlog or paused → done): why the story is done outside the board (required for that move; ≤2000 chars)")),
-	mcp.WithString("pr_ref", mcp.Description("The manual close only: optional reference to the PR that landed the work (URL or #N)")),
+	mcp.WithString("pr_ref", mcp.Description("The manual close only: optional reference to the PR that landed the work (URL or #N, ≤512 chars)")),
 	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
 )
 

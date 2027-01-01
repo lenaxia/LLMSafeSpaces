@@ -15742,6 +15742,7 @@ components:
           description: "The manual close only (owner/manager: backlog, or a paused in_progress/in_review story, → done when the work landed outside the board). Required for that move; the Done guard is not applied and the reason is recorded on the move_stage audit event. Ignored by every other move."
         prRef:
           type: string
+          maxLength: 512
           description: "The manual close only: optional reference to the PR that landed the work (URL or #N) — recorded as the transition's evidence and on the audit event."
         requestId:
           $ref: "#/components/schemas/BoardRequestId"

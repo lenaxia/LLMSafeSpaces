@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Audited: the `move_stage` event carries `manual_close`, the reason, the
     PR reference and whether a claim was released; the transition row
     carries the PR reference as evidence.
+  - Bounded: the reason is capped at 2000 characters and the PR reference
+    at 512 (`invalid_input` past either).
   - Not for workers: the worker surface refuses (`manager_surface_only`),
     and so does the story's claim holder on the manager surface.
     pending_input and wrap-up rows keep their own exits. Without a reason a

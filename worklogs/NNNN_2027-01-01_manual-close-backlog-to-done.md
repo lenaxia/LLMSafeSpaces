@@ -19,7 +19,7 @@ to the "not enumerated" refusal.
   write, and the claim holder's own session (raw id or resolved phrase, on the
   held transaction) refuse with `manager_surface_only`; wrap-up rows refuse;
   flagged rows never reach the arm. A missing reason is `invalid_input`; the
-  reason is capped at 2000 characters.
+  reason is capped at 2000 characters and the PR reference at 512.
 - The write: `updateStageTx` to done, clearing the claim columns (a no-op on a
   backlog row), `requeued_at` and `is_blocked`; archive candidates only when the
   row held a claim; `doneCascade` (dependents, epic completion, review settle).

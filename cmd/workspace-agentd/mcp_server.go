@@ -857,7 +857,7 @@ func mcpToolCatalog() []mcpTool {
 				"toStage":     map[string]any{"type": "string", "description": "Target stage: in_review (work done), in_progress (re-work / the pending_input re-claim exit), done, pending_input (SET the awaiting-input flag — the row keeps its real stage, 000050), backlog (the pending_input re-queue exit clears the flag), failed (the failure terminus)"},
 				"evidenceUrl": map[string]any{"type": "string", "description": "The artifact link for this transition (PR, build, doc) — required for → done, good practice for → in_review"},
 				"reason":      map[string]any{"type": "string", "description": "The manual close only (manager, backlog or paused → done): why the story is done outside the board (≤2000 chars) — required for that move, ignored by every other"},
-				"prRef":       map[string]any{"type": "string", "description": "The manual close only: optional reference to the PR that landed the work (URL or #N) — recorded on the transition and the audit event"},
+				"prRef":       map[string]any{"type": "string", "description": "The manual close only: optional reference to the PR that landed the work (URL or #N, ≤512 chars) — recorded on the transition and the audit event"},
 				"requestId":   map[string]any{"type": "string", "description": "Optional idempotency key (UUID): reuse it on retry of the SAME logical move — a replay returns the original outcome, never a duplicate"},
 				"sessionId":   map[string]any{"type": "string", "description": "Optional: your own session id — self-identification for the assignee-stamp back-fill (RC-B), same as board_heartbeat's"},
 				"shortId":     map[string]any{"type": "string", "description": "The story's short id (word-phrase form) — alternative to storyId"},
