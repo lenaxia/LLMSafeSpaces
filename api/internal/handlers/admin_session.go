@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -17,16 +18,24 @@ import (
 
 // AdminSessionHandler serves admin-only session recovery endpoints.
 //
-// ForceAbortSession clears a workspace-scoped session that is stuck in the
-// ProxyHandler's active-session set (wsstate.Store.activeSess) after the
-// workspace pod has been deleted or become unreachable. It does NOT call the
-// opencode proxy — the pod may be gone, by design. It mirrors the local
-// cleanup half of ProxyHandler.DeleteSession (proxy_handlers.go DeleteSession (post-delete side effects))
-// minus the proxy call, plus an audit-log row.
+// ForceAbortSession stops a session that is stuck. It first asks the
+// workspace's agentd to force the stop (tsk-ember-pelican-supports):
+// an Act interrupt with force set, which on pi kills the session's
+// agent process at once and clears agentd's live state for the session
+// (opencode answers it with its normal abort). Then it clears the
+// ProxyHandler's active-session marker (wsstate.Store.activeSess) and
+// publishes "aborted", the local cleanup half of
+// ProxyHandler.DeleteSession (proxy_handlers.go DeleteSession
+// (post-delete side effects)) plus an audit-log row.
+//
+// When agentd cannot be reached (the pod was deleted or is
+// unreachable — the case this endpoint was first built for) or its
+// stop fails, the marker-only clear still runs, and the response says
+// so (outcome "marker_only"): the busy marker is cleared, the agent
+// may still be running.
 //
 // The session-index DB row is deliberately NOT cleaned: force-abort clears
-// only the stuck active-session marker, not the session itself. The session
-// may still be live in opencode (just not busy). DeleteWorkspace already
+// only the stuck state, not the session itself. DeleteWorkspace already
 // does not clean session_index rows (pre-existing pattern).
 //
 // Audit-log failure is non-fatal: the force-abort succeeds even if the DB
@@ -56,7 +65,9 @@ func (h *AdminSessionHandler) ForceAbortSession(c *gin.Context) {
 		return
 	}
 
-	if !h.proxyHandler.isSessionActive(c.Request.Context(), workspaceID, sessionID) {
+	agentOutcome, agentDetail, agentStopped := h.forceStopInAgent(c.Request.Context(), workspaceID, sessionID)
+
+	if !agentStopped && !h.proxyHandler.isSessionActive(c.Request.Context(), workspaceID, sessionID) {
 		body := gin.H{
 			"error":       "session is not currently active (nothing to abort)",
 			"sessionId":   sessionID,
@@ -90,13 +101,42 @@ func (h *AdminSessionHandler) ForceAbortSession(c *gin.Context) {
 	h.logAudit(c.Request.Context(), actorID, workspaceID, sessionID)
 
 	h.logger.Info("admin force-aborted stuck session",
-		"workspaceID", workspaceID, "sessionID", sessionID, "actor", actorID)
+		"workspaceID", workspaceID, "sessionID", sessionID, "actor", actorID,
+		"outcome", agentOutcome, "detail", agentDetail)
 
 	c.JSON(http.StatusOK, gin.H{
 		"aborted":     true,
 		"sessionId":   sessionID,
 		"workspaceId": workspaceID,
+		"outcome":     agentOutcome,
+		"detail":      agentDetail,
 	})
+}
+
+// forceStopInAgent asks the workspace's agentd to force the stop. It
+// reports the outcome name and the user-facing detail, and whether
+// agentd actually stopped the session (false: the marker-only
+// fallback is all that happens).
+func (h *AdminSessionHandler) forceStopInAgent(ctx context.Context, workspaceID, sessionID string) (outcome, detail string, stopped bool) {
+	if !h.proxyHandler.agentdTerminus.Load() {
+		return stopOutcomeMarkerOnly, "the agent stop path is not enabled on this deployment: cleared the busy marker only", false
+	}
+	res, err := h.proxyHandler.actSessionAction(ctx, workspaceID, sessionID, map[string]any{
+		"interrupt": map[string]any{"reason": "INTERRUPT_REASON_ADMIN", "force": true},
+	})
+	if err != nil {
+		var cce *connectCodeError
+		if errors.As(err, &cce) {
+			h.logger.Warn("admin force-abort: agentd's forced stop failed; clearing the busy marker only",
+				"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+			return stopOutcomeMarkerOnly, "agent error (" + cce.msg + "): cleared the busy marker only", false
+		}
+		h.logger.Warn("admin force-abort: agentd unreachable; clearing the busy marker only",
+			"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+		return stopOutcomeMarkerOnly, "agent unreachable: cleared the busy marker only", false
+	}
+	outcome, detail = stopOutcomeReport(res.GetInterrupt(), true)
+	return outcome, detail, true
 }
 
 func (h *AdminSessionHandler) logAudit(ctx context.Context, actorID, workspaceID, sessionID string) {
