@@ -84,7 +84,8 @@ it in a step or add it to the Dockerfile **and** the toolset check in
 | Event | Rule |
 |---|---|
 | `pull_request` | the PR head repo is this repo, **and** the PR author is allowlisted, **and** the actor is allowlisted, **and** on a re-run the triggering actor is allowlisted too |
-| `push`, `merge_group`, `workflow_dispatch` | the actor and the triggering actor are allowlisted |
+| `push`, `workflow_dispatch` | the actor and the triggering actor are allowlisted (`github-merge-queue[bot]` is allowlisted for the push to main after a queued merge) |
+| `merge_group` | **never trusted.** The repo is public and takes fork PRs, so a merge group can carry an approved fork PR, and the event names no PR author that `runs-on` could check. |
 | `schedule` | always trusted, because it runs default-branch code and takes no PR input |
 | anything else (`pull_request_target`, `issue_comment`, `workflow_run`, …) | never trusted |
 

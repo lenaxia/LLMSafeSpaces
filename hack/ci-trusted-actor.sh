@@ -24,9 +24,16 @@
 #   pull_request       head repo == this repo AND the PR author AND the
 #                      actor AND the (re-run's) triggering actor are all on
 #                      TRUSTED_ACTORS
-#   push, merge_group,
+#   push,
 #   workflow_dispatch  actor and triggering actor on TRUSTED_ACTORS
 #   schedule           trusted: runs default-branch code, no PR input
+#   merge_group        untrusted (always GitHub-hosted). The repo is public
+#                      and takes fork PRs; a merge group can carry an
+#                      approved fork PR, and the event names no PR author
+#                      that runs-on could check (only the queue bot as
+#                      actor). So a merge-queue run never gets a
+#                      self-hosted runner. The push to main that follows a
+#                      queued merge (actor github-merge-queue[bot]) does.
 #   anything else      untrusted — pull_request_target, issue_comment,
 #                      workflow_run & co. never get a self-hosted runner
 #
@@ -46,6 +53,10 @@ TRUSTED_ACTORS=(
   "ai-workflows-propagation[bot]"
   "renovate[bot]"
   "github-actions[bot]"
+  # The merge queue's own bot: actor of the push to main after a queued
+  # merge. It only ever appears as a push/merge_group actor, never as a
+  # PR author, and merge_group is excluded from trust below.
+  "github-merge-queue[bot]"
 )
 
 list_json() {
@@ -59,7 +70,7 @@ list_json() {
 predicate() {
   local l
   l="fromJSON('$(list_json)')"
-  printf '%s' "github.event_name == 'schedule' || contains(${l}, github.actor) && (!github.triggering_actor || contains(${l}, github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(${l}, github.event.pull_request.user.login))"
+  printf '%s' "github.event_name == 'schedule' || contains(${l}, github.actor) && (!github.triggering_actor || contains(${l}, github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(${l}, github.event.pull_request.user.login))"
 }
 
 runs_on_expr() {
