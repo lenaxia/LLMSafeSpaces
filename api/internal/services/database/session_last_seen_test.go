@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,23 +99,28 @@ func TestUpdateSessionLastSeen_ExistingRow(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectExec(regexp.QuoteMeta(
-		`ON CONFLICT (workspace_id, session_id) DO UPDATE SET`,
-	)).WithArgs("ws-1", "ses-1", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+		`UPDATE session_index SET last_seen_at = NOW(), updated_at = NOW() WHERE workspace_id = $1 AND session_id = $2`,
+	)).WithArgs("ws-1", "ses-1").WillReturnResult(sqlmock.NewResult(0, 1))
 
 	err := svc.UpdateSessionLastSeen(context.Background(), "ws-1", "ses-1")
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUpdateSessionLastSeen_NewRow(t *testing.T) {
+// TestUpdateSessionLastSeen_UnknownRowWritesNothing — ID1: PUT /seen on
+// an id with no row births nothing (it was an INSERT before: the N4
+// arbitrary-id mint class).
+func TestUpdateSessionLastSeen_UnknownRowWritesNothing(t *testing.T) {
 	svc, mock, cleanup := setupMockDB(t)
 	defer cleanup()
 
-	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, last_seen_at`,
-	)).WithArgs("ws-1", "ses-new", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE session_index SET last_seen_at = NOW()`)).
+		WithArgs("ws-1", "ses-new").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM session_tombstones`)).
+		WithArgs("ws-1", "ses-new").
+		WillReturnRows(sqlmock.NewRows([]string{"t", "e"}).AddRow(false, false))
 
 	err := svc.UpdateSessionLastSeen(context.Background(), "ws-1", "ses-new")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, types.ErrSessionUnknown)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
