@@ -10,6 +10,7 @@
 {"op":"SetSessionModel.set_model","command":{"modelId":"fixture-model","provider":"fixture","type":"set_model"}}
 {"op":"Abort.clear_queue","command":{"type":"clear_queue"}}
 {"op":"Abort.abort","command":{"type":"abort"}}
+{"op":"Abort.idle_check","command":{"type":"get_state"}}
 {"op":"Abort.clear_queue_late","command":{"type":"clear_queue"}}
 {"op":"Abort.requeue","command":{"message":"golden requeue","type":"follow_up"}}
 {"op":"RenameSession.set_session_name","command":{"name":"golden rename","type":"set_session_name"}}

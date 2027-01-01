@@ -99,8 +99,9 @@ func (r *recordingRedactor) UnregisterStagedKey(id string) {
 	delete(r.current, id)
 }
 
-// kmsFixture builds the prod-mode pair: KEK Secret data via a counting fake
-// KMS, plus the KMS decrypt failures needed to construct a provider.
+// kmsFixture builds the optional KMS-mode pair: KEK Secret data via a
+// counting fake KMS, plus the KMS decrypt failures needed to construct a
+// provider.
 func kmsFixture(t *testing.T) (kms *countingKMS, secretData map[string][]byte, kek []byte) {
 	t.Helper()
 	kek, err := GenerateStagingKEK()

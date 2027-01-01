@@ -566,6 +566,9 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 		sessionindex.ReconcileOutcome("kept_for_operator")
 		keptOperatorIDs = append(keptOperatorIDs, id)
 	}
+	// Session anti-entropy S5: probe-confirm the kept rows, orphan them
+	// after N definitive verdicts, and clear the rows seen live again.
+	h.reconcileOrphans(ctx, workspaceID, keptOperatorIDs, presentSet, next)
 	// Log-storm guard: the per-row Warn used to emit one line per kept
 	// row per pass — hundreds of lines per workspace per 30s cadence in
 	// the boot window. The outcome metrics carry the per-row diagnosis;
