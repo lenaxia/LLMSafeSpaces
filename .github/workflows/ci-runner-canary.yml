@@ -21,7 +21,15 @@ defaults:
 env:
   MUST_FAIL: 'must_fail() { if "$@" >/dev/null 2>&1; then echo "FAIL (reachable): $*"; exit 1; else echo "ok (blocked): $*"; fi; }'
 jobs:
+  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
+  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
+  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
+  runner:
+    uses: ./.github/workflows/ci-runner.yml
+
   canary:
+    needs: [runner]
+    if: needs.runner.outputs.trusted == 'true'
     runs-on: llmsafespaces-ci
     timeout-minutes: 30
     steps:
