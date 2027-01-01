@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.84] - 2027-01-01
+
 ### Fixed
 
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
