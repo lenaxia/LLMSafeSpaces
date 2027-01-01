@@ -248,6 +248,38 @@ func writeScopes(n yaml.Node) []string {
 
 var matrixRefRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$`)
 
+// hostedCarveOutRe: a heavy job whose matrix cells with key == value stay
+// on a literal GitHub-hosted label and the rest follow the runner switch.
+var hostedCarveOutRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*==\s*'([^']+)'\s*&&\s*'([^']+)'\s*\|\|\s*needs\.runner\.outputs\.label\s*\}\}$`)
+
+// hostedCarveOuts is the exact set of heavy jobs using hostedCarveOutRe,
+// with the matrix cell kept hosted.
+var hostedCarveOuts = map[string]string{
+	"flake-nightly.yml/legs": "profile=netlag", // tc netem needs CAP_NET_ADMIN
+}
+
+// resolveRunsOn evaluates a runs-on the classifier accepts for one matrix
+// cell, given the label needs.runner.outputs.label resolves to.
+func resolveRunsOn(v string, cell map[string]string, label string) (string, bool) {
+	v = strings.TrimSpace(v)
+	switch {
+	case hostedLabels[v], selfHostedLabels[v]:
+		return v, true
+	case v == runnerLabelExpr:
+		return label, true
+	}
+	if m := hostedCarveOutRe.FindStringSubmatch(v); m != nil {
+		if cell[m[1]] == m[2] {
+			return m[3], true
+		}
+		return label, true
+	}
+	if m := matrixRefRe.FindStringSubmatch(v); m != nil {
+		return cell[m[1]], cell[m[1]] != ""
+	}
+	return "", false
+}
+
 // matrixValues returns every value the matrix can bind to key: the key's
 // own list plus each include entry's value.
 func matrixValues(m yaml.Node, key string) []string {
@@ -295,6 +327,19 @@ func classifyRunsOn(j shJob) (runnerClass, string) {
 	case selfHostedLabels[v]:
 		return runnerSelfHosted, v
 	}
+	if m := hostedCarveOutRe.FindStringSubmatch(v); m != nil {
+		if !hostedLabels[m[3]] {
+			return runnerUnknown, "matrix carve-out label " + m[3] + " is not a GitHub-hosted label"
+		}
+		found := false
+		for _, x := range matrixValues(j.Strategy.Matrix, m[1]) {
+			found = found || x == m[2]
+		}
+		if !found {
+			return runnerUnknown, "matrix carve-out " + m[1] + " == " + m[2] + " matches no matrix value"
+		}
+		return runnerEligible, v
+	}
 	if m := matrixRefRe.FindStringSubmatch(v); m != nil {
 		vals := matrixValues(j.Strategy.Matrix, m[1])
 		if len(vals) == 0 {
@@ -331,6 +376,7 @@ func isPublishing(w loadedWorkflow, j shJob) (bool, string) {
 
 func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	gotHeavy := map[string]bool{}
+	gotCarve := map[string]string{}
 	for _, w := range loadAllWorkflows(t) {
 		trig := w.triggers()
 		runnerJob, hasRunnerJob := w.wf.Jobs["runner"]
@@ -382,6 +428,9 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 			switch class {
 			case runnerEligible:
 				gotHeavy[where] = true
+				if m := hostedCarveOutRe.FindStringSubmatch(detail); m != nil {
+					gotCarve[where] = m[1] + "=" + m[2]
+				}
 			case runnerSelfHosted:
 				cond := strings.TrimSpace(j.If)
 				cond = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(cond, "${{"), "}}"))
@@ -400,6 +449,61 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	}
 	for extra := range gotHeavy {
 		t.Errorf("%s: takes runs-on from the runner variable but is not in heavyJobs — add it deliberately", extra)
+	}
+	for where, cell := range hostedCarveOuts {
+		if gotCarve[where] != cell {
+			t.Errorf("%s: want hosted carve-out %s, got %q", where, cell, gotCarve[where])
+		}
+	}
+	for where, cell := range gotCarve {
+		if _, ok := hostedCarveOuts[where]; !ok {
+			t.Errorf("%s: hosted carve-out %s is not in hostedCarveOuts — add it deliberately", where, cell)
+		}
+	}
+}
+
+// TestSelfHosted_FlakeNightlyNetlagStaysHosted: with the runner switch on
+// the self-hosted label, the netlag cells (tc netem on lo, CAP_NET_ADMIN)
+// still resolve to GitHub-hosted ubuntu-24.04; every other cell follows
+// the switch.
+func TestSelfHosted_FlakeNightlyNetlagStaysHosted(t *testing.T) {
+	var legs *shJob
+	for _, w := range loadAllWorkflows(t) {
+		if w.name == "flake-nightly.yml" {
+			if j, ok := w.wf.Jobs["legs"]; ok {
+				legs = &j
+			}
+		}
+	}
+	if legs == nil {
+		t.Fatal("flake-nightly.yml has no legs job")
+	}
+	profiles := matrixValues(legs.Strategy.Matrix, "profile")
+	if len(profiles) == 0 {
+		t.Fatal("flake-nightly.yml legs: no matrix profiles")
+	}
+	sawNetlag := false
+	for _, label := range []string{"llmsafespaces-ci", "ubuntu-24.04"} {
+		for _, p := range profiles {
+			got, ok := resolveRunsOn(legs.RunsOn.Value, map[string]string{"profile": p}, label)
+			if !ok {
+				t.Fatalf("legs runs-on %q does not resolve", legs.RunsOn.Value)
+			}
+			want := label
+			if p == "netlag" {
+				sawNetlag = true
+				want = "ubuntu-24.04"
+			}
+			if got != want {
+				t.Errorf("runner=%s profile=%s: runs-on resolves to %s, want %s", label, p, got, want)
+			}
+			if p == "netlag" && selfHostedLabels[got] {
+				t.Errorf("runner=%s: netlag cell resolves to self-hosted %s", label, got)
+			}
+		}
+	}
+	if !sawNetlag {
+		t.Error("flake-nightly.yml legs: no netlag profile")
 	}
 }
 

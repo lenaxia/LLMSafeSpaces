@@ -82,7 +82,9 @@ jobs:
   legs:
     name: "${{ matrix.leg.id }} / ${{ matrix.profile }}"
     needs: [runner]
-    runs-on: ${{ needs.runner.outputs.label }}
+    # netlag runs tc netem on lo (CAP_NET_ADMIN), which the self-hosted
+    # runner pods lack: those cells stay GitHub-hosted.
+    runs-on: ${{ matrix.profile == 'netlag' && 'ubuntu-24.04' || needs.runner.outputs.label }}
     timeout-minutes: 180
     strategy:
       fail-fast: false

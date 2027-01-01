@@ -10,6 +10,7 @@ who can put it there, and how to switch back.
 | Job class | `runs-on` | Examples |
 |---|---|---|
 | **Heavy** (self-hosted-eligible) | `${{ needs.runner.outputs.label }}` | ci.yml `test`, `test-full`, `board-generation-suite`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
+| **Heavy, hosted carve-out** | `${{ matrix.profile == 'netlag' && 'ubuntu-24.04' \|\| needs.runner.outputs.label }}` | flake-nightly `legs`: the netlag cells run `tc netem` on lo (needs CAP_NET_ADMIN, which the runner pods lack) so they stay GitHub-hosted |
 | **Pinned self-hosted** | a literal self-hosted label, gated `if: needs.runner.outputs.trusted == 'true'` | ci-runner-canary (`llmsafespaces-ci`); `lenaxia-dind-runner` lanes (shared-folder-spike, US-70 pool, dind smoke) |
 | **Publishing** | a literal GitHub-hosted label (or a matrix of them), always | image build/push and manifest merges, release.yml (all jobs), base-image, image-build, publish-relay-binaries, docs deploy, signing, SBOM, chart, SDK publishes |
 | **Everything else** | a literal GitHub-hosted label | lint, change detection, review/AI callers, bump bots, trackers |
