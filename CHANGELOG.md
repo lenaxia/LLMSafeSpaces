@@ -352,6 +352,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
+  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
+  four state planes of the session anti-entropy consolidation design.
+  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
+  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
+  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
+  `ReapTombstones` knob; it explores the same 357,732 distinct states as
+  the standalone model. Three new plane instances, each TLC-green:
+  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
+  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
+  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
+  F2: the probe order must rotate, or a live key that is missing from the
+  hint takes the only probe on every pass. The design is in the worklog
+  `session-antientropy-consolidation`.
+
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
