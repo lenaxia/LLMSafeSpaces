@@ -1,6 +1,8 @@
 import { useState, useCallback } from "react";
 import { inputApi } from "../../api/input";
 import type { InputRequest } from "../../api/types";
+import { useOptionalToast } from "../../providers/ToastProvider";
+import { ALREADY_ANSWERED_NOTICE, closedAskNotice, isAlreadyAnswered } from "./inputOutcome";
 import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { AgentPrompt } from "./AgentPrompt";
 
@@ -25,6 +27,15 @@ export function QuestionPrompt({ workspaceId, request, onResolved, workspacePhas
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gated = !!workspacePhase && workspacePhase !== "Active";
+  const toast = useOptionalToast();
+
+  // tsk-valiant-papaya-rushes: an ask that is already answered, gone, or
+  // dismissed closes the card with a notice — never a card that stays
+  // on screen and does nothing however often it is tapped.
+  const closeWith = (notice: string) => {
+    toast?.toast(notice);
+    onResolved();
+  };
 
   const toggleOption = useCallback((qIdx: number, label: string, multiple: boolean) => {
     setAnswers((prev) => {
@@ -54,9 +65,18 @@ export function QuestionPrompt({ workspaceId, request, onResolved, workspacePhas
         const custom = (customInputs[i] ?? "").trim();
         return custom ? [...a, custom] : a;
       });
-      await inputApi.questionReply(workspaceId, request.id, finalAnswers);
+      const result = await inputApi.questionReply(workspaceId, request.id, finalAnswers);
+      if (isAlreadyAnswered(result)) {
+        closeWith(ALREADY_ANSWERED_NOTICE);
+        return;
+      }
       onResolved();
     } catch (e) {
+      const notice = closedAskNotice(e, "question");
+      if (notice) {
+        closeWith(notice);
+        return;
+      }
       setError(e instanceof Error ? e.message : "Failed to submit");
     } finally {
       // #1365: reset on both outcomes — a surviving instance must stay
@@ -76,6 +96,11 @@ export function QuestionPrompt({ workspaceId, request, onResolved, workspacePhas
       }
       onResolved();
     } catch (e) {
+      const notice = closedAskNotice(e, "question");
+      if (notice) {
+        closeWith(notice);
+        return;
+      }
       setError(e instanceof Error ? e.message : "Failed to dismiss");
     } finally {
       setSubmitting(false);

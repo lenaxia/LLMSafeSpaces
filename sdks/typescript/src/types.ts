@@ -337,10 +337,12 @@ export interface ToolRef {
 /**
  * The 202 body for a reply that landed as a late answer through the
  * delivery outbox (#1313): the ask was no longer live, so the answer
- * rides a Q&A user message instead of the live ask.
+ * rides a Q&A user message instead of the live ask. The same shape is
+ * the 200 body of a duplicate reply (status "already_answered",
+ * duplicate true): the ask was already answered and nothing was queued.
  */
 export interface InboxLateAnswerAccepted {
-  status: "queued";
+  status: "queued" | "already_answered";
   /** Ask-scoped dedupe key (`inbox-{requestID}-answer`); duplicate clicks return the original. */
   clientMessageID: string;
   /** The outbox entry ID (202) or the original accepted entry (duplicate). */

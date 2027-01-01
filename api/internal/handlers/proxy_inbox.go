@@ -292,6 +292,15 @@ func composeQA(rec inbox.Record, answer string) string {
 // sketch item 5; dismiss publishes the same shape). Exactly-once per
 // ask: a second click hits the dedupe marker and maps to the original
 // entry; the resolve and the publish are idempotent.
+//
+// The second click answers 200 with status "already_answered"
+// (tsk-valiant-papaya-rushes), not 202 "queued": nothing was queued, and
+// the client must be able to say so. The body keeps the 202 fields
+// (clientMessageID, the ORIGINAL messageID, duplicate:true) so a client
+// that only checks for a 2xx still clears the card — the same shape as
+// the message send's 200 "duplicate" receipt.
+const replyStatusAlreadyAnswered = "already_answered"
+
 func (h *ProxyHandler) lateAnswerInboxAsk(c *gin.Context, workspaceID string, rec inbox.Record, answer string) {
 	// #1627 (review round 1 finding 2): the late answer is an outbox
 	// accept into the ask's session — gate BEFORE accepting and BEFORE
@@ -309,8 +318,8 @@ func (h *ProxyHandler) lateAnswerInboxAsk(c *gin.Context, workspaceID string, re
 		if errors.As(err, &dup) {
 			h.resolveInboxRecord(c.Request.Context(), workspaceID, rec, inbox.StatusAnswered)
 			h.publishInputResolved(c, workspaceID, rec.SessionID, rec.ID, rec.Kind, "answered")
-			c.JSON(http.StatusAccepted, gin.H{
-				"status":          "queued",
+			c.JSON(http.StatusOK, gin.H{
+				"status":          replyStatusAlreadyAnswered,
 				"clientMessageID": cmid,
 				"messageID":       dup.AcceptedID,
 				"duplicate":       true,

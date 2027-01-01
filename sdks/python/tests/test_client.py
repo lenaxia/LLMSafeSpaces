@@ -1093,6 +1093,24 @@ def test_reply_question_late_answer_202_body():
 
 
 @respx.mock
+def test_reply_question_duplicate_is_already_answered():
+    respx.post(f"{BASE}/workspaces/ws-1/question/que_1/reply").respond(
+        status_code=200,
+        json={
+            "status": "already_answered",
+            "clientMessageID": "inbox-que_1-answer",
+            "messageID": "msg_out_1",
+            "duplicate": True,
+        },
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    late = client.input_requests.reply_question("ws-1", "que_1", [["Go"]])
+    assert late is not None
+    assert late["status"] == "already_answered"
+    assert late["messageID"] == "msg_out_1"
+
+
+@respx.mock
 def test_reply_permission_vocabulary_and_message():
     route = respx.post(f"{BASE}/workspaces/ws-1/permission/per_1/reply").respond(status_code=200)
     client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")

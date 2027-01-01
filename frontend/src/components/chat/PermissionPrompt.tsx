@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { inputApi } from "../../api/input";
 import type { InputRequest } from "../../api/types";
+import { useOptionalToast } from "../../providers/ToastProvider";
+import { ALREADY_ANSWERED_NOTICE, closedAskNotice, isAlreadyAnswered } from "./inputOutcome";
 import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { AgentPrompt } from "./AgentPrompt";
 
@@ -36,6 +38,14 @@ export function PermissionPrompt({ workspaceId, request, onResolved, workspacePh
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState<string | null>(null);
   const gated = !!workspacePhase && workspacePhase !== "Active";
+  const toast = useOptionalToast();
+
+  // tsk-valiant-papaya-rushes: an already-answered or gone ask closes the
+  // card with a notice instead of leaving a card that does nothing.
+  const closeWith = (notice: string) => {
+    toast?.toast(notice);
+    onResolved();
+  };
 
   const handleReply = async (reply: "once" | "always" | "reject") => {
     if (gated) return;
@@ -47,9 +57,18 @@ export function PermissionPrompt({ workspaceId, request, onResolved, workspacePh
     setError(null);
     try {
       const message = reply === "reject" && feedback.trim() ? feedback.trim() : undefined;
-      await inputApi.permissionReply(workspaceId, request.id, reply, message);
+      const result = await inputApi.permissionReply(workspaceId, request.id, reply, message);
+      if (isAlreadyAnswered(result)) {
+        closeWith(ALREADY_ANSWERED_NOTICE);
+        return;
+      }
       onResolved();
     } catch (e) {
+      const notice = closedAskNotice(e, "request");
+      if (notice) {
+        closeWith(notice);
+        return;
+      }
       setError(e instanceof Error ? e.message : "Failed to respond");
     } finally {
       // #1365: reset on BOTH outcomes. On success the component usually

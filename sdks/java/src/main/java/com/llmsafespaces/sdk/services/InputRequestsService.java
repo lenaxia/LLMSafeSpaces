@@ -29,7 +29,8 @@ public class InputRequestsService {
      * Answers a live question. When the ask is no longer live but its
      * unanswered-question inbox record is pending (#1313), the answer is
      * accepted as a late answer through the delivery outbox (202) and
-     * the outbox entry is returned; a live answer (200) returns null.
+     * the outbox entry is returned; a live answer (200) returns null. A
+     * duplicate reply returns the body with status "already_answered".
      */
     public InboxLateAnswerAccepted replyQuestion(String workspaceId, String requestId, List<List<String>> answers) {
         return lateAnswerOnly(c.request("POST",
@@ -93,12 +94,17 @@ public class InputRequestsService {
 
     /**
      * Live-vs-late classification for input replies: only the outbox's
-     * accepted-entry body (status "queued") is a late answer. A live
+     * accepted-entry body (status "queued") is a late answer, and status
+     * "already_answered" is a duplicate reply that queued nothing. A live
      * answer is bodyless per the published contract — and if a server
-     * ever answers 200 with a body anyway, it must still classify as
+     * ever answers 200 with any other body, it must still classify as
      * live (r1 review).
      */
     private static InboxLateAnswerAccepted lateAnswerOnly(InboxLateAnswerAccepted late) {
-        return late != null && "queued".equals(late.status) ? late : null;
+        if (late == null) {
+            return null;
+        }
+        return InboxLateAnswerAccepted.STATUS_QUEUED.equals(late.status)
+                || InboxLateAnswerAccepted.STATUS_ALREADY_ANSWERED.equals(late.status) ? late : null;
     }
 }

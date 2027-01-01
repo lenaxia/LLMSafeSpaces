@@ -329,6 +329,19 @@ export interface CreateApiKeyResponse {
   apiKey: ApiKey;
 }
 
+/**
+ * The body of a reply to a question or permission that did not go to a
+ * live ask: 202 `queued` (a late answer composed into the chat) or 200
+ * `already_answered` (a duplicate — nothing was sent). A live answer is
+ * a bodyless 200.
+ */
+export interface InputReplyResult {
+  status: "queued" | "already_answered";
+  clientMessageID?: string;
+  messageID?: string;
+  duplicate?: boolean;
+}
+
 export interface ApiError {
   error: string;
   code?: string;

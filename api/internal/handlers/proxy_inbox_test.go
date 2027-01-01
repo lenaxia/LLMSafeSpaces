@@ -316,8 +316,10 @@ func TestInbox_QuestionReply_LateAnswerDuplicateIsIdempotent(t *testing.T) {
 	}
 	require.NoError(t, in.Record(context.Background(), "ws-1", rec))
 
-	for i := 0; i < 2; i++ {
-		c, _ := gin.CreateTestContext(recorderFor(t))
+	recs := make([]*httptest.ResponseRecorder, 2)
+	for i := range recs {
+		recs[i] = recorderFor(t)
+		c, _ := gin.CreateTestContext(recs[i])
 		c.Params = gin.Params{{Key: "id", Value: "ws-1"}, {Key: "requestID", Value: "que_dead"}}
 		c.Request = jsonRequest(t, http.MethodPost, "/workspaces/ws-1/question/que_dead/reply", `{"answers":[["Yes"]]}`)
 		h.QuestionReply(c)
@@ -326,6 +328,55 @@ func TestInbox_QuestionReply_LateAnswerDuplicateIsIdempotent(t *testing.T) {
 	entries, err := ob.List(context.Background(), "ws-1", "ses_1")
 	require.NoError(t, err)
 	assert.Len(t, entries, 1, "double-click must not mint a second Q&A entry (outbox cmid dedupe)")
+
+	// tsk-valiant-papaya-rushes: the first click queued (202); the second
+	// queued nothing and says so — 200 already_answered, never 202 queued.
+	require.Equal(t, http.StatusAccepted, recs[0].Code)
+	var first map[string]any
+	require.NoError(t, json.Unmarshal(recs[0].Body.Bytes(), &first))
+	assert.Equal(t, "queued", first["status"])
+	assert.Nil(t, first["duplicate"], "the first acceptance is not a duplicate")
+
+	assert.Equal(t, http.StatusOK, recs[1].Code, "a duplicate reply is not 202 queued")
+	var dup map[string]any
+	require.NoError(t, json.Unmarshal(recs[1].Body.Bytes(), &dup))
+	assert.Equal(t, "already_answered", dup["status"])
+	assert.Equal(t, true, dup["duplicate"], "duplicate:true is kept for existing clients")
+	assert.Equal(t, "inbox-que_dead-answer", dup["clientMessageID"])
+	assert.Equal(t, entries[0].ID, dup["messageID"], "the duplicate names the ORIGINAL entry")
+}
+
+func TestInbox_PermissionReply_LateAnswerDuplicateIsAlreadyAnswered(t *testing.T) {
+	h, in, ob, _ := newInboxBackend(t)
+	h.state().SetWorkspaceConfig(context.Background(), "ws-1", wsstate.Config{})
+	h.adapter = &mockAdapter{
+		listPendingFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
+			return nil, nil
+		},
+	}
+	rec := inbox.Record{
+		ID: "per_dead", SessionID: "ses_1", Kind: inbox.KindPermission, Status: inbox.StatusPending,
+		Permission: "bash", Patterns: []string{"ls"}, RecordedAt: time.Now().UTC(),
+	}
+	require.NoError(t, in.Record(context.Background(), "ws-1", rec))
+
+	codes := make([]int, 2)
+	var last *httptest.ResponseRecorder
+	for i := range codes {
+		last = recorderFor(t)
+		c, _ := gin.CreateTestContext(last)
+		c.Params = gin.Params{{Key: "id", Value: "ws-1"}, {Key: "requestID", Value: "per_dead"}}
+		c.Request = jsonRequest(t, http.MethodPost, "/x", `{"reply":"once"}`)
+		h.PermissionReply(c)
+		codes[i] = last.Code
+	}
+	assert.Equal(t, []int{http.StatusAccepted, http.StatusOK}, codes)
+	var dup map[string]any
+	require.NoError(t, json.Unmarshal(last.Body.Bytes(), &dup))
+	assert.Equal(t, "already_answered", dup["status"])
+	entries, err := ob.List(context.Background(), "ws-1", "ses_1")
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
 }
 
 func TestInbox_QuestionReply_LiveAskStillProxies(t *testing.T) {
@@ -801,7 +852,7 @@ func TestInbox_LateAnswer_PublishesResolvedEvent(t *testing.T) {
 	// r2 finding 8: the answered exit must publish the resolved event —
 	// other tabs clear on exactly that event; without it a whileAway
 	// prompt stays clickable after another tab answered (a click then
-	// 404s at the pod instead of the dedupe'd 202).
+	// 404s at the pod instead of the dedupe'd already_answered).
 	h, in, ob, _ := newInboxBackend(t)
 	h.state().SetWorkspaceConfig(context.Background(), "ws-1", wsstate.Config{})
 	h.adapter = &mockAdapter{
@@ -835,7 +886,7 @@ func TestInbox_LateAnswer_PublishesResolvedEvent(t *testing.T) {
 	c2.Params = gin.Params{{Key: "id", Value: "ws-1"}, {Key: "requestID", Value: "que_tab"}}
 	c2.Request = jsonRequest(t, http.MethodPost, "/x", `{"answers":[["Yes"]]}`)
 	h.QuestionReply(c2)
-	require.Equal(t, http.StatusAccepted, c2.Writer.Status())
+	require.Equal(t, http.StatusOK, c2.Writer.Status(), "the duplicate is already_answered (200), not queued")
 	evt2 := recvWithTimeout(t, userSub, "agent.question.resolved")
 	assert.Equal(t, "que_tab", evt2.RequestID)
 
@@ -893,12 +944,15 @@ func TestInbox_Reply_DismissedRecordRejected(t *testing.T) {
 	userSub, _ := h.userBroker.SubscribeUser("user-1")
 	defer h.userBroker.UnsubscribeUser("user-1", userSub)
 
-	c, _ := gin.CreateTestContext(recorderFor(t))
+	w := recorderFor(t)
+	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: "ws-1"}, {Key: "requestID", Value: "que_gone"}}
 	c.Request = jsonRequest(t, http.MethodPost, "/x", `{"answers":[["Yes"]]}`)
 	h.QuestionReply(c)
 
 	assert.Equal(t, http.StatusConflict, c.Writer.Status(), "dismissed record re-click must be rejected, not re-opened")
+	assert.JSONEq(t, `{"error":"this prompt was dismissed","code":"dismissed"}`, w.Body.String(),
+		"the machine-readable code lets the UI close the card (tsk-valiant-papaya-rushes)")
 	entries, err := ob.List(context.Background(), "ws-1", "ses_1")
 	require.NoError(t, err)
 	assert.Empty(t, entries, "no post-mortem Q&A entry may be minted for a dismissed ask")

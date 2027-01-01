@@ -689,7 +689,9 @@ func (s *InputRequestsService) ListQuestions(ctx context.Context, workspaceID st
 // but its unanswered-question inbox record is pending (#1313), the
 // server accepts the answer as a late answer through the delivery outbox
 // (202) and the returned body carries the outbox entry; a live answer
-// (200) returns nil.
+// (200) returns nil. A duplicate reply to an already-answered ask
+// returns the body with Status ReplyStatusAlreadyAnswered (200, nothing
+// queued).
 func (s *InputRequestsService) ReplyQuestion(ctx context.Context, workspaceID, requestID string, answers [][]string) (*InboxLateAnswerAccepted, error) {
 	return s.replyOutcome(ctx, http.MethodPost,
 		fmt.Sprintf("/workspaces/%s/question/%s/reply", workspaceID, requestID),
@@ -712,7 +714,8 @@ func (s *InputRequestsService) ListPermissions(ctx context.Context, workspaceID 
 // ReplyPermission answers a live permission request with the reply
 // vocabulary ("once" | "always" | "reject") and an optional message.
 // A late decision (ask no longer live, inbox record pending) returns
-// the 202 outbox entry; a live answer (200) returns nil.
+// the 202 outbox entry; a live answer (200) returns nil; a duplicate
+// returns Status ReplyStatusAlreadyAnswered.
 func (s *InputRequestsService) ReplyPermission(ctx context.Context, workspaceID, requestID, reply, message string) (*InboxLateAnswerAccepted, error) {
 	body := map[string]any{"reply": reply}
 	if message != "" {
@@ -737,7 +740,8 @@ func (s *InputRequestsService) RequestInputSnapshot(ctx context.Context, workspa
 }
 
 // replyOutcome performs a reply POST and decodes the 202 late-answer
-// body; a live answer (200, empty body) yields nil.
+// body; a live answer (200, empty body) yields nil, and a 200 duplicate
+// (status already_answered) yields its body.
 func (s *InputRequestsService) replyOutcome(ctx context.Context, method, path string, body any) (*InboxLateAnswerAccepted, error) {
 	resp, err := s.c.send(ctx, method, path, body)
 	if err != nil {
@@ -745,7 +749,11 @@ func (s *InputRequestsService) replyOutcome(ctx context.Context, method, path st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		raw, _ := io.ReadAll(resp.Body)
+		var dup InboxLateAnswerAccepted
+		if json.Unmarshal(raw, &dup) == nil && dup.Status == ReplyStatusAlreadyAnswered {
+			return &dup, nil
+		}
 		return nil, nil
 	}
 	var late InboxLateAnswerAccepted
