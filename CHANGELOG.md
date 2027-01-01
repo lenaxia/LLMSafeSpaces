@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
+  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
+  four state planes of the session anti-entropy consolidation design.
+  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
+  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
+  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
+  `ReapTombstones` knob; it explores the same 357,732 distinct states as
+  the standalone model. Three new plane instances, each TLC-green:
+  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
+  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
+  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
+  F2: the probe order must rotate, or a live key that is missing from the
+  hint takes the only probe on every pass. The design is in the worklog
+  `session-antientropy-consolidation`.
+
 ### Changed
 
 - agentd sidecar mode now runs US-72.4 relay liveness, started from the
@@ -184,6 +201,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
     NEGs stay red.
 
+- **Stop and Force Stop now stop a pi session whose agent process is wedged**
+  (tsk-ember-pelican-supports). Before, Stop was three RPC calls to the pi
+  child (clear_queue, abort, clear_queue). A child blocked inside a tool call
+  never answered them, nothing killed it, and the turn kept running. The
+  admin force-abort only cleared the API's busy marker: agentd still showed
+  the turn in flight and the child kept running. Now:
+  - On pi, if the abort does not complete or the turn does not go idle
+    (the bridge's status says it is still busy) within the stop bound (`LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default
+    10 s), agentd kills the session's child: SIGTERM, a 2 s grace, then
+    SIGKILL, along with the tool processes the child started. The session
+    file is kept, and a fresh child resumes from it. agentd's live state
+    clears: the bridge folds an aborted settle for the turn, so a send
+    waiting on the turn returns and the session shows idle. Queued messages
+    still arrive, in order, exactly once. Whatever the first drain took is
+    re-queued into the fresh child, and anything that died in the killed
+    child's queue is re-sent from its held ledger row. The stop latch keeps
+    auto-resume from restarting the stopped turn.
+  - Force Stop (chat header and sidebar) sends `{"force": true}`, which
+    skips the abort and kills the child at once.
+  - The admin force-abort sends agentd a forced interrupt first, then clears
+    the busy marker. If agentd is unreachable, or its stop fails, only the
+    marker is cleared, and the response says so (`outcome: "marker_only"`).
+    An admin force-abort now also holds off auto-resume.
+  - `POST .../sessions/{id}/abort` keeps #2771's answers (204 aborted, 202
+    `{"latched": true}`) and adds 200 `{"outcome": "killed", "detail": ...}`
+    when the stop killed the agent process. The chat's Stop banner shows
+    "Stopped — the agent process was restarted to stop it". The banner's
+    Force stop button sends `force` too. The ABI's `InterruptAction` gains
+    `force`, and `InterruptResult` gains `outcome` (ABORTED / KILLED)
+    beside #2771's `latched`.
+  - opencode is unchanged: one opencode process serves every session, and
+    its HTTP abort is not blocked by a running tool. Force is answered with
+    the normal abort. A wedged opencode process is handled by the
+    process-wide restart (#2045 canary, #2761 watchdog).
+  - New metric `agentd_stop_requests_total{outcome=applied|escalated_kill|latched|refused|stale|failed}`.
+    A stop refused or latched at the admission lock is logged with the
+    session, reason and lock wait.
+  - The #2761 in-flight stall watchdog's interrupt step goes through the
+    same actor, so it gets the same kill. There is one escalation, not two.
+
 ### Security
 
 ## [0.44.84] - 2027-01-01
@@ -261,46 +318,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
-
-- **Stop and Force Stop now stop a pi session whose agent process is wedged**
-  (tsk-ember-pelican-supports). Before, Stop was three RPC calls to the pi
-  child (clear_queue, abort, clear_queue). A child blocked inside a tool call
-  never answered them, nothing killed it, and the turn kept running. The
-  admin force-abort only cleared the API's busy marker: agentd still showed
-  the turn in flight and the child kept running. Now:
-  - On pi, if the abort does not complete or the turn does not go idle
-    (the bridge's status says it is still busy) within the stop bound (`LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default
-    10 s), agentd kills the session's child: SIGTERM, a 2 s grace, then
-    SIGKILL, along with the tool processes the child started. The session
-    file is kept, and a fresh child resumes from it. agentd's live state
-    clears: the bridge folds an aborted settle for the turn, so a send
-    waiting on the turn returns and the session shows idle. Queued messages
-    still arrive, in order, exactly once. Whatever the first drain took is
-    re-queued into the fresh child, and anything that died in the killed
-    child's queue is re-sent from its held ledger row. The stop latch keeps
-    auto-resume from restarting the stopped turn.
-  - Force Stop (chat header and sidebar) sends `{"force": true}`, which
-    skips the abort and kills the child at once.
-  - The admin force-abort sends agentd a forced interrupt first, then clears
-    the busy marker. If agentd is unreachable, or its stop fails, only the
-    marker is cleared, and the response says so (`outcome: "marker_only"`).
-    An admin force-abort now also holds off auto-resume.
-  - `POST .../sessions/{id}/abort` keeps #2771's answers (204 aborted, 202
-    `{"latched": true}`) and adds 200 `{"outcome": "killed", "detail": ...}`
-    when the stop killed the agent process. The chat's Stop banner shows
-    "Stopped — the agent process was restarted to stop it". The banner's
-    Force stop button sends `force` too. The ABI's `InterruptAction` gains
-    `force`, and `InterruptResult` gains `outcome` (ABORTED / KILLED)
-    beside #2771's `latched`.
-  - opencode is unchanged: one opencode process serves every session, and
-    its HTTP abort is not blocked by a running tool. Force is answered with
-    the normal abort. A wedged opencode process is handled by the
-    process-wide restart (#2045 canary, #2761 watchdog).
-  - New metric `agentd_stop_requests_total{outcome=applied|escalated_kill|latched|refused|stale|failed}`.
-    A stop refused or latched at the admission lock is logged with the
-    session, reason and lock wait.
-  - The #2761 in-flight stall watchdog's interrupt step goes through the
-    same actor, so it gets the same kill. There is one escalation, not two.
 
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
@@ -427,21 +444,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
-
-- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
-  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
-  four state planes of the session anti-entropy consolidation design.
-  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
-  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
-  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
-  `ReapTombstones` knob; it explores the same 357,732 distinct states as
-  the standalone model. Three new plane instances, each TLC-green:
-  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
-  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
-  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
-  F2: the probe order must rotate, or a live key that is missing from the
-  hint takes the only probe on every pass. The design is in the worklog
-  `session-antientropy-consolidation`.
 
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
