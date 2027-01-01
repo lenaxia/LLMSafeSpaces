@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { workspacesApi } from "../api/workspaces";
+import { workspacesApi, type AbortResult } from "../api/workspaces";
 import { useConfirmDialog } from "../hooks/useConfirmDialog";
 import { ApiClientError } from "../api/client";
 import { fileNoticeText } from "../api/fileNotices";
@@ -30,6 +30,7 @@ import { SuspendedBanner } from "../components/chat/SuspendedBanner";
 import { AtCapBanner } from "../components/chat/AtCapBanner";
 import { HealthBanner } from "../components/chat/HealthBanner";
 import { AgentRestartBanner } from "../components/chat/AgentRestartBanner";
+import { StopOutcomeBanner, isRetryableStopError, type StopOutcome } from "../components/chat/StopOutcomeBanner";
 import type { AgentRestartEvent } from "../api/types";
 import { AgentReloadBanner } from "../components/workspace/AgentReloadBanner";
 import { DiskUsageBar } from "../components/workspace/DiskUsageBar";
@@ -657,9 +658,12 @@ export function ChatPage() {
   // #1760: live agent_restarted toast payload (from the SSE platform
   // event); the chat-load banner reads status.supervisor.lastAgentRestart.
   const [agentRestarted, setAgentRestarted] = useState<AgentRestartEvent | null>(null);
-  // Design 0081 §3A: the server refused a stop aimed at a turn that had
-  // already ended (409 stale_turn) — say so instead of stopping the next.
-  const [stopNotice, setStopNotice] = useState<string | null>(null);
+  // tsk-basic-abbey-rambles: every Stop outcome is visible — a 502 (or
+  // any failure) used to be swallowed, leaving a dead-looking button.
+  // Design 0081 §3A: a 409 stale_turn says the targeted turn had already
+  // ended instead of stopping the next.
+  const [stopOutcome, setStopOutcome] = useState<StopOutcome | null>(null);
+  const stopSeqRef = useRef(0);
 
   // Reset per-session state on session change. Keyed on workspaceId
   // TOO (#1760 r3): agentRestarted (and agentDied) are workspace-scoped
@@ -673,6 +677,8 @@ export function ChatPage() {
     // across workspace switches (the router reuses this instance; a
     // toast from workspace A would otherwise shadow B's own status).
     setAgentRestarted(null);
+    stopSeqRef.current++;
+    setStopOutcome(null);
     // S36.4: Reset compaction state when navigating to a different session
     prevContextUsedRef.current = undefined;
     setCompactionDetected(false);
@@ -1318,6 +1324,66 @@ export function ChatPage() {
   };
 
   const sessionDisplayName = sessionTitle || "New chat";
+  // runStop issues a Stop and reports its outcome. The queue is never
+  // touched unless the user explicitly chose discardQueue, and even then
+  // only once the stop was accepted — a failed stop keeps every queued
+  // message (they run after the stop unless dismissed).
+  const runStop = async (opts: { force?: boolean; discardQueue?: boolean } = {}) => {
+    if (!workspaceId || !sessionId) return;
+    const seq = ++stopSeqRef.current;
+    const live = () => stopSeqRef.current === seq;
+    // Design 0081 §3A: the stop carries the turn this view shows in
+    // flight; the server stops only THAT turn and refuses (409) when it
+    // already ended — a stale view can never stop the next turn. Force
+    // stop is the unconditional one.
+    const precondition = !opts.force && foldSaysViewedBusy && foldViewedSession
+      ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+      : undefined;
+    setStopOutcome({ kind: "stopping" });
+    const attempt = async (pre: typeof precondition) => {
+      try {
+        return { ok: true as const, res: await workspacesApi.abortSession(workspaceId, sessionId, pre) };
+      } catch (err: unknown) {
+        return { ok: false as const, err };
+      }
+    };
+    let out = await attempt(precondition);
+    let fellBack = false;
+    // A conditional stop that failed retryably (a 502 — e.g. a turn being
+    // admitted) is retried once unconditionally: the user pressed Stop on
+    // a busy session and wants it stopped. A 409 is NOT retried — the
+    // targeted turn ended, and stopping the next one is the user's call
+    // (offered as Force stop).
+    if (!out.ok && precondition && isRetryableStopError(out.err)) {
+      if (!live()) return;
+      fellBack = true;
+      out = await attempt(undefined);
+    }
+    if (!live()) return;
+    if (out.ok) {
+      const latched = Boolean(out.res && (out.res as AbortResult).latched);
+      if (opts.discardQueue) void queue.clearAll();
+      setStopOutcome({ kind: latched ? "latched" : "stopped", discarded: Boolean(opts.discardQueue) });
+      return;
+    }
+    const err = out.err;
+    if (err instanceof ApiClientError && err.status === 409 && !fellBack) {
+      setStopOutcome({ kind: "stale", discardQueue: opts.discardQueue });
+      return;
+    }
+    const detail = err instanceof ApiClientError
+      ? (err.body?.error || `HTTP ${err.status}`)
+      : (err instanceof Error ? err.message : String(err));
+    setStopOutcome({
+      kind: isRetryableStopError(err) ? "retryable" : "error",
+      detail,
+      discardQueue: opts.discardQueue,
+      // Force stop is offered whenever the failed attempt was the
+      // conditional one alone.
+      canForce: Boolean(precondition) && !fellBack,
+    });
+  };
+
   const kebabItems: KebabMenuItem[] = [
     {
       label: "Copy link",
@@ -1340,10 +1406,7 @@ export function ChatPage() {
       label: "Force Stop",
       onClick: () => {
         if (!workspaceId || !sessionId) return;
-        workspacesApi.abortSession(workspaceId, sessionId)
-          .catch(() => {
-            try { window.alert("Failed to force stop session."); } catch { /* blocked */ }
-          });
+        void runStop({ force: true });
       },
     },
     {
@@ -1495,13 +1558,14 @@ export function ChatPage() {
         <AgentRestartBanner restart={agentRestarted ?? status?.supervisor?.lastAgentRestart} />
       )}
 
-      {isReady && stopNotice && (
-        <div data-testid="stop-stale-notice" className="flex items-center gap-2 border-b border-muted px-4 py-2 text-xs text-muted-foreground">
-          <span>{stopNotice}</span>
-          <button className="ml-auto shrink-0 underline hover:no-underline" onClick={() => setStopNotice(null)}>
-            Dismiss
-          </button>
-        </div>
+      {isReady && stopOutcome && (
+        <StopOutcomeBanner
+          outcome={stopOutcome}
+          queuedCount={queue.queuedMessages.length}
+          onRetry={() => void runStop({ discardQueue: "discardQueue" in stopOutcome ? stopOutcome.discardQueue : false })}
+          onForce={() => void runStop({ force: true, discardQueue: "discardQueue" in stopOutcome ? stopOutcome.discardQueue : false })}
+          onDismiss={() => { stopSeqRef.current++; setStopOutcome(null); }}
+        />
       )}
 
 
@@ -1657,24 +1721,8 @@ export function ChatPage() {
               createSessionMutation.mutate(workspaceId);
             }}
             onSend={handleSend}
-            onAbort={() => {
-              if (workspaceId && sessionId) {
-                // Design 0081 §3A: the stop carries the turn this view
-                // shows in flight; the server stops only THAT turn and
-                // refuses (409) when it already ended — a stale view can
-                // never stop the next turn.
-                const precondition = foldSaysViewedBusy && foldViewedSession
-                  ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
-                  : undefined;
-                setStopNotice(null);
-                Promise.resolve(workspacesApi.abortSession(workspaceId, sessionId, precondition)).catch((err: unknown) => {
-                  if (err instanceof ApiClientError && err.status === 409) {
-                    setStopNotice("That turn had already finished, so nothing was stopped. Press Stop again to stop the current turn.");
-                  }
-                });
-              }
-              void queue.clearAll();
-            }}
+            onAbort={() => void runStop()}
+            onAbortAndDiscard={() => void runStop({ discardQueue: true })}
             onLoadEarlier={() => fetchNextPage()}
             hasOlderMessages={hasNextPage}
             loadingOlder={isFetchingNextPage}

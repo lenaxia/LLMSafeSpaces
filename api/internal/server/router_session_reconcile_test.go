@@ -211,3 +211,13 @@ func (r *recordingIndex) Register(_ context.Context, _, _, _ string) string { re
 
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingIndex) ResolveShortID(_ string, _ string) string { return "" }
+
+// Create / Observe / Reap: the ID1 registry seams. Reap records like
+// DeleteSession (the pass's reap is now the tombstoning transition).
+func (r *recordingIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
