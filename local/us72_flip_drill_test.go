@@ -82,6 +82,8 @@ func TestUS72FlipDrill_CanarySweepAndPositiveControl(t *testing.T) {
 		`baseURL points at the relay router`,
 		`rollback restores the raw-key path`,
 		`CredentialsStaged`,
+		`ok "CredentialsDelivered=True"`,
+		`ok "CredentialsDelivered=True again"`,
 	} {
 		if !strings.Contains(src, marker) {
 			t.Errorf("drill must exercise %q — the flip drill's verdict without it is decorative", marker)

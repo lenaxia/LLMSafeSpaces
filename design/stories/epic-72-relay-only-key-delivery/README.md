@@ -342,7 +342,7 @@ discipline applied to relay-only.
 
 **Scope/files:** flip gate checklist (all: #910 merged via US-72.0; router
 SLO-green — resolve p99, error rate, drain drill green; `CredentialsStaged` True
-on canary set; sanitization + quota/alerts verified; rollback drill executed);
+and `CredentialsDelivered` True (added 2027-01-01 with the condition split) on canary set; sanitization + quota/alerts verified; rollback drill executed);
 Helm default flip (`relayOnlyKeyDelivery.enabled: true`); runbook
 `docs/runbooks/relay-only-flip.md`; rollback = flag off (staged material inert;
 raw-key batches resume; pods heal on next batch apply).

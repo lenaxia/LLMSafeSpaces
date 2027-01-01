@@ -219,7 +219,7 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-log "R2 — token-only canary (CredentialsStaged, zero canary bytes, token+router URL in config)"
+log "R2 — token-only canary (CredentialsStaged + CredentialsDelivered, zero canary bytes, token+router URL in config)"
 
 # Seed FIRST (bind resolves the workspace through Postgres — binding a
 # not-yet-created workspace 404s, the r1 class (c)).
@@ -250,6 +250,20 @@ if [[ "${staged}" == "True" ]]; then
     ok "CredentialsStaged=True"
 else
     note_fail "R2: CredentialsStaged=${staged} (never True)"
+fi
+
+# CredentialsDelivered (the API's condition): the pod's batch actually
+# carried the relay token — staged alone does not predict working AI calls.
+delivered="None"
+for _ in $(seq 1 60); do
+    delivered="$(condition "${WS}" CredentialsDelivered)"
+    [[ "${delivered}" == "True" ]] && break
+    sleep 5
+done
+if [[ "${delivered}" == "True" ]]; then
+    ok "CredentialsDelivered=True"
+else
+    note_fail "R2: CredentialsDelivered=${delivered} (never True)"
 fi
 
 hits="$(sweep_hits "${WS}")"
@@ -306,6 +320,14 @@ for _ in $(seq 1 60); do
     sleep 5
 done
 [[ "${staged}" == "True" ]] && ok "CredentialsStaged=True again" || note_fail "R4: CredentialsStaged=${staged}"
+
+delivered="None"
+for _ in $(seq 1 60); do
+    delivered="$(condition "${WS}" CredentialsDelivered)"
+    [[ "${delivered}" == "True" ]] && break
+    sleep 5
+done
+[[ "${delivered}" == "True" ]] && ok "CredentialsDelivered=True again" || note_fail "R4: CredentialsDelivered=${delivered}"
 
 hits="$(sweep_hits "${WS}")"
 if [[ "${hits}" =~ ^[0-9]+$ ]] && (( hits == 0 )); then
