@@ -11,11 +11,12 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
 | `SessionTurnLifecycle.tla` | 213,824 distinct | 6 safety invariants + 1 liveness property (fixed protocol); the buggy protocol's counterexamples recorded below |
 | `ImageBuildLifecycle.tla` | 136,440 / 1,088,218 / 1,264 / 5,944 distinct (4 configs) | 7 safety invariants + 1 action property + 2 liveness properties, against a faulty provider; 4 counterexample regressions (`NEG_*.cfg`) that must keep failing |
-| `SessionIndexReconcile.tla` | 369,044 distinct (bound 480,000) | 3 safety invariants + 3 liveness properties (the fixed anti-entropy protocol; since tsk-glassy-snorkel-rockets an instance of `AntiEntropy.tla`, same state space); 5 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `SessionIndexReconcile.tla` | 357,732 distinct (bound 480,000) | 4 safety invariants + 3 liveness properties (the fixed anti-entropy protocol; since tsk-glassy-snorkel-rockets an instance of `AntiEntropy.tla`, same state space); 6 counterexample regressions (`NEG_*.cfg`) that must keep failing |
 | `RequeueFairness.tla` | 448 distinct | 4 safety invariants + 1 action property + 2 liveness properties (the fail-verdict requeue's ordering in both directions); 1 counterexample regression (`NEG_RequeueUncapped.cfg`) that must keep failing |
 | `HarnessOffer.tla` | 241 distinct | 6 safety invariants + 1 liveness property (the harness offer/bind across API and controller); 1 counterexample regression (`NEG_HarnessOfferNoDeliverability.cfg`) that must keep failing |
 | `AntiEntropy.tla` (generic) via `AE_ConfigDelivery.tla` / `AE_WorkspaceLifecycle.tla` / `AE_SessionRuntime.tla` | 55,094 (bound 72,000) / 15,730 (bound 21,000) / 10,938 (bound 14,500) distinct | per plane: safety + liveness properties of the generic reconcile protocol; 12 counterexample regressions |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
+| `StaleLeaseReap.tla` | 311 distinct | 2 safety invariants (the stale-lease reap against a concurrent heartbeat — a fresh heartbeat is never reaped); 1 counterexample regression (`NEG_ReapAfterHeartbeat.cfg`) that must keep failing |
 
 Run them:
 
@@ -27,7 +28,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionTurnLifecycle.cfg SessionTurnL
 java -cp tla2tools.jar tlc2.TLC -config MC_TurnLifecycle.cfg TurnLifecycle
 java -cp tla2tools.jar tlc2.TLC -config MC_ImageBuildLifecycle_Poll.cfg ImageBuildLifecycle   # also _Push, Live_Poll, Live_Push
 java -cp tla2tools.jar tlc2.TLC -config NEG_NoVerifyGate.cfg ImageBuildLifecycle              # EXPECTED to fail (negatives.tsv)
-java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone, NEG_DecidedReprobed
+java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone, NEG_ReapWithoutTombstone, NEG_DecidedReprobed
 java -cp tla2tools.jar tlc2.TLC -config MC_AE_ConfigDelivery.cfg AE_ConfigDelivery             # also MC_AE_WorkspaceLifecycle / MC_AE_SessionRuntime and their NEG_*.cfg
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
 java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
@@ -36,6 +37,7 @@ java -cp tla2tools.jar tlc2.TLC -config NEG_RequeueNeverRepicked.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_RequeueFairness.cfg RequeueFairness                 # also NEG_RequeueUncapped (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
+java -cp tla2tools.jar tlc2.TLC -config MC_StaleLeaseReap.cfg StaleLeaseReap                   # also NEG_ReapAfterHeartbeat (EXPECTED to fail)
 ```
 
 (TLC 1.8.0; each config bounds the state space via `StateConstraint` —
@@ -83,7 +85,7 @@ machine-checked in CI:
   | `MC_ImageBuildLifecycleLive_Push` | 5,944 | 7,800 | 100 |
   | `MC_WorkspaceLifecycle` | 2,021 | 2,700 | 100 |
   | `MC_HarnessOffer` | 241 | 320 | 100 |
-  | `MC_SessionIndexReconcile` | 369,044 | 480,000 | 100 |
+  | `MC_SessionIndexReconcile` | 357,732 | 480,000 | 100 |
   | `MC_AE_ConfigDelivery` | 55,094 | 72,000 | 100 |
   | `MC_AE_WorkspaceLifecycle` | 15,730 | 21,000 | 100 |
   | `MC_AE_SessionRuntime` | 10,938 | 14,500 | 100 |
@@ -1346,6 +1348,21 @@ older than the sweep interval, and treat a younger part as not stuck.
 | `AnswerResume` | `turn_resume.go` `ResumeTurn` with inbox id `msg_answer_<id>`* |
 | `RegistryDrop` | an ask lost by the harness without an observed generation change (environment fault) |
 
+**Outside the model: the API routing and the recovered-ask TTL**
+(tsk-granite-diagram-loses). The model's `AnswerRecovered` assumes every answer
+to a recovered ask reaches agentd. Before the fix it did not: the API's inbox
+late-answer path (an outbox chat message) answered it without agentd, so the
+durable row stayed and every `Reconcile` re-surfaced the ask. It also assumes
+the API can always address the ask: reply and reject resolved the session only
+from the harness registry and the inbox, so once the inbox key expired they
+returned 404. Now the API resolves the session from agentd's pending set too,
+and sends any ask agentd still holds through `actAnswerInput` before the
+late-answer path. agentd also retires a recovered ask 24h after it was first
+asked (`recoveredAskTTL` in `asks.go`, fixed): at a reconcile, in the reaper,
+and for a card already shown. That bounds `InputNeverSilentlyLost` to the TTL.
+It is a wall-clock bound the model does not represent (it has no clock), and it
+never applies to a live ask or to an answered row whose resume is still owed (A2).
+
 **Bounds:** 2 user prompts, 3 turn ids (the prompt plus resumes), 1 ask, 2 generation
 changes, 1 drop. At the turn-id bound a resume admission is still counted, but its
 turn is not explored, so the liveness properties are not artifacts of the bound.
@@ -1752,9 +1769,11 @@ writes, visibility flips, and the partial delete failure. The bound is what
 makes the liveness properties checkable. Environment activity stops, and the
 reconciler must then converge. `StateConstraint` (`env <= MaxEnv`) is
 redundant with the action guards, so it prunes nothing. Result:
-**369,044 distinct states** (lane bound 480,000), complete (368,784 before S4 added the
-tombstone hard-clean branch and `DeleteEffectsFault`); with the vendored TLC 1.8.0 on one
-worker the run takes about 2.5 minutes.
+**357,732 distinct states** (lane bound 480,000), depth 24, complete (368,784 before S4 added the
+tombstone hard-clean branch and `DeleteEffectsFault`; 369,044 before ID1's reap started
+writing a tombstone, which closes the late re-mint of a reaped id and so shrinks the
+space); with the vendored TLC 1.8.0 on one worker the run takes about 1 minute.
+
 ### Actions ↔ code
 | Action | Code (HEAD `fec864f71`) |
 | `HarnessCreate` | in-pod spawns with no row yet: agentd `create_session`, the `task` subagent (`cmd/workspace-agentd/workflow_execute.go:1207`, the board spawner `api/internal/app/board_spawner.go:503`) |
@@ -1762,15 +1781,15 @@ worker the run takes about 2.5 minutes.
 | `HarnessDelete` | in-harness deletes the platform never hears of: the parent cascade of subagents, TUI deletes |
 | `StoreReset` | the harness store loses every session (the `kept_for_operator` rationale, `api/internal/services/sessionindex/service.go:370-380`) |
 | `ToggleVis` | the #1452 list-invisibility gap (live and readable by ID, absent from `GET /api/session`), `api/internal/handlers/proxy_session_index.go:372-385` |
-| `MessageEvent` | the event-driven row-creating upserts that can land after a delete: the `RecordMessage` drain (`sessionindex/service.go:469-507`, with a tombstone consult at `:519`), usagestream context-used (`api/internal/handlers/proxy_usagestream.go:415-422`), and the count walks' `Register` + `RebuildMessageCount` (`proxy_session_index.go:696-700`, `:1075-1076`). `WriterAdmits`: since S4 each upsert's INSERT is tombstone-gated in-statement and answers `ErrSessionTombstoned` |
-| `ArbitraryMint` | `Register` on ANY id, with no harness-existence check and no tombstone consult: `MarkSessionSeen` (`workspace_service.go:2170-2180`), `RenameSession` (`:2248-2258`), the board gap sweep (`pkg/board/session_index_sweep.go:127`), `proxy_busy_snapshot.go:403`, `proxy_usagestream.go:547`. `EnsureSessionRegistered` inserts the row (`api/internal/services/database/short_session_ids.go:88-115`). `WriterAdmits`: since S4 that INSERT is tombstone-gated in-statement; `/seen` and `/title` answer 404 for a tombstoned id and the board sweep skips it |
+| `MessageEvent` | **Since ID1** a row birth for an id the harness held, landing possibly late: the registry adopter's by-id probe then `Registry.Create` (`api/internal/services/sessionindex/adopter.go`), or a creator's `Create` (`POST /sessions/new`, the board spawner, the routine engine, the pod `session-register`). The observation legs themselves are UPDATE-only (`database.go` "observation legs"); an unknown id is queued for the adopter. Before ID1: the event-driven row-creating upserts that can land after a delete: the `RecordMessage` drain (`sessionindex/service.go:469-507`, with a tombstone consult at `:519`), usagestream context-used (`api/internal/handlers/proxy_usagestream.go:415-422`), and the count walks' `Register` + `RebuildMessageCount` (`proxy_session_index.go:696-700`, `:1075-1076`). `WriterAdmits`: since S4 each upsert's INSERT is tombstone-gated in-statement and answers `ErrSessionTombstoned` |
+| `ArbitraryMint` | **Since ID1 no live writer**: every former caller became an update-only `Observe` (or the board sweep's probe-gated `Adopt`), and `Create` refuses a birth without existence evidence (`types.ErrNoExistenceEvidence`). The action stays as the source of the legacy rows those writers left (the 55 hex rows), which `NEG_ProbeIndeterminateForever` needs. Before ID1: `Register` on ANY id, with no harness-existence check and no tombstone consult: `MarkSessionSeen` (`workspace_service.go:2170-2180`), `RenameSession` (`:2248-2258`), the board gap sweep (`pkg/board/session_index_sweep.go:127`), `proxy_busy_snapshot.go:403`, `proxy_usagestream.go:547`. `EnsureSessionRegistered` inserts the row (`api/internal/services/database/short_session_ids.go:88-115`). `WriterAdmits`: since S4 that INSERT is tombstone-gated in-statement; `/seen` and `/title` answer 404 for a tombstoned id and the board sweep skips it |
 | `DeleteRequest` | `HardDeleteSession` harness leg (`api/internal/handlers/proxy_handlers.go:792-803`). The 2.x delete treats a tagged 404 as success (`pkg/agent/opencode/client_245.go:381-404`); a non-ses id → 400 → error → no effects (`ForeignDeleteOK = FALSE` today). Reached from the REST DELETE (`proxy_handlers.go:748`) and the pod route `/internal/v1/session-delete` (`api/internal/handlers/pod_session_archive.go:175-220`), which the agent's `delete_session` / `session_delete_bulk` call (`cmd/workspace-agentd/mcp_tools.go:813`, `:1133`) |
 | `DeleteEffects` | `PropagateSessionDeleted` (`proxy_handlers.go`): the wsstate tombstone (Redis TTL 30 min `api/internal/services/wsstate/redis.go:37`), then, since S4, `TombstoneSession` — the durable tombstones and the tree's row removal in one statement, then the register-LRU eviction. Pre-S4 it was the `deleted_at` mark followed by the hard `DeleteSessionTree`, which removed the mark with the row |
 | `DeleteEffectsPartial` | a tombstone committed but a row survives it. Since S4, `TombstoneSessionTree` (`api/internal/services/database/database.go`) writes the tombstones and removes the rows in one statement, so this is the writer that raced the commit; the row is hidden (`ListSessionIndex` and `CountTopLevelSessions` exclude tombstoned ids) and the pass hard-cleans it. Pre-S4 it was the tail whose DB writes failed while the caller was told done |
 | `DeleteEffectsFault` | S4: the tail's tombstone statement fails. `PropagateSessionDeleted` returns the error, so `HardDeleteSession` fails and the REST / pod delete answers 502 (`TestProxy_DeleteSession_TombstoneFaultIsNotDone`); nothing is marked done. Enabled only under `Tombstone` (without a commit point the unfixed tail swallows its errors) |
 | `OperatorPurge` | **does not exist today.** It is the fix's purge of a surfaced kept row |
 | `StartPass` | `ReconcileSessionIndex` (`proxy_session_index.go:292-300`). At HEAD `fec864f71` its only trigger was the sidebar list (`api/internal/server/router.go:1585`), cadence-claimed at 30 s (`:278`, `:296`); S2 adds the background tick and the creation gate's pass (`proxy_session_index_tick.go`), all running `runSessionIndexPass` under the workspace's pass lock. The list snapshot is `adapter.ListSessions` (`:328`), walked to cursor exhaustion on 2.x (`pkg/agent/opencode/adapter_v2.go:167-185`, so H5 is refuted) |
-| `Process` | `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of the pass body `reconcileSessionIndexLocked`, so every trigger runs it): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
+| `Process` | ID1: the definitive-gone reap is `Registry.Reap` (`sessionindex.Service.Reap` → `TombstoneSessionRow`), a state transition that writes the durable tombstone and removes the row in one statement — on the pass's reap and the read-path `reapSessionIfGone` alike (`ReapTombstones`). `PlanReconciliation` (`sessionindex/service.go:381-412`) with `DefaultReapGuard` (`:459-467`, grace `:427`), the threshold (`proxy_session_index.go:283`), the #1850 probe (`:386-414`, `probeSessionAliveByID` `:491-500`), the reap (`:415`), and `kept_for_operator` / `kept_spawn_window` (`:441-453`). `ProbeBudget` abstracts the pass's 15 s timeout (`:306`) and its serial probes. S4's first branch is the pass's hard-clean (`CleanTombstoned` → `CleanTombstonedSessionRows`, at the top of the pass body `reconcileSessionIndexLocked`, so every trigger runs it): a tombstoned row is removed with no list, threshold, probe or history guard, which `TombNeverLive` justifies |
 | `EndPass` | the pass returns (`:478-479`) |
 ### Knobs ↔ code (TRUE = the fixed protocol)
 | Knob | Today | The fix |
@@ -1780,9 +1799,12 @@ worker the run takes about 2.5 minutes.
 | `Tombstone` | **TRUE since S4** (migration `000073_session_tombstones`). Before it, `deleted_at` died with the hard delete, the wsstate mark expired after 30 min, `Register` never consulted it, and the pass never saw death-marked rows. Now `TombstoneSessionTree` commits the tombstones and the row removal in one statement and `HardDeleteSession` fails if it does; `EnsureSessionRegistered` and every `execWithMintedPhrase` leg insert only `WHERE NOT EXISTS` a tombstone (`sessionTombstoneGate`, `short_session_ids.go`); the register LRU is evicted on delete; the quota count and the listing exclude tombstoned ids; the board gap sweep skips them; the pass hard-cleans them | done |
 | `ForeignDeleteOK` | **TRUE since S1**: `SessionDeleteV2` treats the sessionID-param 400 as the idempotent miss, so `HardDeleteSession` runs its effects and the REST DELETE answers 204 | done |
 | `SurfaceKept` | **FALSE**: metric plus Warn only (`proxy_session_index.go:451-465`) | an operator list with a purge |
+| `ReapTombstones` | **TRUE since ID1**: `Registry.Reap` tombstones the probe-confirmed death (`TombstoneSessionRow`). Before it the reap was `DeleteSessionTree`, a hard delete that left no death record | done |
+
 ### Properties
 | Property | Kind | Statement |
 | `NoLiveReap` | invariant | the reconciler never deletes the row of a live harness session (`reaped` is a history variable; harness ids are never reused) |
+| `ReapedTombstoned` | invariant | (ID1) every row the reconciler reaped on its own probe-confirmed verdict carries a durable tombstone: a harness-side death is never a silently missing row. The obligation `AE_SessionRuntime`'s `ExternalAuthDelete = FALSE` rests on (the runtime plane reads tombstone = Gone, absent = Indeterminate) |
 | `TombNeverLive` | invariant | a tombstoned id is never a live session: the tombstone lands only after the harness side is gone, and ids are never reused. It is what lets S4's pass hard-clean a tombstoned row without a probe |
 | `EventuallyConverges` | liveness | `<>[]` no ghost: every row is backed by a live session, or is a history-bearing, un-tombstoned row (the operator's call) |
 | `QuotaCountsOnlyReal` | liveness | `<>[]` every row `CountTopLevelSessions` counts (`deleted_at IS NULL`, `database.go:1167-1175`) is live or surfaced to the operator |
@@ -1793,6 +1815,8 @@ worker the run takes about 2.5 minutes.
 | `NEG_ProbeIndeterminateForever` | `EventuallyConverges` | `ProbeDefinitive = FALSE` (H1, as observed live) | `ArbitraryMint(f)` → grace lapses → every later pass: miss at threshold → probe → indeterminate → deferred, a lasso forever (the 55 hex rows) |
 | `NEG_SidebarOnlyTrigger` | `EventuallyConverges` | `Background = FALSE` (H4) | a ghost row with no sidebar view open: `StartPass` is never enabled; WF is vacuous |
 | `NEG_DeleteWithoutTombstone` | `DeleteTombstones` | `Tombstone = FALSE` | `CreateNew(a)` → `DeleteRequest(a)` → `DeleteEffects(a)` (done) → a late `MessageEvent(a)` re-mints the row WITH history → the guard keeps it, counted forever (the Dec-26 subagent class) |
+| `NEG_ReapWithoutTombstone` | `ReapedTombstoned` | `ReapTombstones = FALSE` (pre-ID1 `DeleteSessionTree`) | `ArbitraryMint(a)` (a legacy row the harness never held) → pass 1 misses → grace lapses → pass 2: threshold → the probe answers gone → the row is reaped with no tombstone (rc 12) |
+
 ### Modeling finding F1: decided rows must not consume the probe budget
 The first fixed model re-probed surfaced kept rows on every pass. TLC (367,424
 distinct states) found a lasso that violates `EventuallyConverges` and
@@ -1820,8 +1844,10 @@ schedules TLC explores. The per-pass cap is `ProbeBudget`, and a row not
 reached takes the `budget = 0` arm: no probe, miss pinned at `Threshold`.
 The probes of one pass run in parallel, but the pass goroutine applies their
 verdicts one at a time, which is the same sequence of `Process` steps. The
-model therefore stays as it is: `MC_SessionIndexReconcile` explores the same
-368,784 states and the four NEGs fail as before. The per-row pass streak and
+model therefore did not change for S3: `MC_SessionIndexReconcile` explored
+the same 368,784 states and the four NEGs failed as before (ID1's
+tombstoning reap later brought it to 357,732 states and added
+`NEG_ReapWithoutTombstone`, the fifth NEG). The per-row pass streak and
 the `reap_deferred_overdue` alert after K = 10 undecided passes are
 observability. They change no verdict and are not modeled.
 ## RequeueFairness.tla — the fail-verdict requeue's ordering, both directions
@@ -1903,12 +1929,15 @@ reconcile protocol, which is `SessionIndexReconcile.tla`'s protocol with the
 session-index specifics lifted into plane-shape constants (`Adopt`,
 `TwoLevel`, `GoneNeedsTomb`, `ExternalAuthDelete`, `LateWriters`,
 `HistWriters`, `ArbitraryWriters`, `TombCommit`). Its defenses are kept as knobs: the six
-PR #2610 knobs, plus `SkipDecided` (F1), `ScanTombstoned`, `ApplyRemoves`,
-`HintFromAuthority`, `HonorRestart` and `Rotate` (F2).
+PR #2610 knobs, plus `SkipDecided` (F1), `ReapTombstones` (ID1, #2714),
+`ScanTombstoned`, `ApplyRemoves`, `HintFromAuthority`, `HonorRestart` and
+`Rotate` (F2). `ReapTombstones` is TRUE only on the identity instance (its
+removal is the registry's tombstoning `Reap`); the other planes' removals
+write no registry tombstone, so their configs set it FALSE.
 
 | Instance | Plane | Shape |
 |---|---|---|
-| `SessionIndexReconcile.tla` | session identity | `INSTANCE AntiEntropy WITH auth <- h, mir <- row, …`. Constants, variables, configs and NEGs are as before, plus `SkipDecided`; S4's durable tombstone (#2706: `DeleteEffectsFault`, the pass's hard-clean, `TombNeverLive`) is the `TombCommit` plane shape, TRUE here only. **Same state space as the standalone model on main: MC_SessionIndexReconcile explores 369,044 distinct states** (368,784 before S4) |
+| `SessionIndexReconcile.tla` | session identity | `INSTANCE AntiEntropy WITH auth <- h, mir <- row, …`. Constants, variables, configs and NEGs are as before, plus `SkipDecided`; S4's durable tombstone (#2706: `DeleteEffectsFault`, the pass's hard-clean, `TombNeverLive`) is the `TombCommit` plane shape, TRUE here only; ID1's tombstoning reap (#2714: `ReapedTombstoned`, `NEG_ReapWithoutTombstone`) is the `ReapTombstones` knob, TRUE here only. **Same state space as the standalone model on main: MC_SessionIndexReconcile explores 357,732 distinct states** (369,044 before ID1, 368,784 before S4) |
 | `AE_ConfigDelivery.tla` | config delivery | Adopt (apply) and TwoLevel (the rendered file vs what opencode has loaded; `Reload`, `ApplyRestart`, the `conv` report). Keys `m` (MCP binding) and `c` (credential entry). Threshold 1 |
 | `AE_WorkspaceLifecycle.tla` | workspace lifecycle | Adopt. The CR is the authority, `Pods = {p}` and `Rows = {r}` are its mirrors. Threshold 1 |
 | `AE_SessionRuntime.tla` | session runtime | GoneNeedsTomb (death is provable only from the registry tombstone). Deaths arrive only through the registry. Late writers carry no history. `Claims = {c}`, `Asks = {q}`. Threshold 1 |
@@ -1992,6 +2021,43 @@ explicit end-of-run stutter).
 | `NEG_OrdinalPlainMax` | `ActivityAlwaysAdvances` | `Rule = "plainmax"`: `new = max(prev, ts)` | **LiveEvent(3)** (a skewed-ahead clock) → **LiveEvent(ts ≤ 3)**: the real event moves nothing — the stall |
 | `NEG_OrdinalDecreasesOnRestart` | `PublishedNeverDecreases` | `FloorOnBoot = FALSE`: the boot derives from the store tail alone | **LiveEvent** publishes ahead of the store clock → **Crash** → **Boot**: the unknown row publishes the unfloored ordinal, below the published one |
 | `NEG_IdleOnReadError` | `NoIdleOnReadError` | `IdleOnError = TRUE`: a failed tail read publishes the fold's state at once | **Crash** → **Boot** → **ReadErr** (fails 1 < Bound): idle published on a read error |
+
+## StaleLeaseReap.tla — a fresh heartbeat is live-process evidence
+
+The formal leg of tsk-solvent-sunrise-verifies (the 2026-12-30 restart
+incident): the restart cut a worker's turn and the boot presence republish
+marked it idle; the worker answered its lease nudge (`board_heartbeat` 200
+`extended:true`, 12:54:24) and the stale-lease chain reconcile reaped it 7s
+later for "no live-process evidence". The reap
+(`pkg/board/resume_reconcile.go`) is not atomic: it SCANS the row, CONSULTS
+the live session set outside any transaction, then WRITES under the row lock,
+and a heartbeat can land between any two steps. `SprintBoard.tla` cannot see
+this race (its reaper reads the `sessGone` oracle atomically and its
+`Heartbeat` requires `~sessGone`), so the race is modeled here. The model:
+one row, discrete time, the claim mint, the nudge response (lease extended,
+`last_heartbeat_at` stamped), the scan (snapshots token + lease), and the
+guarded write. `ScanHonorsHeartbeat` / `RecheckUnderLock` select the code under check.
+
+| Property | The production discipline it pins |
+|---|---|
+| `NoReapOfFreshHeartbeat` | No reap lands on a claim whose heartbeat is inside the window. The guarded write re-checks under the row lock that the row is the snapshot the scan acted on (same token, same lease) and that `last_heartbeat_at` is outside the window. |
+| `TypeOK` | the types hold. |
+
+**State space:** `MaxTime = 4`, `MaxTokens = 2`, `LeaseTime = 2`, `Window = 2`.
+**311 distinct / 410 max_distinct / 100 max_prunes.** The constraint prunes
+nothing (every action is bounded by the constants; `Done` is the explicit
+end-of-run stutter).
+
+**Scope:** the reaped worker's typed `claim_reaped` answer
+(`pkg/board/claim_reaped.go`) is a response-shape property with no
+interleaving to explore. It is pinned by the PG test
+`TestPin_ClaimReaped_TypedAnswer`, not modeled.
+
+**The counterexample regression** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_ReapAfterHeartbeat` | `NoReapOfFreshHeartbeat` | `RecheckUnderLock = FALSE`: the pre-fix write re-checked only the token and a live lease | **Claim** → **ReapScan** (no fresh heartbeat) → **Heartbeat** (the nudge answered) → **ReapWrite**: the live worker reaped |
 
 ## Scope notes
 

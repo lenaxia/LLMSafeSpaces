@@ -13,13 +13,18 @@
  *                HarnessDelete (in-harness delete / child cascade),
  *                StoreReset (the harness store loses every session),
  *                ToggleVis (the #1452 list-invisibility gap).
- *   writers      MessageEvent (the event-driven row-creating upserts:
- *                RecordMessage drain, usagestream context-used, count
- *                rebuild — they may arrive LATE, after the delete);
- *                ArbitraryMint (Register on an arbitrary id: PUT
- *                /sessions/:id/seen, PUT /title, the board sweep, the
- *                pod register endpoint — including NON-harness ids:
- *                Foreign).
+ *   writers      MessageEvent (a row-creating write for an id the harness
+ *                held: pre-ID1 the event-driven upserts; since ID1
+ *                (Registry.Create/Observe) the adopter's by-id probe then
+ *                Create, or any creator's Create — all may land LATE,
+ *                after the delete);
+ *                ArbitraryMint (Register on an arbitrary id, including
+ *                NON-harness ids: Foreign. Pre-ID1: PUT /seen, PUT
+ *                /title, the board sweep, the busy snapshot, usagestream.
+ *                ID1 removes every such writer — observations are
+ *                update-only and Create needs existence evidence — so it
+ *                now stands for the legacy rows they left behind, e.g.
+ *                the 55 hex rows).
  *   deleters     DeleteRequest + DeleteEffects (the user REST DELETE,
  *                the agent delete_session / session_delete_bulk through
  *                /internal/v1/session-delete: HardDeleteSession = harness
@@ -51,6 +56,13 @@
  *                    (idempotent success) instead of failing.
  *   SurfaceKept      a history-bearing row confirmed gone is surfaced to
  *                    the operator (FALSE = metric + Warn only).
+ *   ReapTombstones   the reconciler's probe-confirmed reap writes a durable
+ *                    tombstone (ID1: Registry.Reap is a state transition;
+ *                    FALSE = pre-ID1 DeleteSessionTree, a hard delete that
+ *                    leaves no death record). The interface obligation
+ *                    behind AE_SessionRuntime's ExternalAuthDelete = FALSE:
+ *                    every harness-side death the identity plane confirms
+ *                    reaches the runtime plane as a tombstone.
  *
  * GENERALISED (tsk-glassy-snorkel-rockets): the protocol now lives in
  * AntiEntropy.tla, the parameterised reconcile model every state plane
@@ -63,8 +75,10 @@
  * = ArbitraryWrite, SidebarView = Trigger, "harnessDone" = "authDone"; the
  * rest keep their names. The S4 durable tombstone (#2706: the tombstone is
  * the delete's single commit point, the pass hard-cleans tombstoned rows)
- * is the TombCommit plane shape. TLC explores exactly the pre-generalisation
- * state space (369,044 distinct).
+ * is the TombCommit plane shape. ID1 (#2714: the probe-confirmed reap
+ * tombstones, ReapedTombstoned) is the generic ReapTombstones knob, TRUE
+ * here. TLC explores exactly the standalone model's state space (357,732
+ * distinct with ID1; 369,044 before it).
  *
  *   SkipDecided      (new knob, TRUE in MC) a decided row (surfaced and
  *                    kept) never spends the probe budget again; FALSE is
@@ -79,7 +93,7 @@ CONSTANTS
     ProbeBudget,      \* by-ID probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events (creates, deletes, writes, faults)
     Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
-    SkipDecided
+    SkipDecided, ReapTombstones
 
 VARIABLES
     h,         \* harness truth per id: "unborn" | "live" | "gone"
@@ -131,6 +145,11 @@ NoLiveReap          == AE!NoLiveReap
 \* SAFETY: a tombstoned id is never a live session (what lets the pass
 \* hard-clean a tombstoned row without a probe).
 TombNeverLive       == AE!TombNeverLive
+\* SAFETY (ID1): every row the reconciler reaped on its own probe verdict
+\* carries a durable tombstone — a confirmed harness death is never a
+\* silently missing row (the runtime plane reads tombstone = Gone, absent =
+\* Indeterminate). The pre-#1850 list-only reap (~Probe) is excluded.
+ReapedTombstoned    == AE!ReapedTombstoned
 \* LIVENESS: no ghost survives (every row is live, or a history-bearing
 \* un-tombstoned row: the operator's call).
 EventuallyConverges == AE!EventuallyConverges

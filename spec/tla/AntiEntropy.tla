@@ -47,6 +47,14 @@
  *   SurfaceKept        a confirmed-gone Keep-class entry is surfaced
  *   SkipDecided        a decided (surfaced kept) entry never spends the
  *                      probe budget again (TLC finding F1)
+ *   ReapTombstones     a probe-confirmed removal also writes the durable
+ *                      tombstone (session anti-entropy ID1, #2714: the
+ *                      registry's Reap is a state transition; FALSE = a
+ *                      hard delete that leaves no death record). TRUE
+ *                      only on the identity plane, whose removal is a
+ *                      registry transition; the other planes' removals
+ *                      write no registry tombstone, so their configs set
+ *                      it FALSE
  *   ScanTombstoned     the pass visits tombstoned entries whose mirror
  *                      lingers (FALSE = they are filtered out of the scan)
  *   ApplyRemoves       a confirmed-gone entry is REMOVED from the mirror
@@ -90,7 +98,7 @@ CONSTANTS
     ProbeBudget,      \* probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events
     Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
-    SkipDecided, ScanTombstoned, ApplyRemoves, HintFromAuthority, HonorRestart,
+    SkipDecided, ReapTombstones, ScanTombstoned, ApplyRemoves, HintFromAuthority, HonorRestart,
     Rotate, Adopt, TwoLevel, GoneNeedsTomb, ExternalAuthDelete,
     LateWriters, HistWriters, ArbitraryWriters, TombCommit
 
@@ -346,9 +354,10 @@ Process(s) ==
        ELSE IF Verdict(s) = "indeterminate" THEN            \* deferred
             /\ budget' = budget - 1 /\ Park(s)
             /\ UNCHANGED <<mir, fresh, tomb, surfaced, reaped>>
-       ELSE IF ReapClass(s) /\ ApplyRemoves THEN            \* definitive gone: removed
-            /\ budget' = budget - 1 /\ Remove(s)
-            /\ UNCHANGED <<fresh, tomb, surfaced>>
+       ELSE IF ReapClass(s) /\ ApplyRemoves THEN            \* definitive gone: removed;
+            /\ budget' = budget - 1 /\ Remove(s)               \* ID1: the removal tombstones
+            /\ tomb' = [tomb EXCEPT ![s] = tomb[s] \/ (Tombstone /\ ReapTombstones)]
+            /\ UNCHANGED <<fresh, surfaced>>
        ELSE IF ReapClass(s) THEN                            \* add-only: confirmed, never removed
             /\ budget' = budget - 1 /\ Park(s)
             /\ UNCHANGED <<mir, fresh, tomb, surfaced, reaped>>
@@ -399,6 +408,12 @@ NoLiveReap == \A s \in reaped : ~Live(s)
 \* tombstone lands only after the authority is gone) — what lets a
 \* TombCommit pass hard-clean a tombstoned mirror without a probe.
 TombNeverLive == \A s \in S : tomb[s] => ~Live(s)
+
+\* SAFETY (ID1): every key the reconciler removed on its own probe verdict
+\* carries a durable tombstone, so a confirmed death is never a silently
+\* missing mirror. The list-only protocol (~Probe) is excluded: it is a
+\* different, unsafe protocol with its own NEG.
+ReapedTombstoned == Probe => \A s \in reaped : tomb[s]
 
 \* LIVENESS: no mirror entry outlives its source of truth (Keep class aside).
 Ghost(s) == mir[s] /\ ~Live(s) /\ ~KeepClass(s)
