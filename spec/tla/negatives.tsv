@@ -45,3 +45,4 @@ NEG_HealOnIndeterminate       WorkspaceOrchestrator  NoHealOnIndeterminate
 NEG_DesignateBoardSession     WorkspaceOrchestrator  PtrEligible
 NEG_FreshDeletesFirst         WorkspaceOrchestrator  OrchestratorPresent
 NEG_NoProvisionRetry          WorkspaceOrchestrator  EventuallyLive
+NEG_ReapAfterHeartbeat        StaleLeaseReap   NoReapOfFreshHeartbeat
