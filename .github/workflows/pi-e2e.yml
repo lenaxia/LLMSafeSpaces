@@ -122,6 +122,11 @@ jobs:
           fi
 
       - name: Build and load images
+        env:
+          # Authenticates mise's GitHub API calls in runtimes/base (shared
+          # NAT egress exhausts the unauthenticated 60/h quota); consumed
+          # only as the BuildKit secret github_token, never a layer.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Stamp build versions so the e2e cluster's healthz/platform-info
           # surfaces report the e2e build identity (semver-style tag name
@@ -129,7 +134,7 @@ jobs:
           E2E_VERSION="${{ env.IMAGE_TAG }}"
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f api/Dockerfile -t llmsafespaces/api:$IMAGE_TAG .
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f controller/Dockerfile -t llmsafespaces/controller:$IMAGE_TAG .
-          docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
+          docker build --network host --secret id=github_token,env=GITHUB_TOKEN --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
 
           # agentd delivery artifact → local registry (digest-pinned ref +
           # binary sha for the entrypoint/supervisor verify pins).
