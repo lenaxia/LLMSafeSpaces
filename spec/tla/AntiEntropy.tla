@@ -44,7 +44,15 @@
  *   Tombstone          deletes write a durable tombstone; every writer
  *                      consults it; the reconciler reaps through it
  *   ForeignDeleteOK    the delete path treats a Foreign key as absent
- *   SurfaceKept        a confirmed-gone Keep-class entry is surfaced
+ *   SurfaceKept        a confirmed-gone Keep-class entry is surfaced; a
+ *                      surfaced entry leaves the quota (QuotaCounted) and
+ *                      is the operator's to purge (session anti-entropy S5)
+ *   ProbeKept          a Keep-class entry is surfaced only on the probe's
+ *                      definitive gone verdict (FALSE = surfaced on the
+ *                      hint miss alone, so a live hint-invisible entry is
+ *                      surfaced and dropped from the quota; S5). TRUE is
+ *                      the pre-S5 behavior of every plane, so the planes
+ *                      that never surface set it TRUE too
  *   SkipDecided        a decided (surfaced kept) entry never spends the
  *                      probe budget again (TLC finding F1)
  *   ReapTombstones     a probe-confirmed removal also writes the durable
@@ -98,7 +106,7 @@ CONSTANTS
     ProbeBudget,      \* probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events
     Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
-    SkipDecided, ReapTombstones, ScanTombstoned, ApplyRemoves, HintFromAuthority, HonorRestart,
+    SkipDecided, ReapTombstones, ProbeKept, ScanTombstoned, ApplyRemoves, HintFromAuthority, HonorRestart,
     Rotate, Adopt, TwoLevel, GoneNeedsTomb, ExternalAuthDelete,
     LateWriters, HistWriters, ArbitraryWriters, TombCommit
 
@@ -131,6 +139,9 @@ vars == <<auth, vis, mir, hist, fresh, tomb, surfaced, miss, viewing, phase,
 
 Live(s)    == auth[s] = "live"
 Counted(s) == mir[s] /\ ~tomb[s]            \* the quota / list view of the mirror
+\* The quota count (S5: CountTopLevelSessions adds orphaned_at IS NULL): a
+\* surfaced entry is the operator's call, not a counted one.
+QuotaCounted(s) == Counted(s) /\ ~(SurfaceKept /\ surfaced[s])
 EnvOK      == env < MaxEnv
 Spend      == env' = env + 1
 
@@ -306,6 +317,7 @@ ProbeTurn(s) ==
     /\ mir[s] /\ ~(TombCommit /\ Tombstone /\ tomb[s]) /\ s \notin snap
     /\ ~(miss[s] + 1 < Threshold)
     /\ (ReapClass(s) \/ KeepClass(s)) /\ Probe
+    /\ ~(KeepClass(s) /\ ~ProbeKept)
     /\ ~(SkipDecided /\ KeepClass(s) /\ surfaced[s])
 
 Process(s) ==
@@ -339,6 +351,10 @@ Process(s) ==
             IF ReapClass(s) /\ ApplyRemoves
               THEN /\ Remove(s) /\ UNCHANGED <<fresh, tomb, surfaced, budget>>
               ELSE /\ Park(s) /\ UNCHANGED <<mir, fresh, tomb, surfaced, budget, reaped>>
+       ELSE IF KeepClass(s) /\ ~ProbeKept THEN                  \* surfaced on the hint alone (~S5)
+            /\ Park(s)
+            /\ surfaced' = [surfaced EXCEPT ![s] = SurfaceKept]
+            /\ UNCHANGED <<mir, fresh, tomb, budget, reaped>>
        ELSE IF SkipDecided /\ KeepClass(s) /\ surfaced[s] THEN   \* decided: never re-probed (F1)
             /\ Park(s)
             /\ UNCHANGED <<mir, fresh, tomb, surfaced, budget, reaped>>
@@ -421,7 +437,14 @@ EventuallyConverges == <>[](\A s \in S : ~Ghost(s))
 ConvergesOn(K) == <>[](\A s \in K : ~Ghost(s))
 
 \* LIVENESS: the counted view is eventually only real or surfaced entries.
-QuotaCountsOnlyReal == <>[](\A s \in S : Counted(s) => Live(s) \/ surfaced[s])
+\* (surfaced is only ever set to SurfaceKept, so this is the pre-S5
+\* Counted(s) => Live(s) \/ surfaced[s], restated on the quota count.)
+QuotaCountsOnlyReal == <>[](\A s \in S : QuotaCounted(s) => Live(s))
+
+\* SAFETY (S5): a live key is never surfaced, so it is never dropped from
+\* the quota count or offered to the purge (keys are never reused and
+\* "gone" is terminal).
+NoLiveOrphaned == \A s \in S : surfaced[s] => ~Live(s)
 
 \* LIVENESS: a delete reported DONE never leaves a counted mirror behind.
 DeleteTombstones == <>[](\A s \in doneDel : ~Counted(s))
