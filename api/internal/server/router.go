@@ -1718,8 +1718,9 @@ func sessionPhraseObserver(proxyHandler *handlers.ProxyHandler) middleware.Sessi
 }
 
 // sessionRefMiddleware builds design 0066's edge resolution layer
-// from the services bundle — nil resolver (disabled) when no database
-// is wired, so every ref passes through byte-identical.
+// from the services bundle — nil resolver when no database is wired:
+// phrases and aliases then pass through byte-identical, while the
+// retired full/hashed forms are still refused (syntactic check).
 func sessionRefMiddleware(services interfaces.Services) gin.HandlerFunc {
 	if db := services.GetDatabase(); db != nil {
 		return middleware.SessionRefResolution(db)

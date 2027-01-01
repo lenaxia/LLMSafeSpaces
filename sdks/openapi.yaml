@@ -15182,6 +15182,10 @@ components:
         subscriber:
           type: string
           description: The subscribing session's 3-word phrase. Omitted while the platform has not registered the session — full session ids are never emitted.
+        status:
+          type: string
+          enum: [subscribed]
+          description: Present on the subscribe (POST) response only — the edge is armed.
         events:
           type: array
           items:

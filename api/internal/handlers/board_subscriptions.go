@@ -346,10 +346,12 @@ func boardSubscriptionViewJSON(row board.SubscriptionView, subscriberPhrase stri
 }
 
 // BoardSubscriptionWireKeysForTest lists every key the subscription row
-// renderer can emit (a registered subscriber's full row) — the OpenAPI
+// renderers can emit (a registered subscriber's full row, plus the POST
+// response's status) — the OpenAPI
 // parity pin (api/internal/server) checks them against the spec.
 func BoardSubscriptionWireKeysForTest() []string {
 	body := boardSubscriptionViewJSON(board.SubscriptionView{SubscriptionRow: board.SubscriptionRow{Subscriber: "ses_x"}}, "amber-falcon-glides")
+	body["status"] = "subscribed" // the POST response's shape (renderBoardSubscription)
 	keys := make([]string, 0, len(body))
 	for k := range body {
 		keys = append(keys, k)
