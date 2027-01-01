@@ -390,15 +390,14 @@ type spawnOriginRecorder interface {
 }
 
 // spawnSessionRegistrar is the #2470 narrow seam the spawner registers
-// the freshly-minted worker session through — the design-0066 §4.2
-// registration seam behind the sessionindex service's best-effort
-// Register wrapper (structurally satisfied by *sessionindex.Service;
-// EnsureSessionRegistered underneath is the ONE DB write path that can
-// create a short id, so the spawner never mints its own row). Nil ⇒
-// registration skipped (the same nil-tolerance as spawnOriginRecorder;
-// the reconciler's #2470 index-gap sweep converges either way).
+// the freshly-minted worker session through — the session registry's
+// Create (session anti-entropy ID1; structurally satisfied by
+// *sessionindex.Service, the ONE row-birth path, so the spawner never
+// mints its own row). Nil ⇒ registration skipped (the same
+// nil-tolerance as spawnOriginRecorder; the reconciler's #2470 index-gap
+// sweep queues the claim's session for the registry's adopter).
 type spawnSessionRegistrar interface {
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
 }
 
 func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins spawnOriginRecorder, registrar spawnSessionRegistrar, retain func(ctx context.Context, workspaceID, podIP, keepSessionID string)) board.WorkerSpawner {
@@ -511,9 +510,14 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 		// to constant. Best-effort like every registration call site
 		// (#1915 discipline): a failed registration logs and the spawn
 		// still succeeds — the reconciler's #2470 index-gap sweep
-		// converges the claim's session on its next pass.
+		// converges the claim's session on its next pass. ID1: agentd's
+		// execute response is the existence evidence.
 		if registrar != nil {
-			if phrase := registrar.Register(ctx, c.WorkspaceID, resp.SessionID, "opencode"); phrase == "" {
+			if phrase, err := registrar.Create(ctx, c.WorkspaceID, resp.SessionID, types.SessionBirth{
+				Evidence: types.SessionEvidenceCreated,
+				Harness:  "opencode",
+				Origin:   types.SessionOriginWorker,
+			}); err != nil || phrase == "" {
 				slog.WarnContext(ctx, "board: spawn: session-index registration degraded — the reconciler's index-gap sweep converges",
 					"workspaceID", c.WorkspaceID, "sessionId", resp.SessionID, "taskId", c.TaskID)
 			}
