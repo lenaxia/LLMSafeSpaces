@@ -15,6 +15,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -295,4 +296,94 @@ func TestIntegrationBoardPresencePublish_RefusesPastTheCap(t *testing.T) {
 	// (the `if len(rows) > PresencePublicationMaxBatch` guard) turns the
 	// first POST 200 and this pin fails at the status assert — the
 	// unlimited-upsert class caught at the wire.
+}
+
+// TestIntegrationBoardPresencePublish_OneBadRowNeverBlacksOutTheChunk —
+// tsk-salted-shanty-stencils (the 2026-12-30 aacdc929 restart: seven
+// consecutive 400s because ONE suspended_ask row lacked turnStartedAt,
+// and the whole 50-row chunk was refused — ~2 minutes with no presence
+// for the workspace). Rows validate individually: the valid rows land,
+// the refused row is named per row, and the response is a 200.
+func TestIntegrationBoardPresencePublish_OneBadRowNeverBlacksOutTheChunk(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	defer pool.Close()
+
+	ctx := context.Background()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO users (id, username, email, password_hash, active, role)
+		VALUES ('user-7', 'user-7', 'board1701@example.com', 'hash', true, 'user')
+		ON CONFLICT (id) DO NOTHING`)
+	require.NoError(t, err, "seed users row")
+	_, err = pool.Exec(ctx, `
+		INSERT INTO workspaces (id, user_id, name, namespace)
+		VALUES ($1::uuid, 'user-7', $1::text, 'default')
+		ON CONFLICT (id) DO NOTHING`, wsPod)
+	require.NoError(t, err, "seed workspace row")
+	_, err = pool.Exec(ctx, `DELETE FROM session_presence WHERE session_id LIKE 'ses-perrow-%'`)
+	require.NoError(t, err)
+
+	h := &PodAutomationHandler{
+		tokenReviewer: &fakeTokenReviewer{
+			username: "system:serviceaccount:" + testRenameNamespace + ":workspace-" + wsPod,
+		},
+		lookup:            &fakeBootstrapLookup{ws: &types.WorkspaceMetadata{ID: wsPod, UserID: "user-7"}},
+		expectedNamespace: testRenameNamespace,
+	}
+	h.SetPresenceStore(board.NewPresenceStore(pool))
+	r := newPresenceEndpointRouter(h)
+
+	at := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	body := `{
+		"rows": [
+			{"sessionId": "ses-perrow-ok-1", "state": "mid_turn", "stateSince": "` + at + `", "turnStartedAt": "` + at + `", "harness": "opencode"},
+			{"sessionId": "ses-perrow-bad", "state": "suspended_ask", "stateSince": "` + at + `", "harness": "opencode"},
+			{"sessionId": "ses-perrow-ok-2", "state": "idle", "stateSince": "` + at + `", "harness": "opencode"}
+		],
+		"channel": {"agentdInstance": "agentd-perrow", "sessionsPublished": 3}
+	}`
+	req := httptest.NewRequest(http.MethodPost,
+		"/internal/v1/automation/board/presence?workspaceID="+wsPod, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer presence-test-token")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, "one bad row must not refuse the chunk: %s", w.Body.String())
+	var resp struct {
+		Published int                      `json:"published"`
+		Rejected  []board.PresenceRowError `json:"rejected"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, 2, resp.Published, "the two valid rows landed")
+	require.Len(t, resp.Rejected, 1, "exactly the bad row is refused")
+	require.Equal(t, 1, resp.Rejected[0].Index)
+	require.Equal(t, "ses-perrow-bad", resp.Rejected[0].SessionID)
+	require.Contains(t, resp.Rejected[0].Error, "turnStartedAt", "the per-row error names the refusal")
+
+	var landed []string
+	rows, err := pool.Query(ctx, `SELECT session_id FROM session_presence WHERE session_id LIKE 'ses-perrow-%' ORDER BY session_id`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var sid string
+		require.NoError(t, rows.Scan(&sid))
+		landed = append(landed, sid)
+	}
+	rows.Close()
+	require.Equal(t, []string{"ses-perrow-ok-1", "ses-perrow-ok-2"}, landed, "valid rows applied, the bad row not")
+
+	var beats int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM presence_channels WHERE workspace_id=$1 AND agentd_instance='agentd-perrow' AND sessions_published=2`,
+		wsPod).Scan(&beats))
+	require.Equal(t, 1, beats, "the beat lands with the publication and counts the applied rows")
 }

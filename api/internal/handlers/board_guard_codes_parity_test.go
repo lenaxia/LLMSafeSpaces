@@ -38,6 +38,7 @@ var guardConstValues = map[string]string{
 	"GuardStage":            board.GuardStage,
 	"GuardDone":             board.GuardDone,
 	"GuardClaimToken":       board.GuardClaimToken,
+	"GuardClaimReaped":      board.GuardClaimReaped, // a platform reap took the caller's token (claim_reaped.go)
 	"GuardManagerSurface":   board.GuardManagerSurface,
 	"GuardWorkspaceBinding": board.GuardWorkspaceBinding,
 	"GuardEpicState":        board.GuardEpicState,
