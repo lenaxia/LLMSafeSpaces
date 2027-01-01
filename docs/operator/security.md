@@ -331,6 +331,7 @@ LLMSafeSpaces is **v0.3.x**. Not everything is perfect. The most operationally r
 3. **opencode binary not checksum-verified (G9 accepted).** Pin versions; the upstream does not publish checksums. gh CLI is checksum-verified. Release images are cosign-signed so the image as a whole has provenance, but the opencode binary inside is not individually verified.
 4. **No in-process JWT rotation (A8).** Rotating the JWT secret invalidates all sessions and requires a restart.
 5. **DNS exfiltration not blocked (G30 accepted).** See [Networking](networking.md#dns-exfiltration).
+6. **Workspace DNS is audited, not filtered.** With `networkPolicy.dnsAudit.enabled` on a Cilium cluster, every workspace DNS query is logged with the workspace id to an admin-only store kept 30 days. See [Workspace DNS audit log](dns-audit.md) and the runbook [Tracing a GuardDuty DNS finding](../runbooks/guardduty-dns-finding.md).
 
 **Do not deploy this as a public multi-tenant SaaS** without reviewing the [Threat Model](../architecture/threat-model.md) and the remaining open gaps. It is suitable for homelab and small-team deployments with the threat model understood.
 

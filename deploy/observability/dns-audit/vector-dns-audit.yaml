@@ -1,0 +1,206 @@
+# Workspace DNS audit: Vector pipeline (cluster side).
+#
+# Merge the `sources`, `transforms` and `sinks` entries below into
+# `spec.values.customConfig` of the Vector HelmRelease in
+# llmsafespaces-ops-prod (kubernetes/apps/monitoring/vector/app/helm-release.yaml).
+# ops-prod.patch carries the merged result. Pinned against Vector 0.41.1
+# (chart 0.36.1). The chart keys that go with it (hostPath mount, IRSA
+# annotation) are in vector-helmrelease.values.yaml; in the HelmRelease
+# `{{ stream }}` is escaped for the chart's tpl (see ops-prod.patch).
+#
+# Path: Hubble static exporter file (cilium-hubble-export.values.yaml)
+#   -> dns_audit_hubble (file source)
+#   -> dns_audit (remap: one flat record per DNS query or answer)
+#   -> dns_audit_cloudwatch (CloudWatch Logs, 30-day retention group)
+#
+# The records go ONLY to the CloudWatch group. They are never routed to
+# Loki: Loki here is single-tenant with auth off, and workspace DNS shows
+# what users look up (docs/operator/dns-audit.md#privacy).
+sources:
+  dns_audit_hubble:
+    type: file
+    include:
+      - /var/run/cilium/hubble/events*.log
+    # The exporter rotates with lumberjack (events.log is renamed to
+    # events-<time>.log). Fingerprinting by content keeps a rotated file
+    # from being read twice.
+    fingerprint:
+      strategy: checksum
+    read_from: beginning
+    ignore_older_secs: 86400
+    max_line_bytes: 1048576
+
+transforms:
+  dns_audit:
+    type: remap
+    inputs: [dns_audit_hubble]
+    drop_on_error: true
+    drop_on_abort: true
+    source: |
+      ev, err = parse_json(.message)
+      if err != null { abort }
+      f = ev.flow
+      if !is_object(f) { abort }
+      dns = f.l7.dns
+      if !is_object(dns) { abort }
+
+      src_labels = array(f.source.labels) ?? []
+      dst_labels = array(f.destination.labels) ?? []
+      ws_prefix = "k8s:llmsafespaces.dev/workspace="
+      src_ws = filter(src_labels) -> |_i, v| { starts_with(string(v) ?? "", ws_prefix) }
+      dst_ws = filter(dst_labels) -> |_i, v| { starts_with(string(v) ?? "", ws_prefix) }
+
+      # The workspace side is the source of a query and the destination
+      # of an answer. The resolver is the other side. (VRL scopes
+      # variables to their block, so they are declared first.)
+      ws_label = ""
+      ws_labels = []
+      ws_ep = {}
+      ws_ip = null
+      peer = {}
+      peer_ip = null
+      if length(src_ws) > 0 {
+        ws_label = string(src_ws[0]) ?? ""
+        ws_labels = src_labels
+        ws_ep = f.source
+        ws_ip = f.IP.source
+        peer = f.destination
+        peer_ip = f.IP.destination
+      } else if length(dst_ws) > 0 {
+        ws_label = string(dst_ws[0]) ?? ""
+        ws_labels = dst_labels
+        ws_ep = f.destination
+        ws_ip = f.IP.destination
+        peer = f.source
+        peer_ip = f.IP.source
+      } else {
+        abort
+      }
+      workspace_id = replace(ws_label, ws_prefix, "")
+      if workspace_id == "" { abort }
+
+      owner_l = filter(ws_labels) -> |_i, v| { starts_with(string(v) ?? "", "k8s:llmsafespaces.dev/owner-user=") }
+      owner_user = null
+      if length(owner_l) > 0 { owner_user = replace(string(owner_l[0]) ?? "", "k8s:llmsafespaces.dev/owner-user=", "") }
+
+      kind = "query"
+      if f.l7.type == "RESPONSE" { kind = "answer" }
+
+      resolver = null
+      if is_string(peer.pod_name) && peer.pod_name != "" {
+        resolver = join([string(peer.namespace) ?? "", string!(peer.pod_name)], "/") ?? null
+      }
+
+      node = string(f.node_name) ?? (string(ev.node_name) ?? "unknown-node")
+      ts = parse_timestamp(string(f.time) ?? "", format: "%+") ?? now()
+
+      . = {
+        "timestamp": ts,
+        "kind": kind,
+        "workspace_id": workspace_id,
+        "owner_user": owner_user,
+        "namespace": ws_ep.namespace,
+        "pod": ws_ep.pod_name,
+        "pod_ip": ws_ip,
+        "node": node,
+        "resolver": resolver,
+        "resolver_ip": peer_ip,
+        "qname": dns.query,
+        "qtypes": dns.qtypes,
+        "rcode": dns.rcode,
+        "answers": dns.ips,
+        "cnames": dns.cnames,
+        "rrtypes": dns.rrtypes,
+        "ttl": dns.ttl,
+        "verdict": f.verdict,
+        "stream": replace(node, r'[^A-Za-z0-9._-]', "_")
+      }
+
+sinks:
+  dns_audit_cloudwatch:
+    type: aws_cloudwatch_logs
+    inputs: [dns_audit]
+    region: us-west-2
+    group_name: /llmsafespaces/prod/workspace-dns
+    # One stream per node. In the HelmRelease this value must be written
+    # as '{{ `{{ stream }}` }}' (the chart runs customConfig through tpl).
+    stream_name: "{{ stream }}"
+    # The group (30-day retention, KMS) is owned by IaC; Vector must not
+    # create it with default (infinite) retention.
+    create_missing_group: false
+    create_missing_stream: true
+    encoding:
+      codec: json
+      except_fields: [stream]
+    # Survive a Vector restart or a CloudWatch outage without losing
+    # records; the hostPath data dir already backs Vector's checkpoints.
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+    request:
+      retry_attempts: 30
+
+tests:
+  - name: workspace query is kept with the workspace id
+    inputs:
+      - insert_at: dns_audit
+        type: log
+        log_fields:
+          message: '{"flow":{"time":"2027-01-02T20:41:07.123456789Z","verdict":"FORWARDED","IP":{"source":"10.42.7.19","destination":"10.42.4.229","ipVersion":"IPv4"},"l4":{"UDP":{"source_port":41234,"destination_port":53}},"source":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:io.kubernetes.pod.namespace=llmsafespaces","k8s:llmsafespaces.dev/owner-user=u-123","k8s:llmsafespaces.dev/tenant=u-123","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"destination":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"REQUEST","dns":{"query":"169.254.169.254.nip.io.","qtypes":["A"]}},"is_reply":false},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","time":"2027-01-02T20:41:07.123456789Z"}'
+    outputs:
+      - extract_from: dns_audit
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.kind, "query")
+              assert_eq!(.workspace_id, "6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b")
+              assert_eq!(.owner_user, "u-123")
+              assert_eq!(.pod, "6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2")
+              assert_eq!(.pod_ip, "10.42.7.19")
+              assert_eq!(.resolver, "kube-system/coredns-5d8f7c9b6-abcde")
+              assert_eq!(.qname, "169.254.169.254.nip.io.")
+              assert_eq!(.qtypes, ["A"])
+              assert_eq!(.node, "ip-10-42-7-5.us-west-2.compute.internal")
+              assert_eq!(.stream, "ip-10-42-7-5.us-west-2.compute.internal")
+              assert_eq!(.timestamp, t'2027-01-02T20:41:07.123456789Z')
+              assert!(!exists(.message))
+
+  - name: answer to a workspace pod is kept with the answers
+    inputs:
+      - insert_at: dns_audit
+        type: log
+        log_fields:
+          message: '{"flow":{"time":"2027-01-02T20:41:07.125Z","verdict":"FORWARDED","IP":{"source":"10.42.4.229","destination":"10.42.7.19","ipVersion":"IPv4"},"source":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"destination":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"RESPONSE","dns":{"query":"169.254.169.254.nip.io.","ips":["169.254.169.254"],"ttl":3600,"rcode":0,"qtypes":["A"],"rrtypes":["A"]}},"is_reply":true}}'
+    outputs:
+      - extract_from: dns_audit
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.kind, "answer")
+              assert_eq!(.workspace_id, "6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b")
+              assert_eq!(.pod_ip, "10.42.7.19")
+              assert_eq!(.resolver_ip, "10.42.4.229")
+              assert_eq!(.answers, ["169.254.169.254"])
+              assert_eq!(.rcode, 0)
+              assert_eq!(.owner_user, null)
+
+  - name: non-workspace DNS flow is dropped
+    inputs:
+      - insert_at: dns_audit
+        type: log
+        log_fields:
+          message: '{"flow":{"time":"2027-01-02T20:41:07Z","source":{"namespace":"monitoring","labels":["k8s:app=vector"],"pod_name":"vector-x"},"destination":{"namespace":"kube-system","labels":["k8s:k8s-app=kube-dns"],"pod_name":"coredns-a"},"l7":{"type":"REQUEST","dns":{"query":"loki.monitoring.svc.cluster.local.","qtypes":["A"]}}}}'
+    no_outputs_from: [dns_audit]
+
+  - name: non-DNS or malformed line is dropped
+    inputs:
+      - insert_at: dns_audit
+        type: log
+        log_fields:
+          message: '{"flow":{"source":{"labels":["k8s:llmsafespaces.dev/workspace=w"]},"l7":{"type":"REQUEST","http":{"url":"http://x"}}}}'
+      - insert_at: dns_audit
+        type: log
+        log_fields:
+          message: 'not json'
+    no_outputs_from: [dns_audit]

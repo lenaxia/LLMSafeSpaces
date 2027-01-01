@@ -288,6 +288,16 @@ jobs:
           curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
           sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
 
+      # vector runs the DNS audit pipeline's VRL unit tests
+      # (helm/dns_audit_chart_test.go, tsk-olive-teapot-generates). The
+      # version matches the cluster's Vector chart (0.36.1 = 0.41.1).
+      - name: Install vector
+        run: |
+          curl -fsSL -o /tmp/vector.tgz https://github.com/vectordotdev/vector/releases/download/v0.41.1/vector-0.41.1-x86_64-unknown-linux-musl.tar.gz
+          echo "e31a3c19a3905c26bfcae0b0dc1288b2bd52e977c432fe6e9e301cea1f4ee977  /tmp/vector.tgz" | sha256sum -c -
+          tar xzf /tmp/vector.tgz -C /tmp ./vector-x86_64-unknown-linux-musl/bin/vector
+          sudo mv /tmp/vector-x86_64-unknown-linux-musl/bin/vector /usr/local/bin/vector
+
       # Coverage-instrumented test run. -coverpkg=./... means we count
       # coverage for ALL packages, even those without their own _test.go
       # (so a function in pkg/utilities that's exercised by an
@@ -523,6 +533,16 @@ jobs:
         run: |
           curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
           sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
+
+      # vector runs the DNS audit pipeline's VRL unit tests
+      # (helm/dns_audit_chart_test.go, tsk-olive-teapot-generates). The
+      # version matches the cluster's Vector chart (0.36.1 = 0.41.1).
+      - name: Install vector
+        run: |
+          curl -fsSL -o /tmp/vector.tgz https://github.com/vectordotdev/vector/releases/download/v0.41.1/vector-0.41.1-x86_64-unknown-linux-musl.tar.gz
+          echo "e31a3c19a3905c26bfcae0b0dc1288b2bd52e977c432fe6e9e301cea1f4ee977  /tmp/vector.tgz" | sha256sum -c -
+          tar xzf /tmp/vector.tgz -C /tmp ./vector-x86_64-unknown-linux-musl/bin/vector
+          sudo mv /tmp/vector-x86_64-unknown-linux-musl/bin/vector /usr/local/bin/vector
 
       - name: Run full test suite with race detector
         run: |

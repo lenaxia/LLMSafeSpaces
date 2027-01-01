@@ -1,0 +1,313 @@
+diff --git a/kubernetes/apps/kube-system/cilium/app/helm-release.yaml b/kubernetes/apps/kube-system/cilium/app/helm-release.yaml
+index 4e8b865..b8ffcfd 100644
+--- a/kubernetes/apps/kube-system/cilium/app/helm-release.yaml
++++ b/kubernetes/apps/kube-system/cilium/app/helm-release.yaml
+@@ -136,6 +136,33 @@ spec:
+       ui:
+         enabled: true
+         rollOutPods: true
++      # Workspace DNS audit (LLMSafeSpaces docs/operator/dns-audit.md):
++      # write workspace-pod DNS flows, and nothing else, to a node file
++      # that Vector ships to the 30-day CloudWatch group.
++      export:
++        fileMaxSizeMb: 50
++        fileMaxBackups: 5
++        static:
++          enabled: true
++          filePath: /var/run/cilium/hubble/events.log
++          fieldMask:
++            - time
++            - node_name
++            - verdict
++            - IP
++            - l4
++            - source.namespace
++            - source.pod_name
++            - source.labels
++            - destination.namespace
++            - destination.pod_name
++            - destination.labels
++            - l7
++            - is_reply
++          allowList:
++            - '{"source_label":["k8s:app=llmsafespaces,k8s:component=workspace"],"protocol":["dns"]}'
++            - '{"destination_label":["k8s:app=llmsafespaces,k8s:component=workspace"],"protocol":["dns"]}'
++          denyList: []
+ 
+     # === Prometheus scrape via ServiceMonitor ===
+     #
+diff --git a/kubernetes/apps/kube-system/hubble-access/app/hubble-access-policy.yaml b/kubernetes/apps/kube-system/hubble-access/app/hubble-access-policy.yaml
+new file mode 100644
+index 0000000..8f5a702
+--- /dev/null
++++ b/kubernetes/apps/kube-system/hubble-access/app/hubble-access-policy.yaml
+@@ -0,0 +1,36 @@
++---
++# hubble-relay: ingress only from hubble-ui. Local-host traffic (kubelet
++# probes) stays allowed by Cilium's allow-localhost default.
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: hubble-relay-ingress
++  namespace: kube-system
++spec:
++  description: Only hubble-ui may reach hubble-relay (plaintext, unauthenticated gRPC).
++  endpointSelector:
++    matchLabels:
++      k8s-app: hubble-relay
++  ingress:
++    - fromEndpoints:
++        - matchLabels:
++            k8s:io.kubernetes.pod.namespace: kube-system
++            k8s:k8s-app: hubble-ui
++      toPorts:
++        - ports:
++            - port: "4245"
++              protocol: TCP
++---
++# hubble-ui: no in-cluster ingress at all (port-forward only).
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: hubble-ui-ingress
++  namespace: kube-system
++spec:
++  description: No in-cluster client may reach hubble-ui; admins use kubectl port-forward.
++  endpointSelector:
++    matchLabels:
++      k8s-app: hubble-ui
++  ingress:
++    - {}
+diff --git a/kubernetes/apps/kube-system/hubble-access/app/kustomization.yaml b/kubernetes/apps/kube-system/hubble-access/app/kustomization.yaml
+new file mode 100644
+index 0000000..6efeadb
+--- /dev/null
++++ b/kubernetes/apps/kube-system/hubble-access/app/kustomization.yaml
+@@ -0,0 +1,5 @@
++---
++apiVersion: kustomize.config.k8s.io/v1beta1
++kind: Kustomization
++resources:
++  - ./hubble-access-policy.yaml
+diff --git a/kubernetes/apps/kube-system/hubble-access/ks.yaml b/kubernetes/apps/kube-system/hubble-access/ks.yaml
+new file mode 100644
+index 0000000..251de4b
+--- /dev/null
++++ b/kubernetes/apps/kube-system/hubble-access/ks.yaml
+@@ -0,0 +1,24 @@
++---
++# Hubble access lockdown (LLMSafeSpaces docs/operator/dns-audit.md#privacy).
++# hubble-relay serves plaintext, unauthenticated gRPC on a ClusterIP, and
++# hubble-ui proxies it: any pod that can reach them can read every flow
++# in the cluster, including workspace DNS query names once the DNS audit
++# is on. These policies admit only hubble-ui -> hubble-relay; admins use
++# `kubectl port-forward` (enters the pod netns, not subject to policy).
++# A separate Kustomization so the CiliumNetworkPolicy CRD exists first.
++apiVersion: kustomize.toolkit.fluxcd.io/v1
++kind: Kustomization
++metadata:
++  name: cluster-kube-system-hubble-access
++  namespace: flux-system
++spec:
++  dependsOn:
++    - name: cluster-kube-system-cilium
++  path: ./kubernetes/apps/kube-system/hubble-access/app
++  prune: true
++  sourceRef:
++    kind: GitRepository
++    name: llmsafespaces-ops
++  interval: 30m
++  retryInterval: 2m
++  timeout: 5m
+diff --git a/kubernetes/apps/kube-system/kustomization.yaml b/kubernetes/apps/kube-system/kustomization.yaml
+index 6463b2c..e06c1a3 100644
+--- a/kubernetes/apps/kube-system/kustomization.yaml
++++ b/kubernetes/apps/kube-system/kustomization.yaml
+@@ -5,3 +5,4 @@ resources:
+   # kube-system already exists (EKS-created); we don't own its lifecycle.
+   # No namespace.yaml here — including one would fight EKS's own labels.
+   - ./cilium/ks.yaml
++  - ./hubble-access/ks.yaml
+diff --git a/kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml b/kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml
+index 27354bc..97533cd 100644
+--- a/kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml
++++ b/kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml
+@@ -727,6 +727,11 @@ spec:
+       #   docs/runbooks/cilium-migration.md gotcha #10
+       workspaceEgress:
+         enabled: false
++      # Workspace DNS audit: visibility-only CNP that routes workspace DNS
++      # through the Cilium DNS proxy so Hubble records it (LLMSafeSpaces
++      # docs/operator/dns-audit.md). Adds no enforcement.
++      dnsAudit:
++        enabled: true
+ 
+     # Cloudflare Turnstile — CAPTCHA on /register (US-63.x).
+     # Widget + secret provisioned out-of-band 2026-07-04:
+diff --git a/kubernetes/apps/monitoring/vector/app/helm-release.yaml b/kubernetes/apps/monitoring/vector/app/helm-release.yaml
+index 7d2e86f..2fa6109 100644
+--- a/kubernetes/apps/monitoring/vector/app/helm-release.yaml
++++ b/kubernetes/apps/monitoring/vector/app/helm-release.yaml
+@@ -44,6 +44,21 @@ spec:
+           type: kubernetes_logs
+           # Skip Vector's own logs to avoid a feedback loop.
+           extra_field_selector: metadata.namespace!=monitoring
++        # Workspace DNS audit (LLMSafeSpaces deploy/observability/dns-audit/
++        # vector-dns-audit.yaml): Hubble export file -> CloudWatch only.
++        dns_audit_hubble:
++          type: file
++          include:
++            - /var/run/cilium/hubble/events*.log
++          # The exporter rotates with lumberjack (events.log is renamed to
++          # events-<time>.log). Fingerprinting by content keeps a rotated file
++          # from being read twice.
++          fingerprint:
++            strategy: checksum
++          read_from: beginning
++          ignore_older_secs: 86400
++          max_line_bytes: 1048576
++
+       transforms:
+         pod_info:
+           type: remap
+@@ -53,6 +68,91 @@ spec:
+             .namespace = .kubernetes.pod_namespace
+             .pod = .kubernetes.pod_name
+             .container = .kubernetes.container_name
++        dns_audit:
++          type: remap
++          inputs: [dns_audit_hubble]
++          drop_on_error: true
++          drop_on_abort: true
++          source: |
++            ev, err = parse_json(.message)
++            if err != null { abort }
++            f = ev.flow
++            if !is_object(f) { abort }
++            dns = f.l7.dns
++            if !is_object(dns) { abort }
++
++            src_labels = array(f.source.labels) ?? []
++            dst_labels = array(f.destination.labels) ?? []
++            ws_prefix = "k8s:llmsafespaces.dev/workspace="
++            src_ws = filter(src_labels) -> |_i, v| { starts_with(string(v) ?? "", ws_prefix) }
++            dst_ws = filter(dst_labels) -> |_i, v| { starts_with(string(v) ?? "", ws_prefix) }
++
++            # The workspace side is the source of a query and the destination
++            # of an answer. The resolver is the other side. (VRL scopes
++            # variables to their block, so they are declared first.)
++            ws_label = ""
++            ws_labels = []
++            ws_ep = {}
++            ws_ip = null
++            peer = {}
++            peer_ip = null
++            if length(src_ws) > 0 {
++              ws_label = string(src_ws[0]) ?? ""
++              ws_labels = src_labels
++              ws_ep = f.source
++              ws_ip = f.IP.source
++              peer = f.destination
++              peer_ip = f.IP.destination
++            } else if length(dst_ws) > 0 {
++              ws_label = string(dst_ws[0]) ?? ""
++              ws_labels = dst_labels
++              ws_ep = f.destination
++              ws_ip = f.IP.destination
++              peer = f.source
++              peer_ip = f.IP.source
++            } else {
++              abort
++            }
++            workspace_id = replace(ws_label, ws_prefix, "")
++            if workspace_id == "" { abort }
++
++            owner_l = filter(ws_labels) -> |_i, v| { starts_with(string(v) ?? "", "k8s:llmsafespaces.dev/owner-user=") }
++            owner_user = null
++            if length(owner_l) > 0 { owner_user = replace(string(owner_l[0]) ?? "", "k8s:llmsafespaces.dev/owner-user=", "") }
++
++            kind = "query"
++            if f.l7.type == "RESPONSE" { kind = "answer" }
++
++            resolver = null
++            if is_string(peer.pod_name) && peer.pod_name != "" {
++              resolver = join([string(peer.namespace) ?? "", string!(peer.pod_name)], "/") ?? null
++            }
++
++            node = string(f.node_name) ?? (string(ev.node_name) ?? "unknown-node")
++            ts = parse_timestamp(string(f.time) ?? "", format: "%+") ?? now()
++
++            . = {
++              "timestamp": ts,
++              "kind": kind,
++              "workspace_id": workspace_id,
++              "owner_user": owner_user,
++              "namespace": ws_ep.namespace,
++              "pod": ws_ep.pod_name,
++              "pod_ip": ws_ip,
++              "node": node,
++              "resolver": resolver,
++              "resolver_ip": peer_ip,
++              "qname": dns.query,
++              "qtypes": dns.qtypes,
++              "rcode": dns.rcode,
++              "answers": dns.ips,
++              "cnames": dns.cnames,
++              "rrtypes": dns.rrtypes,
++              "ttl": dns.ttl,
++              "verdict": f.verdict,
++              "stream": replace(node, r'[^A-Za-z0-9._-]', "_")
++            }
++
+       sinks:
+         loki:
+           type: loki
+@@ -75,6 +175,48 @@ spec:
+             pod: '{{ `{{ pod }}` }}'
+             container: '{{ `{{ container }}` }}'
+           out_of_order_action: accept
++        dns_audit_cloudwatch:
++          type: aws_cloudwatch_logs
++          inputs: [dns_audit]
++          region: us-west-2
++          group_name: /llmsafespaces/prod/workspace-dns
++          # One stream per node. In the HelmRelease this value must be written
++          # as '{{ `{{ stream }}` }}' (the chart runs customConfig through tpl).
++          stream_name: '{{ `{{ stream }}` }}'
++          # The group (30-day retention, KMS) is owned by IaC; Vector must not
++          # create it with default (infinite) retention.
++          create_missing_group: false
++          create_missing_stream: true
++          encoding:
++            codec: json
++            except_fields: [stream]
++          # Survive a Vector restart or a CloudWatch outage without losing
++          # records; the hostPath data dir already backs Vector's checkpoints.
++          buffer:
++            type: disk
++            max_size: 536870912
++            when_full: block
++          request:
++            retry_attempts: 30
++
++    # Workspace DNS audit: IRSA for the CloudWatch sink + the Hubble
++    # export dir (read-only).
++    serviceAccount:
++      annotations:
++        # Output WriterRoleArn of the WorkspaceDnsAudit CDK construct.
++        eks.amazonaws.com/role-arn: arn:aws:iam::572169125554:role/llmsafespaces-vector-dns-audit
++    extraVolumes:
++      - name: hubble-export
++        hostPath:
++          path: /var/run/cilium/hubble
++          type: DirectoryOrCreate
++    extraVolumeMounts:
++      - name: hubble-export
++        mountPath: /var/run/cilium/hubble
++        readOnly: true
++    env:
++      - name: AWS_REGION
++        value: us-west-2
+     resources:
+       requests:
+         cpu: 100m

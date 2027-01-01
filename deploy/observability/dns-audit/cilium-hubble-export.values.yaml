@@ -1,0 +1,46 @@
+# Workspace DNS audit: Cilium Helm values fragment (cluster side).
+#
+# Merge under `spec.values.hubble` of the Cilium HelmRelease in
+# llmsafespaces-ops-prod (kubernetes/apps/kube-system/cilium/app/helm-release.yaml).
+# ops-prod.patch carries the merged result. Pinned against Cilium 1.17.6.
+# See docs/operator/dns-audit.md.
+#
+# The static exporter writes the matching Hubble flows, one JSON object
+# per line, to a file on each node. The log shipper (vector-dns-audit.yaml)
+# tails it. Only workspace-pod DNS flows are written:
+#   - allowList entry 1: queries (source = the workspace pod)
+#   - allowList entry 2: answers (the DNS proxy records a response with
+#     the resolver as source and the workspace pod as destination)
+# The label selector is the chart's workspacePodSelectorLabels
+# (app=llmsafespaces, component=workspace). Cilium only records L7 DNS for
+# pods whose DNS goes through its DNS proxy, which the chart's
+# networkPolicy.dnsAudit CiliumNetworkPolicy arranges.
+#
+# fieldMask keeps the record to what an investigation needs: no HTTP, no
+# payload, no other L7 data can be written because only DNS flows pass
+# the allowList.
+hubble:
+  export:
+    fileMaxSizeMb: 50
+    fileMaxBackups: 5
+    static:
+      enabled: true
+      filePath: /var/run/cilium/hubble/events.log
+      fieldMask:
+        - time
+        - node_name
+        - verdict
+        - IP
+        - l4
+        - source.namespace
+        - source.pod_name
+        - source.labels
+        - destination.namespace
+        - destination.pod_name
+        - destination.labels
+        - l7
+        - is_reply
+      allowList:
+        - '{"source_label":["k8s:app=llmsafespaces,k8s:component=workspace"],"protocol":["dns"]}'
+        - '{"destination_label":["k8s:app=llmsafespaces,k8s:component=workspace"],"protocol":["dns"]}'
+      denyList: []

@@ -96,6 +96,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tests: `helm/networkpolicy_sandbox_test.go` (per-IP evaluation of every internal target, the rebind patterns), `controller/internal/workspace/sandbox_network_test.go`, and the kind + Cilium e2e `scripts/workspace-egress-sandbox-e2e.sh` (four policy modes, positive controls first).
   - Docs: `docs/operator/networking.md` "Workspace network sandbox".
 
+- **Workspace DNS audit log: every workspace DNS query, traceable to a workspace and session** (tsk-olive-teapot-generates). GuardDuty DNS findings (`169.254.169.254.nip.io`, `manhwahub.to` on PROD nodes, Dec 27–30) name a node, never a pod, and could not be attributed.
+  - New chart value `networkPolicy.dnsAudit` (default off; Cilium ≥ 1.15) renders a visibility-only `CiliumNetworkPolicy` for workspace pods. It has `enableDefaultDeny` false both ways and one port-53 rule matching `*`, so Cilium's DNS proxy records each query and answer with the pod's labels. It adds no enforcement. Public resolvers are covered without adding any internal destination; internal resolvers are opt-in via `resolverCIDRs`.
+  - Cluster side, with exact patches in `deploy/observability/dns-audit/` (`ops-prod.patch`, `aws-cdk.patch`):
+    - the Hubble static exporter, scoped to workspace-pod DNS flows
+    - Vector, which stamps `workspace_id` and ships to CloudWatch Logs `/llmsafespaces/prod/workspace-dns` (30-day retention, KMS, write-only IRSA for Vector, read by the admin role only, a silence alarm). Never to Loki.
+    - an ingress lockdown for `hubble-relay` / `hubble-ui`, which served all cluster flows unauthenticated to any pod
+  - Hubble was chosen over the CoreDNS `log` plugin: it records pod identity and answers at capture, sees queries that bypass CoreDNS, and exports workspace DNS only.
+  - `hack/dns-audit/trace-dns-finding.sh` maps (time, name) to workspace, owner and candidate sessions. `hack/dns-audit/e2e-verify.sh` checks a live cluster end to end.
+  - Docs: `docs/operator/dns-audit.md` (design, privacy, exact ops change) and `docs/runbooks/guardduty-dns-finding.md` (incident response).
+  - Tests:
+    - chart render tests
+    - the pipeline's VRL unit tests through a pinned `vector` binary (now installed in CI)
+    - label parity with the controller
+    - patch-vs-fragment drift checks
+    - hermetic tests of both scripts
 - **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
 - **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.

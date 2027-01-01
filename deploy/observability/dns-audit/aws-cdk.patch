@@ -1,0 +1,220 @@
+diff --git a/lib/cluster-stack.ts b/lib/cluster-stack.ts
+index 3212094..3c4a963 100644
+--- a/lib/cluster-stack.ts
++++ b/lib/cluster-stack.ts
+@@ -15,6 +15,7 @@ import { Construct } from 'constructs';
+ 
+ import { ArmNodeCapacityType, HaPosture } from './config';
+ import { buildGvisorInstaller } from './gvisor-installer';
++import { WorkspaceDnsAudit } from './workspace-dns-audit';
+ 
+ function toEksCapacityType(t: ArmNodeCapacityType): eks.CapacityType {
+   return t === 'ON_DEMAND' ? eks.CapacityType.ON_DEMAND : eks.CapacityType.SPOT;
+@@ -317,6 +318,8 @@ export class ClusterStack extends cdk.Stack {
+   public readonly externalSecretsRole: iam.Role;
+   /** IAM role with permission to invoke allowlisted Bedrock models via IRSA. */
+   public readonly bedrockInvokeRole: iam.Role;
++  /** Workspace DNS audit store: 30-day log group + Vector's write-only IRSA role. */
++  public readonly workspaceDnsAudit: WorkspaceDnsAudit;
+   /**
+    * The real, currently-enabled Bedrock model allowlist (per user decision
+    * 2026-12-22: CDK/IAM stays the single source of truth for this list --
+@@ -370,6 +373,12 @@ export class ClusterStack extends cdk.Stack {
+     this.installEbsCsiDriver();
+     const albController = this.installAlbController(primaryNodeGroup);
+     this.externalSecretsRole = this.buildExternalSecretsRole();
++    // LLMSafeSpaces docs/operator/dns-audit.md: workspace DNS queries,
++    // 30-day retention, readable by the admin role only.
++    this.workspaceDnsAudit = new WorkspaceDnsAudit(this, 'WorkspaceDnsAudit', {
++      cluster: this.cluster,
++      adminRoleArn: props.adminRoleArn,
++    });
+     this.bedrockInvokeRole = this.buildBedrockInvokeRole();
+     // Per explicit user instruction 2026-12-23: enable the "global."
+     // cross-region inference profiles too, not just "us." -- the real
+diff --git a/lib/workspace-dns-audit.ts b/lib/workspace-dns-audit.ts
+new file mode 100644
+index 0000000..784eb1e
+--- /dev/null
++++ b/lib/workspace-dns-audit.ts
+@@ -0,0 +1,140 @@
++import * as cdk from 'aws-cdk-lib';
++import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
++import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
++import * as eks from 'aws-cdk-lib/aws-eks';
++import * as iam from 'aws-cdk-lib/aws-iam';
++import * as kms from 'aws-cdk-lib/aws-kms';
++import * as logs from 'aws-cdk-lib/aws-logs';
++import * as sns from 'aws-cdk-lib/aws-sns';
++import { Construct } from 'constructs';
++
++/**
++ * Workspace DNS audit store (LLMSafeSpaces docs/operator/dns-audit.md).
++ *
++ * One CloudWatch log group with a 30-day retention policy, KMS-encrypted,
++ * written only by Vector (IRSA, write-only) and read only by the platform
++ * admin role. Workspace DNS reveals what users look up, so nothing else
++ * gets a grant here.
++ */
++export interface WorkspaceDnsAuditProps {
++  readonly cluster: eks.Cluster;
++  /** The platform admin role (config adminRoleArn): the only reader. */
++  readonly adminRoleArn: string;
++  /** Optional: where the "no records for 1h" alarm publishes. */
++  readonly alarmTopic?: sns.ITopic;
++  /** Default /llmsafespaces/prod/workspace-dns. */
++  readonly logGroupName?: string;
++  /** Vector's ServiceAccount. Default monitoring/vector. */
++  readonly vectorServiceAccount?: { namespace: string; name: string };
++}
++
++export class WorkspaceDnsAudit extends Construct {
++  public readonly logGroup: logs.LogGroup;
++  public readonly writerRole: iam.Role;
++  public readonly readerPolicy: iam.ManagedPolicy;
++
++  constructor(scope: Construct, id: string, props: WorkspaceDnsAuditProps) {
++    super(scope, id);
++    const stack = cdk.Stack.of(this);
++    const groupName = props.logGroupName ?? '/llmsafespaces/prod/workspace-dns';
++    const groupArn = `arn:aws:logs:${stack.region}:${stack.account}:log-group:${groupName}`;
++    const sa = props.vectorServiceAccount ?? { namespace: 'monitoring', name: 'vector' };
++
++    const key = new kms.Key(this, 'Key', {
++      alias: 'alias/llmsafespaces-workspace-dns',
++      description: 'Encrypts the workspace DNS audit log group',
++      enableKeyRotation: true,
++      removalPolicy: cdk.RemovalPolicy.RETAIN,
++    });
++    key.addToResourcePolicy(new iam.PolicyStatement({
++      sid: 'CloudWatchLogsForTheAuditGroup',
++      principals: [new iam.ServicePrincipal(`logs.${stack.region}.amazonaws.com`)],
++      actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
++      resources: ['*'],
++      conditions: { ArnEquals: { 'kms:EncryptionContext:aws:logs:arn': groupArn } },
++    }));
++
++    this.logGroup = new logs.LogGroup(this, 'Logs', {
++      logGroupName: groupName,
++      retention: logs.RetentionDays.ONE_MONTH,
++      encryptionKey: key,
++      removalPolicy: cdk.RemovalPolicy.RETAIN,
++    });
++
++    const issuer = props.cluster.clusterOpenIdConnectIssuer;
++    this.writerRole = new iam.Role(this, 'VectorWriterRole', {
++      roleName: 'llmsafespaces-vector-dns-audit',
++      description: 'IRSA: Vector ships workspace DNS audit records (write-only)',
++      assumedBy: new iam.FederatedPrincipal(
++        props.cluster.openIdConnectProvider.openIdConnectProviderArn,
++        {
++          StringEquals: new cdk.CfnJson(this, 'VectorWriterTrust', {
++            value: {
++              [`${issuer}:sub`]: `system:serviceaccount:${sa.namespace}:${sa.name}`,
++              [`${issuer}:aud`]: 'sts.amazonaws.com',
++            },
++          }),
++        },
++        'sts:AssumeRoleWithWebIdentity',
++      ),
++    });
++    this.writerRole.addToPolicy(new iam.PolicyStatement({
++      sid: 'WriteAuditRecords',
++      actions: ['logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
++      resources: [this.logGroup.logGroupArn, `${this.logGroup.logGroupArn}:log-stream:*`],
++    }));
++    // Vector's healthcheck lists groups; metadata only, not scopable.
++    this.writerRole.addToPolicy(new iam.PolicyStatement({
++      sid: 'VectorHealthcheck',
++      actions: ['logs:DescribeLogGroups'],
++      resources: ['*'],
++    }));
++    // The shipper can never read back what it wrote.
++    this.writerRole.addToPolicy(new iam.PolicyStatement({
++      sid: 'NoReads',
++      effect: iam.Effect.DENY,
++      actions: ['logs:GetLogEvents', 'logs:FilterLogEvents', 'logs:StartQuery', 'logs:StartLiveTail', 'logs:GetLogRecord'],
++      resources: ['*'],
++    }));
++
++    this.readerPolicy = new iam.ManagedPolicy(this, 'ReaderPolicy', {
++      managedPolicyName: 'llmsafespaces-workspace-dns-reader',
++      description: 'Read the workspace DNS audit log group (platform admins only)',
++      statements: [
++        new iam.PolicyStatement({
++          sid: 'ReadAuditRecords',
++          actions: ['logs:StartQuery', 'logs:FilterLogEvents', 'logs:GetLogEvents', 'logs:DescribeLogStreams'],
++          resources: [this.logGroup.logGroupArn, `${this.logGroup.logGroupArn}:log-stream:*`],
++        }),
++        new iam.PolicyStatement({
++          sid: 'QueryResults',
++          actions: ['logs:GetQueryResults', 'logs:StopQuery', 'logs:DescribeQueries', 'logs:DescribeLogGroups'],
++          resources: ['*'],
++        }),
++      ],
++    });
++    iam.Role.fromRoleArn(this, 'AdminRole', props.adminRoleArn, { mutable: true })
++      .addManagedPolicy(this.readerPolicy);
++
++    // The pipeline is silent when broken: alarm when no record arrives
++    // for an hour (workspaces resolve names continuously).
++    const silence = new cloudwatch.Alarm(this, 'NoRecordsAlarm', {
++      alarmName: 'llmsafespaces-workspace-dns-audit-silent',
++      alarmDescription: 'No workspace DNS audit record in 1h: check the Hubble exporter, Vector and the dnsAudit CNP (docs/operator/dns-audit.md#verify)',
++      metric: this.logGroup.metric('IncomingLogEvents', {
++        statistic: 'Sum',
++        period: cdk.Duration.hours(1),
++      }),
++      threshold: 1,
++      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
++      evaluationPeriods: 1,
++      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
++    });
++    if (props.alarmTopic) {
++      silence.addAlarmAction(new cwActions.SnsAction(props.alarmTopic));
++    }
++
++    new cdk.CfnOutput(this, 'WriterRoleArn', { value: this.writerRole.roleArn });
++    new cdk.CfnOutput(this, 'LogGroupName', { value: this.logGroup.logGroupName });
++  }
++}
+diff --git a/test/stacks.test.ts b/test/stacks.test.ts
+index 3ec5fcd..b018b35 100644
+--- a/test/stacks.test.ts
++++ b/test/stacks.test.ts
+@@ -287,8 +287,9 @@ describe('ClusterStack', () => {
+     // the `cdk synth` template inspection below instead). 5 pre-existing
+     // (incl. externalSecretsRole + BedrockInvokeRole's 2) + 1 for
+     // TunnelsSidecarRole's single StringEquals condition (no separate
+-    // :aud CfnJson -- its trust combines :sub/:aud into one condition).
+-    t.resourceCountIs('Custom::AWSCDKCfnJson', 6);
++    // :aud CfnJson -- its trust combines :sub/:aud into one condition)
++    // + 1 for the WorkspaceDnsAudit Vector writer role's trust.
++    t.resourceCountIs('Custom::AWSCDKCfnJson', 7);
+   });
+ 
+   test('BedrockInvokeRole trust condition literally synthesizes to the wildcard workspace-SA sub claim', () => {
+diff --git a/test/workspace-dns-audit.test.ts b/test/workspace-dns-audit.test.ts
+new file mode 100644
+index 0000000..e979ce8
+--- /dev/null
++++ b/test/workspace-dns-audit.test.ts
+@@ -0,0 +1,18 @@
++import * as cdk from 'aws-cdk-lib';
++import * as ec2 from 'aws-cdk-lib/aws-ec2';
++import * as eks from 'aws-cdk-lib/aws-eks';
++import { Template, Match } from 'aws-cdk-lib/assertions';
++import { WorkspaceDnsAudit } from '../lib/workspace-dns-audit';
++
++test('workspace DNS audit: 30-day group, write-only IRSA, admin reader', () => {
++  const app = new cdk.App();
++  const stack = new cdk.Stack(app, 'S', { env: { account: '572169125554', region: 'us-west-2' } });
++  const vpc = new ec2.Vpc(stack, 'V');
++  const cluster = new eks.Cluster(stack, 'C', { vpc, version: eks.KubernetesVersion.V1_32, defaultCapacity: 0 } as any);
++  new WorkspaceDnsAudit(stack, 'Dns', { cluster, adminRoleArn: 'arn:aws:iam::572169125554:role/Admin' });
++  const t = Template.fromStack(stack);
++  t.hasResourceProperties('AWS::Logs::LogGroup', { LogGroupName: '/llmsafespaces/prod/workspace-dns', RetentionInDays: 30, KmsKeyId: Match.anyValue() });
++  t.hasResourceProperties('AWS::IAM::Role', { RoleName: 'llmsafespaces-vector-dns-audit' });
++  t.hasResourceProperties('AWS::IAM::ManagedPolicy', { ManagedPolicyName: 'llmsafespaces-workspace-dns-reader', Roles: ['Admin'] });
++  t.hasResourceProperties('AWS::CloudWatch::Alarm', { AlarmName: 'llmsafespaces-workspace-dns-audit-silent' });
++});

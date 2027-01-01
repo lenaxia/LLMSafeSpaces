@@ -431,6 +431,7 @@ DNS is allowed to the workspace DNS resolver on port 53 (UDP/TCP). This is requi
 | Restrict DNS to kube-dns only (remove the `0.0.0.0/0` port-53 allowance via a stricter NP) | Blocks external resolvers; kube-dns still resolves everything | Low — but the union-with-`0.0.0.0/0` rule undermines this unless you tighten `allowedEgressCIDRs` |
 | CoreDNS rate limiting + query logging | Detects high-volume exfil; doesn't prevent low-and-slow | Medium — CoreDNS plugin config |
 | Cilium FQDN policy with DNS proxy | Inspects and allowlists DNS queries by name | High — requires Cilium and disabling the chart NP |
+| Workspace DNS audit (`networkPolicy.dnsAudit`, Cilium) | Logs every workspace query with the workspace id, 30 days, admin-only; traces findings to a workspace/session. Detects, doesn't block | Low on Cilium — see [Workspace DNS audit log](dns-audit.md) |
 | Egress proxy with body inspection (out of scope) | Would catch HTTP exfil too | High — not provided by the platform |
 
 The platform's audit logging records DNS-related events at verbose level for forensic analysis, but does not block DNS-based exfiltration by default.

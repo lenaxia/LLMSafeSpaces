@@ -111,6 +111,7 @@ nav:
       - Workspace Sizing (CPU/Memory): operator/workspace-sizing.md
       - Networking: operator/networking.md
       - Security Hardening: operator/security.md
+      - Workspace DNS Audit: operator/dns-audit.md
       - Runtime Environments: operator/runtime-environments.md
       - Multi-tenant Isolation: operator/multi-tenant.md
       - OIDC SSO: operator/oidc-sso.md

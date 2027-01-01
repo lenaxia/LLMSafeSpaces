@@ -1212,6 +1212,31 @@ networkPolicy:
   dnsPodLabelSelector:
     k8s-app: kube-dns
 
+  # Workspace DNS audit (Cilium clusters only). When enabled, the chart
+  # renders a visibility-only CiliumNetworkPolicy
+  # (templates/workspace-dns-audit-cnp.yaml) that sends workspace pod DNS
+  # through the Cilium DNS proxy, so Hubble records each query's name,
+  # type, answers and the pod's labels (including the workspace id). It
+  # never enables default-deny and allows every name; it adds no
+  # enforcement. Requires Cilium >= 1.15 (enableDefaultDeny) with Hubble.
+  # The cluster side (Hubble exporter, log shipper, 30-day store,
+  # admin-only access) is specified in docs/operator/dns-audit.md.
+  # Workspace DNS reveals what users look up: see the privacy section
+  # there before enabling.
+  dnsAudit:
+    enabled: false
+    # Also proxy (and so log) DNS sent straight to public resolvers
+    # (8.8.8.8 etc.). The rule covers 0.0.0.0/0 minus blockedEgressCIDRs
+    # on port 53 only, so it adds no internal destination.
+    publicResolvers: true
+    # Internal resolvers a workspace pod may query directly, e.g. the VPC
+    # resolver (VPC base + 2, 169.254.169.253/32). Empty by default:
+    # listing one ALLOWS port-53 traffic to it from every workspace pod,
+    # which bypasses CoreDNS-side name refusals. Leave empty when the
+    # egress policy blocks these ranges (the queries are then dropped,
+    # not unlogged).
+    resolverCIDRs: []
+
   # CIDR allowlist for sandbox egress in the legacy public posture
   # (workspaceEgress.mode=public). Defaults to RFC1918 (private)
   # negation so all public internet traffic is allowed and only internal
