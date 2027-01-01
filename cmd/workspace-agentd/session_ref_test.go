@@ -52,6 +52,8 @@ func resetShortIDWarmForTest(t *testing.T) {
 	warmMu.Lock()
 	warmPending = map[string]struct{}{}
 	warmBackoff = map[string]shortIDWarmBackoff{}
+	warmEmissionWarned = map[string]struct{}{}
+	warmTombstoned = map[string]struct{}{}
 	warmMu.Unlock()
 	shortIDPullMu.Lock()
 	shortIDLastPull = time.Time{}

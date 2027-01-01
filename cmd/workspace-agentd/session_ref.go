@@ -24,6 +24,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -33,6 +34,8 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/sessionref"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
+	"go.uber.org/zap"
 )
 
 // shortIDPullTTL bounds how often an unresolved short id may trigger a
@@ -96,6 +99,9 @@ func emissionMissFirstWarn(harnessID string) bool {
 	if _, warned := warmEmissionWarned[harnessID]; warned {
 		return false
 	}
+	if _, gone := warmTombstoned[harnessID]; gone {
+		return false // deleted on the platform — nothing to warn about
+	}
 	warmEmissionWarned[harnessID] = struct{}{}
 	return true
 }
@@ -116,7 +122,8 @@ func emissionMissFirstWarn(harnessID string) bool {
 // removes the session from the pod's own store, so no events exist to
 // trigger the arm). Best-effort: false on any failure (the warm worker's
 // backoff bounds the retry; the next successful pull or register
-// converges).
+// converges). A tombstoned answer drops the id for good
+// (noteRegisterTombstoned).
 func registerSessionShortIDs(ctx context.Context, sessionID string) bool {
 	client, saToken, workspaceID, err := podPlatformClient()
 	if err != nil {
@@ -125,7 +132,49 @@ func registerSessionShortIDs(ctx context.Context, sessionID string) bool {
 	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, err = client.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID)
+	noteRegisterTombstoned(sessionID, err)
 	return err == nil
+}
+
+// noteRegisterTombstoned drops a session id the platform answered
+// tombstoned (410 {"reason":"tombstoned"}: the session was deleted and
+// will never register). The id leaves the pending and backoff sets and
+// joins warmTombstoned, so neither the warm worker nor the emission and
+// tracker enqueues ask again. Any other error keeps the retry/backoff.
+func noteRegisterTombstoned(sessionID string, err error) {
+	if sessionID == "" || !errors.Is(err, types.ErrSessionTombstoned) {
+		return
+	}
+	warmMu.Lock()
+	_, already := warmTombstoned[sessionID]
+	if !already {
+		if len(warmTombstoned) >= shortIDWarmMaxTombstoned {
+			// Evict one arbitrary entry: the worst case is one more
+			// register for it, answered tombstoned again.
+			for id := range warmTombstoned {
+				delete(warmTombstoned, id)
+				break
+			}
+		}
+		warmTombstoned[sessionID] = struct{}{}
+	}
+	delete(warmPending, sessionID)
+	delete(warmBackoff, sessionID)
+	delete(warmEmissionWarned, sessionID)
+	warmMu.Unlock()
+	if !already {
+		log.Debug("session register: platform answered tombstoned — id dropped, no retry",
+			zap.String("session", sessionID))
+	}
+}
+
+// sessionRegisterTombstoned reports whether the platform answered this id
+// tombstoned.
+func sessionRegisterTombstoned(sessionID string) bool {
+	warmMu.Lock()
+	defer warmMu.Unlock()
+	_, gone := warmTombstoned[sessionID]
+	return gone
 }
 
 // registerFreshSessionAtMint is the #2470 user-session variant's
@@ -156,6 +205,7 @@ func registerFreshSessionAtMint(ctx context.Context, sessionID string) (string, 
 	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	phrase, err := client.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID)
+	noteRegisterTombstoned(sessionID, err)
 	if err != nil || phrase == "" {
 		return "", false
 	}
@@ -185,6 +235,8 @@ const (
 	// enqueue that found the set full) and keeps the existing retry backlog
 	// intact; a dropped id re-enqueues only on its next emission.
 	shortIDWarmMaxPending = 4096
+	// Hard ceiling on the tombstoned set (see noteRegisterTombstoned).
+	shortIDWarmMaxTombstoned = 4096
 )
 
 // shortIDWarmMinPullInterval is the GLOBAL floor between emission-path warm
@@ -216,6 +268,12 @@ var (
 	// long-lived session that resolves and later re-misses warns again
 	// on its NEW miss episode rather than staying silent forever.
 	warmEmissionWarned = map[string]struct{}{}
+
+	// warmTombstoned holds the ids the platform answered tombstoned on
+	// register. They are never enqueued again for this process's
+	// lifetime (tombstones are durable). Guarded by warmMu; bounded by
+	// shortIDWarmMaxTombstoned.
+	warmTombstoned = map[string]struct{}{}
 )
 
 type shortIDWarmBackoff struct {
@@ -261,6 +319,10 @@ func warmSessionShortIDsOnMiss(harnessID string) {
 	}
 	now := time.Now()
 	warmMu.Lock()
+	if _, gone := warmTombstoned[harnessID]; gone {
+		warmMu.Unlock()
+		return
+	}
 	shortIDWarmAddPendingLocked(harnessID)
 	if b, ok := warmBackoff[harnessID]; ok {
 		b.lastSeen = now
@@ -358,6 +420,9 @@ func shortIDWarmWorker(ctx context.Context) {
 				if archived := filterableArchivedSet(); archived != nil && archived[id] {
 					continue
 				}
+				if sessionRegisterTombstoned(id) {
+					continue
+				}
 				_ = registerSessionShortIDs(ctx, id)
 			}
 			shortIDWarmSettle(due)
@@ -406,7 +471,8 @@ func shortIDWarmSettle(ids []string) {
 	warmMu.Lock()
 	defer warmMu.Unlock()
 	for _, id := range ids {
-		if _, ok := resolved[id]; ok {
+		_, gone := warmTombstoned[id]
+		if _, ok := resolved[id]; ok || gone {
 			delete(warmPending, id)
 			delete(warmBackoff, id)
 			continue

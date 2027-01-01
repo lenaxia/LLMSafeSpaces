@@ -55,6 +55,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // SessionSummary is the canonical seam type (pkg/agent/seamclient.go)
@@ -1708,6 +1709,24 @@ func sessionGoneVerdict(err error) error {
 	return err
 }
 
+// sessionTombstonedVerdict classifies the session-register 410 whose body
+// carries reason "tombstoned" as types.ErrSessionTombstoned (the HTTP
+// status error stays reachable through errors.As). Every other failure
+// is returned unchanged.
+func sessionTombstonedVerdict(err error) error {
+	var se *agent.HTTPStatusError
+	if !errors.As(err, &se) || se.Status != http.StatusGone {
+		return err
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(se.Body), &body) != nil || body.Reason != "tombstoned" {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrSessionTombstoned, err)
+}
+
 // SessionArchive sets the platform-level archived marker on one session
 // of this pod's workspace (#1627) via the pod-identity internal API.
 func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessionID string, archived bool) error {
@@ -1785,6 +1804,10 @@ func (c *Client) SessionShortIDRegistry(ctx context.Context, saToken, workspaceI
 // RegisterSessionShortID asks the control plane to register one session
 // (mint-and-persist, idempotent — the single mint owner is the API's
 // registration seam) and returns its short id. agentd NEVER mints.
+//
+// A session the platform deleted answers 410 {"reason":"tombstoned"};
+// that verdict is returned wrapping types.ErrSessionTombstoned (the
+// refusal is final — callers must drop the id, not retry it).
 func (c *Client) RegisterSessionShortID(ctx context.Context, saToken, workspaceID, sessionID string) (string, error) {
 	body, err := json.Marshal(map[string]string{
 		"workspaceID": workspaceID,
@@ -1795,7 +1818,7 @@ func (c *Client) RegisterSessionShortID(ctx context.Context, saToken, workspaceI
 	}
 	res, err := c.automationCall(ctx, http.MethodPost, "/internal/v1/session-register", saToken, body)
 	if err != nil {
-		return "", err
+		return "", sessionTombstonedVerdict(err)
 	}
 	var out struct {
 		ShortID string `json:"shortID"`

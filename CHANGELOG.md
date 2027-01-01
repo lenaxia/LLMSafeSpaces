@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session register of a deleted session: a typed tombstoned 410 that agentd honours, instead of retrying forever** (tsk-worldly-coach-dines; folds in tsk-gilded-stallion-wiggles). On 0.44.84 `POST /internal/v1/session-register` for a tombstoned session logged at error and agentd retried it forever (backoff capped at 30 s; the emission path re-enqueued it on every unresolved frame). ID1 (#2714) already mapped the `Create` refusal to a bare 410 `{"error":"session deleted"}`, but agentd could not tell it from any other failure.
+  - The 410 now carries `{"code":"session_gone","reason":"tombstoned"}`, the same code the session proxy uses for a session that no longer exists. Each refusal logs at debug, and a summary line at info gives the count per minute (`registrations refused: tombstoned`), flushed by a ticker so a burst followed by silence still logs its total. Other register failures keep the 500 and the error line.
+  - agentd's client classifies that answer as `types.ErrSessionTombstoned`. The id is dropped from the warm worker's pending and backoff sets for the process's lifetime: the warm worker, the at-mint register, the emission translator and the session tracker never enqueue or register it again, and it no longer re-warns. Any other failure (500, transport) keeps today's retry and backoff.
+  - Tests: `api/internal/handlers/pod_session_registry_test.go` (typed 410, no error log, ticker flush; a 500 still logs at error), `pkg/agent/opencode/loopback_session_register_test.go` (classification), `cmd/workspace-agentd/register_tombstoned_test.go` (dropped, not retried or re-enqueued; a 500 still retries), `cmd/workspace-agentd/session_register_at_mint_test.go` (the at-mint register drops a tombstoned id).
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

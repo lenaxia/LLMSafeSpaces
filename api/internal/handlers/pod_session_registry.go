@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -45,7 +46,23 @@ type PodSessionRegistryHandler struct {
 	probe             func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult
 	expectedNamespace string
 	logger            interfaces.LoggerInterface
+
+	// Tombstoned refusals of the current summary window (noteTombstoned).
+	tombstonedMu      sync.Mutex
+	tombstonedCount   int
+	tombstonedArmed   bool
+	tombstonedAfterFn func(d time.Duration, f func()) // nil = time.AfterFunc
 }
+
+// tombstonedSummaryWindow is the summary window of the tombstoned
+// refusals: each refusal logs at debug, and one info line per window
+// carries the window's count.
+const tombstonedSummaryWindow = time.Minute
+
+// registerTombstonedReason is the typed reason on the 410 a register of
+// a deleted (tombstoned) session answers. agentd keys on it to drop the
+// id for good instead of retrying.
+const registerTombstonedReason = "tombstoned"
 
 // NewPodSessionRegistryHandler constructs the handler; the
 // FromClientset variant wraps the shared TokenReview clientset.
@@ -123,6 +140,10 @@ func (h *PodSessionRegistryHandler) List(c *gin.Context) {
 // idempotent) one session of the pod's own workspace and return its
 // short id. The harness type is the calling pod's agent — opencode,
 // the only live adapter today (design 0066 §4.2).
+//
+// A session that was deleted (tombstoned) answers 410 Gone with
+// {"code":"session_gone","reason":"tombstoned"}: the refusal is final,
+// and the caller must not retry it. Other registry failures stay 500.
 func (h *PodSessionRegistryHandler) Register(c *gin.Context) {
 	var req struct {
 		WorkspaceID string `json:"workspaceID"`
@@ -163,8 +184,15 @@ func (h *PodSessionRegistryHandler) Register(c *gin.Context) {
 	}
 	shortID, err := h.registry.Create(c.Request.Context(), req.WorkspaceID, req.SessionID, birth)
 	if errors.Is(err, types.ErrSessionTombstoned) {
-		// S4: a deleted session is never re-registered.
-		c.AbortWithStatusJSON(http.StatusGone, gin.H{"error": "session deleted"})
+		// S4: a deleted session is never re-registered. The refusal is
+		// the ghost-cleanup design working, not a server fault; the typed
+		// reason tells agentd to stop asking.
+		h.noteTombstoned(req.WorkspaceID, req.SessionID)
+		c.AbortWithStatusJSON(http.StatusGone, gin.H{
+			"code":   "session_gone",
+			"reason": registerTombstonedReason,
+			"error":  "session deleted",
+		})
 		return
 	}
 	if err != nil {
@@ -175,6 +203,44 @@ func (h *PodSessionRegistryHandler) Register(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"shortID": shortID})
+}
+
+// noteTombstoned logs one tombstoned refusal at debug and counts it. The
+// first refusal of a window arms a one-shot timer; when it fires, one
+// info line carries the window's count (an API restart can see hundreds
+// of these; one error line per session was noise). Every window's total
+// is logged, including a burst followed by silence, and no goroutine
+// outlives an idle handler.
+func (h *PodSessionRegistryHandler) noteTombstoned(workspaceID, sessionID string) {
+	if h.logger == nil {
+		return
+	}
+	h.logger.Debug("session-register: refused, session is tombstoned", "workspaceID", workspaceID, "sessionID", sessionID)
+	h.tombstonedMu.Lock()
+	h.tombstonedCount++
+	arm := !h.tombstonedArmed
+	h.tombstonedArmed = true
+	after := h.tombstonedAfterFn
+	h.tombstonedMu.Unlock()
+	if !arm {
+		return
+	}
+	if after == nil {
+		after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+	}
+	after(tombstonedSummaryWindow, h.flushTombstoned)
+}
+
+// flushTombstoned logs the window's tombstoned count and closes the window.
+func (h *PodSessionRegistryHandler) flushTombstoned() {
+	h.tombstonedMu.Lock()
+	n := h.tombstonedCount
+	h.tombstonedCount = 0
+	h.tombstonedArmed = false
+	h.tombstonedMu.Unlock()
+	if n > 0 && h.logger != nil {
+		h.logger.Info("session-register: registrations refused: tombstoned", "count", n, "window", tombstonedSummaryWindow.String())
+	}
 }
 
 // resolve authenticates the pod and returns the workspace's owner —

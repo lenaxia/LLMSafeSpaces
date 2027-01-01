@@ -184,6 +184,34 @@ func TestRegisterFreshSessionAtMint_DegradedPlatformLeavesCreationAlone(t *testi
 		"the replica learns nothing from a degraded mint")
 }
 
+// TestRegisterFreshSessionAtMint_TombstonedDropsID pins the at-mint arm
+// of tsk-worldly-coach-dines: a 410 {reason:tombstoned} from the platform
+// drops the id for good (tombstoned, not pending) and installs nothing
+// into the replica.
+func TestRegisterFreshSessionAtMint_TombstonedDropsID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"code":"session_gone","reason":"tombstoned","error":"session deleted"}`))
+	}))
+	t.Cleanup(srv.Close)
+	setupPodSessionEnv(t, srv)
+	store := withShortIDStore(t)
+
+	const id = "ses_tombstoned_mint"
+	phrase, ok := registerFreshSessionAtMint(context.Background(), id)
+	require.False(t, ok)
+	require.Empty(t, phrase)
+	require.Empty(t, store.shortIDFor(id), "the replica learns nothing from a tombstoned mint")
+
+	warmSessionShortIDsOnMiss(id) // a later observation of the same id
+	warmMu.Lock()
+	_, gone := warmTombstoned[id]
+	_, pending := warmPending[id]
+	warmMu.Unlock()
+	require.True(t, gone, "the tombstoned answer marks the id")
+	require.False(t, pending, "a tombstoned id is never enqueued again")
+}
+
 // TestEmissionWarm_RegisterArmConvergesUnregisteredSession pins the
 // #2469 register arm's contract the user-session variant rides: a
 // session absent from the registry's pull is REGISTERED by the warm
