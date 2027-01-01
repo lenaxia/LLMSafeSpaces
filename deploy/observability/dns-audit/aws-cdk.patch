@@ -196,10 +196,10 @@ index 3ec5fcd..b018b35 100644
    test('BedrockInvokeRole trust condition literally synthesizes to the wildcard workspace-SA sub claim', () => {
 diff --git a/test/workspace-dns-audit.test.ts b/test/workspace-dns-audit.test.ts
 new file mode 100644
-index 0000000..e979ce8
+index 0000000..bae081e
 --- /dev/null
 +++ b/test/workspace-dns-audit.test.ts
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,39 @@
 +import * as cdk from 'aws-cdk-lib';
 +import * as ec2 from 'aws-cdk-lib/aws-ec2';
 +import * as eks from 'aws-cdk-lib/aws-eks';
@@ -217,4 +217,25 @@ index 0000000..e979ce8
 +  t.hasResourceProperties('AWS::IAM::Role', { RoleName: 'llmsafespaces-vector-dns-audit' });
 +  t.hasResourceProperties('AWS::IAM::ManagedPolicy', { ManagedPolicyName: 'llmsafespaces-workspace-dns-reader', Roles: ['Admin'] });
 +  t.hasResourceProperties('AWS::CloudWatch::Alarm', { AlarmName: 'llmsafespaces-workspace-dns-audit-silent' });
++  // The writer role can never read back what it wrote: an explicit Deny
++  // on every log-read action, attached to the Vector IRSA role.
++  t.hasResourceProperties('AWS::IAM::Policy', {
++    Roles: [{ Ref: Match.stringLikeRegexp('^DnsVectorWriterRole') }],
++    PolicyDocument: {
++      Statement: Match.arrayWith([{
++        Sid: 'NoReads',
++        Effect: 'Deny',
++        Action: ['logs:GetLogEvents', 'logs:FilterLogEvents', 'logs:StartQuery', 'logs:StartLiveTail', 'logs:GetLogRecord'],
++        Resource: '*',
++      }]),
++    },
++  });
++  // The KMS key decrypts only for this log group.
++  t.hasResourceProperties('AWS::KMS::Key', {
++    KeyPolicy: {
++      Statement: Match.arrayWith([Match.objectLike({
++        Condition: { ArnEquals: { 'kms:EncryptionContext:aws:logs:arn': Match.anyValue() } },
++      })]),
++    },
++  });
 +});

@@ -403,3 +403,33 @@ func TestDNSAudit_OpsPatchCarriesTheTestedConfig(t *testing.T) {
 	has("kind: CiliumNetworkPolicy", "the hubble access lockdown")
 	has("k8s-app: hubble-relay", "the hubble-relay lockdown")
 }
+
+// The privacy guarantees of the CloudWatch side live in aws-cdk.patch:
+// 30-day retention, a KMS key scoped to this group, a writer role with an
+// explicit read-deny, and a reader policy scoped to the group. Dropping
+// any of them on a patch regeneration must fail here, not only in the
+// ops repo's jest suite (which the patch also extends to assert them).
+func TestDNSAudit_CDKPatchCarriesTheAccessControls(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(dnsAuditDir(t), "aws-cdk.patch"))
+	require.NoError(t, err)
+	added := map[string]bool{}
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
+			added[strings.TrimSpace(l[1:])] = true
+		}
+	}
+	for line, what := range map[string]string{
+		"retention: logs.RetentionDays.ONE_MONTH,":                                       "30-day retention",
+		"const groupName = props.logGroupName ?? '" + dnsAuditCloudWatchGroup + "';":     "the log group name",
+		"conditions: { ArnEquals: { 'kms:EncryptionContext:aws:logs:arn': groupArn } },": "the KMS key scoped to this group",
+		"sid: 'NoReads',":          "the writer role's read-deny",
+		"effect: iam.Effect.DENY,": "the read-deny's Deny effect",
+		"actions: ['logs:GetLogEvents', 'logs:FilterLogEvents', 'logs:StartQuery', 'logs:StartLiveTail', 'logs:GetLogRecord'],": "every log-read action denied",
+		"managedPolicyName: 'llmsafespaces-workspace-dns-reader',":                                                              "the admin reader policy",
+		"resources: [this.logGroup.logGroupArn, `${this.logGroup.logGroupArn}:log-stream:*`],":                                  "reads scoped to this group",
+		"Sid: 'NoReads',": "the jest assertion on the read-deny",
+		"Effect: 'Deny',": "the jest assertion on the Deny effect",
+	} {
+		assert.True(t, added[line], "aws-cdk.patch must add %s: %q", what, line)
+	}
+}
