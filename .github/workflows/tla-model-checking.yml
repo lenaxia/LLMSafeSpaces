@@ -23,16 +23,20 @@ name: TLA model checking
 # loudly instead of completing a silently-pruned (incomplete) exploration.
 #
 # Triggers:
-#   - pull_request touching spec/tla/** (or this workflow file) — all models
+#   - pull_request / merge_group — every one; the `changes` job runs the
+#     models only when the diff touches spec/tla/** (or this workflow
+#     file), otherwise the lane reports "skipped". A workflow-level paths
+#     filter cannot back a required check: an untouched PR would never get
+#     the check, and merge_group has no paths support, so the queue would
+#     wait forever (docs/ci/required-checks.md).
 #   - nightly (schedule) — all models, main
 #   - workflow_dispatch — manual re-run
 
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'spec/tla/**'
-      - '.github/workflows/tla-model-checking.yml'
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Nightly on all models; slot chosen away from the other cron lanes
     # (envtest/mutation 0 4, security-scan 0 6, e2e-nightly 17 9).
@@ -40,7 +44,8 @@ on:
   workflow_dispatch:
 
 # Superseded PR runs are cancelled; scheduled/dispatch runs on main run to
-# completion (they are the "models never rot" backstop).
+# completion (they are the "models never rot" backstop). Each merge-queue
+# entry has its own gh-readonly-queue ref, hence its own group.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -49,9 +54,34 @@ permissions:
   contents: read
 
 jobs:
+  # The path gate (hack/ci-paths-changed.sh). push/schedule/dispatch
+  # bypass it in the tlc `if:`; the lane skips only on an explicit
+  # "false", and a detection failure fails this job (visible, retryable).
+  changes:
+    name: Detect TLA spec changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.detect.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: detect
+        run: |
+          set -euo pipefail
+          run=$(git diff --name-only origin/main...HEAD | bash hack/ci-paths-changed.sh \
+            'spec/tla/**' \
+            '.github/workflows/tla-model-checking.yml')
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
+          echo "run=${run}"
+
   tlc:
     name: TLC — all MC_*.cfg models
+    needs: [changes]
     runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.run != 'false'
     # The job budget covers the largest per-config TLC budget
     # (spec/tla/timeouts.tsv: MC_SprintBoard 1800 s) plus the rest of the lane
     # (~7 min on the 4-core runner), with headroom. Raising a timeouts.tsv
@@ -85,3 +115,20 @@ jobs:
           path: spec/tla/out/
           if-no-files-found: error
           retention-days: 7
+
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md); pinned by
+  # tests/ghaworkflows/required_checks_test.go.
+  required:
+    name: "Required: TLA model checking"
+    if: always()
+    needs: [changes, tlc]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh

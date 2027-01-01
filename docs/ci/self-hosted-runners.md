@@ -9,7 +9,7 @@ who can put it there, and how to switch back.
 
 | Job class | `runs-on` | Examples |
 |---|---|---|
-| **Heavy** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full`, `board-generation-suite`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
+| **Heavy** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full`, `board-generation-suite` and their `changes` prerequisite; secrets-integration `changes`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
 | **Pinned self-hosted** | a literal self-hosted label, gated `if:` on the shared trusted predicate | ci-runner-canary (`llmsafespaces-ci`); `lenaxia-dind-runner` lanes (shared-folder-spike, US-70 pool, dind smoke) |
 | **Publishing** | a literal GitHub-hosted label (or a matrix of them), always | image build/push and manifest merges, release.yml (all jobs), base-image, image-build, publish-relay-binaries, docs deploy, signing, SBOM, chart, SDK publishes |
 | **Everything else** | a literal GitHub-hosted label | lint, change detection, review/AI callers, bump bots, trackers |
@@ -170,3 +170,12 @@ read`). Write grants are set on the job that needs them, such as:
 Because of this, the repository's default workflow token can be set to
 read-only (Settings → Actions → General → Workflow permissions) without
 breaking any workflow.
+
+### No hosted prerequisites
+
+A heavy job that `needs` a GitHub-hosted job is not even created until
+that job gets a hosted slot. After #2787 removed the selector job, ci.yml's
+and secrets-integration.yml's `changes` jobs still ran hosted and held
+their heavy jobs back 20–46 minutes on 2027-01-01. Both now take the
+shared trusted expression. `TestSelfHosted_HeavyJobsNeedNoHostedJob` fails
+when any heavy job needs a job on a hosted label.
