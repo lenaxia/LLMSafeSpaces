@@ -68,6 +68,22 @@ export interface SessionQuota {
   reason?: string;
 }
 
+// Session anti-entropy S5: GET /workspaces/:id/sessions/orphaned — the
+// history-bearing rows the reconcile pass confirmed gone at the harness
+// (probe-confirmed on N passes; excluded from the top-level quota).
+export interface OrphanedSessions {
+  sessions: SessionListItem[];
+  count: number;
+}
+
+// POST /workspaces/:id/sessions/orphaned/purge. Mirrors
+// handlers.PurgeOrphanedResponse.
+export interface PurgeOrphanedResult {
+  purged: string[];
+  skipped: { id: string; reason: "not_orphaned" | "live" | "probe_indeterminate" | "delete_failed" }[];
+  remaining: number;
+}
+
 export interface SessionAlert {
   id: string;
   workspaceId: string;
@@ -165,6 +181,15 @@ export const workspacesApi = {
       })),
   // S8: both session caps with their live counts (session list strip).
   getSessionQuota: (id: string) => api.get<SessionQuota>(`/workspaces/${id}/session-quota`),
+  // S5: the orphaned rows (the sidebar's "Orphaned (n)" group) and their
+  // purge (no ids: every orphaned row).
+  getOrphanedSessions: (id: string) =>
+    api.get<OrphanedSessions>(`/workspaces/${id}/sessions/orphaned`),
+  purgeOrphanedSessions: (id: string, sessionIds?: string[]) =>
+    api.post<PurgeOrphanedResult>(
+      `/workspaces/${id}/sessions/orphaned/purge`,
+      sessionIds && sessionIds.length > 0 ? { sessionIds } : undefined,
+    ),
   // D6 (#998): persisted hung-session alerts (24h retention server-side).
   getAlerts: (id: string) =>
     api.get<{ alerts: SessionAlert[] }>(`/workspaces/${id}/alerts`).then((r) => r.alerts ?? []),
@@ -197,7 +222,7 @@ export const workspacesApi = {
   // Design 0081 §3A: a stop may carry the view of the turn it targets;
   // the server refuses a stale one with 409 {code:"stale_turn"} instead
   // of stopping whatever turn is in flight now. No precondition = the
-  // explicit unconditional "Force Stop".
+  // unconditional stop; {force: true} is the explicit "Force Stop".
   abortSession: (workspaceId: string, sessionId: string, precondition?: AbortPrecondition) =>
     api.post<AbortResult | undefined>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
   // #1601: report-before-free first — dryRun=true mutates nothing.
@@ -215,14 +240,22 @@ export const workspacesApi = {
     api.put<{ model: string; applied: boolean }>(`/workspaces/${workspaceId}/model`, { model }),
 };
 
-// AbortResult is the 202 body: latched means the stop raced a turn
-// admission and that turn is aborted as soon as it goes live (nothing
-// was stopped yet). An executed stop is a 204 (undefined).
+// AbortResult is the stop's answer body. 202 {latched}: the stop raced a
+// turn admission and that turn is aborted as soon as it goes live
+// (nothing was stopped yet). 200 {outcome:"killed", detail}: the agent
+// process did not stop in time (or Force stop) and was killed and
+// restarted; history is kept (tsk-ember-pelican-supports). An executed
+// abort is a 204 (undefined).
 export interface AbortResult {
   latched?: boolean;
+  outcome?: "killed";
+  detail?: string;
 }
 
 export interface AbortPrecondition {
   ifTurnSeq?: number;
   ifRevision?: number;
+  // Force Stop: skip the cooperative abort and kill the session's agent
+  // process at once (pi; opencode answers with its normal abort).
+  force?: boolean;
 }
