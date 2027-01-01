@@ -592,11 +592,11 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin) + the 2026-12-30 fail-verdict requeue (tsk-torrid-pulley-types)
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin) + the 2026-12-30 fail-verdict requeue (tsk-torrid-pulley-types) + the 2026-12-30 fresh-heartbeat reap guard and the typed claim_reaped answer
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictRequeue_|TestVerdictApprove_|TestVerdictRefusal_|TestReviewerEventWait_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictRequeue_|TestVerdictApprove_|TestVerdictRefusal_|TestReviewerEventWait_|TestPin_ReapFreshHeartbeat_|TestPin_ClaimReaped_)' ./pkg/board/
 
       - name: The #2535 pool-deadlock pins (TestNudgePoolDeadlockSuite — ladder-nudge, quiet-wake and rc1 busy-belt double-acquire over a 1–3 conn board pool)
         # test-audit S2: the born-red #2535 suite was path-gated to
