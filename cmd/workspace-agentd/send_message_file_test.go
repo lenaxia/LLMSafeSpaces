@@ -461,6 +461,12 @@ func (p *parityPiTransport) Events(ctx context.Context) (<-chan pi.EventRecord, 
 	return ch, nil
 }
 
+// EventsNoAttach mirrors Events (the parity fake spawns nothing — the
+// monitoring surface of the SessionClient contract).
+func (p *parityPiTransport) EventsNoAttach(ctx context.Context) (<-chan pi.EventRecord, error) {
+	return p.Events(ctx)
+}
+
 func TestMCPSendMessage_HarnessParity(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("target")

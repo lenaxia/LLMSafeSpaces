@@ -445,6 +445,14 @@ func (c *contractClient) Events(ctx context.Context) (<-chan EventRecord, error)
 	return sub.ch, nil
 }
 
+// EventsNoAttach is the scripted harness's monitoring open: the same
+// fan-out (the scripted harness spawns nothing — the attach is a
+// no-op on this surface), provided so the SessionClient contract's
+// monitoring open is implementable everywhere the interface is.
+func (c *contractClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	return c.Events(ctx)
+}
+
 // deliver simulates ONE run: append the user entry, broadcast the run's
 // event script, append the scripted assistant entry, answer started.
 func (c *contractClient) deliver(command map[string]any, name string) (json.RawMessage, error) {

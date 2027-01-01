@@ -121,6 +121,12 @@ func (c *queueModelClient) Events(ctx context.Context) (<-chan EventRecord, erro
 	return ch, nil
 }
 
+// EventsNoAttach mirrors Events (the queue model spawns nothing — the
+// monitoring surface of the SessionClient contract).
+func (c *queueModelClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	return c.Events(ctx)
+}
+
 func (c *queueModelClient) Call(ctx context.Context, command map[string]any) (json.RawMessage, error) {
 	name, _ := command["type"].(string)
 	m := c.m

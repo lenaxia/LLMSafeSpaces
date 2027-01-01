@@ -132,7 +132,28 @@ type SessionClient interface {
 	// missing a fast completion", rpc.md); implementations must
 	// support multiple simultaneous subscribers (fan-out) and close
 	// the channel when ctx ends.
+	//
+	// Events is the ATTACHING open: the bridge's events endpoint
+	// spawns/attaches the session's child BY DEFAULT ("attach so a
+	// session nobody prompted yet has a live child to prompt") — the
+	// prompted caller's contract (Send's subscribe-before-prompt
+	// settle gate wants the live child).
 	Events(ctx context.Context) (<-chan EventRecord, error)
+
+	// EventsNoAttach is the MONITORING open: the same subscription,
+	// opened with the bridge's `?attach=0` opt-out (#2165) — it never
+	// spawns or attaches a child. The monitoring consumer (the API's
+	// SSE machinery for session events, Adapter.Stream) needs only the
+	// aggregator's fan-out (the hub needs no child), so its open must
+	// stay childless: held event streams RECONNECT on their own
+	// cadence, and a default-attach on that reconnect is an inflow
+	// leak (tsk-early-podium-feels, the 2026-12-12 incident: ~14
+	// children/minute of re-attach inflow against a 5-minute TTL —
+	// ~70 children steady-state, the 16-cap fleet saturated by
+	// monitoring). Implementations must keep Events' fan-out and
+	// channel-close semantics byte-identically; the ONLY allowed
+	// difference is the absence of the attach.
+	EventsNoAttach(ctx context.Context) (<-chan EventRecord, error)
 }
 
 // errPiSessionGone marks a pi-side report that the session no longer
