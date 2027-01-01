@@ -2401,12 +2401,12 @@ who can put it there, and how to switch back.</p>
 <tbody>
 <tr>
 <td><strong>Heavy</strong> (self-hosted-eligible)</td>
-<td><code>${{ needs.runner.outputs.label }}</code></td>
+<td>the shared trusted expression (below)</td>
 <td>ci.yml <code>test</code>, <code>test-full</code>, <code>board-generation-suite</code>; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration</td>
 </tr>
 <tr>
 <td><strong>Pinned self-hosted</strong></td>
-<td>a literal self-hosted label, gated <code>if: needs.runner.outputs.trusted == 'true'</code></td>
+<td>a literal self-hosted label, gated <code>if:</code> on the shared trusted predicate</td>
 <td>ci-runner-canary (<code>llmsafespaces-ci</code>); <code>lenaxia-dind-runner</code> lanes (shared-folder-spike, US-70 pool, dind smoke)</td>
 </tr>
 <tr>
@@ -2421,23 +2421,34 @@ who can put it there, and how to switch back.</p>
 </tr>
 </tbody>
 </table>
-<p>Each workflow that has a heavy job calls the reusable runner-selection
-workflow as its <code>runner</code> job:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">jobs</span><span class="p">:</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">runner</span><span class="p">:</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./.github/workflows/ci-runner.yml</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">test</span><span class="p">:</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">needs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">runner</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">changes</span><span class="p p-Indicator">]</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ needs.runner.outputs.label }}</span>
+<p>There is no runner-selection job. Each heavy job decides its runner itself,
+in <code>runs-on</code>, with one shared expression:</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ (&lt;trusted&gt;) &amp;&amp; vars.CI_RUNNER || 'ubuntu-24.04' }}</span>
 </span></code></pre></div>
-<p><code>ci-runner.yml</code> runs one small GitHub-hosted job that runs
-<code>hack/ci-trusted-actor.sh</code> and returns two outputs:</p>
+<p>and each pinned self-hosted job gates on the same predicate:</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="w">    </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ &lt;trusted&gt; }}</span>
+</span></code></pre></div>
+<p><code>&lt;trusted&gt;</code> is the trust rule below, written as a GitHub expression with the
+allowlist inlined as <code>fromJSON('[...]')</code>. It is long, so nobody types it:
+<code>hack/ci-trusted-actor.sh</code> renders it from the allowlist and the workflows
+carry verbatim copies.</p>
 <ul>
-<li><code>label</code>: the repo variable <code>vars.CI_RUNNER</code> when the run is trusted and the
-  variable is set, and <code>ubuntu-24.04</code> (GitHub-hosted) in every other case;</li>
-<li><code>trusted</code>: <code>true</code> / <code>false</code>.</li>
+<li><code>hack/ci-trusted-actor.sh runs-on</code> / <code>if</code> prints the current expressions.</li>
+<li><code>hack/ci-trusted-actor.sh sync</code> rewrites every copy in <code>.github/workflows</code>
+  (the <code>runs-on:</code> lines that read <code>vars.CI_RUNNER</code>, and the <code>if:</code> lines that
+  test <code>github.triggering_actor</code>).</li>
+<li><code>hack/ci-trusted-actor.sh check</code> exits non-zero if any copy has drifted.</li>
 </ul>
-<p><code>vars.CI_RUNNER</code> is read in exactly one place, <code>ci-runner.yml</code>.</p>
+<p>The result is <code>vars.CI_RUNNER</code> when the run is trusted and the variable is set,
+and <code>ubuntu-24.04</code> (GitHub-hosted) in every other case. An unset or empty
+variable is falsy, so it falls through to the hosted label.
+<code>vars.CI_RUNNER</code> appears only inside copies of this expression.</p>
+<p><strong>Why no selector job.</strong> #2786 first did this in a reusable <code>ci-runner.yml</code>
+job (<code>runner / Select runner</code>) that every heavy job <code>needs:</code>. That job ran
+GitHub-hosted, once per workflow, so each PR still spent about six hosted
+jobs just choosing runners, against the account's cap of about 20
+concurrent hosted jobs. Every heavy job also waited behind the hosted backlog
+for it. Evaluating the rule in <code>runs-on</code> costs no job and no wait.</p>
 <h3 id="runner-image">Runner image<a class="headerlink" href="#runner-image" title="Permanent link">&para;</a></h3>
 <p>The <code>llmsafespaces-ci</code> runners use <code>ghcr.io/lenaxia/llmsafespaces-ci-runner</code>,
 built from <code>.github/ci-runner-image/Dockerfile</code> by <code>ci-runner-image.yml</code>
@@ -2453,7 +2464,8 @@ it in a step or add it to the Dockerfile <strong>and</strong> the toolset check 
 <code>ci-runner-canary.yml</code>, then move the digest pin in ops-prod.</p>
 <h2 id="trust-boundary">Trust boundary<a class="headerlink" href="#trust-boundary" title="Permanent link">&para;</a></h2>
 <p><strong>The trusted-actor allowlist</strong> lives in one place, the <code>TRUSTED_ACTORS</code> array in
-<code>hack/ci-trusted-actor.sh</code>:</p>
+<code>hack/ci-trusted-actor.sh</code>. To change it, edit the array, run
+<code>hack/ci-trusted-actor.sh sync</code>, and update the pin in the test. The list:</p>
 <ul>
 <li><code>lenaxia</code> (the owner)</li>
 <li><code>agentic-actor-coder[bot]</code> (the agentic-actor bot that authors PRs)</li>
@@ -2488,16 +2500,21 @@ it in a step or add it to the Dockerfile <strong>and</strong> the toolset check 
 </tr>
 </tbody>
 </table>
+<p>The trust boundary lives in each job's <code>runs-on</code> (and the pinned jobs' <code>if:</code>),
+so no other job's output can widen it. Logins compare case-insensitively, like
+all GitHub expression string comparisons. GitHub logins are case-insensitive
+too, so <code>Lenaxia</code> is the same account as <code>lenaxia</code>.</p>
 <p>An untrusted run is <strong>not skipped</strong>. Its heavy jobs run on GitHub-hosted
 <code>ubuntu-24.04</code>. The pinned self-hosted jobs are skipped instead, because they
 have no hosted equivalent.</p>
 <p><strong>Guarantees that <code>tests/ghaworkflows/self_hosted_runners_test.go</code> checks on
 every workflow:</strong></p>
 <ol>
-<li>Every job that can land on a self-hosted runner is either a heavy job that
-   takes <code>runs-on</code> from <code>needs.runner.outputs.label</code>, or a pinned job whose <code>if:</code>
-   leads with <code>needs.runner.outputs.trusted == 'true' &amp;&amp; …</code>. Both kinds must
-   list <code>runner</code> in <code>needs</code>. The set of heavy jobs is pinned exactly.</li>
+<li>Every job that can land on a self-hosted runner is either a heavy job whose
+   <code>runs-on</code> is exactly the shared expression, or a pinned job whose <code>if:</code> is
+   exactly the shared predicate, both as rendered by the script. The set of
+   heavy jobs is pinned exactly. No workflow has a selector job
+   (<code>ci-runner.yml</code> is gone) and nothing reads <code>needs.runner</code>.</li>
 <li>No self-hosted-eligible job is in a <code>pull_request_target</code> workflow.</li>
 <li>No publishing job can select a self-hosted runner. A job counts as
    publishing if any of these is true:</li>
@@ -2512,13 +2529,16 @@ every workflow:</strong></p>
    comment. First-party <code>./</code> refs are exempt. So is <code>lenaxia/ai-workflows@vX.Y.Z</code>:
    it is the owner's repo, and its propagation bot rewrites those refs to the
    new tag on every release.</li>
-<li>The allowlist and the script's decisions are pinned by a table of cases
-   (fork PRs, untrusted authors, pushers and re-runs, <code>pull_request_target</code>,
-   unset or malformed variable).</li>
+<li>The allowlist is pinned. The expression text the workflows carry is run
+   through a small GitHub-expression evaluator (<code>gha_expr_test.go</code>) against a
+   truth table: fork PRs, untrusted authors, pushers and re-runs, push to main,
+   <code>merge_group</code>, <code>schedule</code>, <code>pull_request_target</code>, and an unset or empty
+   variable. A mutation test checks that dropping any one clause of the
+   predicate turns at least one row red.</li>
 </ol>
 <p><strong>Limits of the in-repo guard.</strong> On <code>pull_request</code> events, GitHub runs the
-PR's own copy of the workflow files and the script. Someone who can get a run
-started could edit both. So the in-repo guard mainly stops an ordinary PR
+PR's own copy of the workflow files, including the expression. Someone who can
+get a run started could edit it. So the in-repo guard mainly stops an ordinary PR
 (one that changes code but not CI) from running on the self-hosted runners.
 The hard boundary is enforced outside the repo:</p>
 <ul>
@@ -2541,8 +2561,11 @@ The hard boundary is enforced outside the repo:</p>
   or set it to <code>ubuntu-24.04</code>. The next run is back on GitHub-hosted runners.
   No code change is needed. Runs already queued on the old label finish (or
   can be cancelled) on the runners they were given.</li>
-<li>A value that is not a single runner label (for example a JSON array) is
-  ignored, with a warning, and the job falls back to <code>ubuntu-24.04</code>.</li>
+<li>The variable is used verbatim as one label. A value that is not a real
+  runner label (for example a JSON array, which #2786's script used to reject)
+  does not widen trust, because untrusted runs never read it. But trusted jobs
+  then wait for a runner that does not exist until the variable is fixed or
+  deleted.</li>
 </ul>
 <h2 id="token-permissions">Token permissions<a class="headerlink" href="#token-permissions" title="Permanent link">&para;</a></h2>
 <p>Every workflow's top-level <code>permissions:</code> block is read-only (<code>contents: read</code>). Write grants are set on the job that needs them, such as:</p>
@@ -2578,7 +2601,7 @@ breaking any workflow.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 08:02:01 UTC"><span class="timeago" datetime="2027-01-01T08:02:01+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 08:02:01 UTC">2027-01-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 10:26:08 UTC"><span class="timeago" datetime="2027-01-01T10:26:08+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 10:26:08 UTC">2027-01-01</span>
   </span>
 
     
