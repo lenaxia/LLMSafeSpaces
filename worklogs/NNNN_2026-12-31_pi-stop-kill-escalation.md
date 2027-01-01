@@ -48,10 +48,13 @@ logged and counted.
    - `piStateAggregator.ApplyKilled` folds `agent_settled{aborted,killed}` and fans it out. The
      waiting Send returns, the pump folds the session idle, `/v1/pi/status` goes idle and the queue
      count resets.
-3. `pi_bridge.go`: the `/kill` route, and a dedupe guard (`drainedAwaitingRestore`). After a kill,
-   a held row's re-drive of a key the stop drained is answered as a deduped no-op until the stop's
-   re-queue lands. Without the guard, the fresh generation's empty ledger let both copies through:
-   a duplicate, seen 2 times in 8 `-race` runs before the fix.
+3. `pi_bridge.go`: the `/kill` route. After a kill, a held row's re-drive of a key the stop
+   drained must not reach the fresh child ahead of the stop's re-queue: the fresh generation's
+   empty ledger let both copies through (a duplicate, 2 times in 8 `-race` runs). This branch first
+   guarded it with a kill-only check (`drainedAwaitingRestore`). Main's #2775 then landed the general
+   guard (`drainedAwaitingRequeue`: any drained key, any generation, until the restore grace), which
+   covers the kill case, so the kill-only guard was dropped in the rebase (review round 5).
+   `pi_bridge_kill_dedupe_test.go` pins main's guard across a kill.
 4. ABI: `InterruptAction.force` and `InterruptResult.outcome` (`InterruptOutcome`:
    ABORTED/KILLED), field 2 beside #2771's `latched`. Both additions are additive; buf lint is clean and the Go and TS code
    was regenerated.
@@ -135,6 +138,19 @@ logged and counted.
     two banner tests now expect `{force: true}`, and a new test pins the killed banner.
 - Full frontend suite passes (119 files). Backend: handlers, server, pi, abi, sessionstate, and
   the stop suite 2x under `-race`.
+
+## Review round 5 (rebase over #2775)
+
+- Main's #2775 (tsk-savvy-leopard-supports) fixed the same drained-key race with a general guard,
+  `drainedAwaitingRequeue`, which any generation and any drain honor. This branch's kill-only guard
+  (`drainedAwaitingRestore`, `noteKilled`, `killedAt`) duplicated it and was dropped.
+  `pi_bridge_kill_dedupe_test.go` now asserts against main's guard. The drain-without-kill case is
+  main's own pin (HeldDrainRePromptsInANewGeneration), so it was removed here.
+- The r3 idle-check change (aggregator busy verdict, no child RPC) stays: it keeps the re-queue
+  back to back with the drain.
+- Verified: the stop/abort/dedupe/queued-window suite passes 2x under `-race`;
+  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`, the stop kill pin and the force-stop pin pass
+  6 of 6; the pi, sessionstate and handlers packages pass.
 
 ## Residual
 

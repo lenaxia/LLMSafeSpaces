@@ -4,7 +4,7 @@
 package main
 
 // pi_bridge_kill_dedupe_test.go — tsk-ember-pelican-supports: the
-// bridge's dedupe guard across a stop's kill (drainedAwaitingRestore).
+// bridge's dedupe guard across a stop's kill (drainedAwaitingRequeue).
 //
 // A stop drains pi's queue (clear_queue), then kills the child. The
 // fresh child is a new generation with an empty dedupe ledger, so a
@@ -103,12 +103,12 @@ func TestPiBridgeKillDedupe_ReDriveBeforeRequeueIsNoop(t *testing.T) {
 	require.True(t, deduped(r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
 		"a re-drive of the drained key inside the grace is the deduped no-op")
 	require.Equal(t, 1, r.h.count("prompt"), "the re-drive never reached the fresh child")
-	require.True(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_s"), "the guard holds until the re-queue lands")
+	require.True(t, r.b.drainedAwaitingRequeue("qhold", "msg_ob_s"), "the guard holds until the re-queue lands")
 
 	env := r.post(`{"type":"follow_up","message":"status"}`)
 	require.False(t, deduped(env), "the stop's keyless re-queue is forwarded")
 	require.Equal(t, 1, r.h.count("follow_up"))
-	require.False(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_s"), "the re-queue clears the guard")
+	require.False(t, r.b.drainedAwaitingRequeue("qhold", "msg_ob_s"), "the re-queue clears the guard")
 
 	require.True(t, deduped(r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
 		"after the re-queue the fresh generation's ledger dedupes the re-drive")
@@ -122,7 +122,7 @@ func TestPiBridgeKillDedupe_UndrainedKeyIsForwarded(t *testing.T) {
 	r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
 	r.post(`{"type":"clear_queue"}`)
 	r.kill()
-	require.False(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_new"))
+	require.False(t, r.b.drainedAwaitingRequeue("qhold", "msg_ob_new"))
 	require.False(t, deduped(r.post(`{"type":"prompt","message":"fresh","dedupeKey":"msg_ob_new"}`)),
 		"a key the stop never drained reaches the fresh child")
 	require.Equal(t, 2, r.h.count("prompt"))
@@ -140,29 +140,9 @@ func TestPiBridgeKillDedupe_AfterGraceIsForwarded(t *testing.T) {
 	r.post(`{"type":"clear_queue"}`)
 	r.kill()
 	time.Sleep(2 * bridgeDrainedRestoreGrace)
-	require.False(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_s"))
+	// Past the grace the re-drive claims the drained key
+	// (claimDrainedForReprompt) ahead of the guard.
 	require.False(t, deduped(r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)),
 		"past the grace the re-drive re-prompts the fresh child")
 	require.Equal(t, 2, r.h.count("prompt"))
-}
-
-// False-positive direction 3: a drain with no kill (the pause-mode
-// hold) is not guarded — a new generation re-prompts it
-// (TestPiBridgeDedupe_HeldDrainRePromptsInANewGeneration's contract).
-func TestPiBridgeKillDedupe_DrainWithoutKillNotGuarded(t *testing.T) {
-	r := newKillDedupeRig(t)
-	r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
-	r.post(`{"type":"clear_queue"}`)
-	require.False(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_s"), "no kill: no guard")
-}
-
-// A key drained AFTER the kill (a later stop's drain in the fresh
-// generation) is not covered by the earlier kill's guard.
-func TestPiBridgeKillDedupe_DrainAfterKillNotGuardedByIt(t *testing.T) {
-	r := newKillDedupeRig(t)
-	r.kill()
-	time.Sleep(5 * time.Millisecond)
-	r.post(`{"type":"prompt","message":"status","dedupeKey":"msg_ob_s"}`)
-	r.post(`{"type":"clear_queue"}`)
-	require.False(t, r.b.drainedAwaitingRestore("qhold", "msg_ob_s"))
 }
