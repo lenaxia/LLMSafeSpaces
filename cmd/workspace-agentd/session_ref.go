@@ -539,9 +539,10 @@ func emitSessionID(ctx context.Context, canonical string) string {
 // Emission-time registration is BOUNDED (the never-wedge rule: a slow
 // platform must never stall a tool result):
 //   - each attempt has emitRegisterAttemptTimeout;
-//   - one output (a tools/call result, a notifier body) pays at most
-//     emitRegisterPerOutput synchronous attempts (withEmitBudget) — the
-//     rest omit and queue for the warm worker;
+//   - one tools/call result pays at most emitRegisterPerOutput
+//     synchronous attempts (withEmitBudget) — the rest omit and queue
+//     for the warm worker; budget-less emitters (the notifier) are
+//     bounded by the attempt timeout, the per-id TTL and the suspension;
 //   - an attempt that times out suspends emission-time registration
 //     globally for emitRegisterSuspend.
 const (
