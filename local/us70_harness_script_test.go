@@ -2118,9 +2118,9 @@ func TestUS70GvisorResolveTag_HappyAndFailClosed(t *testing.T) {
 		redirect string
 		want     string // expected stdout tag, "" = must fail
 	}{
-		{"happy", "https://github.com/google/gvisor/releases/tag/release-20260907.0", "release-20260907.0"},
+		{"happy", "https://github.com/gvisor/gvisor/releases/tag/release-20260907.0", "release-20260907.0"},
 		{"followed-redirect (empty)", "", ""},
-		{"non-release shape", "https://github.com/google/gvisor/releases/tag/v1.2.3", ""},
+		{"non-release shape", "https://github.com/gvisor/gvisor/releases/tag/v1.2.3", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2222,7 +2222,7 @@ for a in "$@"; do
 done
 printf x >> FAILS
 if [ "$(wc -c < FAILS)" -gt 2 ]; then
-  printf 'https://github.com/google/gvisor/releases/tag/release-20260907.0
+  printf 'https://github.com/gvisor/gvisor/releases/tag/release-20260907.0
 '
   exit 0
 fi
@@ -2321,5 +2321,29 @@ func TestUS70GvisorBundle_InstallsSidecarTree(t *testing.T) {
 	// provisioning, not hours later in sandbox creation.
 	if !strings.Contains(src, "test -x /usr/local/bin/gvisor-bin/gvisor_sentry") {
 		t.Fatal("provisioning must verify the sentry exists and is executable after install (the pool 35169738298 silent-wedge class)")
+	}
+}
+
+// The release alias must be queried on the CANONICAL repo. google/gvisor
+// now answers with a repo-rename redirect first, so resolve_tag (which
+// reads the first hop only, no -L) got the rename target instead of the
+// tag and every runsc provisioning failed closed (2027-01-01, the
+// workspace-gvisor spike's first run).
+func TestUS70GvisorCanonicalRepo(t *testing.T) {
+	src, err := os.ReadFile(us70GvisorScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	for _, want := range []string{
+		"https://github.com/gvisor/gvisor/releases/latest",
+		"BASE=https://github.com/gvisor/gvisor/releases/download/$TAG",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%s must use the canonical repo: missing %q", us70GvisorScript, want)
+		}
+	}
+	if strings.Contains(s, "github.com/google/gvisor/releases") {
+		t.Errorf("%s still queries github.com/google/gvisor (renamed upstream; first redirect is not the tag)", us70GvisorScript)
 	}
 }

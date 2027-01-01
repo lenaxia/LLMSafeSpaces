@@ -37,13 +37,16 @@ gvisor_install_on_node() { # node
       apt-get install -y -qq curl ca-certificates zstd >/dev/null
       CURL="curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 3"
       resolve_tag() {
+        # Canonical repo is gvisor/gvisor: google/gvisor now answers with
+        # a repo-rename redirect FIRST, so its first hop is not the tag
+        # (2027-01-01: "could not resolve latest release tag").
         # No -L here: the tag rides the FIRST redirect — following it
         # lands on the release page and %{redirect_url} comes back
         # empty. Retried: releases/latest is itself a moving alias (the
         # flip window this whole block defends against).
         local i url tag=""
         for i in 1 2 3; do
-          url=$(curl -fsS --connect-timeout 15 --max-time 60 -o /dev/null -w "%{redirect_url}" https://github.com/google/gvisor/releases/latest) && break
+          url=$(curl -fsS --connect-timeout 15 --max-time 60 -o /dev/null -w "%{redirect_url}" https://github.com/gvisor/gvisor/releases/latest) && break
           echo "tag resolve: attempt $i failed — retrying in 10s" >&2
           sleep 10
         done
@@ -67,7 +70,7 @@ gvisor_install_on_node() { # node
         [ "$EXPECTED" = "$ACTUAL" ] || { echo "gvisor bundle sha512 mismatch"; return 1; }
       }
       TAG=$(resolve_tag) || exit 1
-      BASE=https://github.com/google/gvisor/releases/download/$TAG
+      BASE=https://github.com/gvisor/gvisor/releases/download/$TAG
       BUNDLE=gvisor-x86_64.tar.zstd
       # Release flips briefly 404 the moving alias and plain curl
       # --retry does not cover 404 — retry the whole fetch with backoff

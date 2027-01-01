@@ -79,7 +79,7 @@ jobs:
           {
             echo "## gVisor × Cilium KPR network path"
             echo '```'
-            cat /tmp/spike/cilium-*.txt /tmp/spike/netpath-*.txt 2>/dev/null
+            cat /tmp/spike/cilium-*.txt /tmp/spike/netpath-*.txt 2>/dev/null || echo "(no results)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
