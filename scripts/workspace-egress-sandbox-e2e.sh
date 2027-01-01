@@ -140,7 +140,9 @@ metadata: {name: imds, namespace: kube-system}
 spec:
   hostNetwork: true
   nodeName: ${WORKER}
-  containers: [{name: s, image: ${AGNHOST}, args: [netexec, --http-port=80]}]
+  # hostNetwork listeners share the node's ports: each gets its own UDP
+  # port (netexec defaults to 8081 — two on one node crashloop).
+  containers: [{name: s, image: ${AGNHOST}, args: [netexec, --http-port=80, --udp-port=18081]}]
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -152,7 +154,7 @@ spec:
     spec:
       hostNetwork: true
       tolerations: [{operator: Exists}]
-      containers: [{name: s, image: ${AGNHOST}, args: [netexec, --http-port=18080]}]
+      containers: [{name: s, image: ${AGNHOST}, args: [netexec, --http-port=18080, --udp-port=18082]}]
 ---
 # The fake platform API (the labels the chart's policies select on).
 apiVersion: v1
