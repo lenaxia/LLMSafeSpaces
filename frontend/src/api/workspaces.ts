@@ -197,7 +197,7 @@ export const workspacesApi = {
   // Design 0081 §3A: a stop may carry the view of the turn it targets;
   // the server refuses a stale one with 409 {code:"stale_turn"} instead
   // of stopping whatever turn is in flight now. No precondition = the
-  // explicit unconditional "Force Stop".
+  // unconditional stop; {force: true} is the explicit "Force Stop".
   abortSession: (workspaceId: string, sessionId: string, precondition?: AbortPrecondition) =>
     api.post<AbortResult | undefined>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
   // #1601: report-before-free first — dryRun=true mutates nothing.
@@ -215,14 +215,22 @@ export const workspacesApi = {
     api.put<{ model: string; applied: boolean }>(`/workspaces/${workspaceId}/model`, { model }),
 };
 
-// AbortResult is the 202 body: latched means the stop raced a turn
-// admission and that turn is aborted as soon as it goes live (nothing
-// was stopped yet). An executed stop is a 204 (undefined).
+// AbortResult is the stop's answer body. 202 {latched}: the stop raced a
+// turn admission and that turn is aborted as soon as it goes live
+// (nothing was stopped yet). 200 {outcome:"killed", detail}: the agent
+// process did not stop in time (or Force stop) and was killed and
+// restarted; history is kept (tsk-ember-pelican-supports). An executed
+// abort is a 204 (undefined).
 export interface AbortResult {
   latched?: boolean;
+  outcome?: "killed";
+  detail?: string;
 }
 
 export interface AbortPrecondition {
   ifTurnSeq?: number;
   ifRevision?: number;
+  // Force Stop: skip the cooperative abort and kill the session's agent
+  // process at once (pi; opencode answers with its normal abort).
+  force?: boolean;
 }

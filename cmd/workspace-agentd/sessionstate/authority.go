@@ -443,6 +443,9 @@ type Authority struct {
 	// stopLatchAbortFails counts latched aborts that failed every attempt
 	// (a.mu-guarded, Metrics-exposed).
 	stopLatchAbortFails int64
+	// stopOutcomes counts every stop by outcome (stop_outcome.go;
+	// a.mu-guarded, StopOutcomes-exposed).
+	stopOutcomes map[string]int64
 
 	droppedEvents     int64
 	parserFailures    int64

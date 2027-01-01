@@ -20,6 +20,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
+	abi "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -747,11 +748,11 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		}
 	}
 	var err error
-	latched := false
+	var ir *abi.InterruptResult
 	abortLog := "AbortSession: adapter abort failed"
 	if h.agentdTerminus.Load() {
 		abortLog = "AbortSession: Act abort failed"
-		latched, err = h.actAbort(c.Request.Context(), wid, sid, pre)
+		ir, err = h.actAbort(c.Request.Context(), wid, sid, pre)
 	} else {
 		// The legacy adapter path cannot check a precondition; it keeps
 		// the unconditional stop (flag-off rollback posture only).
@@ -770,11 +771,19 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		return
 	}
 	h.recordActivityIfTracked(wid)
-	if latched {
+	if ir.GetLatched() {
 		// The stop is accepted but nothing was aborted yet: the turn being
 		// admitted is aborted as it goes live. The client says so instead
 		// of reading this as "stopped" (tsk-basic-abbey-rambles).
 		c.JSON(http.StatusAccepted, gin.H{"latched": true})
+		return
+	}
+	if ir.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED {
+		// tsk-ember-pelican-supports: the agent process did not complete
+		// the abort in time (or the stop was forced) and was killed. The
+		// turn is stopped; the response says how.
+		_, detail := stopOutcomeReport(ir, pre.Force)
+		c.JSON(http.StatusOK, gin.H{"outcome": stopOutcomeKilled, "detail": detail})
 		return
 	}
 	c.Status(http.StatusNoContent)
