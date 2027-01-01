@@ -60,7 +60,7 @@ import (
 var (
 	pausedLapseReleases = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "board_paused_lapse_releases_total",
-		Help: "Paused rows whose lease lapsed, released WITHOUT a strike (reason paused_lapse): re-queued with the implementer kept, no session archived (tsk-fuzzy-rodeo-pricks).",
+		Help: "Paused rows released WITHOUT a strike by any reclaim arm (the paused lease lapse — reason paused_lapse — plus the persona lapse, the phantom reap and the chain reconcile on a paused row, which keep their own reason with paused=true) (tsk-fuzzy-rodeo-pricks).",
 	})
 	strikesForgiven = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "board_strikes_forgiven_total",

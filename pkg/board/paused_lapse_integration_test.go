@@ -318,6 +318,28 @@ func (s *BoardSuite) TestPausedLapse_PhantomReapNoStrikeNoCooldown() {
 	s.Require().NoError(err)
 	s.Equal(board.StageBacklog, s.rawTask(c.TaskID).Stage)
 	s.requirePausedReleaseNoStrike(c.TaskID, "phantom reap + RC1")
+
+	// Review r2: the phantom arm carries the implementer too.
+	original := c.Assignee
+	s.Require().NotEmpty(original)
+	requeued, _, imp := s.requeueCols(c.TaskID)
+	s.True(requeued)
+	s.Require().NotNil(imp, "BORN-RED: the phantom arm's paused branch carries the assignee into implementer_session")
+	s.Equal(original, *imp)
+
+	// The workspace returns and the supervisor re-registers the session:
+	// resume re-dispatches the SAME implementer, no fresh spawn.
+	s.registerSession(ws, "sess-"+c.Task.ShortID)
+	r := s.newRequeueRig(s.cfg)
+	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "")
+	s.Require().NoError(err)
+	c2 := r.claimNext(s, ws)
+	s.Require().Equal(c.TaskID, c2.TaskID)
+	s.Equal(original, c2.Assignee, "resume keeps the implementer across the phantom-reap path")
+	s.Empty(r.spawner.claims, "no fresh spawn while the implementer lives")
+	s.Require().Len(r.redispatch.to, 1)
+	s.Equal(original, r.redispatch.to[0])
+	s.Contains(r.redispatch.texts[0], "BOARD RESUME RE-DISPATCH")
 }
 
 // The stale-lease chain reconcile (the session resolves but shows no live
