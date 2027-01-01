@@ -1,0 +1,83 @@
+# Builds the self-hosted runner image (.github/ci-runner-image/Dockerfile)
+# for the llmsafespaces-ci ARC scale set (docs/ci/self-hosted-runners.md).
+#
+# Publishing stays GitHub-hosted. amd64 only: the ci-runners NodePool is
+# amd64. The pushed digest is pinned by hand in llmsafespaces-ops-prod
+# ci-cluster/apps/arc-runners/helm-release.yaml; a new build changes
+# nothing in the cluster until that pin moves.
+name: CI runner image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/ci-runner-image/**"
+      - ".github/workflows/ci-runner-image.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-runner-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/lenaxia/llmsafespaces-ci-runner
+
+jobs:
+  build:
+    name: Build and push (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: tags
+        run: |
+          runner=$(sed -n 's/^FROM ghcr\.io\/actions\/actions-runner:\([0-9.]*\)@.*/\1/p' .github/ci-runner-image/Dockerfile)
+          [ -n "$runner" ] || { echo "::error::could not read the actions-runner version from the Dockerfile"; exit 1; }
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${runner}-${GITHUB_SHA::12}"
+            echo "${IMAGE}:sha-${GITHUB_SHA}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .github/ci-runner-image
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.description=Self-hosted runner image for the llmsafespaces-ci ARC scale set
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=ci-runner-image
+          cache-to: type=gha,scope=ci-runner-image,mode=max
+
+      - name: Digest to pin in ops-prod
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          echo "### ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pin this in llmsafespaces-ops-prod ci-cluster/apps/arc-runners/helm-release.yaml (runner and init-dind-externals)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::${IMAGE}@${DIGEST}"

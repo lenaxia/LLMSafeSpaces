@@ -21,6 +21,7 @@ import (
 type shortIDSeamIndex struct {
 	mu         sync.Mutex
 	registered []string
+	births     []string
 	minted     map[string]string
 	counts     map[string]int
 }
@@ -33,7 +34,9 @@ func newShortIDSeamIndex() *shortIDSeamIndex {
 	return &shortIDSeamIndex{minted: map[string]string{}, counts: map[string]int{}}
 }
 
-func (s *shortIDSeamIndex) Register(_ context.Context, _, sessionID, _ string) string {
+// Observe models the registry's update-only phrase read over rows that
+// exist (the backfill fixture's rows): the phrase, filling a NULL one.
+func (s *shortIDSeamIndex) Observe(_ context.Context, _, sessionID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.registered = append(s.registered, sessionID)
@@ -46,6 +49,18 @@ func (s *shortIDSeamIndex) Register(_ context.Context, _, sessionID, _ string) s
 	}
 	s.minted[sessionID] = id
 	return id
+}
+
+// Create / Reap: the ID1 registry seams. Create is recorded separately
+// (births), so a pin can assert an observation path never births.
+func (s *shortIDSeamIndex) Create(ctx context.Context, workspaceID, sessionID string, _ types.SessionBirth) (string, error) {
+	s.mu.Lock()
+	s.births = append(s.births, sessionID)
+	s.mu.Unlock()
+	return s.Observe(ctx, workspaceID, sessionID), nil
+}
+func (s *shortIDSeamIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return s.DeleteSession(ctx, workspaceID, sessionID)
 }
 
 // ResolveShortID: the #1817 piece-3 read-only seam — returns a minted id
@@ -115,11 +130,10 @@ func TestBackfillShortIDs_MintsNullRowsWithinBudget(t *testing.T) {
 	assert.NotContains(t, calls, rows[0].ID, "already-short-id'd rows are skipped")
 }
 
-// TestRebuildMessageCounts_RegistersFirst is the §6 per-path wiring
-// pin for the MESSAGE-COUNT upsert shape: a drifted count routes
-// through the registration seam before the write (review r1 finding 1
-// / missing test 3).
-func TestRebuildMessageCounts_RegistersFirst(t *testing.T) {
+// TestRebuildMessageCounts_IsUpdateOnly is the ID1 pin for the
+// MESSAGE-COUNT shape: a drifted count is an update-only observation —
+// it neither births (Create) nor registers (Observe) before the write.
+func TestRebuildMessageCounts_IsUpdateOnly(t *testing.T) {
 	h := newProxyHandlerForAdapterTest(t)
 	si := newShortIDSeamIndex()
 	h.sessionIndex = si
@@ -132,8 +146,7 @@ func TestRebuildMessageCounts_RegistersFirst(t *testing.T) {
 	rows := []types.SessionListItem{{ID: "ses_cnt_1", InternalID: "ses_cnt_1", MessageCount: 1}}
 	h.rebuildMessageCounts(context.Background(), "ws-1", rows, map[string]bool{"ses_cnt_1": true})
 
-	calls := si.registerCalls()
-	require.NotEmpty(t, calls, "message-count rebuilds must route through the registration seam")
-	assert.Equal(t, "ses_cnt_1", calls[0])
+	assert.Empty(t, si.registerCalls(), "the count rebuild needs no identity read")
+	assert.Empty(t, si.births, "the count rebuild never births a row")
 	assert.Equal(t, 7, si.counts["ses_cnt_1"], "the count rebuild itself still ran")
 }
