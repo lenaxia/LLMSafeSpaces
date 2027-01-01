@@ -463,10 +463,21 @@ func newContractFixture(t *testing.T) *gin.Engine {
 	auth.On("GetUserID", mock.Anything).Return("")
 
 	svc := &contractMockServices{auth: auth, met: met}
+	// proxyHandler also has a conditional wiring guard (sessions,
+	// events, message, prompt, abort routes). Pass a zero-value stub
+	// for the same route-presence reason.
+	proxyStub := &handlers.ProxyHandler{}
+	return NewRouter(svc, log, proxyStub, contractRouterConfig())
+}
+
+// contractRouterConfig is the every-handler-wired RouterConfig shared by
+// the contract fixture and the authz matrix (authz_matrix_test.go), so
+// both see the same production route table.
+func contractRouterConfig() RouterConfig {
 	// Provide non-nil handler stubs so the conditional-registration
 	// guards in NewRouter wire every route. We never invoke the
 	// handlers; the test asserts route presence only.
-	cfg := RouterConfig{
+	return RouterConfig{
 		Debug:               false,
 		SettingsHandler:     &handlers.SettingsHandler{},
 		SecretsHandler:      &handlers.SecretsHandler{},
@@ -532,9 +543,4 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		WebhookReceiverHandler:      &handlers.WebhookReceiverHandler{},
 		BoardHandler:                &handlers.BoardHandler{},
 	}
-	// proxyHandler also has a conditional wiring guard (sessions,
-	// events, message, prompt, abort routes). Pass a zero-value stub
-	// for the same route-presence reason.
-	proxyStub := &handlers.ProxyHandler{}
-	return NewRouter(svc, log, proxyStub, cfg)
 }
