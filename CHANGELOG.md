@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **CI: merge-queue runs stay GitHub-hosted; the post-merge push to main is trusted.** The repo is public and takes fork PRs, so a merge group can carry an approved fork PR, and a `merge_group` event names no PR author that `runs-on` could check. `merge_group` is now never trusted, whatever the actor. `github-merge-queue[bot]`, the actor of the push to main after a queued merge, joins `TRUSTED_ACTORS`. The trust table and mutation tests pin both.
+
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
 
 - **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.

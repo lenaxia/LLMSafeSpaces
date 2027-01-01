@@ -626,8 +626,15 @@ func trustTable() []trustCase {
 		row("trusted author, untrusted pusher, re-run by owner", with(pr("lenaxia", "collab", testRepo), func(r *trustRun) { r.triggering = "lenaxia" }), false, hosted),
 		row("dispatch by owner", ev("workflow_dispatch", "lenaxia"), true, testRunner),
 		row("dispatch by collaborator", ev("workflow_dispatch", "collab"), false, hosted),
-		row("merge queue", ev("merge_group", "github-actions[bot]"), true, testRunner),
+		// merge_group is never trusted: the repo is public and takes fork
+		// PRs, a merge group can carry an approved fork PR, and the event
+		// names no PR author runs-on could check. Every actor gets hosted.
+		row("merge queue (queue bot)", ev("merge_group", "github-merge-queue[bot]"), false, hosted),
+		row("merge queue, owner as actor", ev("merge_group", "lenaxia"), false, hosted),
+		row("merge queue, trusted bot as actor", ev("merge_group", "github-actions[bot]"), false, hosted),
 		row("merge queue, untrusted actor", ev("merge_group", "collab"), false, hosted),
+		// The push to main that follows a queued merge runs main's code.
+		row("push to main after a queued merge", ev("push", "github-merge-queue[bot]"), true, testRunner),
 		row("schedule", ev("schedule", "whoever"), true, testRunner),
 		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, hosted),
 		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, hosted),
@@ -677,6 +684,9 @@ func TestSelfHosted_TruthTableCatchesMutations(t *testing.T) {
 		{"drop same-repo check", "github.event.pull_request.head.repo.full_name == github.repository && ", ""},
 		{"drop PR-author check", "&& contains(fromJSON('" + trustedActorsJSON(t) + "'), github.event.pull_request.user.login)", ""},
 		{"drop actor check", "contains(fromJSON('" + trustedActorsJSON(t) + "'), github.actor) && ", ""},
+		{"trust merge_group again", "github.event_name == 'push' || ", "github.event_name == 'push' || github.event_name == 'merge_group' || "},
+		{"trust merge_group unconditionally", "github.event_name == 'schedule' || ", "github.event_name == 'schedule' || github.event_name == 'merge_group' || "},
+		{"drop the merge-queue bot", `,"github-merge-queue[bot]"`, ""},
 		{"drop triggering-actor check", "(!github.triggering_actor || contains(fromJSON('" + trustedActorsJSON(t) + "'), github.triggering_actor)) && ", ""},
 		{"trust every event", "github.event_name == 'pull_request' && ", "true || "},
 		{"drop schedule", "github.event_name == 'schedule' || ", ""},
@@ -722,7 +732,7 @@ func TestSelfHosted_SharedExpressionShape(t *testing.T) {
 	}
 }
 
-var pinnedTrustedActors = []string{"lenaxia", "agentic-actor-coder[bot]", "ai-workflows-propagation[bot]", "renovate[bot]", "github-actions[bot]"}
+var pinnedTrustedActors = []string{"lenaxia", "agentic-actor-coder[bot]", "ai-workflows-propagation[bot]", "renovate[bot]", "github-actions[bot]", "github-merge-queue[bot]"}
 
 // TestSelfHosted_TrustedActorAllowlistPinned: the allowlist is a trust
 // decision — changing it is a deliberate, reviewed edit of both the script
