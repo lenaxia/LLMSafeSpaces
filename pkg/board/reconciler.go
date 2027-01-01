@@ -1420,6 +1420,20 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			applied++
 			continue
 		}
+		if p.reclaimReason[v.id] == ReclaimReasonPausedLapse {
+			// tsk-fuzzy-rodeo-pricks: a paused row's lapse is the
+			// operator's park, never an attempt failure (paused_lapse.go).
+			evt, ev, ok, perr := s.applyPausedLapseTx(ctx, tx, sys, v)
+			if perr != nil {
+				return 0, perr
+			}
+			if ok {
+				pending = append(pending, evt)
+				leaseOut = append(leaseOut, ev)
+				applied++
+			}
+			continue
+		}
 		// #1813 failed-state overlay: the lease lapse IS the attempt
 		// failure — mark it, count it CONSECUTIVELY, and park the row
 		// behind doubling backoff (auto-return-to-ready via the
@@ -2194,16 +2208,25 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			_ = tx.Rollback(ctx)
 			return out, aerr
 		}
+		// tsk-fuzzy-rodeo-pricks: a PAUSED reviewer's lapse is the park,
+		// not a failure — no strike, no backoff, no depose (the HALT
+		// already stopped it; paused_lapse.go).
+		paused, perr := pausedEffectiveByIDTx(ctx, tx, v.id)
+		if perr != nil {
+			_ = tx.Rollback(ctx)
+			return out, perr
+		}
+		noStrike := answered || paused
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$3")+`,
 				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
-				`+failureEpisodeCooldownSQL("$2")+`
+				`+pausedFailureEpisodeCooldownSQL("$4", "$2")+`
 			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()
 			RETURNING failure_count`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike, paused).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -2211,11 +2234,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			}
 			return out, err
 		}
+		reason := pausedReclaimReason(answered, paused, ReclaimReasonPersonaLapse)
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": StageInReview, "persona": persona.Label(),
-				"reason": reclaimReasonFor(answered, ReclaimReasonPersonaLapse), "verdict_answered": answered,
-				"failure_count": failuresAfter, "last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
+				"reason": reason, "verdict_answered": answered, "paused": paused,
+				"failure_count": failuresAfter, "last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, err
@@ -2229,8 +2253,9 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		pending = append(pending, wevts...)
 		// S8: the persona lapse is the in_review twin of RC1's reclaim —
 		// the deposed reviewer session is aborted post-commit, its
-		// deposal audit-logged beside the lapse.
-		d, aevt, ok, derr := s.deposeTx(ctx, tx, v.project, v.id, v.episode, v.assignee,
+		// deposal audit-logged beside the lapse. A PAUSED reviewer is
+		// not deposed: the HALT already stopped it (paused_lapse.go).
+		d, aevt, ok, derr := s.deposeUnlessPausedTx(ctx, tx, paused, v.project, v.id, v.episode, v.assignee,
 			"reconciler:reclaim:"+v.id+":"+v.episode)
 		if derr != nil {
 			_ = tx.Rollback(ctx)
@@ -2248,11 +2273,9 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// incident's finding was that this transition left no event.
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: reclaimReasonFor(answered, ReclaimReasonPersonaLapse), FailureCount: failuresAfter,
+			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
-		if answered {
-			verdictAnsweredReleases.Inc()
-		}
+		countNoStrikeRelease(answered, paused)
 		if ok {
 			s.abortDeposed(ctx, d)
 		}

@@ -100,8 +100,8 @@ func (s *BoardSuite) TestPin_2100R3_PausedRowLapsesNotRenews() {
 	var failureCount int
 	s.Require().NoError(s.pool.QueryRow(context.Background(),
 		`SELECT failure_count FROM tasks WHERE id=$1`, taskID).Scan(&failureCount))
-	s.Equal(1, failureCount,
-		"the lapse IS lapse accounting (the lease clock runs during a pause): #1813's attempt count, never a freeze")
+	s.Equal(0, failureCount,
+		"the lease clock runs during a pause (LAPSE, not freeze), but the paused lapse is a NON-STRIKE release: parking a story never costs it an attempt failure (tsk-fuzzy-rodeo-pricks, paused_lapse.go)")
 
 	events, _ := rec.snapshot()
 	s.Require().Len(events, 1, "the lapse projects one reclaim decision")

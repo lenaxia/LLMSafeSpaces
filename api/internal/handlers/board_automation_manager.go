@@ -545,14 +545,18 @@ func (h *PodAutomationHandler) BoardUpdateTask(c *gin.Context) {
 		Model              *string                     `json:"model,omitempty"`
 		AcceptanceCriteria []board.AcceptanceCriterion `json:"acceptanceCriteria"`
 		SetCriteriaMet     *board.CriteriaCheck        `json:"setCriteriaMet"`
-		RequestID          string                      `json:"requestId"`
+		// ForgiveStrike (tsk-fuzzy-rodeo-pricks): forgive ONE recorded
+		// strike — rides alone, reason required, audited forgive_strike.
+		ForgiveStrike *board.StrikeForgiveness `json:"forgiveStrike,omitempty"`
+		RequestID     string                   `json:"requestId"`
 	}
 	if !bindBoardBody(c, raw, &req) {
 		return
 	}
 	t, err := h.boardMgr.UpdateTask(c.Request.Context(), h.managerActor(owner, ws, session), "", c.Param("id"),
 		board.TaskInput{Title: req.Title, Description: req.Description, Tags: req.Tags, Model: req.Model,
-			AcceptanceCriteria: req.AcceptanceCriteria, SetCriteriaMet: req.SetCriteriaMet}, req.RequestID)
+			AcceptanceCriteria: req.AcceptanceCriteria, SetCriteriaMet: req.SetCriteriaMet,
+			ForgiveStrike: req.ForgiveStrike}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)
 		return

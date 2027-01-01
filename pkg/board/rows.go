@@ -357,14 +357,18 @@ type Event struct {
 
 // Claim is the outcome of a successful (or escalated) claim.
 type Claim struct {
-	TaskID         string    `json:"task_id"`
-	ShortID        string    `json:"short_id"`
-	ProjectID      string    `json:"project_id"`
-	EpicID         string    `json:"epic_id"`
-	WorkspaceID    string    `json:"workspace_id"`          // the project's target — the spawn's destination (R9)
-	ClaimToken     string    `json:"claim_token,omitempty"` // empty on escalation (grant withheld)
-	Assignee       string    `json:"assignee,omitempty"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at,omitempty"` // zero on escalation
+	// resumeAfterPause: the affinity claim resumes an implementer whose
+	// claim lapsed while the story was paused (paused_lapse.go) — the
+	// re-dispatch turn says "resumed", not "failed review".
+	resumeAfterPause bool
+	TaskID           string    `json:"task_id"`
+	ShortID          string    `json:"short_id"`
+	ProjectID        string    `json:"project_id"`
+	EpicID           string    `json:"epic_id"`
+	WorkspaceID      string    `json:"workspace_id"`          // the project's target — the spawn's destination (R9)
+	ClaimToken       string    `json:"claim_token,omitempty"` // empty on escalation (grant withheld)
+	Assignee         string    `json:"assignee,omitempty"`
+	LeaseExpiresAt   time.Time `json:"lease_expires_at,omitempty"` // zero on escalation
 	// Escalated is true when the grant was withheld: the task's
 	// pre-increment attempts >= N and it was staged to pending_input
 	// (origin escalated) instead. The caller claims the next candidate.

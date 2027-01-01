@@ -1093,13 +1093,15 @@ very next sweep — the same episode counted TWICE (the live 6-vs-3 shape:
 plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` and
 `board_death.go`'s `(true, nil)`, the phrase-form refs never looked up).
 
-**What it proves** (TLC-complete, 26,068 generated / **4,704 distinct** — 4,156 at the
-2026-12-29 review-stage extension, 1,624 / 304 before it):
+**What it proves** (TLC-complete, 305,092 generated / **43,172 distinct** — 4,704 before the
+2027-01-01 paused-row extension, 4,156 at the 2026-12-29 review-stage extension, 1,624 / 304 before it):
 
 | Property | The production discipline it pins |
 |---|---|
 | `AccountingSanity` | `failure_count <= attempts + verdictMints` at EVERY state under EVERY arm interleaving — one claim episode, one count: the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. `verdictMints` counts the episodes that consume no attempt (reviewer mints + the claims of re-queued rows, 2026-12-30); with no review stage it is the original `failure_count <= attempts`. **THE invariant the storm broke.** |
 | `AnsweredNeverStrikes` (transition property) | **2026-12-29 (tsk-salted-hurdle-covers):** no step raises `failure_count` on a row whose live claim ANSWERED with a recorded-but-refused verdict — the answered gate (`verdict_refusal.go`) composed into the phantom reap, the persona lapse and the chain reconcile. Born-red, lane-enforced: `NEG_AnsweredStrike` (`AnsweredExempt = FALSE`): Claim → ToReview → RefuseVerdict → ResumeReap, failures 0 → 1. |
+| `PausedNeverStrikes` (transition property) | **2027-01-01 (tsk-fuzzy-rodeo-pricks):** no step raises `failure_count` on a PAUSED row — parking a story (the orchestrator's restart park) is never an attempt failure. The paused lapse is the non-strike release (`paused_lapse.go`: re-queued, implementer kept, no count/clock/cooldown), and the reaper arms (phantom reap, persona lapse, chain reconcile, depose) compose the same exemption. Born-red, lane-enforced: `NEG_PausedLapseStrike` (`PausedExempt = FALSE`): Claim → Pause → ResumeReap, failures 0 → 1. |
+| `PausedNeverArchives` (transition property) | **2027-01-01:** no step archives a paused row's session — the resume needs it (the requeue affinity re-dispatches the same implementer). Born-red: `NEG_PausedLapseArchives` (`PausedExempt = FALSE`): Claim → Tick (lease lapses) → Pause → RC1Reclaim, the session archived (the `tsk-basic-okra-rockets` drain). The model also carries the manager's `Forgive` (failure_count − 1, never below zero): every invariant holds under it. |
 | `NoVerdictFromUnknown` | the witness never mints: no death VERDICT from an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). The phantom's action on the ABSENT registry is the ghost RECLAIM (the scan's own NOT EXISTS shape), not a verdict — the verdict-shaped terminal (`DeposeEscape`) structurally refuses the unknown. |
 | `NoClaimOnTerminal` | the terminus holds no live claim. |
 | `CooldownBounded` | the park is a pause, never a dead end (the one-hour cap's shape). |
@@ -1108,7 +1110,7 @@ plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` a
 **State space:** `MaxClock = 2`, `MaxAttempts = 3` (production's cap,
 `pkg/board/board.go:278`), `NullClock = 99` (the SQL-NULL sentinel, disjoint from the
 clock range); the CONSTRAINT bounds the space, the exploration is complete —
-**4,704 distinct / 6,100 max_distinct / 500 max_prunes** (pruned 6; the `MC_FailureAccounting`
+**43,172 distinct / 56,000 max_distinct / 500 max_prunes** (pruned 138; the `MC_FailureAccounting`
 models.tsv row; the mass-prune tripwire keeps the bound honest, never masking the
 space).
 
@@ -1573,6 +1575,8 @@ property it pins).
 | `NEG_ReviewerEventWaitReaped` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `ReviewerEventWaitHold = FALSE` — the reviewer reap arms ignore a reviewer's event-wait | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer, on its in_review claim: ci_green) → **ReviewerReap**: the idle waiting reviewer's claim is reaped while its wait is active and its session lives | a reviewer waiting on CI is the designed event-wait case (tsk-tonal-sitar-generates: reviewer western-sailboat-scores reaped 300s after its claim clock, +1 strike per replacement up to the cap) |
 | `NEG_RequeueUncapped` | `NeverStartedEventuallyPicked` | RequeueFairness: `Capped = FALSE` — no per-story review-round cap | Claim (story 1) → ToReview(1) → **FailVerdict(1)** (re-queued, `rq = <<1>>`) → back to Claim: story 1 sorts ahead of never-started story 2 and loops claim → review → fail forever | the review-round cap (`ReviewRoundCap`, default 5) is what makes the requeue-first ordering starvation-free (`requeue.go`) |
 | `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |
+| `NEG_PausedLapseStrike` | `PausedNeverStrikes` | FailureAccounting: `PausedExempt = FALSE` — the pre-2027-01-01 reclaim arms | Claim → **Pause** → **ResumeReap**: failures 0 → 1 on a paused row | parking a story is never a strike (`paused_lapse.go`; the 2027-01-01 restart park's `tsk-basic-okra-rockets` 0 → 1) |
+| `NEG_PausedLapseArchives` | `PausedNeverArchives` | FailureAccounting: `PausedExempt = FALSE` — the pre-2027-01-01 lapse write | Claim → Tick → **Pause** → **RC1Reclaim**: the paused row's session archived | the resume needs the session (the requeue affinity; `paused_lapse.go`) |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
 

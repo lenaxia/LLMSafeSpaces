@@ -32,6 +32,8 @@ NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
 NEG_PhantomReapStrikesEventWaiter  SprintBoard  NoStrikeForReapWhileWaitingOnEvent
 NEG_ReviewerReapStrikesEventWaiter SprintBoard  NoStrikeForReapWhileWaitingOnEvent
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
+NEG_PausedLapseStrike     FailureAccounting    PausedNeverStrikes
+NEG_PausedLapseArchives   FailureAccounting    PausedNeverArchives
 NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_BlindSourceAdmits     SprintBoard          NoMintWhileMemoryBlind

@@ -126,6 +126,10 @@ lanes the pod can actually afford (section 5).
   project; the `backpressure` line of `board_health` has the numbers.
 - Use `board_pause_story` / `board_resume_story`, `board_epic_pause`, or
   `board_project_pause` / `board_project_resume` to hold work deliberately.
+  Parking costs nothing: a paused story whose lease lapses is released
+  without a strike and keeps its implementer, who resumes it on resume.
+- A strike recorded by mistake is forgiven with `board_update_story`
+  `{storyId, forgiveStrike: {reason}}` (failure_count minus one, audited).
 - `board_health` shows leases, cooldowns, waits, escalations and slots in
   one read. Use it instead of reading every story.
 

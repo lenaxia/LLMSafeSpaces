@@ -449,7 +449,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
 		}
-		noStrike := answered || waiting
+		// tsk-fuzzy-rodeo-pricks: a paused row never gains a strike
+		// (paused_lapse.go) — the release lands, the count stays.
+		paused, err := pausedEffectiveByIDTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		noStrike := answered || waiting || paused
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
@@ -495,6 +502,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			"mint_age_seconds":    int64(v.mintAge().Seconds()),
 			"failure_count":       failuresAfter,
 			"verdict_answered":    answered,
+			"paused":              paused,
 			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
 		// the reaped worker's typed answer keys on it (claim_reaped.go)
 		payload[claimTokenFingerprintKey] = claimTokenFingerprint(v.token)

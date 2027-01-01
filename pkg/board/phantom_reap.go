@@ -213,7 +213,14 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			_ = tx.Rollback(ctx)
 			return applied, err
 		}
-		noStrike := answered || waiting
+		// tsk-fuzzy-rodeo-pricks: a paused row never gains a strike
+		// (paused_lapse.go) — the release lands, the count stays.
+		paused, err := pausedEffectiveByIDTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, err
+		}
+		noStrike := answered || waiting || paused
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET
@@ -245,6 +252,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			"assignee":            v.assignee,
 			"failure_count":       failuresAfter,
 			"verdict_answered":    answered,
+			"paused":              paused,
 			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
 		if waiting {
 			payload["waiting_on"] = waitReason

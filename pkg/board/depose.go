@@ -193,6 +193,13 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			// audit-channel shape). No row → the claim went live again (a
 			// renewal committed under us) or the row moved: converged by
 			// the winner — the refusal is the safe direction.
+			// tsk-fuzzy-rodeo-pricks: depose accelerates the reclaim the
+			// sweep would perform, and the sweep's paused-row release is
+			// no strike (paused_lapse.go) — a paused row never gains one.
+			paused, perr := s.effectivePausedTx(ctx, tx, cur)
+			if perr != nil {
+				return nil, perr
+			}
 			var failuresAfter int32
 			err := tx.QueryRow(ctx, `
 				UPDATE tasks SET stage='backlog', stage_entered_at=now(),
@@ -200,14 +207,14 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 					claim_incremented_attempts=false, claim_persona=NULL,
 					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 					wait_on=NULL, wait_reason=NULL,
-					last_attempt_failed=true,
-					`+failureEpisodeCountSQL+`, last_failure_at=now(),
-					`+failureEpisodeCooldownSQL("$2")+`,
+					`+answeredLastAttemptFailedSQL("$5")+`,
+					`+answeredFailureEpisodeCountSQL("$5")+`, `+answeredLastFailureAtSQL("$5")+`,
+					`+pausedFailureEpisodeCooldownSQL("$5", "$2")+`,
 					salvage=$3
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
 				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))
 				RETURNING failure_count`,
-				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape).Scan(&failuresAfter)
+				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape, paused).Scan(&failuresAfter)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil, &GuardError{Code: GuardClaimLive, Detail: "row moved — the claim re-armed (renewal or reclaim raced); server-arbitrated refusal"}

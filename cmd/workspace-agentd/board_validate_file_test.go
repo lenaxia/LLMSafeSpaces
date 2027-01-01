@@ -86,7 +86,7 @@ func TestBoardPayloadSchema_DTOParity(t *testing.T) {
 		require.NoError(t, err)
 		// setCriteriaMet is control-plane: read from INLINE tool
 		// arguments (the #1946 grant), refused in the file.
-		parity("create_task", props, reflect.TypeOf(mcpclient.BoardStoryBody{}), []string{"setCriteriaMet"})
+		parity("create_task", props, reflect.TypeOf(mcpclient.BoardStoryBody{}), []string{"setCriteriaMet", "forgiveStrike"})
 	})
 
 	t.Run("update_task_patch", func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestBoardPayloadSchema_DTOParity(t *testing.T) {
 		// setCriteriaMet: inline-only control-plane (above); dependsOn:
 		// the platform's UPDATE DTO does not bind it (a file spelling
 		// would be silently dropped — refused here instead).
-		parity("update_task_patch", props, reflect.TypeOf(mcpclient.BoardStoryBody{}), []string{"setCriteriaMet", "dependsOn"})
+		parity("update_task_patch", props, reflect.TypeOf(mcpclient.BoardStoryBody{}), []string{"setCriteriaMet", "dependsOn", "forgiveStrike"})
 	})
 
 	t.Run("create_epic and update_epic_patch", func(t *testing.T) {

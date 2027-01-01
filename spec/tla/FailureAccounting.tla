@@ -167,6 +167,34 @@
  *                         per episode — the two disciplines are
  *                         independent, exactly as M0/M1 are).
  *
+ * THE 2027-01-01 EXTENSION — THE PAUSED-ROW EXEMPTION
+ * (tsk-fuzzy-rodeo-pricks; pkg/board/paused_lapse.go). The orchestrator
+ * paused tsk-basic-okra-rockets before a planned workspace restart; its
+ * lease lapsed while paused (pause.go: LAPSE, not freeze) and the ladder's
+ * paused_lapse reclaim ran the ordinary #1813 write — failure_count 0 -> 1
+ * and the implementer's session archived. A manager's park was billed to
+ * the story. The module gains the pause flag and the session:
+ *   Pause / Resume the manager's flag (the row, its epic or its project —
+ *                  one effective bit here). Pause gates claim mints and
+ *                  forward stage-writes: Claim, ReviewerRearm and
+ *                  ToReview require ~paused.
+ *   RC1Reclaim     on a PAUSED row is the NON-STRIKE release: backlog,
+ *                  re-queued (the attempts-neutral, implementer-affinity
+ *                  next claim), failures / lastFail / cooldown kept, the
+ *                  session NOT archived. Unpaused, the ordinary lapse
+ *                  archives the deposed session (the #2265 M1 parity).
+ *   the reaper arms (PhantomReap, PersonaLapse, ResumeReap, DeposeEscape)
+ *                  compose the same exemption through Exempt.
+ *   Forgive        the manager's forgiveStrike: failures - 1 (never
+ *                  below zero), the clock cleared at zero, the cooldown
+ *                  released — every invariant still holds under it.
+ *   PausedNeverStrikes    no step raises failures on a paused row
+ *                         (born-red: NEG_PausedLapseStrike, PausedExempt
+ *                         = FALSE — the pre-fix lapse write).
+ *   PausedNeverArchives   no step archives a paused row's session
+ *                         (born-red: NEG_PausedLapseArchives, the same
+ *                         mutation — the pre-fix write drained it).
+ *
  * THE BORN-RED MATRIX (scratch copies, all RED, none committed — the
  * model proves the fix, not the wish):
  *   M0  the gate deleted (the arms count unconditionally — the
@@ -195,8 +223,10 @@ CONSTANTS
     MaxClock,      \* the wall-clock bound (the CONSTRAINT keeps TLC complete)
     MaxAttempts,   \* production's cap: 3 (pkg/board/board.go:278)
     NullClock,     \* the lastFail/cooldown shape for "none" (the SQL NULL)
-    AnsweredExempt \* the answered-claim exemption is armed (FALSE = the pre-
-                   \* 2026-12-29 arms: NEG_AnsweredStrike)
+    AnsweredExempt, \* the answered-claim exemption is armed (FALSE = the pre-
+                    \* 2026-12-29 arms: NEG_AnsweredStrike)
+    PausedExempt    \* the paused-row exemption is armed (FALSE = the pre-
+                    \* 2027-01-01 arms: NEG_PausedLapseStrike / NEG_PausedLapseArchives)
 
 VARIABLES
     stage,         \* "backlog" | "in_progress" | "in_review" | "failed" — the accounting FSM's coordinate system
@@ -212,10 +242,13 @@ VARIABLES
     badVerdict,    \* the witness: a death VERDICT minted from an absent-registry consult
     answered,      \* the live (reviewer) claim's verdict was RECORDED but REFUSED (claimRef)
     verdictMints,  \* claim episodes that consume no attempt: reviewer mints + requeued-claim mints
-    requeued       \* tasks.requeued_at IS NOT NULL: a fail verdict re-queued the row
+    requeued,      \* tasks.requeued_at IS NOT NULL: a fail verdict (or a paused lapse) re-queued the row
+    paused,        \* the EFFECTIVE pause (row, epic or project)
+    archived       \* the row's last implementer/reviewer session was archived
 
 vars == <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
-          cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued>>
+          cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued,
+          paused, archived>>
 
 -------------------------------------------------------------------------------
 (* The mint-anchor gate (failure_episode_gate.go): the episode's FIRST         *)
@@ -230,7 +263,10 @@ GatedCount == IF Gate THEN failures + 1 ELSE failures
 (* THE ANSWERED GATE (verdict_refusal.go, 2026-12-29): an arm taking a claim   *)
 (* that already answered with a refused verdict counts nothing and keeps the   *)
 (* failure clock — answeredFailureEpisodeCountSQL / answeredLastFailureAtSQL.  *)
-Exempt == AnsweredExempt /\ answered
+(* 2027-01-01: the paused-row exemption composes into the same gate — a     *)
+(* paused row's claim end is the park, never a strike (paused_lapse.go).      *)
+PauseGate == PausedExempt /\ paused
+Exempt == (AnsweredExempt /\ answered) \/ PauseGate
 AnsweredGatedCount == IF Exempt THEN failures ELSE GatedCount
 AnsweredLastFail   == IF Exempt THEN lastFail ELSE clock
 
@@ -260,6 +296,8 @@ TypeOK ==
     /\ answered \in BOOLEAN
     /\ verdictMints \in 0..MaxAttempts
     /\ requeued \in BOOLEAN
+    /\ paused \in BOOLEAN
+    /\ archived \in BOOLEAN
 
 -------------------------------------------------------------------------------
 (* ENVIRONMENT: the truth plane moves under the FSM — the index is event-      *)
@@ -267,7 +305,7 @@ TypeOK ==
 (* flip at any step, never forced.                                             *)
 RegistryShift ==
     /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures,
-                   attempts, cooldownUntil, clock, badVerdict, answered, verdictMints, requeued>>
+                   attempts, cooldownUntil, clock, badVerdict, answered, verdictMints, requeued, paused, archived>>
     /\ registry' \in {"present", "presentQuiet", "absent", "deleted"}
 
 (* The clock advances; a live lease may decay (the environment's unfair         *)
@@ -277,7 +315,22 @@ Tick ==
     /\ clock' <= MaxClock
     /\ leaseLive' \in BOOLEAN
     /\ UNCHANGED <<stage, claimed, mintClock, lastFail, failures, attempts,
-                   cooldownUntil, registry, badVerdict, answered, verdictMints, requeued>>
+                   cooldownUntil, registry, badVerdict, answered, verdictMints, requeued, paused, archived>>
+
+(* THE MANAGER'S PAUSE / RESUME (pause.go): a flag, never a stage; the claim  *)
+(* and its lease are untouched (the lease clock runs — Tick may lapse it).    *)
+Pause ==
+    /\ stage /= "failed"
+    /\ ~paused
+    /\ paused' = TRUE
+    /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
+                   cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued, archived>>
+
+Resume ==
+    /\ paused
+    /\ paused' = FALSE
+    /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
+                   cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued, archived>>
 
 -------------------------------------------------------------------------------
 (* The claim mint: backlog -> in_progress, a fresh token, a fresh lease,       *)
@@ -286,6 +339,7 @@ Tick ==
 (* cap guard is claimOnce's own refusal (engine.go:299) — no mint at cap.      *)
 Claim ==
     /\ stage = "backlog"
+    /\ ~paused                                              \* pause gates claim mints (candidateSQL: NOT paused)
     /\ cooldownUntil = NullClock \/ cooldownUntil <= clock   \* the cooldown gate: claimable only past its backoff
     /\ IF requeued
           \* a re-queued row's claim consumes NO attempt (claimMintSQL:
@@ -304,7 +358,10 @@ Claim ==
     /\ leaseLive' = TRUE
     /\ mintClock' = clock
     /\ answered' = FALSE
-    /\ UNCHANGED <<lastFail, failures, cooldownUntil, registry, clock, badVerdict>>
+    \* the claim's session: a resumed implementer (affinity) or a fresh
+    \* spawn — either way a live, unarchived session holds the claim
+    /\ archived' = FALSE
+    /\ UNCHANGED <<lastFail, failures, cooldownUntil, registry, clock, badVerdict, paused>>
 
 (* The PHANTOM REAP: a live claim whose owner does not resolve in the          *)
 (* registry — the ghost. The ghost definition is the scan's own NOT EXISTS     *)
@@ -334,7 +391,7 @@ PhantomReap ==
     /\ lastFail' = AnsweredLastFail
     /\ failures' = AnsweredGatedCount
     /\ answered' = FALSE
-    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict, verdictMints, requeued>>
+    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict, verdictMints, requeued, paused, archived>>
 
 (* RC1's LAPSE RECLAIM: the lapsed-or-cleared claim requeues — the row          *)
 (* returns to the claimable pool (reconciler.go's #1813 overlay: the lease      *)
@@ -347,13 +404,21 @@ RC1Reclaim ==
     /\ stage' = "backlog"
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
-    /\ lastFail' = clock
-    /\ failures' = GatedCount
-    /\ cooldownUntil' = IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
-    \* the backoff CAP (production's one-hour cap — board.go:445): the
-    \* window never exceeds the bound, and a capped window is already
-    \* released (the row is claimable the moment the cap is reached)
-    /\ UNCHANGED <<mintClock, attempts, registry, clock, badVerdict, answered, verdictMints, requeued>>
+    /\ IF PauseGate
+          \* 2027-01-01 (paused_lapse.go): the PAUSED lapse is the non-strike
+          \* release — re-queued (attempts-neutral, implementer affinity),
+          \* no count, no clock, no backoff, the session kept for resume
+          THEN /\ requeued' = TRUE
+               /\ UNCHANGED <<lastFail, failures, cooldownUntil, archived>>
+          ELSE /\ lastFail' = clock
+               /\ failures' = GatedCount
+               /\ cooldownUntil' = IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
+               \* the backoff CAP (production's one-hour cap — board.go:445): the
+               \* window never exceeds the bound, and a capped window is already
+               \* released (the row is claimable the moment the cap is reached)
+               /\ archived' = TRUE   \* the deposed session drains (#2265 M1 parity)
+               /\ UNCHANGED requeued
+    /\ UNCHANGED <<mintClock, attempts, registry, clock, badVerdict, answered, verdictMints, paused>>
 
 (* The DEAD-CLAIM ESCAPE (depose's guard 0): a PROVABLY-dead claimant — the     *)
 (* registry row soft-DELETED (the deliberate write, the only provable death)    *)
@@ -368,9 +433,9 @@ DeposeEscape ==
     /\ stage' = "failed"
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
-    /\ lastFail' = clock
-    /\ failures' = GatedCount
-    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued>>
+    /\ lastFail' = IF PauseGate THEN lastFail ELSE clock
+    /\ failures' = IF PauseGate THEN failures ELSE GatedCount
+    /\ UNCHANGED <<mintClock, attempts, cooldownUntil, registry, clock, badVerdict, answered, verdictMints, requeued, paused, archived>>
 
 (* The RE-ARM: the manager judgment — the fresh-exit semantic (rearm.go:       *)
 (* attempts reset, the failure overlay cleared, the row back in the pool).     *)
@@ -387,7 +452,7 @@ Rearm ==
     /\ answered' = FALSE
     /\ verdictMints' = 0
     /\ requeued' = FALSE
-    /\ UNCHANGED <<registry, clock, badVerdict>>
+    /\ UNCHANGED <<registry, clock, badVerdict, paused, archived>>
 
 -------------------------------------------------------------------------------
 (* THE REVIEW STAGE (the 2026-12-29 extension — see the header).               *)
@@ -398,6 +463,7 @@ Rearm ==
 ToReview ==
     /\ stage = "in_progress"
     /\ claimed
+    /\ ~paused                 \* pause refuses forward stage-writes (409 task_paused)
     /\ verdictMints < MaxAttempts
     /\ stage' = "in_review"
     /\ claimed' = TRUE
@@ -407,7 +473,7 @@ ToReview ==
     /\ lastFail' = NullClock
     /\ answered' = FALSE
     /\ verdictMints' = verdictMints + 1
-    /\ UNCHANGED <<attempts, cooldownUntil, registry, clock, badVerdict, requeued>>
+    /\ UNCHANGED <<attempts, cooldownUntil, registry, clock, badVerdict, requeued, paused, archived>>
 
 (* A verdict RECORDED with its transition REFUSED (applied=false — any code): *)
 (* the row stays in_review, the reviewer claim stays live, and it is marked   *)
@@ -418,7 +484,7 @@ RefuseVerdict ==
     /\ ~answered
     /\ answered' = TRUE
     /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
-                   cooldownUntil, registry, clock, badVerdict, verdictMints, requeued>>
+                   cooldownUntil, registry, clock, badVerdict, verdictMints, requeued, paused, archived>>
 
 (* The APPLIED fail verdict (requeue.go): the reviewer claim ends and the   *)
 (* row re-queues to backlog — nothing minted, no strike, attempts UNCHANGED  *)
@@ -431,7 +497,7 @@ Requeue ==
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
     /\ requeued' = TRUE
-    /\ UNCHANGED <<mintClock, lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict, answered, verdictMints>>
+    /\ UNCHANGED <<mintClock, lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict, answered, verdictMints, paused, archived>>
 
 (* THE PERSONA LAPSE (reconciler.go rc1PersonaClaims, pass a): a reviewer     *)
 (* claim whose lease lapsed — the mint-anchor gate AND the answered gate; the *)
@@ -444,8 +510,9 @@ PersonaLapse ==
     /\ lastFail' = AnsweredLastFail
     /\ failures' = AnsweredGatedCount
     /\ answered' = FALSE
-    /\ cooldownUntil' = IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
-    /\ UNCHANGED <<stage, leaseLive, mintClock, attempts, registry, clock, badVerdict, verdictMints, requeued>>
+    /\ cooldownUntil' = IF PauseGate THEN cooldownUntil          \* a paused reviewer parks no backoff
+                        ELSE IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
+    /\ UNCHANGED <<stage, leaseLive, mintClock, attempts, registry, clock, badVerdict, verdictMints, requeued, paused, archived>>
 
 (* THE CHAIN RECONCILE (resume_reconcile.go): a live claim whose owner        *)
 (* RESOLVES in the registry but shows no live process (the model's present   *)
@@ -466,7 +533,7 @@ ResumeReap ==
     /\ failures' = IF Exempt THEN failures ELSE failures + 1
     /\ answered' = FALSE
     /\ cooldownUntil' = IF clock + 1 <= MaxClock THEN clock + 1 ELSE clock
-    /\ UNCHANGED <<stage, mintClock, attempts, registry, clock, badVerdict, verdictMints, requeued>>
+    /\ UNCHANGED <<stage, mintClock, attempts, registry, clock, badVerdict, verdictMints, requeued, paused, archived>>
 
 (* THE PERSONA RE-ARM (pass b): an unclaimed in_review row past its cooldown  *)
 (* re-mints a fresh reviewer claim — under the cap (at the cap production     *)
@@ -474,6 +541,7 @@ ResumeReap ==
 ReviewerRearm ==
     /\ stage = "in_review"
     /\ ~claimed
+    /\ ~paused                 \* personaRearmCandidatesSQL: NOT paused
     /\ cooldownUntil = NullClock \/ cooldownUntil <= clock
     /\ failures < MaxAttempts
     /\ verdictMints < MaxAttempts
@@ -482,7 +550,19 @@ ReviewerRearm ==
     /\ mintClock' = clock
     /\ answered' = FALSE
     /\ verdictMints' = verdictMints + 1
-    /\ UNCHANGED <<stage, lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict, requeued>>
+    /\ archived' = FALSE       \* a fresh reviewer session
+    /\ UNCHANGED <<stage, lastFail, failures, attempts, cooldownUntil, registry, clock, badVerdict, requeued, paused>>
+
+(* THE MANAGER'S FORGIVENESS (paused_lapse.go forgiveStrike): one recorded   *)
+(* strike forgiven — never below zero; at zero the failure clock clears (the *)
+(* last_attempt_failed == failure_count > 0 invariant); the backoff releases. *)
+Forgive ==
+    /\ failures > 0
+    /\ failures' = failures - 1
+    /\ lastFail' = IF failures - 1 = 0 THEN NullClock ELSE lastFail
+    /\ cooldownUntil' = NullClock
+    /\ UNCHANGED <<stage, claimed, leaseLive, mintClock, attempts, registry, clock, badVerdict,
+                   answered, verdictMints, requeued, paused, archived>>
 
 Next ==
     \/ RegistryShift
@@ -498,6 +578,9 @@ Next ==
     \/ PersonaLapse
     \/ ResumeReap
     \/ ReviewerRearm
+    \/ Pause
+    \/ Resume
+    \/ Forgive
 
 -------------------------------------------------------------------------------
 (* SAFETY — the storm's invariants, TLC-checked over the complete space.       *)
@@ -512,6 +595,13 @@ AccountingSanity == failures <= attempts + verdictMints
 (* verdict) never costs the story a strike — no step raises failures on a row  *)
 (* whose live claim answered. Born-red: NEG_AnsweredStrike.                    *)
 AnsweredNeverStrikes == [][answered => failures' <= failures]_vars
+
+(* THE 2027-01-01 discipline: parking a story never costs it a strike or its  *)
+(* session — no step raises failures on a paused row, and no step archives a  *)
+(* paused row's session. Born-red: NEG_PausedLapseStrike /                     *)
+(* NEG_PausedLapseArchives (PausedExempt = FALSE — the pre-fix lapse write).   *)
+PausedNeverStrikes == [][paused => failures' <= failures]_vars
+PausedNeverArchives == [][paused => (archived' => archived)]_vars
 
 (* The terminus is claim-less; a failed row carries no live token.             *)
 NoClaimOnTerminal == stage = "failed" => ~claimed
@@ -553,6 +643,8 @@ Init ==
     /\ answered = FALSE
     /\ verdictMints = 0
     /\ requeued = FALSE
+    /\ paused = FALSE
+    /\ archived = FALSE
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Tick)
 

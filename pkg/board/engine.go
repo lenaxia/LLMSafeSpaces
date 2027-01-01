@@ -404,6 +404,11 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		affinity = cur.ImplementerSession
 	}
 	var c Claim
+	if affinity != "" {
+		if c.resumeAfterPause, err = requeuedByPausedLapse(ctx, txQ{tx}, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	var lease time.Time
 	var attemptsDone, roundsDone int
 	if err := tx.QueryRow(ctx, claimMintSQL,
@@ -688,6 +693,12 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		affinity = implementer
 	}
 	var c Claim
+	if affinity != "" {
+		var perr error
+		if c.resumeAfterPause, perr = requeuedByPausedLapse(ctx, txQ{tx}, taskID); perr != nil {
+			return nil, "", "", perr
+		}
+	}
 	var lease time.Time
 	var attemptsDone, roundsDone int
 	if err := tx.QueryRow(ctx, claimMintSQL,

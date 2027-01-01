@@ -513,6 +513,10 @@ type TaskInput struct {
 	// bounds are enforced loudly (validateCriteriaUpdate).
 	SetCriteriaMet *CriteriaCheck
 	DependsOn      []string
+	// ForgiveStrike (update only, manager-only, rides alone) forgives
+	// ONE recorded strike: failure_count minus one, audited as
+	// forgive_strike with the reason (paused_lapse.go).
+	ForgiveStrike *StrikeForgiveness
 }
 
 // --- Shared guard helpers ------------------------------------------------------
@@ -1577,6 +1581,23 @@ func (s *Service) UpdateTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	}
 	if err := requireManagerAction(actor, p); err != nil {
 		return nil, err
+	}
+	// tsk-fuzzy-rodeo-pricks: the strike forgiveness rides alone (its
+	// own audited action, paused_lapse.go).
+	if in.ForgiveStrike != nil {
+		if in.Title != "" || in.Description != "" || in.Tags != nil || in.Model != nil ||
+			in.AcceptanceCriteria != nil || in.SetCriteriaMet != nil || in.DependsOn != nil {
+			return nil, &GuardError{Code: GuardInput, Detail: "forgiveStrike rides alone — send the other patch fields in a separate update"}
+		}
+		if err := s.forgiveStrike(ctx, actor, t, p, *in.ForgiveStrike, requestID); err != nil {
+			return nil, err
+		}
+		out, err := s.store.resolveTask(ctx, s.q(), p.ID, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.translateTaskReads(ctx, out)
+		return out, nil
 	}
 	// #1837 P1b: caps + corruption heuristics (patch-safe: empty
 	// fields pass and keep existing values).

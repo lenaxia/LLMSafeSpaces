@@ -27,7 +27,7 @@ MC_SprintBoard              1402083   1830000       1580000
 MC_SprintBoardRequeue       177188    231000        157000  SprintBoard
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
-MC_FailureAccounting        4704      6100        500
+MC_FailureAccounting        43172     56000       500
 MC_SessionTurnLifecycle     213824    280000        1000
 MC_TurnLifecycle            141689    185000        1000
 MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecycle
