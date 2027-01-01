@@ -17,15 +17,25 @@ on:
     # the US-2 L3 slot (Mon 05:00).
     - cron: "0 6 * * 0"
 
+permissions:
+  contents: read
+
 jobs:
+  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
+  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
+  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
+  runner:
+    uses: ./.github/workflows/ci-runner.yml
+
   s5-overlay:
     name: S5 overlay checks
-    runs-on: ubuntu-latest
+    needs: [runner]
+    runs-on: ${{ needs.runner.outputs.label }}
     timeout-minutes: 90  # +30m: the pi overlay builds from the release source archive (npm ci + build:offline)
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true

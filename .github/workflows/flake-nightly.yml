@@ -73,9 +73,16 @@ env:
   LAG_MS: ${{ inputs.lag_ms || '100' }}
 
 jobs:
+  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
+  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
+  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
+  runner:
+    uses: ./.github/workflows/ci-runner.yml
+
   legs:
     name: "${{ matrix.leg.id }} / ${{ matrix.profile }}"
-    runs-on: ubuntu-24.04
+    needs: [runner]
+    runs-on: ${{ needs.runner.outputs.label }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -96,9 +103,9 @@ jobs:
           - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
           - { id: irsa-credential-delivery, pkg: ./cmd/workspace-agentd/, run: TestV2CredentialDelivery_, binary: pin, needs_2x: true }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -159,7 +166,7 @@ jobs:
 
       - name: Upload the leg's test2json stream
         if: always() && steps.arm.outputs.armed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flake-results-${{ matrix.leg.id }}-${{ matrix.profile }}
           path: ${{ runner.temp }}/flake-out/
@@ -177,14 +184,14 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: flake-results-*
           path: cells
@@ -219,7 +226,7 @@ jobs:
 
       - name: Publish the report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flake-summary
           path: flake-out/

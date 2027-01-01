@@ -35,6 +35,9 @@ on:
       - local/shared_folder_spike_script_test.go
       - .github/workflows/shared-folder-spike.yml
 
+permissions:
+  contents: read
+
 concurrency:
   group: shared-folder-spike-${{ github.ref }}
   cancel-in-progress: true
@@ -43,14 +46,22 @@ env:
   CLUSTER_NAME: llmsafespaces-ci
 
 jobs:
+  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
+  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
+  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
+  runner:
+    uses: ./.github/workflows/ci-runner.yml
+
   shared-folder-spike:
     name: "Spike A/B/C: runsc×RWX, hydration, snapshot→RO"
     # lenaxia-dind-runner (same privileged set as the US-70 pool —
     # spike A/B/C need kind + docker-exec node provisioning).
+    needs: [runner]
+    if: needs.runner.outputs.trusted == 'true'
     runs-on: lenaxia-dind-runner
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Install kind + kubectl + helm + jq
         run: |
@@ -166,7 +177,7 @@ jobs:
 
       - name: Upload spike artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: shared-folder-spike-${{ github.run_id }}
           path: /tmp/spike1709/**

@@ -73,9 +73,11 @@ HTTP 200
 jsonpath "$.messageID" isString
 jsonpath "$.status" isString
 
-# Abort the current turn — bodyless 204
+# Abort the current turn — bodyless 204 (an executed stop). Prism picks
+# the lowest documented 2xx (the 202 latch answer) unless told otherwise.
 POST {{base_url}}/workspaces/{{workspace_id}}/sessions/{{session_id}}/abort
 Authorization: Bearer {{token}}
+Prefer: code=204
 HTTP 204
 
 # Delete the session — bodyless 204

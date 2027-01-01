@@ -204,7 +204,7 @@ export const workspacesApi = {
   // of stopping whatever turn is in flight now. No precondition = the
   // explicit unconditional "Force Stop".
   abortSession: (workspaceId: string, sessionId: string, precondition?: AbortPrecondition) =>
-    api.post<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
+    api.post<AbortResult | undefined>(`/workspaces/${workspaceId}/sessions/${sessionId}/abort`, precondition),
   // #1601: report-before-free first — dryRun=true mutates nothing.
   recoverDisk: (workspaceId: string, dryRun: boolean) =>
     api.post<DiskRecoveryReport>(
@@ -219,6 +219,13 @@ export const workspacesApi = {
   setModel: (workspaceId: string, model: string) =>
     api.put<{ model: string; applied: boolean }>(`/workspaces/${workspaceId}/model`, { model }),
 };
+
+// AbortResult is the 202 body: latched means the stop raced a turn
+// admission and that turn is aborted as soon as it goes live (nothing
+// was stopped yet). An executed stop is a 204 (undefined).
+export interface AbortResult {
+  latched?: boolean;
+}
 
 export interface AbortPrecondition {
   ifTurnSeq?: number;
