@@ -106,6 +106,7 @@ var selfHostedLabels = map[string]bool{
 // job quietly made eligible) reddens this pin.
 var heavyJobs = []string{
 	"ci.yml/board-generation-suite",
+	"ci.yml/changes",
 	"ci.yml/test",
 	"ci.yml/test-full",
 	"e2e-attachments-single-container.yml/e2e-kind",
@@ -115,6 +116,7 @@ var heavyJobs = []string{
 	"pi-e2e.yml/pi-e2e",
 	"posture-gate.yml/posture-gate",
 	"s5-overlay-validation.yml/s5-overlay",
+	"secrets-integration.yml/changes",
 	"secrets-integration.yml/pkg-secrets-integration",
 	"tla-model-checking.yml/tlc",
 	"us2-kind-integration.yml/us2-kind",
@@ -956,6 +958,42 @@ func TestSelfHosted_ActionsPinnedToSHA(t *testing.T) {
 			line := regexp.MustCompile(`(?m)uses:\s*` + regexp.QuoteMeta(ref) + `\s+#\s*[A-Za-z0-9_-]*v[0-9]`)
 			if !line.MatchString(w.raw) {
 				t.Errorf("%s: `uses: %s` needs a `# vX.Y` version comment", w.name, ref)
+			}
+		}
+	}
+}
+
+// TestSelfHosted_HeavyJobsNeedNoHostedJob: a heavy job that `needs` a
+// GitHub-hosted job waits in the hosted queue before it is even created,
+// which is the hop #2787 removed for the selector. After #2787, ci.yml's
+// and secrets-integration.yml's `changes` jobs still ran hosted and held
+// their heavy jobs back 20-46 min (2027-01-01); they now take the shared
+// trusted expression too. Every job a heavy job needs must be
+// self-hosted-eligible the same way.
+func TestSelfHosted_HeavyJobsNeedNoHostedJob(t *testing.T) {
+	for _, w := range loadAllWorkflows(t) {
+		for id, j := range w.wf.Jobs {
+			if c, _ := classifyRunsOn(j); c != runnerEligible {
+				continue
+			}
+			var needs []string
+			switch j.Needs.Kind {
+			case yaml.ScalarNode:
+				needs = []string{j.Needs.Value}
+			case yaml.SequenceNode:
+				for _, n := range j.Needs.Content {
+					needs = append(needs, n.Value)
+				}
+			}
+			for _, n := range needs {
+				dep, ok := w.wf.Jobs[n]
+				if !ok {
+					t.Errorf("%s/%s needs unknown job %q", w.name, id, n)
+					continue
+				}
+				if c, detail := classifyRunsOn(dep); c != runnerEligible {
+					t.Errorf("%s/%s needs %s, which runs on %q — a hosted prerequisite puts the hosted queue back in front of a self-hosted job; give it the shared trusted expression", w.name, id, n, detail)
+				}
 			}
 		}
 	}
