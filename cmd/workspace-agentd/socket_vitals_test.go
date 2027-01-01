@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -114,13 +113,9 @@ func TestSocketVitals_OpenPort_UnknownSuppress(t *testing.T) {
 // of the dial outcome. Suppression is the only lawful answer.
 func TestSocketVitals_SocketDown_NeverLethal(t *testing.T) {
 	// Agent port refused AND socket dead: the worst-evidence case.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	agentAddr := ln.Addr().String()
-	require.NoError(t, ln.Close())
+	agentAddr := refusedTCPAddr(t)
 
-	deadPort := freeTCPPort(t)
-	cc := newControlClient(fmt.Sprintf("127.0.0.1:%d", deadPort))
+	cc := newControlClient(refusedTCPAddr(t))
 	cc.timeout = 300 * time.Millisecond
 	g := newSocketVitalsGatherer(agentAddr, cc)
 

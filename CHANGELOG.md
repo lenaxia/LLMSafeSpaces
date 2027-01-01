@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **Tests: three `cmd/workspace-agentd` flakes on slow self-hosted runners** (tsk-rainy-cliff-masks). Test-only changes.
+  - `TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath` gave the supervisor 10s to shut down, but its shutdown waits up to 10s for the writeback flush (`shutdownFlushWait`). On a busy disk the test failed, and its cleanup then called `cmd.Wait()` a second time while the shutdown goroutine was still waiting, which is a data race. The new `startSupervisorProcess` helper makes one goroutine the only caller of `Wait`. Every other wait reads its done channel and fails as soon as the supervisor exits, with a 90s bound only as a hang guard. `TestSuperviseOpencode_BothOverlaysVerified_SupervisorServes` uses the same helper.
+  - `TestMCPCompact_PiHarness_FastCommandsKeepProbeBudget` failed with `TempDir RemoveAll cleanup: directory not empty`. The budget check itself was never at risk (80ms budget, answer held for at least 400ms). The cause was that `piSeamFixture` never stopped the fake pi children it spawned, so a child still booting or answering wrote into the fixture while the temp dir was being removed. The fixture now shuts down the policy's children before the temp dir is removed. This applies to every seam test that uses the fixture.
+  - `TestProcVitalsGatherer_RefusedAfterBootGraceIsHung` and 18 other tests bound a port, closed it, and expected the dial to be refused. Under `go test ./...` another process can take the freed port in between. The new `refusedTCPAddr` helper keeps the port bound by a socket that never listens, so connections are always refused and nothing else can bind it. It also checks that the dial is refused.
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

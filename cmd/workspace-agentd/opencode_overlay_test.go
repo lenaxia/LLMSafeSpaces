@@ -552,44 +552,33 @@ func TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath(t *testing.
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.WaitDelay = 5 * time.Second
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
+	sup := startSupervisorProcess(t, cmd)
 
-	deadline := time.Now().Add(10 * time.Second)
-	serving := false
-	for time.Now().Before(deadline) {
+	sup.waitFor(t, func() bool {
 		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			serving = true
-			break
+		if err != nil {
+			return false
 		}
-		if cmd.ProcessState != nil {
-			t.Fatalf("supervisor exited before serving: %v", cmd.ProcessState)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	require.True(t, serving, "verified overlay must let the supervisor boot normally")
+		_ = conn.Close()
+		return true
+	}, "verified overlay must let the supervisor boot normally (control socket serving)")
 
 	cc := newControlClient(addr)
-	require.Eventually(t, func() bool {
+	sup.waitFor(t, func() bool {
 		st, err := cc.Status(context.Background())
 		return err == nil && st.ChildPID > 0
-	}, 10*time.Second, 100*time.Millisecond, "the supervisor must spawn the overlay child")
+	}, "the supervisor must spawn the overlay child")
 
-	require.Eventually(t, func() bool {
+	sup.waitFor(t, func() bool {
 		_, err := os.Stat(spawnMarker)
 		return err == nil
-	}, 5*time.Second, 50*time.Millisecond)
+	}, "the overlay child must write its spawn marker")
 
 	// Every spawn's argv[0] is the overlay path — direct exec, no PATH
 	// lookup. Polled: the marker append happens at shell start, which can
 	// trail the child's /proc visibility by a few ms.
 	assertSpawnArgv0IsOverlay := func(minLines int) {
-		require.Eventually(t, func() bool {
+		sup.waitFor(t, func() bool {
 			body, err := os.ReadFile(spawnMarker)
 			if err != nil {
 				return false
@@ -604,8 +593,7 @@ func TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath(t *testing.
 				}
 			}
 			return true
-		}, 5*time.Second, 50*time.Millisecond,
-			"child argv[0] must be the overlay path %s on every spawn", oc)
+		}, fmt.Sprintf("child argv[0] must be the overlay path %s on every spawn", oc))
 	}
 	assertSpawnArgv0IsOverlay(1)
 
@@ -614,7 +602,7 @@ func TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath(t *testing.
 	_, err := cc.Restart(context.Background(), "credential_reload", 5)
 	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
+	sup.waitFor(t, func() bool {
 		st, err := cc.Status(context.Background())
 		if err != nil || st.ChildPID <= 0 {
 			return false
@@ -624,19 +612,101 @@ func TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath(t *testing.
 			return false
 		}
 		return strings.Contains(string(data), "PROBE_VAR=overlay-kept\x00")
-	}, 15*time.Second, 100*time.Millisecond, "the socket-handed delta must reach the next overlay child")
+	}, "the socket-handed delta must reach the next overlay child")
 	assertSpawnArgv0IsOverlay(2)
 
-	// Clean shutdown still exits 0.
-	_ = cmd.Process.Signal(os.Interrupt)
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
+	// Clean shutdown still exits 0. The supervisor's own shutdown path
+	// includes the bounded writeback flush (shutdownFlushWait, 10s) — the
+	// old 10s test deadline collided with exactly that bound on a busy
+	// runner's disk.
+	require.Equal(t, 0, sup.interruptAndWait(t), "a clean SIGINT shutdown exits 0")
+}
+
+// supervisorStartupBound and supervisorShutdownBound are SAFETY bounds
+// only, sized far above any healthy runner (a hang still fails the test
+// instead of the package timeout). Progress is event-driven: every wait
+// polls its condition AND the supervisor's exit, failing fast the moment
+// the process dies.
+const (
+	supervisorStartupBound  = 90 * time.Second
+	supervisorShutdownBound = 90 * time.Second
+)
+
+// supervisorProcess owns a started `supervise-opencode` subprocess. Its
+// goroutine is the ONE caller of cmd.Wait (exec.Cmd.Wait must never be
+// called twice — a second concurrent Wait is a data race inside os/exec);
+// everyone else observes the exit through done.
+type supervisorProcess struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error // written before done closes
+}
+
+func startSupervisorProcess(t *testing.T, cmd *exec.Cmd) *supervisorProcess {
+	t.Helper()
+	require.NoError(t, cmd.Start())
+	s := &supervisorProcess{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		s.err = cmd.Wait()
+		close(s.done)
+	}()
+	t.Cleanup(func() {
+		if s.exited() {
+			return
+		}
+		// Graceful first (the supervisor reaps its own child), then kill.
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-s.done:
+		case <-time.After(supervisorShutdownBound):
+			_ = cmd.Process.Kill()
+			<-s.done
+		}
+	})
+	return s
+}
+
+func (s *supervisorProcess) exited() bool {
 	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not shut down after SIGINT")
+	case <-s.done:
+		return true
+	default:
+		return false
 	}
-	require.Equal(t, 0, cmd.ProcessState.ExitCode())
+}
+
+// waitFor polls cond until it holds, failing immediately if the
+// supervisor exits first and only after supervisorStartupBound otherwise.
+func (s *supervisorProcess) waitFor(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.After(supervisorStartupBound)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-s.done:
+			t.Fatalf("%s: supervisor exited first: %v", msg, s.err)
+		case <-deadline:
+			t.Fatalf("%s: not observed within %s", msg, supervisorStartupBound)
+		case <-tick.C:
+		}
+	}
+}
+
+// interruptAndWait sends SIGINT and returns the exit code, taken from the
+// Wait owner's done channel.
+func (s *supervisorProcess) interruptAndWait(t *testing.T) int {
+	t.Helper()
+	require.NoError(t, s.cmd.Process.Signal(os.Interrupt))
+	select {
+	case <-s.done:
+	case <-time.After(supervisorShutdownBound):
+		t.Fatalf("supervisor did not shut down within %s after SIGINT", supervisorShutdownBound)
+	}
+	return s.cmd.ProcessState.ExitCode()
 }
 
 // --- single-container mode: the --supervise spawn path ------------------------

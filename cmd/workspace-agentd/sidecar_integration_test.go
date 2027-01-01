@@ -212,7 +212,7 @@ func TestIntegration_Vitals_AgainstRealChildAndSocket(t *testing.T) {
 	// last_restart_at → RESPAWN, never HUNG. Built through the REAL
 	// gatherer with a real unbound port and a real socket server whose
 	// status reports a young child.
-	unbound := freeTCPPort(t)
+	unbound := refusedTCPPort(t)
 	srv2 := newControlSocketServerWithProc(t, "127.0.0.1:0", &fakeRestartProc{})
 	srv2.proc.(*fakeRestartProc).overrideState.Store(&procStateOverride{
 		pid: 123, state: "running", lastRestartAt: time.Now().Add(-2 * time.Second),

@@ -57,6 +57,11 @@ func piSeamFixture(t *testing.T, extraEnv ...string) (srv *httptest.Server, fixt
 		pollEvery: time.Hour,
 	}
 	b := newPiBridge(sup, "seam-pin-pw")
+	// Reap every spawned fake child before t.TempDir's RemoveAll (cleanups
+	// run LIFO: srv.Close, then this, then the RemoveAll). An orphaned
+	// child still answering a delayed command writes into the fixture
+	// while RemoveAll walks it — "directory not empty" on slow runners.
+	t.Cleanup(func() { _ = sup.policy.Shutdown(context.Background()) })
 	srv = httptest.NewServer(b.handler())
 	t.Cleanup(srv.Close)
 

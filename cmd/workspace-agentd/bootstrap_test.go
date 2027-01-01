@@ -486,13 +486,12 @@ func TestRunBootstrapCommand_EmptyBatchWriteFailure_IsLoud(t *testing.T) {
 
 	// API down (closed port) so bootstrap takes the degrade path that
 	// calls writeEmptySecrets; the blocker makes that write fail.
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 
 	var stderr bytes.Buffer
 	code := runBootstrapCommand([]string{
 		"--workspace-id", "ws",
-		"--api-url", closed.URL,
+		"--api-url", closedURL,
 		"--token-file", token,
 		"--out", out,
 	}, io.Discard, &stderr)

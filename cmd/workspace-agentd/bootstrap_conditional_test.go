@@ -217,12 +217,11 @@ func TestBootstrap_FailedPull_WithPriorFile_KeepsLastGood(t *testing.T) {
 	require.NoError(t, os.WriteFile(out, []byte(testEnvelope), 0o600))
 	token := writeBootstrapToken(t, dir)
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 
 	var stderr testWriter
 	require.Equal(t, 0, runBootstrapCommand([]string{
-		"--workspace-id", "ws", "--api-url", closed.URL, "--token-file", token, "--out", out,
+		"--workspace-id", "ws", "--api-url", closedURL, "--token-file", token, "--out", out,
 	}, io.Discard, &stderr))
 
 	got, err := os.ReadFile(out)

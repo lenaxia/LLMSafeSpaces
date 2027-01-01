@@ -175,8 +175,7 @@ func TestSidecarBootSecrets_APIDown_PriorEnvelope_KeepsLastGood(t *testing.T) {
 	dir := t.TempDir()
 	setSidecarMaterializeEnv(t, dir)
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 
 	prior := `{"entries":[{"secretId":"s1","version":1,"type":"env-secret","name":"e","value":"v","metadata":{"var_name":"MY_VAR"}}],"revision":{"seq":1,"manifestHash":"mh","batchHash":"bh"}}`
 	secretsOut := filepath.Join(dir, "rt", "secrets.json")
@@ -185,7 +184,7 @@ func TestSidecarBootSecrets_APIDown_PriorEnvelope_KeepsLastGood(t *testing.T) {
 
 	exit := runSidecarBootSecrets(sidecarBootOpts{
 		WorkspaceID: "ws-test",
-		APIURL:      closed.URL,
+		APIURL:      closedURL,
 		TokenFile:   filepath.Join(dir, "no-such-token"),
 		SecretsOut:  secretsOut,
 		Stderr:      io.Discard,
@@ -208,12 +207,11 @@ func TestSidecarBootSecrets_APIDown_FreshBoot_StillBoots(t *testing.T) {
 	dir := t.TempDir()
 	setSidecarMaterializeEnv(t, dir)
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close() // unreachable port
+	closedURL := "http://" + refusedTCPAddr(t) // unreachable port
 
 	exit := runSidecarBootSecrets(sidecarBootOpts{
 		WorkspaceID: "ws-test",
-		APIURL:      closed.URL,
+		APIURL:      closedURL,
 		TokenFile:   filepath.Join(dir, "token"),
 		SecretsOut:  filepath.Join(dir, "rt", "secrets.json"),
 		Stderr:      io.Discard,
@@ -277,8 +275,7 @@ func TestSidecarBootSecrets_MaterializeFailure_Propagates(t *testing.T) {
 	dir := t.TempDir()
 	setSidecarMaterializeEnv(t, dir)
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 
 	secretsOut := filepath.Join(dir, "rt", "secrets.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(secretsOut), 0o755))
@@ -286,7 +283,7 @@ func TestSidecarBootSecrets_MaterializeFailure_Propagates(t *testing.T) {
 
 	exit := runSidecarBootSecrets(sidecarBootOpts{
 		WorkspaceID: "ws-test",
-		APIURL:      closed.URL,
+		APIURL:      closedURL,
 		TokenFile:   filepath.Join(dir, "token"),
 		SecretsOut:  secretsOut,
 		Stderr:      io.Discard,

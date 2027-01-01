@@ -268,8 +268,7 @@ func TestResyncSecrets_200_LLMOnly_NoRestart(t *testing.T) {
 // --- pull failures -----------------------------------------------------------
 
 func TestResyncSecrets_PullUnreachable_502_LastGoodKept(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 	withTestLogger(t)
 	dir := t.TempDir()
 	cfg := materializeConfig{home: dir, secretsEnvPath: filepath.Join(dir, "secrets-env")}
@@ -280,7 +279,7 @@ func TestResyncSecrets_PullUnreachable_502_LastGoodKept(t *testing.T) {
 
 	handler := resyncSecretsHandler(resyncDeps{
 		cfg: cfg, apply: applySecretsDeps{OpencodePassword: resyncTestPassword},
-		apiURL: closed.URL, workspaceID: "ws", tokenPath: token, batchPath: batchPath,
+		apiURL: closedURL, workspaceID: "ws", tokenPath: token, batchPath: batchPath,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/resync-secrets", nil)
 	req.Header.Set("Authorization", "Basic "+basicAuth(resyncTestPassword))

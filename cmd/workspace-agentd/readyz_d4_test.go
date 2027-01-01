@@ -77,10 +77,7 @@ func TestReadyz_RefusedPortNotReady_HoldsBootWindow(t *testing.T) {
 	deps := newReadyzDeps(t)
 	deps.healthCache.snapshot.Store(&healthzCacheSnapshot{Initialized: true, Healthy: true})
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close() // nothing listening now
+	addr := refusedTCPAddr(t) // nothing listening now
 
 	code, body := doReadyz(t, deps, func() bool {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
@@ -220,10 +217,7 @@ func TestOpencodeTCPReady_ProductionAddrForm(t *testing.T) {
 // boot window stays closed).
 func TestOpencodeTCPReady_RefusedPort(t *testing.T) {
 	withTestLogger(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 
 	ready := opencodeTCPReady(addr)
 	assert.False(t, ready())

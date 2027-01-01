@@ -142,11 +142,7 @@ func TestProcVitalsGatherer_SelfAdvancing(t *testing.T) {
 }
 
 func TestProcVitalsGatherer_TCPRefused(t *testing.T) {
-	// Grab a port then close it so nothing is listening.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 
 	// No childBootAt (nil): a refused dial on a live PAST-BOOT pid is the
 	// one lethal verdict.
@@ -163,10 +159,7 @@ func TestProcVitalsGatherer_RefusedDuringBootWindowIsRespawn(t *testing.T) {
 	// live pid but no bound port yet — refused dial + young pid must be
 	// RESPAWN (boot), never HUNG. This is the exact shape that produced
 	// the incident's kill-churn.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 
 	g := &procVitalsGatherer{
 		addr:         addr,
@@ -184,10 +177,7 @@ func TestProcVitalsGatherer_RefusedDuringBootWindowIsRespawn(t *testing.T) {
 }
 
 func TestProcVitalsGatherer_RefusedAfterBootGraceIsHung(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 
 	// Past the grace window: a live pid with nothing listening is a real
 	// dead-listener hang again.
@@ -208,10 +198,7 @@ func TestProcVitalsGatherer_RefusedAfterBootGraceIsHung(t *testing.T) {
 func TestProcVitalsGatherer_CancelDuringSampleNeverKills(t *testing.T) {
 	// Review round 1 minor: a refused dial collected just before context
 	// cancel must not classify HUNG and fire a restart during shutdown.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already dead: gather must take the cancel path
@@ -520,8 +507,9 @@ func TestWatchdogRespawnBootWindow_NeverKills_RealSubprocess(t *testing.T) {
 	srv := newHungServer(t, 500*time.Millisecond)
 
 	// A real, alive child whose port will not bind during the test:
-	// the fake opencode with a 60s pre-bind delay.
-	port := freeTCPPort(t)
+	// the fake opencode with a 60s pre-bind delay. The port is held
+	// refused for the whole test, so no other process can take it.
+	port := refusedTCPPort(t)
 	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess") //nolint:gosec // trusted test binary
 	cmd.Env = []string{
 		"GO_TEST_FAKE_OPENCODE=1",
