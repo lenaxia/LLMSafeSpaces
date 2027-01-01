@@ -30,6 +30,14 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		logger.Error(err, "Failed to refresh per-workspace egress NetworkPolicy (continuing)")
 	}
 
+	// LC1 (B-G10): converge the per-workspace SA (IRSA role-arn
+	// annotation) on every Active reconcile, so a changed
+	// BedrockInvokeRoleArn reaches existing SAs before the next pod is
+	// admitted. Non-fatal: the running pod is unaffected either way.
+	if err := r.ensureWorkspaceServiceAccount(ctx, workspace); err != nil {
+		logger.Error(err, "Failed to converge workspace ServiceAccount (continuing)")
+	}
+
 	// US-23.3: if the API set Spec.Suspend=true, transition to Suspending.
 	// The controller is the sole writer of Status.Phase. After the status
 	// transition commits, clear Spec.Suspend to acknowledge the request.

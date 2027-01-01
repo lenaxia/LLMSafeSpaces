@@ -22,6 +22,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // orchestratorSessionTitle is the provisioned session's title.
@@ -63,6 +64,16 @@ func (h *ProxyHandler) provisionOrchestratorSession(ctx context.Context, workspa
 		return "", errors.New("create session returned no id")
 	}
 	if h.sessionIndex != nil {
+		// ID1: the registry's Create, with the harness's create response
+		// as the existence evidence; the title is an update-only
+		// observation on the row just born.
+		//nolint:contextcheck // the registration must survive the caller
+		if _, cerr := h.sessionIndex.Create(context.Background(), workspaceID, s.ID, types.SessionBirth{
+			Evidence: types.SessionEvidenceCreated,
+		}); cerr != nil {
+			h.logger.Warn("orchestrator: session registry create failed",
+				"workspaceID", workspaceID, "sessionID", s.ID, "error", cerr.Error())
+		}
 		//nolint:contextcheck // the registration must survive the caller
 		h.persistSessionMeta(context.Background(), workspaceID, s.ID, orchestratorSessionTitle, "")
 	}
