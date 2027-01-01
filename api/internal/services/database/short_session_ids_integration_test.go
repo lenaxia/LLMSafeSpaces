@@ -15,6 +15,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/testharness"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // newIntegrationService wires the real database.Service over the
@@ -43,7 +44,7 @@ func TestIntegration_EnsureSessionRegistered_ConcurrentSameSession(t *testing.T)
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], errs[i] = svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+			results[i], errs[i] = svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 		}(i)
 	}
 	wg.Wait()
@@ -57,7 +58,7 @@ func TestIntegration_EnsureSessionRegistered_ConcurrentSameSession(t *testing.T)
 	require.True(t, shortid.IsShortIDForm(results[0]), "converged id %q must be a short id", results[0])
 
 	// And the row persists exactly that id; re-registration is stable.
-	again, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	again, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, results[0], again, "re-registration must never re-mint")
 }
@@ -79,8 +80,14 @@ func TestIntegration_EnsureSessionRegistered_UniqueIndexArbitrates(t *testing.T)
 	var a, b string
 	var aErr, bErr error
 	wg.Add(2)
-	go func() { defer wg.Done(); a, aErr = svc.EnsureSessionRegistered(ctx, wsID, sesA, "opencode") }()
-	go func() { defer wg.Done(); b, bErr = svc.EnsureSessionRegistered(ctx, wsID, sesB, "opencode") }()
+	go func() {
+		defer wg.Done()
+		a, aErr = svc.EnsureSessionRegistered(ctx, wsID, sesA, types.SessionBirth{Harness: "opencode"})
+	}()
+	go func() {
+		defer wg.Done()
+		b, bErr = svc.EnsureSessionRegistered(ctx, wsID, sesB, types.SessionBirth{Harness: "opencode"})
+	}()
 	wg.Wait()
 
 	require.NoError(t, aErr)
@@ -121,7 +128,7 @@ func TestIntegration_EnsureSessionRegistered_BackfillConverges(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			id, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+			id, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 			require.NoError(t, err)
 			results[i] = id
 		}(i)
@@ -134,7 +141,7 @@ func TestIntegration_EnsureSessionRegistered_BackfillConverges(t *testing.T) {
 	assert.True(t, shortid.IsShortIDForm(results[0]))
 
 	// No row in the workspace is left NULL, and the id is stable.
-	now, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	now, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, results[0], now)
 	var nullCount int
@@ -151,7 +158,7 @@ func TestIntegration_FindSessionByShortID_CaseInsensitive(t *testing.T) {
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1691-find", "ses_"+h.ID()
 
-	shortID, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	shortID, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 
 	upper := shortID[:3] + upperString(shortID[3:])
@@ -169,7 +176,7 @@ func TestIntegration_FindRefCandidatesAcrossWorkspaces_MixedCaseLegacyID(t *test
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1691-cross", "ses_eD9183a46FfeRiNw2PddpL5dAA" // mixed case by construction
 
-	_, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	_, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 
 	rows, err := svc.FindRefCandidatesAcrossWorkspaces(ctx, []string{wsID}, sesID)
