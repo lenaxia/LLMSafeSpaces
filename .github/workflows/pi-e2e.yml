@@ -67,16 +67,9 @@ env:
   NS: llmsafespaces
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   pi-e2e:
     name: pi e2e (sidecar → turn → restart → survive → turn)
-    needs: [runner]
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

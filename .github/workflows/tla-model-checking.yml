@@ -49,16 +49,9 @@ permissions:
   contents: read
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   tlc:
     name: TLC — all MC_*.cfg models
-    needs: [runner]
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     # The job budget covers the largest per-config TLC budget
     # (spec/tla/timeouts.tsv: MC_SprintBoard 1800 s) plus the rest of the lane
     # (~7 min on the 4-core runner), with headroom. Raising a timeouts.tsv

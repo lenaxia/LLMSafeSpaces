@@ -137,7 +137,7 @@ var sessionStateMetrics = struct {
 	}, []string{"outcome"}),
 	durableAsks: promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsafespaces_durable_asks_total",
-		Help: "Durable pending-input outcomes (design 0081 §3C): recovered = re-surfaced after a harness restart; answered_after_recovery = a recovered ask's answer resumed the session; reaped = the lost-input reaper re-surfaced an ask the harness dropped.",
+		Help: "Durable pending-input outcomes (design 0081 §3C): recovered = re-surfaced after a harness restart; answered_after_recovery = a recovered ask's answer resumed the session; reaped = the lost-input reaper re-surfaced an ask the harness dropped; expired = a recovered ask retired past its fixed 24h TTL instead of being re-surfaced.",
 	}, []string{"outcome"}),
 	permissionAsksDenied: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_permission_asks_denied_total",
@@ -518,7 +518,7 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 	for _, o := range []struct {
 		name string
 		cum  int64
-	}{{"recovered", m.AsksRecovered}, {"answered_after_recovery", m.AsksAnsweredAfterRecovery}, {"reaped", m.AsksReaped}} {
+	}{{"recovered", m.AsksRecovered}, {"answered_after_recovery", m.AsksAnsweredAfterRecovery}, {"reaped", m.AsksReaped}, {"expired", m.AsksExpired}} {
 		if d := durableAskDelta(workspaceID, o.name, o.cum); d > 0 {
 			sessionStateMetrics.durableAsks.WithLabelValues(o.name).Add(float64(d))
 		}
