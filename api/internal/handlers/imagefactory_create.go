@@ -68,7 +68,7 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 	scope imagefactory.ConfigScope,
 	ownerID, orgID *string,
 ) {
-	if enabled, reason := h.buildsStatus(); !enabled {
+	if enabled, reason := h.BuildsStatus(); !enabled {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":                "image builds are unavailable: " + reason,
 			"buildsDisabledReason": reason,

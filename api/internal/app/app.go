@@ -1180,11 +1180,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Image-factory S5: the read-only admin health view (provider,
 		// probe, in-flight count) and the admin build view (logs link,
 		// failure class). Both are AdminGuard'd routes.
-		imageFactorySel.Health = handlers.NewImageFactoryHealth(imageFactorySel.Provider, imageFactorySel.Explicit, imageFactorySel.Disabled)
-		imageFactoryAdminHandler.SetHealth(imageFactorySel.Health, dbSvc)
 		// The same probe cache tells members when builds are off
 		// (catalog buildsEnabled + a user-safe reason; create 503).
-		imageFactoryHandler.SetHealth(imageFactorySel.Health)
+		imageFactoryAdminHandler.SetHealth(wireImageFactoryHealth(&imageFactorySel, imageFactoryHandler), dbSvc)
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
 			imageFactoryHandler.SetFailureExplainer(

@@ -88,9 +88,9 @@ func (h *ImageFactoryHandler) SetHealth(health *ImageFactoryHealth) {
 	h.health = health
 }
 
-// buildsStatus reports whether members can start builds and, when not,
+// BuildsStatus reports whether members can start builds and, when not,
 // the user-safe reason (catalog buildsDisabledReason, create 503).
-func (h *ImageFactoryHandler) buildsStatus() (enabled bool, reason string) {
+func (h *ImageFactoryHandler) BuildsStatus() (enabled bool, reason string) {
 	if h.provider == nil {
 		return false, buildsReasonNoProvider
 	}
@@ -222,7 +222,7 @@ func (h *ImageFactoryHandler) Catalog(c *gin.Context) {
 		failures[i].FailureReason = ""
 	}
 
-	enabled, reason := h.buildsStatus()
+	enabled, reason := h.BuildsStatus()
 	c.JSON(http.StatusOK, CatalogResponse{
 		Architectures:        pc.Architectures,
 		Bases:                bases,

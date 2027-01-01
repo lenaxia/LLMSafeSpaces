@@ -68,6 +68,20 @@ func selectImageFactoryProvider(cfg *config.Config, log pkginterfaces.LoggerInte
 	return imageFactorySelection{Provider: p}, nil
 }
 
+// wireImageFactoryHealth builds the provider probe cache from the startup
+// selection, records it on sel (the boot probe feeds it through
+// sel.Health.RecordProbe) and hands the SAME instance to the member
+// handler, so a failed probe turns into catalog buildsEnabled=false and
+// the create 503's reason. It returns the cache for the admin health view.
+// Without the member wiring a failed probe would leave builds "enabled"
+// and members back at the reason-less dispatch failure
+// (TestWireImageFactoryHealth_MemberGateSharesProbeCache pins it).
+func wireImageFactoryHealth(sel *imageFactorySelection, member *handlers.ImageFactoryHandler) *handlers.ImageFactoryHealth {
+	sel.Health = handlers.NewImageFactoryHealth(sel.Provider, sel.Explicit, sel.Disabled)
+	member.SetHealth(sel.Health)
+	return sel.Health
+}
+
 // legacyGitHubRunnerConfig synthesizes the github-runner subtree from the
 // legacy keys. Empty keys are omitted so the provider's defaults (today's
 // defaults) apply.

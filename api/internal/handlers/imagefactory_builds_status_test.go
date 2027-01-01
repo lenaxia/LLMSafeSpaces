@@ -92,6 +92,21 @@ func TestIF_BuildsStatus_DisabledNoProvider(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "appId")
 }
 
+// A provider with no probe cache wired reports enabled: without a cache
+// there is no failure to report, so only a missing provider disables
+// builds. (Production always wires the cache; the app package's
+// TestWireImageFactoryHealth_MemberGateSharesProbeCache pins that.)
+func TestIF_BuildsStatus_ProviderWithoutHealth_Enabled(t *testing.T) {
+	t.Parallel()
+	h := NewImageFactoryHandler(s4Store(), &fakeOrgResolver{})
+	setTestDispatcher(h, &fakeDispatcher{ghRunID: 7})
+
+	out, raw := getCatalog(t, h)
+	assert.True(t, out.BuildsEnabled)
+	_, hasReason := raw["buildsDisabledReason"]
+	assert.False(t, hasReason)
+}
+
 // No health wired (unit-test construction): a nil provider still reports
 // the no-provider reason on both surfaces.
 func TestIF_BuildsStatus_DisabledNoProvider_NoHealth(t *testing.T) {
