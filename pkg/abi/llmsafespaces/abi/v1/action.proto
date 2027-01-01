@@ -134,7 +134,12 @@ message ActionResult {
   optional uint64 effect_seq = 7;
 }
 
-message InterruptResult {}
+message InterruptResult {
+  // latched: the stop was accepted while a turn was still being admitted;
+  // nothing was aborted yet — that turn is aborted as soon as it goes live
+  // (tsk-spatial-coach-picnics). False means the interrupt was executed.
+  bool latched = 1;
+}
 
 message SwitchModelResult {
   ModelRef model = 1;

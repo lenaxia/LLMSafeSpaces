@@ -209,8 +209,48 @@ func (s *platformPresenceSink) post(ctx context.Context, rows []presenceWireRow,
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err = s.client.BoardPresencePublish(cctx, saToken, s.workspaceID, body)
-	return err
+	resp, err := s.client.BoardPresencePublish(cctx, saToken, s.workspaceID, body)
+	if err != nil {
+		return err
+	}
+	if refused := s.rejectedRows(resp); len(refused) > 0 {
+		return &sessionstate.PresencePartialError{Refused: refused}
+	}
+	return nil
+}
+
+// presencePublishResponse is the endpoint's per-row outcome: rows
+// validate individually, so a 200 may still name refused rows.
+type presencePublishResponse struct {
+	Rejected []struct {
+		Index     int    `json:"index"`
+		SessionID string `json:"sessionId"`
+		Error     string `json:"error"`
+	} `json:"rejected"`
+}
+
+// rejectedRows reads the rows the platform refused while their siblings
+// landed (index → refusal) and logs each — agentd-side wire drift, loud
+// but never a whole-publication failure. A body without rejections (or
+// one that does not parse — the landed 200 is the attested fact) is an
+// empty set.
+func (s *platformPresenceSink) rejectedRows(resp *opencode.AutomationResponse) map[int]string {
+	if resp == nil || resp.Body == "" {
+		return nil
+	}
+	var out presencePublishResponse
+	if json.Unmarshal([]byte(resp.Body), &out) != nil || len(out.Rejected) == 0 {
+		return nil
+	}
+	refused := make(map[int]string, len(out.Rejected))
+	for _, r := range out.Rejected {
+		refused[r.Index] = r.Error
+		if s.logger != nil {
+			s.logger.Warn("board presence publisher: platform refused a presence row (wire drift) — the rest of the chunk landed",
+				zap.Int("index", r.Index), zap.String("session", r.SessionID), zap.String("error", r.Error))
+		}
+	}
+	return refused
 }
 
 func utcPtr(t *time.Time) *time.Time {

@@ -563,7 +563,7 @@ describe("ChatPage — session delete", () => {
     const forceStopBtn = await screen.findByText("Force Stop");
     await userEvent.click(forceStopBtn);
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", undefined); // unconditional
   });
 
   it("header kebab Force Stop fires without confirmation", async () => {
@@ -580,17 +580,17 @@ describe("ChatPage — session delete", () => {
     const forceStopBtn = await screen.findByText("Force Stop");
     await userEvent.click(forceStopBtn);
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", undefined); // unconditional
     expect(confirmSpy).not.toHaveBeenCalled();
 
     confirmSpy.mockRestore();
   });
 
-  it("header kebab Force Stop surfaces alert on failure", async () => {
+  // tsk-basic-abbey-rambles: the failure renders in the same Stop
+  // outcome banner as the composer Stop (with a retry).
+  it("header kebab Force Stop surfaces its failure with a retry", async () => {
     (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ phase: "Active" });
     (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("boom"));
-
-    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
 
     renderChatPage("/chat/ws-1/sess-1");
     await waitFor(() => expect(screen.getByLabelText("Actions")).toBeInTheDocument());
@@ -602,10 +602,11 @@ describe("ChatPage — session delete", () => {
     await userEvent.click(forceStopBtn);
 
     await waitFor(() => {
-      expect(alertSpy).toHaveBeenCalledWith("Failed to force stop session.");
+      expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "retryable");
     });
-
-    alertSpy.mockRestore();
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/boom/);
+    expect(screen.getByRole("button", { name: "Retry stop" })).toBeInTheDocument();
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
   });
 });
 

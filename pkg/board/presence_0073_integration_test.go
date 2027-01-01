@@ -159,6 +159,61 @@ func (s *BoardSuite) TestPin_0073_PresenceWireVocabularyRefusedLoudly() {
 	}
 }
 
+// TestPin_PresenceRowsValidateIndividually — tsk-salted-shanty-stencils
+// (the 2026-12-30 aacdc929 restart: one suspended_ask row without
+// turnStartedAt refused its whole 50-row chunk). The writer validates
+// row by row: the valid rows and the beat land, each refused row is
+// reported with its index, session, and refusal; UpsertPresence's
+// single-error view still classes the refusal as wire drift.
+func (s *BoardSuite) TestPin_PresenceRowsValidateIndividually() {
+	ws := s.seedWorkspace()
+	store := board.NewPresenceStore(s.pool)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	rows := []board.PresenceRowIn{
+		{SessionID: "ses_ok_mid", State: board.PresenceStateMidTurn, StateSince: now, TurnStartedAt: ptrTime(now), Harness: "opencode"},
+		{SessionID: "ses_bad_ask", State: board.PresenceStateSuspendedAsk, StateSince: now, Harness: "opencode"},
+		{SessionID: "ses_ok_idle", State: board.PresenceStateIdle, StateSince: now, Harness: "opencode"},
+		{SessionID: "ses_bad_state", State: "happy", StateSince: now, Harness: "opencode"},
+	}
+	res, err := store.UpsertPresenceRows(ctx, ws, rows, board.PresenceChannelIn{AgentdInstance: "agentd-perrow"})
+	s.Require().NoError(err, "a partially-drifted publication is not a whole refusal")
+	s.Equal(2, res.Applied)
+	s.Require().Len(res.Rejected, 2)
+	s.Equal(1, res.Rejected[0].Index)
+	s.Equal("ses_bad_ask", res.Rejected[0].SessionID)
+	s.Contains(res.Rejected[0].Error, "turnStartedAt")
+	s.Equal(3, res.Rejected[1].Index)
+	s.Contains(res.Rejected[1].Error, "state outside vocabulary")
+
+	var landed []string
+	q, err := s.pool.Query(ctx, `SELECT session_id FROM session_presence WHERE workspace_id=$1 ORDER BY session_id`, ws)
+	s.Require().NoError(err)
+	for q.Next() {
+		var sid string
+		s.Require().NoError(q.Scan(&sid))
+		landed = append(landed, sid)
+	}
+	q.Close()
+	s.Equal([]string{"ses_ok_idle", "ses_ok_mid"}, landed, "the valid rows landed; the refused rows did not")
+	ch, err := store.ChannelState(ctx, ws, board.PresenceChannelStaleAfterDef, board.ChannelDownEscalationDefault, now)
+	s.Require().NoError(err)
+	s.False(ch.Stale, "the beat landed with the partial publication")
+	s.Equal(2, ch.SessionsPublished, "the beat counts the applied rows")
+
+	// The single-error view: the valid rows still land, the refusal is
+	// wire drift.
+	err = store.UpsertPresence(ctx, ws, []board.PresenceRowIn{
+		{SessionID: "ses_ok_again", State: board.PresenceStateIdle, StateSince: now, Harness: "opencode"},
+		{SessionID: "ses_bad_again", State: board.PresenceStateMidTurn, StateSince: now, Harness: "opencode"},
+	}, board.PresenceChannelIn{AgentdInstance: "agentd-perrow"})
+	s.Require().ErrorIs(err, board.ErrPresenceWireDrift)
+	var n int
+	s.Require().NoError(s.pool.QueryRow(ctx, `SELECT count(*) FROM session_presence WHERE session_id='ses_ok_again'`).Scan(&n))
+	s.Equal(1, n, "UpsertPresence lands the valid rows too")
+}
+
 // TestPin_0073_AskLoopEscalatesAtCap_NeverUnbounded — the F2 pin, the
 // story's second acceptance criterion: a harness asking permission
 // every command escalates origin ask_loop within AskEpisodeCap (3)

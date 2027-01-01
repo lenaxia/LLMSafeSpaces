@@ -976,7 +976,11 @@ func (*ActionResult_DeleteSession) isActionResult_Result() {}
 func (*ActionResult_RenameSession) isActionResult_Result() {}
 
 type InterruptResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// latched: the stop was accepted while a turn was still being admitted;
+	// nothing was aborted yet — that turn is aborted as soon as it goes live
+	// (tsk-spatial-coach-picnics). False means the interrupt was executed.
+	Latched       bool `protobuf:"varint,1,opt,name=latched,proto3" json:"latched,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1009,6 +1013,13 @@ func (x *InterruptResult) ProtoReflect() protoreflect.Message {
 // Deprecated: Use InterruptResult.ProtoReflect.Descriptor instead.
 func (*InterruptResult) Descriptor() ([]byte, []int) {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *InterruptResult) GetLatched() bool {
+	if x != nil {
+		return x.Latched
+	}
+	return false
 }
 
 type SwitchModelResult struct {
@@ -1410,8 +1421,9 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\n" +
 	"effect_seq\x18\a \x01(\x04H\x01R\teffectSeq\x88\x01\x01B\b\n" +
 	"\x06resultB\r\n" +
-	"\v_effect_seq\"\x11\n" +
-	"\x0fInterruptResult\"I\n" +
+	"\v_effect_seq\"+\n" +
+	"\x0fInterruptResult\x12\x18\n" +
+	"\alatched\x18\x01 \x01(\bR\alatched\"I\n" +
 	"\x11SwitchModelResult\x124\n" +
 	"\x05model\x18\x01 \x01(\v2\x1e.llmsafespaces.abi.v1.ModelRefR\x05model\".\n" +
 	"\x11SwitchAgentResult\x12\x19\n" +

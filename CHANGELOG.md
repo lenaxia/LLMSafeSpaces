@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
+  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
+  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
+  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
+  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
+  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
+  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+
 ### Fixed
 
 - **An answered question came back after every restart, and then could
@@ -80,6 +91,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
 
 ### Fixed
+
+- **A workspace lost all presence for ~2 minutes after an agentd restart**
+  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
+  re-derivation published a `suspended_ask` row with no `turnStartedAt`
+  (a reseeded ask has no busy-mark), the board writer refused it, and one
+  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
+  now sends the interrupted turn's start read from the harness store tail
+  (the open turn's user prompt); with no clock at all the row publishes
+  the boot rule's `unknown`. The presence endpoint now validates rows
+  individually: the valid rows and the beat land, refused rows come back
+  per row in `rejected` (index, session, error), and only a publication
+  whose rows are all refused is a 400. agentd treats a refusal as a
+  partial outcome: only landed rows are marked published, refused rows
+  re-send next tick, and refused dead reaps re-queue.
+- **Chat Stop shows every outcome and never drops queued messages**
+  (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
+  and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
+  It also cleared the queue on every Stop, even a failed one. Now:
+  - a banner shows the result of each Stop: stopping, stopped, latched (a
+    turn was being admitted and will be stopped as soon as it starts, #2746),
+    already finished (409), or failed (with **Retry stop**, plus **Force
+    stop** when the failed stop was the turn-conditional one);
+  - a conditional stop that fails retryably (5xx, 429, or a network error)
+    is retried once unconditionally, which does not wait on the admission
+    lock. A 409 is not retried automatically, because 0081 §3A forbids
+    stopping the next turn; Force stop offers that instead;
+  - Stop keeps queued messages, which run after the stop. **Stop and discard
+    queued messages** is a separate choice next to the queue, and it clears
+    the queue only once the stop is accepted;
+  - `POST …/abort` answers **202 `{"latched":true}`** for agentd's latch
+    answer (new ABI field `InterruptResult.latched`) and 204 for an executed
+    stop, as before. The header **Force Stop** reports through the same banner
+    instead of `window.alert`.
 
 - **A worker that had just answered its lease nudge was reaped as a stale
   lease, and its next stage write read "backlog→in_review is not
