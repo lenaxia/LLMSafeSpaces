@@ -1,3 +1,4 @@
+{{- include "llmsafespaces.sandbox.validate" . }}
 {{- if .Values.networkPolicy.enabled }}
 # Epic 17 G16: Default-deny ingress for sandbox workspace pods.
 #
@@ -164,7 +165,28 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # DNS — required for any external host resolution.
+    {{- if .Values.workspaceDNS.enabled }}
+    # DNS — to the workspace resolver only (workspace-dns.yaml): it
+    # refuses DNS-rebind names before they leave the cluster. Port 53 to
+    # anything else (kube-dns, public resolvers) is not allowed: the
+    # internet rule below skips 53 and 853.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- if eq (include "llmsafespaces.workspaceDNS.clusterDNSOpen" .) "true" }}
+    # DNS to the cluster DNS (kube-dns): the only resolver when
+    # workspaceDNS is disabled; otherwise the legacyClusterDNSEgress
+    # rollout lever for pods created before the workspace resolver.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -177,6 +199,7 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    {{- end }}
     # Epic 26: Relay egress — workspace pods must connect back to the API
     # service WebSocket relay endpoint (/api/v1/workspaces/:id/relay?role=agentd).
     # Pod-selector based (not CIDR) so it works regardless of ClusterIP range.
@@ -272,14 +295,40 @@ spec:
     {{- fail (printf "networkPolicy.allowedEgressCIDRs entry %q is a private/internal range (#821): the blockedEgressCIDRs subtraction only applies to the 0.0.0.0/0 catch-all, so this entry would render as an unconditional private allow — use networkPolicy.extraEgressCIDRs for operator-accepted internal destinations" $cidr) }}
     {{- end }}
     {{- end }}
+    {{- $denyV4 := include "llmsafespaces.sandbox.denyV4" . | fromJsonArray }}
+    {{- $denyV6 := include "llmsafespaces.sandbox.denyV6" . | fromJsonArray }}
+    {{- $allowed := .Values.networkPolicy.allowedEgressCIDRs }}
+    {{- if and (has "0.0.0.0/0" $allowed) (not (has "::/0" $allowed)) }}
+    {{- $allowed = append $allowed "::/0" }}
+    {{- end }}
+    # Internet: 0.0.0.0/0 and ::/0 minus every internal range (the
+    # sandbox deny: link-local/IMDS, RFC1918, CGNAT, loopback, multicast,
+    # IPv6 ULA incl. fd00:ec2::254, and networkPolicy.clusterCIDRs —
+    # VPC, node, pod, service, kube-apiserver). Every port EXCEPT 53 and
+    # 853: DNS goes to the resolver rule above, never straight out.
     - to:
-        {{- range .Values.networkPolicy.allowedEgressCIDRs }}
+        {{- range $allowed }}
         - ipBlock:
             cidr: {{ . }}
-            {{- if and $.Values.networkPolicy.blockedEgressCIDRs (eq . "0.0.0.0/0") }}
+            {{- if and $denyV4 (eq . "0.0.0.0/0") }}
             except:
-              {{- toYaml $.Values.networkPolicy.blockedEgressCIDRs | nindent 14 }}
+              {{- toYaml $denyV4 | nindent 14 }}
+            {{- else if and $denyV6 (eq . "::/0") }}
+            except:
+              {{- toYaml $denyV6 | nindent 14 }}
             {{- end }}
+        {{- end }}
+      ports:
+        {{- range $proto := list "TCP" "UDP" }}
+        - protocol: {{ $proto }}
+          port: 1
+          endPort: 52
+        - protocol: {{ $proto }}
+          port: 54
+          endPort: 852
+        - protocol: {{ $proto }}
+          port: 854
+          endPort: 65535
         {{- end }}
     {{- end }}
     {{- with .Values.networkPolicy.extraEgressCIDRs }}

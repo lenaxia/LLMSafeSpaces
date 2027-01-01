@@ -1,0 +1,110 @@
+{{- $cilium := default (dict) .Values.networkPolicy.cilium -}}
+{{- if and .Values.networkPolicy.enabled $cilium.enabled }}
+{{- $deny := default (dict) $cilium.internalDeny -}}
+{{- $wsNS := include "llmsafespaces.workspaceNamespace" . -}}
+{{- $okNS := list "kube-system" .Release.Namespace $wsNS -}}
+{{- if .Values.relayOnlyKeyDelivery.enabled -}}
+{{- $okNS = append $okNS (.Values.relayOnlyKeyDelivery.namespace | default "llm-relay") -}}
+{{- end -}}
+{{- range ($deny.allowedNamespaces | default list) -}}
+{{- $okNS = append $okNS . -}}
+{{- end -}}
+{{- $okNS = uniq $okNS -}}
+{{- $components := $deny.allowedReleaseComponents | default (list "api" "relay-router" "workspace-dns") -}}
+{{- $denyCIDRs := concat (include "llmsafespaces.sandbox.denyV4" . | fromJsonArray) (include "llmsafespaces.sandbox.denyV6" . | fromJsonArray) -}}
+# Workspace network sandbox: the NON-WIDENING internal deny
+# (tsk-mild-uniform-reviews, GuardDuty P0 2027-01).
+#
+# egressDeny rules win over every allow rule from any policy selecting the
+# pod (NetworkPolicy, CiliumNetworkPolicy, per-workspace grants), so this
+# holds however the allow side is configured — including
+# networkPolicy.workspaceEgress.enabled=false with an operator CNP, the
+# configuration prod ran with no egress policy at all. enableDefaultDeny
+# is off: on its own the policy only subtracts; the internet stays open
+# (owner ruling: workspace internet egress is unfiltered by design).
+#
+# Denied:
+#   - host, remote-node, kube-apiserver, health, unmanaged: node IPs,
+#     host-network pods, the API server (any address Cilium attributes to
+#     it), and endpoints Cilium does not manage;
+#   - the internal CIDRs (169.254.0.0/16 incl. IMDS, RFC1918, CGNAT,
+#     loopback, multicast, IPv6 ULA incl. fd00:ec2::254, link-local, and
+#     networkPolicy.clusterCIDRs). CIDR selectors only match addresses
+#     that are NOT cluster endpoints, so this covers IMDS, VPC services
+#     (RDS, ElastiCache, endpoints, peered networks) and Service VIPs
+#     without a backend;
+#   - every pod outside the namespaces in $okNS; in kube-system every pod
+#     but kube-dns (and kube-dns too once the workspace resolver is the
+#     only DNS path); in the release namespace every pod whose
+#     app.kubernetes.io/component is not a platform endpoint (api,
+#     relay-router, workspace-dns); in a separate workspace namespace,
+#     every pod (other workspaces);
+#   - DNS (53, 853) to anything outside the cluster: DNS goes through the
+#     workspace resolver, which refuses DNS-rebind names.
+#
+# Cilium selector note: a matchExpressions NotIn also matches identities
+# WITHOUT the key (world, CIDR identities), so every namespace-scoped
+# selector also requires the namespace label to exist.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "llmsafespaces.fullname" . }}-workspace-internal-deny
+  namespace: {{ $wsNS }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-network-policy
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "llmsafespaces.workspacePodSelectorLabels" . | nindent 6 }}
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egressDeny:
+    - toEntities:
+        - host
+        - remote-node
+        - kube-apiserver
+        - health
+        - unmanaged
+    - toCIDRSet:
+        {{- range $denyCIDRs }}
+        - cidr: {{ . }}
+        {{- end }}
+    - toEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                {{- toYaml $okNS | nindent 16 }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+          {{- if eq (include "llmsafespaces.workspaceDNS.clusterDNSOpen" .) "true" }}
+          matchExpressions:
+            - key: k8s:k8s-app
+              operator: NotIn
+              values:
+                - kube-dns
+          {{- end }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+          matchExpressions:
+            - key: k8s:app.kubernetes.io/component
+              operator: NotIn
+              values:
+                {{- toYaml $components | nindent 16 }}
+        {{- if ne $wsNS .Release.Namespace }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $wsNS }}
+        {{- end }}
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+            - port: "853"
+              protocol: ANY
+{{- end }}

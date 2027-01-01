@@ -1,0 +1,259 @@
+{{- if .Values.workspaceDNS.enabled }}
+{{- $name := include "llmsafespaces.workspaceDNS.fullname" . -}}
+{{- $wd := .Values.workspaceDNS -}}
+{{- /* Octet and DNS-rebind patterns (Go regexp, matched against the
+       lower-cased query name). Kept in one place: the chart test
+       helm/workspace_dns_chart_test.go runs them against rebind and
+       ordinary names. */ -}}
+{{- $oct := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- $sep := "[.-]" -}}
+{{- $private := printf "(10%s%s%s%s%s%s|169%s254%s%s%s%s|192%s168%s%s%s%s|172%s(1[6-9]|2[0-9]|3[01])%s%s%s%s|100%s(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])%s%s%s%s)" $sep $oct $sep $oct $sep $oct $sep $sep $oct $sep $oct $sep $sep $oct $sep $oct $sep $sep $oct $sep $oct $sep $sep $oct $sep $oct -}}
+{{- $decimal := printf "(?i)(^|[.-])%s([.-]|$)" $private -}}
+{{- $hex := "(?i)(^|[.-])(0a[0-9a-f]{6}|a9fe[0-9a-f]{4}|c0a8[0-9a-f]{4}|ac1[0-9a-f]{5}|64[4-7][0-9a-f]{5})([.-]|$)" -}}
+{{- $v6 := "(?i)(^|[.-])(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])-" -}}
+# Workspace DNS resolver (tsk-mild-uniform-reviews, GuardDuty P0 2027-01:
+# workspace pods looked up 169.254.169.254.nip.io, an IMDS DNS-rebind
+# probe). Only workspace pods use it: the controller sets their
+# dnsPolicy: None with this Service's ClusterIP as the nameserver, and the
+# workspace egress policies allow port 53 only to these pods.
+#
+# Refused (rcode REFUSED, answered locally — the query never reaches the
+# cluster DNS or the VPC resolver):
+#   - in EVERY zone, a name with a private/link-local/CGNAT IPv4 address
+#     written in it, dotted or dashed (169.254.169.254.nip.io,
+#     x-10-0-0-1.example.com, 172.16.0.1.attacker.test);
+#   - in the wildcard-IP zones (workspaceDNS.rebindZones), also the hex
+#     (a9fea9fe.nip.io, 7f000001.c0a80001.rbndr.us) and IPv6
+#     (fd00-ec2--254.sslip.io) spellings;
+#   - every name in workspaceDNS.extraBlockedZones.
+# Loopback spellings (127.0.0.1.nip.io) are not refused: they reach only
+# the pod itself. Everything else is forwarded to the cluster DNS.
+#
+# Residual risk (documented in docs/operator/networking.md): a name with
+# no address in it whose record points at an internal address still
+# resolves (CoreDNS cannot filter answers); the connection is then dropped
+# by the egress deny, the primary control.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-dns
+data:
+  # The patterns, verbatim, for the chart test and for operators.
+  rebind-decimal.regex: {{ $decimal | quote }}
+  rebind-hex.regex: {{ $hex | quote }}
+  rebind-v6.regex: {{ $v6 | quote }}
+  Corefile: |
+    .:53 {
+        errors
+        health :8080
+        ready :8181
+        {{- with $wd.extraBlockedZones }}
+        template ANY ANY {{ join " " . }} {
+            rcode REFUSED
+        }
+        {{- end }}
+        {{- with $wd.rebindZones }}
+        template ANY ANY {{ join " " . }} {
+            match "{{ $hex }}"
+            match "{{ $v6 }}"
+            match "{{ $decimal }}"
+            rcode REFUSED
+            fallthrough
+        }
+        {{- end }}
+        template ANY ANY {
+            match "{{ $decimal }}"
+            rcode REFUSED
+            fallthrough
+        }
+        forward . /etc/resolv.conf
+        cache 30
+        loop
+        reload
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-dns
+spec:
+  replicas: {{ $wd.replicas }}
+  selector:
+    matchLabels:
+      {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/corefile: {{ printf "%s%s%s%v%v" $decimal $hex $v6 $wd.rebindZones $wd.extraBlockedZones | sha256sum | trunc 16 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Cluster DNS upstream: forward . /etc/resolv.conf reads kube-dns
+      # from this pod's own resolv.conf.
+      dnsPolicy: ClusterFirst
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        # Bind :53 without CAP_NET_BIND_SERVICE (a namespaced, "safe"
+        # sysctl — allowed under the restricted Pod Security Standard).
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "53"
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 20 }}
+      containers:
+        - name: coredns
+          {{- if $wd.image.digest }}
+          image: "{{ $wd.image.repository }}:{{ $wd.image.tag }}@{{ $wd.image.digest }}"
+          {{- else }}
+          image: "{{ $wd.image.repository }}:{{ $wd.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ $wd.image.pullPolicy }}
+          args: ["-conf", "/etc/coredns/Corefile"]
+          ports:
+            - name: dns
+              containerPort: 53
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 53
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8181
+            periodSeconds: 5
+          resources:
+            {{- toYaml $wd.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coredns
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+            items:
+              - key: Corefile
+                path: Corefile
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-dns
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: dns
+      port: 53
+      targetPort: 53
+      protocol: UDP
+    - name: dns-tcp
+      port: 53
+      targetPort: 53
+      protocol: TCP
+{{- if gt (int $wd.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-dns
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 6 }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The resolver takes DNS only from workspace pods (plus the kubelet's
+# probes) and sends DNS only to the cluster DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "llmsafespaces.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-network-policy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "llmsafespaces.workspaceDNS.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "llmsafespaces.workspaceNamespace" . }}
+          podSelector:
+            matchLabels:
+              {{- include "llmsafespaces.workspacePodSelectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8181
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dnsPodLabelSelector | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}
+{{- end }}

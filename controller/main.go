@@ -291,6 +291,23 @@ func main() {
 		"Registrable domain for per-workspace dev-preview origins (Epic 66 Phase 1), e.g. safespaces.dev. "+
 			"When set, workspace pods receive PREVIEW_ORIGIN_BASE_DOMAIN and agentd's dev_preview_url "+
 			"tool emits the per-workspace-origin bootstrap URL. Empty keeps the path-based dev preview.")
+	// Workspace network sandbox (tsk-mild-uniform-reviews): the chart
+	// renders these from networkPolicy.* and workspaceDNS.*.
+	requiredSandboxPolicies := flag.String("required-sandbox-policies", "",
+		"Comma list of Kind/name (NetworkPolicy or CiliumNetworkPolicy) that must exist in the workspace "+
+			"namespace before a workspace pod is created. A missing one holds the workspace in Creating "+
+			"with a PodBuildFailed condition naming it (retried every 30s). Empty = no gate.")
+	workspaceDNSService := flag.String("workspace-dns-service", "",
+		"namespace/name of the workspace DNS resolver Service. When set, workspace pods get dnsPolicy None "+
+			"with the Service's ClusterIP as nameserver (the resolver refuses DNS-rebind names), and pod "+
+			"creation waits for the Service. Empty = cluster DNS.")
+	workspaceDNSPodSelector := flag.String("workspace-dns-pod-selector", "",
+		"k=v,k=v labels of the workspace DNS resolver pods: the DNS peer of per-workspace egress NetworkPolicies.")
+	workspaceDNSClusterDomain := flag.String("workspace-dns-cluster-domain", "cluster.local",
+		"Cluster DNS domain for the workspace pods' search path when --workspace-dns-service is set.")
+	workspaceDNSClusterDNSOpen := flag.Bool("workspace-dns-cluster-dns-open", false,
+		"Also allow DNS to kube-dns in per-workspace egress NetworkPolicies (the chart's "+
+			"workspaceDNS.legacyClusterDNSEgress rollout lever).")
 	var bedrockRegion string
 	flag.StringVar(&bedrockRegion, "bedrock-region", "",
 		"AWS region for Bedrock-via-IRSA inference (bedrock-irsa-design-sketch.md). "+
@@ -552,6 +569,12 @@ func main() {
 
 	// Set up controllers
 	uploadStaging := mustParseUploadStagingFlag(*uploadStagingFlag)
+	sandboxNetwork, err := parseSandboxNetworkFlags(*requiredSandboxPolicies, *workspaceDNSService,
+		*workspaceDNSPodSelector, *workspaceDNSClusterDomain, *workspaceDNSClusterDNSOpen)
+	if err != nil {
+		setupLog.Error(err, "invalid workspace network sandbox flags")
+		os.Exit(1)
+	}
 	if err := controller.SetupControllers(mgr, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, eventbusFlags.addr, evbusPwName, evbusPwKey, uploadStaging, controller.AgentdDelivery{
 		Image:               agentdImage,
 		BinarySHA256AMD64:   *agentdHashAMD64,
@@ -569,7 +592,7 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}, idleSuspendMaxDeferral); err != nil {
+	}, idleSuspendMaxDeferral, sandboxNetwork); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
@@ -936,4 +959,32 @@ func registerAgentdUpdatePolicyFlag() *string {
 			"digest drift, drain-aware (#761). Per-workspace spec.agentdDelivery.updatePolicy "+
 			"overrides this default.")
 	return v
+}
+
+// parseSandboxNetworkFlags builds the workspace network sandbox config from
+// its flags (tsk-mild-uniform-reviews).
+func parseSandboxNetworkFlags(policies, dnsService, dnsPodSelector, clusterDomain string, clusterDNSOpen bool) (workspace.SandboxNetworkConfig, error) {
+	refs, err := workspace.ParseSandboxPolicyRefs(policies)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--required-sandbox-policies: %w", err)
+	}
+	ns, name, err := workspace.ParseNamespacedName(dnsService)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-service: %w", err)
+	}
+	sel, err := workspace.ParseLabelsFlag(dnsPodSelector)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-pod-selector: %w", err)
+	}
+	if name != "" && len(sel) == 0 {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-service requires --workspace-dns-pod-selector")
+	}
+	return workspace.SandboxNetworkConfig{
+		RequiredPolicies:    refs,
+		DNSServiceNamespace: ns,
+		DNSServiceName:      name,
+		ClusterDomain:       clusterDomain,
+		DNSPodSelector:      sel,
+		ClusterDNSOpen:      clusterDNSOpen,
+	}, nil
 }
