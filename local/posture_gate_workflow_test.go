@@ -1211,12 +1211,9 @@ func TestPostureGate_FailureSemantics(t *testing.T) {
 	raw := []byte(mustRead(t, postureGateWorkflow))
 	var wf gateWorkflow
 	require.NoError(t, yaml.Unmarshal(raw, &wf))
-	// The `runner` job is the reusable runner-selection call
-	// (.github/workflows/ci-runner.yml, docs/ci/self-hosted-runners.md) —
-	// it only picks runs-on; tests/ghaworkflows pins its contract.
-	_, hasRunner := wf.Jobs["runner"]
-	require.True(t, hasRunner, "the gate takes runs-on from the runner-selection job")
-	delete(wf.Jobs, "runner")
+	// runs-on is the shared trusted-runner expression
+	// (docs/ci/self-hosted-runners.md) — no selector job;
+	// tests/ghaworkflows pins it.
 	require.Len(t, wf.Jobs, 1, "the gate is ONE job (0061 §5)")
 	for jobName, j := range wf.Jobs {
 		require.Empty(t, strings.TrimSpace(j.If),

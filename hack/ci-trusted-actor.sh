@@ -5,34 +5,41 @@
 # hack/ci-trusted-actor.sh — the ONE place that decides whether a workflow
 # run may use the self-hosted CI runners (docs/ci/self-hosted-runners.md).
 #
-# Called by .github/workflows/ci-runner.yml (the reusable `runner` job every
-# self-hosted-eligible workflow needs). It prints two outputs:
+# There is no runner-selection job: every self-hosted-eligible job decides
+# in its own `runs-on`, with one shared expression this script renders from
+# the TRUSTED_ACTORS allowlist below. The workflows carry verbatim copies;
+# tests/ghaworkflows/self_hosted_runners_test.go fails on any copy that
+# drifts from this script's output, and `sync` rewrites them all.
 #
-#   trusted=true|false   the run is same-repo AND its actors are allowlisted
-#   label=<runs-on>      $CI_RUNNER when trusted and set, else the
-#                        GitHub-hosted default (ubuntu-24.04)
+#   runs-on    the heavy-job runs-on:
+#              ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+#   if         the guard for jobs pinned to a self-hosted label:
+#              ${{ <trusted> }}
+#   predicate  <trusted> alone
+#   sync       rewrite every workflow's copies (runs-on lines that read
+#              vars.CI_RUNNER, if lines that test github.triggering_actor)
+#   check      exit 1 if `sync` would change anything
 #
-# Trust rules, by event:
+# <trusted>, by event:
 #   pull_request       head repo == this repo AND the PR author AND the
-#                      actor (AND the re-run's triggering actor) are all on
+#                      actor AND the (re-run's) triggering actor are all on
 #                      TRUSTED_ACTORS
 #   push, merge_group,
-#   workflow_dispatch  actor (and triggering actor) on TRUSTED_ACTORS
+#   workflow_dispatch  actor and triggering actor on TRUSTED_ACTORS
 #   schedule           trusted: runs default-branch code, no PR input
 #   anything else      untrusted — pull_request_target, issue_comment,
 #                      workflow_run & co. never get a self-hosted runner
 #
-# Untrusted runs are never skipped by this script: they get the
-# GitHub-hosted label and run there.
-#
-# Inputs (env): EVENT_NAME ACTOR TRIGGERING_ACTOR PR_AUTHOR PR_HEAD_REPO
-# REPOSITORY CI_RUNNER; GITHUB_OUTPUT (optional — stdout otherwise).
+# Untrusted runs are never skipped by runs-on: they get ubuntu-24.04. An
+# unset (or empty) vars.CI_RUNNER is falsy, so it also yields ubuntu-24.04:
+# deleting the variable is the rollback.
 set -euo pipefail
 
 HOSTED_DEFAULT="ubuntu-24.04"
 
 # The allowlist. Each entry is a deliberate trust decision: the owner and
-# the bots that author PRs or pushes in this repo. Exact logins only.
+# the bots that author PRs or pushes in this repo. Exact logins only (the
+# expression compares case-insensitively, as GitHub logins are).
 TRUSTED_ACTORS=(
   "lenaxia"
   "agentic-actor-coder[bot]"
@@ -41,69 +48,72 @@ TRUSTED_ACTORS=(
   "github-actions[bot]"
 )
 
-is_trusted_actor() {
-  local who="$1" a
-  [ -n "$who" ] || return 1
+list_json() {
+  local out="" a
   for a in "${TRUSTED_ACTORS[@]}"; do
-    [ "$who" = "$a" ] && return 0
+    out+="${out:+,}\"${a}\""
   done
-  return 1
+  printf '[%s]' "$out"
 }
 
-actors_trusted() {
-  is_trusted_actor "${ACTOR:-}" || return 1
-  if [ -n "${TRIGGERING_ACTOR:-}" ] && [ "${TRIGGERING_ACTOR}" != "${ACTOR:-}" ]; then
-    is_trusted_actor "${TRIGGERING_ACTOR}" || return 1
-  fi
-  return 0
+predicate() {
+  local l
+  l="fromJSON('$(list_json)')"
+  printf '%s' "github.event_name == 'schedule' || contains(${l}, github.actor) && (!github.triggering_actor || contains(${l}, github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(${l}, github.event.pull_request.user.login))"
 }
 
-trusted=false
-reason=""
-case "${EVENT_NAME:-}" in
-  pull_request)
-    if [ -z "${REPOSITORY:-}" ] || [ "${PR_HEAD_REPO:-}" != "${REPOSITORY}" ]; then
-      reason="PR head repo '${PR_HEAD_REPO:-}' is not ${REPOSITORY:-<unset>}"
-    elif ! is_trusted_actor "${PR_AUTHOR:-}"; then
-      reason="PR author '${PR_AUTHOR:-}' is not on the trusted-actor allowlist"
-    elif ! actors_trusted; then
-      reason="actor '${ACTOR:-}'/'${TRIGGERING_ACTOR:-}' is not on the trusted-actor allowlist"
-    else
-      trusted=true
-    fi
-    ;;
-  push | merge_group | workflow_dispatch)
-    if actors_trusted; then
-      trusted=true
-    else
-      reason="actor '${ACTOR:-}'/'${TRIGGERING_ACTOR:-}' is not on the trusted-actor allowlist"
-    fi
-    ;;
-  schedule)
-    trusted=true
+runs_on_expr() {
+  printf '${{ (%s) && vars.CI_RUNNER || '"'"'%s'"'"' }}' "$(predicate)" "$HOSTED_DEFAULT"
+}
+
+if_expr() {
+  printf '${{ %s }}' "$(predicate)"
+}
+
+# rewrite FILE: print FILE with every copy replaced by the current render.
+rewrite() {
+  RUNS_ON="$(runs_on_expr)" IF_EXPR="$(if_expr)" awk '
+    /^[[:space:]]*runs-on:[[:space:]]*\$\{\{.*vars\.CI_RUNNER.*\}\}[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/); print substr($0, 1, RLENGTH) "runs-on: " ENVIRON["RUNS_ON"]; next
+    }
+    /^[[:space:]]*if:[[:space:]]*\$\{\{.*github\.triggering_actor.*\}\}[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/); print substr($0, 1, RLENGTH) "if: " ENVIRON["IF_EXPR"]; next
+    }
+    { print }
+  ' "$1"
+}
+
+workflows() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  ls "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml 2>/dev/null || true
+}
+
+case "${1:-}" in
+  runs-on) runs_on_expr; echo ;;
+  if) if_expr; echo ;;
+  predicate) predicate; echo ;;
+  sync | check)
+    drift=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      tmp="$(mktemp)"
+      rewrite "$f" >"$tmp"
+      if ! cmp -s "$f" "$tmp"; then
+        drift=1
+        if [ "$1" = sync ]; then
+          cat "$tmp" >"$f"
+          echo "synced ${f##*/}"
+        else
+          echo "drift: ${f##*/} (run hack/ci-trusted-actor.sh sync)"
+        fi
+      fi
+      rm -f "$tmp"
+    done < <(workflows)
+    [ "$1" = sync ] || exit "$drift"
     ;;
   *)
-    reason="event '${EVENT_NAME:-}' is never self-hosted-eligible"
+    echo "usage: $0 runs-on|if|predicate|sync|check" >&2
+    exit 2
     ;;
 esac
-
-label="$HOSTED_DEFAULT"
-if [ "$trusted" = true ] && [ -n "${CI_RUNNER:-}" ]; then
-  if [[ "${CI_RUNNER}" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    label="${CI_RUNNER}"
-  else
-    echo "::warning::CI_RUNNER '${CI_RUNNER}' is not a single runner label — using ${HOSTED_DEFAULT}"
-  fi
-fi
-
-if [ "$trusted" = true ]; then
-  echo "trusted run (${EVENT_NAME}) — runs-on: ${label}"
-else
-  echo "untrusted run: ${reason} — runs-on: ${label}"
-fi
-
-out="${GITHUB_OUTPUT:-/dev/stdout}"
-{
-  echo "trusted=${trusted}"
-  echo "label=${label}"
-} >>"$out"

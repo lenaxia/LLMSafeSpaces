@@ -1017,10 +1017,10 @@ type Scheduler struct {
 type SessionIndexWriter interface {
 	UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	RecordMessage(workspaceID, sessionID, title string, at time.Time)
-	// Register is design 0066's registration seam: every path that
-	// creates a session_index row mints the short id first (idempotent,
-	// LRU-guarded; "" when degraded).
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+	// Create is the session registry's one row birth (session
+	// anti-entropy ID1): existence-checked, tombstone-gated, idempotent;
+	// returns the short id.
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
 }
 
 func (s *Scheduler) Start(ctx context.Context) error {
@@ -1617,7 +1617,7 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 	}); err != nil {
 		logger.Error(err, "routine: failed to record session origin", "sessionId", sessionID, "triggerId", trigger.ID)
 	}
-	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, trigger.Name)
+	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, fireID, trigger.Name)
 	if s.RetainPreserved != nil {
 		retain := s.RetainPreserved
 		// Detached: the prune must not be canceled with the fire's
@@ -1644,13 +1644,22 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 // accepted, same class as the re-drive message_count double-count. The
 // has_unread flag reads true until the session is opened, identical to
 // any unopened interactive session (MarkSessionSeen clears it).
-func (s *Scheduler) indexPreservedSession(ctx context.Context, logger Logger, workspaceID, sessionID, title string) {
+func (s *Scheduler) indexPreservedSession(ctx context.Context, logger Logger, workspaceID, sessionID, fireID, title string) {
 	if s.SessionIndex == nil {
 		return
 	}
-	// Design 0066 §4.2: every row-creating path routes through the
-	// registration seam first (review r1 finding 1).
-	s.SessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
+	// ID1: the registry's Create — the fire's own execute response
+	// (agentd created the session) is the existence evidence; the
+	// title and activity record below are update-only observations.
+	if _, err := s.SessionIndex.Create(ctx, workspaceID, sessionID, types.SessionBirth{
+		Evidence: types.SessionEvidenceCreated,
+		Harness:  "opencode",
+		Origin:   types.SessionOriginRoutine,
+		FireID:   fireID,
+	}); err != nil {
+		logger.Error(err, "routine: failed to register session", "sessionId", sessionID, "workspaceID", workspaceID)
+		return
+	}
 	if err := s.SessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil {
 		logger.Error(err, "routine: failed to index session title", "sessionId", sessionID, "workspaceID", workspaceID)
 	}

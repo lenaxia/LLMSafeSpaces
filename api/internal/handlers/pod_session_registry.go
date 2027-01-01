@@ -12,15 +12,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // podSessionRegistry is the registration surface the endpoints below
-// ride (production: the *database.Service — the single mint owner,
-// design 0066 §4.2 rule 1: agentd reads or replicates, never mints).
+// ride (production: the session registry, *sessionindex.Service — the
+// single row-birth owner, design 0066 §4.2 rule 1: agentd reads or
+// replicates, never mints; session anti-entropy ID1: Create is the one
+// birth path).
 type podSessionRegistry interface {
-	EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error)
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
 }
 
 // podSessionRegistryLister feeds the boot/on-miss replica pulls.
@@ -39,6 +42,7 @@ type PodSessionRegistryHandler struct {
 	lookup            bootstrapWorkspaceLookup
 	registry          podSessionRegistry
 	lister            podSessionRegistryLister
+	probe             func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult
 	expectedNamespace string
 	logger            interfaces.LoggerInterface
 }
@@ -53,6 +57,15 @@ func NewPodSessionRegistryHandler(reviewer TokenReviewer, lookup bootstrapWorksp
 		lister:            lister,
 		expectedNamespace: expectedNamespace,
 	}
+}
+
+// SetSessionProbe wires the by-id harness probe the register endpoint
+// runs before the birth (ID1): it supplies the session's parent, so a
+// subagent row the pod registers is born linked (never counted as
+// top-level), and refuses an id the harness definitively does not hold.
+// Nil keeps the pod's report as the only evidence (parentless birth).
+func (h *PodSessionRegistryHandler) SetSessionProbe(p func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult) {
+	h.probe = p
 }
 
 // NewPodSessionRegistryHandlerFromClientset is the production constructor.
@@ -130,7 +143,30 @@ func (h *PodSessionRegistryHandler) Register(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "session registry unavailable"})
 		return
 	}
-	shortID, err := h.registry.EnsureSessionRegistered(c.Request.Context(), req.WorkspaceID, req.SessionID, "opencode")
+	// ID1: the pod hosts the harness and observed or created the session
+	// — its pod-identity-authenticated report is the existence evidence.
+	// The by-id probe adds the harness's parent (the pod's emission arm
+	// registers subagents too) and refuses an id the harness has lost; an
+	// indeterminate probe keeps the pod's report alone.
+	birth := types.SessionBirth{Evidence: types.SessionEvidencePod, Harness: "opencode"}
+	if h.probe != nil {
+		probeCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		res := h.probe(probeCtx, req.WorkspaceID, req.SessionID)
+		cancel()
+		switch res.Verdict {
+		case sessionindex.AdoptGone:
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "session not found in the harness"})
+			return
+		case sessionindex.AdoptLive:
+			birth.Parent = res.Parent
+		}
+	}
+	shortID, err := h.registry.Create(c.Request.Context(), req.WorkspaceID, req.SessionID, birth)
+	if errors.Is(err, types.ErrSessionTombstoned) {
+		// S4: a deleted session is never re-registered.
+		c.AbortWithStatusJSON(http.StatusGone, gin.H{"error": "session deleted"})
+		return
+	}
 	if err != nil {
 		if h.logger != nil {
 			h.logger.Error("session-register: registration failed", err, "workspaceID", req.WorkspaceID, "sessionID", req.SessionID)
