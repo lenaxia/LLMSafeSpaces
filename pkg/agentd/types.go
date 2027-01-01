@@ -610,10 +610,12 @@ type StatuszResponse struct {
 	// ActivityAges (tsk-atomic-lantern-rushes): every BUSY session in
 	// Sessions → seconds since the harness last carried WORK for it
 	// (stream part, tool call/result, message, step usage; presence-
-	// ordinal advances ride the same events). Lifecycle frames
-	// (session.status, session.execution.*, session.updated, …) never
-	// count — a wedged harness re-marking a dead turn busy is not
-	// progress. -1 = busy with no work stamp. The
+	// ordinal advances ride the same events), or since the turn began
+	// when that is newer (a just-begun turn has not had a chance to work
+	// yet). Lifecycle frames (session.status, session.execution.*,
+	// session.updated, …) never count — a wedged harness re-marking a
+	// dead turn busy does not move its start. -1 = busy with neither a
+	// work stamp nor a turn-start mark. The
 	// controller's pre-deletion drain keys its no-progress window on
 	// this. Absent (nil) on pre-field agentd — the drain then falls back
 	// to the coarse step-level signal and the wall-clock cap.

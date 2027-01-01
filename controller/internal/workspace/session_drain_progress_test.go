@@ -139,6 +139,32 @@ func TestDrainProgress_AlreadySilentProceedsImmediately(t *testing.T) {
 	assert.Contains(t, sink.drainEnded()[0], `"outcome"="no_progress"`)
 }
 
+// Review finding fresh-turn-cut-on-stale-cross-turn-work (#2744): a turn
+// that began just before the restart reports the age of its turn start
+// (agentd's activity_ages falls back to busy-since when it is newer than
+// the last work), so the first poll's window anchor is fresh and the turn
+// is not cut; a session silent past the window still is.
+func TestDrainProgress_FreshTurnNotCutOnFirstPoll(t *testing.T) {
+	stub := &statuszStub{resp: busyActivityStatusz(3)}
+	startStatuszAgent(t, stub)
+	ws, pod, pwSec := makeRestartGenDrainWorkspace(t, "ws-dp-fresh")
+	r, _ := reconcilerForDrain(t, ws, pod, pwSec)
+	sink := &drainLogSink{}
+	ctx := sink.ctx()
+
+	assert.Equal(t, drainPollInterval, reconcileDrain(t, r, ctx, ws.Name), "a just-begun turn defers")
+	assert.True(t, podExists(t, r, pod.Name), "a fresh turn must not be cut on the first poll")
+	assert.Empty(t, sink.drainEnded())
+
+	// The same turn then stays silent past the window → cut.
+	agePastWindow(t, r, ws, defaultDrainNoProgressWindow+time.Second)
+	stub.set(busyActivityStatusz(int((defaultDrainNoProgressWindow + 4*time.Second).Seconds())))
+	assert.Zero(t, reconcileDrain(t, r, ctx, ws.Name))
+	assert.False(t, podExists(t, r, pod.Name))
+	require.Len(t, sink.drainEnded(), 1)
+	assert.Contains(t, sink.drainEnded()[0], `"outcome"="no_progress"`)
+}
+
 // A busy session with no activity evidence at all (-1: derived-busy, never
 // evented) is not progress — it is cut after the window from drain start.
 func TestDrainProgress_NoActivityEvidenceIsNotProgress(t *testing.T) {

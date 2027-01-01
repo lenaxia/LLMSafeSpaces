@@ -288,12 +288,14 @@ func (t *sessionStatusTracker) busyPartitions(stallBound time.Duration) (progres
 
 // activityAges returns, for each given session ID, the seconds since the
 // stream last carried WORK for it (lastWorkAt: a part, tool call/result,
-// message, or step usage), or -1 when none was ever stamped. Status and
-// execution lifecycle frames never count — a harness re-marking a wedged
-// turn busy is not progress — and there is no busy-mark fallback for the
-// same reason (a re-busied session's mark is fresh by construction).
-// Feeds statusz activity_ages, the controller drain's no-progress clock
-// (tsk-atomic-lantern-rushes).
+// message, or step usage) or since the turn began (busySince) when that
+// is newer, or -1 when neither was ever stamped. A turn that has just
+// begun has had no chance to work yet; its start opens the work window,
+// so a fresh turn is not read as silent against the previous turn's last
+// work. Repeated status/execution lifecycle frames never count: busySince
+// stamps only on the not-busy → busy transition, so a harness re-marking
+// a wedged turn busy does not refresh it. Feeds statusz activity_ages,
+// the controller drain's no-progress clock (tsk-atomic-lantern-rushes).
 func (t *sessionStatusTracker) activityAges(ids []string) map[string]int {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -301,6 +303,9 @@ func (t *sessionStatusTracker) activityAges(ids []string) map[string]int {
 	out := make(map[string]int, len(ids))
 	for _, id := range ids {
 		last, ok := t.lastWorkAt[id]
+		if since, busy := t.busySince[id]; busy && (!ok || since.After(last)) {
+			last, ok = since, true
+		}
 		if !ok {
 			out[id] = -1
 			continue
@@ -687,7 +692,8 @@ func (t *sessionStatusTracker) processEvent(data string) {
 			t.handleSessionStatus(nested.Payload.Properties)
 		default:
 			// Non-lifecycle nested frames are work (parts, messages,
-			// usage) — the drain's progress clock.
+			// usage) — the drain's progress clock. The single WORK stamp
+			// for the nested shape; the arms below fold their own clocks.
 			if sid := wire.SessionIDFromProps(nested.Payload.Properties); !sessionLifecycleFrame[nested.Payload.Type] {
 				t.noteWork(sid)
 			}
@@ -700,7 +706,6 @@ func (t *sessionStatusTracker) processEvent(data string) {
 				log.Warn("usage event claims tokens but fails to decode — wire drift?",
 					zap.Error(err), zap.String("eventType", nested.Payload.Type))
 			} else if ok {
-				t.noteWork(u.SessionID)
 				t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
 			}
 		}
@@ -715,9 +720,10 @@ func (t *sessionStatusTracker) processEvent(data string) {
 		// "is the harness alive?"). The 2.x stream has no message.updated
 		// family; its frames leave this clock unstamped (honest
 		// degradation — the sessionstate fold is the richer authority).
+		// The message frame's WORK stamp is the sessionID arm at the end
+		// of the usage chain below (message.updated carries no usage).
 		if sid, ok := wire.ParseMessageLevelProgress(evt.Type, props); ok {
 			t.noteMessage(sid)
-			t.noteWork(sid)
 		}
 		// Per-step usage (statusz ContextUsed until the usage-authority
 		// cutover), both generations through the wire seam: the 2.x

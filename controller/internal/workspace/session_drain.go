@@ -35,23 +35,28 @@ import (
 //     proceed. Busy → defer (requeue) while the sessions are making progress.
 //   - BUSY is the rendered statusz Sessions[].Status — agentd computes it
 //     AFTER the sessionstate authority overlay (busyTruth) through the
-//     lane-6 vocabulary (session_status_vocab.go), the same truth MCP
-//     session_metadata and the presence row read. A session the authority
-//     un-busied renders idle and never holds the drain; the controller
-//     keeps no busy notion of its own.
+//     lane-6 vocabulary (session_status_vocab.go). MCP session_metadata and
+//     the presence row map raw status through the same vocabulary but read
+//     the raw harness registry with no authority overlay, so they can
+//     briefly disagree with the drain. A session the authority un-busied
+//     renders idle and never holds the drain; the controller keeps no busy
+//     notion of its own.
 //   - PROGRESS is statusz ActivityAges: per busy session, seconds since the
 //     harness last carried WORK for it (stream part, tool call/result,
 //     message, step usage — presence-ordinal advances ride the same
-//     events). Lifecycle frames (repeated session.status busy/retry,
-//     session.execution.*, session.updated) never count, so a harness
-//     re-marking a wedged turn busy (the d8bed486 class) cannot hold the
-//     drain to the cap.
+//     events) or since the turn began, whichever is newer: a just-begun
+//     turn has had no chance to work, so its start opens its window and
+//     the previous turn's stale work never cuts it. Lifecycle frames
+//     (repeated session.status busy/retry, session.execution.*,
+//     session.updated) never count — re-marking a busy turn busy does not
+//     move its start — so a harness re-marking a wedged turn busy (the
+//     d8bed486 class) cannot hold the drain to the cap.
 //     The drain ends when NO busy session has shown activity for the
 //     no-progress window (default 5m, --session-drain-no-progress-window):
 //     the turns are cut by the graceful pod deletion and the replacement
 //     pod's boot replay (turn_resume_boot_replay.go — marker arm plus the
 //     sweep arm for unmarked cuts) re-drives them. A busy session with no
-//     activity stamp (-1) is not progress. The window opens at the last
+//     work or turn-start stamp (-1) is not progress. The window opens at the last
 //     observed activity, so a session already silent past the window when
 //     the restart lands is cut on the first poll.
 //   - Progressing turns are waited for up to the wall-clock cap (default

@@ -300,9 +300,9 @@ func buildStatuszHandler(
 
 		// tsk-atomic-lantern-rushes: the drain's no-progress clock, over
 		// the SAME rendered busy set the controller reads (Sessions after
-		// the authority overlay — the one busy truth session_metadata
-		// and the presence row also read), so a session the authority
-		// un-busied never carries an activity age and never holds a drain.
+		// the authority overlay; session_metadata reads the raw harness
+		// registry instead), so a session the authority un-busied never
+		// carries an activity age and never holds a drain.
 		busyIDs := make([]string, 0, activeCnt)
 		for _, s := range sessions {
 			if s.Status == "busy" {

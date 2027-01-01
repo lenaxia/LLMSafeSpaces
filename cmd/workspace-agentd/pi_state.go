@@ -524,7 +524,8 @@ type harnessStatusSnapshot struct {
 	BusyAges            map[string]int       `json:"busyAges,omitempty"`
 	LastProgressSeconds int                  `json:"lastProgressSeconds,omitempty"`
 	// ActivityAges mirrors statusz ActivityAges (busy session → seconds
-	// since its last event, -1 = never stamped). Not omitempty: an
+	// since its last work event or turn start, whichever is newer; -1 =
+	// neither stamped). Not omitempty: an
 	// empty map from a new supervisor must stay distinguishable from a
 	// pre-field one (nil → statusz omits → the drain's legacy fallback).
 	ActivityAges map[string]int `json:"activityAges"`
@@ -580,9 +581,16 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 				secs = 0
 			}
 			snap.BusyAges[id] = secs
+			// The turn start opens the work window (same rule as the
+			// opencode tracker's activityAges): a fresh turn is not
+			// silent against the previous turn's last work.
+			lastWork := s.lastWorkAt
+			if s.busySince.After(lastWork) {
+				lastWork = s.busySince
+			}
 			activity := -1
-			if !s.lastWorkAt.IsZero() {
-				activity = int(now.Sub(s.lastWorkAt).Seconds())
+			if !lastWork.IsZero() {
+				activity = int(now.Sub(lastWork).Seconds())
 				if activity < 0 {
 					activity = 0
 				}

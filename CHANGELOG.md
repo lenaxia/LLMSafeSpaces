@@ -176,11 +176,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completed model step as progress. A wedged turn held the restart for the
   full 60 minutes. agentd's statusz now reports `activity_ages`: for each
   busy session, the seconds since the harness last did work on it (stream
-  part, tool call, message, step usage). Status and lifecycle frames don't
-  count, so a harness that keeps re-marking a wedged turn busy can't hold
-  the drain to the cap. It covers the same busy set that
-  `session_metadata` reads, after the authority overlay, so a stale busy
-  session has no age and cannot hold the drain. The drain now ends when no
+  part, tool call, message, step usage), or since the turn started if that
+  is more recent, so a turn that has just begun is not cut for the previous
+  turn's silence. Status and lifecycle frames don't count, so a harness
+  that keeps re-marking a wedged turn busy can't hold the drain to the cap.
+  It covers the busy sessions statusz reports after the authority overlay,
+  so a stale busy session has no age and cannot hold the drain. (MCP
+  `session_metadata` reads the raw harness status without that overlay, so
+  the two can briefly disagree.) The drain now ends when no
   busy session has shown activity for `--session-drain-no-progress-window`
   (default 5m). The pod is recycled and the new pod's boot replay re-drives
   the cut turns. A turn that is still making progress is waited for up to
