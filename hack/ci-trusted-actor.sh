@@ -73,7 +73,9 @@ if_expr() {
 # A hosted carve-out keeps some matrix cells GitHub-hosted in front of the
 # shared expression; sync preserves it:
 #   ${{ matrix.<key> == '<value>' && '<hosted label>' || (<trusted>) && ... }}
-CARVE_RE="[$][{][{] matrix[.][A-Za-z0-9_-]+ == '[^']+' && '[^']+' [|][|] "
+#   ${{ (matrix.<key> == '<a>' || matrix.<key> == '<b>') && '<hosted label>' || ... }}
+CARVE_EQ="matrix[.][A-Za-z0-9_-]+ == '[^']+'"
+CARVE_RE="[$][{][{] (${CARVE_EQ}|[(]${CARVE_EQ}( [|][|] ${CARVE_EQ})+[)]) && '[^']+' [|][|] "
 
 # rewrite FILE: print FILE with every copy replaced by the current render.
 rewrite() {
