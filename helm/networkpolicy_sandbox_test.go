@@ -385,6 +385,35 @@ func TestSandbox_CiliumDeny_RendersEvenWithEgressNPOff(t *testing.T) {
 	}
 }
 
+// With every deny list emptied the CNP must not render a bare
+// toCIDRSet (a null array fails CiliumNetworkPolicy schema admission at
+// apply time); the entity and endpoint denies still render.
+func TestSandbox_CiliumDeny_EmptiedDenyListsRenderNoNullCIDRSet(t *testing.T) {
+	docs := helmTemplate(t, `
+networkPolicy:
+  cilium:
+    enabled: true
+  blockedEgressCIDRs: []
+  blockedEgressCIDRsV6: []
+  clusterCIDRs:
+    vpc: []
+    node: []
+    pod: []
+    service: []
+`)
+	cnp := findCiliumDeny(docs)
+	require.NotNil(t, cnp)
+	for _, r := range cnp["spec"].(map[string]any)["egressDeny"].([]any) {
+		rule := r.(map[string]any)
+		v, present := rule["toCIDRSet"]
+		if present {
+			assert.NotNil(t, v, "toCIDRSet must never render null")
+			assert.NotEmpty(t, v, "toCIDRSet must never render empty")
+		}
+	}
+	assert.Contains(t, stringify(cnp["spec"]), "kube-apiserver", "the entity deny still renders")
+}
+
 func TestSandbox_CiliumDeny_LegacyLeverExemptsKubeDNS(t *testing.T) {
 	cnp := findCiliumDeny(helmTemplate(t, "networkPolicy:\n  cilium:\n    enabled: true\nworkspaceDNS:\n  legacyClusterDNSEgress: true\n"))
 	require.NotNil(t, cnp)
@@ -529,7 +558,11 @@ func TestSandbox_WorkspaceDNS_ResolverPolicyAndHardening(t *testing.T) {
 	assert.Contains(t, draw, `"runAsNonRoot":true`)
 	assert.Contains(t, draw, `"readOnlyRootFilesystem":true`)
 	assert.Contains(t, draw, `"automountServiceAccountToken":false`)
-	assert.Contains(t, draw, "net.ipv4.ip_unprivileged_port_start")
+	// The image's /coredns has file capability cap_net_bind_service=+ep:
+	// dropping it from the bounding set makes execve fail (crashloop).
+	assert.Contains(t, draw, `"add":["NET_BIND_SERVICE"]`)
+	assert.Contains(t, draw, `"drop":["ALL"]`)
+	assert.NotContains(t, draw, "net.ipv4.ip_unprivileged_port_start")
 }
 
 // stringify renders v as compact JSON for substring assertions.

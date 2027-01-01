@@ -67,10 +67,12 @@ spec:
         - kube-apiserver
         - health
         - unmanaged
+    {{- if $denyCIDRs }}
     - toCIDRSet:
         {{- range $denyCIDRs }}
         - cidr: {{ . }}
         {{- end }}
+    {{- end }}
     - toEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace

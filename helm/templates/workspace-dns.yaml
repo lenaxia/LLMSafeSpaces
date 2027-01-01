@@ -107,11 +107,6 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-        # Bind :53 without CAP_NET_BIND_SERVICE (a namespaced, "safe"
-        # sysctl — allowed under the restricted Pod Security Standard).
-        sysctls:
-          - name: net.ipv4.ip_unprivileged_port_start
-            value: "53"
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -153,9 +148,16 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            # The image's /coredns carries the file capability
+            # cap_net_bind_service=+ep (to bind :53 as nonroot). With it
+            # outside the bounding set execve fails with EPERM and the
+            # container crashloops, so NET_BIND_SERVICE stays (the one add
+            # the restricted Pod Security Standard allows).
             capabilities:
               drop:
                 - ALL
+              add:
+                - NET_BIND_SERVICE
           volumeMounts:
             - name: config
               mountPath: /etc/coredns

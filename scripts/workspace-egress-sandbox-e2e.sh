@@ -347,7 +347,9 @@ run_mode() {
     s="$(dns_status "$name")"
     [[ "$s" == REFUSED ]] && log "  ok   $MODE: DNS $name REFUSED" || FAILS+=("$MODE: DNS $name status '$s', want REFUSED")
   done
-  for name in "${FULL}-api.${NS}.svc.cluster.local" github.com; do
+  # 203-0-113-5.nip.io: a rebind zone, a PUBLIC address — observes the
+  # real resolver's template fallthrough (in-zone public names resolve).
+  for name in "${FULL}-api.${NS}.svc.cluster.local" github.com 203-0-113-5.nip.io; do
     s="$(dns_status "$name")"
     [[ "$s" == NOERROR ]] && log "  ok   $MODE: DNS $name NOERROR" || FAILS+=("$MODE: DNS $name status '$s', want NOERROR")
   done
