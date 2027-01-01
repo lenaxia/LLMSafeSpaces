@@ -326,13 +326,13 @@ func TestDrain_ProgressExtendsWindow(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), reqFor("ws-drain-progress", "default"))
 	require.NoError(t, err)
 
-	// Simulate the turn having run (and last progressed) long ago — the
-	// window is far beyond the stall bound already.
+	// Simulate the drain having waited a while (inside the cap) and the
+	// turn having last progressed long ago — beyond the legacy stall bound.
 	r.drainStatesMu.Lock()
 	st := r.drainStates[drainKey(ws)]
 	require.NotNil(t, st)
-	st.lastProgressAt = time.Now().Add(-2 * drainStallBound)
-	st.startedAt = time.Now().Add(-3 * drainStallBound)
+	st.lastProgressAt = time.Now().Add(-2 * defaultDrainMaxWait)
+	st.startedAt = time.Now().Add(-defaultDrainMaxWait / 2)
 	r.drainStatesMu.Unlock()
 
 	// New tokens streamed → progress observed → window resets → defer.
@@ -343,7 +343,7 @@ func TestDrain_ProgressExtendsWindow(t *testing.T) {
 	assert.True(t, podExists(t, r, pod.Name))
 
 	r.drainStatesMu.Lock()
-	assert.Less(t, time.Since(st.lastProgressAt), drainStallBound, "progress must reset lastProgressAt")
+	assert.Less(t, time.Since(st.lastProgressAt), defaultDrainMaxWait, "progress must reset lastProgressAt")
 	r.drainStatesMu.Unlock()
 }
 
@@ -367,7 +367,7 @@ func TestDrain_StalledBeyondBoundForces(t *testing.T) {
 	r.drainStatesMu.Lock()
 	st := r.drainStates[drainKey(ws)]
 	require.NotNil(t, st)
-	st.lastProgressAt = time.Now().Add(-2 * drainStallBound)
+	st.lastProgressAt = time.Now().Add(-2 * defaultDrainMaxWait)
 	r.drainStatesMu.Unlock()
 
 	result, err := r.Reconcile(context.Background(), reqFor("ws-drain-stall", "default"))
@@ -674,7 +674,7 @@ func TestDrain_BusySetChangeIsProgress(t *testing.T) {
 	r.drainStatesMu.Lock()
 	st := r.drainStates[drainKey(ws)]
 	require.NotNil(t, st)
-	st.lastProgressAt = time.Now().Add(-2 * drainStallBound)
+	st.lastProgressAt = time.Now().Add(-2 * defaultDrainMaxWait)
 	r.drainStatesMu.Unlock()
 
 	stub.set(second)
@@ -707,8 +707,8 @@ func TestDrain_PodRecreationResetsWindow(t *testing.T) {
 	r.drainStatesMu.Lock()
 	st := r.drainStates[drainKey(ws)]
 	require.NotNil(t, st)
-	st.lastProgressAt = time.Now().Add(-2 * drainStallBound)
-	st.startedAt = time.Now().Add(-3 * drainStallBound)
+	st.lastProgressAt = time.Now().Add(-2 * defaultDrainMaxWait)
+	st.startedAt = time.Now().Add(-3 * defaultDrainMaxWait)
 	st.podIP = "192.0.2.1" // the dead pod's address
 	r.drainStatesMu.Unlock()
 
@@ -722,6 +722,6 @@ func TestDrain_PodRecreationResetsWindow(t *testing.T) {
 	st = r.drainStates[drainKey(ws)]
 	require.NotNil(t, st)
 	assert.Equal(t, "127.0.0.1", st.podIP, "window must be pinned to the new pod identity")
-	assert.Less(t, time.Since(st.lastProgressAt), drainStallBound)
+	assert.Less(t, time.Since(st.lastProgressAt), defaultDrainMaxWait)
 	r.drainStatesMu.Unlock()
 }

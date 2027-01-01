@@ -298,6 +298,19 @@ func buildStatuszHandler(
 			}
 		}
 
+		// tsk-atomic-lantern-rushes: the drain's no-progress clock, over
+		// the SAME rendered busy set the controller reads (Sessions after
+		// the authority overlay; session_metadata reads the raw harness
+		// registry instead), so a session the authority un-busied never
+		// carries an activity age and never holds a drain.
+		busyIDs := make([]string, 0, activeCnt)
+		for _, s := range sessions {
+			if s.Status == "busy" {
+				busyIDs = append(busyIDs, s.ID)
+			}
+		}
+		activity := tracker.activityAges(busyIDs)
+
 		// Context usage: per-session ContextUsed from SSE prompt tokens.
 		// Top-level TotalTokens = model context limit (same for all sessions).
 		// UsedTokens is not meaningful as an aggregate; set to 0.
@@ -370,6 +383,7 @@ func buildStatuszHandler(
 			OldestBusySeconds:       oldest,
 			BusyAges:                ages,
 			LastProgressSeconds:     lastProgress,
+			ActivityAges:            activity,
 			Context:                 contextUsage,
 			MemoryPressure:          pressure,
 			MemorySourceUnavailable: memBlind,

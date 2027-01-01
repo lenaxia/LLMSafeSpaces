@@ -606,8 +606,21 @@ type StatuszResponse struct {
 	// agentd that never emits the field — the mixed-fleet blackout,
 	// disclosed in the CHANGELOG) — the gate reads 0 as "evidence
 	// unavailable" and does not alert (fails toward silence).
-	LastProgressSeconds int           `json:"last_progress_seconds,omitempty"`
-	Context             *ContextUsage `json:"context,omitempty"`
+	LastProgressSeconds int `json:"last_progress_seconds,omitempty"`
+	// ActivityAges (tsk-atomic-lantern-rushes): every BUSY session in
+	// Sessions → seconds since the harness last carried WORK for it
+	// (stream part, tool call/result, message, step usage; presence-
+	// ordinal advances ride the same events), or since the turn began
+	// when that is newer (a just-begun turn has not had a chance to work
+	// yet). Lifecycle frames (session.status, session.execution.*,
+	// session.updated, …) never count — a wedged harness re-marking a
+	// dead turn busy does not move its start. -1 = busy with neither a
+	// work stamp nor a turn-start mark. The
+	// controller's pre-deletion drain keys its no-progress window on
+	// this. Absent (nil) on pre-field agentd — the drain then falls back
+	// to the coarse step-level signal and the wall-clock cap.
+	ActivityAges map[string]int `json:"activity_ages,omitempty"`
+	Context      *ContextUsage  `json:"context,omitempty"`
 	// MemoryPressure is true when memory usage exceeds the warning
 	// threshold (85% of cgroup limit). Set by agentd's periodic memory
 	// check (US-44.5). The controller reads this to set the

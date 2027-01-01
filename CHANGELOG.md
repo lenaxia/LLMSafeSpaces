@@ -169,6 +169,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waiting on …". A gone session without an active wait is reaped with a
   strike, as before.
 
+- **A workspace restart waited up to an hour behind a session that was
+  stuck "busy"** (tsk-atomic-lantern-rushes, workspace aacdc929). Before
+  a restart-generation bump (and an architecture-drift or agentd rolling
+  recycle) the controller waits for busy sessions, but it only counted a
+  completed model step as progress. A wedged turn held the restart for the
+  full 60 minutes. agentd's statusz now reports `activity_ages`: for each
+  busy session, the seconds since the harness last did work on it (stream
+  part, tool call, message, step usage), or since the turn started if that
+  is more recent, so a turn that has just begun is not cut for the previous
+  turn's silence. Status and lifecycle frames don't count, so a harness
+  that keeps re-marking a wedged turn busy can't hold the drain to the cap.
+  It covers the busy sessions statusz reports after the authority overlay,
+  so a stale busy session has no age and cannot hold the drain. (MCP
+  `session_metadata` reads the raw harness status without that overlay, so
+  the two can briefly disagree.) The drain now ends when no
+  busy session has shown activity for `--session-drain-no-progress-window`
+  (default 5m). The pod is recycled and the new pod's boot replay re-drives
+  the cut turns. A turn that is still making progress is waited for up to
+  `--session-drain-max-wait` (default 60m). Helm values:
+  `controller.sessionDrainNoProgressWindow` and
+  `controller.sessionDrainMaxWait`. The controller logs one line saying why
+  the drain ended (`all_idle`, `no_progress`, `timeout` or `failed_open`).
+  An older agentd without the field keeps the previous behaviour, bounded by
+  the cap.
+
 - **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
   (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
   `in_progress`, so an idle reviewer on an `in_review` claim could not say

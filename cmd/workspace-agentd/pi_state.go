@@ -62,6 +62,11 @@ type piSessionState struct {
 
 	lastMessageAt time.Time
 	lastEventAt   time.Time
+	// lastWorkAt: the last WORK event (message/tool/turn streaming —
+	// never the agent lifecycle, retry, or session-info frames). Backs
+	// statusz activity_ages, the controller drain's no-progress clock
+	// (tsk-atomic-lantern-rushes).
+	lastWorkAt time.Time
 
 	tokens       agentd.SessionTokens
 	model        string
@@ -101,6 +106,9 @@ type piSessionState struct {
 // (session_info_changed.name) decode from it.
 func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 	s.lastEventAt = now
+	if !piLifecycleEvent[rec.Type] {
+		s.lastWorkAt = now
+	}
 	s.genParts, s.genErr = -2, "" // no breaker observation from this event
 	switch rec.Type {
 	case "agent_start":
@@ -143,6 +151,18 @@ func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 			s.title = top.Name
 		}
 	}
+}
+
+// piLifecycleEvent lists the pi record types that carry no turn WORK —
+// lifecycle and retry churn a wedged child can repeat — so they never
+// advance lastWorkAt.
+var piLifecycleEvent = map[string]bool{
+	"agent_start":          true,
+	"agent_end":            true,
+	"agent_settled":        true,
+	"auto_retry_start":     true,
+	"auto_retry_end":       true,
+	"session_info_changed": true,
 }
 
 // applyMessageEnd stamps the #1685 message clock and folds usage. The
@@ -503,6 +523,12 @@ type harnessStatusSnapshot struct {
 	OldestBusySeconds   int                  `json:"oldestBusySeconds,omitempty"`
 	BusyAges            map[string]int       `json:"busyAges,omitempty"`
 	LastProgressSeconds int                  `json:"lastProgressSeconds,omitempty"`
+	// ActivityAges mirrors statusz ActivityAges (busy session → seconds
+	// since its last work event or turn start, whichever is newer; -1 =
+	// neither stamped). Not omitempty: an
+	// empty map from a new supervisor must stay distinguishable from a
+	// pre-field one (nil → statusz omits → the drain's legacy fallback).
+	ActivityAges map[string]int `json:"activityAges"`
 	// AgentVersion surfaces the pinned binary's --version (probed at
 	// supervisor boot; empty = unreported). statusz renders it as the
 	// AgentVersion field the RC-A fleet-currency machinery reads.
@@ -535,7 +561,7 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	snap := harnessStatusSnapshot{BusyAges: make(map[string]int)}
+	snap := harnessStatusSnapshot{BusyAges: make(map[string]int), ActivityAges: make(map[string]int)}
 	ids := make([]string, 0, len(a.sessions))
 	for id := range a.sessions {
 		ids = append(ids, id)
@@ -555,6 +581,21 @@ func (a *piStateAggregator) Snapshot(now time.Time) harnessStatusSnapshot {
 				secs = 0
 			}
 			snap.BusyAges[id] = secs
+			// The turn start opens the work window (same rule as the
+			// opencode tracker's activityAges): a fresh turn is not
+			// silent against the previous turn's last work.
+			lastWork := s.lastWorkAt
+			if s.busySince.After(lastWork) {
+				lastWork = s.busySince
+			}
+			activity := -1
+			if !lastWork.IsZero() {
+				activity = int(now.Sub(lastWork).Seconds())
+				if activity < 0 {
+					activity = 0
+				}
+			}
+			snap.ActivityAges[id] = activity
 			if secs > snap.OldestBusySeconds {
 				snap.OldestBusySeconds = secs
 			}

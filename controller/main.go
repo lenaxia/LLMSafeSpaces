@@ -78,6 +78,45 @@ func validateIdleSuspendMaxDeferral(d time.Duration) error {
 	return nil
 }
 
+// Session drain bound flag help (tsk-atomic-lantern-rushes).
+const (
+	sessionDrainNoProgressWindowUsage = "How long every busy agent session may show no harness activity (stream part, tool call, " +
+		"message) before a controller-initiated pod recycle (restart-generation bump, architecture drift, agentd update roll) " +
+		"stops waiting and cuts the turns; the replacement pod's boot replay re-drives them. Must be positive."
+	sessionDrainMaxWaitUsage = "Wall-clock cap on how long a controller-initiated pod recycle waits for busy agent sessions " +
+		"that are still making progress. Must be positive."
+)
+
+// validateSessionDrainBounds refuses non-positive drain bounds: zero or
+// negative would mean "no bound" (or an instant cut) instead of the
+// configured wait.
+func validateSessionDrainBounds(window, maxWait time.Duration) error {
+	if window <= 0 {
+		return fmt.Errorf("--session-drain-no-progress-window=%s must be positive", window)
+	}
+	if maxWait <= 0 {
+		return fmt.Errorf("--session-drain-max-wait=%s must be positive", maxWait)
+	}
+	return nil
+}
+
+// registerSessionDrainFlags registers the drain bound flags (kept out of
+// main for its length budget).
+func registerSessionDrainFlags() *workspace.SessionDrainBounds {
+	b := &workspace.SessionDrainBounds{}
+	flag.DurationVar(&b.NoProgressWindow, "session-drain-no-progress-window", 5*time.Minute, sessionDrainNoProgressWindowUsage)
+	flag.DurationVar(&b.MaxWait, "session-drain-max-wait", 60*time.Minute, sessionDrainMaxWaitUsage)
+	return b
+}
+
+// mustValidateSessionDrainBounds refuses startup on invalid drain bounds.
+func mustValidateSessionDrainBounds(b workspace.SessionDrainBounds) {
+	if err := validateSessionDrainBounds(b.NoProgressWindow, b.MaxWait); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
 // freeModelsFlags carries the free-tier catalog refresher flags
 // (registered together so the block stays extractable from main).
 type freeModelsFlags struct {
@@ -323,6 +362,7 @@ func main() {
 		workspaceTerminationGraceUsage)
 	var idleSuspendMaxDeferral time.Duration
 	flag.DurationVar(&idleSuspendMaxDeferral, "idle-suspend-max-deferral", 24*time.Hour, idleSuspendMaxDeferralUsage)
+	sessionDrain := registerSessionDrainFlags()
 	var maxWorkspacesPerTenant int
 	flag.IntVar(&maxWorkspacesPerTenant, "max-workspaces-per-tenant", 0,
 		"Maximum concurrent workspace pods per tenant (Epic 51 S51.2). "+
@@ -393,6 +433,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	mustValidateSessionDrainBounds(*sessionDrain)
 	if err := workspace.ValidateAgentdDelivery(agentdImage, *agentdHashAMD64, *agentdHashARM64); err != nil {
 		setupLog.Error(err, "invalid agentd delivery configuration")
 		os.Exit(1)
@@ -569,7 +610,7 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}, idleSuspendMaxDeferral); err != nil {
+	}, idleSuspendMaxDeferral, *sessionDrain); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}

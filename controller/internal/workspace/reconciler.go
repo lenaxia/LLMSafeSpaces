@@ -78,6 +78,12 @@ type WorkspaceReconciler struct {
 	// defaultIdleSuspendMaxDeferral (--idle-suspend-max-deferral).
 	IdleSuspendMaxDeferral time.Duration
 
+	// SessionDrain bounds the pre-deletion session drain
+	// (tsk-atomic-lantern-rushes): the no-progress window and the
+	// wall-clock cap. Zero fields take the defaults
+	// (--session-drain-no-progress-window, --session-drain-max-wait).
+	SessionDrain SessionDrainBounds
+
 	// WorkspaceTerminationGraceSeconds (#1507) bounds every workspace
 	// pod's graceful termination: on pod deletion kubelet SIGTERMs
 	// agentd, whose serial shutdown budget (HTTP drain 25s → bg wait 5s

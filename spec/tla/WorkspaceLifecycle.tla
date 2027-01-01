@@ -44,7 +44,8 @@
  *     0..ExhaustionAfter is an exact quotient. Backoff (NextRetryAt) only
  *     delays the next Create; time is abstracted away.
  *   - The #761 busy-session drain before an Active recycle is bounded
- *     (drainStallBound) and only delays; it is elided.
+ *     (SessionDrainBounds: the no-progress window plus the wall-clock
+ *     cap) and only delays; it is elided.
  *   - PVC creation+binding is one step (WaitForFirstConsumer and the
  *     Pending-timeout recovery are not modelled).
  *   - pod = "refused" is the apiserver's verdict on the LAST Create: no

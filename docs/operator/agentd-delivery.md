@@ -149,7 +149,7 @@ an instance-wide `Rolling` forever (r2 review finding; pinned by
 | Policy | Digest bump on a running pod | Sessions |
 |---|---|---|
 | `OnRefresh` (default) | **No touch.** Desired digest recorded on status (`agentdPendingDigest`); applies at the next natural pod recreation — compute refresh (`restartGeneration` bump), suspend/resume, or any controller-initiated recreation. | Never interrupted by the platform. |
-| `Rolling` | Pod recreated on digest drift, **drain-aware** (#761): deferred behind busy sessions until idle or stalled (60m progress bound). | Polite: one workspace at a time, waits for in-flight turns. |
+| `Rolling` | Pod recreated on digest drift, **drain-aware** (#761): deferred behind busy sessions until idle, until no busy session shows activity for `controller.sessionDrainNoProgressWindow` (default 5m; the cut turns are re-driven by the new pod's boot replay), or `controller.sessionDrainMaxWait` (default 60m). | Polite: one workspace at a time, waits for in-flight turns. |
 | `agentdDelivery.forceRoll: true` (any policy) | **Immediate** roll on drift; the session drain is BYPASSED — in-flight turns are cut. The security-critical escape hatch (e.g. a compromised agentd binary). Level-triggered: no drift = no-op. **Clear it after use** — a stale `true` also cuts sessions on the NEXT digest bump. | Cut immediately; the operator setting it declares that consent. |
 
 ```yaml
