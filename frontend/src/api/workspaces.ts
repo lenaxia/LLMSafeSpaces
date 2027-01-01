@@ -211,14 +211,19 @@ export const workspacesApi = {
     api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/seen`),
   // #1627: archive (true) / unarchive (false). Archived sessions are
   // read-only (sends 409 session_archived); history stays viewable.
-  setSessionArchived: (workspaceId: string, sessionId: string, archived: boolean) =>
-    api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/archived`, { archived }),
+  setSessionArchived: (workspaceId: string, sessionId: string, archived: boolean, decision?: OrchestratorDecision) =>
+    api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/archived${orchestratorDecisionQuery(decision)}`, { archived }),
   renameWorkspace: (workspaceId: string, name: string) =>
     api.put<void>(`/workspaces/${workspaceId}`, { name }),
   deleteWorkspace: (workspaceId: string) =>
     api.delete<void>(`/workspaces/${workspaceId}`),
-  deleteSession: (workspaceId: string, sessionId: string) =>
-    api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}`),
+  deleteSession: (workspaceId: string, sessionId: string, decision?: OrchestratorDecision) =>
+    api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}${orchestratorDecisionQuery(decision)}`),
+  // The workspace orchestrator pointer: exactly one session per workspace.
+  getOrchestrator: (workspaceId: string) =>
+    api.get<WorkspaceOrchestrator>(`/workspaces/${workspaceId}/orchestrator`),
+  setOrchestrator: (workspaceId: string, sessionId: string) =>
+    api.put<WorkspaceOrchestrator>(`/workspaces/${workspaceId}/orchestrator`, { sessionId }),
   // Design 0081 §3A: a stop may carry the view of the turn it targets;
   // the server refuses a stale one with 409 {code:"stale_turn"} instead
   // of stopping whatever turn is in flight now. No precondition = the
@@ -259,3 +264,23 @@ export interface AbortPrecondition {
   // process at once (pi; opencode answers with its normal abort).
   force?: boolean;
 }
+
+/** The workspace orchestrator pointer (GET /workspaces/:id/orchestrator). */
+export interface WorkspaceOrchestrator {
+  sessionId?: string;
+  shortId?: string;
+  /** set | pending (being provisioned) | unset (not yet backfilled) */
+  state: "set" | "pending" | "unset";
+  note?: string;
+  changedAt?: string;
+}
+
+/** Deleting or archiving the orchestrator needs one of these. */
+export type OrchestratorDecision = { successor: string } | { replace: "fresh" };
+
+function orchestratorDecisionQuery(d?: OrchestratorDecision): string {
+  if (!d) return "";
+  if ("successor" in d) return `?successor=${encodeURIComponent(d.successor)}`;
+  return "?replace=fresh";
+}
+
