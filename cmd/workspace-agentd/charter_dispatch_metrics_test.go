@@ -30,7 +30,7 @@ func TestCharterDispatchFailureIncrementsCounter(t *testing.T) {
 
 	// Synchronous invocation (the detached goroutine's body): the send
 	// fails fast (refused), the warn fires, the counter ticks.
-	dispatchAgentMessageDetached("pw", "s-storm", "worker", "the charter", "wf", "node", "run-1")
+	dispatchAgentMessageDetached(seamClientWithPassword("pw"), "s-storm", "worker", "the charter", "wf", "node", "run-1")
 
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(charterDispatchFailures) == before+1

@@ -102,7 +102,38 @@ type modelApplyHarness struct {
 	// generations (tsk-spurious-wagon-types: the worker's creation
 	// title rides it).
 	createBodies []string
+
+	// The charter-order sync points (tsk-rugged-railroad-wounds): the
+	// ordering pin reads CAUSALITY recorded by the fake, never the
+	// request-arrival order. rowGate, when armed (armRowGate), holds
+	// the FIRST 2.x row GET — the stamp verification's read — open
+	// outside h.mu after closing rowArrived, until the test releases it
+	// (bounded: rowGateBound). rowAnswered marks a session's row read
+	// as ANSWERED before its response bytes are written (the handler
+	// holds h.mu throughout, so a request the client could only issue
+	// after reading that response observes the mark). Every 2.x
+	// charter records a charterArrival — its message id (the dispatch's
+	// dedupe key: the attribution a foreign spawn's late charter can
+	// never carry) and whether the row had been answered when it
+	// arrived. promptArrived closes on the first charter.
+	rowGate         chan struct{}
+	rowArrived      chan struct{}
+	rowAnswered     map[string]bool
+	charters        []charterArrival
+	promptArrived   chan struct{}
+	promptSignalled bool
 }
+
+// charterArrival is one 2.x charter as the fake saw it arrive.
+type charterArrival struct {
+	sessionID   string
+	messageID   string
+	rowAnswered bool // the session's stamp-verification row read was already answered
+}
+
+// rowGateBound caps how long an armed row gate holds the verification
+// read — a test that never releases fails on the envelope, never hangs.
+const rowGateBound = 10 * time.Second
 
 type modelApplyStampRead struct {
 	seq       int
@@ -135,8 +166,30 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 		agentRegistryCache.names = nil
 		agentRegistryCache.Unlock()
 	})
-	h := &modelApplyHarness{sessionModels: map[string]map[string]string{}, v2Transcript: map[string][]string{}}
+	h := &modelApplyHarness{
+		sessionModels: map[string]map[string]string{},
+		v2Transcript:  map[string][]string{},
+		rowAnswered:   map[string]bool{},
+		promptArrived: make(chan struct{}),
+	}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The sync point: an armed gate holds the verification's row
+		// read OPEN (outside h.mu — the rest of the wire keeps serving)
+		// until the test releases it.
+		h.mu.Lock()
+		var gate, arrived chan struct{}
+		if h.rowGate != nil && h.isV2RowRead(r) {
+			gate, arrived = h.rowGate, h.rowArrived
+			h.rowGate = nil // the FIRST row read only
+		}
+		h.mu.Unlock()
+		if gate != nil {
+			close(arrived)
+			select {
+			case <-gate:
+			case <-time.After(rowGateBound):
+			}
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.seq++
@@ -163,6 +216,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			// older row that never carries the field.
 			sid := strings.TrimPrefix(r.URL.Path, "/api/session/")
 			h.stampReads = append(h.stampReads, modelApplyStampRead{seq: seq, sessionID: sid})
+			h.rowAnswered[sid] = true // marked BEFORE the response is written (see rowAnswered)
 			if h.stampStatus != 0 {
 				w.WriteHeader(h.stampStatus)
 				_, _ = w.Write([]byte(`{"error":"stamp read failed"}`))
@@ -197,6 +251,11 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			}
 			_ = json.Unmarshal(raw, &body)
 			h.messages = append(h.messages, modelApplyMessage{seq: seq, sessionID: sid})
+			h.charters = append(h.charters, charterArrival{sessionID: sid, messageID: body.ID, rowAnswered: h.rowAnswered[sid]})
+			if !h.promptSignalled {
+				h.promptSignalled = true
+				close(h.promptArrived)
+			}
 			anchor := body.ID
 			if anchor == "" {
 				anchor = fmt.Sprintf("msg_u_%d", seq)
@@ -297,6 +356,84 @@ func newModelApplyHarnessV2(t *testing.T) *modelApplyHarness {
 	h := newModelApplyHarness(t)
 	h.v2 = true
 	return h
+}
+
+// isV2RowRead reports whether r is the 2.x ROW read (GET
+// /api/session/:id — the stamp verification's surface). Caller holds
+// h.mu.
+func (h *modelApplyHarness) isV2RowRead(r *http.Request) bool {
+	return h.v2 && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") &&
+		!strings.HasSuffix(r.URL.Path, "/message") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/")
+}
+
+// armRowGate arms the verification sync point: the next 2.x row read
+// closes the returned arrived channel and is held until release (which
+// is idempotent and also runs at cleanup, so a failing test never
+// strands the handler).
+func (h *modelApplyHarness) armRowGate(t *testing.T) (arrived <-chan struct{}, release func()) {
+	t.Helper()
+	gate, arr := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.rowGate, h.rowArrived = gate, arr
+	h.mu.Unlock()
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return arr, release
+}
+
+// armCharterLaunchProbe installs charterLaunchHook for the test and
+// returns a reader of the sessions whose charter was launched. The
+// hook fires synchronously on the spawn goroutine, so a launch that
+// precedes the verification is visible as soon as the fake sees the
+// verification's read — no scheduling of the detached goroutine is
+// involved.
+func armCharterLaunchProbe(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var launched []string
+	hook := func(sessionID string) {
+		mu.Lock()
+		launched = append(launched, sessionID)
+		mu.Unlock()
+	}
+	charterLaunchHook.Store(&hook)
+	t.Cleanup(func() { charterLaunchHook.Store(nil) })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), launched...)
+	}
+}
+
+// chartersFor returns the 2.x charters attributed to one dispatch (its
+// dedupe key — the message id only THAT spawn's delivery carries).
+func (h *modelApplyHarness) chartersFor(messageID string) []charterArrival {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []charterArrival
+	for _, c := range h.charters {
+		if c.messageID == messageID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// charterOrderViolations is the ordering pin's checker: every charter
+// attributed to the dispatch must have arrived AFTER its session's
+// stamp-verification row read was answered. Causal, never positional —
+// it cannot be reddened by a foreign request's arrival order, and it
+// cannot be greened by a lucky schedule (the mutant negative holds the
+// verification open until the mutant's charter lands).
+func charterOrderViolations(h *modelApplyHarness, messageID string) []string {
+	var out []string
+	for _, c := range h.chartersFor(messageID) {
+		if !c.rowAnswered {
+			out = append(out, fmt.Sprintf("charter %s reached session %s BEFORE its model-stamp verification was answered", c.messageID, c.sessionID))
+		}
+	}
+	return out
 }
 
 // recordCreateBody appends a create request's body (caller holds h.mu).
