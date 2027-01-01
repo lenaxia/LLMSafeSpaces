@@ -15674,6 +15674,20 @@ components:
             (send one or the other); out-of-bounds indices are loud
             errors. The response echoes the mutated criterion (index,
             met, text) as mutated_criterion.
+        forgiveStrike:
+          type: object
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              maxLength: 1024
+              description: Why the strike was wrong (required; audited).
+          description: |
+            Manager only, rides ALONE (any other patch field refuses):
+            forgives ONE recorded strike — failure_count minus one (refused
+            at 0), the failure overlay cleared at zero, the strike's
+            cooldown released — audited as a forgive_strike event naming
+            the actor and the reason. The story's own worker is refused.
         requestId:
           $ref: "#/components/schemas/BoardRequestId"
     BoardMoveStageRequest:
