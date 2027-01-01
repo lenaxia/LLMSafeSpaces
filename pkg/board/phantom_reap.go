@@ -229,13 +229,13 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 				wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$4")+`,
 				`+answeredFailureEpisodeCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
-				`+failureEpisodeCooldownSQL("$3")+`
+				`+pausedFailureEpisodeCooldownSQL("$5", "$3")+`
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
 			RETURNING failure_count`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike).Scan(&failuresAfter)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike, paused).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -274,9 +274,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		phantomReaps.Inc()
-		if answered {
-			verdictAnsweredReleases.Inc()
-		}
+		countNoStrikeRelease(answered, paused)
 		if waiting && !answered {
 			slog.WarnContext(ctx, "board: phantom claim released without a strike — "+sessionLostWhileWaitingReason(waitReason),
 				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,

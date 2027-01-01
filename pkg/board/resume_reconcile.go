@@ -463,7 +463,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$4")+`, `+answeredFailureCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
-				cooldown_until=now()+make_interval(secs=>$3::float8)
+				cooldown_until=(CASE WHEN $8::bool THEN cooldown_until ELSE now()+make_interval(secs=>$3::float8) END)
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token=$5 AND assignee_session=$2
@@ -479,7 +479,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
 			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike,
-			v.token, v.episode, grace.Seconds())
+			v.token, v.episode, grace.Seconds(), paused)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -524,9 +524,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		staleLeaseReaps.Inc()
-		if answered {
-			verdictAnsweredReleases.Inc()
-		}
+		countNoStrikeRelease(answered, paused)
 		if waiting && !answered {
 			slog.WarnContext(ctx, "board: stale lease released without a strike — "+sessionLostWhileWaitingReason(waitReason),
 				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,

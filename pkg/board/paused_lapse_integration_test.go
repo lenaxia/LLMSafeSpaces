@@ -278,3 +278,99 @@ func (s *BoardSuite) TestForgiveStrike_Refusals() {
 	s.EqualValues(1, s.rawTask(c.TaskID).FailureCount, "every refusal left the count alone")
 	s.Zero(s.countEventsFor(board.ActionForgiveStrike, c.TaskID))
 }
+
+// requirePausedReleaseNoStrike: the claim is gone, no strike, no backoff.
+func (s *BoardSuite) requirePausedReleaseNoStrike(taskID, arm string) {
+	row := s.rawTask(taskID)
+	s.Require().Nil(row.ClaimToken, "%s: the paused row's claim is released", arm)
+	s.EqualValues(0, row.FailureCount, "%s: a paused row never gains a strike", arm)
+	lastFailed, lastFailureAt, cooldown := s.overlayCols(taskID)
+	s.False(lastFailed, "%s: no failure overlay", arm)
+	s.Nil(lastFailureAt, "%s: no failure clock", arm)
+	s.Nil(cooldown, "%s: no park-originated backoff gates the claim after resume", arm)
+}
+
+// The phantom reap (the owner session gone from the index) on a PAUSED row.
+func (s *BoardSuite) TestPausedLapse_PhantomReapNoStrikeNoCooldown() {
+	ctx := context.Background()
+	recon := s.phantomRecon(nil)
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "paused-phantom", nil, false)
+	s.svc = board.NewService(s.pool, s.cfg, board.WithWorkerSpawner(s.spawner.Spawn))
+	c := s.claimRegistered(ws)
+	_, err := s.svc.PauseTask(ctx, s.owner(), c.TaskID, "", "")
+	s.Require().NoError(err)
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	s.deleteIndexedSession(ws, "sess-"+c.Task.ShortID)
+
+	res, err := recon.Sweep(ctx)
+	s.Require().NoError(err)
+	s.Require().Equal(1, res.PhantomReaps, "the phantom arm took the paused claim")
+	s.requirePausedReleaseNoStrike(c.TaskID, "phantom reap")
+	m := s.lastEventPayload("reclaim", c.TaskID)
+	s.Equal(true, m["paused"])
+	s.Equal(false, m["last_attempt_failed"])
+
+	// The next sweep's RC1 takes the tokenless paused row: still no strike.
+	_, err = recon.Sweep(ctx)
+	s.Require().NoError(err)
+	s.Equal(board.StageBacklog, s.rawTask(c.TaskID).Stage)
+	s.requirePausedReleaseNoStrike(c.TaskID, "phantom reap + RC1")
+}
+
+// The stale-lease chain reconcile (the session resolves but shows no live
+// process — the post-restart class) on a PAUSED row.
+func (s *BoardSuite) TestPausedLapse_ChainReconcileNoStrikeNoCooldown() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "paused-chain-ghost", nil, false)
+	liveSrc := &fakeSessionLiveSource{}
+	frozenSrc := &fakeSuspendSource{}
+	liveSrc.setLive(ws, "sess-"+task.ShortID)
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithSuspendSource(frozenSrc),
+		board.WithSessionLiveSource(liveSrc))
+	c := s.claimRegistered(ws)
+	_, err := s.svc.PauseTask(ctx, s.owner(), c.TaskID, "", "")
+	s.Require().NoError(err)
+	liveSrc.setLive(ws) // the restart: no process evidence
+	s.ageMintRefreshLeaseLong(c.TaskID)
+	time.Sleep(600 * time.Millisecond)
+
+	res, err := s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond).Sweep(ctx)
+	s.Require().NoError(err)
+	s.Require().Equal(1, res.ResumeReaps, "the chain check reaped the paused ghost")
+	s.hasEventWith(c.TaskID, "reclaim", board.ReclaimReasonStaleLease)
+	s.requirePausedReleaseNoStrike(c.TaskID, "chain reconcile")
+	s.Equal(true, s.lastEventPayload("reclaim", c.TaskID)["paused"])
+}
+
+// The manager depose of a PAUSED row's lapsed claim: accelerated reclaim,
+// same no-strike release.
+func (s *BoardSuite) TestPausedLapse_DeposeNoStrikeNoCooldown() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "paused-depose", nil, false)
+	lives := &fakeLiveness{}
+	s.svc = s.newDeposeService(&fakeMessenger{}, lives)
+	c := s.claimOrFail(ws)
+	s.Require().Equal(t.ID, c.TaskID)
+	assignee := s.rawTask(t.ID).Assignee
+	s.Require().NotNil(assignee)
+	_, err := s.svc.PauseTask(ctx, s.owner(), t.ID, "", "")
+	s.Require().NoError(err)
+	s.expireLease(t.ID)
+	lives.set(*assignee, board.AssigneeObservation{Observed: true, Exists: false})
+
+	out, err := s.svc.DeposeTask(ctx, s.agentManager(ws, "orchestrator-depose"), "", t.ShortID, deposePtr(), "")
+	s.Require().NoError(err)
+	s.Equal(board.StageBacklog, out.Stage, "the depose still requeues")
+	s.requirePausedReleaseNoStrike(t.ID, "depose")
+}
