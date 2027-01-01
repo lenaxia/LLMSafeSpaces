@@ -348,6 +348,33 @@ func (s *BoardSuite) TestPausedLapse_ChainReconcileNoStrikeNoCooldown() {
 	s.hasEventWith(c.TaskID, "reclaim", board.ReclaimReasonStaleLease)
 	s.requirePausedReleaseNoStrike(c.TaskID, "chain reconcile")
 	s.Equal(true, s.lastEventPayload("reclaim", c.TaskID)["paused"])
+	original := c.Assignee
+	s.Require().NotEmpty(original)
+
+	// Review r1: the restart path keeps the implementer. The chain arm
+	// cleared the claim (stage kept); the next sweep's RC1 paused-lapse
+	// release parks the row — the implementer identity survives both.
+	liveSrc.setLive(ws, "sess-"+task.ShortID) // the restart brought the session back
+	_, err = s.resumeRecon(frozenSrc, liveSrc, 500*time.Millisecond).Sweep(ctx)
+	s.Require().NoError(err)
+	s.Equal(board.StageBacklog, s.rawTask(c.TaskID).Stage)
+	s.requirePausedReleaseNoStrike(c.TaskID, "chain reconcile + RC1")
+	requeued, _, imp := s.requeueCols(c.TaskID)
+	s.True(requeued)
+	s.Require().NotNil(imp, "BORN-RED: the chain arm's paused branch carries the assignee into implementer_session")
+	s.Equal(original, *imp)
+
+	// Resume: the SAME implementer is re-dispatched, no fresh spawn.
+	r := s.newRequeueRig(s.cfg)
+	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "")
+	s.Require().NoError(err)
+	c2 := r.claimNext(s, ws)
+	s.Require().Equal(c.TaskID, c2.TaskID)
+	s.Equal(original, c2.Assignee, "resume keeps the implementer across the restart path")
+	s.Empty(r.spawner.claims, "no fresh spawn while the implementer lives")
+	s.Require().Len(r.redispatch.to, 1)
+	s.Equal(original, r.redispatch.to[0])
+	s.Contains(r.redispatch.texts[0], "BOARD RESUME RE-DISPATCH")
 }
 
 // The manager depose of a PAUSED row's lapsed claim: accelerated reclaim,

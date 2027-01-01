@@ -196,6 +196,10 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			// tsk-fuzzy-rodeo-pricks: depose accelerates the reclaim the
 			// sweep would perform, and the sweep's paused-row release is
 			// no strike (paused_lapse.go) — a paused row never gains one.
+			// Deliberately NOT the paused release's session keep: a
+			// manual depose is the manager's explicit "this claim is
+			// dead" — the implementer clears and the deposed session
+			// archives (post-commit below), paused or not.
 			paused, perr := s.effectivePausedTx(ctx, tx, cur)
 			if perr != nil {
 				return nil, perr

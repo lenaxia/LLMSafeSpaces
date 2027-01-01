@@ -36,6 +36,11 @@ The orchestrator paused `tsk-basic-okra-rockets` at 00:12:57 PT before a planned
 - `forgiveStrike` is an inline control-plane field on `board_update_story`, like `setCriteriaMet`, and is not a new tool. The external MCP `board_update_item` tool is not wired, to keep this minimal.
 - The TLA leg went into FailureAccounting and not SprintBoard: SprintBoard does not model pause, while FailureAccounting owns the strike exemptions.
 
+## Review round 1 (story bounce)
+
+- **Major:** on the restart path, the chain reconcile cleared `assignee_session` on a paused in_progress row and kept the stage. The follow-up RC1 paused release then found both identity columns NULL, so the resume spawned a fresh worker even though the session still resolved. `pausedKeepImplementerSQL` now carries the assignee into `implementer_session` on the phantom reap and the chain reconcile for a paused implementer claim (never a reviewer claim). `TestPausedLapse_ChainReconcileNoStrikeNoCooldown` now resumes and asserts the same implementer is re-dispatched with no fresh spawn. It is born-red: with the carry disabled it fails on the `implementer_session` assertion.
+- **Minor:** a manual depose on a paused row costs no strike but still clears the implementer and archives its session, because it is the manager's explicit "this claim is dead". This is now stated in the code, the tool description, `docs/api/mcp.md` and the CHANGELOG.
+
 ## Assumptions validated
 
 - `tsk-savvy-leopard-supports` is a different cause. Its `last_failure_at` is 2027-01-01T01:15:30Z, seven hours before the restart park (`parked-for-restart.json`, 08:13Z).

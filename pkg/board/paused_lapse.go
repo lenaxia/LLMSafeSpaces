@@ -32,9 +32,13 @@ package board
 //     the worker at its turn boundary, and the session is exactly what
 //     the affinity re-dispatch needs.
 //
-// The persona (in_review) lapse, the phantom reap and the chain reconcile
-// compose the same exemption: a paused row never gains a strike on any
-// reclaim arm (spec/tla/FailureAccounting.tla PausedNeverStrikes).
+// The persona (in_review) lapse, the phantom reap, the chain reconcile and
+// depose compose the same exemption: a paused row never gains a strike on
+// any reclaim arm (spec/tla/FailureAccounting.tla PausedNeverStrikes). The
+// phantom reap and the chain reconcile (the restart path) also carry the
+// implementer (pausedKeepImplementerSQL). A manual depose deliberately
+// still clears the implementer and archives its session — the manager's
+// explicit "this claim is dead".
 //
 // A strike that was recorded anyway (the pre-fix lapse, or any other
 // mistaken one) is forgiven by the manager verb below: board_update_story
@@ -171,6 +175,19 @@ func pausedEffectiveByIDTx(ctx context.Context, tx pgx.Tx, taskID string) (bool,
 		return false, nil
 	}
 	return paused, err
+}
+
+// pausedKeepImplementerSQL carries a paused IMPLEMENTER claim's assignee
+// into implementer_session on the reaper arms that clear the claim but
+// keep the stage (the phantom reap, the chain reconcile — the restart
+// path). Without it the follow-up RC1 paused-lapse release finds both
+// columns NULL and the resume spawns fresh although the session lives
+// (review r1, tsk-fuzzy-rodeo-pricks). SET expressions read the
+// pre-update row, so assignee_session is the claim being cleared. A
+// reviewer (persona) claim never overwrites the implementer identity.
+func pausedKeepImplementerSQL(paused string) string {
+	return `implementer_session=(CASE WHEN ` + paused + `::bool AND stage='in_progress' AND claim_persona IS NULL
+		THEN COALESCE(NULLIF(assignee_session, ''), implementer_session) ELSE implementer_session END)`
 }
 
 // pausedReclaimReason names a reaper arm's reason with both no-strike

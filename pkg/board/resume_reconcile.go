@@ -459,6 +459,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 		noStrike := answered || waiting || paused
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
+				`+pausedKeepImplementerSQL("$8")+`,
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
