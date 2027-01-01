@@ -73,6 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative`)
   launches the charter before the verdict and holds the verification
   open until that charter lands, so the checker reddens on every run.
+  `TestPin_MS_DetachedCharter_RidesTheVerifiedHarness` pins the root
+  cause: it re-points the process at a second harness before the
+  launch, and the charter must still land on the verified one.
+  `scripts/model_stamp_order_mutation_matrix.sh` builds four mutants
+  (charter before the apply, between the apply and the verification,
+  after a failed verification, lazy harness resolution); each one
+  reddens the pins 20/20.
 
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
