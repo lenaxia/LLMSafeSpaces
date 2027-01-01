@@ -8,6 +8,7 @@ package database
 import (
 	"testing"
 
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,9 +30,9 @@ func TestIntegration_DeleteSessionTree_RemovesOnlyDeadRow(t *testing.T) {
 	dead := "ses_1882_dead_" + h.ID()
 	live := "ses_1882_live_" + h.ID()
 
-	deadPhrase, err := svc.EnsureSessionRegistered(ctx, wsID, dead, "opencode")
+	deadPhrase, err := svc.EnsureSessionRegistered(ctx, wsID, dead, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
-	livePhrase, err := svc.EnsureSessionRegistered(ctx, wsID, live, "opencode")
+	livePhrase, err := svc.EnsureSessionRegistered(ctx, wsID, live, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.True(t, len(deadPhrase) > 0 && len(livePhrase) > 0 && deadPhrase != livePhrase)
 
@@ -83,11 +84,11 @@ func TestIntegration_DeleteSessionTree_DeletesDescendants(t *testing.T) {
 	child := "ses_1882_child_" + h.ID()
 	bystander := "ses_1882_by_" + h.ID()
 
-	_, err := svc.EnsureSessionRegistered(ctx, wsID, root, "opencode")
+	_, err := svc.EnsureSessionRegistered(ctx, wsID, root, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
-	_, err = svc.EnsureSessionRegistered(ctx, wsID, child, "opencode")
+	_, err = svc.EnsureSessionRegistered(ctx, wsID, child, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
-	_, err = svc.EnsureSessionRegistered(ctx, wsID, bystander, "opencode")
+	_, err = svc.EnsureSessionRegistered(ctx, wsID, bystander, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.NoError(t, svc.UpsertSessionParent(ctx, wsID, child, root))
 
