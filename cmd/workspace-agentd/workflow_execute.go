@@ -616,7 +616,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 		// criteria on board_create_story/board_import_plan; #1946's
 		// grant stays reviewer-persona-only).
 		if req.NodeID == "board-worker" {
-			boardWorkerSessions.record(sessionID)
+			boardWorkerSessions.recordTask(sessionID, boardTaskFromWorkerTitle(data.Title))
 		}
 	}
 

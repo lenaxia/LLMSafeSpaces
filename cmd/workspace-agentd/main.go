@@ -424,6 +424,11 @@ func main() {
 	// point-to-point delivery layer runs verbatim. One wiring for both
 	// topologies (sidecar_eventbus.go).
 	wireSidecarNotifierBus(bgCtx, &bgWg, stateAuthority, os.Getenv, password, log)
+	// Tool-call network audit (tsk-leisure-cyclone-sings): one stdout
+	// line per network-capable tool call → Vector → Loki
+	// {app="agentd", stream="tool-net"}; off the tool-call path
+	// (tool_net_audit.go).
+	startToolNetAudit(bgCtx, &bgWg, stateAuthority, os.Getenv)
 
 	// startedAt and gr are the instances hoisted above, before
 	// startManagedProcess — reused here, not re-constructed, so

@@ -332,6 +332,8 @@ LLMSafeSpaces is **v0.3.x**. Not everything is perfect. The most operationally r
 4. **No in-process JWT rotation (A8).** Rotating the JWT secret invalidates all sessions and requires a restart.
 5. **DNS exfiltration not blocked (G30 accepted).** See [Networking](networking.md#dns-exfiltration).
 
+Agent tool calls that reach the network (web fetch and search, browser navigation, MCP tools given a URL, and shell commands running `curl`, `wget`, `nc` and similar) are **audited, not blocked**. Each one produces an admin-only Loki line naming the destination host, workspace, session and board task, kept for 30 days. URL paths and queries, bodies, headers and prompt text are never logged. To trace a DNS or GuardDuty finding to a session, see [Tool-call network audit](tool-network-audit.md#incident-response-tracing-a-dns-or-guardduty-finding-to-a-session).
+
 **Do not deploy this as a public multi-tenant SaaS** without reviewing the [Threat Model](../architecture/threat-model.md) and the remaining open gaps. It is suitable for homelab and small-team deployments with the threat model understood.
 
 ---
@@ -339,6 +341,7 @@ LLMSafeSpaces is **v0.3.x**. Not everything is perfect. The most operationally r
 ## Related
 
 - [Threat Model](../architecture/threat-model.md) — the full 50-item gap table with file:line evidence.
+- [Tool-call network audit](tool-network-audit.md): tracing an agent tool call's network destination to its session.
 ---
 
 ## Supply chain security
