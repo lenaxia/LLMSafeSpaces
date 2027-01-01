@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
+
+- **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
+- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
+  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
+  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
+  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
+  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
+  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
+  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
+  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
+  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
+  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
+  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
+
 ### Fixed
 
 - **An answered question came back after every restart, and then could
@@ -115,22 +135,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     NEGs stay red.
 
 ### Security
-
-- **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
-- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
-  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
-  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
-  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
-  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
-  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
-  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
-  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
-- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
-  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
-  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
-  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
-  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
-  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
 
 ## [0.44.84] - 2027-01-01
 
@@ -345,8 +349,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address opencode through `getAgentAddr()` (still `localhost:4096` in
   production).
 
-### Fixed
+### Changed
 
+- agentd sidecar mode now runs US-72.4 relay liveness, started from the
+  shared authority-loop table (`relay_liveness` row) in every topology.
+  Before, sidecar healthz/readyz/statusz carried no `relay` slice, so the
+  controller's `SecretsDelivery` never saw a relay degrade code or the
+  applied relay revision. Semantics: no relay-marked batch entries
+  (relay-only off, or a migration-mode raw batch) report `present=false`
+  with no warning and no degrade; relay-only on reports reachability and
+  the degrade code as a `degraded:<code>` warning and the SecretsDelivery
+  reason. Healthy and Ready never flip on relay state. **Rollout:** every
+  sidecar pod's healthz gains the `relay` slice at its next recycle; with
+  relay-only off that is `present=false` and no condition changes state
+  (a pod with no spawn-env mirror yet gains an empty `SecretsDelivery`);
+  with relay-only on, `CredentialStale` / `CredentialRejected` and the
+  §4.2 lineage conjunct (rotate escalation) start acting on sidecar pods.
+  The parity walker (`topology_loop_parity_test.go`) now expands the
+  shared table row by row, and the `startRelayLiveness` GAP rows are gone.
+
+- agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)
+  mode now arm the session-state reseed, watchdog, board presence
+  publisher and harness zombie sweep from one table
+  (`cmd/workspace-agentd/authority_loops.go`), with each per-topology
+  exception written on its row. They were hand-maintained copies, and the
+  0.44.81 P0 was one copy missing the publisher. Both modes also share one
+  notifier/eventbus wiring. A new inventory test
+  (`authority_loops_inventory_test.go`) fails when someone adds a starter
+  to one entry point without declaring how the other topology handles it.
+  No behavior change.
+### Fixed
 - **pi: an owner message queued during a long turn could be lost when the
   turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
   delivery admitted, and the outbox removed its entry, when pi had only

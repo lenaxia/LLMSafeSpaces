@@ -88,6 +88,51 @@ func TestCheckAgentHealth_RelayHealthyLeavesSpawnReason(t *testing.T) {
 	assert.Equal(t, "rOK0001", ws.Status.SecretsDelivery.RelayRevision)
 }
 
+// TestCheckAgentHealth_RelayIntentionallyAbsent pins the slice every
+// sidecar pod reports once relay liveness runs there
+// (tsk-savvy-javelin-recants) on a relay-only-OFF install: present=false,
+// no code. AgentHealthy stays True with no relay warning, the spawn-env
+// reason is untouched, RelayRevision stays empty (lineage conjunct false
+// — escalation suppressed, the pre-flip semantics) and the stale
+// classifier sees no relay cause.
+func TestCheckAgentHealth_RelayIntentionallyAbsent(t *testing.T) {
+	t.Run("with spawn-env evidence", func(t *testing.T) {
+		r, ws, _ := setupSpawnEnvHealthTest(t, agentd.HealthzResponse{
+			Healthy:  true,
+			SpawnEnv: &agentd.SpawnEnvHealth{SpawnedRev: "9:abc:def"},
+			Relay:    &agentd.RelayHealth{Present: false},
+		})
+
+		r.checkAgentHealth(context.Background(), ws)
+
+		require.NotNil(t, ws.Status.SecretsDelivery)
+		assert.Empty(t, ws.Status.SecretsDelivery.DegradedReason)
+		assert.Empty(t, ws.Status.SecretsDelivery.RelayRevision)
+		assert.Equal(t, "9:abc:def", ws.Status.SecretsDelivery.SpawnedRev)
+		c := findCondition(ws, v1.WorkspaceConditionAgentHealthy)
+		require.NotNil(t, c)
+		assert.Equal(t, "True", string(c.Status))
+		assert.NotContains(t, c.Message, "degraded:")
+		assert.Equal(t, relayStaleNone, classifyRelayStale(ws, nil, nil))
+	})
+	t.Run("before the first spawn-env mirror", func(t *testing.T) {
+		r, ws, _ := setupSpawnEnvHealthTest(t, agentd.HealthzResponse{
+			Healthy: true,
+			Relay:   &agentd.RelayHealth{Present: false},
+		})
+
+		r.checkAgentHealth(context.Background(), ws)
+
+		require.NotNil(t, ws.Status.SecretsDelivery, "the relay slice alone constructs the surface")
+		assert.Empty(t, ws.Status.SecretsDelivery.DegradedReason)
+		assert.Empty(t, ws.Status.SecretsDelivery.RelayRevision)
+		c := findCondition(ws, v1.WorkspaceConditionAgentHealthy)
+		require.NotNil(t, c)
+		assert.Equal(t, "True", string(c.Status))
+		assert.Equal(t, relayStaleNone, classifyRelayStale(ws, nil, nil))
+	})
+}
+
 // TestRelayLineage_SatisfiedByAppliedRelayRevision: the §4.2 lineage
 // conjunct is live through RelayRevision (US-72.4's signal) — and a
 // pre-US-72.4 runtime reporting ONLY SpawnedRev never satisfies it
