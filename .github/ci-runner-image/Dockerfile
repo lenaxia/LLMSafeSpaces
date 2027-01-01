@@ -75,6 +75,7 @@ RUN fetch() { curl -fsSL --retry 3 -o "$1" "$2" && echo "$3  $1" | sha256sum -c 
  && ln -s /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose \
  && fetch node.tar.xz "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" "$NODE_SHA256" \
  && tar -xJf node.tar.xz -C /usr/local --strip-components=1 --exclude='*/CHANGELOG.md' --exclude='*/README.md' --exclude='*/LICENSE' \
+      --exclude='*.ps1' --exclude='*.cmd' --exclude='*.bat' --exclude='*.exe' --exclude='*.dll' --exclude='*.vbs' --exclude='*.msi' \
  && fetch helm.tar.gz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" "$HELM_SHA256" \
  && tar -xzf helm.tar.gz --strip-components=1 linux-amd64/helm && install -m 0755 helm /usr/local/bin/helm \
  && fetch kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64" "$KIND_SHA256" \

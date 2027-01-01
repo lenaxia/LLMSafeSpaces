@@ -6,6 +6,7 @@
 #   env: ORIGIN_PLUGIN_PIN_RESULT  needs.origin-plugin-pin.result
 #        TEST_RESULT               needs.test.result
 #        LINT_RESULT               needs.lint.result
+#        MALWARE_SCAN_RESULT       needs.malware-scan.result
 #
 # Why: the automated bump PRs (opencode-version-bump.yml,
 # pi-version-bump.yml) are opened with GITHUB_TOKEN, and GITHUB_TOKEN
@@ -30,6 +31,12 @@
 #       origin-plugin-pin == success (the agentd real-binary legs ship in
 #       the same agentd image), plus the fixture refresh
 #       (scripts/pi-bump-gate.sh).
+# Both also require malware-scan == success: the ClamAV build-input scan
+# (.github/workflows/malware-scan-run.yml, docs/security/malware-scan.md)
+# over the new pin's downloads and the built runtime images. A harness
+# bump changes the resolved download set, so the scan runs rather than
+# passing as "nothing changed" (the GuardDuty p4-windows incident: the pi
+# 1.8.0 -> 1.10.0 bump, #2351, brought in the flagged archive).
 # A skipped or cancelled leg is a FAIL: "did not run" is never green.
 set -uo pipefail
 
@@ -102,6 +109,7 @@ if changed "$oc_old" "$oc_new"; then
   any=1
   echo "opencode pin bump ${oc_old} -> ${oc_new}: requiring the real-binary legs"
   require origin-plugin-pin "${ORIGIN_PLUGIN_PIN_RESULT:-}"
+  require malware-scan "${MALWARE_SCAN_RESULT:-}"
   fixtures pkg/agent/opencode/testdata/ OPENCODE_VERSION
 fi
 if changed "$pi_old" "$pi_new"; then
@@ -110,6 +118,7 @@ if changed "$pi_old" "$pi_new"; then
   require test "${TEST_RESULT:-}"
   require lint "${LINT_RESULT:-}"
   require origin-plugin-pin "${ORIGIN_PLUGIN_PIN_RESULT:-}"
+  require malware-scan "${MALWARE_SCAN_RESULT:-}"
   fixtures pkg/agent/pi/testdata/ PI_VERSION
 fi
 

@@ -32,6 +32,9 @@ type extraction struct {
 	tool string
 	// listed: the invocation names members to extract, or excludes some.
 	listed bool
+	// excludeOnly: listed by --exclude alone (no member names), so every
+	// file upstream adds later still lands unless excluded.
+	excludeOnly bool
 }
 
 // dockerfileRuns returns the RUN instructions of a Dockerfile with
@@ -160,9 +163,10 @@ var tarListOpts = map[string]bool{
 
 // parseTar reports whether words (starting at "tar") is an extraction and
 // whether it is explicit.
-func parseTar(words []string) (extract, listed bool) {
+func parseTar(words []string) (extract, listed, excludeOnly bool) {
 	args := words[1:]
 	members := 0
+	includes := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -192,6 +196,7 @@ func parseTar(words []string) (extract, listed bool) {
 					extract = true
 				case 'X', 'T':
 					listed = true
+					includes = includes || c == 'T'
 					i++
 				case 'f', 'C':
 					i++
@@ -214,27 +219,33 @@ func parseTar(words []string) (extract, listed bool) {
 			members++
 		}
 	}
-	return extract, listed || members > 0
+	for _, a := range args {
+		if a == "--files-from" || strings.HasPrefix(a, "--files-from=") {
+			includes = true
+		}
+	}
+	return extract, listed || members > 0, listed && members == 0 && !includes
 }
 
 // parseUnzip: `unzip [opts] ZIP [members...] [-x excludes...] [-d dir]`.
-func parseUnzip(words []string) (listed bool) {
-	zip := false
+func parseUnzip(words []string) (listed, excludeOnly bool) {
+	zip, members, excl := false, 0, false
 	for i := 1; i < len(words); i++ {
 		a := words[i]
 		switch {
 		case a == "-d":
 			i++
 		case a == "-x":
-			return true
+			excl = true
+			i = len(words)
 		case strings.HasPrefix(a, "-"):
 		case !zip:
 			zip = true
 		default:
-			return true
+			members++
 		}
 	}
-	return false
+	return members > 0 || excl, excl && members == 0
 }
 
 // findExtractions returns every archive extraction in a Dockerfile.
@@ -252,20 +263,24 @@ func findExtractions(file, doc string) []extraction {
 			tool := filepath.Base(cmd[0])
 			switch tool {
 			case "tar", "bsdtar", "gtar":
-				if ext, listed := parseTar(cmd); ext {
-					out = append(out, extraction{file, strings.Join(cmd, " "), tool, listed})
+				if ext, listed, excl := parseTar(cmd); ext {
+					out = append(out, extraction{file, strings.Join(cmd, " "), tool, listed, excl})
 				}
 			case "unzip":
-				out = append(out, extraction{file, strings.Join(cmd, " "), tool, parseUnzip(cmd)})
+				listed, excl := parseUnzip(cmd)
+				out = append(out, extraction{file, strings.Join(cmd, " "), tool, listed, excl})
 			case "7z", "7za", "bunzip2", "unxz", "gunzip", "cpio", "ar", "jar":
 				// Not understood by this pin: adding one is a deliberate edit
 				// here (with the registry entry), never a silent pass.
-				out = append(out, extraction{file, strings.Join(cmd, " "), tool, false})
+				out = append(out, extraction{file, strings.Join(cmd, " "), tool, false, false})
 			}
 		}
 	}
 	return out
 }
+
+// windowsExts: what an exclusion-only extraction must always exclude.
+var windowsExts = []string{"ps1", "bat", "cmd", "exe", "dll", "vbs", "msi"}
 
 func repoDockerfiles(t *testing.T) []string {
 	t.Helper()
@@ -297,6 +312,13 @@ func TestDockerfileArchiveExtraction_ExplicitLists(t *testing.T) {
 		}
 		for _, e := range findExtractions(f, string(raw)) {
 			total++
+			if e.excludeOnly {
+				for _, ext := range windowsExts {
+					if !strings.Contains(e.cmd, "*."+ext) {
+						t.Errorf("%s: `%s` extracts by exclusion only, so it must also exclude '*.%s' (Windows scripts/binaries: the GuardDuty Generic.PWSH.Downloader class)", e.file, e.cmd, ext)
+					}
+				}
+			}
 			if !e.listed {
 				t.Errorf("%s: `%s` extracts a whole third-party archive — name the members the build needs, or --exclude (tar) / -x (unzip) what it does not (docs/security/guardduty-risk-registry.md, the p4-windows ui-test.ps1 incident)", e.file, e.cmd)
 			}
@@ -307,6 +329,32 @@ func TestDockerfileArchiveExtraction_ExplicitLists(t *testing.T) {
 	// blind, not that the repo stopped extracting.
 	if total < 9 {
 		t.Fatalf("found only %d archive extractions across the Dockerfiles; the parser has lost track of them", total)
+	}
+}
+
+// TestDockerfileArchiveExtraction_RunnerImageNodeSkipsWindowsShims: the CI
+// runner image's node tarball carries 35 corepack/npm .ps1/.cmd shims
+// (found by the malware scan's Windows-file report); the extraction onto
+// the runner image must exclude them.
+func TestDockerfileArchiveExtraction_RunnerImageNodeSkipsWindowsShims(t *testing.T) {
+	raw, err := os.ReadFile("../.github/ci-runner-image/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var node *extraction
+	for _, e := range findExtractions(".github/ci-runner-image/Dockerfile", string(raw)) {
+		if strings.Contains(e.cmd, "node.tar.xz") {
+			e := e
+			node = &e
+		}
+	}
+	if node == nil {
+		t.Fatal("the node tarball extraction is gone from .github/ci-runner-image/Dockerfile — re-point this pin")
+	}
+	for _, ext := range windowsExts {
+		if !strings.Contains(node.cmd, "--exclude=*."+ext) {
+			t.Errorf("runner-image node extraction must --exclude='*.%s': %s", ext, node.cmd)
+		}
 	}
 }
 
@@ -349,27 +397,29 @@ func TestDockerfileArchiveExtraction_PiSourceExcludesNonLinuxTrees(t *testing.T)
 // bare form that caused the incident.
 func TestDockerfileArchiveExtraction_ParserCatchesBareForms(t *testing.T) {
 	cases := []struct {
-		name   string
-		run    string
-		n      int
-		listed bool
+		name        string
+		run         string
+		n           int
+		listed      bool
+		excludeOnly bool
 	}{
-		{"incident form", `RUN set -eux; mkdir -p /src; tar -xzf /tmp/pi-source.tar.gz -C /src`, 1, false},
-		{"old-style bundle", `RUN tar xzf /tmp/a.tgz -C /out`, 1, false},
-		{"long extract", `RUN tar --extract --gzip --file=/tmp/a.tgz --directory=/out`, 1, false},
-		{"curl pipe", `RUN curl -fsSL https://x/a.tgz | tar -xz -C /usr/local`, 1, false},
-		{"after then", `RUN if true; then tar -xf /tmp/a.tar; fi`, 1, false},
-		{"bare unzip", `RUN unzip -q /tmp/bun.zip -d /opt/bun`, 1, false},
-		{"unknown tool", `RUN 7z x /tmp/a.7z`, 1, false},
-		{"tar member", `RUN tar -xzf /tmp/opencode.tar.gz -C /out opencode`, 1, true},
-		{"tar exclude", `RUN tar -xJf node.tar.xz -C /usr/local --strip-components=1 --exclude='*/README.md'`, 1, true},
-		{"tar exclude split", `RUN tar -xzf a.tgz --exclude '*.ps1'`, 1, true},
-		{"unzip members", `RUN unzip -q protoc.zip -d /usr/local bin/protoc 'include/*'`, 1, true},
-		{"unzip exclude", `RUN unzip -q a.zip -x '*.ps1' -d /out`, 1, true},
-		{"create is not extract", `RUN tar -czf /tmp/out.tgz /tree`, 0, false},
-		{"list is not extract", `RUN tar -tzf /tmp/a.tgz`, 0, false},
-		{"apt install unzip", `RUN apt-get install -y curl unzip git`, 0, false},
-		{"continuation + comment", "RUN set -eux; \\\n# a comment\n    tar -xzf /tmp/a.tgz -C /tmp/; \\\n    true", 1, false},
+		{"incident form", `RUN set -eux; mkdir -p /src; tar -xzf /tmp/pi-source.tar.gz -C /src`, 1, false, false},
+		{"old-style bundle", `RUN tar xzf /tmp/a.tgz -C /out`, 1, false, false},
+		{"long extract", `RUN tar --extract --gzip --file=/tmp/a.tgz --directory=/out`, 1, false, false},
+		{"curl pipe", `RUN curl -fsSL https://x/a.tgz | tar -xz -C /usr/local`, 1, false, false},
+		{"after then", `RUN if true; then tar -xf /tmp/a.tar; fi`, 1, false, false},
+		{"bare unzip", `RUN unzip -q /tmp/bun.zip -d /opt/bun`, 1, false, false},
+		{"unknown tool", `RUN 7z x /tmp/a.7z`, 1, false, false},
+		{"tar member", `RUN tar -xzf /tmp/opencode.tar.gz -C /out opencode`, 1, true, false},
+		{"tar exclude", `RUN tar -xJf node.tar.xz -C /usr/local --strip-components=1 --exclude='*/README.md'`, 1, true, true},
+		{"tar exclude split", `RUN tar -xzf a.tgz --exclude '*.ps1'`, 1, true, true},
+		{"tar member and exclude", `RUN tar -xzf a.tgz --exclude '*.md' a/bin`, 1, true, false},
+		{"unzip members", `RUN unzip -q protoc.zip -d /usr/local bin/protoc 'include/*'`, 1, true, false},
+		{"unzip exclude", `RUN unzip -q a.zip -x '*.ps1'`, 1, true, true},
+		{"create is not extract", `RUN tar -czf /tmp/out.tgz /tree`, 0, false, false},
+		{"list is not extract", `RUN tar -tzf /tmp/a.tgz`, 0, false, false},
+		{"apt install unzip", `RUN apt-get install -y curl unzip git`, 0, false, false},
+		{"continuation + comment", "RUN set -eux; \\\n# a comment\n    tar -xzf /tmp/a.tgz -C /tmp/; \\\n    true", 1, false, false},
 	}
 	for _, c := range cases {
 		got := findExtractions("Dockerfile", c.run)
@@ -379,6 +429,9 @@ func TestDockerfileArchiveExtraction_ParserCatchesBareForms(t *testing.T) {
 		}
 		if c.n == 1 && got[0].listed != c.listed {
 			t.Errorf("%s: listed=%v, want %v", c.name, got[0].listed, c.listed)
+		}
+		if c.n == 1 && got[0].excludeOnly != c.excludeOnly {
+			t.Errorf("%s: excludeOnly=%v, want %v", c.name, got[0].excludeOnly, c.excludeOnly)
 		}
 	}
 }
