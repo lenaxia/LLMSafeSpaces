@@ -241,7 +241,9 @@ func (h *ProxyHandler) reapSessionIfGone(c *gin.Context, workspaceID, sessionID 
 				continue
 			}
 			if sessionindex.DefaultReapGuard(row) || marks[sessionID] {
-				if delErr := h.sessionIndex.DeleteSession(ctx, workspaceID, sessionID); delErr != nil {
+				// ID1: the reap is a registry state transition — the
+				// definitive by-id verdict leaves a durable tombstone.
+				if delErr := h.sessionIndex.Reap(ctx, workspaceID, sessionID); delErr != nil {
 					h.logger.Warn("session_gone: index row reap failed",
 						"route", route, "workspaceID", workspaceID, "sessionID", sessionID, "error", delErr.Error())
 					writeSessionGoneBody(c, sessionGoneUncertain)
@@ -497,7 +499,13 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 			missesChanged = true
 			continue
 		}
-		if err := h.sessionIndex.DeleteSession(ctx, workspaceID, id); err != nil {
+		// ID1: Reap is the registry's state transition — the durable
+		// tombstone for this probe-confirmed death and the row's removal
+		// in one statement. Every harness-side death the pass confirms
+		// therefore reaches the runtime plane as a tombstone (the
+		// obligation behind AE_SessionRuntime's ExternalAuthDelete =
+		// FALSE), and no late writer can re-mint the row.
+		if err := h.sessionIndex.Reap(ctx, workspaceID, id); err != nil {
 			sessionindex.ReconcileOutcome("delete_failed")
 			// Pin the counter at threshold: a failed delete retries on
 			// the NEXT pass, not two passes later (the plan moved the
@@ -609,6 +617,25 @@ func (h *ProxyHandler) probeSessionAliveByID(ctx context.Context, workspaceID, s
 	return true, nil
 }
 
+// SessionProbe is the session registry adopter's by-id harness probe
+// (session anti-entropy ID1): the same GetSession the #1850 reap
+// confirmation uses. A found session is live (with the harness's parent
+// and title); the adapter's typed not-found is definitively gone; every
+// other outcome — transport/5xx, untyped 4xx, a sessionless 2xx — is
+// indeterminate, so the adopter creates nothing.
+func (h *ProxyHandler) SessionProbe() func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult {
+	return func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult {
+		s, err := h.adapter.GetSession(ctx, "", workspaceID, sessionID)
+		switch {
+		case err != nil && errors.Is(err, agent.ErrSessionNotFound):
+			return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptGone}
+		case err != nil || s == nil || s.ID == "":
+			return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptIndeterminate}
+		}
+		return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptLive, Parent: s.ParentID, Title: s.Title}
+	}
+}
+
 // shortIDBackfillBudget bounds the short-id mint pass (design 0066
 // §4.2): steady state is zero NULL rows; the budget only paces the
 // one-time rollout catch-up so a single reconcile pass never turns
@@ -639,13 +666,13 @@ func (h *ProxyHandler) backfillShortIDs(ctx context.Context, workspaceID string,
 		}
 		// #1882 r1: the rows are a PRE-PASS snapshot — a session whose
 		// confirmed delete propagated mid-pass (tombstone set, row
-		// removed) must not be re-registered: Register is a
-		// row-creating mint, so the dead carrier would be re-born.
+		// removed) is skipped. ID1: Observe is update-only, so the fill
+		// could not re-birth it anyway; the consult saves the read.
 		//nolint:contextcheck // the tombstone read is store-local; the sweep's detached ctx never reaches it (isSessionDeleted precedent)
 		if h.isSessionDeleted(workspaceID, row.InternalID) {
 			continue
 		}
-		if h.sessionIndex.Register(ctx, workspaceID, row.InternalID, "opencode") != "" {
+		if h.sessionIndex.Observe(ctx, workspaceID, row.InternalID) != "" {
 			minted++
 		}
 	}
@@ -802,13 +829,9 @@ func (h *ProxyHandler) rebuildMessageCounts(ctx context.Context, workspaceID str
 			sessionindex.ReconcileOutcome("count_unchanged")
 			continue
 		}
-		// Design 0066 §4.2: the count rebuild is a row-creating upsert
-		// shape — register through the seam first (review r1 finding 1;
-		// the loop's own budget bounds the mint cost).
-		h.sessionIndex.Register(ctx, workspaceID, row.InternalID, "opencode")
-		// InternalID here too — RebuildMessageCount is a row-creating
-		// upsert; passing the phrase (row.ID) mints a ghost row keyed
-		// by the phrase while the real row never converges.
+		// InternalID here too — RebuildMessageCount keys the row by the
+		// harness id; the phrase (row.ID) would match no row. ID1: the
+		// rebuild is an update-only observation, never a birth.
 		if err := h.sessionIndex.RebuildMessageCount(ctx, workspaceID, row.InternalID, count); err != nil {
 			h.logger.Warn("session reconcile: count rebuild write failed", "workspaceID", workspaceID, "sessionID", row.InternalID, "error", err.Error())
 			continue
@@ -1170,21 +1193,22 @@ func (h *ProxyHandler) walkOneListingCount(ctx context.Context, workspaceID, key
 	}
 	// #1882 r4 F1: the walk IS the race window — a carrier's
 	// confirmed delete (tombstone + row removal, the propagation
-	// tail) may have landed mid-walk. This writer's Register +
-	// RebuildMessageCount is a row-CREATING mint at count>0 (the
-	// only such writer post-r1), and a re-minted carrier row is a
-	// permanent kept_for_operator ghost the reap guard refuses
-	// (count>0). The tombstone consult — the same one-line seam
-	// the r1 fix put before the two reconcile sweeps' registers.
+	// tail) may have landed mid-walk. Before ID1 this writer's
+	// Register + RebuildMessageCount was a row-CREATING mint at
+	// count>0, and a re-minted carrier row was a permanent
+	// kept_for_operator ghost the reap guard refuses (count>0).
+	// Since ID1 RebuildMessageCount is an update-only, tombstone-gated
+	// observation that cannot re-create the row; this consult (the
+	// same one-line seam the r1 fix put before the two reconcile
+	// sweeps) stays as defense in depth and skips a write to a
+	// session already deleted.
 	//nolint:contextcheck // the tombstone read is store-local; the detached pass's ctx never reaches it (isSessionDeleted precedent)
 	if h.isSessionDeleted(workspaceID, job.internalID) {
 		sessionindex.ReconcileOutcome("listing_count_skip_tombstoned")
 		return
 	}
-	// Row-creating upsert shape — the registration seam first
-	// (design 0066 §4.2; keyed by the harness id, never the
-	// phrase — the #1756/#1881 discipline).
-	h.sessionIndex.Register(ctx, workspaceID, job.internalID, "opencode")
+	// ID1: an update-only observation keyed by the harness id, never
+	// the phrase (the #1756/#1881 discipline); it never births a row.
 	if err := h.sessionIndex.RebuildMessageCount(ctx, workspaceID, job.internalID, count); err != nil {
 		sessionindex.ReconcileOutcome("listing_count_persist_error")
 		h.logger.Warn("session listing: count persist failed (the index keeps the stale value)",
@@ -1192,6 +1216,13 @@ func (h *ProxyHandler) walkOneListingCount(ctx context.Context, workspaceID, key
 		return
 	}
 	sessionindex.ReconcileOutcome("listing_count_served")
+}
+
+// observeRefusal reports the registry's expected refusals of an
+// update-only observation (ID1): a tombstoned id, or an id with no row
+// (queued for the adopter). Neither is a write failure.
+func observeRefusal(err error) bool {
+	return errors.Is(err, types.ErrSessionTombstoned) || errors.Is(err, types.ErrSessionUnknown)
 }
 
 func (h *ProxyHandler) SetSessionIndex(si interfaces.SessionIndexService) {
@@ -1234,18 +1265,19 @@ func (h *ProxyHandler) fetchAndPersistTitle(workspaceID, sessionID string) {
 // persistSessionMeta writes the title and parentID to the session index
 // from the Adapter's typed session.Session.
 func (h *ProxyHandler) persistSessionMeta(ctx context.Context, workspaceID, sessionID, title, parentID string) {
-	// Design 0066 registration seam: title/parent upserts are row-
-	// creating shapes — register first (idempotent, LRU-guarded).
-	if h.sessionIndex != nil {
-		h.sessionIndex.Register(ctx, workspaceID, sessionID, "")
+	// ID1: title and parent are update-only registry observations. A
+	// session with no row is queued for the adopter (a by-id harness
+	// probe, then Create with the harness's parent) — never minted here.
+	if h.sessionIndex == nil {
+		return
 	}
 	if title != "" {
-		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
+		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil && !observeRefusal(err) {
 			h.logger.Error("Failed to persist session title", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
 	if parentID != "" {
-		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
+		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil && !observeRefusal(err) {
 			h.logger.Error("Failed to persist session parent", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
@@ -1286,10 +1318,15 @@ func (h *ProxyHandler) runParentBackfill(workspaceID string) {
 		if s.ID == "" || s.ParentID == "" {
 			continue
 		}
-		// Design 0066 registration seam (parent-mirror backfill path).
-		h.sessionIndex.Register(ctx, workspaceID, s.ID, "")
-		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, s.ID, s.ParentID); err != nil {
-			h.logger.Debug("Backfill: upsert parent failed", "workspaceID", workspaceID, "sessionID", s.ID, "error", err)
+		// ID1: the harness's own list is the existence evidence, and the
+		// parent is written in the birth statement (an existing
+		// parentless row gets the link). ID4 replaces this 24 h
+		// backfill with the per-pass adopter.
+		if _, err := h.sessionIndex.Create(ctx, workspaceID, s.ID, types.SessionBirth{
+			Evidence: types.SessionEvidenceListed,
+			Parent:   s.ParentID,
+		}); err != nil {
+			h.logger.Debug("Backfill: parent create failed", "workspaceID", workspaceID, "sessionID", s.ID, "error", err)
 			continue
 		}
 		written++

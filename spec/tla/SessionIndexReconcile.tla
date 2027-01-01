@@ -13,13 +13,18 @@
  *                HarnessDelete (in-harness delete / child cascade),
  *                StoreReset (the harness store loses every session),
  *                ToggleVis (the #1452 list-invisibility gap).
- *   writers      MessageEvent (the event-driven row-creating upserts:
- *                RecordMessage drain, usagestream context-used, count
- *                rebuild — they may arrive LATE, after the delete);
- *                ArbitraryMint (Register on an arbitrary id: PUT
- *                /sessions/:id/seen, PUT /title, the board sweep, the
- *                pod register endpoint — including NON-harness ids:
- *                Foreign).
+ *   writers      MessageEvent (a row-creating write for an id the harness
+ *                held: pre-ID1 the event-driven upserts; since ID1
+ *                (Registry.Create/Observe) the adopter's by-id probe then
+ *                Create, or any creator's Create — all may land LATE,
+ *                after the delete);
+ *                ArbitraryMint (Register on an arbitrary id, including
+ *                NON-harness ids: Foreign. Pre-ID1: PUT /seen, PUT
+ *                /title, the board sweep, the busy snapshot, usagestream.
+ *                ID1 removes every such writer — observations are
+ *                update-only and Create needs existence evidence — so it
+ *                now stands for the legacy rows they left behind, e.g.
+ *                the 55 hex rows).
  *   deleters     DeleteRequest + DeleteEffects (the user REST DELETE,
  *                the agent delete_session / session_delete_bulk through
  *                /internal/v1/session-delete: HardDeleteSession = harness
@@ -60,6 +65,14 @@
  *                    intermediate passes leave the row counted and
  *                    unsurfaced, so surfacing on the first verdict here
  *                    over-approximates the code's behavior.
+ *                    the operator (FALSE = metric + Warn only).
+ *   ReapTombstones   the reconciler's probe-confirmed reap writes a durable
+ *                    tombstone (ID1: Registry.Reap is a state transition;
+ *                    FALSE = pre-ID1 DeleteSessionTree, a hard delete that
+ *                    leaves no death record). The interface obligation
+ *                    behind AE_SessionRuntime's ExternalAuthDelete = FALSE:
+ *                    every harness-side death the identity plane confirms
+ *                    reaches the runtime plane as a tombstone.
  ***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -70,7 +83,7 @@ CONSTANTS
     ProbeBudget,      \* by-ID probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events (creates, deletes, writes, faults)
     Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
-    ProbeKept
+    ProbeKept, ReapTombstones
 
 ASSUME Foreign \subseteq S /\ Threshold \in 1..3 /\ ProbeBudget \in 1..3 /\ MaxEnv \in Nat
 
@@ -300,11 +313,12 @@ Process(s) ==
        ELSE IF Verdict(s) = "indeterminate" THEN           \* reap_deferred_probe
             /\ budget' = budget - 1 /\ miss' = [miss EXCEPT ![s] = Threshold]
             /\ UNCHANGED <<row, tomb, surfaced, reaped>>
-       ELSE IF ReapClass(s) THEN                           \* definitive gone: reaped
-            /\ budget' = budget - 1
+       ELSE IF ReapClass(s) THEN                           \* definitive gone: reaped;
+            /\ budget' = budget - 1                              \* ID1's Registry.Reap
             /\ row' = [row EXCEPT ![s] = FALSE] /\ miss' = [miss EXCEPT ![s] = 0]
-            /\ reaped' = reaped \cup {s}
-            /\ UNCHANGED <<tomb, surfaced>>
+            /\ tomb' = [tomb EXCEPT ![s] = tomb[s] \/ (Tombstone /\ ReapTombstones)]
+            /\ reaped' = reaped \cup {s}                         \* tombstones the death
+            /\ UNCHANGED surfaced
        ELSE                                                \* kept_for_operator
             /\ budget' = budget - 1 /\ miss' = [miss EXCEPT ![s] = Threshold]
             /\ surfaced' = [surfaced EXCEPT ![s] = SurfaceKept]
@@ -340,6 +354,13 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* SAFETY: the reconciler never deletes the index row of a live session.
 \* (Harness ids are never reused, so a live reaped id stays visible here.)
 NoLiveReap == \A s \in reaped : ~Live(s)
+
+\* SAFETY (ID1): every row the reconciler reaped on its own verdict carries
+\* a durable tombstone — a confirmed harness death is never a silently
+\* missing row (the runtime plane reads tombstone = Gone, absent =
+\* Indeterminate). The pre-#1850 list-only reap (~Probe) is excluded: it
+\* is a different, unsafe protocol with its own NEG.
+ReapedTombstoned == Probe => \A s \in reaped : tomb[s]
 
 \* SAFETY: a tombstoned id is never a live session (harness ids are never
 \* reused, and a tombstone lands only after the harness side is gone) —

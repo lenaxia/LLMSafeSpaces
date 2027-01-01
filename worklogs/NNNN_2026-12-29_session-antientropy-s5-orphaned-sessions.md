@@ -49,7 +49,7 @@ TLC 1.8.0 (vendored jar), local:
 
 | Config | Result |
 |---|---|
-| `MC_SessionIndexReconcile` | PASS, **369,044 distinct** (1,821,971 generated) after the rebase onto S4, which is S4's count, unchanged by S5 (pre-S4 it was 368,784, also unchanged); `models.tsv` untouched |
+| `MC_SessionIndexReconcile` | PASS, **369,044 distinct** (1,821,971 generated) after the rebase onto S4, which is S4's count, unchanged by S5 (pre-S4 it was 368,784, also unchanged); `models.tsv` untouched. After the merge onto ID1 (#2714): **357,732 distinct** (1,776,915 generated), ID1's count, again unchanged by S5 |
 | `NEG_OrphanWithoutProbe` (new) | rc 12, `Invariant NoLiveOrphaned is violated` |
 | `NEG_ListOnlyReap` | rc 12, `NoLiveReap` |
 | `NEG_ProbeIndeterminateForever` | rc 13, `EventuallyConverges` |
@@ -179,6 +179,9 @@ Local runs:
   tombstone `NOT EXISTS` and S5's `orphaned_at IS NULL`. The model carries
   S4's `TombNeverLive` and `DeleteEffectsFault` alongside S5's `ProbeKept`
   arm; the MC count is S4's 369,044 and S5 leaves it unchanged.
+- Merged onto ID1 (#2714): `ProbeKept`/`NoLiveOrphaned` sit beside ID1's
+  `ReapTombstones`/`ReapedTombstoned`; the MC count is ID1's 357,732,
+  unchanged by S5, and all six SessionIndexReconcile NEGs stay red.
 - `CountTopLevelSessions` is also edited by S8 (#2625, the origin exclusion).
   The two predicates compose with AND.
 - The consolidation branch (`tla/anti-entropy-planes`) re-expresses this

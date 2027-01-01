@@ -1413,6 +1413,27 @@ func (s *Service) TombstoneSessionTree(ctx context.Context, workspaceID, session
 	return ids, nil
 }
 
+// TombstoneSessionRow is the registry's Reap commit point (ID1): ONE
+// statement writes the durable tombstone for exactly this session and
+// removes its session_index row. Unlike TombstoneSessionTree it never
+// walks descendants: a reap is the reconciler's verdict on one probed
+// id, and a child's row gets its own probe. Called only after a
+// definitive by-id "gone" verdict (harness ids are never reused).
+func (s *Service) TombstoneSessionRow(ctx context.Context, workspaceID, sessionID string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		WITH target AS (
+			SELECT $1::text AS workspace_id, $2::text AS session_id,
+			       (SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2) AS short_id
+		),
+		tombstoned AS (
+			INSERT INTO session_tombstones (workspace_id, session_id, short_id)
+			SELECT workspace_id, session_id, short_id FROM target
+			ON CONFLICT (workspace_id, session_id) DO NOTHING
+		)
+		DELETE FROM session_index WHERE workspace_id = $1 AND session_id = $2`, workspaceID, sessionID)
+	return err
+}
+
 // CleanTombstonedSessionRows is the reconcile pass's S4 hard-clean: it
 // removes every session_index row of the workspace that is tombstoned
 // (a writer that raced the delete's commit) or death-marked (a pre-S4
@@ -1440,34 +1461,31 @@ func (s *Service) CleanTombstonedSessionRows(ctx context.Context, workspaceID st
 	return res.RowsAffected()
 }
 
-// UpsertSessionMessage records one message. #1850: the INSERT leg
-// carries a minted phrase — the row is born WITH its short_id (same
-// statement, same transaction); the conflict leg never touches it.
+// The session_index observation legs below are UPDATE-ONLY (session
+// anti-entropy ID1): an observation never births a row. Each UPDATE is
+// tombstone-gated in the same statement (S4), and a zero-row outcome
+// answers types.ErrSessionTombstoned or types.ErrSessionUnknown
+// (observeMiss) — the registry queues an unknown id for the adopter,
+// which creates the row only after a by-id harness probe. The only row
+// birth is EnsureSessionRegistered, behind the registry's Create.
+
+// UpsertSessionMessage records one message on an existing row.
 func (s *Service) UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, last_message_at, message_count, updated_at)
-		 SELECT $1::text, $2::text, $3::text, $4::timestamptz, 1, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   last_message_at = EXCLUDED.last_message_at,
-		   message_count = session_index.message_count + 1,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, at)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET
+		   last_message_at = $3,
+		   message_count = message_count + 1,
+		   updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, at)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
-// UpsertSessionTitle persists the session title. #1850 phrase-bearing
-// INSERT leg; the conflict leg never touches short_id.
+// UpsertSessionTitle persists the session title on an existing row.
 func (s *Service) UpsertSessionTitle(ctx context.Context, workspaceID, sessionID, title string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, title, updated_at)
-		 SELECT $1::text, $2::text, $3::text, $4::text, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   title = EXCLUDED.title,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, title)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET title = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, title)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionContextUsed persists the prompt token count for the most recent
@@ -1475,15 +1493,10 @@ func (s *Service) UpsertSessionTitle(ctx context.Context, workspaceID, sessionID
 // adapter-declared usage event. Idempotent: concurrent writes of the same
 // value are safe (both replicas receive the same event and write the same data).
 func (s *Service) UpsertSessionContextUsed(ctx context.Context, workspaceID, sessionID string, contextUsed int64) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, context_used, updated_at)
-		 SELECT $1::text, $2::text, $3::text, $4::bigint, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   context_used = EXCLUDED.context_used,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, contextUsed)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET context_used = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, contextUsed)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionMessageCount sets a session's message_count ABSOLUTELY
@@ -1491,18 +1504,14 @@ func (s *Service) UpsertSessionContextUsed(ctx context.Context, workspaceID, ses
 // rebuild that repairs the duplicate-event double-count the incremental
 // RecordMessage path accumulates. The DISTINCT guard makes converged
 // workspaces write-free: the 30s reconcile pass only touches rows
-// whose count actually drifted.
+// whose count actually drifted (an unchanged row is a nil no-op).
 func (s *Service) UpsertSessionMessageCount(ctx context.Context, workspaceID, sessionID string, count int) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
-		 SELECT $1::text, $2::text, $3::text, $4::integer, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   message_count = EXCLUDED.message_count,
-		   updated_at = NOW()
-		 WHERE session_index.message_count IS DISTINCT FROM EXCLUDED.message_count`, workspaceID, sessionID, phrase, count)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET message_count = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2
+		   AND message_count IS DISTINCT FROM $3::integer
+		   AND `+sessionTombstoneGate, workspaceID, sessionID, count)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionParent records (or refreshes) the parent_session_id for a
@@ -1512,30 +1521,22 @@ func (s *Service) UpsertSessionMessageCount(ctx context.Context, workspaceID, se
 //
 // Idempotent: passing the same parentID is a no-op. We deliberately do not
 // guard against parentID changes — opencode never re-parents a session in
-// practice, and an UPDATE-on-conflict path costs less than a SELECT-then-
-// UPDATE round trip.
+// practice. A row born without its parent is the case the registry's
+// Create(parent) closes at birth (ID1).
 func (s *Service) UpsertSessionParent(ctx context.Context, workspaceID, sessionID, parentID string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, updated_at)
-		 SELECT $1::text, $2::text, $3::text, $4::text, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   parent_session_id = EXCLUDED.parent_session_id,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, parentID)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET parent_session_id = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, parentID)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
+// UpdateSessionLastSeen stamps last_seen_at on an existing row (PUT
+// /sessions/:id/seen). An unknown or tombstoned id writes nothing.
 func (s *Service) UpdateSessionLastSeen(ctx context.Context, workspaceID, sessionID string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) (sql.Result, error) {
-		return s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, last_seen_at, message_count, updated_at)
-		 SELECT $1::text, $2::text, $3::text, NOW(), 0, NOW()
-		 WHERE `+sessionTombstoneGate+`
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   last_seen_at = NOW(),
-		   updated_at = NOW()`, workspaceID, sessionID, phrase)
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET last_seen_at = NOW(), updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // SetSessionArchivedStatus sets the platform-level archived marker on
