@@ -57,6 +57,11 @@ func pvcLimitRange(name, max string) corev1.LimitRange {
 // cap is the chart default (1024Gi); lister feeds the namespace LimitRanges.
 func newStorageHarness(t *testing.T, actingUser string, lister workspace.LimitRangeLister) *storageHarness {
 	t.Helper()
+	return newStorageHarnessInPhase(t, actingUser, lister, v1.WorkspacePhaseActive)
+}
+
+func newStorageHarnessInPhase(t *testing.T, actingUser string, lister workspace.LimitRangeLister, phase v1.WorkspacePhase) *storageHarness {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	log := lmocks.NewMockLogger()
@@ -77,7 +82,7 @@ func newStorageHarness(t *testing.T, actingUser string, lister workspace.LimitRa
 	v1i.On("Workspaces", "default").Return(crdAPI)
 	crd := &v1.Workspace{}
 	crd.Name = "ws-1"
-	crd.Status.Phase = v1.WorkspacePhaseActive
+	crd.Status.Phase = phase
 	crd.Spec.Storage = v1.WorkspaceStorageConfig{Size: "30Gi"}
 	crdAPI.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd.DeepCopy(), nil).Maybe()
 
@@ -193,6 +198,23 @@ func TestStorageGrowRoute_Refused(t *testing.T) {
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body), w.Body.String())
 				assert.Contains(t, body.Error, tc.contains)
 			}
+			h.crdAPI.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
+			h.db.AssertNotCalled(t, "UpdateWorkspace", mock.Anything, mock.Anything, mock.Anything)
+			assert.Empty(t, h.audit.actions)
+		})
+	}
+}
+
+// A terminating workspace's storage cannot be grown: 409, no CR or column
+// write (the PVC is about to be deleted with it).
+func TestStorageGrowRoute_TerminatingWorkspace_Is409(t *testing.T) {
+	for _, phase := range []v1.WorkspacePhase{v1.WorkspacePhaseTerminating, v1.WorkspacePhaseTerminated} {
+		t.Run(string(phase), func(t *testing.T) {
+			h := newStorageHarnessInPhase(t, "owner", opsProdLimitRanges, phase)
+			w := h.do(t, http.MethodPatch, "", `{"storageSize":"60Gi"}`)
+			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "conflict")
+			assert.Contains(t, w.Body.String(), "cannot resize storage of a workspace in phase")
 			h.crdAPI.AssertNotCalled(t, "Update", mock.Anything, mock.Anything)
 			h.db.AssertNotCalled(t, "UpdateWorkspace", mock.Anything, mock.Anything, mock.Anything)
 			assert.Empty(t, h.audit.actions)
