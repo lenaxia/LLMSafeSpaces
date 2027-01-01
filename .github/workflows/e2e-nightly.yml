@@ -27,16 +27,9 @@ env:
   NS: llmsafespaces
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   e2e-kind:
     name: Full system E2E (kind cluster)
-    needs: [runner]
-    runs-on: ${{ needs.runner.outputs.label }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     # 60m: the Epic 70 US-70.1 secret-delivery step provisions a
     # RESUME_SCALE=10 (AC-13) batch of workspaces; prior steps had ~30m
     # of headroom.
