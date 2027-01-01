@@ -337,7 +337,7 @@ export function Sidebar({ onNavigate }: Props) {
               }
               onRenameSession={(sessionId, title) => setRenamingSession({ wsId: ws.id, sessionId, title })}
               onAbortSession={(sid) => {
-                workspacesApi.abortSession(ws.id, sid)
+                workspacesApi.abortSession(ws.id, sid, { force: true })
                   .catch(() => {
                     try { window.alert("Failed to force stop session."); } catch { /* blocked */ }
                   });

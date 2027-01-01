@@ -182,6 +182,11 @@ Local runs:
 - Merged onto ID1 (#2714): `ProbeKept`/`NoLiveOrphaned` sit beside ID1's
   `ReapTombstones`/`ReapedTombstoned`; the MC count is ID1's 357,732,
   unchanged by S5, and all six SessionIndexReconcile NEGs stay red.
+- Merged onto #2628 (SessionIndexReconcile is an AntiEntropy instance):
+  the orphan gate is now the generic `ProbeKept` knob of `AntiEntropy.tla`
+  (with `QuotaCounted` and `NoLiveOrphaned`), TRUE in every config; only
+  `NEG_OrphanWithoutProbe` flips it. MC_SessionIndexReconcile stays at
+  357,732; the three AE planes are unchanged.
 - `CountTopLevelSessions` is also edited by S8 (#2625, the origin exclusion).
   The two predicates compose with AND.
 - The consolidation branch (`tla/anti-entropy-planes`) re-expresses this
