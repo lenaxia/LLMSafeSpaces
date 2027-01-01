@@ -209,7 +209,7 @@ func (s *Service) RecordVerdict(ctx context.Context, actor Actor, taskID, shortI
 		if in.Verdict == VerdictFail {
 			res, n, txErr = s.verdictRequeueTx(ctx, tx, actor, t.ID, in.EvidenceURL)
 		} else {
-			res, n, txErr = s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil)
+			res, n, txErr = s.moveStageTx(ctx, tx, actor, t.ID, target, in.EvidenceURL, nil, nil)
 		}
 		pendingNudge = n
 		if txErr != nil {

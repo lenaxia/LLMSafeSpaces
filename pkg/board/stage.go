@@ -22,7 +22,10 @@ import (
 // bounce (in_review → in_progress, a re-claim-class write) and the
 // requeue (in_review → backlog — a reviewer's fail verdict or RC2's
 // closed-unmerged drift; requeue.go, owner decision 2026-12-30: nothing
-// minted, the next claim passes the normal gates). pending_input is enterable from in_progress/
+// minted, the next claim passes the normal gates). The MANUAL CLOSE
+// (manual_close.go) is the owner/manager exit for work that landed
+// outside the board: backlog (or a paused in-flight row) → done with a
+// required reason. pending_input is enterable from in_progress/
 // in_review and from the claim path (escalation); its exits are
 // manager-surface-only human writes and are the ONE attempts reset.
 //
@@ -43,11 +46,34 @@ type moveStageResult struct {
 	RequestedTo    string `json:"requested_to"`
 	ResultingStage string `json:"resulting_stage"`
 	Reclaimed      bool   `json:"reclaimed"`
+	// The manual close's audit (manualCloseTx): set only on that arm,
+	// so every other move's event payload is unchanged.
+	ManualClose   bool   `json:"manual_close,omitempty"`
+	CloseReason   string `json:"close_reason,omitempty"`
+	PRRef         string `json:"pr_ref,omitempty"`
+	ReleasedClaim bool   `json:"released_claim,omitempty"`
 }
 
 // MoveStage is the server-arbitrated stage machine write: a drag that
 // loses a race returns the authoritative outcome and the UI snaps back.
 func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrID, toStage, evidenceURL, requestID string) (*Task, error) {
+	return s.MoveStageWith(ctx, actor, taskID, shortIDOrID, toStage, MoveStageOptions{EvidenceURL: evidenceURL, RequestID: requestID})
+}
+
+// MoveStageOptions carries a stage write's optional inputs. Reason and
+// PRRef are the manual close's (manualCloseTx): ignored by every other
+// transition.
+type MoveStageOptions struct {
+	EvidenceURL string
+	RequestID   string
+	Reason      string
+	PRRef       string
+}
+
+// MoveStageWith is MoveStage with the manual close's reason and PR
+// reference (the owner/manager "done outside the board" exit).
+func (s *Service) MoveStageWith(ctx context.Context, actor Actor, taskID, shortIDOrID, toStage string, opt MoveStageOptions) (*Task, error) {
+	evidenceURL, requestID := opt.EvidenceURL, opt.RequestID
 	ref := pick(taskID, shortIDOrID)
 	t, err := s.resolveTaskForActor(ctx, actor, ref)
 	if err != nil {
@@ -73,7 +99,7 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "move_stage", itemKind: "task", itemID: t.ID, actor: actor}
 	var pendingNudge nudge
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona)
+		res, n, err := s.moveStageTx(ctx, tx, actor, t.ID, toStage, evidenceURL, entryPersona, &manualCloseInput{reason: opt.Reason, prRef: opt.PRRef})
 		pendingNudge = n
 		if err != nil {
 			return nil, err
@@ -103,10 +129,19 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 }
 
 func structMap(r moveStageResult) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"task_id": r.TaskID, "from_stage": r.FromStage, "requested_to": r.RequestedTo,
 		"resulting_stage": r.ResultingStage, "reclaimed": r.Reclaimed,
 	}
+	if r.ManualClose {
+		m["manual_close"] = true
+		m["close_reason"] = r.CloseReason
+		m["released_claim"] = r.ReleasedClaim
+		if r.PRRef != "" {
+			m["pr_ref"] = r.PRRef
+		}
+	}
+	return m
 }
 
 // --- The pending_input usability seam (tsk-smooth-myriad-remembers) ---
@@ -258,7 +293,7 @@ func couplingComposedWaitReason(cur *Task) bool {
 // without reducing the decision count (the complexity is the transition
 // table's inherent shape). The unit is pinned by the guard-routed test
 // suite (stage machine + slot-gate burst pins).
-func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) { //nolint:gocyclo
+func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig, mc *manualCloseInput) (moveStageResult, nudge, error) { //nolint:gocyclo
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return moveStageResult{}, nudge{}, err
@@ -320,15 +355,41 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		}
 	}
 
+	// THE MANUAL CLOSE (manualCloseTx): the owner/manager exit for a
+	// story whose work landed outside the board — backlog → done, or a
+	// PAUSED in-flight row → done (its worker is halted). Classified
+	// before the pause gate (a paused row is exactly its subject) and the
+	// claim-token guard (the manager holds no token). The in-flight shape
+	// needs a reason: without one the move keeps its old answers
+	// (task_paused / claim_token), so the close is never reached by
+	// accident.
+	manual := false
+	if toStage == StageDone && !cur.PendingInput {
+		switch {
+		case from == StageBacklog:
+			manual = true
+		case (from == StageInProgress || from == StageInReview) && actor.Surface != SurfaceAgent && mc.hasReason():
+			paused, perr := s.effectivePausedTx(ctx, tx, cur)
+			if perr != nil {
+				return res, nudge{}, perr
+			}
+			manual = paused
+		}
+	}
+
 	// #1747 pause-must-pause: FORWARD stage-writes refuse on a
 	// paused task (its worker was halted; the flag gates progress until
 	// resume). Backward/review moves and pending_input entry stay legal —
 	// pause gates claiming and forward progress, never the question path.
-	if toStage == StageInReview || toStage == StageDone {
+	if (toStage == StageInReview || toStage == StageDone) && !manual {
 		if paused, perr := s.effectivePausedTx(ctx, tx, cur); perr != nil {
 			return res, nudge{}, perr
 		} else if paused {
-			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — forward stage-writes refuse until resume (its worker was halted)"}
+			detail := "the task is paused — forward stage-writes refuse until resume (its worker was halted)"
+			if toStage == StageDone && actor.Surface != SurfaceAgent && !cur.PendingInput {
+				detail += "; if its work already landed, a manager/owner closes it with board_move_stage toStage=done plus a reason (the manual close)"
+			}
+			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: detail}
 		}
 	}
 
@@ -357,6 +418,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		{StageInReview, StagePendingInput}:   true, // flag set
 		{StagePendingInput, StageBacklog}:    true, // flag clear → re-queue
 		{StagePendingInput, StageInProgress}: true, // flag clear → re-claim
+		{StageBacklog, StageDone}:            true, // the manual close (manager/owner, reason required — manualCloseTx)
 	}
 	fromKey := from
 	if cur.PendingInput {
@@ -385,7 +447,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// the guard would newly refuse the human exit it always allowed.
 	// Skip the guard on the EXIT side only (flagged rows); entry and
 	// every other in_progress write keep it.
-	if from == StageInProgress && !cur.PendingInput && actor.ClaimToken != cur.ClaimToken {
+	if from == StageInProgress && !cur.PendingInput && !manual && actor.ClaimToken != cur.ClaimToken {
 		return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: "stage writes on a claimed task require its live claim token"}
 	}
 
@@ -393,6 +455,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	var reclaimed bool
 	var postNudge nudge
 	switch {
+	case manual:
+		return s.manualCloseTx(ctx, tx, actor, cur, evidenceURL, mc, res)
 	case from == StageInProgress && toStage == StageInReview:
 		// Forward exit: work done, awaiting review — nothing is leased.
 		// The identity is retained (the RC2 drift consumer; §4.1 — the

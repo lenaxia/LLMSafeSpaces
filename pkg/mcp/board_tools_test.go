@@ -334,6 +334,17 @@ func boardAllowCases() []boardToolCase {
 			},
 		},
 		{
+			// The manual close (backlog or paused → done outside review):
+			// reason + pr_ref ride to the REST body.
+			name: "board_move_stage manual close", tool: "board_move_stage",
+			args: map[string]any{"task_id": "tsk-cccc3333", "to_stage": "done", "reason": "merged outside the board", "pr_ref": "#2731"},
+			mock: func(m *MockAPIClient) {
+				m.On("BoardMoveStage", mock.Anything, "tsk-cccc3333", "done", "", "",
+					BoardManualClose{Reason: "merged outside the board", PRRef: "#2731"}).
+					Return(`{"short_id":"tsk-cccc3333","stage":"done"}`, nil)
+			},
+		},
+		{
 			name: "board_start_story", tool: "board_start_story",
 			args: map[string]any{"task_id": "tsk-cccc3333", "request_id": "req-s1"},
 			mock: func(m *MockAPIClient) {

@@ -393,7 +393,11 @@ func (m *MockAPIClient) BoardUpdateStory(ctx context.Context, taskID string, bod
 	return json.RawMessage(args.String(0)), args.Error(1)
 }
 
-func (m *MockAPIClient) BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string) (json.RawMessage, error) {
+func (m *MockAPIClient) BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string, close ...BoardManualClose) (json.RawMessage, error) {
+	if len(close) > 0 {
+		args := m.Called(ctx, taskID, toStage, evidenceURL, requestID, close[0])
+		return json.RawMessage(args.String(0)), args.Error(1)
+	}
 	args := m.Called(ctx, taskID, toStage, evidenceURL, requestID)
 	return json.RawMessage(args.String(0)), args.Error(1)
 }

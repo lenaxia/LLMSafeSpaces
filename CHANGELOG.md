@@ -50,6 +50,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+
+- **Board: the owner or a manager can close a story whose work landed
+  outside the board** (tsk-outland-dune-sweeps, owner report thread 149).
+  Backlog → done was refused ("not enumerated"): backlog left only by a
+  claim, and a paused story refused every forward write.
+  - `board_move_stage` with `toStage: "done"`, a required `reason` and an
+    optional `prRef` (REST `POST /me/tasks/:id/move-stage`, the pod manager
+    route and agentd's `board_move_stage`, the platform MCP's `reason` /
+    `pr_ref`) moves a backlog story to done, or a PAUSED in_progress /
+    in_review one. No Done guard: the reason is the recorded judgment, and
+    the criteria stay as they were.
+  - Audited: the `move_stage` event carries `manual_close`, the reason, the
+    PR reference and whether a claim was released; the transition row
+    carries the PR reference as evidence.
+  - Not for workers: the worker surface refuses (`manager_surface_only`),
+    and so does the story's claim holder on the manager surface.
+    pending_input and wrap-up rows keep their own exits. Without a reason a
+    paused claimed story still answers `task_paused`.
+  - It releases only what the story holds (nothing on a backlog row; a
+    paused story's claim and slot), clears the row's `is_blocked`, and runs
+    the done cascade, so dependents unblock.
+  - `SprintBoard.tla`: `ManualClose` on a new `MC_SprintBoardClose` config
+    (2,354,343 distinct) with `ClosedIsDone`,
+    `ManualCloseReleasesOnlyWhatItHolds` and the amended `DoneGuard`; born-red
+    `NEG_ManualCloseReleasesUnheld`. The other configs' state spaces are
+    unchanged.
+  - Docs: `lifecycle-happy-path.md` (embedded), the orchestrator role prompt,
+    `docs/api/mcp.md`, the OpenAPI schema and the Go/TS SDK request types.
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

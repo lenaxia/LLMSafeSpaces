@@ -209,6 +209,10 @@ type BoardMoveStageInput struct {
 	ToStage     string `json:"toStage"`
 	EvidenceURL string `json:"evidenceUrl,omitempty"`
 	RequestID   string `json:"requestId,omitempty"`
+	// Reason and PRRef are the manual close's (owner: backlog or paused
+	// → done outside review; Reason required for that move).
+	Reason string `json:"reason,omitempty"`
+	PRRef  string `json:"prRef,omitempty"`
 }
 
 // BoardLifecycleInput is the pause/resume/start body (requestId only).

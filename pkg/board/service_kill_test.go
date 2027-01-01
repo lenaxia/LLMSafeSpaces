@@ -48,7 +48,8 @@ func (s *BoardSuite) TestKill_StageMachineGuards() {
 		{"done→in_progress", board.StageDone, board.StageInProgress, func(a board.Actor, _ string) board.Actor { return a }, board.GuardStage},
 		{"in_progress→backlog: no such backward move (#1747: no terminal stage exists)",
 			board.StageInProgress, board.StageBacklog, func(a board.Actor, _ string) board.Actor { return a }, board.GuardStage},
-		{"backlog→done skips the machine", board.StageBacklog, board.StageDone, func(a board.Actor, _ string) board.Actor { return a }, board.GuardStage},
+		{"backlog→done without a reason: the manual close requires one", board.StageBacklog, board.StageDone, func(a board.Actor, _ string) board.Actor { return a }, board.GuardInput},
+		{"backlog→done on the worker surface: the manual close is manager/owner only", board.StageBacklog, board.StageDone, func(_ board.Actor, _ string) board.Actor { return s.agent("sess", "") }, board.GuardManagerSurface},
 		{"backlog→pending_input", board.StageBacklog, board.StagePendingInput, func(a board.Actor, _ string) board.Actor { return a }, board.GuardStage},
 		{"in_review→backlog: no such backward move", board.StageInReview, board.StageBacklog, func(a board.Actor, _ string) board.Actor { return a }, board.GuardStage},
 	}

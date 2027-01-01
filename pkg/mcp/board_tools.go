@@ -338,12 +338,17 @@ var boardMoveStageTool = mcp.NewTool("board_move_stage",
 		"and the pending_input human exits →{in_progress, backlog} — 000050: pending_input is a FLAG "+
 		"not a stage; the move literal SETS the flag (the row keeps its real stage) and the exits "+
 		"CLEAR it. failed is the failure terminus (attempts exhaustion + the lease wedge verdict). "+
-		"Entering the pipeline from backlog is claim-only (board_start_story — no manager "+
-		"write exists); removal is board_delete, never a stage move (#1747). done requires ALL acceptance "+
-		"criteria met + evidence_url (ruling R2). Forward moves refuse on a paused story (409 task_paused)."),
+		"Entering the pipeline from backlog is claim-only (board_start_story); removal is board_delete, "+
+		"never a stage move (#1747). done requires ALL acceptance criteria met + evidence_url (ruling R2). "+
+		"Forward moves refuse on a paused story (409 task_paused). THE MANUAL CLOSE: a story whose work "+
+		"already landed outside the board moves backlog → done (or, when paused, in_progress/in_review → done) "+
+		"with a REQUIRED reason and an optional pr_ref — no Done guard, audited on the move_stage event; "+
+		"owner/manager only, never the worker on its own claimed story."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id, phrase form (tsk-crimson-finch-blooms; legacy tsk-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("to_stage", mcp.Required(), mcp.Enum(boardMoveTargets...), mcp.Description("Target stage")),
 	mcp.WithString("evidence_url", mcp.Description("Artifact link for THIS transition (required for done)")),
+	mcp.WithString("reason", mcp.Description("The manual close only (backlog or paused → done): why the story is done outside the board (required for that move; ≤2000 chars)")),
+	mcp.WithString("pr_ref", mcp.Description("The manual close only: optional reference to the PR that landed the work (URL or #N)")),
 	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
 )
 
@@ -962,7 +967,11 @@ func (h *handlers) boardMoveStage(ctx context.Context, req mcp.CallToolRequest) 
 		return mcp.NewToolResultError("to_stage must be a legal manager move target: " + strings.Join(boardMoveTargets, ", ") +
 			" (removal is board_delete — never a stage move; entering the pipeline from backlog is claim-only — board_start_story)"), nil
 	}
-	resp, err := h.client.BoardMoveStage(ctx, taskID, toStage, strArg(args, "evidence_url"), strArg(args, "request_id"))
+	var closeArgs []BoardManualClose
+	if reason, prRef := strArg(args, "reason"), strArg(args, "pr_ref"); reason != "" || prRef != "" {
+		closeArgs = append(closeArgs, BoardManualClose{Reason: reason, PRRef: prRef})
+	}
+	resp, err := h.client.BoardMoveStage(ctx, taskID, toStage, strArg(args, "evidence_url"), strArg(args, "request_id"), closeArgs...)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to move stage: %v", err)), nil
 	}

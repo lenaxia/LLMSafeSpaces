@@ -118,6 +118,27 @@
  *           Pinned by NoStrikeForReapWhileWaitingOnEvent (born-red:
  *           NEG_PhantomReapStrikesEventWaiter /
  *           NEG_ReviewerReapStrikesEventWaiter).
+ *
+ * The 2027-01-01 done-outside-the-board class:
+ *
+ *   IC-MC   a story whose work had merged outside the board could not be
+ *           closed: backlog left only by a claim, and a paused row refused
+ *           every forward write (owner report, thread 149). THE FIX: the
+ *           MANUAL CLOSE (pkg/board/manual_close.go) - an owner/manager
+ *           move to done with a required reason, from backlog or a paused
+ *           in-flight row. It is audited (closed: the reason row), so the
+ *           Done guard admits it in place of criteria + evidence; it
+ *           releases exactly the claim the row holds - nothing on a
+ *           backlog row, the story slot of a held implementer claim - and
+ *           the dependents read the row as done. The model over-
+ *           approximates the in-flight precondition (pause is below its
+ *           grain: every in_progress / in_review row is closable) and
+ *           checks it on its own config (MC_SprintBoardClose;
+ *           ManualCloseEnabled = FALSE elsewhere keeps the other configs'
+ *           state spaces unchanged). Pinned by DoneGuard, ClosedIsDone,
+ *           BlockedStaysBacklog, SlotCounterTracksClaims and
+ *           ManualCloseReleasesOnlyWhatItHolds (born-red:
+ *           NEG_ManualCloseReleasesUnheld).
  ***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -154,9 +175,17 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
           PhantomLossNoStrike,  \* the implementer phantom reap of an
                             \* active-wait claim costs no strike (FALSE =
                             \* the pre-fix reap: NEG_PhantomReapStrikesEventWaiter)
-          ReviewerLossNoStrike  \* the reviewer dead-session reap of an
+          ReviewerLossNoStrike, \* the reviewer dead-session reap of an
                             \* active-wait claim costs no strike (FALSE =
                             \* the pre-fix reap: NEG_ReviewerReapStrikesEventWaiter)
+          \* --- the 2027-01-01 manual close (IC-MC) -----------------------
+          ManualCloseEnabled, \* the owner/manager close is in the model
+                            \* (FALSE = the pre-fix machine; every config but
+                            \* MC_SprintBoardClose and its negative)
+          ManualCloseReleasesOnlyHeld \* the close frees a story slot only
+                            \* when the row held one (FALSE = the naive copy of
+                            \* the in-flight done arm, which frees a slot on
+                            \* every close: NEG_ManualCloseReleasesUnheld)
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
@@ -209,14 +238,17 @@ VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
                        \* the live claim's token hash)
           \* --- the 2026-12-30 fail-verdict requeue state ----------------
           rounds,      \* tasks.review_rounds (fail-verdict review rounds)
-          requeuedAt   \* tasks.requeued_at as an order key: 0 = never
+          requeuedAt,  \* tasks.requeued_at as an order key: 0 = never
                        \* re-queued (or claimed since); else the requeue's
                        \* clock (nextToken + 1 - monotone; ties break by id,
                        \* candidateSQL's own tie-break)
+          \* --- the 2027-01-01 manual close state (IC-MC) -----------------
+          closed       \* the row reached done by the MANUAL CLOSE: its
+                       \* move_stage audit row (manual_close, the reason)
 
 vars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           slotInUse, suspended, suspByHeuristic, sessGone, working, pressured,
-          memBlind, waitUntil, escalated, failures, answered, rounds, requeuedAt >>
+          memBlind, waitUntil, escalated, failures, answered, rounds, requeuedAt, closed >>
 
 Story == 1..NStories
 Worker == 1..NWorkers
@@ -237,7 +269,7 @@ IsNoClaim(c) == c.token = 0
 \* WorkerSlots = 1) and the 2026-12-15 wedge reachable. (Checker-forced
 \* finding - see README.md.)
 Deps == [s \in Story |-> IF s = 1 THEN {} ELSE {1}]
-Blocked(s) == \E d \in Deps[s] : stage[d] # "done"
+Blocked(s) == \E d \in Deps[s] : stage[d] # "done" /\ stage[s] # "done"
 
 Ready(s) == /\ stage[s] = "backlog"
              /\ ~Blocked(s)
@@ -344,6 +376,7 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
         /\ answered   = [s \in Story |-> "none"]
         /\ rounds     = [s \in Story |-> 0]
         /\ requeuedAt = [s \in Story |-> 0]
+        /\ closed     = [s \in Story |-> FALSE]
 
 \* The engine claims the FIRST candidate in candidateSQL's order (the
 \* re-queued rows ahead of never-started backlog, FIFO among them by
@@ -993,7 +1026,36 @@ OwnerResolve(s) == /\ escalated[s]
                                    nextToken, slotInUse, sessGone, suspended, suspByHeuristic,
                                    working, waitUntil, failures, answered, rounds, requeuedAt >>
 
-Next == \/ EngineClaim
+\* THE MANUAL CLOSE (IC-MC, pkg/board/manual_close.go): the owner/manager
+\* move to done for work that landed outside the board - from backlog, or
+\* an in-flight row (production: only a PAUSED one - the model leaves the
+\* pause out and over-approximates). Not a worker action (no Worker
+\* parameter: production refuses the worker surface and the claim
+\* holder's own session); never on an owner-question row (pending_input
+\* keeps its own exits). No Done guard: the recorded reason (closed) is
+\* the evidence. The row's claim ends; the story slot is freed ONLY when
+\* the row held an implementer claim (a backlog row holds none - nothing
+\* to release). Dependents read the row as done (Blocked is derived).
+ManualClose(s) == /\ ManualCloseEnabled
+                  /\ stage[s] \in {"backlog", "in_progress", "in_review"}
+                  /\ ~escalated[s]
+                  /\ LET held == ~IsNoClaim(claim[s]) /\ claim[s].role = "implementer"
+                     IN slotInUse' = IF (held \/ ~ManualCloseReleasesOnlyHeld) /\ slotInUse > 0
+                                     THEN slotInUse - 1 ELSE slotInUse
+                  /\ stage'      = [stage EXCEPT ![s] = "done"]
+                  /\ claim'      = [claim EXCEPT ![s] = NoClaim]
+                  /\ sessGone'   = [sessGone EXCEPT ![s] = FALSE]
+                  /\ working'    = [working EXCEPT ![s] = FALSE]
+                  /\ waitUntil'  = [waitUntil EXCEPT ![s] = 0]
+                  /\ answered'   = [answered EXCEPT ![s] = "none"]
+                  /\ requeuedAt' = [requeuedAt EXCEPT ![s] = 0]
+                  /\ closed'     = [closed EXCEPT ![s] = TRUE]
+                  /\ UNCHANGED << pressured, memBlind, attempts, cooldown, crit, evidence, now, nextToken,
+                                  suspended, suspByHeuristic, escalated, failures, rounds >>
+
+\* The pre-close machine: no action but ManualClose writes closed.
+EngineNext ==
+        \/ EngineClaim
         \/ \E s \in Story, w \in Worker : \/ Heartbeat(s, w)
                                          \/ ToReview(s, w)
                                          \/ ReviewerClaim(s, w)
@@ -1022,6 +1084,9 @@ Next == \/ EngineClaim
         \/ MemSourceLost
         \/ MemSourceRestored
 
+Next == \/ EngineNext /\ UNCHANGED closed
+        \/ \E s \in Story : ManualClose(s)
+
 \* The story-claim mint surface as 0-arg actions (the ENABLED/fairness
 \* forms - defined after the actions they quantify, as TLA+ requires).
 \* The mint surface is the STORY-claim mints only: the reviewer mint is
@@ -1049,22 +1114,32 @@ TypeOK == /\ stage \in [Story -> Stage]
           /\ answered \in [Story -> Verdicts]
           /\ rounds \in [Story -> 0..ReviewRoundCap]
           /\ requeuedAt \in [Story -> Nat]
+          /\ closed \in [Story -> BOOLEAN]
 
 \* At most one live claim per story, and claim tokens are globally unique.
 ClaimExclusivity == \A s1, s2 \in Story :
     (claim[s1].token # 0 /\ claim[s2].token # 0) =>
         (s1 = s2 \/ claim[s1].token # claim[s2].token)
 
-\* The Done guard: done implies all criteria met AND evidence.
+\* The Done guard: done implies all criteria met AND evidence - or the
+\* audited manual close (IC-MC: the recorded reason stands in for them).
 DoneGuard == \A s \in Story :
-    stage[s] = "done" => /\ \A c \in Criterion : crit[s][c]
-                         /\ evidence[s]
+    stage[s] = "done" => \/ /\ \A c \in Criterion : crit[s][c]
+                            /\ evidence[s]
+                         \/ closed[s]
+
+\* IC-MC: the close's audit row exists only for a row the close took to
+\* done (done is absorbing - nothing re-opens it).
+ClosedIsDone == \A s \in Story : closed[s] => stage[s] = "done"
 
 \* Terminal rows hold no claim.
 NoClaimWhenDone == \A s \in Story :
     stage[s] \in {"done", "failed", "backlog"} => IsNoClaim(claim[s])
 
-\* A blocked story is never claimed (the ready-set predicate).
+\* A blocked story is never claimed (the ready-set predicate). A done row
+\* is never blocked (IC-MC: a manual close may finish a story whose
+\* prerequisites are still open - the human's call - and the close clears
+\* its is_blocked).
 BlockedStaysBacklog == \A s \in Story :
     Blocked(s) => IsNoClaim(claim[s]) /\ stage[s] = "backlog"
 
@@ -1147,7 +1222,10 @@ NoWedgeWhileWorking == \A s \in Story :
 \* in_review). Reverting Tick's deferral reddens this (born-red).
 ActiveClaimNeverTaken == \A s \in Story :
     []( [ (working[s] /\ ~IsNoClaim(claim[s]) /\ IsNoClaim(claim'[s]))
-          => stage'[s] = "in_review" ]_vars )
+          => \/ stage'[s] = "in_review"
+             \* IC-MC: the human close of a paused story (its worker was
+             \* halted) is not the platform taking the claim
+             \/ stage'[s] = "done" /\ closed'[s] ]_vars )
 
 \* IC-WL3 (detection preserved): a lease-due implementer claim whose
 \* session is NOT working (idle, no tool progress, dead) is still
@@ -1305,6 +1383,19 @@ RequeuePriority ==
 \* reviewer for a strike reddens this (born-red NEG_RefusedVerdictStrike).
 RefusedVerdictNeverCostsAStrike ==
     [][ \A s \in Story : answered[s] # "none" => failures'[s] \leq failures[s] ]_vars
+
+\* --- the 2027-01-01 invariants (the manual close, IC-MC) -------------------
+
+\* IC-MC1 (releases nothing it doesn't hold): the manual close frees the
+\* story slot exactly when the row held an implementer claim, and touches
+\* no other row's claim. A close that frees a slot on every close (the
+\* naive copy of the in-flight done arm) reddens this while a backlog row
+\* is closed beside a live claim (born-red NEG_ManualCloseReleasesUnheld).
+\* (The quantifier sits INSIDE the box so TLC names the property.)
+ManualCloseReleasesOnlyWhatItHolds ==
+    [][ \A s \in Story : (~closed[s] /\ closed'[s]) =>
+          /\ slotInUse - slotInUse' = IF ~IsNoClaim(claim[s]) /\ claim[s].role = "implementer" THEN 1 ELSE 0
+          /\ \A r \in Story \ {s} : claim'[r] = claim[r] ]_vars
 
 \* --- the 2026-12-30 invariants (the phantom-reap-of-a-waiter class, IC-PW) -
 

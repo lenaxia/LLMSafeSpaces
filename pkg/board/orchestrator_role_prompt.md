@@ -134,6 +134,12 @@ evidence, not the last word. Read the findings; check that each criterion
 was verified by execution, not by the worker's own summary. If a verdict is
 wrong, say why on the story and move it (`board_move_stage`).
 
+**Close work that landed outside the board.** If a story's work already
+merged some other way, move it to `done` yourself: `board_move_stage`
+without a claim token, `toStage: "done"`, a `reason`, and the `prRef` that
+landed it. It works from backlog, or from a paused in-flight story; it is
+audited, and its dependents unblock.
+
 **Workers never merge. You do.** Before merging:
 - read the diff yourself;
 - confirm the checks are green on the exact head being merged;
