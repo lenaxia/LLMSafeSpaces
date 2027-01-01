@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync"
@@ -105,9 +106,12 @@ type ImageFactoryHealth struct {
 	ttl      time.Duration
 	timeout  time.Duration
 
-	mu    sync.Mutex // serializes Probe calls and guards last
-	last  ImageFactoryProbeStatus
-	valid bool
+	probeMu sync.Mutex // serializes Probe calls (held across the network call)
+	mu      sync.Mutex // guards last, lastClass, valid (never held across I/O)
+	last    ImageFactoryProbeStatus
+	// lastClass is the user-safe class of the last probe failure ("" = ok).
+	lastClass string
+	valid     bool
 }
 
 // NewImageFactoryHealth records the startup selection (design §3.6). p
@@ -129,18 +133,29 @@ func (h *ImageFactoryHealth) RecordProbe(err error) {
 	if h == nil || h.p == nil {
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.store(err)
 }
 
 func (h *ImageFactoryHealth) store(err error) {
 	at := h.now().UTC()
 	st := ImageFactoryProbeStatus{OK: err == nil, CheckedAt: &at}
+	class := ""
 	if err != nil {
 		st.Error = truncateProbeErr(err.Error())
+		class = probeFailureClass(err)
 	}
-	h.last, h.valid = st, true
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.last, h.lastClass, h.valid = st, class, true
+}
+
+// cached returns the last probe status and whether it is still within
+// the TTL.
+func (h *ImageFactoryHealth) cached() (st ImageFactoryProbeStatus, class string, valid, fresh bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fresh = h.valid && h.last.CheckedAt != nil && h.now().Sub(*h.last.CheckedAt) < h.ttl
+	return h.last, h.lastClass, h.valid, fresh
 }
 
 // Probe returns the cached probe status, re-running provider.Probe when
@@ -149,15 +164,75 @@ func (h *ImageFactoryHealth) Probe(ctx context.Context, force bool) ImageFactory
 	if h.p == nil {
 		return ImageFactoryProbeStatus{OK: false, Error: h.disabled}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !force && h.valid && h.last.CheckedAt != nil && h.now().Sub(*h.last.CheckedAt) < h.ttl {
-		return h.last
+	h.probeMu.Lock()
+	defer h.probeMu.Unlock()
+	return h.probeLocked(ctx, force)
+}
+
+// probeLocked runs under probeMu.
+func (h *ImageFactoryHealth) probeLocked(ctx context.Context, force bool) ImageFactoryProbeStatus {
+	if st, _, _, fresh := h.cached(); fresh && !force {
+		return st
 	}
 	pctx, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
 	h.store(h.p.Probe(pctx))
-	return h.last
+	st, _, _, _ := h.cached()
+	return st
+}
+
+// User-safe reasons image builds are unavailable, surfaced to members on
+// the catalog (buildsDisabledReason) and in the create 503. They never
+// carry the probe's raw error, which may name an ARN, account or role.
+const (
+	buildsReasonNoProvider  = "no image-build provider configured"
+	buildsReasonProbeFailed = "the provider probe failed: "
+)
+
+// BuildsStatus reports whether members can start image builds and, when
+// not, a user-safe reason. It never blocks on the provider: it reads the
+// cached probe outcome (the boot probe or the admin health view). A
+// provider never probed (the legacy github-runner path keeps a no-call
+// boot) counts as enabled. When a recorded outcome has outlived the TTL,
+// a background re-probe is started so a recovered (or newly broken)
+// provider is reflected within about one TTL.
+func (h *ImageFactoryHealth) BuildsStatus() (enabled bool, reason string) {
+	if h.p == nil {
+		return false, buildsReasonNoProvider
+	}
+	st, class, valid, fresh := h.cached()
+	if valid && !fresh {
+		h.refreshAsync()
+	}
+	if !valid || st.OK {
+		return true, ""
+	}
+	return false, buildsReasonProbeFailed + class
+}
+
+// refreshAsync re-probes in the background unless a probe is already
+// running. The request context is not used: the probe outlives the
+// request that noticed the stale cache.
+func (h *ImageFactoryHealth) refreshAsync() {
+	if !h.probeMu.TryLock() {
+		return
+	}
+	go func() {
+		defer h.probeMu.Unlock()
+		h.probeLocked(context.Background(), false)
+	}()
+}
+
+// probeFailureClass maps a probe error to a short, user-safe class: the
+// provider error taxonomy's kind name, never the message.
+func probeFailureClass(err error) string {
+	if k := provider.KindOf(err); k != nil {
+		return k.Error()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timed out"
+	}
+	return "unclassified error"
 }
 
 func truncateProbeErr(s string) string {

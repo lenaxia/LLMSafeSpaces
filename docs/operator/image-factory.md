@@ -67,6 +67,28 @@ installs (empty catalog) still get the seed's default. (#936)
 Launching a stale config is always allowed — the frozen image is valid;
 staleness is information, never a lockout.
 
+## When builds are unavailable
+
+`GET /api/v1/image-factory/catalog` carries `buildsEnabled` and, when it
+is false, a user-safe `buildsDisabledReason`. The settings form shows
+that reason above the fields and disables Save, so nobody fills in a
+config that cannot build. A create while builds are off answers 503 with
+the same `buildsDisabledReason` in the body.
+
+| `buildsDisabledReason` | Cause | Fix |
+|---|---|---|
+| `no image-build provider configured` | No `imageFactory.provider`, and the legacy github-runner keys (GitHub App credentials) are absent or incomplete | Configure a provider (e.g. `codebuild-ecr`); the startup log line `image factory builds disabled` names the missing key |
+| `the provider probe failed: <class>` | The provider's readiness probe failed. `<class>` is the provider error kind: `unauthorized`, `transient`, `invalid config`, `quota exceeded`, `registry unavailable`, `timed out`, or `unclassified error` | Read the full error in the admin health view (`GET /api/v1/admin/image-factory/health`, `probe.error`) |
+
+The reason never includes the raw probe error, which can name an ARN,
+account or role; only the admin health view shows that. The member
+surfaces read the cached probe outcome (the boot probe, or the admin
+view's ≤60 s cache) and never wait on the provider. Once that outcome is
+older than 60 s, the next catalog read or create starts a background
+re-probe, so a fixed provider re-enables builds within about a minute
+without an admin visit. A provider that was never probed (the legacy
+github-runner path, which makes no call at boot) counts as enabled.
+
 ## Failure modes
 
 - **Refresh save 409**: duplicate scoped name. The API returns 409

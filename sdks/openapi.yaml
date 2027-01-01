@@ -9088,7 +9088,8 @@ paths:
       summary: Create a member-scope image config and start its build
       description: |
         422 for name/selection/base validation failures and known-failure
-        blocks; 503 when the build dispatcher is not wired or dispatch fails.
+        blocks; 503 when image builds are disabled (no provider configured or
+        its probe failed; the body carries buildsDisabledReason) or dispatch fails.
       operationId: createImageConfig
       requestBody:
         required: true
@@ -9116,11 +9117,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: Build dispatcher unavailable
+          description: Image builds are disabled (buildsDisabledReason says why) or dispatch failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/ImageFactoryBuildsUnavailable"
   /image-factory/configs/{hash}:
     get:
       tags: [imageFactory]
@@ -9286,11 +9287,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: Build dispatcher unavailable
+          description: Image builds are disabled (buildsDisabledReason says why) or dispatch failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/ImageFactoryBuildsUnavailable"
   /admin/image-factory/platform-config:
     get:
       tags: [imageFactory]
@@ -9726,11 +9727,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: Build dispatcher unavailable
+          description: Image builds are disabled (buildsDisabledReason says why) or dispatch failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/ImageFactoryBuildsUnavailable"
   # --- Queue retry (D3 #907) ---
   /workspaces/{id}/sessions/{sessionId}/queue/{messageId}/retry:
     post:
@@ -13923,7 +13924,7 @@ components:
     # --- Image factory ---
     ImageFactoryCatalog:
       type: object
-      required: [architectures, bases, extensions, knownFailures]
+      required: [architectures, bases, extensions, knownFailures, buildsEnabled]
       properties:
         architectures:
           type: array
@@ -13941,6 +13942,35 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ImageFactoryKnownFailure"
+        buildsEnabled:
+          type: boolean
+          description: |
+            False when creating an image config would be refused with 503:
+            no image-build provider is configured, or the provider's
+            readiness probe failed. Clients should disable the create
+            form and show buildsDisabledReason.
+        buildsDisabledReason:
+          type: string
+          description: |
+            User-safe reason builds are disabled; present only when
+            buildsEnabled is false. One of "no image-build provider
+            configured" or "the provider probe failed: <class>", where
+            <class> is a provider error kind (e.g. "unauthorized",
+            "transient", "timed out"). Never a raw provider error, secret,
+            or ARN.
+    ImageFactoryBuildsUnavailable:
+      type: object
+      description: |
+        503 body of an image-config create. When builds are disabled it
+        carries buildsDisabledReason (the same user-safe reason the
+        catalog reports); a failed dispatch carries only error.
+      required: [error]
+      properties:
+        error:
+          type: string
+        buildsDisabledReason:
+          type: string
+          description: The same user-safe reason the catalog reports.
     ImageFactoryBase:
       type: object
       required: [name, version, image, isDefault]

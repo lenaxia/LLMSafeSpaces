@@ -70,6 +70,18 @@ func TestIsKind(t *testing.T) {
 	}
 }
 
+func TestKindOf(t *testing.T) {
+	for _, k := range kinds {
+		wrapped := fmt.Errorf("outer: %w", NewError(k, "p", "Probe", errors.New("cause")))
+		if got := KindOf(wrapped); got != k {
+			t.Errorf("KindOf(%v) = %v, want %v", wrapped, got, k)
+		}
+	}
+	if KindOf(errors.New("unauthorized")) != nil || KindOf(nil) != nil {
+		t.Error("KindOf matched a non-taxonomy error")
+	}
+}
+
 func TestObservation_Terminal(t *testing.T) {
 	for p, want := range map[Phase]bool{
 		PhaseQueued: false, PhaseRunning: false, PhaseUnknown: false, "": false,

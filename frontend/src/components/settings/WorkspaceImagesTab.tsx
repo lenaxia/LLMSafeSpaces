@@ -227,6 +227,7 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
   };
 
   const handleSave = async () => {
+    if (catalog?.buildsEnabled === false) return;
     if (!name.trim() || selected.size === 0 || !baseName) return;
     try {
       const cfg = await createConfig({
@@ -262,6 +263,10 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
   if (error) return <p className="text-destructive">{error}</p>;
   if (!catalog) return <p>No catalog data</p>;
 
+  // Builds off (no provider, or its probe failed): say why before the
+  // user fills in the form, and never let Save reach the 503.
+  const buildsDisabled = catalog.buildsEnabled === false;
+  const buildsDisabledReason = catalog.buildsDisabledReason || "image builds are unavailable";
   const currentSelection = Array.from(selected).sort();
   // #928 refresh (C4): selected extensions that don't support the CURRENT
   // target base. ResolveSelection 422s on these at save; surfacing them
@@ -425,6 +430,11 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
         Create {createScopeLabel} Image
       </h3>
       <div className="space-y-4 rounded-md border border-border p-4">
+        {buildsDisabled && (
+          <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+            <span className="font-medium">Image builds are unavailable:</span> {buildsDisabledReason}. Ask a platform admin to check the image factory.
+          </div>
+        )}
         {refreshSource && (
           <div className="flex items-start justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
             <div>
@@ -545,10 +555,11 @@ export function WorkspaceImagesTab({ scope = "user" }: WorkspaceImagesTabProps) 
         </div>
         <button
           onClick={handleSave}
-          disabled={!name.trim() || selected.size === 0 || isCurrentSelectionBlocked()}
+          disabled={buildsDisabled || !name.trim() || selected.size === 0 || isCurrentSelectionBlocked()}
+          title={buildsDisabled ? `Image builds are unavailable: ${buildsDisabledReason}` : undefined}
           className="rounded-md bg-blue-600 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
         >
-          {isCurrentSelectionBlocked() ? "Combination blocked" : `Create ${createScopeLabel} Image & Build`}
+          {buildsDisabled ? "Builds unavailable" : isCurrentSelectionBlocked() ? "Combination blocked" : `Create ${createScopeLabel} Image & Build`}
         </button>
       </div>
     </section>

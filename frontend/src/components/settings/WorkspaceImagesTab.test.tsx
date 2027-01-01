@@ -73,6 +73,35 @@ describe("WorkspaceImagesTab", () => {
     expect(screen.getByText("Create Personal Image & Build")).not.toBeDisabled();
   });
 
+  it("shows the reason up front and disables Save when builds are off", async () => {
+    mockCreateConfig.mockClear();
+    mockGetCatalog.mockResolvedValue({
+      ...defaultCatalog,
+      buildsEnabled: false,
+      buildsDisabledReason: "the provider probe failed: unauthorized",
+    });
+    render(<WorkspaceImagesTab />);
+    await waitFor(() => { expect(screen.getByText("ffmpeg")).toBeInTheDocument(); });
+    // The reason is visible before the user touches the form.
+    expect(screen.getByRole("alert")).toHaveTextContent("Image builds are unavailable: the provider probe failed: unauthorized");
+    fireEvent.click(screen.getByText("ffmpeg"));
+    fireEvent.change(screen.getByPlaceholderText("e.g. ml-stack"), { target: { value: "t" } });
+    const save = screen.getByText("Builds unavailable");
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mockCreateConfig).not.toHaveBeenCalled();
+  });
+
+  it("shows no builds-off notice when builds are enabled", async () => {
+    mockGetCatalog.mockResolvedValue({ ...defaultCatalog, buildsEnabled: true });
+    render(<WorkspaceImagesTab />);
+    await waitFor(() => { expect(screen.getByText("ffmpeg")).toBeInTheDocument(); });
+    expect(screen.queryByText(/Image builds are unavailable/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("ffmpeg"));
+    fireEvent.change(screen.getByPlaceholderText("e.g. ml-stack"), { target: { value: "t" } });
+    expect(screen.getByText("Create Personal Image & Build")).not.toBeDisabled();
+  });
+
   it("disables create button when no name", async () => {
     render(<WorkspaceImagesTab />);
     await waitFor(() => { expect(screen.getByText("ffmpeg")).toBeInTheDocument(); });
