@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // #1663 regression ids.
@@ -28,11 +29,11 @@ func TestEnsureSessionRegistered_FreshMint(t *testing.T) {
 	s, mock, done := setupMockDB(t)
 	defer done()
 
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
-		WithArgs(regWS, regLiveID, sqlmock.AnyArg()).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
+		WithArgs(regWS, regLiveID, sqlmock.AnyArg(), "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode")
+	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"})
 	if err != nil {
 		t.Fatalf("EnsureSessionRegistered: %v", err)
 	}
@@ -50,13 +51,13 @@ func TestEnsureSessionRegistered_IdempotentNoRemint(t *testing.T) {
 	defer done()
 
 	// Row exists with a short id: INSERT no-ops, read-back returns it.
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`)).
 		WithArgs(regWS, regLiveID).
 		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow(regShortID))
 
-	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode")
+	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"})
 	if err != nil {
 		t.Fatalf("EnsureSessionRegistered: %v", err)
 	}
@@ -74,14 +75,14 @@ func TestEnsureSessionRegistered_BackfillsNullShortID(t *testing.T) {
 
 	// Pre-rollout row (short_id NULL): read-back sees NULL, the
 	// conditional UPDATE fills it.
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`)).
 		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow(nil))
 	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE session_index SET short_id = $3, updated_at = NOW()`)).
 		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow(regShortID))
 
-	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode")
+	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"})
 	if err != nil {
 		t.Fatalf("EnsureSessionRegistered: %v", err)
 	}
@@ -101,14 +102,14 @@ func TestEnsureSessionRegistered_RetriesOnShortIDCollision(t *testing.T) {
 	// unique index arbitrates a mint collision with 23505 — the loser
 	// re-mints and re-inserts. Two collisions, then success.
 	uniq := &pgconn.PgError{Code: "23505", ConstraintName: "idx_session_index_short"}
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnError(uniq)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnError(uniq)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode")
+	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"})
 	if err != nil {
 		t.Fatalf("EnsureSessionRegistered after retries: %v", err)
 	}
@@ -124,10 +125,10 @@ func TestEnsureSessionRegistered_NonUniqueErrorPropagates(t *testing.T) {
 	s, mock, done := setupMockDB(t)
 	defer done()
 
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
 		WillReturnError(errors.New("connection refused"))
 
-	if _, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode"); err == nil {
+	if _, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"}); err == nil {
 		t.Fatal("non-23505 errors must propagate, not retry-loop")
 	}
 }
@@ -280,15 +281,15 @@ func TestEnsureSessionRegistered_RetriesSuffixTheSameBase(t *testing.T) {
 	var binds []string
 	uniq := &pgconn.PgError{Code: "23505", ConstraintName: "idx_session_index_short"}
 	for i := 0; i < 3; i++ {
-		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
-			WithArgs(regWS, regLiveID, recordingArg{seen: &binds}).
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
+			WithArgs(regWS, regLiveID, recordingArg{seen: &binds}, "").
 			WillReturnError(uniq)
 	}
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`)).
-		WithArgs(regWS, regLiveID, recordingArg{seen: &binds}).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
+		WithArgs(regWS, regLiveID, recordingArg{seen: &binds}, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, "opencode")
+	got, err := s.EnsureSessionRegistered(context.Background(), regWS, regLiveID, types.SessionBirth{Harness: "opencode"})
 	if err != nil {
 		t.Fatalf("EnsureSessionRegistered after retries: %v", err)
 	}
