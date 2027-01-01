@@ -1,0 +1,32 @@
+# GuardDuty-risk registry: one row per (behavior, workflow) a workflow is
+# accepted to carry. The pin (tests/ghaworkflows/guardduty_registry_test.go)
+# fails when a workflow shows a behavior without a row here, and when a row
+# no longer matches its workflow. Behaviors (finding types, mitigation,
+# owner) are in the table in guardduty-risk-registry.md.
+#
+# Columns (tab-separated): behavior  workflow  reason
+dind	ci-runner-canary.yml	Pinned to llmsafespaces-ci: the canary exists to prove the ARC pod and its DinD daemon have no IMDS, Pod Identity, service-account token or Kube API reach (the containment GuardDuty findings on these nodes are judged against).
+dind	ci.yml	Heavy jobs (changes, test, test-full, board-generation-suite) take vars.CI_RUNNER and may land on the DinD ARC set; trusted actors only (hack/ci-trusted-actor.sh), read-only token, no cloud credentials.
+dind	e2e-attachments-single-container.yml	Heavy kind/e2e leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	e2e-nightly.yml	Heavy kind/e2e leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	envtest.yml	Heavy envtest suite on vars.CI_RUNNER for trusted actors: it may land on the DinD ARC set.
+dind	flake-nightly.yml	Heavy flake legs on vars.CI_RUNNER (DinD ARC set) for trusted actors; netlag/cpuquota cells stay hosted.
+dind	lenaxia-dind-smoke.yml	Smoke test of the lenaxia-dind-runner privileged set itself (ops-prod #2385); trusted-actor gated.
+dind	pi-e2e.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	posture-gate.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	s5-overlay-validation.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	secrets-integration.yml	Heavy jobs on vars.CI_RUNNER (DinD ARC set) for trusted actors; Docker for the Postgres/Valkey service containers.
+dind	shared-folder-spike.yml	Pinned to lenaxia-dind-runner (privileged set shared with the US-70 pool); trusted-actor gated spike.
+dind	tla-model-checking.yml	Heavy TLC job on vars.CI_RUNNER for trusted actors: it may land on the DinD ARC set, though it needs no Docker itself.
+dind	us-70-delivery-pool.yml	Pinned to lenaxia-dind-runner (ops-prod #2385 privileged set) for the delivery-pool measurements; trusted-actor gated.
+dind	us2-kind-integration.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+dind	workspace-lifecycle-integration.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
+kind	ci-runner-canary.yml	Proves kind works inside the ARC DinD daemon (the heavy kind legs depend on it); throwaway cluster, deleted in the same step.
+kind	ci.yml	sdk-canary creates a CRD-only kind cluster (llmsafespaces-canary, no controller) for the SDK canary scenarios; deleted at job end. It downloads the kind binary unpinned (new-binaries; see the registry).
+kind	e2e-attachments-single-container.yml	Full-system e2e needs a real cluster; kind nodes mount only what local/kind-cluster.yaml declares; deleted at job end.
+kind	e2e-nightly.yml	Nightly full-system e2e on kind (local/kind-cluster-nightly.yaml); deleted at job end.
+kind	pi-e2e.yml	pi harness e2e on kind (local/kind-cluster-nightly.yaml); deleted at job end.
+kind	posture-gate.yml	Posture gate asserts pod security posture on a real (kind) cluster; deleted at job end.
+kind	shared-folder-spike.yml	Shared-folder spike on kind (local/kind-cluster.yaml) on the lenaxia-dind-runner set; deleted at job end.
+kind	us-70-delivery-pool.yml	Delivery-pool measurements on kind (local/kind-cluster.yaml) on the lenaxia-dind-runner set; deleted at job end.
+kubectl-exec	posture-gate.yml	The posture gate reads file modes/ownership and probes pi's RPC inside the workspace pod; the pods are in the job's own throwaway kind cluster, never an EKS cluster.

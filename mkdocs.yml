@@ -143,6 +143,7 @@ nav:
       - Docs Maintenance: contributing/docs-maintenance.md
       - Self-hosted CI Runners: ci/self-hosted-runners.md
       - Build-input Malware Scan: security/malware-scan.md
+      - GuardDuty-risk Registry: security/guardduty-risk-registry.md
   - Reference:
       - Helm Values: reference/helm-values.md
       - CRDs: reference/crds.md
