@@ -142,10 +142,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the busy marker. If agentd is unreachable, or its stop fails, only the
     marker is cleared, and the response says so (`outcome: "marker_only"`).
     An admin force-abort now also holds off auto-resume.
-  - `POST .../sessions/{id}/abort` returns 200 with
-    `{"outcome": "aborted" | "killed" | "latched", "detail": ...}` instead
-    of a bare 204. The ABI's `InterruptAction` gains `force`, and
-    `InterruptResult` gains `outcome`.
+  - `POST .../sessions/{id}/abort` keeps #2771's answers (204 aborted, 202
+    `{"latched": true}`) and adds 200 `{"outcome": "killed", "detail": ...}`
+    when the stop killed the agent process. The chat's Stop banner shows
+    "Stopped — the agent process was restarted to stop it". The banner's
+    Force stop button sends `force` too. The ABI's `InterruptAction` gains
+    `force`, and `InterruptResult` gains `outcome` (ABORTED / KILLED)
+    beside #2771's `latched`.
   - opencode is unchanged: one opencode process serves every session, and
     its HTTP abort is not blocked by a running tool. Force is answered with
     the normal abort. A wedged opencode process is handled by the

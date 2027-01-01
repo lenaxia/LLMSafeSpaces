@@ -53,7 +53,7 @@ logged and counted.
    re-queue lands. Without the guard, the fresh generation's empty ledger let both copies through:
    a duplicate, seen 2 times in 8 `-race` runs before the fix.
 4. ABI: `InterruptAction.force` and `InterruptResult.outcome` (`InterruptOutcome`:
-   ABORTED/KILLED/LATCHED). Both additions are additive; buf lint is clean and the Go and TS code
+   ABORTED/KILLED), field 2 beside #2771's `latched`. Both additions are additive; buf lint is clean and the Go and TS code
    was regenerated.
 5. sessionstate:
    - `stop_outcome.go` counts every stop by outcome. On KILLED, `settleKilledTurn` publishes an
@@ -65,7 +65,8 @@ logged and counted.
 6. Metric `agentd_stop_requests_total{outcome}` (`sessionstate_metrics.go`, documented in
    `docs/operator/monitoring.md`).
 7. API:
-   - `AbortSession` forwards `force` and returns 200 `{outcome, detail}`.
+   - `AbortSession` forwards `force`. It answers 204 (aborted) or 202 `{latched}` (#2771's
+     contract), plus 200 `{outcome: killed, detail}` when the agent process was killed.
    - `ForceAbortSession` sends agentd a forced ADMIN interrupt, then clears the marker. If agentd is
      unreachable or errors, it clears the marker only and reports `outcome: marker_only` with the
      reason.
@@ -119,6 +120,21 @@ logged and counted.
   test passes 8 of 8, and the stop suite passes 3x under `-race`. New pin
   `TestPiStop_AbortAnsweredTurnStillBusy_KilledAtBound`: the abort is answered, the turn stays
   busy, and the child is killed at the bound with no `get_state` sent to the child.
+
+## Review round 4 (rebase over #2771)
+
+- Main's #2771 (tsk-basic-abbey-rambles) landed its own Stop contract on the same path:
+  `InterruptResult.latched = 1`, 204 for an executed stop, 202 `{latched}`, and a Stop outcome
+  banner in the chat. I kept that contract and added this story's pieces to it:
+  - `outcome` is field 2 and `INTERRUPT_OUTCOME_LATCHED` is dropped (latched has its own field);
+  - the abort answers 200 `{outcome: killed, detail}` only for a kill, so main's hurl contract
+    (the 204 with `Prefer`) and main's 204 handler tests stand unchanged. The `sdks/tests`
+    200-outcome commit is dropped, along with my edits to the five 204 assertions;
+  - the banner gets a `killed` outcome. `runStop({force})` (the banner's and the kebab's Force
+    stop) now sends `{force: true}`, and a forced stop is never re-sent as a second stop. Main's
+    two banner tests now expect `{force: true}`, and a new test pins the killed banner.
+- Full frontend suite passes (119 files). Backend: handlers, server, pi, abi, sessionstate, and
+  the stop suite 2x under `-race`.
 
 ## Residual
 

@@ -219,7 +219,9 @@ describe("composer Stop carries the turn precondition (design 0081 §3A)", () =>
     expect(workspacesApi.abortSession).toHaveBeenCalledTimes(1);
     (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
-    await waitFor(() => expect(workspacesApi.abortSession).toHaveBeenLastCalledWith("ws-1", "sess-1", undefined));
+    // Force stop is the real force (tsk-ember-pelican-supports): on pi it
+    // kills the session's agent process at once.
+    await waitFor(() => expect(workspacesApi.abortSession).toHaveBeenLastCalledWith("ws-1", "sess-1", { force: true }));
     await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
   });
 });
@@ -301,6 +303,15 @@ describe("composer Stop outcomes (tsk-basic-abbey-rambles)", () => {
     expect(screen.getByRole("button", { name: "Retry stop" })).toBeInTheDocument();
   });
 
+  it("a stop that killed the agent process says so (tsk-ember-pelican-supports)", async () => {
+    abort().mockResolvedValue({ outcome: "killed", detail: "the agent process did not stop in time, so it was killed and restarted; the session's history is kept" });
+    await renderBusy(7n);
+    fireEvent.click(screen.getByTestId("stop-btn"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "killed"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/agent process was restarted/i);
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/history is kept/i);
+  });
+
   it("a non-retryable refusal shows the error and offers Force stop for a conditional stop", async () => {
     abort().mockRejectedValue(new ApiClientError(400, { error: "invalid abort body" } as never));
     await renderBusy(7n);
@@ -310,7 +321,7 @@ describe("composer Stop outcomes (tsk-basic-abbey-rambles)", () => {
     expect(abort()).toHaveBeenCalledTimes(1);
     abort().mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
-    await waitFor(() => expect(abort()).toHaveBeenLastCalledWith("ws-1", "sess-1", undefined));
+    await waitFor(() => expect(abort()).toHaveBeenLastCalledWith("ws-1", "sess-1", { force: true }));
     await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
   });
 
