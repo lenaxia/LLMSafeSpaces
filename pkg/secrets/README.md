@@ -80,13 +80,13 @@ abuse while the RCE is live.
 — distinct from the at-rest `RootKeyProvider` machinery above. It seals a
 provider key so the plaintext exists only in controller/router memory:
 
-- **KMS mode (prod):** `KMSStagingProvider` — a 32-byte local KEK stored
-  only KMS-wrapped in the `llm-relay-kek` Secret (`key-id` + `wrapped-kek`,
+- **KMS mode (optional, not wired by default):** `KMSStagingProvider` — a
+  32-byte local KEK stored only KMS-wrapped in the `llm-relay-kek` Secret (`key-id` + `wrapped-kek`,
   never plaintext bytes). The KMS client is invoked exactly once at
   construction; Seal/Resolve are local AES-256-GCM (µs; benchmark-pinned
   zero KMS calls at steady state).
-- **HPKE mode (dev / no-KMS production):** `HPKEStagingSealer` (controller,
-  public key only — no decrypt capability) and `HPKEStagingResolver`
+- **HPKE mode (production default — design 0058 §4.2, owner ruling
+  2026-12-31):** `HPKEStagingSealer` (controller, public key only — no decrypt capability) and `HPKEStagingResolver`
   (router), RFC 9180 via `github.com/cloudflare/circl` (pinned `v1.6.5`,
   BSD-3-Clause; dependency review in the US-72.1 worklog).
 
