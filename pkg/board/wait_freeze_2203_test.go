@@ -98,7 +98,7 @@ func (s *BoardSuite) TestPin_2203A_DeclaredWaitSurvivesTheCouplingSweep() {
 	task := s.seedTask(e, "2203-declared-survives", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The ask registry is QUIET for the assignee (the fake's default —
@@ -141,7 +141,7 @@ func (s *BoardSuite) TestPin_2203B_DeclaredWaitExpiredNudgeClockNeverWedges() {
 	task := s.seedTask(e, "2203-expired-clock-sits", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The expired nudge clock: sentinel 10m old, no heartbeat answer,

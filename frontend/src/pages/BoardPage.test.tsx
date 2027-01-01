@@ -149,20 +149,15 @@ describe("BoardPage — kanban/swimlanes render (§4.8)", () => {
     expect(screen.getByTestId("task-card-tsk-aaaa0001").querySelector('[data-testid^="assignee-link-"]')).toBeNull();
   });
 
-  it("keeps the assignee link valid through the #1922 cold window (raw id + deprecation flag — never a broken link)", async () => {
+  it("renders no assignee link for a claim whose session is not registered yet (full ids are never emitted)", async () => {
     const tasks = defaultTasks().map((t) =>
-      t.short_id === "tsk-bbbb0002"
-        ? { ...t, assignee_session: "ses_ed9183a46ffeRiNw2PddpL5dAA", assignee_session_deprecated: true }
-        : t,
+      t.short_id === "tsk-bbbb0002" ? { ...t, assignee_session: undefined } : t,
     );
     seedBoard(tasks);
     renderBoard();
     const card = await screen.findByTestId("task-card-tsk-bbbb0002");
-    const link = card.querySelector('[data-testid="assignee-link-tsk-bbbb0002"]') as HTMLAnchorElement | null;
-    expect(link).not.toBeNull();
-    expect(link!.getAttribute("href")).toBe("/chat/ws-1/ses_ed9183a46ffeRiNw2PddpL5dAA");
-    expect(link!.textContent).toContain("ses_ed9183a46ffeRiNw2PddpL5dAA");
-    expect(link!.getAttribute("data-deprecated")).toBe("true");
+    expect(card.querySelector('[data-testid="assignee-link-tsk-bbbb0002"]')).toBeNull();
+    expect(card.textContent ?? "").not.toContain("ses_");
   });
 
   it("carries the structural blocked badge with the dependency count (ruling R3)", async () => {

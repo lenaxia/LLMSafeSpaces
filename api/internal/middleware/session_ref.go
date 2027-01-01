@@ -16,27 +16,45 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
+// ErrCodeSessionIDFormatRetired is the typed 400's code for a session
+// ref in a RETIRED form — a harness full id (opencode ses_…, pi's
+// dashless UUID) or the #1745 hash short id (owner decision
+// 2026-12-31: the #1756 deprecation window is over; Sunset was
+// 2026-12-01).
+const ErrCodeSessionIDFormatRetired = "session_id_format_retired"
+
+// SessionIDFormatRetiredBody is the typed 400 body every caller-facing
+// session-ref surface answers for a retired form. The retired value is
+// never echoed.
+func SessionIDFormatRetiredBody() gin.H {
+	return gin.H{
+		"error": "full and hashed session ids are no longer accepted — address the session by its 3-word phrase " +
+			"(e.g. amber-falcon-glides; the id field of GET /workspaces/:id/sessions, the session list)",
+		"code": ErrCodeSessionIDFormatRetired,
+	}
+}
+
 // SessionRefResolution is design 0066 §4.4/§4.5 acceptance at the
 // route edge: every id-taking route accepts the short id
-// (case-insensitive), the legacy harness id (byte-identical
-// passthrough — precedence 2 never rewrites, so full-ID addressing is
-// unchanged), and the unambiguous alias (current title,
-// workspace-scoped). Resolution failure on an ALIAS-form ref answers
-// the structured 404 + did-you-mean payload immediately (§4.6); an
-// id-form ref that matches nothing passes through untouched so the
-// adapter stays the authority — index lag must never make a live
-// session unaddressable (the #1663 lesson).
+// (case-insensitive) and the unambiguous alias (current title,
+// workspace-scoped). The retired forms — harness full ids and #1745
+// hash short ids — answer the typed 400 session_id_format_retired.
+// Resolution failure on an ALIAS-form ref answers the structured 404 +
+// did-you-mean payload immediately (§4.6); a phrase that matches
+// nothing passes through untouched so the adapter stays the authority.
 //
-// A nil resolver disables the layer: every ref passes through
-// byte-identical (the migration's degradation posture).
+// A nil resolver disables resolution (phrases and aliases pass through
+// byte-identical), but the retired forms are refused either way.
 func SessionRefResolution(resolver sessionindex.RefResolver) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if resolver == nil {
-			c.Next()
+		ref := c.Param("sessionId")
+		// The retired forms are refused SYNTACTICALLY, before any index
+		// consult — the 400 never depends on the resolver being wired.
+		if shortid.IsRetiredInputForm(ref) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, SessionIDFormatRetiredBody())
 			return
 		}
-		ref := c.Param("sessionId")
-		if ref == "" {
+		if resolver == nil || ref == "" {
 			c.Next()
 			return
 		}
@@ -46,6 +64,8 @@ func SessionRefResolution(resolver sessionindex.RefResolver) gin.HandlerFunc {
 		}
 		res := sessionindex.ResolveSessionRef(c.Request.Context(), resolver, workspaceID, ref)
 		switch {
+		case res.FormatRetired:
+			c.AbortWithStatusJSON(http.StatusBadRequest, SessionIDFormatRetiredBody())
 		case res.DegradedLookup && !shortid.IsSeamIDForm(ref):
 			// The alias lookup errored AND the ref could never be a
 			// seam id (a title/slug). Passing it downstream would let
@@ -56,38 +76,19 @@ func SessionRefResolution(resolver sessionindex.RefResolver) gin.HandlerFunc {
 				"error": "session resolution temporarily unavailable — retry",
 			})
 		case res.MatchedBy != sessionindex.MatchPassthrough || res.CanonicalID != "":
-			// Accepted (phrase/alias) or deprecated-id passthrough:
-			// rewrite the route param to the canonical harness id
-			// (internal key), and attach the #1756 one-release input
-			// deprecation notice on the RESPONSE when the caller
-			// addressed by a deprecated form (full id or #1745 hash).
-			if res.DeprecatedInput {
-				c.Header("Deprecation", "true")
-				// RFC 8594: Sunset is an HTTP-date, not free text.
-				// The deprecation window is one release (#1756 §2):
-				// deprecated in v0.40.0, removed in v0.41.0. The
-				// "address by the 3-word phrase" guidance lives in
-				// the agentd deprecation notes and the CHANGELOG.
-				c.Header("Sunset", "Tue, 01 Dec 2026 00:00:00 GMT")
-			}
-			// #1816 resolved-id bridge: tell the caller which
-			// canonical id the ref mapped to. The platform MCP
-			// client (pkg/mcp) consumes this as ONE key of its
-			// dual-space contract-stream match — post-#1824 frames
-			// are phrase-keyed on refreshed pods (harness additive
-			// as internal_session_id) and harness-keyed on
-			// heal-window/legacy pods, so a phrase-typed filter
-			// alone would burn the whole wait budget on the latter.
-			// Correlation for a caller that just addressed the
-			// session under authz, on the response it already
-			// receives — §1 governs session-bearing payload BODIES.
-			// Only a true RESOLUTION (phrase/alias) reports: a
-			// passthrough caller already holds the canonical id.
-			// The literal lives in pkg/types — ONE definition shared
-			// with the client (the bridge continuity test joins the
-			// two sides).
-			if res.MatchedBy != sessionindex.MatchPassthrough && res.CanonicalID != "" {
-				c.Header(types.HeaderSessionRefResolved, res.CanonicalID)
+			// Accepted (phrase/alias): rewrite the route param to the
+			// canonical harness id (the INTERNAL key — handlers and the
+			// adapter address the harness by it; it never leaves in a
+			// response, see SessionIDScrub).
+			//
+			// #1816 resolved-ref bridge: tell the caller which session
+			// the ref mapped to, by its PHRASE. The platform MCP client
+			// (pkg/mcp) consumes it as its contract-stream match key —
+			// an alias-addressed send learns the phrase the frames
+			// carry. Only a true RESOLUTION reports. The literal lives
+			// in pkg/types — ONE definition shared with the client.
+			if res.MatchedBy != sessionindex.MatchPassthrough && res.ShortID != "" {
+				c.Header(types.HeaderSessionRefResolved, res.ShortID)
 			}
 			setParam(c, "sessionId", res.CanonicalID)
 			c.Next()

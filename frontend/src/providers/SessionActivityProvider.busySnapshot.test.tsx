@@ -113,7 +113,7 @@ function SessionsProbe({ sessionId = "phrase-one" }: { sessionId?: string }) {
 function pushBusyFlight(
   stream: ReturnType<typeof pushedReader>,
   ids: { begin: number; snap: number; complete: number },
-  rows: Array<{ session_id: string; derived_busy: boolean; session_id_deprecated?: boolean; internal_session_id?: string }>,
+  rows: Array<{ session_id: string; derived_busy: boolean; internal_session_id?: string }>,
   cursor = 10,
 ) {
   stream.push(`id: ${ids.begin}\ndata: {"event_id":${ids.begin},"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-1"}\n\n`);
@@ -487,7 +487,7 @@ describe("SessionActivityProvider — busy snapshot review findings (#1848 r0)",
     // id on the wire, flagged deprecated — the client must resolve it
     // through the alias table and badge the phrase.
     pushBusyFlight(stream, { begin: 8, snap: 9, complete: 11 }, [
-      { session_id: "h-2", derived_busy: true, session_id_deprecated: true },
+      { session_id: "h-2", derived_busy: true },
     ], 10);
     await advanceHealthy(stream, 3_000);
     await settle(100);
@@ -619,27 +619,6 @@ describe("SessionActivityProvider — busy ordering review findings (#1848 r1)",
     expect(screen.getByTestId("busy").textContent).toBe("yes");
   });
 
-  it("X4 a degraded row with no learned alias must not clear a REST-seeded phrase-keyed entry", async () => {
-    vi.useFakeTimers();
-    mockGetSessions.mockResolvedValue([
-      { id: "phrase-one", title: "t", messageCount: 0, status: "active", hasUnread: false },
-    ] as SessionListItem[]);
-    renderProbe();
-    await settle(1_000);
-    expect(screen.getByTestId("busy").textContent).toBe("yes");
-
-    // The flight degraded server-side AND the client knows no pair:
-    // the harness-keyed busy row latches additively, but the partial
-    // join must NOT delete the phrase-keyed entry.
-    pushBusyFlight(stream, { begin: 8, snap: 9, complete: 11 }, [
-      { session_id: "h-1", derived_busy: true, session_id_deprecated: true },
-    ], 10);
-    await advanceHealthy(stream, 3_000);
-    await settle(100);
-
-    expect(screen.getByTestId("busy").textContent).toBe("yes");
-  });
-
   it("X5 a flight completing after agent_died must not re-latch busy", async () => {
     vi.useFakeTimers();
     mockGetSessions.mockResolvedValue([]);
@@ -739,7 +718,7 @@ describe("SessionActivityProvider — ordering/partial-join findings (#1848 r2)"
 
     // The flight: A resolved+idle, B busy+degraded (harness "h-B").
     stream.push(`id: 8\ndata: {"event_id":8,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-mix"}\n\n`);
-    stream.push(`id: 9\ndata: {"event_id":9,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-mix","data":{"cursor":10,"sessions":[{"session_id":"phrase-one","derived_busy":false},{"session_id":"h-B","derived_busy":true,"session_id_deprecated":true}]}}\n\n`);
+    stream.push(`id: 9\ndata: {"event_id":9,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-mix","data":{"cursor":10,"sessions":[{"session_id":"phrase-one","derived_busy":false},{"session_id":"h-B","derived_busy":true}]}}\n\n`);
     stream.push(`id: 11\ndata: {"event_id":11,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-mix","snapshot_ok":true}\n\n`);
     await advanceHealthy(stream, 3_000);
     await settle(100);
@@ -939,7 +918,7 @@ describe("SessionActivityProvider — commit-path correctness (#1848 r3)", () =>
     // unrelated session's row degraded busy. The resolved answer owns
     // the entry — cleared.
     stream.push(`id: 8\ndata: {"event_id":8,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-z2"}\n\n`);
-    stream.push(`id: 9\ndata: {"event_id":9,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-z2","data":{"cursor":10,"sessions":[{"session_id":"phrase-one","derived_busy":false},{"session_id":"h-B","derived_busy":true,"session_id_deprecated":true}]}}\n\n`);
+    stream.push(`id: 9\ndata: {"event_id":9,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-z2","data":{"cursor":10,"sessions":[{"session_id":"phrase-one","derived_busy":false},{"session_id":"h-B","derived_busy":true}]}}\n\n`);
     stream.push(`id: 11\ndata: {"event_id":11,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-z2","snapshot_ok":true}\n\n`);
     await advanceHealthy(stream, 3_000);
     await settle(100);
@@ -1019,7 +998,7 @@ describe("SessionActivityProvider — commit-path correctness (#1848 r3)", () =>
     // The newer answer must win (idle): the busy row's own harness id
     // carries the newer evidence the phrase key never saw.
     stream.push(`id: 31\ndata: {"event_id":31,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-new"}\n\n`);
-    stream.push(`id: 32\ndata: {"event_id":32,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-new","data":{"cursor":30,"sessions":[{"session_id":"h-1","derived_busy":false,"session_id_deprecated":true}]}}\n\n`);
+    stream.push(`id: 32\ndata: {"event_id":32,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-new","data":{"cursor":30,"sessions":[{"session_id":"h-1","derived_busy":false}]}}\n\n`);
     stream.push(`id: 33\ndata: {"event_id":33,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-new","snapshot_ok":true}\n\n`);
     stream.push(`id: 21\ndata: {"event_id":21,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-old"}\n\n`);
     stream.push(`id: 22\ndata: {"event_id":22,"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-old","data":{"cursor":20,"sessions":[{"session_id":"phrase-one","internal_session_id":"h-1","derived_busy":true}]}}\n\n`);

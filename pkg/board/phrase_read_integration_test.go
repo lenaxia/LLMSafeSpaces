@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -28,25 +27,13 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
-// jsonOf renders a row as its wire form (the pins assert contract
-// fields — e.g. assignee_session_deprecated — through the JSON so the
-// file compiles against pristine main and fails ASSERTIONS, not the
-// build, in the born-red run).
+// jsonOf renders a row as its wire form (the pins assert the wire
+// contract — no raw harness id, no *_deprecated field — through the
+// JSON).
 func jsonOf(s *BoardSuite, v any) string {
 	b, err := json.Marshal(v)
 	s.Require().NoError(err)
 	return string(b)
-}
-
-// deprecatedFlag renders the row's wire form ONLY when it carries the
-// deprecation marker ("" when absent).
-func deprecatedFlag(s *BoardSuite, v any) string {
-	for _, seg := range strings.Split(jsonOf(s, v), ",") {
-		if strings.Contains(seg, "assignee_session_deprecated") {
-			return seg
-		}
-	}
-	return ""
 }
 
 // seedPhraseRow registers a session_index row (the design-0066 warm
@@ -100,7 +87,7 @@ func (s *BoardSuite) TestReads_AssigneePhraseTranslation() {
 	got, err := s.svc.GetTask(ctx, t1.ID, "")
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), phrase, got.AssigneeSession, "GetTask serves the phrase")
-	assert.Empty(s.T(), deprecatedFlag(s, got), "warm row carries no deprecation flag")
+	assert.NotContains(s.T(), jsonOf(s, got), raw, "warm row carries no deprecation flag")
 	assert.NotContains(s.T(), got.AssigneeSession, "ses_", "the raw harness id never leaves the read edge")
 
 	// The project detail listing.
@@ -108,7 +95,7 @@ func (s *BoardSuite) TestReads_AssigneePhraseTranslation() {
 	require.NoError(s.T(), err)
 	require.Len(s.T(), tasks, 1)
 	assert.Equal(s.T(), phrase, tasks[0].AssigneeSession, "ListTasks serves the phrase")
-	assert.Empty(s.T(), deprecatedFlag(s, tasks[0]))
+	assert.NotContains(s.T(), jsonOf(s, tasks[0]), raw)
 
 	// Board-wide search.
 	res, err := s.svc.SearchTasks(ctx, testUser, "phrase pin", board.SearchFilters{})
@@ -121,7 +108,7 @@ func (s *BoardSuite) TestReads_AssigneePhraseTranslation() {
 	require.NoError(s.T(), err)
 	require.Len(s.T(), h.ActiveLeases, 1)
 	assert.Equal(s.T(), phrase, h.ActiveLeases[0].AssigneeSession, "BoardHealth lease serves the phrase")
-	assert.Empty(s.T(), deprecatedFlag(s, h.ActiveLeases[0]))
+	assert.NotContains(s.T(), jsonOf(s, h.ActiveLeases[0]), raw)
 
 	hw, err := s.svc.BoardHealthInWorkspace(ctx, ws)
 	require.NoError(s.T(), err)
@@ -162,11 +149,11 @@ func (s *BoardSuite) seedPhraseRowCleanup(wsID string) {
 	})
 }
 
-// TestReads_AssigneePhraseColdDegrade pins the degraded posture while
-// the registration seam has not observed the session (design 0066 cold
-// window): the raw harness id passes through (never worse) carrying the
-// deprecation flag — the #1817/#1821 SSE precedent's shape — and the
-// row CONVERGES to the phrase on the very next read once minted.
+// TestReads_AssigneePhraseColdDegrade pins the unknown-session posture
+// (full session ids retired, owner decision 2026-12-31): while the
+// registry has not registered the session the assignee field is OMITTED
+// — never the raw harness id, never a *_deprecated flag — and the row
+// CONVERGES to the phrase on the very next read once minted.
 func (s *BoardSuite) TestReads_AssigneePhraseColdDegrade() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -180,14 +167,15 @@ func (s *BoardSuite) TestReads_AssigneePhraseColdDegrade() {
 
 	got, err := s.svc.GetTask(ctx, t1.ID, "")
 	require.NoError(s.T(), err)
-	assert.Equal(s.T(), raw, got.AssigneeSession, "cold row degrades to the raw harness id (never worse)")
-	assert.Contains(s.T(), deprecatedFlag(s, got), `"assignee_session_deprecated":true`, "the degraded raw form carries the deprecation flag")
+	assert.Empty(s.T(), got.AssigneeSession, "an unregistered assignee is omitted (never the raw harness id)")
+	assert.NotContains(s.T(), jsonOf(s, got), raw)
+	assert.NotContains(s.T(), jsonOf(s, got), "_session_deprecated")
 
 	h, err := s.svc.BoardHealth(ctx, testUser)
 	require.NoError(s.T(), err)
 	require.Len(s.T(), h.ActiveLeases, 1)
-	assert.Equal(s.T(), raw, h.ActiveLeases[0].AssigneeSession)
-	assert.Contains(s.T(), deprecatedFlag(s, h.ActiveLeases[0]), `"assignee_session_deprecated":true`, "health lease degradation is flagged too")
+	assert.Empty(s.T(), h.ActiveLeases[0].AssigneeSession, "the health lease omits it too")
+	assert.NotContains(s.T(), jsonOf(s, h), raw)
 
 	// Convergence: once the seam registers the session, the next read
 	// serves the phrase and clears the flag.
@@ -195,15 +183,14 @@ func (s *BoardSuite) TestReads_AssigneePhraseColdDegrade() {
 	got, err = s.svc.GetTask(ctx, t1.ID, "")
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "quiet-harbor-drifts", got.AssigneeSession, "the read converges to the phrase once minted")
-	assert.Empty(s.T(), deprecatedFlag(s, got))
+	assert.NotContains(s.T(), jsonOf(s, got), raw)
 }
 
 // TestReads_ImplementerSessionPhrase pins the 2026-10-29 owner ruling's
 // read edge: implementer_session (#1959's bounce identity, captured at
 // the in_progress→in_review forward exit) is EXPOSED on the public task
-// reads with the same #1922 translation — the phrase once minted, the
-// raw harness id + implementer_session_deprecated flag in the cold
-// window — while the stored row stays canonical.
+// reads with the same #1922 translation — the phrase once minted,
+// omitted while unregistered — while the stored row stays canonical.
 func (s *BoardSuite) TestReads_ImplementerSessionPhrase() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -217,21 +204,21 @@ func (s *BoardSuite) TestReads_ImplementerSessionPhrase() {
 		ClaimToken: claim.ClaimToken, WorkspaceID: ws}
 
 	// Cold window: the forward exit captures the RAW implementer and no
-	// session_index row exists yet — the read degrades raw+flagged.
+	// session_index row exists yet — the read omits it.
 	_, err := s.svc.MoveStage(ctx, worker, t1.ID, "", board.StageInReview, "https://example.test/evidence", "")
 	require.NoError(s.T(), err)
 
 	got, err := s.svc.GetTask(ctx, t1.ID, "")
 	require.NoError(s.T(), err)
-	assert.Equal(s.T(), raw, got.ImplementerSession, "cold implementer degrades to the raw harness id (never worse)")
-	assert.Contains(s.T(), jsonOf(s, got), `"implementer_session_deprecated":true`, "the cold window carries the implementer deprecation flag")
+	assert.Empty(s.T(), got.ImplementerSession, "an unregistered implementer is omitted (never the raw harness id)")
+	assert.NotContains(s.T(), jsonOf(s, got), raw)
 
 	// The listing surface rides the same seam.
 	tasks, err := s.svc.ListTasks(ctx, p.ID, "", "")
 	require.NoError(s.T(), err)
 	require.Len(s.T(), tasks, 1)
-	assert.Equal(s.T(), raw, tasks[0].ImplementerSession, "ListTasks serves the raw implementer in the cold window")
-	assert.Contains(s.T(), jsonOf(s, tasks[0]), `"implementer_session_deprecated":true`)
+	assert.Empty(s.T(), tasks[0].ImplementerSession, "ListTasks omits the unregistered implementer")
+	assert.NotContains(s.T(), jsonOf(s, tasks[0]), raw)
 
 	// Convergence: mint the phrase — the next read serves it on BOTH
 	// session fields, flag-free.
@@ -240,7 +227,7 @@ func (s *BoardSuite) TestReads_ImplementerSessionPhrase() {
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "amber-falcon-glides", got.AssigneeSession, "the assignee converges to the phrase")
 	assert.Equal(s.T(), "amber-falcon-glides", got.ImplementerSession, "the implementer converges to the phrase (same consult)")
-	assert.NotContains(s.T(), jsonOf(s, got), "implementer_session_deprecated", "minted rows carry no implementer flag")
+	assert.NotContains(s.T(), jsonOf(s, got), "_session_deprecated", "rows carry no *_deprecated field")
 	assert.NotContains(s.T(), got.ImplementerSession, "ses_", "the raw harness id never leaves the read edge")
 
 	wt, err := s.svc.GetTaskInWorkspace(ctx, ws, t1.ID, "")
@@ -347,14 +334,17 @@ func (s *BoardSuite) TestReads_TaskEventsPayloadSnapshots() {
 		"the warm snapshot's assignee serves the phrase on the events read")
 	assert.Equal(s.T(), "amber-falcon-glides", warm["implementer_session"],
 		"the warm snapshot's implementer serves the phrase on the events read (Finding 1)")
-	assert.Nil(s.T(), warm["assignee_session_deprecated"], "warm snapshot carries no assignee flag")
-	assert.Nil(s.T(), warm["implementer_session_deprecated"], "warm snapshot carries no implementer flag")
+	assert.Nil(s.T(), warm["assignee_session_deprecated"], "no *_deprecated field on the wire")
+	assert.Nil(s.T(), warm["implementer_session_deprecated"], "no *_deprecated field on the wire")
 
 	cold := snapshots["cold"]
-	assert.Equal(s.T(), coldRaw, cold["assignee_session"], "the cold snapshot degrades to the raw assignee (never worse)")
-	assert.Equal(s.T(), coldRaw, cold["implementer_session"], "the cold snapshot degrades to the raw implementer (never worse)")
-	assert.Equal(s.T(), true, cold["assignee_session_deprecated"], "the cold snapshot flags the assignee (the SSE precedent's shape)")
-	assert.Equal(s.T(), true, cold["implementer_session_deprecated"], "the cold snapshot flags the implementer (Finding 1)")
+	assert.Nil(s.T(), cold["assignee_session"], "the cold snapshot omits the unregistered assignee (never the raw id)")
+	assert.Nil(s.T(), cold["implementer_session"], "the cold snapshot omits the unregistered implementer (never the raw id)")
+	assert.Nil(s.T(), cold["assignee_session_deprecated"], "no *_deprecated field on the wire")
+	assert.Nil(s.T(), cold["implementer_session_deprecated"], "no *_deprecated field on the wire")
+	for _, ev := range evs {
+		assert.NotContains(s.T(), string(ev.Payload), coldRaw, "no events-read payload carries the raw harness id")
+	}
 
 	// Storage immutability: the two REAL delete rows (and the pinned
 	// copies) still hold the canonical raw ids — append-only evidence is
@@ -369,9 +359,8 @@ func (s *BoardSuite) TestReads_TaskEventsPayloadSnapshots() {
 
 // TestReads_ActorSessionPhrase pins surface 2: board_events.actor's
 // session_id is translated at READ time (the stored audit row is
-// append-only, never rewritten) — phrase when the session is known, raw
-// + session_id_deprecated flag when cold (the #1821
-// markDeprecatedSessionID shape).
+// append-only, never rewritten) — phrase when the session is known,
+// session_id OMITTED when it is not (full session ids are retired).
 func (s *BoardSuite) TestReads_ActorSessionPhrase() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -410,26 +399,23 @@ func (s *BoardSuite) TestReads_ActorSessionPhrase() {
 	evs, err := s.svc.TaskEvents(ctx, t1.ID, "", 50)
 	require.NoError(s.T(), err)
 
-	var warmSeen, coldSeen bool
+	var warmSeen bool
 	for _, ev := range evs {
 		var actor struct {
-			SessionID           string `json:"session_id"`
-			SessionIDDeprecated string `json:"session_id_deprecated"`
+			SessionID string `json:"session_id"`
 		}
 		require.NoError(s.T(), json.Unmarshal(ev.Actor, &actor), "actor stays a JSON object")
+		assert.NotContains(s.T(), string(ev.Actor), "session_id_deprecated", "no deprecation flag on the wire")
 		switch actor.SessionID {
 		case "brave-osprey-lands":
 			warmSeen = true
-			assert.Empty(s.T(), actor.SessionIDDeprecated, "warm actor carries no deprecation flag")
 		case warmRaw:
 			s.T().Errorf("TaskEvents served the RAW harness id %q for a warm session (actor translation missing)", warmRaw)
 		case coldRaw:
-			coldSeen = true
-			assert.Equal(s.T(), "true", actor.SessionIDDeprecated, "cold actor carries session_id_deprecated (the #1821 degraded shape)")
+			s.T().Errorf("TaskEvents served the RAW harness id %q for an unregistered session (must be omitted)", coldRaw)
 		}
 	}
 	assert.True(s.T(), warmSeen, "the warm manager exit's actor carries the phrase")
-	assert.True(s.T(), coldSeen, "the cold manager exit's actor carries the flagged raw id")
 
 	// Storage immutability: the stored audit rows still hold the CANONICAL
 	// actor (append-only evidence is never rewritten).
@@ -472,7 +458,7 @@ func (s *BoardSuite) TestReads_ReplayEchoPhraseTranslation() {
 	assert.Equal(s.T(), created.ID, echo.ID, "the replay resolves the ORIGINAL task's row")
 	assert.Equal(s.T(), "amber-falcon-glides", echo.AssigneeSession,
 		"the replay echo translates the (now claimed+stamped) original row")
-	assert.Empty(s.T(), deprecatedFlag(s, echo), "warm row — no deprecation flag")
+	assert.NotContains(s.T(), jsonOf(s, echo), raw, "warm row — no deprecation flag")
 
 	// --- RearmTask replay: tail reload of the re-claimed row ---------
 	t2 := s.seedTask(e, "rearm replay pin", nil, true)
@@ -494,7 +480,7 @@ func (s *BoardSuite) TestReads_ReplayEchoPhraseTranslation() {
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "brave-osprey-lands", echo2.AssigneeSession,
 		"the rearm replay echo translates the re-claimed row's current state")
-	assert.Empty(s.T(), deprecatedFlag(s, echo2))
+	assert.NotContains(s.T(), jsonOf(s, echo2), raw)
 }
 
 // TestReads_TaskStartEchoPhrase pins the TaskStart echo's embedded task
@@ -522,10 +508,57 @@ func (s *BoardSuite) TestReads_TaskStartEchoPhrase() {
 	require.NotNil(s.T(), c.Task, "the grant embeds the task row")
 	assert.Equal(s.T(), "quiet-harbor-drifts", c.Task.AssigneeSession,
 		"the TaskStart echo's task copy carries the phrase")
-	assert.Empty(s.T(), deprecatedFlag(s, c.Task))
+	assert.NotContains(s.T(), jsonOf(s, c.Task), spawnID)
 
 	// Storage stays canonical.
 	stored := s.rawTask(t1.ID)
 	require.NotNil(s.T(), stored.Assignee)
 	assert.Equal(s.T(), spawnID, *stored.Assignee, "the stored stamp stays canonical")
+}
+
+// observeRegistrar is the registry stand-in for the read edges' Observe
+// leg: it "registers" (answers the phrase for) the sessions in known,
+// and records every observed id.
+type observeRegistrar struct {
+	known    map[string]string
+	observed []string
+}
+
+func (r *observeRegistrar) Adopt(context.Context, string, string) string { return "" }
+
+func (r *observeRegistrar) Observe(_ context.Context, _, sessionID string) string {
+	r.observed = append(r.observed, sessionID)
+	return r.known[sessionID]
+}
+
+// TestReads_UnknownSessionObservedThroughRegistry — full session ids are
+// retired (owner decision 2026-12-31): a read whose session the index
+// lookup misses asks the session registry (Observe — the single writer's
+// update-only read, which queues an unknown id for the adopter) and
+// renders the phrase it answers; a session the registry cannot name is
+// omitted. No raw harness id, no *_deprecated field, either way.
+func (s *BoardSuite) TestReads_UnknownSessionObservedThroughRegistry() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "observe pin", nil, true)
+	s.seedPhraseRowCleanup(ws)
+	_, raw := s.claimWithAssignee(ws)
+
+	reg := &observeRegistrar{known: map[string]string{}}
+	svc := board.NewService(s.pool, s.cfg, board.WithSessionIndexRegistrar(reg))
+
+	got, err := svc.GetTask(ctx, t1.ID, "")
+	require.NoError(s.T(), err)
+	assert.Empty(s.T(), got.AssigneeSession, "the registry cannot name it: omitted")
+	assert.Contains(s.T(), reg.observed, raw, "the miss is observed through the registry (queued for adoption)")
+	assert.NotContains(s.T(), jsonOf(s, got), raw)
+
+	reg.known[raw] = "quiet-harbor-drifts"
+	got, err = svc.GetTask(ctx, t1.ID, "")
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), "quiet-harbor-drifts", got.AssigneeSession, "the registry's phrase renders")
+	assert.NotContains(s.T(), jsonOf(s, got), raw)
+	assert.NotContains(s.T(), jsonOf(s, got), "_session_deprecated")
 }

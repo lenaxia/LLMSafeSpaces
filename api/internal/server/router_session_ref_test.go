@@ -83,34 +83,75 @@ func doJSON(t *testing.T, router *gin.Engine, method, path string) *httptest.Res
 	return rec
 }
 
-// Full legacy IDs address byte-identically: the resolver NEVER
-// rewrites, never DB-gates, never even consults the index for a
-// ses_-form ref (backward compat is absolute).
-func TestSessionRef_LegacyIDByteIdentical(t *testing.T) {
-	router, ws, db := newRouterFixtureWithDB(t)
+// Full session ids and #1745 hash short ids are RETIRED inputs (owner
+// decision 2026-12-31): every session-ref route answers the typed 400
+// session_id_format_retired — never resolved, never passed through, no
+// DB lookup, and no Deprecation/Sunset window headers (the window is
+// over). The retired value is never echoed.
+func TestSessionRef_RetiredFormsAnswerTyped400(t *testing.T) {
+	cases := []struct {
+		name, ref string
+	}{
+		{"opencode_full_id", refLiveID},
+		{"opencode_truncated_full_id", refTruncID},
+		{"pi_dashless_uuid", "0123456789abcdef0123456789ABCDEF"},
+		{"hash_short_id", "oc-ab12cd34"},
+	}
+	routes := []struct {
+		method, suffix, body string
+	}{
+		// The PUT routes this fixture (no proxy handler) registers; the
+		// proxied GET/POST routes are pinned by
+		// TestRouterSessionIDLeak_RetiredInputsTyped400OnProxyRoutes.
+		{http.MethodPut, "/seen", ""},
+		{http.MethodPut, "/title", `{"title":"x"}`},
+		{http.MethodPut, "/archived", `{"archived":true}`},
+	}
+	for _, tc := range cases {
+		for _, rt := range routes {
+			t.Run(tc.name+"_"+rt.method+rt.suffix, func(t *testing.T) {
+				router, ws, db := newRouterFixtureWithDB(t)
+				req := httptest.NewRequest(rt.method, "/api/v1/workspaces/ws-1/sessions/"+tc.ref+rt.suffix, strings.NewReader(rt.body))
+				req.Header.Set("Authorization", "Bearer test")
+				if rt.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
 
-	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", refLiveID).Return(nil).Once()
+				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				var body struct {
+					Error string `json:"error"`
+					Code  string `json:"code"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				assert.Equal(t, "session_id_format_retired", body.Code)
+				assert.Contains(t, body.Error, "phrase", "the refusal names the phrase as the way forward")
+				assert.NotContains(t, rec.Body.String(), tc.ref, "the retired value is never echoed")
+				assert.Empty(t, rec.Header().Get("Deprecation"), "the deprecation window is over — no notice header")
+				assert.Empty(t, rec.Header().Get("Sunset"), "the deprecation window is over — no Sunset header")
+				assert.Empty(t, rec.Header().Get("X-Session-Ref-Resolved"))
 
-	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+refLiveID+"/seen")
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-
-	ws.AssertExpectations(t)
-	db.AssertNotCalled(t, "FindSessionByShortID", mock.Anything, mock.Anything, mock.Anything)
-	db.AssertNotCalled(t, "FindSessionsByAlias", mock.Anything, mock.Anything, mock.Anything)
+				db.AssertNotCalled(t, "FindSessionByShortID", mock.Anything, mock.Anything, mock.Anything)
+				db.AssertNotCalled(t, "FindSessionsByAlias", mock.Anything, mock.Anything, mock.Anything)
+				ws.AssertNotCalled(t, "MarkSessionSeen", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				ws.AssertNotCalled(t, "SetSessionArchived", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			})
+		}
+	}
 }
 
-// The #1663 class: a one-char-truncated id must NOT silently resolve
-// to a wrong session — it passes through byte-identical (nothing
-// "repaired" it anywhere) and the downstream surface arbitrates.
+// The #1663 class under the retirement: a one-char-truncated full id
+// can never silently resolve to a wrong session — it is refused (400)
+// exactly like the full id it was copied from.
 func TestSessionRef_TruncatedIDNeverResolved(t *testing.T) {
 	router, ws, db := newRouterFixtureWithDB(t)
 
-	// The truncated id arrives at the service EXACTLY as typed.
-	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", refTruncID).Return(nil).Once()
-
 	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+refTruncID+"/seen")
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "session_id_format_retired")
 
+	ws.AssertNotCalled(t, "MarkSessionSeen", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	db.AssertNotCalled(t, "FindSessionByShortID", mock.Anything, mock.Anything, mock.Anything)
 	db.AssertNotCalled(t, "FindSessionsByAlias", mock.Anything, mock.Anything, mock.Anything)
 }
@@ -342,22 +383,19 @@ func TestArchivedRoute_AliasMissCarriesSuggestions(t *testing.T) {
 // pin (#1773): an id-form ref that passes through the middleware and
 // hits SetSessionArchived's update-only NotFound answers the
 // structured 404 WITH suggestions — never the bare respondWithError
-// body. A regression in this branch (dropping the
-// suggestions key, or passing the wrong workspace to SuggestionsFor)
-// previously passed the entire suite.
+// body. Post-retirement the only id form that passes through is a
+// phrase the index does not know.
 func TestArchivedRoute_Unindexed404CarriesSuggestions(t *testing.T) {
 	router, ws, db := newRouterFixtureWithDB(t)
 
-	// Legacy-form (ses_ prefix): the middleware passes through with no
-	// alias lookup — the service's update-only NotFound is the verdict.
-	ghost := "ses_gho00000000000000000A"
+	// A phrase that misses the index: the middleware passes it through
+	// byte-identical and the service's update-only NotFound is the verdict.
+	ghost := "amber-falcon-glided"
+	db.On("FindSessionByShortID", mock.Anything, "ws-1", ghost).Return("", nil).Once()
 	ws.On("SetSessionArchived", mock.Anything, "test-user", "ws-1", ghost, true).
 		Return(apierrors.NewNotFoundError("session", ghost, nil)).Once()
 	// SuggestionsFor ranks the workspace's live rows: a one-edit
-	// neighbor must be offered. Post-#1756 row shape (finding 8):
-	// the id-leg ranks against InternalID — a phrase-keyed rank
-	// never fires for a ses_-shaped input and the payload goes
-	// silent.
+	// neighbor phrase must be offered.
 	db.On("ListSessionIndex", mock.Anything, "ws-1").Return([]types.SessionListItem{
 		{ID: "amber-falcon-glides", InternalID: "ses_gho00000000000000000B", ShortID: "amber-falcon-glides", Title: "Ghost Neighbor"},
 	}, nil).Once()
@@ -372,9 +410,7 @@ func TestArchivedRoute_Unindexed404CarriesSuggestions(t *testing.T) {
 
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"suggestions"`, "the unindexed-session 404 must carry the did-you-mean payload")
-	// #1756 §1: the payload's re-copy affordance is the PHRASE; the
-	// harness id appears only inside the service's error TEXT (an
-	// input echo, not an identifier field) — and the CANDIDATE's
+	// The payload's re-copy affordance is the PHRASE; the CANDIDATE's
 	// harness id never leaks into the payload.
 	assert.Contains(t, rec.Body.String(), "amber-falcon-glides", "the neighbor's PHRASE is the re-copy affordance")
 	assert.NotContains(t, rec.Body.String(), "ses_gho00000000000000000B",
@@ -382,64 +418,13 @@ func TestArchivedRoute_Unindexed404CarriesSuggestions(t *testing.T) {
 	ws.AssertExpectations(t)
 }
 
-// #1756 §2 (post-union review finding 1): a ses_ full-id input is the
-// PRIMARY deprecated form — the response must carry the notice:
-// Deprecation: true plus an RFC 8594 HTTP-date Sunset (free text is
-// not a valid Sunset). The pre-remediation tree flagged DeprecatedInput
-// only on a RESOLVING hash id; this pin holds the passthrough flag.
-func TestSessionRef_LegacyInputCarriesDeprecationNotice(t *testing.T) {
-	router, ws, _ := newRouterFixtureWithDB(t)
-
-	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", refLiveID).Return(nil).Once()
-
-	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+refLiveID+"/seen")
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	assert.Equal(t, "true", rec.Header().Get("Deprecation"),
-		"a ses_ full-id input must attach the one-release notice")
-	sunset := rec.Header().Get("Sunset")
-	assert.NotEmpty(t, sunset, "Sunset header must be present on deprecated input")
-	if _, err := http.ParseTime(sunset); err != nil {
-		t.Fatalf("Sunset must be an RFC 8594 HTTP-date, got %q: %v", sunset, err)
-	}
-}
-
-// #1756 §2 (post-union review finding 3): the #1745 hash form is a
-// deprecated input EVEN ON THE MISS PATH — an oc-… ref that fails to
-// resolve must still passthrough with the notice attached (the flag
-// lives on the resolution, not the happy path).
-func TestSessionRef_HashMissPassthroughCarriesDeprecationNotice(t *testing.T) {
-	router, ws, db := newRouterFixtureWithDB(t)
-
-	missHash := "oc-deadbeef"
-	// The hash misses the index: passthrough byte-identical.
-	db.On("FindSessionByShortID", mock.Anything, "ws-1", missHash).Return("", nil).Once()
-	// The adapter then arbitrates the unknown id: not found.
-	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", missHash).
-		Return(apierrors.NewNotFoundError("session", missHash, nil)).Once()
-
-	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+missHash+"/seen")
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Equal(t, "true", rec.Header().Get("Deprecation"),
-		"an oc- hash input is deprecated input even when it misses")
-	sunset := rec.Header().Get("Sunset")
-	assert.NotEmpty(t, sunset, "Sunset header must be present on deprecated input")
-	if _, err := http.ParseTime(sunset); err != nil {
-		t.Fatalf("Sunset must be an RFC 8594 HTTP-date, got %q: %v", sunset, err)
-	}
-}
-
-// #1816: a RESOLVED ref (a phrase or alias REWRITE — never the
-// byte-identical deprecated-id passthrough, which resolves nothing)
-// tells the caller which canonical id it mapped to via
-// X-Session-Ref-Resolved. The platform MCP client consumes it as one
-// key of its dual-space contract-stream match — post-#1824 frames are
-// phrase-keyed on refreshed pods (harness additive) and harness-keyed
-// on heal-window/legacy pods — so a single-space filter would burn the
-// wait timeout on one regime or the other. Correlation for a caller
-// that just addressed the session under authz — not a new
-// default-output surface (#1756 §1 governs session-bearing payload
-// bodies; this rides the same response the caller already receives).
-func TestSessionRef_ResolvedRefCarriesCanonicalHeader(t *testing.T) {
+// #1816 resolved-ref bridge, phrase-only: a RESOLVED ref (a phrase or
+// alias REWRITE) tells the caller which session it mapped to via
+// X-Session-Ref-Resolved — carrying the session's PHRASE, never the
+// harness id (full session ids are retired from every surface). The
+// route param is still rewritten to the internal harness key, so the
+// service sees the canonical id.
+func TestSessionRef_ResolvedRefCarriesPhraseHeader(t *testing.T) {
 	router, ws, db := newRouterFixtureWithDB(t)
 
 	t.Run("phrase", func(t *testing.T) {
@@ -448,8 +433,15 @@ func TestSessionRef_ResolvedRefCarriesCanonicalHeader(t *testing.T) {
 
 		rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+refShortUp+"/seen")
 		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-		assert.Equal(t, refLiveID, rec.Header().Get("X-Session-Ref-Resolved"),
-			"a phrase-addressed rewrite must surface the canonical id")
+		assert.Equal(t, refShortID, rec.Header().Get("X-Session-Ref-Resolved"),
+			"a phrase-addressed rewrite surfaces the (normalized) phrase")
+		assert.Empty(t, rec.Header().Get("Deprecation"))
+		assert.Empty(t, rec.Header().Get("Sunset"))
+		for _, vals := range rec.Header() {
+			for _, v := range vals {
+				assert.NotContains(t, v, refLiveID, "no response header carries the harness id")
+			}
+		}
 	})
 
 	t.Run("alias", func(t *testing.T) {
@@ -460,20 +452,22 @@ func TestSessionRef_ResolvedRefCarriesCanonicalHeader(t *testing.T) {
 
 		rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/resolve-me/seen")
 		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-		assert.Equal(t, refLiveID, rec.Header().Get("X-Session-Ref-Resolved"),
-			"an alias-addressed rewrite must surface the canonical id")
+		assert.Equal(t, refShortID, rec.Header().Get("X-Session-Ref-Resolved"),
+			"an alias-addressed rewrite surfaces the session's phrase")
 	})
+	ws.AssertExpectations(t)
 }
 
-// #1816: a byte-identical passthrough (the caller already used the
-// canonical id) sets no header — the bridge only reports a RESOLUTION.
+// #1816: a phrase that misses the index passes through byte-identical
+// and sets no header — the bridge only reports a RESOLUTION.
 func TestSessionRef_UnresolvedPassthroughCarriesNoHeader(t *testing.T) {
-	router, ws, _ := newRouterFixtureWithDB(t)
+	router, ws, db := newRouterFixtureWithDB(t)
 
-	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", refLiveID).Return(nil).Once()
+	db.On("FindSessionByShortID", mock.Anything, "ws-1", "quiet-river-bends").Return("", nil).Once()
+	ws.On("MarkSessionSeen", mock.Anything, "test-user", "ws-1", "quiet-river-bends").Return(nil).Once()
 
-	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/"+refLiveID+"/seen")
+	rec := doJSON(t, router, http.MethodPut, "/api/v1/workspaces/ws-1/sessions/quiet-river-bends/seen")
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	assert.Empty(t, rec.Header().Get("X-Session-Ref-Resolved"),
-		"a canonical-id input resolves nothing; no header")
+		"an unresolved passthrough resolves nothing; no header")
 }

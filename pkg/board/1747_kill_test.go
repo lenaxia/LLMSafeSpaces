@@ -462,7 +462,7 @@ func (s *BoardSuite) TestKill_1747_DeleteTaskAbortsInFlight() {
 
 	c := s.claimOrFail(ws)
 	s.Equal(t1.ID, c.TaskID)
-	assignee := s.reloadTask(t1.ID).AssigneeSession
+	assignee := s.rawAssignee(t1.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The fire-time probe (r8): query the DB INSIDE the abort call —

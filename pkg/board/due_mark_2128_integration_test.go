@@ -82,7 +82,7 @@ func (s *BoardSuite) pin2128Recon(lives board.AssigneeLivenessSource, nudger boa
 // sweep's observation still carries the parking turn's trailing
 // frames. Returns the assignee for observation scripting.
 func (s *BoardSuite) parkDueMark(c *board.Claim) string {
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	s.Require().NotEmpty(assignee, "the harness spawner stamps the assignee")
 	s.armLiveLease(c.TaskID)
 	marked, err := s.svc.ConsumeTurnEnd(context.Background(), board.TurnEndDueMark{

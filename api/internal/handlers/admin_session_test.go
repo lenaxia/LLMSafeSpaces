@@ -82,7 +82,9 @@ func TestAdminSession_ForceAbort_StuckSession_ClearedAnd200(t *testing.T) {
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, true, body["aborted"])
-	assert.Equal(t, "sess-stuck", body["sessionId"])
+	_, has := body["sessionId"]
+	assert.False(t, has, "no phrase registered: the sessionId echo is omitted (a harness id never leaves)")
+	assert.NotContains(t, w.Body.String(), "sess-stuck")
 	assert.Equal(t, "ws-1", body["workspaceId"])
 
 	assert.False(t, proxy.HasActiveWorkspaceForTest("ws-1"), "stuck session must be removed from activeSess")
@@ -99,8 +101,37 @@ func TestAdminSession_ForceAbort_NotActive_Returns404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	assert.Equal(t, "sess-not-stuck", body["sessionId"])
+	_, has := body["sessionId"]
+	assert.False(t, has, "no phrase registered: the sessionId echo is omitted (a harness id never leaves)")
+	assert.NotContains(t, w.Body.String(), "sess-not-stuck")
 	assert.Equal(t, "ws-1", body["workspaceId"])
+}
+
+// A registered session's force-abort echoes its PHRASE, never the
+// harness id (owner decision 2026-12-31).
+func TestAdminSession_ForceAbort_EchoesPhraseOnly(t *testing.T) {
+	proxy := newProxyForAdminTest(t)
+	idx := newShortIDSeamIndex()
+	idx.minted["sess-stuck"] = "fox-amber"
+	idx.minted["sess-idle"] = "owl-azure"
+	proxy.sessionIndex = idx
+	h := newAdminSessionHandlerForTest(t, proxy, nil)
+	r := setupAdminSessionRouter(t, h, "admin")
+
+	proxy.SetActiveSessionsForTest("ws-1", []string{"sess-stuck"})
+	w := doAdminForceAbort(r, "ws-1", "sess-stuck")
+	require.Equal(t, http.StatusOK, w.Code)
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "fox-amber", body["sessionId"])
+	assert.NotContains(t, w.Body.String(), "sess-stuck")
+
+	w = doAdminForceAbort(r, "ws-1", "sess-idle")
+	require.Equal(t, http.StatusNotFound, w.Code)
+	body = nil
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "owl-azure", body["sessionId"])
+	assert.NotContains(t, w.Body.String(), "sess-idle")
 }
 
 func TestAdminSession_ForceAbort_InvalidSessionID_Returns400(t *testing.T) {

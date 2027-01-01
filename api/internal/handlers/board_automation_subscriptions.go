@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
 // SetBoardSubscriptions installs the registry store + the subscriber
@@ -106,8 +107,8 @@ func (h *PodAutomationHandler) BoardSubscribe(c *gin.Context) {
 		renderBoardError(c, rerr)
 		return
 	}
-	phrases, degraded := h.boardSubProber.RenderSubscriberPhrases(c.Request.Context(), workspaceID, []string{subscriber})
-	h.renderPodSubscription(c, board.SubscriptionView{SubscriptionRow: *row, ShortID: info.ShortID}, phrases[subscriber], containsString(degraded, subscriber), sessionID)
+	phrases, _ := h.boardSubProber.RenderSubscriberPhrases(c.Request.Context(), workspaceID, []string{subscriber})
+	h.renderPodSubscription(c, board.SubscriptionView{SubscriptionRow: *row, ShortID: info.ShortID}, phrases[subscriber], sessionID)
 }
 
 // BoardListSubscriptions is the GET twin: that session's outbound
@@ -220,11 +221,18 @@ func (h *PodAutomationHandler) BoardUnsubscribeByID(c *gin.Context) {
 // caller was unattributed, the manager seam's never-a-refusal
 // posture; the SUBSCRIBER is the resolved session, which the seam
 // DID refuse to guess).
-func (h *PodAutomationHandler) renderPodSubscription(c *gin.Context, row board.SubscriptionView, subscriberPhrase string, degraded bool, attribSessionID string) {
-	body := boardSubscriptionViewJSON(row, subscriberPhrase, degraded)
+func (h *PodAutomationHandler) renderPodSubscription(c *gin.Context, row board.SubscriptionView, subscriberPhrase string, attribSessionID string) {
+	body := boardSubscriptionViewJSON(row, subscriberPhrase)
 	body["status"] = "subscribed"
-	if strings.TrimSpace(attribSessionID) != "" {
-		body["attributed_session"] = attribSessionID
+	// The attribution is the wire's (raw) caller identity: it renders
+	// only as a phrase — the subscriber's own when they are the same
+	// session — never as a raw harness id.
+	switch attrib := strings.TrimSpace(attribSessionID); {
+	case attrib == "":
+	case shortid.IsShortIDForm(attrib):
+		body["attributed_session"] = shortid.Normalize(attrib)
+	case attrib == row.Subscriber && strings.TrimSpace(subscriberPhrase) != "":
+		body["attributed_session"] = strings.TrimSpace(subscriberPhrase)
 	}
 	c.JSON(http.StatusOK, body)
 }

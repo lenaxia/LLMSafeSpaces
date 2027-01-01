@@ -606,6 +606,11 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 	// one-release deprecation window).
 	idGroup.Use(workspaceRefMiddleware(services))
 	idGroup.Use(middleware.WorkspaceAccessMiddleware(services.GetWorkspace()))
+	// Full session ids are retired from every output (owner decision
+	// 2026-12-31): every JSON response under /workspaces/:id renders
+	// session ids as phrases (or omits them). A nil proxy handler
+	// observes nothing — harness ids are then omitted, never emitted.
+	idGroup.Use(middleware.SessionIDScrub(sessionPhraseObserver(proxyHandler)))
 
 	// sessionRefMiddleware is design 0066's edge resolution layer,
 	// backed by the database service (nil when absent — disabled).
@@ -634,7 +639,13 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 			activeSet := proxyHandler.GetAuthoritativeActiveSessions(c.Request.Context(), workspaceID)
 			active := make([]string, 0, len(activeSet))
 			for id := range activeSet {
-				active = append(active, id)
+				// Phrase-only output (full session ids are retired): the
+				// edge scrub cannot recognize a bare-string array as
+				// session ids, so the list renders phrases here; a
+				// session with no phrase yet is omitted.
+				if phrase := proxyHandler.Observe(c.Request.Context(), workspaceID, id); phrase != "" {
+					active = append(active, phrase)
+				}
 			}
 			c.JSON(http.StatusOK, types.ActiveSessionsResponse{
 				Active:    active,
@@ -863,7 +874,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 
 	// Epic 53: MCP server routes (all three scopes).
 	registerMCPRoutes(router, services, cfg)
-	registerWorkflowRoutes(router, services, cfg)
+	registerWorkflowRoutes(router, services, cfg, proxyHandler)
 
 	// AuthMiddleware + AdminGuard so only users.role='admin' can call them.
 	// US-43.18: the same group also hosts the dashboard list endpoints
@@ -1697,9 +1708,19 @@ func workspaceRefMiddleware(services interfaces.Services) gin.HandlerFunc {
 	return middleware.WorkspaceRefResolution(nil)
 }
 
+// sessionPhraseObserver adapts the proxy handler (nil-safe) to the
+// phrase-only scrub's resolver seam.
+func sessionPhraseObserver(proxyHandler *handlers.ProxyHandler) middleware.SessionPhraseObserver {
+	if proxyHandler == nil {
+		return nil
+	}
+	return proxyHandler
+}
+
 // sessionRefMiddleware builds design 0066's edge resolution layer
-// from the services bundle — nil resolver (disabled) when no database
-// is wired, so every ref passes through byte-identical.
+// from the services bundle — nil resolver when no database is wired:
+// phrases and aliases then pass through byte-identical, while the
+// retired full/hashed forms are still refused (syntactic check).
 func sessionRefMiddleware(services interfaces.Services) gin.HandlerFunc {
 	if db := services.GetDatabase(); db != nil {
 		return middleware.SessionRefResolution(db)
@@ -2606,11 +2627,15 @@ func registerWorkspaceWorkflowRoutes(idGroup *gin.RouterGroup, cfg RouterConfig)
 	idGroup.GET("/session-origins", cfg.UserWorkflowsHandler.ListSessionOrigins)
 }
 
-func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig) {
+func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig, proxyHandler *handlers.ProxyHandler) {
+	// Run and fire records carry captured agent outputs: their JSON is
+	// phrase-only per record workspace (full session ids are retired).
+	recordScrub := middleware.SessionIDScrubByRecord(sessionPhraseObserver(proxyHandler))
 	// User-scope workflow routes.
 	if cfg.UserWorkflowsHandler != nil {
 		g := router.Group("/api/v1/me/workflows")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.GET("", cfg.UserWorkflowsHandler.UserList)
 		g.POST("", cfg.UserWorkflowsHandler.UserCreate)
 		g.GET("/:id", cfg.UserWorkflowsHandler.UserGet)
@@ -2624,6 +2649,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	if cfg.OrgWorkflowsHandler != nil && cfg.OrgsHandler != nil {
 		g := router.Group("/api/v1/orgs/:id/workflows")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.Use(middleware.OrgAdminGuard(cfg.OrgsHandler))
 		g.GET("", cfg.OrgWorkflowsHandler.OrgList)
 		g.POST("", cfg.OrgWorkflowsHandler.OrgCreate)
@@ -2638,6 +2664,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	if cfg.UserTriggersHandler != nil {
 		g := router.Group("/api/v1/me/triggers")
 		g.Use(services.GetAuth().AuthMiddleware())
+		g.Use(recordScrub)
 		g.GET("", cfg.UserTriggersHandler.UserList)
 		g.POST("", cfg.UserTriggersHandler.UserCreate)
 		g.GET("/:id", cfg.UserTriggersHandler.UserGet)

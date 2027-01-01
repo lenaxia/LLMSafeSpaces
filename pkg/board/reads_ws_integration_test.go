@@ -64,7 +64,7 @@ func (s *BoardSuite) TestReadsWS_1837_BoardHealthInWorkspace() {
 		if l.ShortID == c.ShortID {
 			found = true
 			require.False(s.T(), l.LeaseExpiresAt.IsZero())
-			require.NotEmpty(s.T(), l.AssigneeSession)
+			require.NotContains(s.T(), l.AssigneeSession, "sess-", "an unregistered assignee is omitted, never raw")
 		}
 	}
 	require.True(s.T(), found)

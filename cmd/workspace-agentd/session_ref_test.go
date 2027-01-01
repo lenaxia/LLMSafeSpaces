@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,8 @@ import (
 func withShortIDStore(t *testing.T) *sessionShortIDStore {
 	t.Helper()
 	resetShortIDWarmForTest(t)
+	resetEmitRegisterForTest()
+	t.Cleanup(resetEmitRegisterForTest)
 	old := sessionShortIDsAtomic.Load().(*sessionShortIDStore)
 	s := newSessionShortIDStore(t.TempDir() + "/session-shortids.json")
 	sessionShortIDsAtomic.Store(s)
@@ -36,6 +39,16 @@ func withShortIDStore(t *testing.T) *sessionShortIDStore {
 	// the miss path has no lazy/Background fallback.
 	ensureShortIDWarmWorker(t.Context(), nil)
 	return s
+}
+
+// resetEmitRegisterForTest clears the emission-time registration
+// state (the per-id TTL and the global slow-platform suspension) so a
+// prior test's slow platform never suppresses the next test's attempt.
+func resetEmitRegisterForTest() {
+	emitRegisterMu.Lock()
+	emitRegisterLast = map[string]time.Time{}
+	emitRegisterMu.Unlock()
+	emitRegisterSuspendedUntil.Store(0)
 }
 
 // resetShortIDWarmForTest stops any prior worker and zeroes the warm
@@ -56,6 +69,9 @@ func resetShortIDWarmForTest(t *testing.T) {
 	shortIDPullMu.Lock()
 	shortIDLastPull = time.Time{}
 	shortIDPullMu.Unlock()
+	emitRegisterMu.Lock()
+	emitRegisterLast = map[string]time.Time{}
+	emitRegisterMu.Unlock()
 }
 
 // stopShortIDWarmForTest cancels the singleton worker and joins it.
@@ -166,21 +182,64 @@ func fakeRefAgent(t *testing.T, sessions ...map[string]any) {
 	}))
 }
 
-func TestResolveSessionRef_LegacyPassthroughZeroExtraRoundTrips(t *testing.T) {
-	withShortIDStore(t)
-	// No seam call may happen: a legacy id must resolve byte-identical
-	// with ZERO added round trips.
+// Full harness ids (opencode ses_…, pi's dashless UUID) and the #1745
+// hashed short ids are RETIRED inputs (owner decision 2026-12-31):
+// resolveSessionRef refuses them with the typed
+// session_id_format_retired error — with ZERO seam round trips, and
+// without echoing the value — even when the replica knows the session.
+func TestResolveSessionRef_RetiredFormsRefusedZeroRoundTrips(t *testing.T) {
+	s := withShortIDStore(t)
+	s.put("amber-falcon-glides", "ses_ed9183a46ffeRiNw2PddpL5dAA")
 	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("legacy-id resolution must not touch the seam: %s", r.URL.Path)
+		t.Errorf("retired-form refusal must not touch the seam: %s", r.URL.Path)
 	}))
-	got, err := resolveSessionRef(context.Background(), "pw", "ses_ed9183a46ffeRiNw2PddpL5dAA")
-	if err != nil || got != "ses_ed9183a46ffeRiNw2PddpL5dAA" {
-		t.Fatalf("legacy passthrough broken: %q,%v", got, err)
+	for _, ref := range []string{
+		"ses_ed9183a46ffeRiNw2PddpL5dAA",   // replica-known full id
+		"ses_ed9183a46ffeRiNw2PddpL5dA",    // the #1663 truncated id
+		"0f3c2a9be1d84c6f9a7b5e2d1c0a9b8e", // pi dashless UUID
+		"oc-ab12cd34",                      // #1745 hashed short id
+		"  ses_padded  ",
+	} {
+		got, err := resolveSessionRef(context.Background(), "pw", ref)
+		if err == nil {
+			t.Fatalf("retired form %q must refuse, resolved to %q", ref, got)
+		}
+		var typed *errSessionRef
+		if !errors.As(err, &typed) {
+			t.Fatalf("retired form %q: want the typed *errSessionRef, got %T", ref, err)
+		}
+		if !strings.HasPrefix(err.Error(), "session_id_format_retired: ") {
+			t.Fatalf("retired form %q: want the session_id_format_retired code, got %q", ref, err)
+		}
+		if strings.Contains(err.Error(), strings.TrimSpace(ref)) {
+			t.Fatalf("retired form %q must never be echoed: %q", ref, err)
+		}
 	}
-	// The #1663 truncated id passes through byte-identical too.
-	got, err = resolveSessionRef(context.Background(), "pw", "ses_ed9183a46ffeRiNw2PddpL5dA")
-	if err != nil || got != "ses_ed9183a46ffeRiNw2PddpL5dA" {
-		t.Fatalf("truncated id must pass through unchanged: %q,%v", got, err)
+	// The phrase still resolves.
+	got, err := resolveSessionRef(context.Background(), "pw", "amber-falcon-glides")
+	if err != nil || got != "ses_ed9183a46ffeRiNw2PddpL5dAA" {
+		t.Fatalf("phrase resolution broken: %q,%v", got, err)
+	}
+}
+
+// resolveInternalSessionRef is the INTERNAL-identity path (the injected
+// caller attestation): harness ids pass through byte-identical with zero
+// round trips; phrases still resolve.
+func TestResolveInternalSessionRef_HarnessIDsPassThrough(t *testing.T) {
+	s := withShortIDStore(t)
+	s.put("amber-falcon-glides", "ses_live")
+	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("internal passthrough must not touch the seam: %s", r.URL.Path)
+	}))
+	for _, ref := range []string{"ses_ed9183a46ffeRiNw2PddpL5dAA", "0f3c2a9be1d84c6f9a7b5e2d1c0a9b8e"} {
+		got, err := resolveInternalSessionRef(context.Background(), "pw", "  "+ref+" ")
+		if err != nil || got != ref {
+			t.Fatalf("internal harness id %q must pass through: %q,%v", ref, got, err)
+		}
+	}
+	got, err := resolveInternalSessionRef(context.Background(), "pw", "Amber-Falcon-Glides")
+	if err != nil || got != "ses_live" {
+		t.Fatalf("internal phrase resolution broken: %q,%v", got, err)
 	}
 }
 
@@ -664,8 +723,11 @@ func TestResolveSessionRef_AliasCollisionRefuses(t *testing.T) {
 		t.Fatal("ambiguous alias must refuse")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "ambiguous") || !strings.Contains(msg, "ses_new") || !strings.Contains(msg, "ses_old") {
+	if !strings.Contains(msg, "ambiguous") || !strings.Contains(msg, "Explore") || !strings.Contains(msg, "Architecture Q") {
 		t.Fatalf("ambiguity must name both candidates: %q", msg)
+	}
+	if strings.Contains(msg, "ses_new") || strings.Contains(msg, "ses_old") {
+		t.Fatalf("ambiguity must never name a raw harness id: %q", msg)
 	}
 }
 
@@ -788,20 +850,23 @@ func TestSessionList_EmitsPhraseAsTheID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// #1756 §1: the row's id IS the phrase; the harness id never
-	// emits for a mapped row; unmapped rows keep it with the marker.
+	// The row's id IS the phrase; the harness id never emits — an
+	// unmapped row (no phrase, no platform to register it) omits its id.
 	if !strings.Contains(out, `"id":"amber-falcon-glides"`) {
 		t.Fatalf("session_list row id must be the phrase: %s", out)
 	}
 	if strings.Contains(out, `"id":"ses_a"`) || strings.Contains(out, `"shortId"`) {
 		t.Fatalf("harness ids and the retired shortId field must not emit for mapped rows: %s", out)
 	}
-	if !strings.Contains(out, `"id":"ses_b"`) || !strings.Contains(out, `"id_deprecated":true`) {
-		t.Fatalf("unmapped row keeps the harness id with the deprecation marker: %s", out)
+	if strings.Contains(out, "ses_b") || strings.Contains(out, "id_deprecated") {
+		t.Fatalf("unmapped row must omit its id — no raw id, no deprecation marker: %s", out)
+	}
+	if !strings.Contains(out, `{"title":"Unknown"}`) {
+		t.Fatalf("the unmapped row itself still ships: %s", out)
 	}
 }
 
-func TestSessionList_EmptyReplicaPassesRawBytesThrough(t *testing.T) {
+func TestSessionList_EmptyReplicaOmitsRawIDs(t *testing.T) {
 	withShortIDStore(t)
 	raw := `[{"id":"ses_a","title":"Verbatim"}]`
 	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -811,8 +876,8 @@ func TestSessionList_EmptyReplicaPassesRawBytesThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != raw {
-		t.Fatalf("empty replica must pass raw bytes through unchanged:\n got %s\nwant %s", out, raw)
+	if want := `[{"title":"Verbatim"}]`; out != want {
+		t.Fatalf("empty replica must omit the raw id (never pass it through):\n got %s\nwant %s", out, want)
 	}
 }
 
@@ -852,20 +917,24 @@ func TestSendMessage_AcceptsShortIDAndAlias(t *testing.T) {
 }
 
 func TestSessionMetadata_AcceptsSlugAlias(t *testing.T) {
-	withShortIDStore(t)
+	store := withShortIDStore(t)
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
 	id := f.newSession("Board lane")
 	f.mu.Lock()
 	f.slugs[id] = "quiet-tiger"
 	f.mu.Unlock()
+	putPhrases(t, store, id)
 
 	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "quiet-tiger", "", false, true)
 	if err != nil {
 		t.Fatalf("session_metadata must accept a slug alias: %v", err)
 	}
-	if !strings.Contains(out, id) {
-		t.Fatalf("metadata must describe the resolved session: %s", out)
+	if !strings.Contains(out, `"session_id":"`+testPhrase(id)+`"`) {
+		t.Fatalf("metadata must describe the resolved session by its phrase: %s", out)
+	}
+	if strings.Contains(out, id) {
+		t.Fatalf("metadata must never carry the harness id: %s", out)
 	}
 }
 

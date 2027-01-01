@@ -77,13 +77,9 @@ describe("StoryCard — session ref click-through (2026-10-29 owner ruling)", ()
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it("navigates through the #1922 cold window too (the raw harness id is a resolvable route segment)", () => {
-    renderCard({
-      workspaceId: "ws-1",
-      task: { ...TASK, assignee_session: "ses_ed9183a46ffeRiNw2PddpL5dAA", assignee_session_deprecated: true },
-    });
-    fireEvent.click(screen.getByTestId("assignee-link-tsk-bbbb0002"));
-    expect(screen.getByTestId("chat-route-probe").textContent).toBe("ws-1/ses_ed9183a46ffeRiNw2PddpL5dAA");
+  it("renders no assignee link while the session is unregistered (full ids are never emitted)", () => {
+    renderCard({ workspaceId: "ws-1", task: { ...TASK, assignee_session: undefined } });
+    expect(screen.queryByTestId("assignee-link-tsk-bbbb0002")).toBeNull();
   });
 });
 

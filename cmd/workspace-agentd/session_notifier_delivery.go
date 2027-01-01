@@ -202,9 +202,9 @@ func (d *seamSettleDeliverer) DeliverSettle(ctx context.Context, notice settleNo
 		return errors.New("session notifier: seam client unwired")
 	}
 	if !d.limiter.allow(notice.Subscriber) {
-		return fmt.Errorf("%w: subscriber %s (60/hour default)", errNotifyRateLimited, emitID(notice.Subscriber))
+		return fmt.Errorf("%w: subscriber %s (60/hour default)", errNotifyRateLimited, emitID(ctx, notice.Subscriber))
 	}
-	body, err := composeSettleNotification(emitID(notice.Broadcaster), notice.Title, notice.Event)
+	body, err := composeSettleNotification(emitID(ctx, notice.Broadcaster), notice.Title, notice.Event)
 	if err != nil {
 		return fmt.Errorf("compose: %w", err)
 	}

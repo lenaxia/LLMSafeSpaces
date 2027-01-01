@@ -229,10 +229,10 @@ func TestPresenceFlight_UnknownRowNeverAnswersIdle(t *testing.T) {
 	assert.Equal(t, board.PresenceStateUnknown, row.Status, "the honest vocabulary rides the row")
 }
 
-// FP4 (the degrade shape): a row the phrase join cannot resolve rides
-// the harness key, flagged deprecated — NO Register, NO mint (the
-// #1817 piece-3 no-mint ruling at the read surface).
-func TestPresenceFlight_UnresolvedPhraseDegradesNeverMints(t *testing.T) {
+// FP4 (the retired-id shape): a row the phrase join cannot resolve is
+// OMITTED (full session ids never reach the wire) — NO Register, NO
+// mint (the #1817 piece-3 no-mint ruling at the read surface).
+func TestPresenceFlight_UnresolvedPhraseOmittedNeverMints(t *testing.T) {
 	h, src, sub := newPresenceFlightHarness(t)
 	idx := newShortIDSeamIndex()
 	h.sessionIndex = idx
@@ -247,10 +247,10 @@ func TestPresenceFlight_UnresolvedPhraseDegradesNeverMints(t *testing.T) {
 
 	evts := flightFrames(t, h, sub)
 	rows := flightSnapshotRows(t, evts)
-	row := flightRowBySession(rows, "h-noidx")
-	require.NotNil(t, row)
-	assert.True(t, row.DerivedBusy)
-	assert.True(t, row.SessionIDDeprecated, "the degrade is flagged")
+	assert.Nil(t, flightRowBySession(rows, "h-noidx"), "an unresolved row is omitted — the raw harness id never rides the wire")
+	for _, r := range rows {
+		assert.NotEqual(t, "h-noidx", r.InternalSessionID)
+	}
 	assert.Empty(t, idx.registerCalls(), "the presence flight never Registers (mints) index rows")
 }
 

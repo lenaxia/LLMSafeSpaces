@@ -113,7 +113,7 @@ func (s *BoardSuite) TestBusyBadge_ClaimedBusySpinsClaimedQuietQuiets() {
 	claim, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
 	s.Require().NotNil(claim.Task)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee, "the claim stamps the assignee (S1)")
 	s.armLease(task.ID)
 
@@ -150,9 +150,9 @@ func (s *BoardSuite) TestBusyBadge_TTL_PastLeaseWithoutRenewalIsNotBusy() {
 		s.Require().NoError(err)
 	}
 	// Three claims minted FIFO (creation order): reload all assignees.
-	liveA := s.reloadTask(live.ID).AssigneeSession
-	lapsedA := s.reloadTask(lapsed.ID).AssigneeSession
-	leaselessA := s.reloadTask(leaseless.ID).AssigneeSession
+	liveA := s.rawAssignee(live.ID)
+	lapsedA := s.rawAssignee(lapsed.ID)
+	leaselessA := s.rawAssignee(leaseless.ID)
 	s.Require().NotEmpty(liveA)
 	s.Require().NotEmpty(lapsedA)
 	s.Require().NotEmpty(leaselessA)
@@ -215,7 +215,7 @@ func (s *BoardSuite) TestBusyBadge_RenewalBudgetChain() {
 	svc := s.busySvc(src)
 	_, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	// The pathological pair, agreeing: the sweep's liveness says
@@ -266,7 +266,7 @@ func (s *BoardSuite) TestBusyBadge_RenewalBudgetChain() {
 	other := s.seedTask(e, "stuck-busy-past-lease", nil, false)
 	_, err = svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	s.Require().NoError(err)
-	otherAssignee := s.reloadTask(other.ID).AssigneeSession
+	otherAssignee := s.rawAssignee(other.ID)
 	s.Require().NotEmpty(otherAssignee)
 	src.set(otherAssignee, true)
 	s.expireLease(other.ID)

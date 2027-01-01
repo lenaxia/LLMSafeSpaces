@@ -58,17 +58,18 @@ func envelopeTextBlocks(t *testing.T, result map[string]any) []string {
 	return out
 }
 
-// TestMCPEnvelope_DeprecatedSessionRefCarriesNotice: a full-harness-id
-// session_id input to ANY session tool attaches the #1756 §2 deprecation
-// notice as a SECOND content block on the tools/call result — the
-// envelope-level carrier covers array-shaped outputs (session_read)
-// and object-shaped tools uniformly (#1816: notice parity with the
-// REST Deprecation/Sunset headers).
-func TestMCPEnvelope_DeprecatedSessionRefCarriesNotice(t *testing.T) {
+// TestMCPEnvelope_RetiredSessionRefRefused: a full-harness-id
+// session_id input to ANY session tool is REFUSED (owner decision
+// 2026-12-31: the #1756 one-release window is over) with the typed
+// session_id_format_retired error as the only content block — the
+// envelope check covers array-shaped (session_read) and object-shaped
+// tools uniformly, and nothing reaches the harness.
+func TestMCPEnvelope_RetiredSessionRefRefused(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("readme")
 	s2 := f.newSession("meta")
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, s1, s2)
 
 	for _, tc := range []struct {
 		tool string
@@ -80,15 +81,20 @@ func TestMCPEnvelope_DeprecatedSessionRefCarriesNotice(t *testing.T) {
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			result := callMCPEnvelope(t, mcpTestPassword, tc.tool, tc.args)
+			isErr, _ := result["isError"].(bool)
+			require.True(t, isErr, "a retired-form session ref refuses")
 			blocks := envelopeTextBlocks(t, result)
-			require.NotEmpty(t, blocks)
-			assert.NotContains(t, blocks[0], "Error:", "the call itself must succeed: %s", blocks[0])
-			require.Len(t, blocks, 2,
-				"a deprecated-form session ref must carry the §2 notice as a second content block")
-			assert.Contains(t, blocks[1], "DEPRECATED")
-			assert.Contains(t, blocks[1], "phrase", "the notice must point at the canonical phrase form")
+			require.Len(t, blocks, 1, "the refusal is the only block — no deprecation notice")
+			assert.Contains(t, blocks[0], "session_id_format_retired")
+			assert.Contains(t, blocks[0], "phrase", "the refusal points at the canonical phrase form")
+			assert.NotContains(t, blocks[0], "DEPRECATED")
+			assert.NotContains(t, blocks[0], s1, "the retired value is never echoed")
+			assert.NotContains(t, blocks[0], s2)
 		})
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Empty(t, f.aborted, "a refused abort never reaches the harness")
 }
 
 // TestMCPEnvelope_PhraseRefCarriesNoNotice: the phrase form (the
@@ -110,20 +116,19 @@ func TestMCPEnvelope_PhraseRefCarriesNoNotice(t *testing.T) {
 	assert.NotContains(t, blocks[0], "DEPRECATED")
 }
 
-// TestMCPEnvelope_SendMessageInjectedOriginDeprecatedFlagged: with
-// origin platform-injected (#1849: from_session_id is gone, the agent
-// never types its own return address), a deprecated-form ORIGIN no
-// longer produces a teach-the-model envelope notice — the agent
-// cannot act on it. The flag survives in the result JSON
-// (origin_deprecated) for platform visibility; the TARGET ref keeps
-// its envelope notice (#1816 A3).
-func TestMCPEnvelope_SendMessageInjectedOriginDeprecatedFlagged(t *testing.T) {
+// TestMCPEnvelope_SendMessageInjectedHarnessOriginAccepted: the
+// platform-injected origin (#1849: the agent never types its own
+// return address) is INTERNAL plumbing — a harness-id origin is
+// accepted (never the retired-form refusal) and the result renders it
+// as the phrase; no *_deprecated flag, no notice block, no raw id.
+func TestMCPEnvelope_SendMessageInjectedHarnessOriginAccepted(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("target")
 	origin := f.newSession("origin")
 	withAgentServer(t, f.handler(t))
 	store := withShortIDStore(t)
 	store.put("calm-otter-naps", target)
+	store.put("quiet-heron-waits", origin)
 
 	result := callMCPEnvelope(t, mcpTestPassword, "send_message", map[string]any{
 		"session_id":           "calm-otter-naps",
@@ -133,33 +138,62 @@ func TestMCPEnvelope_SendMessageInjectedOriginDeprecatedFlagged(t *testing.T) {
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
 	assert.NotContains(t, blocks[0], "Error:", "send must succeed: %s", blocks[0])
-	require.Len(t, blocks, 1, "injected deprecated origin: NO envelope notice — the agent never typed it")
-	assert.Contains(t, blocks[0], `"origin_deprecated":"true"`,
-		"the deprecated injected origin is flagged in the result for platform visibility")
+	require.Len(t, blocks, 1, "injected harness origin: NO envelope notice — the agent never typed it")
+	assert.Contains(t, blocks[0], `"origin":"quiet-heron-waits"`, "the injected origin renders as its phrase")
+	assert.NotContains(t, blocks[0], "deprecated")
+	assert.NotContains(t, blocks[0], origin, "the raw origin id never reaches the output")
 	assert.Contains(t, blocks[0], `"origin_mode":"injected"`)
+	f.awaitMsgDone(t, target, 1)
 }
 
 // --- emission closure: no raw harness ids in strings when a phrase is known --
 
 // TestMCPSendMessage_RecoveryWarningEmitsPhrase: the #1530 duplicated-JSON
-// recovery warning embeds session ids — with a warm replica those must
-// be PHRASES, matching the result fields beside them (#1816 A4).
+// recovery warning embeds session ids — those must be PHRASES, matching
+// the result fields beside them (#1816 A4); no harness id leaks, not
+// even the fragment's embedded (harness-form) origin.
 func TestMCPSendMessage_RecoveryWarningEmitsPhrase(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("target")
 	other := f.newSession("other")
+	origin := f.newSession("origin")
 	withAgentServer(t, f.handler(t))
 	store := withShortIDStore(t)
 	store.put("amber-falcon-naps", target)
+	store.put("calm-otter-naps", other)
+	store.put("quiet-heron-waits", origin)
 
 	// The #1530 duplicated-argument shape: TARGET + the injected-session
-	// fragment mark + ORIGIN + trailing quote/brace.
-	mangled := target + `","lsp_injected_session":"` + other + `"}`
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, mangled, "hi", other)
+	// fragment mark + a DIFFERENT embedded origin + trailing quote/brace.
+	mangled := "amber-falcon-naps" + `","lsp_injected_session":"` + other + `"}`
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, mangled, "hi", origin)
 	require.NoError(t, err)
-	assert.Contains(t, out, "amber-falcon-naps", "the recovered target ships as the phrase")
-	assert.NotContains(t, out, target, "the TARGET harness id must not leak once the phrase is known")
+	assert.Contains(t, out, `"session_id":"amber-falcon-naps"`, "the recovered target ships as the phrase")
+	assert.Contains(t, out, "calm-otter-naps", "the embedded origin renders as its phrase in the warning")
+	assert.Contains(t, out, "quiet-heron-waits", "the resolved origin renders as its phrase")
+	for _, id := range []string{target, other, origin} {
+		assert.NotContains(t, out, id, "no harness id leaks into the result")
+	}
 	f.awaitMsgDone(t, target, 1)
+}
+
+// TestMCPSendMessage_RecoveredRetiredTargetRefused: a #1530 fragment
+// whose leading id is a full harness id recovers to a RETIRED form —
+// refused like any other full-id target, nothing delivered.
+func TestMCPSendMessage_RecoveredRetiredTargetRefused(t *testing.T) {
+	f := newFakeAgent()
+	target := f.newSession("target")
+	other := f.newSession("other")
+	withAgentServer(t, f.handler(t))
+	withPhrases(t, target, other)
+
+	mangled := target + `","lsp_injected_session":"` + other + `"}`
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, mangled, "hi", other)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session_id_format_retired")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Empty(t, f.sentBodies[target], "nothing is delivered to a refused target")
 }
 
 // TestMCPSendMessage_PhraseTargetDuplicatedFragmentRecovers: the #1530
@@ -268,26 +302,24 @@ func TestMCPPhraseInput_CaseInsensitiveNormalization(t *testing.T) {
 	assert.Equal(t, 1, len(f.sentBodies[target]), "mixed-case phrase must resolve to the harness session")
 }
 
-// TestMCPEnvelope_BoardDeclaredSessionIDNotice: the board manager
+// TestMCPEnvelope_BoardDeclaredSessionIDRefused: the board manager
 // tools' camelCase `sessionId` declared fallback is a caller-typed
-// session ref — a deprecated full-id form carries the envelope notice
-// like every other surface (r1 non-blocking closure).
-func TestMCPEnvelope_BoardDeclaredSessionIDNotice(t *testing.T) {
+// session ref — a retired full-id form refuses at the ENVELOPE layer
+// before any board seam call, like every other surface.
+func TestMCPEnvelope_BoardDeclaredSessionIDRefused(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("board-declared")
 	withAgentServer(t, f.handler(t))
 
-	// The notice fires at the ENVELOPE layer before any board seam
-	// call (automation deps unset → the tool errors; the notice must
-	// still ride the error result).
 	result := callMCPEnvelope(t, mcpTestPassword, "board_create_project", map[string]any{
 		"name": "p1", "sessionId": s1,
 	})
+	isErr, _ := result["isError"].(bool)
+	require.True(t, isErr)
 	blocks := envelopeTextBlocks(t, result)
-	require.NotEmpty(t, blocks)
-	require.Len(t, blocks, 2, "the camelCase declared sessionId carries the §2 notice on the error path")
-	assert.Contains(t, blocks[0], "Error:")
-	assert.Contains(t, blocks[1], "DEPRECATED")
+	require.Len(t, blocks, 1, "the refusal is the only block — no deprecation notice")
+	assert.Contains(t, blocks[0], "Error: session_id_format_retired")
+	assert.NotContains(t, blocks[0], "DEPRECATED")
 }
 
 // TestMCPEnvelope_BoardIdentityAliasStrippedAndResolved (r4/r5 review
@@ -300,13 +332,21 @@ func TestMCPEnvelope_BoardIdentityAliasStrippedAndResolved(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("board-alias")
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, s1)
 
 	// Snake alias resolves as the caller identity when sessionId is absent
 	// (attribution-only resolution — ruling 2026-10-27 /
 	// tsk-copper-refectory-generates: identity never refuses the call).
 	sid := boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
-		map[string]any{"session_id": s1})
+		map[string]any{"session_id": testPhrase(s1)})
 	assert.Equal(t, s1, sid, "the snake identity alias resolves on camel absence")
+
+	// A retired (full-id) declared ref degrades to empty attribution —
+	// identity resolution never refuses the call, but never accepts the
+	// retired form either.
+	sid = boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
+		map[string]any{"session_id": s1})
+	assert.Empty(t, sid, "a retired-form declared ref is not attributed")
 
 	// boardWireBody strips BOTH identity spellings + the injected stamp.
 	wire := boardWireBody(map[string]any{
@@ -342,9 +382,10 @@ func TestBoardManagerIdentity_CamelPresenceWins(t *testing.T) {
 	s1 := f.newSession("board-camel")
 	s2 := f.newSession("board-snake")
 	withAgentServer(t, f.handler(t))
+	withPhrases(t, s1, s2)
 
 	sid := boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
-		map[string]any{"sessionId": s1, "session_id": s2})
+		map[string]any{"sessionId": testPhrase(s1), "session_id": testPhrase(s2)})
 	assert.Equal(t, s1, sid, "present camel sessionId is authoritative; the alias never overrides")
 }
 
@@ -361,10 +402,11 @@ func TestMCPSendMessage_SameSessionEmbeddedOriginNoMismatchClause(t *testing.T) 
 	withAgentServer(t, f.handler(t))
 	store := withShortIDStore(t)
 	store.put("calm-otter-naps", origin)
+	store.put("amber-falcon-naps", target)
 
-	// Fragment: harness target + embedded origin as the PHRASE of the
-	// SAME session as the declared origin.
-	mangled := target + `","lsp_injected_session":"calm-otter-naps"}`
+	// Fragment: phrase target + embedded origin as the PHRASE of the
+	// SAME session as the (harness-id) injected origin.
+	mangled := "amber-falcon-naps" + `","lsp_injected_session":"calm-otter-naps"}`
 	out, err := mcpSendMessage(context.Background(), mcpTestPassword, mangled, "hi", origin)
 	require.NoError(t, err)
 	assert.Contains(t, out, "duplicated-argument fragment", "the recovery warning is present")

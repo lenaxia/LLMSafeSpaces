@@ -52,6 +52,15 @@ func (r *reapingSessionIndex) DeleteSession(ctx context.Context, workspaceID, se
 	return nil
 }
 
+// Reap is the ID1 registry's reconciler transition (tombstone + row
+// removal): the pass reaps through it, so it must converge the rows too.
+func (r *reapingSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	if err := r.mockSessionIndex.Reap(ctx, workspaceID, sessionID); err != nil {
+		return err
+	}
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+
 func (r *reapingSessionIndex) rowCount(workspaceID string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

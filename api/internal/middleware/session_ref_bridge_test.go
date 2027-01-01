@@ -7,8 +7,9 @@ package middleware_test
 // pin (review r1 finding 1): the REAL SessionRefResolution middleware
 // and the REAL platform MCP client (pkg/mcp HTTPClient.SendMessage)
 // joined end-to-end over HTTP — the production middleware resolves the
-// phrase, the production header constant carries the canonical id, and
-// the production client matches the contract-stream frames on it. A
+// ref, the production header constant carries the session's PHRASE, and
+// the production client matches the (phrase-only) contract-stream
+// frames on it. A
 // rename or semantic drift on EITHER side redds this test, not silent
 // phrase-send breakage.
 
@@ -36,7 +37,7 @@ import (
 // pair (the middleware's resolution path — precedence 1, exact short
 // id, case-insensitive).
 type bridgeResolver struct {
-	phrase, canonical string
+	phrase, canonical, title string
 }
 
 func (b *bridgeResolver) FindSessionByShortID(_ context.Context, _, shortID string) (string, error) {
@@ -46,7 +47,10 @@ func (b *bridgeResolver) FindSessionByShortID(_ context.Context, _, shortID stri
 	return "", nil
 }
 
-func (b *bridgeResolver) FindSessionsByAlias(_ context.Context, _, _ string) ([]types.SessionListItem, error) {
+func (b *bridgeResolver) FindSessionsByAlias(_ context.Context, _, alias string) ([]types.SessionListItem, error) {
+	if b.title != "" && strings.EqualFold(alias, b.title) {
+		return []types.SessionListItem{{ID: b.canonical, ShortID: b.phrase, Title: b.title}}, nil
+	}
 	return nil, nil
 }
 
@@ -65,34 +69,39 @@ func (b *bridgeResolver) FindRefCandidatesAcrossWorkspaces(_ context.Context, _ 
 var _ sessionindex.RefResolver = (*bridgeResolver)(nil)
 
 // TestSessionRefBridge_MiddlewareToMCPClient runs the production
-// middleware and the production MCP client over one httptest server:
-// a phrase-addressed session_message completes from LIVE stream frames
-// (frames keyed by the canonical harness id), proving header constant,
-// resolution, and client consumption as one seam.
+// middleware and the production MCP client over one httptest server: an
+// ALIAS-addressed session_message (the session's title) completes from
+// LIVE phrase-keyed stream frames — the client learns the phrase from
+// the bridge header (never the harness id: full ids are retired from
+// every output), proving header constant, resolution, and client
+// consumption as one seam.
 func TestSessionRefBridge_MiddlewareToMCPClient(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const (
 		phrase    = "amber-falcon-glides"
 		canonical = "ses_bridge_canonical_1"
+		title     = "bridge-worker"
 	)
 
 	seenPromptParam := make(chan string, 1)
+	seenHeader := make(chan string, 1)
 	router := gin.New()
-	group := router.Group("/api/v1/workspaces/:id", middleware.SessionRefResolution(&bridgeResolver{phrase: phrase, canonical: canonical}))
+	group := router.Group("/api/v1/workspaces/:id", middleware.SessionRefResolution(&bridgeResolver{phrase: phrase, canonical: canonical, title: title}))
 	group.POST("/sessions/:sessionId/prompt", func(c *gin.Context) {
+		seenHeader <- c.Writer.Header().Get(types.HeaderSessionRefResolved)
 		seenPromptParam <- c.Param("sessionId")
 		c.Status(http.StatusAccepted)
 	})
 	router.GET("/api/v1/workspaces/:id/contract-events", func(c *gin.Context) {
 		c.Header("Content-Type", "text/event-stream")
 		flusher := c.Writer.(http.Flusher)
-		snap := fmt.Sprintf(`{"snapshot":{"atSeq":1,"snapshot":{"sessions":[{"sessionId":%q,"status":"SESSION_STATUS_BUSY"}]}}}`, canonical)
+		snap := fmt.Sprintf(`{"snapshot":{"atSeq":1,"snapshot":{"sessions":[{"sessionId":%q,"status":"SESSION_STATUS_BUSY"}]}}}`, phrase)
 		fmt.Fprintf(c.Writer, "data: %s\n\n", snap)
 		flusher.Flush()
-		delta := fmt.Sprintf(`{"event":{"seq":2,"event":{"type":"EVENT_TYPE_PART_DELTA","sessionId":%q,"delta":"live"}}}`, canonical)
+		delta := fmt.Sprintf(`{"event":{"seq":2,"event":{"type":"EVENT_TYPE_PART_DELTA","sessionId":%q,"delta":"live"}}}`, phrase)
 		fmt.Fprintf(c.Writer, "data: %s\n\n", delta)
 		flusher.Flush()
-		idle := fmt.Sprintf(`{"event":{"seq":3,"event":{"type":"EVENT_TYPE_SESSION_STATUS","sessionId":%q,"status":"SESSION_STATUS_IDLE"}}}`, canonical)
+		idle := fmt.Sprintf(`{"event":{"seq":3,"event":{"type":"EVENT_TYPE_SESSION_STATUS","sessionId":%q,"status":"SESSION_STATUS_IDLE"}}}`, phrase)
 		fmt.Fprintf(c.Writer, "data: %s\n\n", idle)
 		flusher.Flush()
 		<-c.Request.Context().Done()
@@ -103,19 +112,20 @@ func TestSessionRefBridge_MiddlewareToMCPClient(t *testing.T) {
 	client := &llmmcp.HTTPClient{BaseURL: ts.URL, HTTPClient: ts.Client()}
 
 	start := time.Now()
-	resp, err := client.SendMessage(context.Background(), "ws-1", phrase, "hi", 5*time.Second)
+	resp, err := client.SendMessage(context.Background(), "ws-1", title, "hi", 5*time.Second)
 	require.NoError(t, err)
-	assert.Equal(t, "live", resp, "the response must come from live frames keyed by the canonical id")
+	assert.Equal(t, "live", resp, "the response must come from live phrase-keyed frames")
 	assert.Less(t, time.Since(start), 3*time.Second,
 		"the bridge must complete the wait from live frames, not the timeout+fallback")
 
 	select {
 	case got := <-seenPromptParam:
 		assert.Equal(t, canonical, got,
-			"the middleware must rewrite the phrase to the canonical id for the route handler")
+			"the middleware must rewrite the ref to the canonical id for the route handler (internal key)")
 	default:
 		t.Fatal("the prompt route never fired")
 	}
+	assert.Equal(t, phrase, <-seenHeader, "the bridge header carries the PHRASE, never the harness id")
 }
 
 // TestSessionRefBridge_HeaderConstantIsTheJoinedSeam pins that the

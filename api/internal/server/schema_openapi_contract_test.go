@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
@@ -97,9 +98,8 @@ var parityAllowlist = map[string]map[string]string{
 		// internals that ride the JSON row; spec-declaring them is
 		// follow-up work, tracked by their presence HERE — the gap is
 		// explicit, never silent):
-		"claim_incremented_attempts":  "engine accounting detail (the #1832 provenance flag) — pre-existing wire-only",
-		"assignee_session_deprecated": "#1948 dual-accept mirror — pre-existing wire-only",
-		"claim_persona":               "stage-persona provenance — pre-existing wire-only",
+		"claim_incremented_attempts": "engine accounting detail (the #1832 provenance flag) — pre-existing wire-only",
+		"claim_persona":              "stage-persona provenance — pre-existing wire-only",
 		// Spec-only fields, pre-existing drift (documented on BoardTask
 		// but not serialized by board.Task itself):
 		"mutated_criterion": "pre-existing spec-only (criteria-check payload shape), not this lane",
@@ -133,4 +133,53 @@ func TestOpenAPISchemaParity_BoardTask(t *testing.T) {
 		}
 		t.Errorf("openapi BoardTask declares %q but board.Task never serializes it — spec/wire drift", name)
 	}
+}
+
+// TestOpenAPISchemaParity_BoardSubscription pins the subscription row's
+// published contract against the handler's rendering (retired full
+// session ids): the wire keys the renderer emits are exactly the spec's
+// properties, no raw-id degrade field (subscriber_deprecated) survives,
+// and the subscriber — omitted for an unregistered session — is not a
+// required property.
+func TestOpenAPISchemaParity_BoardSubscription(t *testing.T) {
+	spec := specProperties(t, "BoardSubscription")
+	for name := range spec {
+		if strings.HasSuffix(name, "_deprecated") {
+			t.Errorf("BoardSubscription declares the retired raw-id degrade field %q", name)
+		}
+	}
+	for _, name := range handlers.BoardSubscriptionWireKeysForTest() {
+		if !spec[name] {
+			t.Errorf("the subscription renderer emits %q but sdks/openapi.yaml does not declare it", name)
+		}
+	}
+	for _, req := range specRequired(t, "BoardSubscription") {
+		if req == "subscriber" {
+			t.Errorf("subscriber is omitted for an unregistered session — it must not be required")
+		}
+	}
+}
+
+// specRequired extracts one component schema's required list.
+func specRequired(t *testing.T, schema string) []string {
+	t.Helper()
+	repoRoot, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "sdks", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read openapi.yaml: %v", err)
+	}
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required []string `yaml:"required"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(data, &spec); err != nil {
+		t.Fatalf("parse openapi.yaml: %v", err)
+	}
+	return spec.Components.Schemas[schema].Required
 }

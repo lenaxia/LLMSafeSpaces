@@ -328,8 +328,8 @@ func (w *presenceWatcher) diffSize() int {
 // ADDITIVE) with the #1817 piece-3 NO-MINT posture: the watcher is a
 // 2s fleet-wide poll, not a user-facing emission surface — it must
 // never Register (mint) index rows; a row without a resolvable phrase
-// (SQL join empty AND the LRU cold) degrades to the harness-keyed
-// frame flagged deprecated, never worse than the pre-fix wire.
+// (SQL join empty AND the LRU cold) emits no delta — full session ids
+// never reach the wire.
 func (w *presenceWatcher) emit(row board.PresenceDeltaRow, status string) {
 	h := w.h
 	if h.userBroker == nil {
@@ -358,13 +358,14 @@ func (w *presenceWatcher) emit(row board.PresenceDeltaRow, status string) {
 	if phrase == "" && h.sessionIndex != nil {
 		phrase = h.sessionIndex.ResolveShortID(row.WorkspaceID, row.SessionID)
 	}
-	if phrase != "" {
-		evt.SessionID = phrase
-		data["internal_session_id"] = row.SessionID
-	} else {
-		evt.SessionID = row.SessionID
-		data["session_id_deprecated"] = "true"
+	if phrase == "" {
+		// Full session ids never reach the wire (owner decision
+		// 2026-12-31): a session with no phrase yet emits no delta —
+		// the next busy snapshot carries it once it is registered.
+		return
 	}
+	evt.SessionID = phrase
+	data["internal_session_id"] = row.SessionID
 	h.userBroker.PublishToUser(userID, evt)
 	presenceWatcherDeltas.Add(1)
 }

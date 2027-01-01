@@ -72,7 +72,7 @@ func callMCPExpectOK(t *testing.T, tool string, args map[string]any) map[string]
 	t.Helper()
 	result := callMCPEnvelope(t, mcpTestPassword, tool, args)
 	isErr, _ := result["isError"].(bool)
-	require.False(t, isErr, "unexpected error envelope")
+	require.False(t, isErr, "unexpected error envelope: %#v", result)
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
 	var out map[string]any
@@ -229,9 +229,10 @@ func objectPropertyOrder(t *testing.T, schema []byte) []string {
 // TestSubscribeSession_PhraseParityAndDegradedEmission: the happy
 // path over the full HTTP surface — phrase-addressed target emits the
 // PHRASE (#1756 §1: the identifier output IS the phrase,
-// case-insensitive input, no degraded flag, no notice); a canonical-
-// id-addressed target with a cold replica emits the harness id
-// FLAGGED with the deprecation parity.
+// case-insensitive input, no degraded flag, no notice); a full harness
+// id input is REFUSED (session_id_format_retired); an alias-addressed
+// target with no phrase (cold replica, no platform) OMITS session_id —
+// the harness id never emits.
 func TestSubscribeSession_PhraseParityAndDegradedEmission(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("manager")
@@ -252,15 +253,23 @@ func TestSubscribeSession_PhraseParityAndDegradedEmission(t *testing.T) {
 	assert.NotContains(t, out, "session_id_deprecated")
 	assert.NotContains(t, out, "deprecation")
 
-	// Canonical form, cold replica — flagged degraded emission.
+	// Full harness id — the retired input form refuses.
+	worker2 := f.newSession("worker-2")
+	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
+		"sessionId":            worker2,
+		"lsp_injected_session": caller,
+	})
+	assert.Contains(t, errText, "session_id_format_retired")
+
+	// Alias form, cold replica — the id is omitted, never raw.
 	out = callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            f.newSession("worker-2"),
+		"sessionId":            "worker-2",
 		"lsp_injected_session": caller,
 	})
 	assert.Equal(t, "subscribed", out["status"])
-	assert.NotEmpty(t, out["session_id"])
-	assert.Equal(t, "true", out["session_id_deprecated"], "harness-id emission is flagged, never silent")
-	assert.Contains(t, out["deprecation"], "DEPRECATED")
+	assert.NotContains(t, out, "session_id", "a session with no phrase omits the field")
+	assert.NotContains(t, out, "session_id_deprecated")
+	assert.NotContains(t, out, "deprecation")
 
 	// Both rows are canonical-keyed in the registry (phrases never
 	// reach the store — §7.8).
@@ -277,10 +286,11 @@ func TestSubscribeSession_ExplicitEventsAndIdempotentUpdate(t *testing.T) {
 	caller := f.newSession("manager")
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            target,
+		"sessionId":            testPhrase(target),
 		"events":               []any{"idle"},
 		"lsp_injected_session": caller,
 	})
@@ -291,7 +301,7 @@ func TestSubscribeSession_ExplicitEventsAndIdempotentUpdate(t *testing.T) {
 
 	// Re-subscribe narrows to error-only: same edge, updated set.
 	out = callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId":            target,
+		"sessionId":            testPhrase(target),
 		"events":               []any{"error", "error"},
 		"lsp_injected_session": caller,
 	})
@@ -307,10 +317,11 @@ func TestSubscribeSession_EventVocabularyIsClosed(t *testing.T) {
 	caller := f.newSession("manager")
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            target,
+		"sessionId":            testPhrase(target),
 		"events":               []any{"busy"},
 		"lsp_injected_session": caller,
 	})
@@ -319,14 +330,14 @@ func TestSubscribeSession_EventVocabularyIsClosed(t *testing.T) {
 	assert.Contains(t, errText, `"error"`)
 
 	errText = callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            target,
+		"sessionId":            testPhrase(target),
 		"events":               []any{1},
 		"lsp_injected_session": caller,
 	})
 	assert.Contains(t, errText, "events entries must be strings")
 
 	errText = callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            target,
+		"sessionId":            testPhrase(target),
 		"events":               "idle",
 		"lsp_injected_session": caller,
 	})
@@ -344,13 +355,16 @@ func TestSubscribeSession_TargetNotFoundDidYouMean(t *testing.T) {
 	target := f.newSession("worker") // ses_3-shaped
 	withAgentServer(t, f.handler(t))
 	withSubscriptionNotifier(t)
+	f.withPhraseReplica(t)
+	phrase := testPhrase(target)
 
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            target + "9", // one dropped-char-class near miss
+		"sessionId":            phrase[:len(phrase)-1] + "x", // one substituted-char near miss
 		"lsp_injected_session": caller,
 	})
 	assert.Contains(t, errText, "not found in this workspace")
-	assert.Contains(t, errText, target, "the near-miss suggestion names the live session")
+	assert.Contains(t, errText, phrase, "the near-miss suggestion names the live session by its phrase")
+	assert.NotContains(t, errText, target, "the suggestion never names the harness id")
 }
 
 // TestSubscribeSession_SelfRefused: watching yourself is the infinite
@@ -359,10 +373,11 @@ func TestSubscribeSession_SelfRefused(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("manager")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            caller,
+		"sessionId":            testPhrase(caller),
 		"lsp_injected_session": caller,
 	})
 	assert.Contains(t, errText, "self-subscription refused")
@@ -376,13 +391,14 @@ func TestSubscribeSession_CycleRefused(t *testing.T) {
 	a := f.newSession("manager-a")
 	b := f.newSession("manager-b")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	withSubscriptionNotifier(t)
 
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId": b, "lsp_injected_session": a,
+		"sessionId": testPhrase(b), "lsp_injected_session": a,
 	})
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId": a, "lsp_injected_session": b,
+		"sessionId": testPhrase(a), "lsp_injected_session": b,
 	})
 	assert.Contains(t, errText, "subscription cycle refused")
 	assert.Empty(t, currentSessionNotifier().store.rowsForSubscriber(b),
@@ -400,17 +416,18 @@ func TestSubscribeSession_SubtaskBothSidesRefused(t *testing.T) {
 	parent := f.newSession("orchestrator")
 	child := f.newSubtaskSession(parent, "subtask worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	n, store := withSubscriptionNotifier(t)
 
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            child,
+		"sessionId":            testPhrase(child),
 		"lsp_injected_session": caller,
 	})
 	assert.Contains(t, errText, "subtask sessions are excluded")
 	assert.Contains(t, errText, "broadcaster")
 
 	errText = callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId":            plain,
+		"sessionId":            testPhrase(plain),
 		"lsp_injected_session": child,
 	})
 	assert.Contains(t, errText, "subtask sessions are excluded")
@@ -429,19 +446,20 @@ func TestSubscribeSession_Cap32(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	for i := 0; i < maxSubscribersPerBroadcaster; i++ {
 		watcher := f.newSession("watcher")
 		callMCPExpectOK(t, "subscribe_session", map[string]any{
-			"sessionId": target, "lsp_injected_session": watcher,
+			"sessionId": testPhrase(target), "lsp_injected_session": watcher,
 		})
 	}
 	assert.Equal(t, maxSubscribersPerBroadcaster, store.subscriberCount(target))
 
 	extra := f.newSession("watcher-extra")
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId": target, "lsp_injected_session": extra,
+		"sessionId": testPhrase(target), "lsp_injected_session": extra,
 	})
 	assert.Contains(t, errText, "subscriber cap reached")
 	assert.Equal(t, maxSubscribersPerBroadcaster, store.subscriberCount(target))
@@ -459,10 +477,11 @@ func TestSubscribeSession_NoInjectionRefused(t *testing.T) {
 	target := f.newSession("worker")
 	f.busySet[caller] = true // resolveCallerSession would resolve THIS
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	errText := callMCPExpectError(t, "subscribe_session", map[string]any{
-		"sessionId": target, // no lsp_injected_session
+		"sessionId": testPhrase(target), // no lsp_injected_session
 	})
 	assert.Contains(t, errText, "no caller identity")
 	assert.Contains(t, errText, "degraded pod")
@@ -480,25 +499,26 @@ func TestUnsubscribeSession_Idempotent(t *testing.T) {
 	b := f.newSession("manager-b")
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId": target, "lsp_injected_session": a,
+		"sessionId": testPhrase(target), "lsp_injected_session": a,
 	})
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId": target, "lsp_injected_session": b,
+		"sessionId": testPhrase(target), "lsp_injected_session": b,
 	})
 
 	// B unsubscribes: only B's edge goes.
 	out := callMCPExpectOK(t, "unsubscribe_session", map[string]any{
-		"sessionId": target, "lsp_injected_session": b,
+		"sessionId": testPhrase(target), "lsp_injected_session": b,
 	})
 	assert.Equal(t, "unsubscribed", out["status"])
 	assert.Len(t, store.rowsForSubscriber(b), 0)
 	assert.Len(t, store.rowsForSubscriber(a), 1, "A's edge survives B's unsubscribe")
 
 	out = callMCPExpectOK(t, "unsubscribe_session", map[string]any{
-		"sessionId": target, "lsp_injected_session": b,
+		"sessionId": testPhrase(target), "lsp_injected_session": b,
 	})
 	assert.Equal(t, "not_subscribed", out["status"], "idempotent absent edge")
 }
@@ -508,9 +528,10 @@ func TestUnsubscribeSession_NoInjectionRefused(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	errText := callMCPExpectError(t, "unsubscribe_session", map[string]any{
-		"sessionId": target,
+		"sessionId": testPhrase(target),
 	})
 	assert.Contains(t, errText, "no caller identity")
 }
@@ -532,16 +553,18 @@ func TestListSubscriptions_RoundTrip(t *testing.T) {
 	withSubscriptionNotifier(t)
 	store := withShortIDStore(t)
 	store.put("amber-falcon-naps", t1)
+	putPhrases(t, store, other, otherTarget)
 
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
 		"sessionId": "amber-falcon-naps", "events": []any{"idle"}, "lsp_injected_session": caller,
 	})
-	// t2 stays OUT of the replica: the cold-replica emission path.
+	// t2 stays OUT of the replica (addressed by its title alias): the
+	// cold-replica emission path.
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId": t2, "lsp_injected_session": caller,
+		"sessionId": "worker-2", "lsp_injected_session": caller,
 	})
 	callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"sessionId": otherTarget, "lsp_injected_session": other,
+		"sessionId": testPhrase(otherTarget), "lsp_injected_session": other,
 	})
 
 	// Own edges (no params): caller identity required, phrases emitted.
@@ -551,20 +574,27 @@ func TestListSubscriptions_RoundTrip(t *testing.T) {
 	assert.Equal(t, float64(2), out["count"])
 	rows := out["subscriptions"].([]any)
 	got := map[string][]any{}
+	unnamed := 0
 	for _, r := range rows {
 		m := r.(map[string]any)
-		got[m["session_id"].(string)] = m["events"].([]any)
+		id, ok := m["session_id"].(string)
+		if !ok {
+			unnamed++
+			continue
+		}
+		got[id] = m["events"].([]any)
 	}
 	assert.Equal(t, []any{"idle"}, got["amber-falcon-naps"], "phrase + event set round-trip")
-	assert.Contains(t, got, t2, "cold-replica target emits the harness id (never worse)")
+	assert.Equal(t, 1, unnamed, "cold-replica target omits session_id — never the harness id")
+	assert.NotContains(t, got, t2)
 
 	// Explicit session_id: that session's edges, no caller identity needed.
 	out = callMCPExpectOK(t, "list_subscriptions", map[string]any{
-		"sessionId": other,
+		"sessionId": testPhrase(other),
 	})
 	assert.Equal(t, float64(1), out["count"])
 	rows = out["subscriptions"].([]any)
-	assert.Equal(t, otherTarget, rows[0].(map[string]any)["session_id"])
+	assert.Equal(t, testPhrase(otherTarget), rows[0].(map[string]any)["session_id"])
 
 	// Empty set: count 0 with [] not null.
 	fresh := f.newSession("nobody")
@@ -595,6 +625,7 @@ func TestCreateSession_SubscribeFlag(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("manager")
 	withAgentServer(t, f.handler(t))
+	phr := f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "create_session", map[string]any{
@@ -603,7 +634,7 @@ func TestCreateSession_SubscribeFlag(t *testing.T) {
 		"lsp_injected_session": caller,
 	})
 	assert.Equal(t, "created", out["status"])
-	child := out["session_id"].(string)
+	child := harnessOf(t, phr, out["session_id"].(string))
 	assert.Equal(t, true, out["subscribed"])
 	assert.NotContains(t, out, "warning")
 
@@ -623,6 +654,7 @@ func TestCreateSession_SubscribeFlagFromSubagent(t *testing.T) {
 	parent := f.newSession("orchestrator")
 	subagent := f.newSubtaskSession(parent, "spawned worker")
 	withAgentServer(t, f.handler(t))
+	phr := f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "create_session", map[string]any{
@@ -637,7 +669,7 @@ func TestCreateSession_SubscribeFlagFromSubagent(t *testing.T) {
 	assert.Contains(t, warning, "ignored")
 	assert.Empty(t, store.allRows())
 
-	child := out["session_id"].(string)
+	child := harnessOf(t, phr, out["session_id"].(string))
 	f.awaitMsgDone(t, child, 1)
 }
 
@@ -647,6 +679,7 @@ func TestCreateSession_SubscribeFlagFromSubagent(t *testing.T) {
 func TestCreateSession_SubscribeNoInjection(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
+	phr := f.withPhraseReplica(t)
 	_, store := withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "create_session", map[string]any{
@@ -659,7 +692,7 @@ func TestCreateSession_SubscribeNoInjection(t *testing.T) {
 	assert.Contains(t, warning, "no caller identity")
 	assert.Empty(t, store.allRows())
 
-	child := out["session_id"].(string)
+	child := harnessOf(t, phr, out["session_id"].(string))
 	f.awaitMsgDone(t, child, 1)
 }
 
@@ -669,6 +702,7 @@ func TestCreateSession_SubscribeOmitted(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("manager")
 	withAgentServer(t, f.handler(t))
+	phr := f.withPhraseReplica(t)
 	withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "create_session", map[string]any{
@@ -679,7 +713,7 @@ func TestCreateSession_SubscribeOmitted(t *testing.T) {
 	assert.NotContains(t, out, "subscribed", "omitted flag ⇒ absent field")
 	assert.NotContains(t, out, "warning")
 
-	child := out["session_id"].(string)
+	child := harnessOf(t, phr, out["session_id"].(string))
 	f.awaitMsgDone(t, child, 1)
 }
 
@@ -692,10 +726,11 @@ func TestSubscribeSession_LegacySnakeCaseArgResolved(t *testing.T) {
 	caller := f.newSession("manager")
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	withSubscriptionNotifier(t)
 
 	out := callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"session_id":           target, // legacy spelling, one release
+		"session_id":           testPhrase(target), // legacy spelling, one release
 		"events":               []any{"idle"},
 		"lsp_injected_session": caller,
 	})

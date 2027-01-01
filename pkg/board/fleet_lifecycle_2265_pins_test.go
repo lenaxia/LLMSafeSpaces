@@ -208,8 +208,7 @@ func (s *BoardSuite) TestPin_2265_AutoArchive_SeveredAccumulates() {
 	// The session identity is durably recorded on the terminal row and
 	// never drained: the re-attachable pool grew by one, exactly the
 	// accumulation half of #2265.
-	row := s.reloadTask(c.TaskID)
-	s.Equal("sess-"+c.ShortID, row.AssigneeSession, "the terminal done row retains the worker identity — unarchived, re-attachable")
+	s.Equal("sess-"+c.ShortID, s.rawAssignee(c.TaskID), "the terminal done row retains the worker identity — unarchived, re-attachable")
 }
 
 // TestPin_2265_AutoArchive_CensusLastStory — the one-session-many-stories

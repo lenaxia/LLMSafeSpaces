@@ -67,10 +67,15 @@ import (
 )
 
 const (
-	mcpTestUserID   = "user-1"
-	mcpTestWSID     = "ws-1"
-	mcpTestSession  = "ses_new_1"
-	mcpTestPassword = "test-pw"
+	mcpTestUserID = "user-1"
+	mcpTestWSID   = "ws-1"
+	// mcpTestSession is the session's PHRASE — the only id the client
+	// ever sees or addresses by (full session ids are retired);
+	// mcpTestHarnessSession is the pod's harness key the contract
+	// frames carry upstream of the API's phrase-only scrub.
+	mcpTestSession        = "amber-new-session"
+	mcpTestHarnessSession = "ses_new_1"
+	mcpTestPassword       = "test-pw"
 )
 
 // --- In-memory fakes for the Epic 64 handlers' store interfaces ---
@@ -534,6 +539,11 @@ func newMCPRouterFixture(t *testing.T) *mcpFixture {
 	// the real /contract-events route behind its flag with the shared
 	// fake pod source below.
 	armMCPContractStream(proxy)
+	// The registry knows the session: the route-edge and contract-stream
+	// scrubs render its harness id as the phrase.
+	proxy.SetSessionIndex(newPhraseIndex(map[string]string{
+		mcpTestWSID + "/" + mcpTestHarnessSession: mcpTestSession,
+	}))
 
 	// Epic 64 handlers over in-memory stores.
 	wfStore := newFakeWorkflowStore()
@@ -635,11 +645,11 @@ func TestMCPClientSessionMessage_QuestionViaContractStream(t *testing.T) {
 	done, baseline := runMCPSessionMessage(f, "please continue", 10*time.Second)
 	frames := awaitMCPContractFrames(t, baseline)
 
-	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
+	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
 	frames <- mcpEventFrame(2, &abiv1.Event{
-		Type: abiv1.EventType_EVENT_TYPE_INPUT_REQUEST, SessionId: mcpTestSession,
+		Type: abiv1.EventType_EVENT_TYPE_INPUT_REQUEST, SessionId: mcpTestHarnessSession,
 		Input: &abiv1.InputRequest{
-			Id: "que_abc123", SessionId: mcpTestSession, Kind: abiv1.InputKind_INPUT_KIND_QUESTION,
+			Id: "que_abc123", SessionId: mcpTestHarnessSession, Kind: abiv1.InputKind_INPUT_KIND_QUESTION,
 			Question: "Continue?", Options: []*abiv1.InputOption{{Label: "yes"}, {Label: "no"}},
 		},
 	})
@@ -655,6 +665,8 @@ func TestMCPClientSessionMessage_QuestionViaContractStream(t *testing.T) {
 		assert.Equal(t, "question", parsed.Type, "INPUT_REQUEST must produce a structured question result, got: %q", out)
 		assert.Contains(t, string(parsed.Request), "que_abc123")
 		assert.Contains(t, string(parsed.Request), "Continue?")
+		assert.NotContains(t, out, mcpTestHarnessSession,
+			"the contract-events scrub rendered the harness id as the phrase — it never reaches the client")
 	case <-time.After(15 * time.Second):
 		t.Fatal("SendMessage did not return after input-request frame")
 	}
@@ -687,8 +699,8 @@ func TestMCPClientSessionMessage_IdleTermination(t *testing.T) {
 	done, baseline := runMCPSessionMessage(f, "hi", 10*time.Second)
 	frames := awaitMCPContractFrames(t, baseline)
 
-	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
-	frames <- mcpEventFrame(2, mcpStatusEvent(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
+	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
+	frames <- mcpEventFrame(2, mcpStatusEvent(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
 
 	select {
 	case out := <-done:
@@ -708,11 +720,11 @@ func TestMCPClientSessionMessage_LiveContentFromContractStream(t *testing.T) {
 	done, baseline := runMCPSessionMessage(f, "hi", 10*time.Second)
 	frames := awaitMCPContractFrames(t, baseline)
 
-	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
+	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_BUSY))
 	for seq, chunk := range []string{"Hello ", "live world!"} {
-		frames <- mcpEventFrame(uint64(seq+2), mcpDeltaEvent(mcpTestSession, chunk))
+		frames <- mcpEventFrame(uint64(seq+2), mcpDeltaEvent(mcpTestHarnessSession, chunk))
 	}
-	frames <- mcpEventFrame(4, mcpStatusEvent(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
+	frames <- mcpEventFrame(4, mcpStatusEvent(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
 
 	select {
 	case out := <-done:
@@ -733,7 +745,7 @@ func TestMCPClientSessionMessage_SnapshotIdleCompletes(t *testing.T) {
 	done, baseline := runMCPSessionMessage(f, "hi", 10*time.Second)
 	frames := awaitMCPContractFrames(t, baseline)
 
-	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
+	frames <- mcpSnapshotFrame(1, mcpSessionSnap(mcpTestHarnessSession, abiv1.SessionStatus_SESSION_STATUS_IDLE))
 
 	select {
 	case out := <-done:

@@ -24,7 +24,7 @@ import (
 // GetTask resolves a task (case-insensitive short ID or UUID) and
 // attaches the derived informational fields (waiting_on, backpressure).
 // The assignee session id is translated to the #1756 phrase at this
-// read edge (#1922) — raw + assignee_session_deprecated when cold.
+// read edge (#1922) — omitted while the session is unregistered.
 func (s *Service) GetTask(ctx context.Context, taskID, shortIDOrID string) (*Task, error) {
 	t, err := s.store.resolveTask(ctx, s.q(), "", pick(taskID, shortIDOrID))
 	if err != nil {
@@ -244,8 +244,8 @@ func (s *Service) TaskEvents(ctx context.Context, taskID, shortIDOrID string, li
 		out[len(newestFirst)-1-i] = e
 	}
 	// #1922: board_events.actor is append-only — the session id is
-	// translated at READ time only (phrase when known; raw + the #1821
-	// session_id_deprecated flag when cold). The stored rows stay
+	// translated at READ time only (phrase when known; omitted when the
+	// session is not registered). The stored rows stay
 	// byte-identical. The delete/cascade payloads embed the task row
 	// snapshot verbatim (2026-10-29 ruling: implementer_session rides
 	// it now) — the SAME read-time pass translates both snapshot

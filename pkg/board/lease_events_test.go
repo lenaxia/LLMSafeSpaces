@@ -98,7 +98,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_RenewalCarriesItsRung() {
 			task := s.seedTask(e, "renew-"+tc.name, nil, false)
 
 			s.claimOrFail(ws)
-			assignee := s.reloadTask(task.ID).AssigneeSession
+			assignee := s.rawAssignee(task.ID)
 			s.Require().NotEmpty(assignee)
 
 			// The documented repro lever (run 49248286005), encoded
@@ -200,7 +200,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_WedgeCarriesEvidenceAndPostCommitState(
 	task := s.seedTask(e, "wedged-worker", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 
 	lives := &fakeLiveness{}
@@ -246,7 +246,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_ReclaimCarriesItsReason() {
 		task := s.seedTask(e, "dead-session", nil, false)
 
 		s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		lives.set(assignee, dead())
 		recon, rec := s.pinReconWithSink(lives, nil)
@@ -269,7 +269,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_ReclaimCarriesItsReason() {
 		task := s.seedTask(e, "undeliverable", nil, false)
 
 		s.claimOrFail(ws)
-		assignee := s.reloadTask(task.ID).AssigneeSession
+		assignee := s.rawAssignee(task.ID)
 		lives := &fakeLiveness{}
 		lives.set(assignee, liveQuiet())
 		recon, rec := s.pinReconWithSink(lives,
@@ -322,7 +322,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_HeartbeatResponseProjectsRenewal() {
 	task := s.seedTask(e, "responsive-worker", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	s.setNudge(task.ID, "nudge-hb")
 
@@ -350,7 +350,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_NilSinkIsInert() {
 	task := s.seedTask(e, "no-sink", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveMoving())
 	recon := s.pinRecon(lives, func(context.Context, string, board.NudgePayload) error {

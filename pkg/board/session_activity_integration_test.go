@@ -120,7 +120,7 @@ func (s *BoardSuite) TestPin_20261227A_StaleProgressActiveSession_NotWedged() {
 	task := s.seedTask(e, "active-not-wedged", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true, Busy: true})
@@ -155,7 +155,7 @@ func (s *BoardSuite) TestPin_20261227B_IdleSession_StillWedged() {
 	task := s.seedTask(e, "idle-still-wedged", nil, false)
 
 	s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	lives := &fakeLiveness{}
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true})
 	nudger := &fakeNudger{}
@@ -191,7 +191,7 @@ func (s *BoardSuite) TestPin_20261227C_ActiveSessionAtBusyCap_EscalatesStuckTurn
 	task := s.seedTask(e, "active-at-cap", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true, Busy: true})
@@ -218,7 +218,7 @@ func (s *BoardSuite) TestPin_20261227D_ActiveSessionNeverProgressing_HoldIsBound
 	task := s.seedTask(e, "active-bounded-hold", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true, Busy: true})

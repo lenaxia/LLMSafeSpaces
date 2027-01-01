@@ -38,7 +38,7 @@ func (s *BoardSuite) TestPin_2042A_FirstSettleArmsQuietArms() {
 
 	c := s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(c.Task.AssigneeSession, opaqueOnly())
+	lives.set(spawnedSessionOf(c), opaqueOnly())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 
@@ -64,7 +64,7 @@ func (s *BoardSuite) TestPin_2042B_SettleOnlyOrbitCloses() {
 
 	c := s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(c.Task.AssigneeSession, opaqueOnly())
+	lives.set(spawnedSessionOf(c), opaqueOnly())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 
@@ -79,7 +79,7 @@ func (s *BoardSuite) TestPin_2042B_SettleOnlyOrbitCloses() {
 	// increment is pinned alongside the verdict (AC5: a deleted Inc()
 	// must go red).
 	wedgesBefore := testutil.ToFloat64(board.LadderWedgesCounter())
-	lives.set(c.Task.AssigneeSession, board.AssigneeObservation{
+	lives.set(spawnedSessionOf(c), board.AssigneeObservation{
 		Observed: true, Exists: true, MovedOpaque: true,
 		NudgeMarkKnown: true, EventsAfterNudge: false,
 	})
@@ -104,7 +104,7 @@ func (s *BoardSuite) TestPin_2042C_WorkerMovementStillRenews() {
 
 	c := s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(c.Task.AssigneeSession, board.AssigneeObservation{
+	lives.set(spawnedSessionOf(c), board.AssigneeObservation{
 		Observed: true, Exists: true, MovedSinceLastSweep: true, MovedOpaque: true,
 	})
 	nudger := &fakeNudger{}
@@ -138,7 +138,7 @@ func (s *BoardSuite) TestPin_2042D_TelemetryCountersIncrement() {
 
 	// Leg 1 — worker movement: renewal +1 labeled movement, no nudge.
 	lives := &fakeLiveness{}
-	lives.set(c.Task.AssigneeSession, board.AssigneeObservation{
+	lives.set(spawnedSessionOf(c), board.AssigneeObservation{
 		Observed: true, Exists: true, MovedSinceLastSweep: true,
 	})
 	recon := s.pinRecon(lives, (&fakeNudger{}).Send)
@@ -149,7 +149,7 @@ func (s *BoardSuite) TestPin_2042D_TelemetryCountersIncrement() {
 
 	// Leg 2 — the incident shape: settle-only evidence nudges (renewals
 	// of every label stay flat — the zero-authority signature).
-	lives.set(c.Task.AssigneeSession, opaqueOnly())
+	lives.set(spawnedSessionOf(c), opaqueOnly())
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
 	s.Greater(testutil.ToFloat64(board.LadderNudgesCounter()), nudgesBefore,

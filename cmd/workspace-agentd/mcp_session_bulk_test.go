@@ -511,16 +511,18 @@ func TestMCPSessionBulk_NonStringEntryIsItemFailure(t *testing.T) {
 	assert.Contains(t, out, "invalid_input")
 }
 
-func TestMCPSessionBulk_DeprecatedRefNoticed(t *testing.T) {
-	// The #1816 §2 envelope carrier must scan ARRAY args too: a
-	// deprecated-form ref inside sessionIds gets the one-release notice.
-	note := sessionArgsDeprecationNote(map[string]any{
-		"sessionIds": []any{"ses_fullhashid123456789"},
+func TestMCPSessionBulk_RetiredRefRefused(t *testing.T) {
+	// The retired-form check must scan ARRAY args too: a full/hashed
+	// ref anywhere inside sessionIds refuses the whole call.
+	err := retiredSessionArgsCheck(map[string]any{
+		"sessionIds": []any{"copper-lime-weaver", "ses_fullhashid123456789"},
 	})
-	assert.NotEmpty(t, note, "a deprecated-form ref inside the bulk array carries the notice")
-	assert.Empty(t, sessionArgsDeprecationNote(map[string]any{
+	require.Error(t, err, "a retired-form ref inside the bulk array refuses")
+	assert.Contains(t, err.Error(), "session_id_format_retired")
+	assert.NotContains(t, err.Error(), "ses_fullhashid123456789", "the retired value is never echoed")
+	assert.NoError(t, retiredSessionArgsCheck(map[string]any{
 		"sessionIds": []any{"copper-lime-weaver"},
-	}), "clean refs carry no notice")
+	}), "clean refs pass")
 }
 
 func TestMCPRegistry_SessionBulkToolsListed(t *testing.T) {
@@ -698,12 +700,15 @@ func TestMCPSessionArchiveBulk_SuggesterOneFetchPerCall(t *testing.T) {
 	defer api.Close()
 	setupPodSessionEnv(t, api)
 
+	store := withShortIDStore(t)
 	refs := make([]any, 5)
 	for i := range refs {
-		// Legacy ses_-form refs resolve as zero-fetch passthroughs, so
-		// the ONLY list reads left are the clause source's — the thing
-		// this pin isolates.
-		refs[i] = fmt.Sprintf("ses_miss_%d", i)
+		// Replica-known phrases resolve with zero fetches, so the ONLY
+		// list reads left are the clause source's — the thing this pin
+		// isolates.
+		id := fmt.Sprintf("ses_miss_%d", i)
+		putPhrases(t, store, id)
+		refs[i] = testPhrase(id)
 	}
 	out, err := mcpSessionArchiveBulk(context.Background(), mcpTestPassword, refs, true)
 	require.NoError(t, err)

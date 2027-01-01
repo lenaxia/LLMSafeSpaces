@@ -245,29 +245,40 @@ func TestEmissionWarm_RegisterArmConvergesUnregisteredSession(t *testing.T) {
 		"the converged replica translates subsequent emissions to the phrase")
 }
 
-// TestSessionMetadata_ListingRendersFlaggedRawID pins the RED SHAPE the
-// finding verified first-hand (per #2416's born-red contract): a session
-// the replica cannot resolve renders the RAW harness id + the
-// id_deprecated flag on listing surfaces — never a silent raw id — and
-// the registered session renders the phrase unflagged. The resolution
-// seam (emitIDFields) is the join the phrase-keyed surfaces ride.
-func TestSessionMetadata_ListingRendersFlaggedRawID(t *testing.T) {
-	resetShortIDWarmForTest(t)
-	old := sessionShortIDsAtomic.Load().(*sessionShortIDStore)
-	s := newSessionShortIDStore(t.TempDir() + "/session-shortids.json")
-	sessionShortIDsAtomic.Store(s)
-	t.Cleanup(func() { sessionShortIDsAtomic.Store(old) })
+// TestEmitSessionID_NeverRendersRawID pins the retired-full-id output
+// contract (owner decision 2026-12-31): a session the replica cannot
+// resolve and the platform cannot register renders NO id ("" — the
+// caller omits the field; text surfaces render the unregistered label),
+// never the raw harness id; the registered session renders its phrase.
+func TestEmitSessionID_NeverRendersRawID(t *testing.T) {
+	// No platform env: registration at emission fails.
+	t.Setenv("LLMSAFESPACE_API_URL", "")
+	t.Setenv("WORKSPACE_ID", "")
+	s := withShortIDStore(t)
 
-	// The registered session's phrase resolution — the GREEN shape.
 	s.put("quiet-elm-braces", "ses_registered")
 
-	rawID, rawFlag := emitIDFields("ses_unregistered_native")
-	require.Equal(t, "ses_unregistered_native", rawID, "the unregistered session's raw harness id")
-	require.True(t, rawFlag, "the raw id ships FLAGGED — the never-silent contract (the verified red shape)")
+	require.Empty(t, emitSessionID(context.Background(), "ses_unregistered_native"),
+		"an unregistered session renders no id — the field is omitted")
+	require.Equal(t, unregisteredSessionLabel, emitID(context.Background(), "ses_unregistered_native"),
+		"text surfaces render the unregistered label, never the raw id")
 
-	phrase, flag := emitIDFields("ses_registered")
-	require.Equal(t, "quiet-elm-braces", phrase, "the registered session's phrase")
-	require.False(t, flag, "the phrase ships unflagged (the green shape)")
+	require.Equal(t, "quiet-elm-braces", emitSessionID(context.Background(), "ses_registered"), "the registered session's phrase")
+	require.Equal(t, "quiet-elm-braces", emitID(context.Background(), "ses_registered"))
+}
+
+// TestEmitSessionID_RegistersOnMiss pins the emission-time registration:
+// a session the replica does not know is registered synchronously through
+// the platform's register seam and the minted phrase renders (and lands
+// in the replica).
+func TestEmitSessionID_RegistersOnMiss(t *testing.T) {
+	srv, registered := registerCapturePlatform(t)
+	setupPodSessionEnv(t, srv)
+	store := withShortIDStore(t)
+
+	require.Equal(t, "coral-mint-tides", emitSessionID(context.Background(), "ses_fresh_unknown"))
+	require.Equal(t, "coral-mint-tides", store.shortIDFor("ses_fresh_unknown"), "the minted phrase lands in the replica")
+	require.Contains(t, registeredSessions(registered), "ses_fresh_unknown")
 }
 
 // TestOpencodeActor_CreateSession_V1RegistersAtMint pins the V1

@@ -35,7 +35,7 @@ func ResolveSubscriberSession(ctx context.Context, q PhraseQueryer, workspaceID,
 		return "", &GuardError{Code: GuardInput, Detail: "subscriber session ref is required"}
 	}
 	rows, err := q.Query(ctx, `
-		SELECT session_id, (parent_session_id IS NOT NULL)
+		SELECT session_id, coalesce(short_id,''), (parent_session_id IS NOT NULL)
 		FROM session_index
 		WHERE workspace_id=$1 AND deleted_at IS NULL
 		  AND (session_id=$2 OR lower(short_id)=$3)`,
@@ -44,10 +44,10 @@ func ResolveSubscriberSession(ctx context.Context, q PhraseQueryer, workspaceID,
 		return "", err
 	}
 	defer rows.Close() //nolint:errcheck // read-only consult
-	var raw string
+	var raw, phrase string
 	var subtask bool
 	if rows.Next() {
-		if err := rows.Scan(&raw, &subtask); err != nil {
+		if err := rows.Scan(&raw, &phrase, &subtask); err != nil {
 			return "", err
 		}
 	}
@@ -63,7 +63,7 @@ func ResolveSubscriberSession(ctx context.Context, q PhraseQueryer, workspaceID,
 	}
 	if subtask {
 		return "", &GuardError{Code: GuardSubscriberSubtask, Detail: fmt.Sprintf(
-			"cannot subscribe: session %s is a subtask (subagents return to their parent, never take wake-up turns)", emitSubscriberRef(raw, ref))}
+			"cannot subscribe: session %s is a subtask (subagents return to their parent, never take wake-up turns)", emitSubscriberRef(phrase, ref))}
 	}
 	return raw, nil
 }
@@ -98,35 +98,40 @@ func SubscriberSessionSuggestions(ctx context.Context, q PhraseQueryer, workspac
 	return suggestTop3(strings.TrimSpace(ref), cands)
 }
 
-// emitSubscriberRef renders the refusing row's address honestly: the
-// phrase when the caller spelled one, the raw id otherwise.
-func emitSubscriberRef(raw, requested string) string {
-	if shortid.IsShortIDForm(requested) {
+// emitSubscriberRef renders the refusing row's address: the session's
+// phrase when the index row carries one, else the caller's phrase
+// spelling — never a raw harness id (the pod seam's injected caller
+// identity is raw).
+func emitSubscriberRef(phrase, requested string) string {
+	switch {
+	case phrase != "":
+		return phrase
+	case shortid.IsShortIDForm(requested):
 		return shortid.Normalize(requested)
+	default:
+		return "(this session)"
 	}
-	return raw
 }
 
 // RenderSubscriberPhrases renders the surfaced rows' subscriber field
-// (raw → phrase, degrade raw + flag) — the ONE post-read consult the
-// list surfaces run. Returns (phraseByRaw, degradedRawIDs): a session
-// the index does not know renders the raw id and joins the degraded
-// set (the #1817/#1921 SSE-precedent posture: the frame is readable
-// even when the phrase is cold; the flag names the degradation).
+// (raw → phrase) — the ONE post-read consult the list surfaces run.
+// Returns (phraseByRaw, unknownRawIDs): a session the index does not
+// know is absent from the map and joins the unknown set — its
+// subscriber field is omitted from the response (a raw harness id is
+// never emitted; full session ids are retired).
 func RenderSubscriberPhrases(ctx context.Context, q PhraseQueryer, workspaceID string, raws []string) (map[string]string, []string) {
 	out := map[string]string{}
 	if workspaceID == "" || len(raws) == 0 {
 		return out, raws
 	}
 	phrases := LookupSessionPhrases(ctx, q, workspaceID, raws)
-	degraded := make([]string, 0, len(raws))
+	unknown := make([]string, 0, len(raws))
 	for _, raw := range raws {
 		if phrase, ok := phrases[raw]; ok && phrase != "" {
 			out[raw] = phrase
 		} else {
-			out[raw] = raw
-			degraded = append(degraded, raw)
+			unknown = append(unknown, raw)
 		}
 	}
-	return out, degraded
+	return out, unknown
 }

@@ -534,6 +534,22 @@ func (s *BoardSuite) reloadTask(id string) *board.Task {
 	return t
 }
 
+// spawnedSessionOf is the harness session id the suite's fake spawner
+// stamped for the claim (fakeSpawner.Spawn's "sess-"+ShortID) — the
+// canonical id the seams key on, stable after the claim is released.
+func spawnedSessionOf(c *board.Claim) string { return "sess-" + c.ShortID }
+
+// rawAssignee is the task's STORED assignee (the canonical harness id the
+// engine, reconciler and liveness seams key on). The public read renders
+// only the phrase — and omits an unregistered session — so identity
+// pins key on the store, never on a read copy.
+func (s *BoardSuite) rawAssignee(id string) string {
+	if a := s.rawTask(id).Assignee; a != nil {
+		return *a
+	}
+	return ""
+}
+
 func (s *BoardSuite) reloadEpic(id string) *board.Epic {
 	e, err := s.svc.GetEpic(context.Background(), id, "")
 	s.Require().NoError(err)

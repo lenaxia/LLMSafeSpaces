@@ -614,16 +614,16 @@ func TestLifecycleClearCallSitesArePhraseKeyed(t *testing.T) {
 	})
 }
 
-// #1817 piece 3 (reviewer minor 3c / #1821 degrade rule): when the seam
-// CANNOT resolve a phrase, the harness-keyed passthrough is flagged with
-// session_id_deprecated so a consumer can tell a degraded id from a healthy
-// one. The struct-shaped InputRequest payload is the documented exception —
-// it must never be clobbered. A successful translation carries no flag.
+// Full session ids are retired (owner decision 2026-12-31): when the
+// seam CANNOT resolve a phrase, the event keeps its harness id
+// INTERNALLY (no session_id_deprecated flag any more) and the user-stream
+// wire scrub (marshalUserSSEEvent) omits it — the raw id never leaves.
+// The struct-shaped InputRequest payload is never clobbered.
 func TestTranslationMissFlagsSessionIDDeprecated(t *testing.T) {
 	const harnessID = "ses_miss_1817"
 	const phraseID = "oscar-tango-4"
 
-	t.Run("session.status miss is flagged", func(t *testing.T) {
+	t.Run("session.status miss is not flagged and is scrubbed on the wire", func(t *testing.T) {
 		h, _ := newBridgeIndexHandler(t)
 		broker := eventbroker.NewUserEventBroker()
 		h.SetUserBrokerForTest(broker)
@@ -635,16 +635,19 @@ func TestTranslationMissFlagsSessionIDDeprecated(t *testing.T) {
 		(&usageBridge{h: h}).SessionStatusWithInternal("ws-1", harnessID, "", true)
 		evt := <-sub.Ch
 
-		assert.Equal(t, harnessID, evt.SessionID, "a miss keeps the harness id (never worse)")
-		data, ok := evt.Data.(map[string]any)
-		require.True(t, ok, "a miss must materialize map Data to carry the deprecation flag")
-		assert.Equal(t, "true", data["session_id_deprecated"],
-			"a harness passthrough must be flagged (the #1821 degrade rule)")
-		assert.NotContains(t, data, "internal_session_id",
-			"a miss must not fabricate the additive harness id")
+		assert.Equal(t, harnessID, evt.SessionID, "a miss keeps the harness id in-process only")
+		if data, ok := evt.Data.(map[string]any); ok {
+			assert.NotContains(t, data, "session_id_deprecated", "the deprecation flag is retired")
+			assert.NotContains(t, data, "internal_session_id",
+				"a miss must not fabricate the additive harness id")
+		}
+		wire, err := h.marshalUserSSEEvent(context.Background(), evt)
+		require.NoError(t, err)
+		assert.NotContains(t, string(wire), harnessID, "the wire scrub omits the unresolved harness id")
+		assert.NotContains(t, string(wire), "session_id_deprecated")
 	})
 
-	t.Run("agent.*.resolved miss is flagged", func(t *testing.T) {
+	t.Run("agent.*.resolved miss is not flagged and is scrubbed on the wire", func(t *testing.T) {
 		h, _ := newBridgeIndexHandler(t)
 		broker := eventbroker.NewUserEventBroker()
 		h.SetUserBrokerForTest(broker)
@@ -659,8 +662,11 @@ func TestTranslationMissFlagsSessionIDDeprecated(t *testing.T) {
 		assert.Equal(t, harnessID, evt.SessionID)
 		data, ok := evt.Data.(map[string]string)
 		require.True(t, ok)
-		assert.Equal(t, "true", data["session_id_deprecated"],
-			"a resolved-event passthrough must be flagged (the #1821 degrade rule)")
+		assert.NotContains(t, data, "session_id_deprecated", "the deprecation flag is retired")
+		wire, err := h.marshalUserSSEEvent(context.Background(), evt)
+		require.NoError(t, err)
+		assert.NotContains(t, string(wire), harnessID, "the wire scrub omits the unresolved harness id")
+		assert.Contains(t, string(wire), "req-miss", "the rest of the frame survives")
 	})
 
 	t.Run("successful translation is not flagged", func(t *testing.T) {

@@ -327,14 +327,9 @@ describe("StoryDrawer", () => {
     expect(screen.getByTestId("chat-route-probe").textContent).toBe("ws-1/brave-osprey-lands");
   });
 
-  it("keeps the link valid through the #1922 cold window (deprecated flag, raw id — never a broken link)", () => {
-    renderDrawerLinked({
-      task: { ...TASK, assignee_session: "ses_ed9183a46ffeRiNw2PddpL5dAA", assignee_session_deprecated: true },
-    });
-    const link = screen.getByTestId("drawer-assignee") as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBe("/chat/ws-1/ses_ed9183a46ffeRiNw2PddpL5dAA");
-    expect(link.getAttribute("data-deprecated")).toBe("true");
-    expect(link.textContent).toContain("ses_ed9183a46ffeRiNw2PddpL5dAA");
+  it("renders no worker link while the session is unregistered (full ids are never emitted)", () => {
+    renderDrawerLinked({ task: { ...TASK, assignee_session: undefined } });
+    expect(screen.queryByTestId("drawer-assignee")).toBeNull();
   });
 
   it("degrades to plain text without a workspace id (never a broken link)", () => {

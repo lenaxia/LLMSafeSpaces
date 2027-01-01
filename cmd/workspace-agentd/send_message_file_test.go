@@ -85,10 +85,11 @@ func TestMCPSendMessage_FileBodyByteIdenticalRoundTrip(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 
 	// Direct spelling first (the pre-existing surface).
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, target, hostileBody, caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), hostileBody, caller)
 	require.NoError(t, err)
 	direct := fileDeliveredText(t, f, target, 1)
 
@@ -96,7 +97,7 @@ func TestMCPSendMessage_FileBodyByteIdenticalRoundTrip(t *testing.T) {
 	// PATH through the dispatch surface.
 	require.NoError(t, os.WriteFile(filepath.Join(root, "body.md"), []byte(hostileBody), 0o600))
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "body.md", // RELATIVE: resolves against the exchange root
 		"lsp_injected_session": caller,
 	})
@@ -121,9 +122,10 @@ func TestMCPSendMessage_MessageParamUnaffectedThroughDispatch(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"message":              "short inline body still first-class",
 		"lsp_injected_session": caller,
 	})
@@ -142,12 +144,13 @@ func TestMCPSendMessage_BothBodyParamsRefuseLoudly(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	bodyPath := filepath.Join(root, "both.md")
 	require.NoError(t, os.WriteFile(bodyPath, []byte("file body"), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"message":              "inline body",
 		"messageFile":          "both.md",
 		"lsp_injected_session": caller,
@@ -159,7 +162,7 @@ func TestMCPSendMessage_BothBodyParamsRefuseLoudly(t *testing.T) {
 	// A null-valued message key is still a mention (the board stray-key
 	// posture) — the refusal fires rather than a silent file win.
 	_, err = callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"message":              nil,
 		"messageFile":          "both.md",
 		"lsp_injected_session": caller,
@@ -181,10 +184,11 @@ func TestMCPSendMessage_FileMissingLoudHint(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	withExchangeRoot(t)
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "never-written.md",
 		"lsp_injected_session": caller,
 	})
@@ -203,12 +207,13 @@ func TestMCPSendMessage_FileOversizeCap(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "big.md"),
 		[]byte(strings.Repeat("x", boardPayloadFileMaxBytes+1)), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "big.md",
 		"lsp_injected_session": caller,
 	})
@@ -225,12 +230,13 @@ func TestMCPSendMessage_FileNestedExchangePathRefused(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sub"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "body.md"), []byte("nested"), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          filepath.Join("sub", "body.md"),
 		"lsp_injected_session": caller,
 	})
@@ -246,12 +252,13 @@ func TestMCPSendMessage_FileNonUTF8Refused(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "bin.md"),
 		append([]byte("ok "), 0xff, 0xfe, 0xff), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "bin.md",
 		"lsp_injected_session": caller,
 	})
@@ -267,11 +274,12 @@ func TestMCPSendMessage_FileWhitespaceOnlyIsNotAMessage(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "blank.md"), []byte("  \n\t \n"), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "blank.md",
 		"lsp_injected_session": caller,
 	})
@@ -287,12 +295,13 @@ func TestMCPSendMessage_FilePlaceholderClassStillRejected(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	bodyPath := filepath.Join(root, "todo.md")
 	require.NoError(t, os.WriteFile(bodyPath, []byte("TODO"), 0o600))
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "todo.md",
 		"lsp_injected_session": caller,
 	})
@@ -310,18 +319,32 @@ func TestMCPSendMessage_FileSurvivesFailedSend(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	withShortIDStore(t)
 	root := withExchangeRoot(t)
 	bodyPath := filepath.Join(root, "retry.md")
 	require.NoError(t, os.WriteFile(bodyPath, []byte("body that must survive"), 0o600))
 
-	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
+	// A retired (full-id) destination refuses before dispatch — the
+	// body file is untouched.
+	res := callMCPEnvelope(t, mcpTestPassword, "send_message", map[string]any{
 		"destination":          "ses_absent",
+		"messageFile":          "retry.md",
+		"lsp_injected_session": caller,
+	})
+	isErr, _ := res["isError"].(bool)
+	require.True(t, isErr)
+	assert.Contains(t, envelopeTextBlocks(t, res)[0], "session_id_format_retired")
+	_, statErr := os.Stat(bodyPath)
+	require.NoError(t, statErr, "a refused send must not consume the body file")
+
+	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
+		"destination":          "amber-falcon-glides",
 		"messageFile":          "retry.md",
 		"lsp_injected_session": caller,
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
-	_, statErr := os.Stat(bodyPath)
+	_, statErr = os.Stat(bodyPath)
 	require.NoError(t, statErr, "a failed send must not consume the body file")
 }
 
@@ -359,9 +382,10 @@ func TestMCPSendMessage_FileCleanupWarningWhenUndeletable(t *testing.T) {
 		swapOnce.Unlock()
 		base(w, r)
 	})
+	f.withPhraseReplica(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "stuck.md",
 		"lsp_injected_session": caller,
 	})
@@ -380,6 +404,7 @@ func TestMCPSendMessage_FileWrongTypeRefused(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 
 	for _, tc := range []struct {
 		name string
@@ -389,7 +414,7 @@ func TestMCPSendMessage_FileWrongTypeRefused(t *testing.T) {
 		{"empty", "   "},
 	} {
 		_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-			"destination":          target,
+			"destination":          testPhrase(target),
 			"messageFile":          tc.val,
 			"lsp_injected_session": caller,
 		})
@@ -466,12 +491,13 @@ func TestMCPSendMessage_HarnessParity(t *testing.T) {
 	target := f.newSession("target")
 	caller := f.newSession("caller")
 	withAgentServer(t, f.handler(t))
+	f.withPhraseReplica(t)
 	root := withExchangeRoot(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "parity.md"), []byte(hostileBody), 0o600))
 
 	// Leg 1 — opencode seam, end-to-end through the dispatch surface.
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
-		"destination":          target,
+		"destination":          testPhrase(target),
 		"messageFile":          "parity.md",
 		"lsp_injected_session": caller,
 	})

@@ -50,8 +50,13 @@ import (
 )
 
 const (
-	contractWSID  = "ws-contract"
-	contractSID   = "ses_contract1"
+	contractWSID = "ws-contract"
+	contractSID  = "ses_contract1"
+	// contractRef addresses the session in the URL: this router wires no
+	// session index, and a harness id (contractSID) is a retired input
+	// form refused at the edge — a non-retired ref passes through to the
+	// fixture adapter, which answers the contract session regardless.
+	contractRef   = "sess-contract1"
 	contractUID   = "user-contract"
 	specResURL    = "mem://llmsafespaces-openapi.json"
 	contractPodIP = "10.42.0.99"
@@ -259,18 +264,18 @@ func TestSessionContractConformance(t *testing.T) {
 
 	t.Run("sendMessage", func(t *testing.T) {
 		code, body := contractDo(t, srv, http.MethodPost,
-			"/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID+"/message",
+			"/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef+"/message",
 			`{"content":"hello","parts":[{"type":"text","text":"hello"}]}`)
 		validateRow(t, c, msgPath, "post", "200", code, body)
 	})
 
 	t.Run("getHistory", func(t *testing.T) {
-		code, body := contractDo(t, srv, http.MethodGet, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID+"/message?limit=2", "")
+		code, body := contractDo(t, srv, http.MethodGet, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef+"/message?limit=2", "")
 		validateRow(t, c, msgPath, "get", "200", code, body)
 	})
 
 	t.Run("getSession", func(t *testing.T) {
-		code, body := contractDo(t, srv, http.MethodGet, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID, "")
+		code, body := contractDo(t, srv, http.MethodGet, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef, "")
 		validateRow(t, c, sessPath, "get", "200", code, body)
 	})
 
@@ -287,10 +292,10 @@ func TestSessionContractConformance(t *testing.T) {
 	t.Run("sendPromptAsync accepted then duplicate", func(t *testing.T) {
 		promptPath := "/workspaces/{id}/sessions/{sessionId}/prompt"
 		body := `{"clientMessageID":"cm-contract-1","parts":[{"type":"text","text":"hello"}]}`
-		code, raw := contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID+"/prompt", body)
+		code, raw := contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef+"/prompt", body)
 		validateRow(t, c, promptPath, "post", "202", code, raw)
 
-		code, raw = contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID+"/prompt", body)
+		code, raw = contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef+"/prompt", body)
 		validateRow(t, c, promptPath, "post", "200", code, raw)
 		var receipt map[string]any
 		require.NoError(t, json.Unmarshal(raw, &receipt))
@@ -298,14 +303,14 @@ func TestSessionContractConformance(t *testing.T) {
 	})
 
 	t.Run("abortSession is bodyless 204", func(t *testing.T) {
-		code, body := contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID+"/abort", "")
+		code, body := contractDo(t, srv, http.MethodPost, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef+"/abort", "")
 		require.Equal(t, 204, code)
 		require.Len(t, body, 0, "204 must carry no body")
 		requireRowDocumented(t, c, "/workspaces/{id}/sessions/{sessionId}/abort", "post", "204")
 	})
 
 	t.Run("deleteSession is bodyless 204", func(t *testing.T) {
-		code, body := contractDo(t, srv, http.MethodDelete, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractSID, "")
+		code, body := contractDo(t, srv, http.MethodDelete, "/api/v1/workspaces/"+contractWSID+"/sessions/"+contractRef, "")
 		require.Equal(t, 204, code)
 		require.Len(t, body, 0, "204 must carry no body")
 		requireRowDocumented(t, c, sessPath, "delete", "204")

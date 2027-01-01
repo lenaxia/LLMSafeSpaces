@@ -479,7 +479,7 @@ func (s *BoardSuite) TestKill_CancelMidFlightNeverResurrects() {
 
 	c := s.claimOrFail(ws)
 	s.Equal(task.ID, c.TaskID)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 
 	// #1747: delete replaces cancel — the in-flight row gets a clean
 	// abort FIRST (the interrupt seam), then the row vanishes; the
@@ -534,7 +534,7 @@ func (s *BoardSuite) TestKill_PendingInputResumeRearmsLease() {
 	task := s.seedTask(e, "q", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.True(s.reloadTask(task.ID).ClaimIncremented)
 
 	// The worker asks a question: pending-input projection flips (000050:
@@ -576,7 +576,7 @@ func (s *BoardSuite) TestKill_PendingInputResumeRearmsLease() {
 	_, err = s.svc.MoveStage(context.Background(), s.owner(), b.ID, "", board.StageInProgress, "", "")
 	s.Require().NoError(err)
 	s.False(s.rawTask(b.ID).ClaimIncr)
-	bounceAssignee := s.reloadTask(b.ID).AssigneeSession
+	bounceAssignee := s.rawAssignee(b.ID)
 	bounceToken := s.reloadTask(b.ID).ClaimToken
 	s.pending.set(bounceAssignee, true)
 	s.sweep()

@@ -6,7 +6,7 @@ package main
 // #1919 red pins — the injected-origin sentinel must carry the
 // PLATFORM phrase, never the raw harness id, when the replica knows
 // the mapping. The send_message result fields already phrase-emit via
-// emitID/emitIDFields (#1756 §1); the sentinel stamped at the Compose
+// emitSessionID (#1756 §1); the sentinel stamped at the Compose
 // call still carried the resolved CANONICAL raw id — the last
 // un-migrated id emission in the injected-origin flow, delivered into
 // the recipient's transcript and rendered verbatim by the frontend
@@ -65,9 +65,10 @@ func TestSendMessage_OriginSentinelCarriesPhrase_WarmReplica(t *testing.T) {
 	store := withShortIDStore(t)
 	const phrase = "amber-falcon-glides"
 	store.put(phrase, caller)
+	putPhrases(t, store, target)
 	withAgentServer(t, f.handler(t))
 
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, target, "status report", caller)
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), "status report", caller)
 	require.NoError(t, err)
 	assert.Contains(t, out, `"origin":"`+phrase+`"`,
 		"the result's origin field already phrase-emits (#1756); the sentinel must match")
@@ -85,24 +86,50 @@ func TestSendMessage_OriginSentinelCarriesPhrase_WarmReplica(t *testing.T) {
 	assert.Equal(t, agentmessage.ModeInjected, origin.Mode)
 }
 
-// TestSendMessage_OriginSentinelRawOnlyWhenReplicaCold — the degraded
-// window contract (#1756 §1 parity): replica COLD (no mapping known)
-// keeps today's raw fallback so the origin stays attributable —
-// identical to every other id emission. Born green on main AND on the
-// fix; pins that the #1919 migration never loses attribution.
-func TestSendMessage_OriginSentinelRawOnlyWhenReplicaCold(t *testing.T) {
+// TestSendMessage_OriginSentinelNeverRawWhenReplicaCold — full session
+// ids are retired from every output (owner decision 2026-12-31): with
+// the caller's phrase unknown AND the platform unable to register it,
+// the sentinel's fromSession is the unregistered-session label — never
+// the raw harness id.
+func TestSendMessage_OriginSentinelNeverRawWhenReplicaCold(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("target")
 	caller := f.newSession("caller")
-	withShortIDStore(t)
+	store := withShortIDStore(t)
+	putPhrases(t, store, target)
 	withAgentServer(t, f.handler(t))
 
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, target, "status report", caller)
+	_, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), "status report", caller)
 	require.NoError(t, err)
 
 	delivered := deliveredSentinelText(t, f, target)
 	origin, found, _ := agentmessage.Parse(delivered)
 	require.True(t, found, "cold-replica delivery still carries the sentinel: %q", delivered)
-	assert.Equal(t, caller, origin.FromSession,
-		"degraded window: the raw id is the only addressable form — the fallback is the #1756 §1 contract")
+	assert.Equal(t, unregisteredSessionLabel, origin.FromSession,
+		"cold: the sentinel carries the unregistered label, never the raw id")
+	assert.NotContains(t, delivered, caller)
+}
+
+// TestSendMessage_OriginSentinelRegistersColdCaller — a cold replica
+// with a reachable platform registers the caller AT EMISSION and the
+// sentinel carries the freshly minted phrase.
+func TestSendMessage_OriginSentinelRegistersColdCaller(t *testing.T) {
+	f := newFakeAgent()
+	target := f.newSession("target")
+	caller := f.newSession("caller")
+	srv, registered := registerCapturePlatform(t)
+	setupPodSessionEnv(t, srv)
+	store := withShortIDStore(t)
+	putPhrases(t, store, target)
+	withAgentServer(t, f.handler(t))
+
+	out, err := mcpSendMessage(context.Background(), mcpTestPassword, testPhrase(target), "status report", caller)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"origin":"coral-mint-tides"`)
+
+	delivered := deliveredSentinelText(t, f, target)
+	origin, found, _ := agentmessage.Parse(delivered)
+	require.True(t, found)
+	assert.Equal(t, "coral-mint-tides", origin.FromSession, "the sentinel carries the phrase minted at emission")
+	assert.Contains(t, registeredSessions(registered), caller)
 }

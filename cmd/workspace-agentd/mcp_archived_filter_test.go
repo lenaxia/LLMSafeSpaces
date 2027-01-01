@@ -29,7 +29,8 @@ import (
 
 // setupArchivedFilterEnv builds the mixed workspace: two live sessions
 // plus one archived, with the platform fake answering the archived-set
-// endpoint. Returns (live1, live2, archivedID).
+// endpoint. Returns the three sessions' PHRASES (live1, live2,
+// archived) — the replica knows them; full ids never reach tool output.
 func setupArchivedFilterEnv(t *testing.T) (string, string, string) {
 	t.Helper()
 	f := newFakeAgent()
@@ -44,7 +45,8 @@ func setupArchivedFilterEnv(t *testing.T) (string, string, string) {
 	}))
 	t.Cleanup(platform.Close)
 	setupMetadataEnv(t, platform)
-	return live1, live2, archived
+	withPhrases(t, live1, live2, archived)
+	return testPhrase(live1), testPhrase(live2), testPhrase(archived)
 }
 
 // sessionIDs decodes the session_list raw array to its ids.
@@ -242,12 +244,13 @@ func TestMCPSessionList_WarmCacheOutage_DegradesToUnfiltered(t *testing.T) {
 	setupMetadataEnv(t, nil)
 	t.Setenv("LLMSAFESPACE_API_URL", "http://127.0.0.1:1")
 	seedArchivedCache(t, map[string]bool{s1: true}, time.Now().Add(-2*archivedSetCacheTTL))
+	withPhrases(t, s1)
 
 	out, err := mcpSessionList(context.Background(), mcpTestPassword, false)
 	require.NoError(t, err)
 	ids := sessionIDs(t, out)
 	assert.Len(t, ids, 2, "a set fetched beyond the TTL no longer filters — the outage degrade is the unfiltered list")
-	assert.Contains(t, ids, s1)
+	assert.Contains(t, ids, testPhrase(s1))
 	assert.Contains(t, out, "archived_set_stale",
 		"the degraded listing is stamped (#1879) — the unfiltered degrade is known-unfiltered, never silent")
 }

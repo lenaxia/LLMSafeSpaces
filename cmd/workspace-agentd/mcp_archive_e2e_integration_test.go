@@ -250,6 +250,7 @@ func TestOriginE2E1627_SessionMetadataDefaultIsCaller(t *testing.T) {
 
 	callerID := createWithBootstrapRetry(t, client, "e21627-caller")
 	otherID := createWithBootstrapRetry(t, client, "e21627-other")
+	withPhrases(t, callerID, otherID)
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_session_metadata"
@@ -270,8 +271,10 @@ func TestOriginE2E1627_SessionMetadataDefaultIsCaller(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte((*toolResults)[0]), &result))
 	require.Len(t, result.Sessions, 1, "the plugin-stamped caller is the default scope — the other session must NOT appear")
-	assert.Equal(t, callerID, result.Sessions[0].SessionID)
-	assert.NotEqual(t, otherID, result.Sessions[0].SessionID)
+	assert.Equal(t, testPhrase(callerID), result.Sessions[0].SessionID, "the caller is emitted as its phrase")
+	assert.NotEqual(t, testPhrase(otherID), result.Sessions[0].SessionID)
+	assert.NotContains(t, (*toolResults)[0], callerID, "no raw harness id in the tool result")
+	assert.NotContains(t, (*toolResults)[0], otherID, "no raw harness id in the tool result")
 }
 
 // The self-delete refusal, end to end: the model names its OWN session
@@ -283,10 +286,11 @@ func TestOriginE2E1627_DeleteOwnSessionRefused(t *testing.T) {
 	defer cancel()
 
 	callerID := createWithBootstrapRetry(t, client, "e21627-selfdel")
+	withPhrases(t, callerID)
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_delete_session"
-	provider.args = `{"sessionId":"` + callerID + `"}`
+	provider.args = `{"sessionId":"` + testPhrase(callerID) + `"}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "clean me up", "", nil)
@@ -306,6 +310,13 @@ func TestOriginE2E1627_SessionArchiveReachesPlatform(t *testing.T) {
 	var gotPath, gotBody string
 	var archivedIDs []string
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/session-registry" {
+			// The replica's on-miss pull: the test warms the replica
+			// itself, so the registry has nothing to add.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sessions":[]}`))
+			return
+		}
 		if r.URL.Path == "/internal/v1/session-archived" {
 			// #1879: the post-write confirmation read — echo the id the
 			// archive write carried, so the tool's verified verdict has
@@ -350,10 +361,12 @@ func TestOriginE2E1627_SessionArchiveReachesPlatform(t *testing.T) {
 
 	callerID := createWithBootstrapRetry(t, client, "e21627-archiver")
 	targetID := createWithBootstrapRetry(t, client, "e21627-archivetarget")
+	withPhrases(t, callerID, targetID)
+	targetPhrase := testPhrase(targetID)
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_session_archive"
-	provider.args = `{"sessionId":"` + targetID + `","archived":true}`
+	provider.args = `{"sessionId":"` + targetPhrase + `","archived":true}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "archive the other one", "", nil)
@@ -366,14 +379,15 @@ func TestOriginE2E1627_SessionArchiveReachesPlatform(t *testing.T) {
 	var result map[string]any
 	require.NoError(t, json.Unmarshal([]byte((*toolResults)[0]), &result))
 	assert.Equal(t, "archived", result["status"])
-	assert.Equal(t, targetID, result["session_id"])
+	assert.Equal(t, targetPhrase, result["session_id"], "the archived session is emitted as its phrase")
+	assert.NotContains(t, (*toolResults)[0], targetID, "no raw harness id in the tool result")
 	assert.Equal(t, "verified", result["archived_visibility"],
 		"#1879: the confirmation read agrees with the write — the verdict surfaces through the real dispatch chain")
 
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, "/internal/v1/session-archive", gotPath, "the platform half must receive the internal call")
-	assert.Contains(t, gotBody, `"sessionID":"`+targetID+`"`)
+	assert.Contains(t, gotBody, `"sessionID":"`+targetID+`"`, "the platform half receives the RESOLVED canonical id")
 	assert.Contains(t, gotBody, `"archived":true`)
 	assert.Contains(t, gotBody, `"workspaceID":"ws-e21627"`)
 }
@@ -395,6 +409,10 @@ func TestOriginE2E1836_ArchiveBulkMixedBatch(t *testing.T) {
 	archivedIDs := map[string]bool{}
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/internal/v1/session-registry":
+			// The replica's on-miss pull (the ghost phrase): nothing to add.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sessions":[]}`))
 		case "/internal/v1/session-archived":
 			mu.Lock()
 			ids := make([]string, 0, len(archivedIDs))
@@ -444,10 +462,15 @@ func TestOriginE2E1836_ArchiveBulkMixedBatch(t *testing.T) {
 	callerID := createWithBootstrapRetry(t, client, "e21836-archiver")
 	targetA := createWithBootstrapRetry(t, client, "e21836-target-a")
 	targetB := createWithBootstrapRetry(t, client, "e21836-target-b")
+	withPhrases(t, callerID, targetA, targetB)
+	phraseA, phraseB := testPhrase(targetA), testPhrase(targetB)
+	// A phrase-form ref no session holds: it passes through resolution
+	// untouched and the platform half 404s it.
+	const ghost = "ghost-miss-fades"
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_session_archive_bulk"
-	provider.args = `{"sessionIds":["` + targetA + `","ses_ghost_miss","` + targetB + `"],"archived":true}`
+	provider.args = `{"sessionIds":["` + phraseA + `","` + ghost + `","` + phraseB + `"],"archived":true}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "archive the finished ones", "", nil)
@@ -486,17 +509,19 @@ func TestOriginE2E1836_ArchiveBulkMixedBatch(t *testing.T) {
 		}
 		byID[r.ID] = entry
 	}
-	assert.Equal(t, "done", byID[targetA].Status, "target A lands through the real chain")
-	assert.Equal(t, "verified", byID[targetA].ArchivedVisibility, "#1879 verdict surfaces per item through the real chain")
-	assert.Equal(t, "done", byID[targetB].Status)
-	assert.Equal(t, "verified", byID[targetB].ArchivedVisibility)
-	assert.Equal(t, "failed", byID["ses_ghost_miss"].Status, "the miss is a per-item failure, never a turn failure")
-	assert.Equal(t, "not_found", byID["ses_ghost_miss"].Code)
+	assert.Equal(t, "done", byID[phraseA].Status, "target A lands through the real chain (item keyed by its phrase)")
+	assert.Equal(t, "verified", byID[phraseA].ArchivedVisibility, "#1879 verdict surfaces per item through the real chain")
+	assert.Equal(t, "done", byID[phraseB].Status)
+	assert.Equal(t, "verified", byID[phraseB].ArchivedVisibility)
+	assert.Equal(t, "failed", byID[ghost].Status, "the miss is a per-item failure, never a turn failure")
+	assert.Equal(t, "not_found", byID[ghost].Code)
+	assert.NotContains(t, (*toolResults)[0], targetA, "no raw harness id in the tool result")
+	assert.NotContains(t, (*toolResults)[0], targetB, "no raw harness id in the tool result")
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{targetA, "ses_ghost_miss", targetB}, writes,
-		"per-item delegation in order — the platform half receives each canonical id")
+	assert.Equal(t, []string{targetA, ghost, targetB}, writes,
+		"per-item delegation in order — the platform half receives each resolved canonical id")
 }
 
 // The delete bulk, end to end: the batch [own session, other session]
@@ -538,10 +563,12 @@ func TestOriginE2E1836_DeleteBulkSelfGuard(t *testing.T) {
 
 	callerID := createWithBootstrapRetry(t, client, "e21836-selfdel")
 	otherID := createWithBootstrapRetry(t, client, "e21836-othertarget")
+	withPhrases(t, callerID, otherID)
+	callerPhrase, otherPhrase := testPhrase(callerID), testPhrase(otherID)
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_session_delete_bulk"
-	provider.args = `{"sessionIds":["` + callerID + `","` + otherID + `"]}`
+	provider.args = `{"sessionIds":["` + callerPhrase + `","` + otherPhrase + `"]}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "clean up me and the leftover", "", nil)
@@ -563,13 +590,15 @@ func TestOriginE2E1836_DeleteBulkSelfGuard(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(first), &result))
 	require.Len(t, result.Results, 2)
 
-	assert.Equal(t, callerID, result.Results[0].ID)
+	assert.Equal(t, callerPhrase, result.Results[0].ID)
 	assert.Equal(t, "failed", result.Results[0].Status, "the plugin-stamped caller is refused per item")
 	require.NotNil(t, result.Results[0].Error)
 	assert.Equal(t, "self_delete_refused", result.Results[0].Error.Code)
 
-	assert.Equal(t, otherID, result.Results[1].ID)
+	assert.Equal(t, otherPhrase, result.Results[1].ID)
 	assert.Equal(t, "done", result.Results[1].Status, "the rest of the batch still processes")
+	assert.NotContains(t, first, callerID, "no raw harness id in the tool result")
+	assert.NotContains(t, first, otherID, "no raw harness id in the tool result")
 
 	mu.Lock()
 	defer mu.Unlock()

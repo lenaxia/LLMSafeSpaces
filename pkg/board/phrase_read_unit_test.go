@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -44,52 +45,26 @@ func TestLookupSessionPhrases(t *testing.T) {
 	}
 }
 
-func TestFlagUntranslated(t *testing.T) {
-	byProject := map[string][]*Task{
-		"p1": {
-			{AssigneeSession: "ses_a"},
-			{AssigneeSession: "ses_b"},
-			// The 2026-10-29 ruling's field: a review-lifecycle row can
-			// carry ONLY the implementer (claim cleared, identity kept).
-			{ImplementerSession: "ses_impl"},
-			// Both fields raw — both flag.
-			{AssigneeSession: "ses_c", ImplementerSession: "ses_impl_c"},
-		},
-	}
-	flagUntranslated(byProject)
-	for _, ts := range byProject {
-		for _, task := range ts {
-			if task.AssigneeSession != "" && !task.AssigneeSessionDeprecated {
-				t.Errorf("resolve failure must flag the raw assignee %q deprecated", task.AssigneeSession)
-			}
-			if task.ImplementerSession != "" && !task.ImplementerSessionDeprecated {
-				t.Errorf("resolve failure must flag the raw implementer %q deprecated", task.ImplementerSession)
-			}
-		}
-	}
-}
-
-// TestTranslateSessionField — the 2026-10-29 ruling's per-field helper:
-// each session field translates independently (warm phrase / cold
-// raw+flagged / empty stays unflagged / phrase-form is a no-op).
+// TestTranslateSessionField — the per-field helper: each session field
+// translates independently (warm phrase / unknown OMITTED — a raw
+// harness id never reaches a board response / empty stays empty /
+// phrase-form is a no-op).
 func TestTranslateSessionField(t *testing.T) {
 	phrases := map[string]string{"ses_known": "amber-falcon-glides"}
 	cases := []struct {
-		name           string
-		in             string
-		wantVal        string
-		wantDeprecated bool
+		name string
+		in   string
+		want string
 	}{
-		{"empty stays empty and unflagged", "", "", false},
-		{"already-phrase guard", "amber-falcon-glides", "amber-falcon-glides", false},
-		{"warm translate", "ses_known", "amber-falcon-glides", false},
-		{"cold degrade raw+flagged", "ses_cold", "ses_cold", true},
+		{"empty stays empty", "", ""},
+		{"already-phrase guard", "amber-falcon-glides", "amber-falcon-glides"},
+		{"warm translate", "ses_known", "amber-falcon-glides"},
+		{"unknown is omitted, never raw", "ses_cold", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			val, deprecated := translateSessionField(tc.in, phrases)
-			if val != tc.wantVal || deprecated != tc.wantDeprecated {
-				t.Errorf("translateSessionField(%q) = (%q,%v), want (%q,%v)", tc.in, val, deprecated, tc.wantVal, tc.wantDeprecated)
+			if got := translateSessionField(tc.in, phrases); got != tc.want {
+				t.Errorf("translateSessionField(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -107,7 +82,7 @@ func TestTranslateActorSessionPhrase(t *testing.T) {
 		{"session-less actor passthrough", `{"kind":"user","surface":"rest"}`, `{"kind":"user","surface":"rest"}`},
 		{"already-phrase guard (double-translation)", `{"kind":"user","session_id":"amber-falcon-glides"}`, `{"kind":"user","session_id":"amber-falcon-glides"}`},
 		{"warm translate", `{"kind":"user","session_id":"ses_known"}`, `{"kind":"user","session_id":"amber-falcon-glides"}`},
-		{"cold degrade carries the #1821 flag", `{"kind":"user","session_id":"ses_cold"}`, `{"kind":"user","session_id":"ses_cold","session_id_deprecated":"true"}`},
+		{"unknown session_id is omitted (never raw)", `{"kind":"user","session_id":"ses_cold"}`, `{"kind":"user"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,26 +132,23 @@ func TestTranslatePayloadAssignees(t *testing.T) {
 	if snap["assignee_session"] != "amber-falcon-glides" {
 		t.Errorf("warm snapshot must carry the phrase, got %v", snap["assignee_session"])
 	}
-	if _, flagged := snap["assignee_session_deprecated"]; flagged {
-		t.Errorf("warm snapshot must not carry the deprecation flag")
-	}
 
 	cold := []byte(`{"snapshot":{"assignee_session":"ses_cold"}}`)
-	if err := json.Unmarshal(TranslatePayloadAssignees(cold, phrases), &m); err != nil {
+	out := TranslatePayloadAssignees(cold, phrases)
+	if err := json.Unmarshal(out, &m); err != nil {
 		t.Fatalf("cold output must be valid JSON: %v", err)
 	}
 	snap = m["snapshot"].(map[string]any)
-	if snap["assignee_session"] != "ses_cold" {
-		t.Errorf("cold snapshot must keep the raw id (never worse), got %v", snap["assignee_session"])
+	if _, present := snap["assignee_session"]; present {
+		t.Errorf("an unknown assignee must be omitted (a raw harness id never reaches a board response), got %v", snap["assignee_session"])
 	}
-	if snap["assignee_session_deprecated"] != true {
-		t.Errorf("cold snapshot must carry assignee_session_deprecated=true, got %v", snap["assignee_session_deprecated"])
+	if strings.Contains(string(out), "ses_cold") || strings.Contains(string(out), "_deprecated") {
+		t.Errorf("cold snapshot leaked the raw id or a deprecation flag: %s", out)
 	}
 
-	// The 2026-10-29 ruling's field: implementer_session rides the same
-	// emission translation (warm phrase / cold raw+flagged).
+	// implementer_session rides the same emission translation.
 	implPhrases := map[string]string{"ses_known": "amber-falcon-glides", "ses_impl_known": "brave-osprey-lands"}
-	impl := []byte(`{"snapshot":{"assignee_session":"ses_known","implementer_session":"ses_impl_known","implementer_session_deprecated":true}}`)
+	impl := []byte(`{"snapshot":{"assignee_session":"ses_known","implementer_session":"ses_impl_known"}}`)
 	if err := json.Unmarshal(TranslatePayloadAssignees(impl, implPhrases), &m); err != nil {
 		t.Fatalf("implementer warm output must be valid JSON: %v", err)
 	}
@@ -184,20 +156,14 @@ func TestTranslatePayloadAssignees(t *testing.T) {
 	if snap["implementer_session"] != "brave-osprey-lands" {
 		t.Errorf("warm implementer must carry the phrase, got %v", snap["implementer_session"])
 	}
-	if _, flagged := snap["implementer_session_deprecated"]; flagged {
-		t.Errorf("warm implementer must drop the stale deprecation flag")
-	}
 
 	implCold := []byte(`{"snapshot":{"implementer_session":"ses_impl_cold"}}`)
 	if err := json.Unmarshal(TranslatePayloadAssignees(implCold, implPhrases), &m); err != nil {
 		t.Fatalf("implementer cold output must be valid JSON: %v", err)
 	}
 	snap = m["snapshot"].(map[string]any)
-	if snap["implementer_session"] != "ses_impl_cold" {
-		t.Errorf("cold implementer keeps the raw id (never worse), got %v", snap["implementer_session"])
-	}
-	if snap["implementer_session_deprecated"] != true {
-		t.Errorf("cold implementer carries implementer_session_deprecated=true, got %v", snap["implementer_session_deprecated"])
+	if _, present := snap["implementer_session"]; present {
+		t.Errorf("an unknown implementer must be omitted, got %v", snap["implementer_session"])
 	}
 }
 
@@ -214,6 +180,22 @@ func TestResolveImplementerRef_RawGateIsConsultFree(t *testing.T) {
 	for _, ref := range []string{"ses_raw_implementer", "sess-legacy", "", "oc-ab12cd34"} {
 		if got := s.resolveImplementerRef(context.Background(), "task-1", ref); got != ref {
 			t.Errorf("raw/legacy ref %q must pass through unchanged, got %q", ref, got)
+		}
+	}
+}
+
+// TestBoardRows_NoSessionDeprecatedFields — full session ids are retired
+// (owner decision 2026-12-31): the board's wire rows carry no raw-id
+// degrade flags (assignee_session_deprecated / implementer_session_
+// deprecated); an unregistered session's field is omitted instead.
+func TestBoardRows_NoSessionDeprecatedFields(t *testing.T) {
+	for _, v := range []any{Task{}, HealthLease{}} {
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			tag := typ.Field(i).Tag.Get("json")
+			if strings.Contains(tag, "session_deprecated") || strings.Contains(strings.ToLower(typ.Field(i).Name), "sessiondeprecated") {
+				t.Errorf("%s.%s (json %q) is a retired raw-id degrade field", typ.Name(), typ.Field(i).Name, tag)
+			}
 		}
 	}
 }

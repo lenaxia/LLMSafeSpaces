@@ -212,7 +212,9 @@ func (s *BoardSuite) TestReads_Health() {
 	require.Len(s.T(), h.ActiveLeases, 1)
 	assert.Equal(s.T(), claim.TaskID, h.ActiveLeases[0].TaskID)
 	assert.False(s.T(), h.ActiveLeases[0].LeaseExpiresAt.IsZero())
-	assert.Contains(s.T(), h.ActiveLeases[0].AssigneeSession, "sess-", "spawn-stamped assignee")
+	// The spawn-stamped assignee is unregistered here (no session_index
+	// row): the health lease omits it — full session ids never leave.
+	assert.Empty(s.T(), h.ActiveLeases[0].AssigneeSession, "an unregistered assignee is omitted, never raw")
 	assert.Equal(s.T(), p.ID, h.ActiveLeases[0].ProjectID)
 
 	require.Len(s.T(), h.TaskCooldowns, 1)

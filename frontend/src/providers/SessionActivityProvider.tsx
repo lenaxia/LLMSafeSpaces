@@ -12,7 +12,6 @@ import type { InputRequest } from "../api/types";
 import {
   eventInternalSessionId,
   resolveSessionAlias,
-  reverseSessionAlias,
   subscribeSessionAliases,
   translateSessionIds,
 } from "../session/sessionAliases";
@@ -172,11 +171,6 @@ const KNOWN_EVENT_TYPES = new Set([
 interface BusyFlight {
   busyRowIds: Set<string>;
   cursor: number;
-  // Degraded busy rows that stayed harness-keyed after the client-side
-  // heal — their harness ids. A removal is blocked only for entries
-  // that could BE one of these rows (matching internalId, or entries
-  // with no known internal id — #1848 r2 finding 4).
-  degradedBusyIds: Set<string>;
   // Every staged busy row's harness id, keyed by the row's client-side
   // key (the phrase for resolved rows, the harness id for degraded
   // ones) — latched entries carry it as BusyEntry.internalId so later
@@ -1189,7 +1183,7 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
           open = new Map();
           busyFlightsRef.current.set(wsId, open);
         }
-        open.set(flightId, { busyRowIds: new Set(), cursor: 0, degradedBusyIds: new Set(), rowInternalIds: new Map(), idleRowIds: new Set(), answeredIds: new Set() });
+        open.set(flightId, { busyRowIds: new Set(), cursor: 0, rowInternalIds: new Map(), idleRowIds: new Set(), answeredIds: new Set() });
         return;
       }
 
@@ -1202,20 +1196,18 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         // snapshots apply to unknown flight ids.
         const flight = wsId ? busyFlightsRef.current.get(wsId)?.get(flightId) : undefined;
         if (!wsId || !flight) return;
-        const payload = (rawEvt as { data?: { cursor?: number; sessions?: Array<{ session_id?: string; internal_session_id?: string; derived_busy?: boolean; session_id_deprecated?: boolean }> } }).data;
+        const payload = (rawEvt as { data?: { cursor?: number; sessions?: Array<{ session_id?: string; internal_session_id?: string; derived_busy?: boolean }> } }).data;
         if (!payload || !Array.isArray(payload.sessions)) return;
         for (const row of payload.sessions) {
           if (!row.session_id) continue;
           {
             const answered = translateSessionIds(wsId, row.session_id, row.internal_session_id || undefined).sessionId;
             if (answered) flight.answeredIds.add(answered);
-            // #1883: a RESOLVED idle row is the authority's explicit
-            // "this session is not busy" answer — stage it for the
-            // commit's cache mirror. A degraded row (Register failed
-            // server-side, flagged deprecated, unresolved to a phrase)
-            // stages nothing: its id join is partial and no
-            // phrase-keyed cache row can match it anyway.
-            if (!row.derived_busy && answered && !(row.session_id_deprecated && answered === row.session_id)) {
+            // #1883: an idle row is the authority's explicit "this
+            // session is not busy" answer — stage it for the commit's
+            // cache mirror. Rows are phrase-only (the server omits a
+            // session with no phrase).
+            if (!row.derived_busy && answered) {
               flight.idleRowIds.add(answered);
             }
           }
@@ -1234,14 +1226,6 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
             // degraded one.
             const harness = row.internal_session_id || row.session_id;
             if (harness) flight.rowInternalIds.set(pair.sessionId, harness);
-          }
-          // #1848 r1/r2 finding 4: a row that degraded AND could not
-          // be healed client-side leaves the flight's id join PARTIAL —
-          // remember the harness id so the commit blocks removal of
-          // exactly the entries it may correspond to (never the whole
-          // workspace's removals).
-          if (row.session_id_deprecated && pair.sessionId === row.session_id) {
-            flight.degradedBusyIds.add(row.session_id);
           }
         }
         flight.cursor = payload.cursor ?? 0;
@@ -1316,7 +1300,6 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
 
         const cursor = staged.cursor;
         const busyRowIds = staged.busyRowIds;
-        const degradedBusyIds = staged.degradedBusyIds;
         const rowInternalIds = staged.rowInternalIds;
         const now = stampBusyNow();
         // #1883 r1: hoist the answered sessions' watermark stamps to
@@ -1348,23 +1331,11 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
           // Authoritative removal: entries of THIS workspace whose
           // confirming evidence the cursor supersedes (ordered confirm
           // ≤ cursor — REST seeds at 0 included) are governed by the
-          // rows, EXCEPT those a degraded busy row may correspond to.
+          // rows.
           for (const [sid, entry] of prev) {
             if (entry.workspaceId !== wsId) continue;
             if (entry.confirmEventId === undefined || entry.confirmEventId > cursor) continue;
             if (busyRowIds.has(sid)) continue;
-            if (degradedBusyIds.size > 0 && !staged.answeredIds.has(sid)) {
-              // #1848 r2 finding 4, v2 (#1848 r3 finding 2): block
-              // ONLY entries the degraded row could BE. A RESOLVED
-              // answer under the entry's own key (answeredIds) proves
-              // the authority spoke for THIS session — clearable. An
-              // unresolved entry falls back to identity matching: its
-              // own harness id, or the REVERSE alias of its phrase
-              // (REST seeds carry no harness id); no identity at all →
-              // protected (cannot disprove).
-              const harness = entry.internalId ?? reverseSessionAlias(wsId, sid);
-              if (harness === undefined || degradedBusyIds.has(harness)) continue;
-            }
             next.delete(sid);
             // Idempotent max-stamp: the authority answered this session
             // (idle) at the cursor.

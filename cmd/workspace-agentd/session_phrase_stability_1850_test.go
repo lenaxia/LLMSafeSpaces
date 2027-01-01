@@ -236,7 +236,7 @@ func assertSessionListShowsPhrase(t *testing.T, phrase, harnessID string) {
 	for _, row := range rows {
 		if id, _ := row["id"].(string); id == phrase || id == harnessID {
 			assert.Equal(t, phrase, id, "the spawned session must emit its ORIGINAL phrase as the id (row: %v)", row)
-			assert.NotContains(t, row, "id_deprecated", "a phrase-known row must never carry the deprecation marker (row: %v)", row)
+			assert.NotContains(t, out, harnessID, "the harness id never reaches the listing")
 			return
 		}
 	}
@@ -258,7 +258,7 @@ func TestResolveSessionRef_SpawnPhraseSurvivesCompactionAndRename(t *testing.T) 
 	ctx := context.Background()
 
 	// Rename (title change — the alias layer moves; the id must not).
-	_, rerr := mcpRenameSession(ctx, mcpTestPassword, harnessID, "worker-2 renamed")
+	_, rerr := mcpRenameSession(ctx, mcpTestPassword, phrase, "worker-2 renamed")
 	require.NoError(t, rerr)
 	got, err := resolveSessionRef(ctx, mcpTestPassword, phrase)
 	require.NoError(t, err)
@@ -266,7 +266,7 @@ func TestResolveSessionRef_SpawnPhraseSurvivesCompactionAndRename(t *testing.T) 
 
 	// Compaction (the summarize route — the repro noted one victim was
 	// compacted at the boundary; the mapping is untouched).
-	cout, cerr := mcpCompact(ctx, mcpTestPassword, harnessID, "")
+	cout, cerr := mcpCompact(ctx, mcpTestPassword, phrase, "")
 	require.NoError(t, cerr)
 	assert.Contains(t, cout, "compact", "compact result shape: %s", cout)
 	got, err = resolveSessionRef(ctx, mcpTestPassword, phrase)

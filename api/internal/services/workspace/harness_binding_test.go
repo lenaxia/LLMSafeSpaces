@@ -538,9 +538,9 @@ type captureIndex struct {
 	harness string
 }
 
-func (c *captureIndex) Register(_ context.Context, _, _, harness string) string {
-	c.harness = harness
-	return ""
+func (c *captureIndex) Create(_ context.Context, _, _ string, birth types.SessionBirth) (string, error) {
+	c.harness = birth.Harness
+	return "quiet-harbor-drifts", nil
 }
 
 // A pi-bound workspace's session-create goes through the platform
@@ -559,7 +559,7 @@ func TestEnsureSession_PiBoundWorkspace_CreatesViaAdapter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, adapter.created)
 	assert.Equal(t, "pi", resp.Harness)
-	assert.Equal(t, "pi-sess-1", resp.SessionID)
+	assert.Equal(t, "quiet-harbor-drifts", resp.SessionID, "the wire id is the phrase, never the harness id")
 	assert.Equal(t, "pi", idx.harness, "the session index row carries the bound harness")
 }
 

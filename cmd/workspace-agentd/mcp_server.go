@@ -155,7 +155,7 @@ func boardManagerTools() []mcpTool {
 			// are the manager's project/fleet projections.
 			Name:        "board_list",
 			Annotations: annot(true, false, false),
-			Description: "List EVERY story (the REST wire term is 'task') of one board project in a single call (#1837 P2a) — the orchestrator's overview the per-story board_read cannot give. Each row carries the stage, claim (assignee session), lease expiry, paused, blocked, attempts, and cooldown columns (live claim TOKENS are deliberately absent from the bulk projection — board_read keeps the token for the claimant's own flow); the response also derives the project's ready HINT (backlog + unblocked + unpaused + not cooling — the story-level claim predicates; epic-quota and project gates resolve at claim time; rendered only on fully unfiltered lists). The assignee_session column is a RESOLVABLE session ref (owner ruling 2026-10-29): the 3-word phrase when the session index knows the worker, else the raw harness id (assignee_session_deprecated) — both forms address session_read / session_metadata when you need to inspect the session behind a claim. Workspace-scoped (a foreign workspace's project is a plain 404); open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "List EVERY story (the REST wire term is 'task') of one board project in a single call (#1837 P2a) — the orchestrator's overview the per-story board_read cannot give. Each row carries the stage, claim (assignee session), lease expiry, paused, blocked, attempts, and cooldown columns (live claim TOKENS are deliberately absent from the bulk projection — board_read keeps the token for the claimant's own flow); the response also derives the project's ready HINT (backlog + unblocked + unpaused + not cooling — the story-level claim predicates; epic-quota and project gates resolve at claim time; rendered only on fully unfiltered lists). The assignee_session column is a RESOLVABLE session ref (owner ruling 2026-10-29): the worker's 3-word phrase — pass it to session_read / session_metadata when you need to inspect the session behind a claim (absent while the platform has not yet registered the session; re-read shortly). Workspace-scoped (a foreign workspace's project is a plain 404); open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"projectId": map[string]any{"type": "string", "description": "Project short id (prj-… or UUID)"},
 				"stage":     map[string]any{"type": "string", "enum": []string{"backlog", "in_progress", "in_review", "done", "failed", "pending_input"}, "description": "Optional stage filter (wire set; pending_input = the flag filter — rows awaiting input on any real stage, 000050)"},
@@ -492,7 +492,7 @@ func mcpToolCatalog() []mcpTool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"sessionId": map[string]any{"type": "string", "description": "The session to read — its 3-word phrase (from session_list / session_metadata; case-insensitive), an unambiguous title/slug alias, or (deprecated, one release) the full/hashed id"},
+					"sessionId": map[string]any{"type": "string", "description": "The session to read — its 3-word phrase (from session_list / session_metadata; case-insensitive) or an unambiguous title/slug alias (full/hashed session ids are retired: refused with session_id_format_retired)"},
 					"limit":     map[string]any{"type": "integer", "description": "Max messages to return (default 20)"},
 				},
 				"required": []string{"sessionId"},
@@ -635,7 +635,7 @@ func mcpToolCatalog() []mcpTool {
 			InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"destination": {"type": "string", "description": "The target session — its 3-word phrase (from session_list / session_metadata; case-insensitive), an unambiguous title/slug alias, or (deprecated, one release) the full/hashed id"},
+				"destination": {"type": "string", "description": "The target session — its 3-word phrase (from session_list / session_metadata; case-insensitive) or an unambiguous title/slug alias (full/hashed session ids are retired: refused with session_id_format_retired)"},
 				"messageFile": {"type": "string", "description": "RECOMMENDED for long or structurally complex bodies — a workspace file path whose contents become the delivered message (the emission-safe shape: a short path argument instead of a long escaped-JSON string). Write the body with the write tool DIRECTLY under /exchange (no subdirectories; relative paths resolve against /exchange; 256 KiB cap; valid UTF-8); the file is deleted after a successful send. Mutually exclusive with message"},
 				"message": {"type": "string", "description": "The message text, inline — self-contained: the target does not inherit this conversation's context. FIRST-CLASS for short bodies; for LONG or structurally complex prose use messageFile instead"}
 			},
@@ -650,13 +650,10 @@ func mcpToolCatalog() []mcpTool {
 					"origin": {"type": "string"},
 					"origin_mode": {"type": "string"},
 					"warning": {"type": "string"},
-					"session_id_deprecated": {"type": "string"},
-					"origin_deprecated": {"type": "string"},
-					"deprecation": {"type": "string"},
 					"message_source": {"type": "string"},
 					"cleanup_warning": {"type": "string"}
 				},
-				"required": ["status", "session_id", "origin", "origin_mode"]
+				"required": ["status", "origin_mode"]
 			}`),
 		},
 		{
@@ -670,7 +667,7 @@ func mcpToolCatalog() []mcpTool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"sessionId": map[string]any{"type": "string", "description": "The session to WATCH — its 3-word phrase (from session_list / session_metadata; case-insensitive), an unambiguous title/slug alias, or (deprecated, one release) the full/hashed id"},
+					"sessionId": map[string]any{"type": "string", "description": "The session to WATCH — its 3-word phrase (from session_list / session_metadata; case-insensitive) or an unambiguous title/slug alias (full/hashed session ids are retired: refused with session_id_format_retired)"},
 					"events":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"idle", "error"}}, "description": "Optional: which turn-completions wake you — \"idle\" (turn completed), \"error\" (turn ended in error). Default: both. Anything else is a loud refusal"},
 					"topics":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional (design 0072): the event-bus topic alias of `events` — session.<id>.idle, session.<id>.error, or session.<id>.* for both. The <id> must be this same session (any address form); other topics (lease.*, task.*) are a loud refusal — arbitrary pattern subscription is a future tool. Unions with `events`"},
 				},
@@ -681,11 +678,9 @@ func mcpToolCatalog() []mcpTool {
 				"properties": {
 					"status": {"type": "string"},
 					"session_id": {"type": "string"},
-					"events": {"type": "array", "items": {"type": "string"}},
-					"session_id_deprecated": {"type": "string"},
-					"deprecation": {"type": "string"}
+					"events": {"type": "array", "items": {"type": "string"}}
 				},
-				"required": ["status", "session_id", "events"]
+				"required": ["status", "events"]
 			}`),
 		},
 		{
@@ -809,7 +804,7 @@ func mcpToolCatalog() []mcpTool {
 			// in-flight guard on every stage/lease write.
 			Name:        "board_read",
 			Annotations: annot(true, false, false),
-			Description: "Read ONE Sprint Board story (the REST wire term is 'task') — your claimed story's full worker view: the charter (description + acceptance criteria), stage, blocked-by dependencies with their stages, attempts, and your lease (claim state, expiry). Address it by shortId (a word-phrase id like tsk-crimson-finch-blooms from your charter envelope, #1831; legacy random tsk-XXXXXXXX ids still resolve, deprecated) or storyId (UUID); resolution is case-insensitive, and a near-miss id returns 404 with did-you-mean suggestions (verify the id and retry once). No claim token is needed — a read is not an in-flight write. The row's assignee_session and implementer_session are RESOLVABLE session refs (owner ruling 2026-10-29): the 3-word phrase when the session index knows the session, else the raw harness id (*_deprecated flagged) — pass either form to session_read / session_metadata to inspect the worker or reviewer behind the row. The row also renders the MODEL HIERARCHY (design 0077): `model` is the story's OWN stored override (absent when unset) and `resolvedModel` is the EFFECTIVE model with its SOURCE (story | epic | project | creator) — which level is driving your model, visible BEFORE you claim; `model_stale: true` warns the resolved ref misses the workspace's live model catalog (a stale fallback to the workspace default applies when the model is applied). Use it to re-ground yourself on the story's current truth: after a 409 claim_token (your claim lapsed or the story moved — re-read before doing anything else), before reporting throttle or moving stage (stage and criteria may have changed), or whenever your charter's snapshot might be stale. The board's list/health overview projections live on the manager tools board_list/board_health (#1837).",
+			Description: "Read ONE Sprint Board story (the REST wire term is 'task') — your claimed story's full worker view: the charter (description + acceptance criteria), stage, blocked-by dependencies with their stages, attempts, and your lease (claim state, expiry). Address it by shortId (a word-phrase id like tsk-crimson-finch-blooms from your charter envelope, #1831; legacy random tsk-XXXXXXXX ids still resolve, deprecated) or storyId (UUID); resolution is case-insensitive, and a near-miss id returns 404 with did-you-mean suggestions (verify the id and retry once). No claim token is needed — a read is not an in-flight write. The row's assignee_session and implementer_session are RESOLVABLE session refs (owner ruling 2026-10-29): the session's 3-word phrase — pass it to session_read / session_metadata to inspect the worker or reviewer behind the row (absent while the platform has not yet registered the session; re-read shortly). The row also renders the MODEL HIERARCHY (design 0077): `model` is the story's OWN stored override (absent when unset) and `resolvedModel` is the EFFECTIVE model with its SOURCE (story | epic | project | creator) — which level is driving your model, visible BEFORE you claim; `model_stale: true` warns the resolved ref misses the workspace's live model catalog (a stale fallback to the workspace default applies when the model is applied). Use it to re-ground yourself on the story's current truth: after a 409 claim_token (your claim lapsed or the story moved — re-read before doing anything else), before reporting throttle or moving stage (stage and criteria may have changed), or whenever your charter's snapshot might be stale. The board's list/health overview projections live on the manager tools board_list/board_health (#1837).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"shortId": map[string]any{"type": "string", "description": "The story's short id (word-phrase, tsk-crimson-finch-blooms, from your charter envelope); case-insensitive"},
 				"storyId": map[string]any{"type": "string", "description": "The story's UUID (alternative to shortId; storyId wins when both are given)"},
@@ -1017,7 +1012,7 @@ func appendSessionBulkTools(tools *[]mcpTool) {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"sessionIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Session refs — 3-word phrase (from session_list / session_metadata; case-insensitive), unambiguous title/slug alias, or raw id — 1 to 50 items"},
+					"sessionIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Session refs — 3-word phrase (from session_list / session_metadata; case-insensitive), unambiguous title/slug alias (full/hashed ids are refused) — 1 to 50 items"},
 					"archived":   map[string]any{"type": "boolean", "description": "REQUIRED DIRECTION: true = ARCHIVE every item (read-only, Archived group); false = UNARCHIVE every item (restore chat). There is no default — pass it explicitly."},
 				},
 				"required": []string{"sessionIds", "archived"},
@@ -1033,7 +1028,7 @@ func appendSessionBulkTools(tools *[]mcpTool) {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"sessionIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Session refs to hard-delete — 3-word phrase (from session_list / session_metadata; case-insensitive), unambiguous title/slug alias, or raw id — 1 to 50 items"},
+					"sessionIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Session refs to hard-delete — 3-word phrase (from session_list / session_metadata; case-insensitive), unambiguous title/slug alias (full/hashed ids are refused) — 1 to 50 items"},
 				},
 				"required": []string{"sessionIds"},
 			},
@@ -1186,8 +1181,7 @@ func mcpHandler(password string) http.HandlerFunc {
 			// its canonical twin, and the canonical storyId/storyIds
 			// input keys translate onto the wire's task spelling —
 			// either legacy spelling (name or key) carries the
-			// deprecation notice as a second content block (the
-			// sessionArgsDeprecationNote carrier pattern, errors
+			// deprecation notice as a second content block (errors
 			// included).
 			toolName, aliasNotice := boardStoryToolCanonical(params.Name)
 			toolArgs, legacyKeyNote := normalizeBoardStoryArgs(toolName, params.Arguments)
@@ -1198,6 +1192,20 @@ func mcpHandler(password string) http.HandlerFunc {
 			// teaching errors whose recovery path (re-emit without the
 			// field) is the self-correction the live instance already
 			// observes. The check is a no-op with the flag unset.
+			// Full and hashed session-id INPUTS are retired (owner
+			// decision 2026-12-31): a caller-typed session ref in either
+			// form refuses with the typed session_id_format_retired error
+			// before dispatch, whatever the tool.
+			if rerr := retiredSessionArgsCheck(params.Arguments); rerr != nil {
+				content := []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("Error: %v", rerr)},
+				}
+				if storyNote != "" {
+					content = append(content, map[string]any{"type": "text", "text": storyNote})
+				}
+				writeMCPResult(w, req.ID, map[string]any{"content": content, "isError": true})
+				return
+			}
 			if serr := strictBoardArgsCheck(params.Name, toolName, toolArgs); serr != nil {
 				res := map[string]any{
 					"content": []map[string]any{
@@ -1205,9 +1213,9 @@ func mcpHandler(password string) http.HandlerFunc {
 					},
 					"isError": true,
 				}
-				if note := firstNonEmpty(sessionArgsDeprecationNote(params.Arguments), storyNote); note != "" {
+				if storyNote != "" {
 					res["content"] = append(res["content"].([]map[string]any),
-						map[string]any{"type": "text", "text": note})
+						map[string]any{"type": "text", "text": storyNote})
 				}
 				writeMCPResult(w, req.ID, res)
 				return
@@ -1223,41 +1231,37 @@ func mcpHandler(password string) http.HandlerFunc {
 			// plugin's. No header on the wire (the opencode leg) leaves the
 			// args byte-identical to today.
 			injectCallerSession(r.Context(), password, r.Header.Get(mcpCallerSessionHeader), params.Name, toolArgs)
-			result, err := callMCPTool(r.Context(), password, toolName, toolArgs)
+			// One tools/call result pays a bounded number of synchronous
+			// emission-time registrations (see emitRegisterAllowed).
+			emitCtx := withEmitBudget(r.Context(), emitRegisterPerOutput)
+			result, err := callMCPTool(emitCtx, password, toolName, toolArgs)
 			if err != nil {
 				res := map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": fmt.Sprintf("Error: %v", err)},
+						{"type": "text", "text": scrubSessionIDText(emitCtx, fmt.Sprintf("Error: %v", err))},
 					},
 					"isError": true,
 				}
-				// #1816 §2 parity: the notice rides the error envelope
-				// too — a deprecated-form ref that FAILS still tells
-				// the caller the address form is going away. The story
-				// rename's alias/legacy-key notice rides the same
-				// carrier (a deprecated spelling that fails still
-				// says it is going away).
-				if note := firstNonEmpty(sessionArgsDeprecationNote(params.Arguments), storyNote); note != "" {
+				// The story rename's alias/legacy-key notice rides the
+				// error envelope too (a deprecated spelling that fails
+				// still says it is going away).
+				if storyNote != "" {
 					res["content"] = append(res["content"].([]map[string]any),
-						map[string]any{"type": "text", "text": note})
+						map[string]any{"type": "text", "text": storyNote})
 				}
 				writeMCPResult(w, req.ID, res)
 				return
 			}
+			// Backstop: no ses_ token leaves a tool result — any the
+			// tool's own rendering missed renders as the phrase.
+			result = scrubSessionIDText(emitCtx, result)
 			content := []map[string]any{
 				{"type": "text", "text": result},
 			}
-			// #1816 §2 parity with the REST Deprecation/Sunset
-			// headers: a caller addressing a session by a deprecated
-			// form (full/hashed id) gets the one-release notice as a
-			// SECOND content block on the tools/call result — the
-			// envelope-level carrier covers every session tool
-			// uniformly, including array-shaped outputs (session_read)
-			// that have no object field to carry it (#1806's round
-			// left those shape-constrained). The story rename's
-			// alias/legacy-key notice rides the same carrier.
-			if note := firstNonEmpty(sessionArgsDeprecationNote(params.Arguments), storyNote); note != "" {
-				content = append(content, map[string]any{"type": "text", "text": note})
+			// The story rename's alias/legacy-key notice rides as a
+			// second content block.
+			if storyNote != "" {
+				content = append(content, map[string]any{"type": "text", "text": storyNote})
 			}
 			res := map[string]any{
 				"content": content,
@@ -1685,51 +1689,35 @@ func mcpSessionList(ctx context.Context, password string, includeArchived bool) 
 			filtered = stampArchivedSetStale([]byte(filtered))
 		}
 	}
-	// #1756 §1: the listing's identifier IS the phrase — each row's
-	// id value flips to the replica-known phrase. Rows without a
-	// known phrase (replica cold) keep the harness id value with a
-	// per-row deprecation marker so callers can re-list later; the
-	// raw bytes pass through UNCHANGED only when the replica is empty
-	// (whole-list degraded window).
-	return emitShortOnlySessionList([]byte(filtered)), nil
+	// The listing's identifier IS the phrase — each row's id value
+	// flips to the session's phrase (registered at this point when the
+	// replica is cold). A row with no phrase has its id omitted; a raw
+	// harness id never reaches the tool output.
+	return emitShortOnlySessionList(ctx, []byte(filtered)), nil
 }
 
-// emitShortOnlySessionList rewrites each row's id value to the
-// replica-known phrase (#1756 §1: full ids leave tool output). Rows
-// without a known phrase keep the harness id and gain an explicit
-// "id_deprecated": true marker. No known mapping anywhere → the
-// original bytes (whole-list degraded window; the boot/on-miss pulls
-// converge it).
-func emitShortOnlySessionList(raw []byte) string {
-	store := currentSessionShortIDs()
-	if store == nil || store.size() == 0 {
-		return string(raw)
-	}
+// emitShortOnlySessionList rewrites each row's id (and every other
+// session-id value) to the session's phrase, omitting what has none —
+// see scrubSessionIDs. A body that does not parse passes through the
+// text-level ses_ scrub only (never break the listing).
+func emitShortOnlySessionList(ctx context.Context, raw []byte) string {
 	var rows []map[string]any
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return string(raw) // never let the rewrite break the listing
+		return scrubSessionIDText(ctx, string(raw))
 	}
-	rewritten := false
 	for _, row := range rows {
-		id, _ := row["id"].(string)
-		if id == "" {
-			continue
-		}
-		if short := store.shortIDFor(id); short != "" {
-			row["id"] = short
+		if id, _ := row["id"].(string); id != "" {
 			delete(row, "shortId")
-			rewritten = true
-		} else if _, has := row["shortId"]; !has {
-			row["id_deprecated"] = true
-			rewritten = true
+			if phrase := emitSessionID(ctx, id); phrase != "" {
+				row["id"] = phrase
+			} else {
+				delete(row, "id")
+			}
 		}
 	}
-	if !rewritten {
-		return string(raw)
-	}
-	out, err := json.Marshal(rows)
+	out, err := json.Marshal(scrubSessionIDs(ctx, rows))
 	if err != nil {
-		return string(raw)
+		return scrubSessionIDText(ctx, string(raw))
 	}
 	return string(out)
 }
@@ -1760,58 +1748,23 @@ func mcpSessionRead(ctx context.Context, password, sessionID string, limit int) 
 	// sessionId / session_id keys (the replay-hygiene mirror of the
 	// accept-side strip; the stored transcript keeps them for
 	// attribution — the #1374/#1307 read-time-repair discipline).
-	// #1756 §1: full ids leave tool output — rewrite the body's
-	// session-id values to the replica-known phrases (best-effort,
-	// same never-break-the-payload rule as the list rewrite).
+	// Full session ids are retired from tool output: every session-id
+	// value in the body renders as its phrase (or is omitted), and ses_
+	// tokens in free text render as phrases.
 	served := opencode.StripIdentityStamps(opencode.StripImageDataURLs(body))
-	return emitShortOnlyRawBody(served), nil
+	return emitShortOnlyRawBody(ctx, served), nil
 }
 
-// emitShortOnlyRawBody rewrites session-id VALUES inside a raw seam
-// payload to the replica-known phrase (#1756 §1: full ids leave tool
-// output). Rows whose id the replica does not know keep the harness
-// id — a raw body carries no per-row marker surface, and breaking
-// the payload shape is worse than a degraded id.
-func emitShortOnlyRawBody(raw []byte) string {
-	store := currentSessionShortIDs()
-	if store == nil || store.size() == 0 {
-		return string(raw)
-	}
+// emitShortOnlyRawBody rewrites a raw seam payload for tool output via
+// scrubSessionIDs; an unparseable body gets the text-level scrub.
+func emitShortOnlyRawBody(ctx context.Context, raw []byte) string {
 	var doc any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return string(raw)
+		return scrubSessionIDText(ctx, string(raw))
 	}
-	rewritten := false
-	var walk func(v any) any
-	walk = func(v any) any {
-		switch t := v.(type) {
-		case map[string]any:
-			for k, val := range t {
-				if k == "sessionID" || k == "session_id" || k == "sessionId" {
-					if id, ok := val.(string); ok && id != "" {
-						if short := store.shortIDFor(id); short != "" {
-							t[k] = short
-							rewritten = true
-							continue
-						}
-					}
-				}
-				t[k] = walk(val)
-			}
-		case []any:
-			for i, val := range t {
-				t[i] = walk(val)
-			}
-		}
-		return v
-	}
-	doc = walk(doc)
-	if !rewritten {
-		return string(raw)
-	}
-	out, err := json.Marshal(doc)
+	out, err := json.Marshal(scrubSessionIDs(ctx, doc))
 	if err != nil {
-		return string(raw)
+		return scrubSessionIDText(ctx, string(raw))
 	}
 	return string(out)
 }

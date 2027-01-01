@@ -75,7 +75,7 @@ func dueMarks(trigger string) float64 {
 func (s *BoardSuite) TestPin_2065A_TurnEndNoAdvanceNudgesWithinOneSweep() {
 	ws, c := s.seedClaimedTask("due-mark")
 	s.armLiveLease(c.TaskID)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession // the spawner's stamp
+	assignee := s.rawAssignee(c.TaskID) // the spawner's stamp
 
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -277,7 +277,7 @@ func (s *BoardSuite) TestPin_2065G_SweepLapseCountsWhenStreamIsSilent() {
 	_, c := s.seedClaimedTask("silent-stream")
 	s.expireLease(c.TaskID)
 
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
 	nudger := &fakeNudger{}

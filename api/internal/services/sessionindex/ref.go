@@ -31,12 +31,9 @@ type RefResolver interface {
 type RefMatch string
 
 const (
-	// MatchPassthrough: no positive resolution — use the ref as-is.
-	// Every legacy harness id takes this path BYTE-IDENTICAL (design
-	// 0066 §4.4 precedence 2 is exact-match acceptance, never a
-	// rewrite); an unresolvable id-shaped ref also passes through so
-	// the adapter remains the authority (index lag must never make a
-	// live session unaddressable — the #1663 lesson).
+	// MatchPassthrough: no positive resolution — use the ref as-is. An
+	// unresolvable PHRASE passes through so the adapter remains the
+	// authority (its 404 carries the suggestions).
 	MatchPassthrough RefMatch = ""
 	// MatchShortID: precedence 1 — case-insensitive short-id equality.
 	MatchShortID RefMatch = "short"
@@ -60,10 +57,11 @@ type RefResolution struct {
 	ShortID string
 	// UnresolvedAlias: an alias-form ref that matched nothing.
 	UnresolvedAlias bool
-	// DeprecatedInput: the ref carried an INPUT-only form — the
-	// harness full id or the #1745 hash short id. #1756: accepted for
-	// one release; every surface attaches the deprecation notice.
-	DeprecatedInput bool
+	// FormatRetired: the ref carried a RETIRED form — the harness full
+	// id or the #1745 hash short id (owner decision 2026-12-31: the
+	// #1756 deprecation window is over). Never resolved; the edge
+	// answers the typed 400 session_id_format_retired.
+	FormatRetired bool
 	// DegradedLookup: the resolution PASSED THROUGH only because the
 	// alias lookup errored (transient DB failure). Callers that WRITE
 	// must refuse seam-invalid refs under this flag (finding B).
@@ -79,17 +77,20 @@ type RefResolution struct {
 // within one workspace:
 //
 //  1. exact short id, case-insensitive;
-//  2. exact legacy harness id — byte-equal passthrough (NEVER rewritten,
-//     never DB-verified: an unindexed-but-live session must stay
-//     addressable);
+//  2. full harness id or #1745 hash short id — RETIRED: never resolved,
+//     answered FormatRetired (the typed 400 at the edge);
 //  3. alias (current title), workspace-scoped, unambiguous only.
 //
-// Id-shaped refs that match nothing pass through unchanged (the
+// Phrase-shaped refs that match nothing pass through unchanged (the
 // adapter's 404 remains the verdict; suggestions attach there).
 // Alias-shaped refs that match nothing — or match several — do NOT
 // pass through: a name was meant, and the caller gets the structured
 // not-found/did-you-mean instead of a silent ghost-row write.
 func ResolveSessionRef(ctx context.Context, r RefResolver, workspaceID, ref string) RefResolution {
+	if shortid.IsRetiredInputForm(ref) {
+		// Retired forms are refused even with no resolver wired.
+		return RefResolution{FormatRetired: true}
+	}
 	if r == nil {
 		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough}
 	}
@@ -97,26 +98,20 @@ func ResolveSessionRef(ctx context.Context, r RefResolver, workspaceID, ref stri
 	if ref == "" {
 		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough}
 	}
-	if shortid.IsShortIDForm(ref) || shortid.IsLegacyShortIDForm(ref) {
-		deprecated := shortid.IsLegacyShortIDForm(ref)
+	if shortid.IsRetiredInputForm(ref) {
+		// Precedence 2: the retired forms (full harness id, #1745 hash
+		// short id) never resolve — the caller must use the phrase.
+		return RefResolution{FormatRetired: true}
+	}
+	if shortid.IsShortIDForm(ref) {
 		id, err := r.FindSessionByShortID(ctx, workspaceID, ref)
 		if err == nil && id != "" {
-			return RefResolution{CanonicalID: id, MatchedBy: MatchShortID, ShortID: shortid.Normalize(ref), DeprecatedInput: deprecated}
+			return RefResolution{CanonicalID: id, MatchedBy: MatchShortID, ShortID: shortid.Normalize(ref)}
 		}
-		// Miss (or transient error): id-shaped → pass through. The
+		// Miss (or transient error): phrase-shaped → pass through. The
 		// adapter stays the authority; its 404-class verdict carries
-		// the suggestions. A LEGACY (#1745 hash) form is still a
-		// deprecated input on the miss path — the §2 notice attaches.
-		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough, DeprecatedInput: deprecated}
-	}
-	if shortid.IsLegacyIDForm(ref) {
-		// Precedence 2: byte-equal acceptance. A lookup here could
-		// only "confirm" what the adapter will confirm anyway, and a
-		// miss must NOT downgrade addressing (index lag ≠ absent).
-		// ses_ full ids are the PRIMARY deprecated form (#1756 §2) —
-		// the notice must fire on this branch, or the only header
-		// attach point (the middleware) never sees it.
-		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough, DeprecatedInput: true}
+		// the suggestions.
+		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough}
 	}
 	// Alias-form: must resolve or refuse — EXCEPT on a DB error,
 	// which degrades to passthrough exactly like the short-id branch
@@ -164,12 +159,10 @@ func SuggestionsFor(ctx context.Context, r RefResolver, userID, workspaceID, ref
 		cands := make([]sessionref.Candidate, 0, len(rows))
 		for _, row := range rows {
 			cands = append(cands, sessionref.Candidate{
-				// InternalID (the harness full id): the legacy-form
-				// edit-distance leg compares the caller's ses_-shaped
-				// input against this — the wire phrase (row.ID) never
-				// matches a full id and the leg would be dead. Also
-				// gives degraded (unminted) rows a ranking identifier
-				// instead of an empty one.
+				// InternalID (the harness full id): a ranking-only key
+				// (sessionref.Suggestion.SessionID is json:"-" — it
+				// never reaches the wire); gives degraded (unminted)
+				// rows a ranking identifier instead of an empty one.
 				SessionID:  row.InternalID,
 				ShortID:    row.ShortID,
 				Title:      row.Title,

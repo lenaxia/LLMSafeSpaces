@@ -703,11 +703,9 @@ export interface BoardTask {
   acceptance_criteria: BoardAcceptanceCriterion[];
   is_blocked: boolean;
   blocked_by?: string[];
+  /** The claim holder's session phrase; absent while the platform has
+   * not registered the session (full session ids are never emitted). */
   assignee_session?: string;
-  /** Set when assignee_session could not be resolved to the session
-   * phrase (#1922 cold window — the value is the raw harness id, still
-   * a resolvable session ref). */
-  assignee_session_deprecated?: boolean;
   /** RC-C S2 (badge honesty): the assignee session is MID-TURN right
    * now (derived busy — streaming or an in-flight tool call) on a
    * LIVE lease; absent/false = claimed-but-quiet: idle, unknown, or
@@ -718,8 +716,6 @@ export interface BoardTask {
    * in_review) — a resolvable session ref exactly like
    * assignee_session (owner ruling 2026-10-29). */
   implementer_session?: string;
-  /** Cold-window degrade flag for implementer_session. */
-  implementer_session_deprecated?: boolean;
   claim_token?: string;
   lease_expires_at?: string | null;
   last_progress_at?: string | null;

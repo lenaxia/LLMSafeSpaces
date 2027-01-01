@@ -73,7 +73,7 @@ func WithBusySource(src AssigneeBusySource) Option {
 func busyReportable(t *Task, now time.Time) bool {
 	return t != nil &&
 		t.Stage == StageInProgress &&
-		t.AssigneeSession != "" &&
+		t.assigneeIdentity() != "" &&
 		t.LeaseExpiresAt != nil &&
 		t.LeaseExpiresAt.After(now)
 }
@@ -101,7 +101,7 @@ func (s *Service) decorateAssigneeBusy(ctx context.Context, tasks ...*Task) {
 		t.AssigneeBusy = false // re-derived fresh every read
 		if busyReportable(t, now) {
 			reportable = append(reportable, t)
-			refs = append(refs, t.AssigneeSession)
+			refs = append(refs, t.assigneeIdentity())
 		}
 	}
 	if len(refs) == 0 {
@@ -112,7 +112,7 @@ func (s *Service) decorateAssigneeBusy(ctx context.Context, tasks ...*Task) {
 		return
 	}
 	for _, t := range reportable {
-		if busy[t.AssigneeSession] {
+		if busy[t.assigneeIdentity()] {
 			t.AssigneeBusy = true
 		}
 	}

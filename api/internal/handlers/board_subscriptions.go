@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
 // boardSubscriptions is the registry seam the surface speaks (§4's
@@ -159,6 +160,10 @@ func (h *BoardHandler) BoardSubscribe(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "sessionId is required — the subscriber is a session (board wakes land in a session's thread as its next turn); a REST caller is a user, not a wake target", "code": board.GuardInput})
 		return
 	}
+	if shortid.IsRetiredInputForm(req.SessionID) {
+		c.JSON(http.StatusBadRequest, sessionIDFormatRetiredBody())
+		return
+	}
 	scope := h.boardSubscriptionScope(c)
 	info, ierr := h.boardSubs.ResolveSubscribeEntity(c.Request.Context(), kind, req.EntityID, scope)
 	if ierr != nil {
@@ -179,9 +184,9 @@ func (h *BoardHandler) BoardSubscribe(c *gin.Context) {
 		renderBoardError(c, rerr)
 		return
 	}
-	phrases, degraded := h.boardSubProber.RenderSubscriberPhrases(c.Request.Context(), info.WorkspaceID, []string{subscriber})
+	phrases, _ := h.boardSubProber.RenderSubscriberPhrases(c.Request.Context(), info.WorkspaceID, []string{subscriber})
 	h.renderBoardSubscription(c, http.StatusOK, board.SubscriptionView{SubscriptionRow: *row, ShortID: info.ShortID},
-		phrases[subscriber], containsString(degraded, subscriber))
+		phrases[subscriber])
 }
 
 // BoardListSubscriptions lists edges: with sessionId, that session's
@@ -195,6 +200,10 @@ func (h *BoardHandler) BoardListSubscriptions(c *gin.Context) {
 	}
 	scope := h.boardSubscriptionScope(c)
 	if ref := strings.TrimSpace(c.Query("sessionId")); ref != "" {
+		if shortid.IsRetiredInputForm(ref) {
+			c.JSON(http.StatusBadRequest, sessionIDFormatRetiredBody())
+			return
+		}
 		// Resolve the phrase within the caller's boards' workspaces
 		// (a user's boards may target several; the consult is bounded
 		// by that distinct set, the first hit wins; a ref no board
@@ -317,62 +326,64 @@ func phraseWorkspaceMap(rows []board.SubscriptionView, byProject map[string]stri
 // boardSubscriptionViewJSON is the surfaced row's wire body (the
 // same rendering on both §9 surfaces — REST + the internal seam
 // twins): the registry row with the entity's display address and the
-// subscriber's phrase (subscriber_deprecated only when the consult
-// ran cold — the #1817/#1921 degrade posture).
-func boardSubscriptionViewJSON(row board.SubscriptionView, subscriberPhrase string, degraded bool) gin.H {
-	if strings.TrimSpace(subscriberPhrase) == "" {
-		subscriberPhrase = row.Subscriber
-	}
+// subscriber's phrase. A subscriber the session index does not know
+// has the field omitted — the raw harness id the registry stores is
+// never emitted (full session ids are retired).
+func boardSubscriptionViewJSON(row board.SubscriptionView, subscriberPhrase string) gin.H {
 	body := gin.H{
 		"id":          row.ID,
 		"project_id":  row.ProjectID,
 		"entity_kind": row.EntityKind,
 		"entity_id":   row.EntityID,
 		"short_id":    row.ShortID,
-		"subscriber":  subscriberPhrase,
 		"events":      eventsOrEmpty(row.Events),
 		"created_at":  row.CreatedAt,
 	}
-	if degraded {
-		body["subscriber_deprecated"] = true
+	if phrase := strings.TrimSpace(subscriberPhrase); phrase != "" && phrase != row.Subscriber {
+		body["subscriber"] = phrase
 	}
 	return body
+}
+
+// BoardSubscriptionWireKeysForTest lists every key the subscription row
+// renderers can emit (a registered subscriber's full row, plus the POST
+// response's status) — the OpenAPI
+// parity pin (api/internal/server) checks them against the spec.
+func BoardSubscriptionWireKeysForTest() []string {
+	body := boardSubscriptionViewJSON(board.SubscriptionView{SubscriptionRow: board.SubscriptionRow{Subscriber: "ses_x"}}, "amber-falcon-glides")
+	body["status"] = "subscribed" // the POST response's shape (renderBoardSubscription)
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // renderBoardSubscriptionList renders the surfaced rows with the
 // subscriber phrases rendered — ONE consult per DISTINCT workspace the
 // rows span (bounded: the caller's board workspaces); a session the
-// index does not know renders the raw id + subscriber_deprecated (the
-// #1817/#1921 degrade posture).
+// index does not know has its subscriber field omitted.
 func renderBoardSubscriptionList(c *gin.Context, prober subscriberProber, rows []board.SubscriptionView, byWorkspace map[string][]string) {
 	phrases := map[string]string{}
-	degraded := map[string]bool{}
 	for ws, raws := range byWorkspace {
-		p, d := prober.RenderSubscriberPhrases(c.Request.Context(), ws, raws)
+		p, _ := prober.RenderSubscriberPhrases(c.Request.Context(), ws, raws)
 		for raw, phrase := range p {
 			phrases[raw] = phrase
-		}
-		for _, raw := range d {
-			degraded[raw] = true
 		}
 	}
 	out := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
-		phrase := row.Subscriber
-		if rendered, known := phrases[row.Subscriber]; known {
-			phrase = rendered
-		}
-		out = append(out, boardSubscriptionViewJSON(row, phrase, degraded[row.Subscriber]))
+		out = append(out, boardSubscriptionViewJSON(row, phrases[row.Subscriber]))
 	}
 	c.JSON(http.StatusOK, gin.H{"count": len(out), "subscriptions": out})
 }
 
 // renderBoardSubscription renders one armed edge (the POST responses
 // on both surfaces): the row with the entity's display address and
-// the subscriber's phrase (the degrade flag rides only when the
-// consult ran cold).
-func (h *BoardHandler) renderBoardSubscription(c *gin.Context, status int, row board.SubscriptionView, subscriberPhrase string, degraded bool) {
-	body := boardSubscriptionViewJSON(row, subscriberPhrase, degraded)
+// the subscriber's phrase (omitted when the index does not know it).
+func (h *BoardHandler) renderBoardSubscription(c *gin.Context, status int, row board.SubscriptionView, subscriberPhrase string) {
+	body := boardSubscriptionViewJSON(row, subscriberPhrase)
 	body["status"] = "subscribed"
 	c.JSON(status, body)
 }

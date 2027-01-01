@@ -5,6 +5,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -83,6 +84,47 @@ func (m *mockSessionIndex) Stop() error  { return nil }
 
 var _ apiinterfaces.SessionIndexService = (*mockSessionIndex)(nil)
 
+// Full session ids are retired from every output (owner decision
+// 2026-12-31): an unminted row (wire ID still the harness id) is
+// observed through the registry — it rides with the phrase Observe
+// returns, or is dropped — and a raw parent link is replaced by the
+// parent's phrase or cleared. No raw harness id reaches the listing.
+func TestListWorkspaceSessions_PhraseOnly(t *testing.T) {
+	f := newFixture(t)
+	si := &mockSessionIndex{}
+	f.svc.SetSessionIndex(si)
+	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{
+		ID: "ws-1", UserID: "user-1",
+	}, nil)
+	ctxUsed := int64(1)
+	rows := []types.SessionListItem{
+		{ID: "amber-falcon-glides", InternalID: "ses_minted", ShortID: "amber-falcon-glides", ContextUsed: &ctxUsed},
+		{ID: "ses_lateminted", InternalID: "ses_lateminted", ContextUsed: &ctxUsed,
+			ParentID: "amber-falcon-glides", InternalParentID: "ses_minted"},
+		{ID: "ses_unknown", InternalID: "ses_unknown", ContextUsed: &ctxUsed},
+		{ID: "brave-osprey-lands", InternalID: "ses_child", ShortID: "brave-osprey-lands", ContextUsed: &ctxUsed,
+			ParentID: "ses_lateminted", InternalParentID: "ses_lateminted"},
+		{ID: "calm-river-sings", InternalID: "ses_orphan", ShortID: "calm-river-sings", ContextUsed: &ctxUsed,
+			ParentID: "ses_unknown", InternalParentID: "ses_unknown"},
+	}
+	si.On("ListByWorkspace", mock.Anything, "ws-1").Return(rows, nil)
+	si.On("Observe", mock.Anything, "ws-1", "ses_lateminted").Return("quiet-harbor-drifts")
+	si.On("Observe", mock.Anything, "ws-1", "ses_unknown").Return("")
+
+	got, err := f.svc.ListWorkspaceSessions(context.Background(), "user-1", "ws-1")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(got))
+	for _, row := range got {
+		ids = append(ids, row.ID)
+	}
+	assert.Equal(t, []string{"amber-falcon-glides", "quiet-harbor-drifts", "brave-osprey-lands", "calm-river-sings"}, ids,
+		"the observed row rides with its phrase; the unknown one is dropped")
+	assert.Equal(t, "quiet-harbor-drifts", got[2].ParentID, "a raw parent link renders as the parent's phrase")
+	assert.Empty(t, got[3].ParentID, "a parent with no phrase is cleared, never raw")
+	wire, _ := json.Marshal(got)
+	assert.NotContains(t, string(wire), "ses_", "no harness id reaches the wire")
+}
+
 func TestListWorkspaceSessions_DelegatesToSessionIndex(t *testing.T) {
 	f := newFixture(t)
 	si := &mockSessionIndex{}
@@ -142,7 +184,6 @@ func TestRenameSession_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "New Name").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.RenameSession(context.Background(), "user-1", "ws-1", "s1", "New Name")
 	assert.NoError(t, err)
@@ -194,7 +235,6 @@ func TestMarkSessionSeen_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.MarkSessionSeen(context.Background(), "user-1", "ws-1", "s1")
 	assert.NoError(t, err)
@@ -287,10 +327,19 @@ func TestSetSessionArchived_NotIndexed_NotFoundPropagates(t *testing.T) {
 	assert.Equal(t, 404, apiErr.StatusCode())
 }
 
-// Register: design 0066 registration seam (dispatched so wiring pins
-// can assert on it).
-func (m *mockSessionIndex) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
-	return m.Called(ctx, workspaceID, sessionID, harnessType).String(0)
+// Create / Observe / Reap: the ID1 registry seams (dispatched so wiring
+// pins can assert on them).
+func (m *mockSessionIndex) Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID, birth)
+	return args.String(0), args.Error(1)
+}
+
+func (m *mockSessionIndex) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	return m.Called(ctx, workspaceID, sessionID).String(0)
+}
+
+func (m *mockSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
 
 // ResolveShortID: the #1817 piece-3 read-only seam (no mint in this mock).
@@ -307,7 +356,6 @@ func TestSessionWrites_TombstonedSessionIsNotFound(t *testing.T) {
 	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(types.ErrSessionTombstoned)
 	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "late").Return(types.ErrSessionTombstoned)
 

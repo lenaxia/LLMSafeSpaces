@@ -578,6 +578,15 @@ func (w *qcWorld) rawRow() rawTaskRow {
 	return out
 }
 
+// storedAssignee is the claim's STORED harness identity — public reads
+// render only the phrase and omit an unregistered session.
+func (w *qcWorld) storedAssignee() string {
+	if a := w.rawRow().AssigneeSession; a != nil {
+		return *a
+	}
+	return ""
+}
+
 func (w *qcWorld) leaseAt() time.Time {
 	var ts *time.Time
 	require.NoError(w.t, w.pool.QueryRow(context.Background(),
@@ -1329,7 +1338,7 @@ func cellRegistryImmediateAutoResume(t *testing.T, pool *pgxpool.Pool, leg harne
 	require.Equal(t, composedQuestionOnly, row.WaitReason, "the composer names the ask class — the operator knows what the worker is blocked on")
 	require.Equal(t, token, row.ClaimToken, "the auto-stage keeps the claim (no mint)")
 	require.Zero(t, w.spawnDelta(), "no mint behind the parked worker")
-	require.Equal(t, assignee, row.AssigneeSession, "the identity held")
+	require.Equal(t, assignee, w.storedAssignee(), "the identity held") // the stored identity (public reads render phrases only)
 	require.Equal(t, 1, w.plane.count("pending_stage"), "the staged ask published")
 	staged := w.plane.payloadMap("pending_stage")
 	require.Equal(t, float64(1), staged["pending_questions"], "the ask class's count rides")
@@ -1353,7 +1362,7 @@ func cellRegistryImmediateAutoResume(t *testing.T, pool *pgxpool.Pool, leg harne
 	require.Empty(t, row.WaitReason)
 	require.Empty(t, row.WaitingOn, "no stale badge")
 	require.Equal(t, token, row.ClaimToken, "the claim UNTOUCHED — the worker continues in place")
-	require.Equal(t, assignee, row.AssigneeSession, "the identity UNTOUCHED")
+	require.Equal(t, assignee, w.storedAssignee(), "the identity UNTOUCHED") // the stored identity (public reads render phrases only)
 	require.Equal(t, charter.Title, row.Title, "no re-charter")
 	require.Equal(t, charter.Description, row.Description)
 	require.Equal(t, charter.Criteria, row.AcceptanceCriteria)
@@ -1441,7 +1450,7 @@ func cellRegistryNeverHold(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) {
 	require.True(t, row.PendingInput, "the flag HELD")
 	require.Equal(t, composedQuestionOnly, row.WaitReason, "the composed reason held")
 	require.Equal(t, token, row.ClaimToken, "the claim held")
-	require.Equal(t, assignee, row.AssigneeSession, "the identity held")
+	require.Equal(t, assignee, w.storedAssignee(), "the identity held") // the stored identity (public reads render phrases only)
 	require.Equal(t, leaseAtClaim, w.leaseAt(), "the parked clock suspended (the coupling's stage write never touches the lease)")
 	require.Equal(t, board.StageInProgress, row.Stage, "no wedge — the parked row is not a ladder victim")
 	require.Zero(t, w.spawnDelta(), "no mint behind the parked worker")

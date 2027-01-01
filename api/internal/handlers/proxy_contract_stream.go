@@ -93,7 +93,8 @@ func (h *ProxyHandler) SetContractStreamManagerForTest(m *contractstream.Manager
 }
 
 // ContractEvents serves GET /workspaces/:id/contract-events (SSE): raw
-// ABI StreamFrames as protojson `data:` lines. Reconnecting delivers a
+// ABI StreamFrames as protojson `data:` lines, phrase-only (every
+// session id is the platform phrase; see scrubSessionIDs). Reconnecting delivers a
 // fresh stamped snapshot (the client rule's resync).
 func (h *ProxyHandler) ContractEvents(c *gin.Context) {
 	workspaceID := c.Param("id")
@@ -158,6 +159,11 @@ func (h *ProxyHandler) ContractEvents(c *gin.Context) {
 				if err != nil {
 					continue // one undecodable frame never kills the stream
 				}
+				// Phrase-only wire (full session ids are retired): the
+				// frame's session ids render as phrases, the additive
+				// internalSessionId is dropped, and an unresolved
+				// harness id is omitted.
+				data = h.scrubSessionIDs(c.Request.Context(), workspaceID, data)
 			default:
 				continue
 			}

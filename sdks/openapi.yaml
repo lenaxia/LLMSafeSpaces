@@ -6293,8 +6293,9 @@ paths:
         Design 0076 §9: the watch edges that wake sessions on board
         movement. With no `sessionId`: every edge the caller's boards
         carry (the user-level view, ruling R7). With `sessionId`: that
-        session's outbound edges (the phrase or raw id resolves via
-        the session index). Each row renders the entity's kind, short
+        session's outbound edges (the phrase resolves via the session
+        index; a full/hashed id is refused with 400
+        session_id_format_retired). Each row renders the entity's kind, short
         id, and canonical id, the subscriber's phrase, the event set,
         and the creation time. Advisory wakes: a lost wake-up is the
         failure that matters — verify critical outcomes via the board
@@ -6303,7 +6304,7 @@ paths:
       parameters:
         - name: sessionId
           in: query
-          description: Optional — restrict to one session's outbound edges (its 3-word phrase or raw id); omitted = the user-level view
+          description: Optional — restrict to one session's outbound edges (its 3-word phrase; full/hashed ids are refused with session_id_format_retired); omitted = the user-level view
           schema:
             type: string
       responses:
@@ -10797,7 +10798,10 @@ components:
       name: sessionId
       in: path
       required: true
-      description: Session ID
+      description: >
+        The session's 3-word phrase (case-insensitive) or an unambiguous
+        title. Full harness ids and hashed short ids are refused with 400
+        session_id_format_retired.
       schema:
         type: string
     SecretId:
@@ -11833,15 +11837,11 @@ components:
           type: string
           description: >
             THE session identifier (#1756): the minted 3-word phrase.
-            When the registration seam is momentarily unavailable the
-            response degrades to the harness id in deprecatedSessionId.
+            Full session ids are never returned — when the session could
+            not be registered the route answers 503
+            session_registration_unavailable.
         resumed:
           type: boolean
-        deprecatedSessionId:
-          type: string
-          description: >
-            Carries the harness full id ONLY in the degraded window
-            (phrase could not be minted); address sessions by phrase.
         harness:
           type: string
           enum: [opencode, pi]
@@ -14923,14 +14923,12 @@ components:
           type: string
           description: |
             The live claim's holder — a RESOLVABLE session ref (owner
-            ruling 2026-10-29): the #1756 3-word phrase when the session
-            index knows the session, else the raw harness id. Both forms
-            address every session-bearing surface (chat route, REST
-            /workspaces/:id/sessions/:sessionId, session_read /
-            session_metadata) — pass it through to inspect the worker.
-        assignee_session_deprecated:
-          type: boolean
-          description: Set when assignee_session could not be resolved to the phrase (#1922 cold window — the value is the raw harness id, still resolvable)
+            ruling 2026-10-29): the #1756 3-word phrase. Absent while
+            the platform has not registered the session (full session
+            ids are never emitted). It addresses every session-bearing
+            surface (chat route, REST /workspaces/:id/sessions/:sessionId,
+            session_read / session_metadata) — pass it through to inspect
+            the worker.
         assignee_busy:
           type: boolean
           description: |
@@ -14982,9 +14980,6 @@ components:
             2026-10-29 owner ruling; a resolvable session ref exactly
             like assignee_session. Empty before the first forward exit
             and on every new episode.
-        implementer_session_deprecated:
-          type: boolean
-          description: Set when implementer_session could not be resolved to the phrase (#1922 cold window — the value is the raw harness id, still resolvable)
         claim_token:
           type: string
           format: uuid
@@ -15196,7 +15191,7 @@ components:
         (the REST wire enum: task|epic|project) and rendered by short
         id; the subscriber is a session, phrase-rendered. Wakes are
         advisory and at-least-once, deduped on the stable event id.
-      required: [id, project_id, entity_kind, entity_id, short_id, subscriber, events, created_at]
+      required: [id, project_id, entity_kind, entity_id, short_id, events, created_at]
       properties:
         id:
           type: string
@@ -15216,10 +15211,11 @@ components:
           description: The entity's display address (tsk-… / epc-… / prj-… word-phrase form)
         subscriber:
           type: string
-          description: The subscribing session (its 3-word phrase when the index knows it, else the raw harness id with subscriber_deprecated)
-        subscriber_deprecated:
-          type: boolean
-          description: Present only when the subscriber rendered raw (the phrase consult ran cold)
+          description: The subscribing session's 3-word phrase. Omitted while the platform has not registered the session — full session ids are never emitted.
+        status:
+          type: string
+          enum: [subscribed]
+          description: Present on the subscribe (POST) response only — the edge is armed.
         events:
           type: array
           items:
@@ -15243,7 +15239,7 @@ components:
       type: object
       description: |
         The subscribe body. `sessionId` is the SUBSCRIBER (the session
-        the wakes land in — a phrase or raw id). ONE semantics:
+        the wakes land in — its 3-word phrase). ONE semantics:
         "Failures and questions wake you wherever they happen; done
         wakes you only on the thing you subscribed to." `events`
         narrows the wake set only — it may drop terminals (done,
@@ -15277,7 +15273,7 @@ components:
           description: Optional narrowing filter over the wake set (default = all) — exceptions (failed/question/gaps/generation_unhealthy/session_hung) are never excludable
         sessionId:
           type: string
-          description: The subscriber — the session whose thread the wakes land in (its 3-word phrase or raw harness id)
+          description: The subscriber — the session whose thread the wakes land in (its 3-word phrase; full/hashed session ids are refused with 400 session_id_format_retired)
     BoardSearchResult:
       type: object
       required: [results, suggestions]

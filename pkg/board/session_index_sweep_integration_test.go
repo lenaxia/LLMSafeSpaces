@@ -14,10 +14,10 @@ package board_test
 // The three issue-named behaviors, pinned here because each one's truth
 // lives in the real index row the sweep mints:
 //
-//  1. A spawned worker's claim resolves to a 3-word name — the raw-id +
-//     assignee_session_deprecated-flag shape reddens pre-fix (the read
-//     edge consults session_index; a claim whose session has no row
-//     renders raw + flagged — the #2420/#2446 symptom).
+//  1. A spawned worker's claim resolves to a 3-word name — pre-repair
+//     the read edge (which consults session_index) has no name for it
+//     and omits the assignee (the #2420/#2446 symptom; full session ids
+//     are never emitted).
 //  2. The Workers group lists the spawned workers — the sidebar is
 //     built from the session index; the pin asserts the repaired claim's
 //     session is LISTABLE (a live index row carrying the minted phrase —
@@ -53,21 +53,27 @@ import (
 )
 
 // sweepRegistrar is the pin's stand-in for the production
-// sessionindex.Service.Register wrapper — the SAME wire contract (the
-// best-effort ""-on-failure wrapper over the design-0066 mint), mints a
-// real 3-word phrase row in session_index. The mint discipline's own
-// pins live with the database service; this pin watches the SWEEP call
-// the seam and the row land.
+// sessionindex.Service.Adopt (session anti-entropy ID1) — the SAME wire
+// contract: a by-id harness probe (here: the harnessGone set answers
+// "gone", every other id "live"), then, only on live, a real 3-word
+// phrase row in session_index. The mint discipline's own pins live with
+// the database service; this pin watches the SWEEP call the seam and the
+// row land (or not).
 type sweepRegistrar struct {
-	pool  *pgxpool.Pool
-	mu    sync.Mutex
-	calls []string
+	pool        *pgxpool.Pool
+	mu          sync.Mutex
+	calls       []string
+	harnessGone map[string]bool
 }
 
-func (r *sweepRegistrar) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
+func (r *sweepRegistrar) Adopt(ctx context.Context, workspaceID, sessionID string) string {
 	r.mu.Lock()
 	r.calls = append(r.calls, sessionID)
+	gone := r.harnessGone[sessionID]
 	r.mu.Unlock()
+	if gone {
+		return ""
+	}
 	phrase, err := shortid.MintPhrase()
 	if err != nil {
 		return ""
@@ -80,6 +86,18 @@ func (r *sweepRegistrar) Register(ctx context.Context, workspaceID, sessionID, h
 		return ""
 	}
 	return phrase
+}
+
+// Observe is the read edges' update-only identity read: the existing
+// row's phrase, never a birth.
+func (r *sweepRegistrar) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	var phrase *string
+	if err := r.pool.QueryRow(ctx,
+		`SELECT short_id FROM session_index WHERE workspace_id=$1 AND session_id=$2`,
+		workspaceID, sessionID).Scan(&phrase); err != nil || phrase == nil {
+		return ""
+	}
+	return *phrase
 }
 
 func (r *sweepRegistrar) registeredCalls() []string {
@@ -197,8 +215,7 @@ func (s *BoardSuite) TestPin_IndexSweepRegistersUnindexedBoardClaims() {
 
 // TestPin_RegisteredClaimResolvesToThreeWordName — issue pin 1: a
 // spawned worker's claim resolves to a 3-word name on the read edge;
-// the raw-id + assignee_session_deprecated-flag shape is the pinned
-// pre-fix contrast (the born-red arm — pre-fix the flag never clears).
+// the omitted-assignee shape is the pinned pre-repair contrast.
 // Issue pin 2 rides the same truth: the repaired row is LISTABLE (the
 // registry pull's shape) — the Workers group lists the spawned workers
 // because the index now carries them.
@@ -206,15 +223,13 @@ func (s *BoardSuite) TestPin_RegisteredClaimResolvesToThreeWordName() {
 	ws, c, assignee := s.seedClaimedStory()
 	defer s.clearSessionIndex(ws)
 
-	// The pre-fix shape, pinned as the born-red arm: with no index row
-	// the read edge renders the RAW harness id + the deprecation flag.
+	// The pre-repair shape: with no index row the read edge has no
+	// phrase and OMITS the assignee (never the raw harness id).
 	t0, err := s.svc.GetTask(context.Background(), c.TaskID, "")
 	s.Require().NoError(err)
 	s.Require().NotNil(t0)
-	s.Require().Equal(assignee, t0.AssigneeSession,
-		"pre-state: the unregistered claim renders the raw harness id")
-	s.Require().True(t0.AssigneeSessionDeprecated,
-		"pre-state: the unregistered claim carries the deprecation flag (the #2420 symptom shape)")
+	s.Require().Empty(t0.AssigneeSession,
+		"pre-state: the unregistered claim's assignee is omitted, never raw")
 
 	reg := &sweepRegistrar{pool: s.pool}
 	recon := s.sweepReconWith(reg)
@@ -222,11 +237,9 @@ func (s *BoardSuite) TestPin_RegisteredClaimResolvesToThreeWordName() {
 	_, err = recon.Sweep(context.Background())
 	s.Require().NoError(err)
 
-	// Post-sweep: the claim resolves to the 3-word name — no flag.
+	// Post-sweep: the claim resolves to the 3-word name.
 	t := s.reloadTask(c.TaskID)
 	s.Require().NotEmpty(t.AssigneeSession, "the claim carries its assignee")
-	s.Require().False(t.AssigneeSessionDeprecated,
-		"a registered claim's read edge renders the phrase, never the deprecation flag")
 	s.Require().True(shortid.IsShortIDForm(t.AssigneeSession),
 		"the resolved assignee is the 3-word phrase, got %q", t.AssigneeSession)
 	s.Require().NotEqual(assignee, t.AssigneeSession,
@@ -390,5 +403,27 @@ func (s *BoardSuite) TestPin_IndexSweepNeverRemintsTombstoned() {
 	s.Require().Equal(0, res.SessionIndexRepairs, "a tombstoned session is never re-registered")
 	s.Require().Empty(reg.registeredCalls(), "the registrar is never called for a deleted session")
 	s.Require().Empty(s.indexPhraseFor(ws, assignee), "no index row came back")
+	s.Require().GreaterOrEqual(res.PhantomReaps, 1, "the dead claim is the phantom reap's verdict")
+}
+
+// TestPin_IndexSweepNeverMintsForASessionTheHarnessLacks — session
+// anti-entropy ID1: the #2470 re-mint is gone. A claim whose session the
+// harness does not hold (deleted harness-side, never tombstoned here) is
+// resolved through the registry's adopter, whose by-id probe answers
+// gone — so no row is created, and the claim stays the phantom reap's
+// verdict. Pre-ID1 the sweep's Register minted a row for any claimed id.
+func (s *BoardSuite) TestPin_IndexSweepNeverMintsForASessionTheHarnessLacks() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool, harnessGone: map[string]bool{assignee: true}}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal([]string{assignee}, reg.registeredCalls(), "the gap went to the adopter")
+	s.Require().Equal(0, res.SessionIndexRepairs, "a session the harness lacks is never adopted")
+	s.Require().Empty(s.indexPhraseFor(ws, assignee), "no index row was minted")
 	s.Require().GreaterOrEqual(res.PhantomReaps, 1, "the dead claim is the phantom reap's verdict")
 }

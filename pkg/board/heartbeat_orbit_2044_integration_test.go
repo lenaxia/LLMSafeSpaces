@@ -134,7 +134,7 @@ func (s *BoardSuite) TestPin_2044A_HeartbeatOnlyCyclesWedge() {
 	task := s.seedTask(e, "keystone-orbit", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -222,7 +222,7 @@ func (s *BoardSuite) TestPin_2044B_AtCapPresenceFramesCannotRescue() {
 			task := s.seedTask(e, "rescue-"+shape.name, nil, false)
 
 			c := s.claimOrFail(ws)
-			assignee := s.reloadTask(task.ID).AssigneeSession
+			assignee := s.rawAssignee(task.ID)
 			lives := &fakeLiveness{}
 			lives.set(assignee, liveQuiet())
 			nudger := &fakeNudger{}
@@ -266,7 +266,7 @@ func (s *BoardSuite) TestPin_2044C_DeclarerStampsNowIsBounded() {
 	task := s.seedTask(e, "declarer-orbit", nil, false)
 
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	lives.set(assignee, liveQuiet())
@@ -338,7 +338,7 @@ func (s *BoardSuite) TestPin_2044D_MotionlessHeartbeatsCountButAdvancementResets
 	// --- task A: the streaming-mover shape (a1 + a2) -----------------
 	task := s.seedTask(e, "moving-worker", nil, false)
 	c := s.claimOrFail(ws)
-	assignee := s.reloadTask(task.ID).AssigneeSession
+	assignee := s.rawAssignee(task.ID)
 	s.Require().NotEmpty(assignee)
 	lives := &fakeLiveness{}
 	nudger := &fakeNudger{}
@@ -385,7 +385,7 @@ func (s *BoardSuite) TestPin_2044D_MotionlessHeartbeatsCountButAdvancementResets
 	// --- task B: the ladder's own heartbeat belt arm (b) --------------
 	belt := s.seedTask(e, "belt-worker", nil, false)
 	s.claimOrFail(ws) // claim the belt row (A already advanced out of in_progress)
-	bAssignee := s.reloadTask(belt.ID).AssigneeSession
+	bAssignee := s.rawAssignee(belt.ID)
 	bLives := &fakeLiveness{}
 	bNudger := &fakeNudger{}
 	bRecon := s.pinRecon(bLives, bNudger.Send)
@@ -433,7 +433,7 @@ func (s *BoardSuite) TestPin_2044E_ResponseGuard_CommittedNudgeSequence() {
 
 	c := s.claimOrFail(ws)
 	lives := &fakeLiveness{}
-	lives.set(s.reloadTask(task.ID).AssigneeSession, liveQuiet())
+	lives.set(s.rawAssignee(task.ID), liveQuiet())
 	nudger := &fakeNudger{}
 	recon := s.pinRecon(lives, nudger.Send)
 

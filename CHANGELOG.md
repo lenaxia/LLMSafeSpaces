@@ -24,6 +24,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: full and hashed session ids are no longer accepted or emitted**
+  (tsk-thematic-deckhand-reprints, owner decision 2026-12-31). The #1756
+  deprecation window ended on its Sunset date (2026-12-01). The session's
+  3-word phrase (or an unambiguous title) is now the only way to address a
+  session, and the only session id any API, MCP tool or board surface
+  returns. Any external caller that still sends `ses_…` ids, pi's 32-hex ids
+  or `oc-…`/`pi-…` hashed short ids must switch to the phrase from the
+  session list (`GET /workspaces/:id/sessions`, `session_list`).
+  - **Inputs:** session routes answer HTTP 400
+    `{"code":"session_id_format_retired"}` for those forms. The agentd MCP
+    tools (`session_id`, `sessionId`, `destination`, `sessionIds`) and the
+    platform MCP server (`session_message`, `session_history`) refuse them
+    with the same code. The `Deprecation`/`Sunset` response headers and the
+    "accepted through one release" tool-schema text are gone. Internal
+    plumbing keyed by harness id (the injected caller identity, the
+    pod-internal `/internal/v1/session-*` routes) is unchanged.
+  - **Outputs:** a session the index does not know yet is observed through
+    the session registry (ID1's single writer queues it for adoption) and its
+    field is omitted until it has a phrase. The raw-id degrade fields are
+    removed: `assignee_session_deprecated` and `implementer_session_deprecated`
+    (board rows and health leases), `session_id_deprecated` on board event
+    actors, busy snapshots and stream events, `subscriber_deprecated`,
+    `id_deprecated`/`session_id_deprecated`/`origin_deprecated`/`deprecation`
+    on agentd tool results, and `deprecatedSessionId` on `POST .../sessions/new`.
+    That route now answers 503 `session_registration_unavailable` when the
+    new session could not be registered, instead of returning the harness id.
+    JSON responses under `/workspaces/:id`, the user and workspace event
+    streams and `contract-events` drop the additive `internal_session_id` and
+    render every session id as its phrase. Workflow run and trigger fire
+    records (`/me/workflows`, `/orgs/:id/workflows`, `/me/triggers`) are
+    scrubbed per record workspace. `X-Session-Ref-Resolved` now carries the
+    phrase.
+
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
   (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
   story in_review → in_progress with a fresh implementer claim, and #2720 made
@@ -105,6 +138,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
 
+- **Session index, observations minted rows for sessions the harness never
+  held** (session anti-entropy ID1, tsk-wooden-nutmeg-stencils; absorbs S6 and
+  S7's birth half): `PUT /seen`, `PUT /title`, the busy snapshot, usagestream,
+  the message record, the title/parent bridge and the board gap sweep all
+  created a `session_index` row for any id they saw, so a stale URL or a
+  foreign-harness id (the 55 hex rows of the 74/75 incident) became a
+  permanent ghost, and subagent rows were born parentless and counted as
+  top-level. There is now one session-registry writer API in
+  `sessionindex.Service`: `Create` is the only row birth (it needs existence
+  evidence — the harness create response, the pod's report, the harness list
+  or a by-id probe — and writes the parent in the birth statement); the
+  observation legs are update-only and tombstone-gated in-statement, and an
+  unknown id is queued for an adopter that probes the harness by id and
+  creates the row (with the harness's parent) only for a live session; the
+  board sweep's blind re-mint became that probe-gated adoption; `Reap` is a
+  state transition that writes a durable tombstone for every harness-side
+  death the reconciler confirms (pass and read-path reap). `/seen` and
+  `/title` on an unknown session answer 404. The pod `session-register`
+  endpoint probes for the parent and refuses a session the harness has lost.
+  TLA+: new knob `ReapTombstones`, invariant `ReapedTombstoned` and
+  `NEG_ReapWithoutTombstone` (357,732 distinct states).
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
   candidates one at a time, in the same index order, under a 15 s deadline.

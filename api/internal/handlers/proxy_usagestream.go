@@ -5,10 +5,8 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -384,13 +382,15 @@ func (b *usageBridge) ContextUsed(workspaceID, sessionID string, used int64) {
 
 // ContextUsedWithInternal is the #1817 piece-3 additive seam (finding 1):
 // the context-usage write must key the row against the REAL session
-// (the harness id on refreshed pods), not the phrase. Register(phrase)
-// mints a phantom short-id row (EnsureSessionRegistered INSERTs on
-// session_id, a phrase lives in short_id) and the context occupancy would
-// land on the ghost row. When the frame is already translated (internalID
-// present), key the Register/UpsertContextUsed by the harness id (the
-// internal) so the existing row is updated. A harness-keyed frame (legacy)
-// has an empty internal and keys by sessionID as before.
+// (the harness id on refreshed pods), not the phrase. Before ID1,
+// Register(phrase) minted a phantom short-id row (a phrase lives in
+// short_id, not session_id) and the context occupancy landed on that
+// ghost. Since ID1 UpsertContextUsed is an update-only observation: keyed
+// by the phrase it would simply find no row. When the frame is already
+// translated (internalID present), key the UpsertContextUsed by the
+// harness id (the internal) so the existing row is updated. A
+// harness-keyed frame (legacy) has an empty internal and keys by
+// sessionID as before.
 func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID string, used int64) {
 	if b.h.sessionIndex == nil || sessionID == "" || used <= 0 {
 		return
@@ -408,9 +408,11 @@ func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID
 	// with the harness sessionID), not the phrase. A late context-usage
 	// event on a refreshed pod carries the phrase on the wire and the
 	// harness id additively; guarding only on the phrase (sessionID) would
-	// MISS the tombstone, and the Register(rowID=harness) below would
+	// MISS the tombstone. Before ID1 the Register(rowID=harness) here would
 	// RE-CREATE the just-deleted index row (the delete-tail ghost-row class
-	// r2 finding 4 closed, re-opening here). Guard against BOTH id spaces:
+	// r2 finding 4 closed); the ID1 observation below is update-only and
+	// tombstone-gated, so this guard stays as defense in depth and saves
+	// the round trip. Guard against BOTH id spaces:
 	// the harness id (rowID, where the tombstone lives) and the wire id
 	// (a legacy frame where wire = harness).
 	if b.h.isSessionDeleted(workspaceID, rowID) || b.h.isSessionDeleted(workspaceID, sessionID) {
@@ -418,9 +420,9 @@ func (b *usageBridge) ContextUsedWithInternal(workspaceID, sessionID, internalID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Design 0066 registration seam (context-usage row-creating path).
-	b.h.sessionIndex.Register(ctx, workspaceID, rowID, "")
-	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !errors.Is(err, types.ErrSessionTombstoned) {
+	// ID1: an update-only registry observation — a session with no row
+	// is queued for the adopter, never minted from a usage frame.
+	if err := b.h.sessionIndex.UpsertContextUsed(ctx, workspaceID, rowID, used); err != nil && !observeRefusal(err) {
 		b.h.logger.Warn("usagestream: context-usage upsert failed", "error", err, "workspaceID", workspaceID, "sessionID", sessionID)
 	}
 }
@@ -517,9 +519,10 @@ func (t *usageAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 // never dropped (consumers that need it read the additive field).
 // Degraded seam (index nil, session unknown, or no phrase minted):
 // the event passes through UNCHANGED — the pre-fix behavior, never
-// worse. The Register seam is idempotent and LRU-cached after first
-// sight, so the hot emission path is cheap once a session is known.
-// ctx is the caller's context — it is threaded to the Register seam so
+// worse. The Observe seam (ID1: update-only, never births a row; an
+// unknown id is queued for the adopter) is LRU-cached after first sight,
+// so the hot emission path is cheap once a session is known.
+// ctx is the caller's context — it is threaded to the Observe seam so
 // cancellations/deadlines propagate.
 func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspaceID string, evt *apitypes.WorkspaceSSEEvent) {
 	harnessID := evt.SessionID
@@ -531,23 +534,28 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 	// the phrase and left the harness id ADDITIVELY as internal_session_id
 	// (authority.go wireEvent / projection.go podSnapshotsLocked). The
 	// additive id is therefore the marker that the wire SessionID is already
-	// the PHRASE. Re-registering it (Register(workspace, phrase)) would MINT
-	// a phantom short-id row (EnsureSessionRegistered INSERTs on session_id,
-	// but a phrase lives in short_id), re-breaking the busy join and writing
-	// context_used to a ghost row. So pass the phrase through UNCHANGED
+	// the PHRASE. Before ID1, re-registering it (Register(workspace,
+	// phrase)) minted a phantom short-id row (a phrase lives in short_id,
+	// not session_id), re-breaking the busy join and writing context_used to
+	// a ghost row; Observe(phrase) now finds no row and answers "", which
+	// would drop the phrase. So pass the phrase through UNCHANGED
 	// (re-affirm the additive id) — never downgrade a correct phrase to the
 	// harness id, even under a degraded index. A harness-keyed frame (heal
 	// window / legacy) has no internal id and still translates:
-	// phrase = Register(harness).
+	// phrase = Observe(harness), the existing row's short id.
 	if internalID := internalSessionIDFromData(evt.Data); internalID != "" {
 		setInternalSessionID(evt, internalID)
 		return
 	}
+	// ID1: Observe is update-only — an id with no row is queued for the
+	// adopter, never minting a row.
 	regCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	phrase := h.sessionIndex.Register(regCtx, workspaceID, harnessID, "")
+	phrase := h.sessionIndex.Observe(regCtx, workspaceID, harnessID)
 	if phrase == "" || phrase == harnessID {
-		markDeprecatedSessionID(evt)
+		// No phrase: the frame keeps its harness id INTERNALLY — the
+		// stream edges' phrase-only scrub (scrubSessionIDs) omits it
+		// on the wire.
 		return
 	}
 	evt.SessionID = phrase
@@ -573,11 +581,12 @@ func (h *ProxyHandler) translateSessionIDToPhrase(ctx context.Context, workspace
 
 // translateSessionIDToKnownPhrase is the READ-ONLY twin of
 // translateSessionIDToPhrase for the LIFECYCLE CLEAR path (the delete tail).
-// #1817 piece 3 (r2 finding 4): the delete tail runs after the row is gone,
-// so calling the minting translateSessionIDToPhrase here would
-// Register(workspace, harness) for a session that was just deleted, and the
-// `deleted` clear would carry a freshly-minted phrase the frontend does not
-// recognize. The S4 delete tail captures the phrase BEFORE the tombstone
+// #1817 piece 3 (r2 finding 4): the delete tail runs after the row is gone.
+// Before ID1, calling translateSessionIDToPhrase here would
+// Register(workspace, harness) — a mint — for a session that was just
+// deleted, and the `deleted` clear would carry a fresh phrase the frontend
+// does not recognize. Since ID1 the Observe there is update-only and would
+// answer "" for the removed row, so the known phrase is still required. The S4 delete tail captures the phrase BEFORE the tombstone
 // evicts the register LRU and passes it as known; an empty known phrase
 // falls back to ResolveShortID, which is LRU-only (no mint). When neither
 // knows the phrase the clear passes the harness id through — never worse:
@@ -598,8 +607,7 @@ func (h *ProxyHandler) translateSessionIDToKnownPhrase(workspaceID string, evt *
 		phrase = h.sessionIndex.ResolveShortID(workspaceID, harnessID)
 	}
 	if phrase == "" || phrase == harnessID {
-		markDeprecatedSessionID(evt)
-		return
+		return // the wire scrub omits the unresolved harness id
 	}
 	evt.SessionID = phrase
 	switch data := evt.Data.(type) {
@@ -611,35 +619,6 @@ func (h *ProxyHandler) translateSessionIDToKnownPhrase(workspaceID string, evt *
 		evt.Data = data
 	case map[string]string:
 		data["internal_session_id"] = harnessID
-	}
-}
-
-// markDeprecatedSessionID is the #1821 degrade-rule marker: when the
-// translation seam cannot resolve a phrase, the harness id passes through
-// (never worse) but is FLAGGED as deprecated so consumers can distinguish a
-// degraded emission from a healthy one. Only the map-shaped payloads of the
-// session.status / agent.*.resolved events carry the flag; the struct
-// InputRequest payload (agent.question / agent.permission) is the
-// documented exception — its shape is never clobbered to carry a marker.
-func markDeprecatedSessionID(evt *apitypes.WorkspaceSSEEvent) {
-	isStatus := evt.Type == "session.status"
-	isResolved := strings.HasPrefix(evt.Type, "agent.") && strings.HasSuffix(evt.Type, ".resolved")
-	if !isStatus && !isResolved {
-		return
-	}
-	switch d := evt.Data.(type) {
-	case nil:
-		evt.Data = map[string]any{"session_id_deprecated": "true"}
-	case map[string]any:
-		if d == nil {
-			d = map[string]any{}
-		}
-		d["session_id_deprecated"] = "true"
-		evt.Data = d
-	case map[string]string:
-		d["session_id_deprecated"] = "true"
-	case session.InputRequest:
-		// Documented exception: keep the contract struct intact.
 	}
 }
 

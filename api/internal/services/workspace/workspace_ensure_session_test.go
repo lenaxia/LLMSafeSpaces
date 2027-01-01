@@ -306,16 +306,19 @@ func (s *staticPodIP) GetWorkspacePodIP(_ context.Context, _, _ string) (string,
 }
 
 // fakeEnsureIndex stubs the session index for the EnsureSession
-// emission pins: Register returns the canned short id ("" = degraded
-// seam). The embedded nil interface panics on any other call — only
-// Register is on this path.
+// emission pins: the registry's Create returns the canned short id (""
+// = degraded seam). The embedded nil interface panics on any other call
+// — only Create is on this path.
 type fakeEnsureIndex struct {
 	apiinterfaces.SessionIndexService
 	shortID string
 }
 
-func (f *fakeEnsureIndex) Register(_ context.Context, _, _, _ string) string {
-	return f.shortID
+func (f *fakeEnsureIndex) Create(_ context.Context, _, _ string, birth types.SessionBirth) (string, error) {
+	if birth.Evidence != types.SessionEvidenceCreated {
+		return "", types.ErrNoExistenceEvidence
+	}
+	return f.shortID, nil
 }
 
 // The #1756 §1 minted path (post-union review: previously UNTESTED —
@@ -331,24 +334,24 @@ func TestEnsureSession_MintedPath_SessionIDIsThePhrase(t *testing.T) {
 	require.NotNil(t, resp)
 	assert.Equal(t, "amber-falcon-glides", resp.SessionID,
 		"§1: the phrase is THE identifier on the wire")
-	assert.Empty(t, resp.DeprecatedSessionID,
-		"the harness id leaves default output when the seam minted")
+	raw, _ := json.Marshal(resp)
+	assert.NotContains(t, string(raw), "sess-abc-123", "the harness id never leaves")
 }
 
-// The degraded path (seam fault): the harness id ships EXPLICITLY —
-// SessionID falls back AND DeprecatedSessionID names the deprecated
-// form; callers can distinguish the two states.
-func TestEnsureSession_DegradedPath_CarriesDeprecatedSessionID(t *testing.T) {
+// The degraded path (seam fault): full session ids are retired from
+// every output (owner decision 2026-12-31), so a create the registry
+// could not register answers the typed 503 — never the harness id.
+func TestEnsureSession_DegradedPath_Is503NeverRawID(t *testing.T) {
 	f, _ := newEnsureFakeAdapterFixture(t, &session.Session{ID: "sess-abc-123"}, nil)
 	f.svc.SetSessionIndex(&fakeEnsureIndex{shortID: ""})
 
 	resp, err := f.svc.EnsureSession(context.Background(), "user-1", "ws-1", "")
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, "sess-abc-123", resp.SessionID,
-		"degraded window: the harness id is the fallback identifier")
-	assert.Equal(t, "sess-abc-123", resp.DeprecatedSessionID,
-		"the degraded response must NAME its deprecated form")
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var apiErr *apierrors.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, "session_registration_unavailable", apiErr.Code)
+	assert.NotContains(t, apiErr.Message, "sess-abc-123")
 }
 
 // 2026-12-27 e845e1d1: the cluster refused the workspace pod (LimitRange

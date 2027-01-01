@@ -381,6 +381,18 @@ func (t *trackingSessionIndex) UpsertParent(ctx context.Context, wid, sid, pid s
 	return t.mockSessionIndex.UpsertParent(ctx, wid, sid, pid)
 }
 
+// Create tracks a parented birth like UpsertParent (ID1: the parent
+// backfill links through the registry's Create).
+func (t *trackingSessionIndex) Create(ctx context.Context, wid, sid string, birth types.SessionBirth) (string, error) {
+	if birth.Parent != "" {
+		if t.parents == nil {
+			t.parents = make(map[string]string)
+		}
+		t.parents[wid+"/"+sid] = birth.Parent
+	}
+	return t.mockSessionIndex.Create(ctx, wid, sid, birth)
+}
+
 func newProxyHandlerForAdapterTest(t *testing.T) *ProxyHandler {
 	t.Helper()
 	k8sMock := k8smocks.NewMockKubernetesClient()

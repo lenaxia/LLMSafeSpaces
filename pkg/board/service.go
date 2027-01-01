@@ -136,15 +136,23 @@ func WithPendingInputSource(src PendingInputSource) Option {
 }
 
 // SessionIndexRegistrar is the #2470 repair seam the reconciler's
-// session-index sweep registers board-claimed sessions through — the
-// design-0066 §4.2 registration seam's best-effort wrapper (satisfied
-// structurally by the api's *sessionindex.Service: Register wraps
-// EnsureSessionRegistered behind the known-registered LRU and never
-// fails the caller's write; the sweep degrades to "" on a failed mint
-// and the next sweep re-scans). The board layer never mints its own
-// session_index row: ONE DB write path can create a short id.
+// session-index sweep resolves board-claimed sessions through — the
+// session registry's synchronous adopter (session anti-entropy ID1;
+// satisfied structurally by the api's *sessionindex.Service). Adopt
+// never mints blindly: it probes the harness by id and Creates the row
+// only for a live session, with the harness's parent; a claim on a
+// deleted or never-existing session gets no row (that is runtime-plane
+// drift, the phantom reap's verdict, not an identity create). "" = no
+// row. The board layer never writes a session_index row.
+//
+// Observe is the registry's update-only identity read, used by the
+// public read edges (phrase_read.go) for a session the index lookup
+// missed: the existing row's phrase, else "" with an unknown id queued
+// for the adopter. Read edges omit the field on "" — a raw harness id
+// is never emitted.
 type SessionIndexRegistrar interface {
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+	Adopt(ctx context.Context, workspaceID, sessionID string) string
+	Observe(ctx context.Context, workspaceID, sessionID string) string
 }
 
 // WithSessionIndexRegistrar installs the #2470 index-gap repair seam

@@ -59,8 +59,11 @@ func (h *AdminSessionHandler) ForceAbortSession(c *gin.Context) {
 	if !h.proxyHandler.isSessionActive(c.Request.Context(), workspaceID, sessionID) {
 		body := gin.H{
 			"error":       "session is not currently active (nothing to abort)",
-			"sessionId":   sessionID,
 			"workspaceId": workspaceID,
+		}
+		// The echo is the phrase — a harness id never leaves.
+		if phrase := h.proxyHandler.Observe(c.Request.Context(), workspaceID, sessionID); phrase != "" {
+			body["sessionId"] = phrase
 		}
 		// Design 0066 §4.6: not-found-class verdicts carry the
 		// did-you-mean payload (omitted when nothing scores).
@@ -92,11 +95,14 @@ func (h *AdminSessionHandler) ForceAbortSession(c *gin.Context) {
 	h.logger.Info("admin force-aborted stuck session",
 		"workspaceID", workspaceID, "sessionID", sessionID, "actor", actorID)
 
-	c.JSON(http.StatusOK, gin.H{
+	body := gin.H{
 		"aborted":     true,
-		"sessionId":   sessionID,
 		"workspaceId": workspaceID,
-	})
+	}
+	if evt.SessionID != sessionID {
+		body["sessionId"] = evt.SessionID // the phrase the translation resolved
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 func (h *AdminSessionHandler) logAudit(ctx context.Context, actorID, workspaceID, sessionID string) {

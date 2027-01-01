@@ -72,7 +72,7 @@ func wedgeQuiet() board.AssigneeObservation {
 func (s *BoardSuite) TestPin_P2_AdvanceFromStore_SuppressesDueMark() {
 	ws, c := s.seedClaimedTask("advance-from-store")
 	s.armLiveLease(c.TaskID)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	windowStart := time.Now().UTC().Add(-2 * time.Minute)
 
 	// The advance: a stage-transition-shaped row by the ASSIGNEE inside
@@ -107,7 +107,7 @@ func (s *BoardSuite) TestPin_P2_AdvanceFromStore_SuppressesDueMark() {
 func (s *BoardSuite) TestPin_P2_NoRegistryNeeded_PureAssigneeMatch() {
 	ws, c := s.seedClaimedTask("no-registry-needed")
 	s.armLiveLease(c.TaskID)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	dueBefore := dueMarks(board.DueMarkTriggerEvent)
 	marked, err := s.svc.ConsumeTurnEnd(context.Background(), board.TurnEndDueMark{
@@ -128,7 +128,7 @@ func (s *BoardSuite) TestPin_P2_NoRegistryNeeded_PureAssigneeMatch() {
 func (s *BoardSuite) TestPin_P2_KillSwitchOff_TrustsDeclaredFlagVerbatim() {
 	ws, c := s.seedClaimedTask("v2-kill-switch-off")
 	s.armLiveLease(c.TaskID)
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	windowStart := time.Now().UTC().Add(-2 * time.Minute)
 
 	// A store-observed advance EXISTS inside the window...
@@ -180,7 +180,7 @@ func (s *BoardSuite) TestPin_P2_UserChatInert_UnderStoreDerivation() {
 
 func (s *BoardSuite) TestPin_NudgeMeasureWindow_NudgeRungExtendsByWindowNotLease() {
 	_, c := s.seedClaimedTask("nudge-window-extension")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	require.NotEmpty(s.T(), assignee)
 
 	cfg := s.cfg
@@ -206,7 +206,7 @@ func (s *BoardSuite) TestPin_NudgeMeasureWindow_NudgeRungExtendsByWindowNotLease
 
 func (s *BoardSuite) TestPin_NudgeMeasureWindow_WedgeAtWindowNotLease() {
 	_, c := s.seedClaimedTask("nudge-window-wedge")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	cfg := s.cfg
 	cfg.LeaseDuration = 10 * time.Minute
@@ -235,7 +235,7 @@ func (s *BoardSuite) TestPin_NudgeMeasureWindow_WedgeAtWindowNotLease() {
 
 func (s *BoardSuite) TestPin_P3_LateResponderInsideWindowRenews() {
 	_, c := s.seedClaimedTask("late-responder-inside-window")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	cfg := s.cfg
 	cfg.LeaseDuration = 10 * time.Minute
@@ -265,7 +265,7 @@ func (s *BoardSuite) TestPin_P3_LateResponderInsideWindowRenews() {
 
 func (s *BoardSuite) TestPin_P2_HeartbeatArrivalOnly_RenewsPresenceOnlyNoClock() {
 	_, c := s.seedClaimedTask("arrival-only-heartbeat")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 	mint := s.orbitMint(c.TaskID)
 
 	cfg := s.cfg
@@ -310,7 +310,7 @@ func (s *BoardSuite) TestPin_P2_HeartbeatArrivalOnly_RenewsPresenceOnlyNoClock()
 // (2044-A's shape, watermark-less).
 func (s *BoardSuite) TestPin_P2_ArrivalOnlyResponsesHitOrbitCap() {
 	_, c := s.seedClaimedTask("arrival-only-orbit-cap")
-	assignee := s.reloadTask(c.TaskID).AssigneeSession
+	assignee := s.rawAssignee(c.TaskID)
 
 	cfg := s.cfg
 	cfg.NudgeMeasureWindow = 2 * time.Second

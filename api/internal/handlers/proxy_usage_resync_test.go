@@ -44,6 +44,7 @@ func TestUsageBridgeStreamResynced_FiresBusySnapshotFlight(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, busyStatuszBody())
 	}, nil)
+	registerBusyPhrases(hs)
 
 	// A subscribed browser — via the broker directly (no SSE connect,
 	// so no connect-path flight noise; exactly the frozen-latch state).
@@ -84,12 +85,13 @@ func TestUsageBridgeStreamResynced_FiresBusySnapshotFlight(t *testing.T) {
 	require.True(t, ok, "snapshot data must be the typed busySnapshotPayload, got %T", snap.Data)
 	var busyRow *busySnapshotRow
 	for i := range payload.Sessions {
-		if payload.Sessions[i].SessionID == "ses-busy" {
+		if payload.Sessions[i].SessionID == "phrase-busy" {
 			busyRow = &payload.Sessions[i]
 		}
 	}
 	require.NotNil(t, busyRow, "the flight must carry the authority's busy row — the frozen latch's heal")
 	assert.True(t, busyRow.DerivedBusy, "ses-busy must carry derived_busy=true")
+	assert.Equal(t, "ses-busy", busyRow.InternalSessionID, "in-process consumers keep the harness id (the wire scrub drops it)")
 }
 
 // TestUsageBridgeStreamResynced_NonBlockingAndCoalesced: the cue fires

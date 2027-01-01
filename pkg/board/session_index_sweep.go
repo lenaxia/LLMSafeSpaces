@@ -22,15 +22,15 @@ import (
 // worker got a name only by accident, when an unrelated path happened to
 // see it (the context-usage updates streamed from the pod,
 // proxy_usagestream.go:421 — the accident #2367's lane tears kill). The
-// cascade on the #2420/#2446 run: raw-ID claims (the read edge's
-// raw + assignee_session_deprecated shape), unroutable send_message
+// cascade on the #2420/#2446 run: raw-ID claims (the read edge then
+// rendered the raw id, flagged), unroutable send_message
 // ("session not found in this workspace" for sessions session_list
 // itself returned), generation_unhealthy spam, ghost claims blocking
 // every manager verb, and a missing Workers group (the sidebar is built
 // from the index — a worker not in it isn't listed at all).
 //
 // The FIRST leg is the spawner registering at the mint
-// (api/internal/app/board_spawner.go — sessionIndex.Register immediately
+// (api/internal/app/board_spawner.go — the session registry's Create immediately
 // after the session is created, before the claim is recorded). This sweep
 // is the belt beneath it: the reconciler knows the claims (the tasks'
 // assignee ids), so the index gap for exactly those ids is REPAIRABLE
@@ -43,30 +43,32 @@ import (
 // deleted_at) and the reap owns that verdict — the row is excluded so the
 // sweep never counts a permanent gap as repaired, sweep after sweep.
 //
-// Registration rides the SessionIndexRegistrar seam (the api's best-effort
-// Register wrapper over EnsureSessionRegistered): the LRU is warmed, the
-// mint discipline (ledger-convergent phrase, retry ladder) is the seam's
-// own, and a failed mint degrades to "" — counted as not-repaired, the
-// next sweep re-scans. The sweep is bounded (a single pass mints at most
-// sessionIndexRepairBudget rows — the shortIDBackfillBudget posture: the
-// steady state is zero gaps, the budget only paces a catch-up storm).
+// ID1 (session anti-entropy): the sweep no longer mints. It resolves each
+// gap through the registry's adopter: a by-id harness probe, then an
+// existence-checked Create (the parent comes from the harness). A claim
+// on a session the harness does not hold gets no row — that is
+// runtime-plane drift (RT2's orphan reaper), not an identity create. The
+// sweep is bounded (a single pass adopts at most sessionIndexRepairBudget
+// gaps — the
+// shortIDBackfillBudget posture: the steady state is zero gaps, the
+// budget only paces a catch-up storm).
 
 // sessionIndexRepairBudget bounds one pass's mint count (the
 // shortIDBackfillBudget posture — proxy_session_index.go): steady state
 // is zero gap rows; the budget only paces the catch-up.
 const sessionIndexRepairBudget = 25
 
-// rcSessionIndexRepair registers every live board-claimed session the
+// rcSessionIndexRepair adopts every live board-claimed session the
 // session index cannot resolve, up to the budget. Returns the repaired
-// count (rows the seam minted). Best-effort per row: a failed mint logs
-// and continues — the sweep converges, never errors the pass.
+// count (gaps the adopter resolved to a row).
+// Best-effort per row — the sweep converges, never errors the pass.
 //
 // The gap predicate is the phantom reap's own resolution shape (both
 // identity forms — the raw harness id the spawn stamps, and the #1756
 // wire phrase): a claim resolvable EITHER way is not a gap, so the sweep
 // and the reap can never disagree about the same claim. A claim whose
 // assignee IS phrase-shaped but rowless is skipped, never minted for:
-// Register(phrase) would create the #1817 phantom-row class (a session
+// a phrase-keyed row would be the #1817 phantom-row class (a session
 // row keyed by the phrase itself); that identity's death is the depose/
 // #1850 machinery's business, not a mint repair.
 func (s *Service) rcSessionIndexRepair(ctx context.Context) (int, error) {
@@ -128,15 +130,16 @@ func (s *Service) rcSessionIndexRepair(ctx context.Context) (int, error) {
 
 	repaired := 0
 	for _, g := range gaps {
-		// The design-0066 registration seam, best-effort wrapper: "" on
-		// a failed mint (logged inside the wrapper) — the sweep counts
-		// only real repairs and the next pass re-scans the rest.
-		if phrase := s.sessionIndex.Register(ctx, g.ws, g.session, "opencode"); phrase != "" {
+		// ID1: the registry's adopter — the #2470 blind re-mint is gone.
+		// A by-id harness probe, then an existence-checked Create; ""
+		// for a session the harness does not hold (or an indeterminate
+		// probe — the next pass retries).
+		if phrase := s.sessionIndex.Adopt(ctx, g.ws, g.session); phrase != "" {
 			repaired++
 		}
 	}
 	if repaired > 0 {
-		slog.InfoContext(ctx, "board: session-index gap swept — board-claimed sessions registered",
+		slog.InfoContext(ctx, "board: session-index gap swept — board-claimed sessions resolved",
 			"repaired", repaired)
 	}
 	return repaired, nil
