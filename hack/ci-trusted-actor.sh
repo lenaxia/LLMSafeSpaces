@@ -81,11 +81,20 @@ if_expr() {
   printf '${{ %s }}' "$(predicate)"
 }
 
+# A hosted carve-out keeps some matrix cells GitHub-hosted in front of the
+# shared expression; sync preserves it:
+#   ${{ matrix.<key> == '<value>' && '<hosted label>' || (<trusted>) && ... }}
+#   ${{ (matrix.<key> == '<a>' || matrix.<key> == '<b>') && '<hosted label>' || ... }}
+CARVE_EQ="matrix[.][A-Za-z0-9_-]+ == '[^']+'"
+CARVE_RE="[$][{][{] (${CARVE_EQ}|[(]${CARVE_EQ}( [|][|] ${CARVE_EQ})+[)]) && '[^']+' [|][|] "
+
 # rewrite FILE: print FILE with every copy replaced by the current render.
 rewrite() {
-  RUNS_ON="$(runs_on_expr)" IF_EXPR="$(if_expr)" awk '
+  RUNS_ON="$(runs_on_expr)" IF_EXPR="$(if_expr)" CARVE_RE="$CARVE_RE" awk '
     /^[[:space:]]*runs-on:[[:space:]]*\$\{\{.*vars\.CI_RUNNER.*\}\}[[:space:]]*$/ {
-      match($0, /^[[:space:]]*/); print substr($0, 1, RLENGTH) "runs-on: " ENVIRON["RUNS_ON"]; next
+      match($0, /^[[:space:]]*/); ind = substr($0, 1, RLENGTH); ro = ENVIRON["RUNS_ON"]
+      if (match($0, ENVIRON["CARVE_RE"])) ro = substr($0, RSTART, RLENGTH) substr(ro, 5)
+      print ind "runs-on: " ro; next
     }
     /^[[:space:]]*if:[[:space:]]*\$\{\{.*github\.triggering_actor.*\}\}[[:space:]]*$/ {
       match($0, /^[[:space:]]*/); print substr($0, 1, RLENGTH) "if: " ENVIRON["IF_EXPR"]; next

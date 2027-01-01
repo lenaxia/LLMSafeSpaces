@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **CI: merge-queue runs stay GitHub-hosted; the post-merge push to main is trusted.** The repo is public and takes fork PRs, so a merge group can carry an approved fork PR, and a `merge_group` event names no PR author that `runs-on` could check. `merge_group` is now never trusted, whatever the actor. `github-merge-queue[bot]`, the actor of the push to main after a queued merge, joins `TRUSTED_ACTORS`. The trust table and mutation tests pin both.
 
+- **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
+- **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.
 
 - **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
 - **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
@@ -31,6 +33,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
+  `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
+  self-hosted PR runs (53115940479, 53097307127) and forced the
+  `vars.CI_RUNNER` rollback. Its 2 s `Eventually` raced the 30 s breaker:
+  one slow miniredis publish (over the 2 s budget) opened it, and the rest
+  of the flush went to v1.
+  - `api/internal/app/board_bus.go`: test-only options inject the breaker's
+    clock and windows (`withBoardBusClock`, `withBoardBusWindows`), the
+    delivery scope budget (`withBoardBusScopeBudget`), per-delivery hooks
+    (`withBoardBusDeliveryHooks`) and the SSE join's discovery ticks
+    (`withBoardSSEJoinTicks`). The open breaker returns `errBoardBusPaused`.
+    Production callers pass no options; defaults (2 s budget, 30 s pause,
+    5 s scope budget, 30 s discovery) are unchanged.
+  - The publisher tests wait for each delivery through the hook, then
+    assert exact outcomes. The breaker test drives a fake clock (open,
+    fail fast, hold for the full window, reopen) and no longer measures
+    elapsed time. The same fix applies to the stamp, stage-changed,
+    scope-budget (was an `Eventually` against the 5 s budget) and
+    discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

@@ -118,6 +118,7 @@ var heavyJobs = []string{
 	"s5-overlay-validation.yml/s5-overlay",
 	"secrets-integration.yml/changes",
 	"secrets-integration.yml/pkg-secrets-integration",
+	"tla-model-checking.yml/changes",
 	"tla-model-checking.yml/tlc",
 	"us2-kind-integration.yml/us2-kind",
 	"workspace-lifecycle-integration.yml/ws-lifecycle-kind",
@@ -291,6 +292,46 @@ func writeScopes(n yaml.Node) []string {
 
 var matrixRefRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$`)
 
+// hostedCarveOutRe: a heavy job whose matrix cells with key in a list of
+// values stay on a literal GitHub-hosted label, in front of the shared
+// trusted expression the other cells follow:
+//
+//	${{ matrix.<key> == '<v>' && '<hosted>' || (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+//	${{ (matrix.<key> == '<v1>' || matrix.<key> == '<v2>') && '<hosted>' || ... }}
+var hostedCarveOutRe = regexp.MustCompile(`^\$\{\{ (` + carveEq + `|\(` + carveEq + `(?: \|\| ` + carveEq + `)+\)) && '([^']+)' \|\| (.*\}\})$`)
+
+const carveEq = `matrix\.[A-Za-z0-9_-]+ == '[^']+'`
+
+var carveEqRe = regexp.MustCompile(`matrix\.([A-Za-z0-9_-]+) == '([^']+)'`)
+
+// hostedCarveOuts is the exact set of heavy jobs using hostedCarveOutRe,
+// with the matrix cells kept hosted (key=v1,v2 in expression order).
+var hostedCarveOuts = map[string]string{
+	// netlag: tc netem needs CAP_NET_ADMIN; cpuquota: writes the cgroup
+	// tree, read-only in the runner pods.
+	"flake-nightly.yml/legs": "profile=netlag,cpuquota",
+}
+
+// stripCarveOut returns runs-on without a hosted carve-out prefix (the
+// shared expression it falls through to), and the carve-out's parts. A
+// carve-out testing more than one matrix key is reported as key "".
+func stripCarveOut(v string) (rest, key string, vals []string, label string) {
+	v = strings.TrimSpace(v)
+	m := hostedCarveOutRe.FindStringSubmatch(v)
+	if m == nil {
+		return v, "", nil, ""
+	}
+	for _, eq := range carveEqRe.FindAllStringSubmatch(m[1], -1) {
+		if key == "" {
+			key = eq[1]
+		} else if key != eq[1] {
+			return "${{ " + m[3], "", nil, m[2]
+		}
+		vals = append(vals, eq[2])
+	}
+	return "${{ " + m[3], key, vals, m[2]
+}
+
 // matrixValues returns every value the matrix can bind to key: the key's
 // own list plus each include entry's value.
 func matrixValues(m yaml.Node, key string) []string {
@@ -334,6 +375,23 @@ func classifyRunsOn(j shJob) (runnerClass, string) {
 	case hostedLabels[v]:
 		return runnerHosted, v
 	case strings.Contains(v, "vars.CI_RUNNER"):
+		if rest, key, vals, label := stripCarveOut(v); rest != v {
+			if key == "" {
+				return runnerUnknown, "matrix carve-out must test one matrix key"
+			}
+			if !hostedLabels[label] {
+				return runnerUnknown, "matrix carve-out label " + label + " is not a GitHub-hosted label"
+			}
+			have := map[string]bool{}
+			for _, x := range matrixValues(j.Strategy.Matrix, key) {
+				have[x] = true
+			}
+			for _, val := range vals {
+				if !have[val] {
+					return runnerUnknown, "matrix carve-out " + key + " == " + val + " matches no matrix value"
+				}
+			}
+		}
 		return runnerEligible, v
 	case selfHostedLabels[v]:
 		return runnerSelfHosted, v
@@ -387,6 +445,7 @@ func jobNeeds(j shJob, id string) bool {
 func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	ex := trustedExprs(t)
 	gotHeavy := map[string]bool{}
+	gotCarve := map[string]string{}
 	for _, w := range loadAllWorkflows(t) {
 		trig := w.triggers()
 		for id, j := range w.wf.Jobs {
@@ -420,10 +479,14 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 			}
 			switch class {
 			case runnerEligible:
-				if strings.TrimSpace(j.RunsOn.Value) != ex.runsOn {
+				rest, key, vals, _ := stripCarveOut(j.RunsOn.Value)
+				if rest != ex.runsOn {
 					t.Errorf("%s: runs-on reads vars.CI_RUNNER but is not the shared trusted expression (run `%s sync`)\n got: %s\nwant: %s", where, trustedActorScript, j.RunsOn.Value, ex.runsOn)
 				}
 				gotHeavy[where] = true
+				if key != "" {
+					gotCarve[where] = key + "=" + strings.Join(vals, ",")
+				}
 			case runnerSelfHosted:
 				if strings.TrimSpace(j.If) != ex.guard {
 					t.Errorf("%s: job pinned to self-hosted label %s must gate `if:` on exactly the shared trusted predicate (`%s if`); got %q", where, detail, trustedActorScript, j.If)
@@ -439,6 +502,76 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	}
 	for extra := range gotHeavy {
 		t.Errorf("%s: takes runs-on from the runner variable but is not in heavyJobs — add it deliberately", extra)
+	}
+	for where, cell := range hostedCarveOuts {
+		if gotCarve[where] != cell {
+			t.Errorf("%s: want hosted carve-out %s, got %q", where, cell, gotCarve[where])
+		}
+	}
+	for where, cell := range gotCarve {
+		if _, ok := hostedCarveOuts[where]; !ok {
+			t.Errorf("%s: hosted carve-out %s is not in hostedCarveOuts — add it deliberately", where, cell)
+		}
+	}
+}
+
+// TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted: over the whole
+// trust table, the netlag cells (tc netem on lo, CAP_NET_ADMIN) and the
+// cpuquota cells (writable cgroupfs) always resolve to GitHub-hosted
+// ubuntu-24.04 — never a self-hosted label — and the gomaxprocs1 cells
+// resolve exactly as the shared expression does.
+func TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted(t *testing.T) {
+	ex := trustedExprs(t)
+	var legs *shJob
+	for _, w := range loadAllWorkflows(t) {
+		if w.name == "flake-nightly.yml" {
+			if j, ok := w.wf.Jobs["legs"]; ok {
+				legs = &j
+			}
+		}
+	}
+	if legs == nil {
+		t.Fatal("flake-nightly.yml has no legs job")
+	}
+	hosted := map[string]bool{"netlag": true, "cpuquota": true}
+	profiles := matrixValues(legs.Strategy.Matrix, "profile")
+	seen := map[string]bool{}
+	for _, p := range profiles {
+		seen[p] = true
+		sawSelfHosted := false
+		for _, c := range trustTable() {
+			ctx := map[string]any{"matrix": map[string]any{"profile": p}}
+			for k, v := range c.ctx {
+				ctx[k] = v
+			}
+			got, err := evalGHExpr(legs.RunsOn.Value, ctx)
+			if err != nil {
+				t.Fatalf("legs runs-on: %v", err)
+			}
+			want, err := evalGHExpr(ex.runsOn, ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hosted[p] {
+				want = "ubuntu-24.04"
+			}
+			if got != want {
+				t.Errorf("profile=%s, %s: runs-on resolves to %v, want %v", p, c.name, got, want)
+			}
+			s, _ := got.(string)
+			sawSelfHosted = sawSelfHosted || selfHostedLabels[s]
+			if hosted[p] && selfHostedLabels[s] {
+				t.Errorf("profile=%s, %s: resolves to self-hosted %s", p, c.name, s)
+			}
+		}
+		if !hosted[p] && !sawSelfHosted {
+			t.Errorf("profile=%s never reaches the self-hosted runner — only netlag and cpuquota are carved out", p)
+		}
+	}
+	for _, p := range []string{"gomaxprocs1", "cpuquota", "netlag"} {
+		if !seen[p] {
+			t.Errorf("flake-nightly.yml legs: no %s profile", p)
+		}
 	}
 }
 
@@ -493,7 +626,8 @@ func TestSelfHosted_RunnerVariableReadInOnePlace(t *testing.T) {
 			if !strings.Contains(line, "vars.CI_RUNNER") {
 				continue
 			}
-			if strings.TrimSpace(line) != "runs-on: "+ex.runsOn {
+			ro, isRunsOn := strings.CutPrefix(strings.TrimSpace(line), "runs-on: ")
+			if rest, _, _, _ := stripCarveOut(ro); !isRunsOn || rest != ex.runsOn {
 				t.Errorf("%s (non-comment line %d) reads vars.CI_RUNNER outside the shared runs-on expression: %s", w.name, i+1, strings.TrimSpace(line))
 			}
 		}

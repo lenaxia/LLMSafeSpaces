@@ -59,7 +59,9 @@ jobs:
   # "false", and a detection failure fails this job (visible, retryable).
   changes:
     name: Detect TLA spec changes
-    runs-on: ubuntu-24.04
+    # Shared trusted expression, like the heavy job that needs this one:
+    # on a hosted label it re-added a hosted-queue hop in front of it.
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]","github-merge-queue[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]","github-merge-queue[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]","github-merge-queue[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: read
     outputs:
