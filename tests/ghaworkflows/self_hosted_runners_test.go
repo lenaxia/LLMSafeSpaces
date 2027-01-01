@@ -118,6 +118,7 @@ var heavyJobs = []string{
 	"s5-overlay-validation.yml/s5-overlay",
 	"secrets-integration.yml/changes",
 	"secrets-integration.yml/pkg-secrets-integration",
+	"tla-model-checking.yml/changes",
 	"tla-model-checking.yml/tlc",
 	"us2-kind-integration.yml/us2-kind",
 	"workspace-lifecycle-integration.yml/ws-lifecycle-kind",
