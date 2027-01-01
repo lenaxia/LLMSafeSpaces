@@ -87,21 +87,28 @@ func Classify(tool string, input []byte) Classification {
 		_ = json.Unmarshal(input, &args)
 	}
 	if m, ok := args.(map[string]any); ok && isShellTool(name) {
-		if cmd := firstString(m, "command", "cmd", "script", "commandline", "command_line"); cmd != "" {
-			return shellClass(cmd)
-		}
-		if argv, ok := m["argv"].([]any); ok {
-			parts := make([]string, 0, len(argv))
-			for _, a := range argv {
-				if s, ok := a.(string); ok {
-					parts = append(parts, shellQuote(s))
+		cmd := firstString(m, "command", "cmd", "script", "commandline", "command_line")
+		if cmd == "" {
+			if argv, ok := m["argv"].([]any); ok {
+				parts := make([]string, 0, len(argv))
+				for _, a := range argv {
+					if s, ok := a.(string); ok {
+						parts = append(parts, shellQuote(s))
+					}
 				}
+				cmd = strings.Join(parts, " ")
 			}
-			return shellClass(strings.Join(parts, " "))
 		}
-		// No command argument: not a shell call after all (a suffix
-		// match like "<server>_run" may be anything); fall through to
-		// the generic argument walk.
+		if cmd != "" {
+			if cls := shellClass(cmd); cls.Network {
+				return cls
+			}
+		}
+		// No network client in the command, or no command at all (a
+		// suffix match like "<server>_run" may be anything): fall
+		// through to the generic argument walk, so a host/endpoint
+		// argument is still audited. The walk reads only URL- and
+		// host-named keys, never the command text.
 	}
 	w := argWalk{}
 	w.walk(args, "", 0)

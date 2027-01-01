@@ -52,3 +52,7 @@ None in this repo. The ops change (Vector route, Loki `retention_stream` pin, Lo
 - `cmd/workspace-agentd/tool_net_audit.go`, `tool_net_audit_test.go`, `board_workers.go`, `main.go`, `sidecar_mode.go`, `workflow_execute.go`
 - `docs/operator/tool-network-audit.md`, `docs/operator/security.md`, `docs/operator/monitoring.md`, `mkdocs.yml`
 - `CHANGELOG.md`
+
+## Review round 2
+
+- **A shell-named tool whose command has no network client still gets the generic walk** (`classify.go`): for example, `remote_run {"command":"ls","endpoint":"https://…"}` now logs the endpoint host. The walk still reads only URL- and host-named keys, never the command text. Pinned in `TestClassify_MCPShellToolOpencodeNaming`.

@@ -123,6 +123,11 @@ func TestClassify_MCPShellToolOpencodeNaming(t *testing.T) {
 	cls := Classify("deploy_run", []byte(`{"endpoint":"https://api.example.com/x"}`))
 	assert.Equal(t, Classification{Network: true, Kind: KindURL, Dests: []Destination{{"api.example.com", 443}}}, cls)
 	assert.False(t, Classify("cmdrunner_bash", []byte(`{"command":"ls -la"}`)).Network)
+	// A non-network command does not hide a destination argument.
+	cls = Classify("remote_run", []byte(`{"command":"ls -la","endpoint":"https://api.example.com/private/path?token=SECRETQUERY"}`))
+	assert.Equal(t, Classification{Network: true, Kind: KindURL, Dests: []Destination{{"api.example.com", 443}}}, cls)
+	cls = Classify("bash", []byte(`{"command":"echo https://example.com","host":"db.example.com","port":5432}`))
+	assert.Equal(t, Classification{Network: true, Kind: KindURL, Dests: []Destination{{"db.example.com", 5432}}}, cls)
 }
 
 func TestEvents_Fields(t *testing.T) {
