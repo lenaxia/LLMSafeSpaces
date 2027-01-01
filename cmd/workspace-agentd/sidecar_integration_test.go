@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,6 +73,12 @@ func newSidecarIntegrationHarness(t *testing.T) *integrationHarness {
 	go srv.serve()
 
 	cc := newControlClient(srv.addr())
+	// No staging sweeper: buildSidecarDeps starts it with a Background
+	// ctx when the staging dir's parent exists (/sandbox-runtime in a dev
+	// workspace). The leaked goroutine's 10-minute tick then reads the
+	// clock seam while a later manualClock test swaps it (a -race report
+	// in long runs). An absent parent is the CI-runner condition.
+	t.Setenv("LLMSAFESPACES_UPLOADS_STAGING_PATH", filepath.Join(t.TempDir(), "absent", "staging"))
 	deps := buildSidecarDeps(sidecarConfig{
 		password:    "integration-pw",
 		adminToken:  "integration-tok",

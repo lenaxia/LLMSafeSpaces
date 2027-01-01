@@ -31,7 +31,16 @@ type vitalsFixture struct {
 	g    *socketVitalsGatherer
 	proc *fakeRestartProc
 	srv  *controlSocketServer
-	ln   net.Listener // agent-port stand-in; close to simulate refused
+	ln   net.Listener // agent-port stand-in; see refuseAgentPort
+}
+
+// refuseAgentPort simulates a refused agent port. Closing f.ln and
+// re-dialing its port would race any process that binds the freed port,
+// so the gatherer is pointed at a guaranteed-refused address instead.
+func (f *vitalsFixture) refuseAgentPort(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.ln.Close())
+	f.g.agentAddr = refusedTCPAddr(t)
 }
 
 func newVitalsFixture(t *testing.T, override *procStateOverride) *vitalsFixture {
@@ -59,7 +68,7 @@ func TestSocketVitals_RefusedAlivePastBoot_HUNG(t *testing.T) {
 		pid: 123, state: "running",
 		lastRestartAt: time.Now().Add(-10 * time.Minute),
 	})
-	require.NoError(t, f.ln.Close()) // refuse the agent port
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	verdict, why := v.classify()
@@ -74,7 +83,7 @@ func TestSocketVitals_RefusedBooting_RESPAWN(t *testing.T) {
 		pid: 123, state: "running",
 		lastRestartAt: time.Now().Add(-5 * time.Second),
 	})
-	require.NoError(t, f.ln.Close())
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	verdict, _ := v.classify()
@@ -85,7 +94,7 @@ func TestSocketVitals_RefusedBooting_RESPAWN(t *testing.T) {
 // refused dial means crash recovery owns the lifecycle.
 func TestSocketVitals_RefusedPidGone_RESPAWN(t *testing.T) {
 	f := newVitalsFixture(t, &procStateOverride{pid: 0, state: "stopped"})
-	require.NoError(t, f.ln.Close())
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	verdict, _ := v.classify()

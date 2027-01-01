@@ -245,13 +245,8 @@ func TestControlSocketScriptExec_RoundTrip(t *testing.T) {
 // "transport" code so the mux layer can name the control socket in its
 // loud script_env_unavailable.
 func TestControlSocketScriptExec_TransportTyped(t *testing.T) {
-	// Reserve a port and close the listener — dialing it fails.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	// A bound, never-listening port — dialing it is always refused.
+	addr := refusedTCPAddr(t)
 
 	client := newControlClient(addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
