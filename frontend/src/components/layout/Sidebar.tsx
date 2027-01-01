@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { workspacesApi } from "../../api/workspaces";
+import { isOrchestratorSession, ORCHESTRATOR_NEEDS_DECISION } from "../../lib/orchestrator";
+import type { OrchestratorDecision } from "../../api/workspaces";
+import { OrchestratorRemovalDialog } from "./OrchestratorRemovalDialog";
 import { workspaceWorkflowApi } from "../../api/workflows";
 import { useConfirmDialog } from "../../hooks/useConfirmDialog";
 import { orgsApi } from "../../api/orgs";
@@ -83,6 +86,9 @@ export function Sidebar({ onNavigate }: Props) {
   );
   const [renamingWs, setRenamingWs] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<{ wsId: string; sessionId: string; title: string } | null>(null);
+  // The API's 409 orchestrator_delete_needs_decision, as a dialog: the
+  // workspace orchestrator is removed only with a successor or a fresh one.
+  const [orchRemoval, setOrchRemoval] = useState<{ wsId: string; sessionId: string; action: "delete" | "archive" } | null>(null);
 
   const { data: workspaces } = useQuery({
     queryKey: ["workspaces"],
@@ -215,7 +221,11 @@ export function Sidebar({ onNavigate }: Props) {
     },
     // Same feedback contract as the adjacent kebab siblings (force stop,
     // delete): a failed call alerts instead of closing the menu silently.
-    onError: () => {
+    onError: (err: unknown, vars) => {
+      if (needsOrchestratorDecision(err)) {
+        setOrchRemoval({ wsId: vars.wsId, sessionId: vars.sessionId, action: "archive" });
+        return;
+      }
       try { window.alert("Failed to change archive state."); } catch { /* blocked */ }
     },
   });
@@ -352,9 +362,14 @@ export function Sidebar({ onNavigate }: Props) {
                     workspacesApi.deleteSession(ws.id, sid)
                       .catch((err: unknown) => {
                         if (err instanceof ApiClientError && err.status === 404) return;
+                        if (needsOrchestratorDecision(err)) {
+                          setOrchRemoval({ wsId: ws.id, sessionId: sid, action: "delete" });
+                          return "needs-decision" as const;
+                        }
                         throw err;
                       })
-                      .then(() => {
+                      .then((outcome) => {
+                        if (outcome === "needs-decision") return;
                         queryClient.invalidateQueries({ queryKey: ["sessions", ws.id] });
                         if (sid === sessionId) {
                           navigate(`/chat/${ws.id}`);
@@ -405,6 +420,31 @@ export function Sidebar({ onNavigate }: Props) {
         </div>
       </div>
       {confirmDialog}
+      {orchRemoval && (
+        <OrchestratorRemovalDialog
+          open
+          onOpenChange={(o) => { if (!o) setOrchRemoval(null); }}
+          action={orchRemoval.action}
+          sessionId={orchRemoval.sessionId}
+          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", orchRemoval.wsId])?.sessions ?? []}
+          onDecide={(decision: OrchestratorDecision) => {
+            const { wsId, sessionId: sid, action } = orchRemoval;
+            setOrchRemoval(null);
+            const call = action === "delete"
+              ? workspacesApi.deleteSession(wsId, sid, decision)
+              : workspacesApi.setSessionArchived(wsId, sid, true, decision);
+            call
+              .then(() => {
+                queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
+                queryClient.invalidateQueries({ queryKey: ["orchestrator", wsId] });
+                if (action === "delete" && sid === sessionId) navigate(`/chat/${wsId}`);
+              })
+              .catch(() => {
+                try { window.alert(`Failed to ${action} the orchestrator session.`); } catch { /* blocked */ }
+              });
+          }}
+        />
+      )}
     </aside>
   );
 }
@@ -1263,6 +1303,14 @@ function SessionTreeRow({
   // A group root (rootLevel) is top-level in the indicator sense even
   // though it renders indented at depth 1 — see SessionTreeRowProps.
   const isTopLevel = depth === 0 || rootLevel;
+  const queryClient = useQueryClient();
+  const { data: orchestrator } = useQuery({
+    queryKey: ["orchestrator", workspaceId],
+    queryFn: () => workspacesApi.getOrchestrator(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 60_000,
+  });
+  const isOrchestrator = isOrchestratorSession(orchestrator, s.id);
   const rowStatus: SessionDisplayStatus =
     isTopLevel && pendingIndicatorIds.has(s.id) ? "pending_input"
     : status === "pending_input" ? "busy"
@@ -1283,6 +1331,18 @@ function SessionTreeRow({
   }
 
   const kebabItems: KebabMenuItem[] = [
+    ...(isTopLevel && !s.archived && !isOrchestrator && (!s.origin || s.origin === "manual" || s.origin === "api")
+      ? [{
+          label: "Make workspace orchestrator",
+          onClick: () => {
+            workspacesApi.setOrchestrator(workspaceId, s.id)
+              .then(() => queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] }))
+              .catch(() => {
+                try { window.alert("Failed to move the orchestrator role."); } catch { /* blocked */ }
+              });
+          },
+        }]
+      : []),
     {
       label: "Copy link",
       onClick: () => navigator.clipboard.writeText(`${window.location.origin}/chat/${workspaceId}/${s.id}`),
@@ -1369,6 +1429,15 @@ function SessionTreeRow({
           >
             {title}
           </span>
+          {isOrchestrator && (
+            <span
+              className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase text-emerald-600 bg-emerald-600/10"
+              title="Workspace orchestrator: role:orchestrator messages land here; deleting or archiving it asks who takes over"
+              data-testid="orchestrator-badge"
+            >
+              orchestrator
+            </span>
+          )}
           {s.origin && s.origin !== "manual" && (
             <span
               className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase"
@@ -1701,4 +1770,9 @@ function WorkersGroup({
         ))}
     </>
   );
+}
+
+/** The API refused to remove the workspace orchestrator without a decision. */
+function needsOrchestratorDecision(err: unknown): boolean {
+  return err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION;
 }
