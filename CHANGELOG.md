@@ -64,6 +64,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The handlers and agentd's ask store are harness-neutral.
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
+- The monitored-stream no-attach split (tsk-early-podium-feels, the
+  structural leg of the 2026-12-12 fleet incident): the API's held
+  per-session event streams reconnect on their own cadence, and the
+  bridge's events endpoint spawns the session's child by default
+  (attach so a session nobody prompted yet has a live child to prompt)
+  — so every reconnect re-attached: batches of `pi rpc child started`
+  every ~15s, ~14 children/minute of inflow against the 5-minute
+  never-prompted reap TTL, the measured ~70-child steady state
+  saturating the 16-cap fleet. The reap was working; the inflow was
+  the leak (the phantom-active driver itself is #2288's heal, already
+  shipped — the roll-through clears the monitored set and closes the
+  streams). The fix is the SessionClient contract's open class:
+  `Events` stays the ATTACHING open (the prompted caller's contract —
+  Send's subscribe-before-prompt settle gate wants the live child its
+  prompt attaches) and the new `EventsNoAttach` is the MONITORING open
+  — the identical subscription opened with `?attach=0` (#2165's
+  no-attach opt-out), spawning no child. `Adapter.Stream` (the
+  platform's held observation surface) rides the no-attach open;
+  `Adapter.Send` keeps the attaching one. Pins (pkg/agent/pi):
+  the wire carries `?attach=0` and a monitoring open spawns no child
+  (an attach-counting stub bridge — the test-scale analog of the
+  `pi rpc child started` log line), the reconnect-cycle signature (3
+  cycles × a 4-open batch, zero children across the whole window),
+  the adapter's open class both ways, and the attaching open's teeth
+  (its attach is counted, so an open-class collapse reddens). Born-red
+  A/B: dropping the `?attach=0` reddens both wire pins; flipping
+  Stream to the attaching open reddens the adapter pin. The same pins
+  hold against the REAL wiring pod-side (cmd/workspace-agentd — the real
+  bridge + supervisor + per-session policy + fake pi child through the
+  shared wire client, the reap UNARMED so no release leg rescues a
+  count): a monitoring open holds a live stream with ZERO spawns
+  (the boot log AND the supervisor's literal `pi rpc child started`
+  line via an observer), the incident's reconnect geometry at test
+  scale (3 sessions × 4 reconnects over the window) holds zero spawns,
+  and the red arm (the default-attach cycle) spawns — the detector.
 ### Changed
 
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
@@ -1540,41 +1575,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the harness-native session's first observation mints the row and the next
   pull resolves the phrase).
 
-- The monitored-stream no-attach split (tsk-early-podium-feels, the
-  structural leg of the 2026-12-12 fleet incident): the API's held
-  per-session event streams reconnect on their own cadence, and the
-  bridge's events endpoint spawns the session's child by default
-  (attach so a session nobody prompted yet has a live child to prompt)
-  — so every reconnect re-attached: batches of `pi rpc child started`
-  every ~15s, ~14 children/minute of inflow against the 5-minute
-  never-prompted reap TTL, the measured ~70-child steady state
-  saturating the 16-cap fleet. The reap was working; the inflow was
-  the leak (the phantom-active driver itself is #2288's heal, already
-  shipped — the roll-through clears the monitored set and closes the
-  streams). The fix is the SessionClient contract's open class:
-  `Events` stays the ATTACHING open (the prompted caller's contract —
-  Send's subscribe-before-prompt settle gate wants the live child its
-  prompt attaches) and the new `EventsNoAttach` is the MONITORING open
-  — the identical subscription opened with `?attach=0` (#2165's
-  no-attach opt-out), spawning no child. `Adapter.Stream` (the
-  platform's held observation surface) rides the no-attach open;
-  `Adapter.Send` keeps the attaching one. Pins (pkg/agent/pi):
-  the wire carries `?attach=0` and a monitoring open spawns no child
-  (an attach-counting stub bridge — the test-scale analog of the
-  `pi rpc child started` log line), the reconnect-cycle signature (3
-  cycles × a 4-open batch, zero children across the whole window),
-  the adapter's open class both ways, and the attaching open's teeth
-  (its attach is counted, so an open-class collapse reddens). Born-red
-  A/B: dropping the `?attach=0` reddens both wire pins; flipping
-  Stream to the attaching open reddens the adapter pin. The same pins
-  hold against the REAL wiring pod-side (cmd/workspace-agentd — the real
-  bridge + supervisor + per-session policy + fake pi child through the
-  shared wire client, the reap UNARMED so no release leg rescues a
-  count): a monitoring open holds a live stream with ZERO spawns
-  (the boot log AND the supervisor's literal `pi rpc child started`
-  line via an observer), the incident's reconnect geometry at test
-  scale (3 sessions × 4 reconnects over the window) holds zero spawns,
-  and the red arm (the default-attach cycle) spawns — the detector.
 ### Changed — the B4 longchain endurance suite's closure verification (tsk-glassy-sitar-snorts)
 
 - The suite's task-closure leg ran (the suite itself landed 2026-12-18 via #2410; the task's evidence + records were missing): all five acceptance criteria verified FIRST-HAND against the landed `tests/harness/longchain` — the ≥200-turn + ≥100-tool-call depth witness green on both handles (`VerdictComplete`, ledger `Complete()` clean, contiguity 1..200); the no-progress timeout + diagnostic dump content-asserted (cap/run/ledger-tail/last-events) AND reproduced against the REAL harness binary at the Dockerfile/nightly pin (opencode v2.5.1, `generation2=true version=2.5.1` asserted in the spawn log — the fleet's pin since #2491; an earlier capture also ran GREEN at localspawn's download pin 2.4.5, whose drift from the Dockerfile is recorded in the worklog) via the stub-relay arm (the hung stream → typed `NoProgressError`, the stall's provider pattern ONE call then silence, the prompt delivered exactly once); the per-turn ledger completeness pins (contiguity, the unresolved-halt naming, transcript reconciliation, the carried-ledger resume/corrupt-refusal discipline); the 20-turn mocked smoke green in the credential-free tier-1 battery; and the born-red A/B — the no-progress detection mutated out (scratch-only, reverted) reddens `TestLedger_InjectedHaltStaysUnaccounted` + `TestNoProgress_TimeoutFiresWithDump` on both handles: the stall misfiles as a generic typed failure, exactly the 2026-12-14 "mid-chain halts invisible" class the suite exists to catch. The real-LLM nightly evidence read from CI (run 51572587158, 2026-12-24: the opencode leg DROVE a real-LLM segment, 86.92s, PASS; the stub-relay real-stall arm PASS 26.32s; green daily 2026-12-20→24). The criterion-1 reconciliation stands recorded (the #2387 posted decision: the 200+ turn depth rides tier-1's mocked lane, the real-LLM legs segmented under the posted caps with the carried ledger; the nightly's green-night artifact upload being failure-only is the recorded cross-run boundary). No suite code changed — verification + closure records only.
