@@ -249,6 +249,13 @@ VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
 vars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           slotInUse, suspended, suspByHeuristic, sessGone, working, pressured,
           memBlind, waitUntil, escalated, failures, answered, rounds, requeuedAt, closed >>
+\* The engine's variables (every one but the close's audit): the fairness
+\* subscripts - an engine action never writes closed (Next conjoins
+\* UNCHANGED closed), and TLC requires a fair action to prime every
+\* subscript variable.
+engineVars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                slotInUse, suspended, suspByHeuristic, sessGone, working, pressured,
+                memBlind, waitUntil, escalated, failures, answered, rounds, requeuedAt >>
 
 Story == 1..NStories
 Worker == 1..NWorkers
@@ -1436,15 +1443,15 @@ NoStrikeForReapWhileWaitingOnEvent ==
 \* (The mint-surface wrapper TheReclaim below is the SAME operator the
 \* slot-gate invariant uses - one surface, one arithmetic.)
 
-\* (2026-12-28, IC-MB: the promise also assumes WF_vars(MemSourceRestored)
+\* (2026-12-28, IC-MB: the promise also assumes WF_engineVars(MemSourceRestored)
 \* - a blind interval ends. A PERMANENTLY blind workspace defers forever
 \* by design: fail loud, never admit blind.)
 ResumeUnstarves ==
-    /\ WF_vars(Resume)
-    /\ WF_vars(PressureClear)
-    /\ WF_vars(MemSourceRestored)
-    /\ SF_vars(EngineClaim)
-    /\ SF_vars(TheReclaim)
+    /\ WF_engineVars(Resume)
+    /\ WF_engineVars(PressureClear)
+    /\ WF_engineVars(MemSourceRestored)
+    /\ SF_engineVars(EngineClaim)
+    /\ SF_engineVars(TheReclaim)
     => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
 
 \* (2026-12-28: MemSourceRestored is weak-fair - a blind interval ends;
@@ -1466,11 +1473,11 @@ RequeuedEventuallyRepicked ==
     \A s \in Story :
         [](RequeueWaiting(s) => (([]<>(RequeueWaiting(s) /\ SeatOpen)) => <>(~RequeueWaiting(s))))
 
-Fairness == /\ WF_vars(Resume)
-            /\ WF_vars(PressureClear)
-            /\ WF_vars(MemSourceRestored)
-            /\ SF_vars(EngineClaim)
-            /\ SF_vars(TheReclaim)
+Fairness == /\ WF_engineVars(Resume)
+            /\ WF_engineVars(PressureClear)
+            /\ WF_engineVars(MemSourceRestored)
+            /\ SF_engineVars(EngineClaim)
+            /\ SF_engineVars(TheReclaim)
 
 StateConstraint == now < 3 /\ nextToken < 7
 
