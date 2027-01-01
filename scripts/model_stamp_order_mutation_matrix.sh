@@ -7,39 +7,60 @@
 # order. M4 re-introduces the root cause (the detached charter resolving
 # the harness lazily instead of riding the verified seam client).
 #
+# A run counts RED only when its log carries a pin ASSERTION failure
+# (`--- FAIL: TestPin_MS_`). A run that fails any other way (the mutant
+# does not build, an infra flake, a timeout) is recorded as "failed
+# without a pin assertion" and fails the matrix: a build error is not
+# evidence that the pins guard the order. Every run keeps its own log
+# under LOG_DIR/<id>-<n>.log for a human spot-check.
+#
 # Usage: scripts/model_stamp_order_mutation_matrix.sh [COUNT]
+# Env:   MUT_LOG_DIR (default /tmp/model-stamp-order-mut)
 set -u
 cd "$(dirname "$0")/.."
 
 COUNT="${1:-20}"
 SRC=cmd/workspace-agentd/workflow_execute.go
 PINS='TestPin_MS_V2Generation_FreshSpawnStampVerification|TestPin_MS_DetachedCharter_RidesTheVerifiedHarness'
+LOG_DIR="${MUT_LOG_DIR:-/tmp/model-stamp-order-mut}"
+FAILURES="$LOG_DIR/failures.log"
 
 if ! git diff --quiet -- "$SRC"; then
   echo "REFUSING: $SRC is dirty and the matrix reverts it."
   exit 1
 fi
 
-: > /tmp/model-stamp-order-mut-failures.log
+mkdir -p "$LOG_DIR"
+rm -f "$LOG_DIR"/*.log
+: > "$FAILURES"
 
 # row ID DESCRIPTION PYTHON_MUTATION
 row() {
   local id="$1" desc="$2" mut="$3"
-  python3 -c "$mut" || { echo "MUTATION $id DID NOT APPLY" >> /tmp/model-stamp-order-mut-failures.log; git checkout -- "$SRC"; return; }
-  local red=0 green=0
-  for _ in $(seq 1 "$COUNT"); do
-    if go test ./cmd/workspace-agentd -run "$PINS" -count=1 -race -timeout 300s >/tmp/model-stamp-order-mut.log 2>&1; then
+  python3 -c "$mut" || { echo "MUTATION $id DID NOT APPLY" >> "$FAILURES"; git checkout -- "$SRC"; return; }
+  local red=0 green=0 other=0 n log
+  for n in $(seq 1 "$COUNT"); do
+    log="$LOG_DIR/$id-$n.log"
+    if go test ./cmd/workspace-agentd -run "$PINS" -count=1 -race -timeout 300s >"$log" 2>&1; then
       green=$((green + 1))
-    else
+    elif grep -q -- '--- FAIL: TestPin_MS_' "$log"; then
       red=$((red + 1))
+    else
+      other=$((other + 1))
     fi
   done
   git checkout -- "$SRC"
-  if [ "$green" -eq 0 ]; then
+  if [ "$green" -eq 0 ] && [ "$other" -eq 0 ]; then
     printf "| %-3s | %-64s | RED %d/%d |\n" "$id" "$desc" "$red" "$COUNT"
-  else
+    return
+  fi
+  if [ "$green" -gt 0 ]; then
     printf "| %-3s | %-64s | GREEN %d/%d — GUARD HOLE |\n" "$id" "$desc" "$green" "$COUNT"
-    echo "MUTATION $id went green $green/$COUNT" >> /tmp/model-stamp-order-mut-failures.log
+    echo "MUTATION $id went green $green/$COUNT" >> "$FAILURES"
+  fi
+  if [ "$other" -gt 0 ]; then
+    printf "| %-3s | %-64s | NO ASSERTION %d/%d — NOT EVIDENCE |\n" "$id" "$desc" "$other" "$COUNT"
+    echo "MUTATION $id failed without a pin assertion $other/$COUNT (build error or flake; see $LOG_DIR/$id-*.log)" >> "$FAILURES"
   fi
 }
 
@@ -78,7 +99,7 @@ assert s.count(a)==1
 s=s.replace(a,'_, err := seamClientWithPassword(testAuthPassword).SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)')
 open(p,'w').write(s)"
 
-if [ -s /tmp/model-stamp-order-mut-failures.log ]; then
-  cat /tmp/model-stamp-order-mut-failures.log
+if [ -s "$FAILURES" ]; then
+  cat "$FAILURES"
   exit 1
 fi
