@@ -556,10 +556,20 @@ func TestWatchdogRespawnBootWindow_NeverKills_RealSubprocess(t *testing.T) {
 
 	// Sync on the observable: ten consecutive probe failures against
 	// the hung server (the real probe latency is bounded by the 40ms
-	// client timeout each — outcome-deterministic, wait-bounded).
+	// client timeout each — outcome-deterministic, wait-bounded). Keep
+	// driving ticks while waiting: on a slow runner the immediate boot
+	// probe can time out (40ms) before newHungServer's one healthy answer
+	// is served, so that answer lands on a later tick and resets the
+	// count — ten ticks then yield only nine failures. Every extra
+	// would-fire moment still lands inside the frozen boot grace, so
+	// more ticks only strengthen the never-kill assert below.
 	require.Eventually(t, func() bool {
-		return cache.Snapshot().ConsecutiveFailures >= 10
-	}, 10*time.Second, 20*time.Millisecond, "ten driven ticks must each record a failure")
+		if cache.Snapshot().ConsecutiveFailures >= 10 {
+			return true
+		}
+		mc.tick()
+		return false
+	}, 30*time.Second, 20*time.Millisecond, "ten driven ticks must each record a failure")
 
 	assert.False(t, cache.Snapshot().Healthy, "sanity: health genuinely failing")
 	assert.Zero(t, fr.callCount(),
