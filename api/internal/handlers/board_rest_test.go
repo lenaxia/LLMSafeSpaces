@@ -1317,3 +1317,33 @@ func (f *fakeBoardManager) ReportResourcePressure(_ context.Context, _ string, s
 	f.lastPressureSample = &s
 	return nil
 }
+
+// TestBoardREST_ResumeRerunBinding: the REST resume body's rerun lever
+// reaches the service (the merged-PR hold's explicit override); an
+// absent or empty body is rerun=false; a malformed body is a 400 and
+// never reaches the service (never silently rerun=false).
+func TestBoardREST_ResumeRerunBinding(t *testing.T) {
+	path := "/api/v1/me/tasks/tsk-cccc3333/resume"
+	cases := []struct {
+		name  string
+		body  string
+		code  int
+		rerun bool
+		calls int
+	}{
+		{"rerun true", `{"rerun":true,"requestId":"req-r1"}`, http.StatusOK, true, 1},
+		{"rerun omitted", `{"requestId":"req-r2"}`, http.StatusOK, false, 1},
+		{"empty body", ``, http.StatusOK, false, 1},
+		{"malformed rerun", `{"rerun":"yes"}`, http.StatusBadRequest, false, 0},
+		{"malformed json", `{"rerun":`, http.StatusBadRequest, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeBoardManager()
+			w := doBoardREST(t, newBoardRESTRouter(t, f), http.MethodPost, path, tc.body)
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			assert.Equal(t, tc.calls, f.calls["resume_task"])
+			assert.Equal(t, tc.rerun, f.lastResumeOpts.Rerun)
+		})
+	}
+}

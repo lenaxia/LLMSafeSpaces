@@ -868,22 +868,39 @@ type boardResumeRequest struct {
 	Rerun     bool   `json:"rerun"`
 }
 
-func bindBoardResumeBody(c *gin.Context) boardResumeRequest {
+// bindBoardResumeBody binds the optional resume body. An absent or empty
+// body is every field's default; a malformed one is a 400 (the pod
+// seam's bindBoardBody answer) — rerun changes the outcome, so a
+// payload that fails to bind is never silently read as rerun=false.
+func bindBoardResumeBody(c *gin.Context) (boardResumeRequest, bool) {
 	var req boardResumeRequest
 	if c.Request.Body == nil {
-		return req
+		return req, true
 	}
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return req, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, true
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
 	if err := c.ShouldBindJSON(&req); err != nil {
-		return boardResumeRequest{} // absent/empty body: every field optional
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return boardResumeRequest{}, false
 	}
-	return req
+	return req, true
 }
 
 // ResumeTask clears the pause and delivers the resume directive; a
 // lapsed lease re-enters the FIFO pool. A merged recorded PR refuses
 // 409 already_merged (the story stays paused) unless rerun is set.
 func (h *BoardHandler) ResumeTask(c *gin.Context) {
-	req := bindBoardResumeBody(c)
+	req, ok := bindBoardResumeBody(c)
+	if !ok {
+		return
+	}
 	t, err := h.board.ResumeTask(c.Request.Context(), h.boardActor(c), "", c.Param("id"), req.RequestID, board.ResumeOptions{Rerun: req.Rerun})
 	if err != nil {
 		renderBoardError(c, err)
