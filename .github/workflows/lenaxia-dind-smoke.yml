@@ -3,13 +3,24 @@ name: lenaxia-dind smoke
 on:
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
 jobs:
+  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
+  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
+  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
+  runner:
+    uses: ./.github/workflows/ci-runner.yml
+
   smoke:
     # Verifies the repo-scoped privileged runner set (lenaxia/LLMSafeSpaces; ops-prod #2385 + 2baafa74) is
     # usable by the pool: docker:dind reachable, core count, passwordless
     # sudo for the kind/helm install steps. Dispatch-only (privileged
     # pods must never run fork PRs). Fails fast — the whole job is <1min
     # of runner time.
+    needs: [runner]
+    if: needs.runner.outputs.trusted == 'true'
     runs-on: lenaxia-dind-runner
     timeout-minutes: 5
     steps:
