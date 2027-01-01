@@ -46,6 +46,7 @@ import (
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 	"github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
 
@@ -55,6 +56,7 @@ type pinRegEvent struct {
 	kind      string // "register" | "origin"
 	sessionID string
 	phrase    string // register only
+	birth     types.SessionBirth
 }
 
 type pinRegistrar struct {
@@ -62,12 +64,12 @@ type pinRegistrar struct {
 	fail   bool
 }
 
-func (r *pinRegistrar) Register(_ context.Context, workspaceID, sessionID, harnessType string) string {
-	*r.events = append(*r.events, pinRegEvent{kind: "register", sessionID: sessionID, phrase: "oc-" + sessionID + "-minted"})
+func (r *pinRegistrar) Create(_ context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	*r.events = append(*r.events, pinRegEvent{kind: "register", sessionID: sessionID, phrase: "oc-" + sessionID + "-minted", birth: birth})
 	if r.fail {
-		return ""
+		return "", errors.New("registry degraded")
 	}
-	return "oc-" + sessionID + "-minted"
+	return "oc-" + sessionID + "-minted", nil
 }
 
 func registerPinClaim() *board.Claim {
@@ -129,6 +131,10 @@ func TestBoardSpawner_RegistersSpawnedSessionAtTheMint(t *testing.T) {
 	assert.Equal(t, "sess-fresh-2470", regs[0].sessionID,
 		"the registered id is the session the dispatch minted — the claim's assignee")
 	assert.NotEmpty(t, regs[0].phrase, "the mint returns the 3-word name")
+	// ID1: the spawner births through the registry's Create with the
+	// dispatch's create response as the existence evidence.
+	assert.Equal(t, types.SessionEvidenceCreated, regs[0].birth.Evidence)
+	assert.Equal(t, types.SessionOriginWorker, regs[0].birth.Origin)
 }
 
 // TestBoardSpawner_RegistrationPrecedesTheOriginMark — ordering: the
