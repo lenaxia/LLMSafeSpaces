@@ -18,9 +18,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
   - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
   - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
+  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
+  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
+  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
+  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
 
 ### Fixed
 
+- **An answered question came back after every restart, and then could
+  not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
+  cleanup method" question reappeared 4 times after it was answered. A
+  day later it came back again, and every tap on it returned 404 until
+  someone deleted agentd's copy by hand. After a harness restart agentd
+  shows the ask again from its durable copy (`/platform/pending-asks.json`).
+  Two bugs:
+  - the reply was answered through the API's inbox late-answer path, a
+    chat message that never reached agentd, so its copy stayed and came
+    back at every reseed and restart;
+  - once the inbox record expired, reply, reject and permission reply
+    looked for the ask only in the harness registry and the inbox, and
+    both had lost it, so they returned 404.
+
+  Now:
+  - the API also looks up the ask's session in agentd's pending set;
+  - an ask agentd still holds is answered through agentd, ahead of the
+    late-answer path. agentd resumes the session once with the answer and
+    deletes its copy. We routed the answer to agentd rather than also
+    telling agentd about late answers because agentd's answer path already
+    resumes the session and retires the copy, with an idempotent resume id.
+    A separate "forget" signal would need a new action in the frozen ABI
+    union, and sending both the chat message and agentd's resume would
+    deliver the answer twice;
+  - dismissing the ask's inbox record rejects agentd's copy too;
+  - as a backstop, a recovered ask expires 24 hours after it was first
+    asked. This is a fixed constant, `recoveredAskTTL`, not a setting, and
+    it matches the inbox record TTL. agentd then retires the ask (at a
+    reseed or restart, in the lost-input reaper, or for a card already on
+    screen) instead of showing it again. A live ask never expires.
+    Retirements are counted as
+    `llmsafespaces_durable_asks_total{outcome="expired"}`.
+
+  pi has no question or permission surface, so only opencode is affected.
+  The handlers and agentd's ask store are harness-neutral.
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
 ### Changed
@@ -58,6 +99,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pi, a re-drive during an abort's restart no longer queues a message twice**
+  (tsk-savvy-leopard-supports; the CI flake in
+  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`). When the child restarted
+  between an abort's drain and its re-queue, the new child's dedupe ledger did
+  not hold the drained keys until each re-queued follow_up had been answered.
+  A held re-drive landing in that window reached the child, and the message
+  was delivered twice. The bridge now answers a drained key's re-drive as a
+  deduped "queued" no-op in any child generation until the re-queue restores
+  it (past the restore grace the re-drive still re-prompts, as before). The
+  restore re-admits the key before it clears the drained mark, so no re-drive
+  falls between the two. A pause-mode hold whose child restarts now waits
+  for the grace like any other drain, and its late RESUME re-queue is
+  swallowed rather than delivered a second time.
 - **A workspace lost all presence for ~2 minutes after an agentd restart**
   (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
   re-derivation published a `suspended_ask` row with no `turnStartedAt`

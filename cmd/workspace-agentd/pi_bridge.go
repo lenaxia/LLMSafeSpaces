@@ -394,6 +394,21 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		b.log.Info("pi bridge: re-prompting a drained message that was not re-queued (pause-mode abort or failed restore)",
 			zap.String("session", id), zap.String("dedupeKey", key))
 	}
+	if b.drainedAwaitingRequeue(id, key) {
+		// The abort's drained copy is on its way back as a re-queue. When
+		// the child restarted after the drain, the new generation's ledger
+		// does not hold the key yet, and forwarding would queue the
+		// message twice.
+		pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
+		b.log.Info("pi bridge: dedupe no-op — the key was drained by an abort and its re-queue is pending",
+			zap.String("session", id),
+			zap.String("dedupeKey", key),
+			zap.Uint64("generation", handle.Generation()))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(dedupeNoopResponse(commandTypeOf(cmd), "queued"))
+		return
+	}
 	if key != "" {
 		if !b.dedupeLedgerFor(id, handle.Generation()).admitText(key, bridgeMessageOf(cmd)) {
 			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
