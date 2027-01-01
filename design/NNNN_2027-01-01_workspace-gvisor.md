@@ -25,7 +25,7 @@ kit in `local/gvisor-spike/` and its CI runs (§3).
    cause: from gVisor pods, the in-cluster API's **ClusterIP** timed out every time while
    pod-IP traffic worked. That silently broke agentd's `/v1/resync-secrets` pull-back for
    every workspace. Three egress-policy shapes were tried and none fixed it.
-3. **Root cause (spike-confirmed, §3.1): Cilium socket-LB, not gVisor and not policy.** The
+3. **Root cause (reproduced and fixed in the spike, §3.1): Cilium socket-LB, not gVisor and not policy.** The
    cluster runs Cilium 1.17.6 with `kubeProxyReplacement: true` and the default socket-LB,
    which rewrites ClusterIPs inside the *host kernel's* `connect()`/`sendmsg()` hooks. A gVisor
    pod never makes those syscalls on the host, because its netstack runs in the Sentry and
@@ -104,6 +104,46 @@ a fresh kind 1.35.5 cluster on a GitHub-hosted `ubuntu-24.04` runner (4 vCPU / 1
 runsc from the latest gVisor release bundle installed on every node through
 `local/lib/gvisor.sh`. That script uses the runsc defaults: the systrap platform, the Sentry
 netstack, and `overlay2=root:self`.
+
+### 3.1 Network path: gVisor × Cilium kubeProxyReplacement (the 2026-12-22 failure, reproduced and fixed)
+
+Run [53208418998](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/53208418998), job
+"gVisor × Cilium KPR network path":
+- **Cluster:** kind, 2 nodes, no kube-proxy, no kindnet, Cilium **1.17.6** (the prod pin),
+  `kubeProxyReplacement=true`, native routing.
+- **Pods:** one `curl` client pod per runtime (`runtimeClassName: runc` / `gvisor`) and a
+  2-replica echo Deployment behind a ClusterIP Service.
+- **Probes:** 20 attempts each, 3 s timeout, from `kubectl exec`. p50 includes about 95 ms of
+  exec round trip, which is the runc pod-IP floor.
+
+| Probe (20 attempts) | runc, socket-LB all namespaces (**prod today**) | gVisor, same | runc, `socketLB.hostNamespaceOnly=true` | gVisor, same |
+|---|---|---|---|---|
+| Cilium status | `Socket LB Coverage: Full` | | `Socket LB Coverage: Hostns-only` | |
+| Service ClusterIP (TCP) | 20/20, 98 ms | **0/20** | 20/20, 98 ms | **20/20**, 116 ms |
+| Service DNS name (TCP) | 20/20, 103 ms | **0/20** | 20/20, 103 ms | 20/20, 122 ms |
+| Pod IP (TCP, no Service) | 20/20, 99 ms | **20/20**, 117 ms | 20/20, 98 ms | 20/20, 116 ms |
+| kube-dns ClusterIP (UDP) | 20/20, 96 ms | **0/20** | 20/20, 95 ms | 20/20, 99 ms |
+| apiserver ClusterIP (TLS) | 20/20, 107 ms | **0/20** | 20/20, 105 ms | 20/20, 147 ms |
+| Internet HTTPS (by name) | 20/20, 156 ms | **0/20** | 20/20, 154 ms | 20/20, 258 ms |
+
+Findings:
+
+1. **This is exactly production's 2026-12-22 signature, with the full explanation.**
+   - Pod-IP traffic works from gVisor and every ClusterIP fails. That includes **kube-dns**,
+     so every lookup by name fails too, including internet names.
+   - With socket-LB on in pod namespaces, the only service translation for pod traffic is in
+     the host `connect()`/`sendmsg()` hooks, and a gVisor pod's netstack never calls them.
+   - Production only looked "intermittent" and seemed "policy" shaped because of fallbacks it
+     had: literal IPs and DNS answers cached by node-local paths. The datapath itself fails
+     deterministically.
+2. **`socketLB.hostNamespaceOnly=true` fixes every row.** Nothing else changed: same cluster,
+   same pods, one Helm value plus a Cilium restart. The runc rows do not move (98 → 98 ms
+   ClusterIP), so per-packet LB at the veth costs runc pods nothing measurable here.
+3. **gVisor's network cost is visible but small for this workload.** It adds about 18 ms per
+   short HTTP request (ClusterIP 116 vs 98 ms, exec included) and about 100 ms per cold
+   internet TLS handshake (258 vs 154 ms). The Sentry netstack does the TCP and TLS round
+   trips in user space. Agent traffic is long-lived LLM streams plus package downloads, so
+   this is a per-connection cost, not a per-token one.
 
 SPIKE_RESULTS_PLACEHOLDER
 

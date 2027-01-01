@@ -343,7 +343,7 @@ PROBES = {
 }
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in PROBES:
+    if len(sys.argv) < 3 or sys.argv[2] not in PROBES:
         print("usage: probe.py <label> <probe> [args]; probes: " + " ".join(PROBES), file=sys.stderr)
         sys.exit(2)
     run(sys.argv[1], PROBES[sys.argv[2]], *sys.argv[3:])
