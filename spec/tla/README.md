@@ -1342,6 +1342,21 @@ older than the sweep interval, and treat a younger part as not stuck.
 | `AnswerResume` | `turn_resume.go` `ResumeTurn` with inbox id `msg_answer_<id>`* |
 | `RegistryDrop` | an ask lost by the harness without an observed generation change (environment fault) |
 
+**Outside the model: the API routing and the recovered-ask TTL**
+(tsk-granite-diagram-loses). The model's `AnswerRecovered` assumes every answer
+to a recovered ask reaches agentd. Before the fix it did not: the API's inbox
+late-answer path (an outbox chat message) answered it without agentd, so the
+durable row stayed and every `Reconcile` re-surfaced the ask. It also assumes
+the API can always address the ask: reply and reject resolved the session only
+from the harness registry and the inbox, so once the inbox key expired they
+returned 404. Now the API resolves the session from agentd's pending set too,
+and sends any ask agentd still holds through `actAnswerInput` before the
+late-answer path. agentd also retires a recovered ask 24h after it was first
+asked (`recoveredAskTTL` in `asks.go`, fixed): at a reconcile, in the reaper,
+and for a card already shown. That bounds `InputNeverSilentlyLost` to the TTL.
+It is a wall-clock bound the model does not represent (it has no clock), and it
+never applies to a live ask or to an answered row whose resume is still owed (A2).
+
 **Bounds:** 2 user prompts, 3 turn ids (the prompt plus resumes), 1 ask, 2 generation
 changes, 1 drop. At the turn-id bound a resume admission is still counted, but its
 turn is not explored, so the liveness properties are not artifacts of the bound.

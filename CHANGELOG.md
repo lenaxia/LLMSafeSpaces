@@ -27,6 +27,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An answered question came back after every restart, and then could
+  not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
+  cleanup method" question reappeared 4 times after it was answered. A
+  day later it came back again, and every tap on it returned 404 until
+  someone deleted agentd's copy by hand. After a harness restart agentd
+  shows the ask again from its durable copy (`/platform/pending-asks.json`).
+  Two bugs:
+  - the reply was answered through the API's inbox late-answer path, a
+    chat message that never reached agentd, so its copy stayed and came
+    back at every reseed and restart;
+  - once the inbox record expired, reply, reject and permission reply
+    looked for the ask only in the harness registry and the inbox, and
+    both had lost it, so they returned 404.
+
+  Now:
+  - the API also looks up the ask's session in agentd's pending set;
+  - an ask agentd still holds is answered through agentd, ahead of the
+    late-answer path. agentd resumes the session once with the answer and
+    deletes its copy. We routed the answer to agentd rather than also
+    telling agentd about late answers because agentd's answer path already
+    resumes the session and retires the copy, with an idempotent resume id.
+    A separate "forget" signal would need a new action in the frozen ABI
+    union, and sending both the chat message and agentd's resume would
+    deliver the answer twice;
+  - dismissing the ask's inbox record rejects agentd's copy too;
+  - as a backstop, a recovered ask expires 24 hours after it was first
+    asked. This is a fixed constant, `recoveredAskTTL`, not a setting, and
+    it matches the inbox record TTL. agentd then retires the ask (at a
+    reseed or restart, in the lost-input reaper, or for a card already on
+    screen) instead of showing it again. A live ask never expires.
+    Retirements are counted as
+    `llmsafespaces_durable_asks_total{outcome="expired"}`.
+
+  pi has no question or permission surface, so only opencode is affected.
+  The handlers and agentd's ask store are harness-neutral.
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
 ### Changed
