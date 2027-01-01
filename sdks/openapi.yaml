@@ -5628,8 +5628,15 @@ paths:
         `pending_input` FLAG-op alias (sets awaiting-input on the row's
         REAL stage; from a flagged row the exits clear it — the
         enumerated transitions are the machine's; backlog leaves by
-        claim, not by drag). `done` requires ALL acceptance criteria met
-        AND `evidenceUrl` (ruling R2). The pending_input exit (any
+        claim, or by the manual close below). `done` requires ALL acceptance
+        criteria met AND `evidenceUrl` (ruling R2). THE MANUAL CLOSE: the
+        owner (or a manager-grade session that does not hold the story's
+        claim) moves a backlog story — or a PAUSED in_progress/in_review
+        one — to `done` with a required `reason` and an optional `prRef`
+        when its work landed outside the board; no Done guard, nothing the
+        row does not hold is released, dependents unblock, and the
+        `move_stage` audit event records `manual_close`, the reason and the
+        PR reference. The pending_input exit (any
         origin) is manager-surface-only and is the ONE write that
         resets `attempts`.
       operationId: moveBoardTaskStage
@@ -15729,6 +15736,14 @@ components:
         evidenceUrl:
           type: string
           description: The artifact link for THIS transition — required on → done (ruling R2)
+        reason:
+          type: string
+          maxLength: 2000
+          description: "The manual close only (owner/manager: backlog, or a paused in_progress/in_review story, → done when the work landed outside the board). Required for that move; the Done guard is not applied and the reason is recorded on the move_stage audit event. Ignored by every other move."
+        prRef:
+          type: string
+          maxLength: 512
+          description: "The manual close only: optional reference to the PR that landed the work (URL or #N) — recorded as the transition's evidence and on the audit event."
         requestId:
           $ref: "#/components/schemas/BoardRequestId"
     BoardVerdictFinding:

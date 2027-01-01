@@ -171,7 +171,9 @@ type APIClient interface {
 	BoardGetStory(ctx context.Context, taskID string) (json.RawMessage, error)
 	BoardStoryEvents(ctx context.Context, taskID string, limit int) (json.RawMessage, error)
 	BoardUpdateStory(ctx context.Context, taskID string, body BoardStoryBody) (json.RawMessage, error)
-	BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string) (json.RawMessage, error)
+	// BoardMoveStage's optional close carries the manual close's reason
+	// and PR reference (backlog or paused → done outside review).
+	BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string, close ...BoardManualClose) (json.RawMessage, error)
 	BoardRecordVerdict(ctx context.Context, taskID string, body BoardVerdictBody) (json.RawMessage, error)
 	// BoardRecordWrapUpVerdict closes an epic's wrap-up review (the
 	// engine-owned schema: pass|gaps; the live claim token rides the body).
@@ -1384,6 +1386,15 @@ type boardMoveStageBody struct {
 	ToStage     string `json:"toStage"`
 	EvidenceURL string `json:"evidenceUrl,omitempty"`
 	RequestID   string `json:"requestId,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	PRRef       string `json:"prRef,omitempty"`
+}
+
+// BoardManualClose is the manual close's input on board_move_stage: the
+// required reason and the optional PR reference.
+type BoardManualClose struct {
+	Reason string
+	PRRef  string
 }
 
 // boardRequestIDBody is the optional replay key on otherwise-empty
@@ -1659,11 +1670,14 @@ func (c *HTTPClient) BoardUpdateStory(ctx context.Context, taskID string, body B
 	return c.doRaw(ctx, http.MethodPatch, "/api/v1/me/tasks/"+taskID, body)
 }
 
-func (c *HTTPClient) BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string) (json.RawMessage, error) {
+func (c *HTTPClient) BoardMoveStage(ctx context.Context, taskID, toStage, evidenceURL, requestID string, close ...BoardManualClose) (json.RawMessage, error) {
 	if err := validateID(taskID, "task_id"); err != nil {
 		return nil, err
 	}
 	body := boardMoveStageBody{ToStage: toStage, EvidenceURL: evidenceURL, RequestID: requestID}
+	if len(close) > 0 {
+		body.Reason, body.PRRef = close[0].Reason, close[0].PRRef
+	}
 	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/move-stage", body)
 }
 

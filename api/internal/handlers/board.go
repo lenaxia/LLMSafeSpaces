@@ -82,7 +82,10 @@ type boardManager interface {
 	BoardHealthInWorkspace(ctx context.Context, workspaceID string) (*board.Health, error)
 	CreateTask(ctx context.Context, actor board.Actor, epicID, shortIDOrID string, in board.TaskInput, requestID string) (*board.Task, error)
 	UpdateTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, in board.TaskInput, requestID string) (*board.Task, error)
-	MoveStage(ctx context.Context, actor board.Actor, taskID, shortIDOrID, toStage, evidenceURL, requestID string) (*board.Task, error)
+	// MoveStageWith is the stage move; opt carries the evidence, the
+	// idempotency key, and the manual close's reason + PR reference
+	// (backlog or paused → done outside review).
+	MoveStageWith(ctx context.Context, actor board.Actor, taskID, shortIDOrID, toStage string, opt board.MoveStageOptions) (*board.Task, error)
 	RecordVerdict(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, in board.VerdictInput, requestID string) (*board.Task, *board.Verdict, error)
 	// RecordWrapUpVerdict is the epic wrap-up review's close verb (the
 	// engine-owned schema: pass|gaps, reportUrl both, gapRefs iff gaps;
@@ -875,6 +878,10 @@ type boardMoveStageRequest struct {
 	ToStage     string `json:"toStage"`
 	EvidenceURL string `json:"evidenceUrl"`
 	RequestID   string `json:"requestId"`
+	// The manual close (backlog or paused → done outside review): reason
+	// required, prRef optional; ignored by every other move.
+	Reason string `json:"reason"`
+	PRRef  string `json:"prRef"`
 }
 
 // MoveStageTask is the server-arbitrated stage write (optimistic UI,
@@ -891,7 +898,8 @@ func (h *BoardHandler) MoveStageTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "toStage is required"})
 		return
 	}
-	t, err := h.board.MoveStage(c.Request.Context(), h.boardActor(c), "", c.Param("id"), req.ToStage, req.EvidenceURL, req.RequestID)
+	t, err := h.board.MoveStageWith(c.Request.Context(), h.boardActor(c), "", c.Param("id"), req.ToStage,
+		board.MoveStageOptions{EvidenceURL: req.EvidenceURL, RequestID: req.RequestID, Reason: req.Reason, PRRef: req.PRRef})
 	if err != nil {
 		renderBoardError(c, err)
 		return

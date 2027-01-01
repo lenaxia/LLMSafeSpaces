@@ -25,6 +25,7 @@
 # model                     distinct  max_distinct  max_prunes  [module]
 MC_SprintBoard              1402083   1830000       1580000
 MC_SprintBoardRequeue       177188    231000        157000  SprintBoard
+MC_SprintBoardClose         2354343   3060000       1970000  SprintBoard
 MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
 MC_FailureAccounting        4704      6100        500

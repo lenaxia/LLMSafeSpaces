@@ -845,6 +845,10 @@ export interface BoardMoveStageRequest {
   toStage: string;
   evidenceUrl?: string;
   requestId?: string;
+  /** The manual close only (backlog or paused → done outside review): required for that move. */
+  reason?: string;
+  /** The manual close only: optional reference to the PR that landed the work. */
+  prRef?: string;
 }
 
 export interface BoardLifecycleRequest {

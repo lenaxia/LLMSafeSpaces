@@ -39,6 +39,7 @@ NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
 NEG_BlindSourceAdmits     SprintBoard          NoMintWhileMemoryBlind
+NEG_ManualCloseReleasesUnheld SprintBoard      ManualCloseReleasesOnlyWhatItHolds
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
 NEG_DecidedReprobed           SessionIndexReconcile  EventuallyConverges
 NEG_ConfigPartialManifestRemoves AE_ConfigDelivery   NoDesiredRemoved

@@ -54,3 +54,28 @@ func TestBoardAutomation_ManagerMoveStage(t *testing.T) {
 	assert.Equal(t, board.StageBacklog, mgr.lastMoveStageTo)
 	assert.Equal(t, "https://example/why", mgr.lastMoveStageEvidence)
 }
+
+// The manual close (backlog or paused → done outside review): the
+// reason and PR reference ride both manager surfaces — the pod seam and
+// the owner's REST — to the service intact.
+func TestBoardAutomation_ManagerMoveStage_ManualCloseFieldsThread(t *testing.T) {
+	mgr := newFakeBoardManager()
+	r := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr)
+	w := doBoard(t, r, http.MethodPost, "/internal/v1/automation/board/tasks/tsk-move111/move-stage",
+		`{"workspaceID":"ws-1","sessionId":"ses_orchestrator","toStage":"done","reason":"merged outside the board","prRef":"#2731"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, board.StageDone, mgr.lastMoveStageTo)
+	assert.Equal(t, "merged outside the board", mgr.lastMoveStageOpts.Reason)
+	assert.Equal(t, "#2731", mgr.lastMoveStageOpts.PRRef)
+}
+
+func TestBoardREST_MoveStage_ManualCloseFieldsThread(t *testing.T) {
+	svc := newFakeBoardManager()
+	r := newBoardRESTRouter(t, svc)
+	w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/tasks/tsk-cccc3333/move-stage",
+		`{"toStage":"done","reason":"landed by hand","prRef":"https://github.com/o/r/pull/9","requestId":"req-c"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "landed by hand", svc.lastMoveStageOpts.Reason)
+	assert.Equal(t, "https://github.com/o/r/pull/9", svc.lastMoveStageOpts.PRRef)
+	assert.Equal(t, "req-c", svc.lastMoveStageOpts.RequestID)
+}

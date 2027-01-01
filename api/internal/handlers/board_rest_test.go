@@ -74,6 +74,7 @@ type fakeBoardManager struct {
 	// #1832 WS2: the manager move-stage capture arms.
 	lastMoveStageTo       string
 	lastMoveStageEvidence string
+	lastMoveStageOpts     board.MoveStageOptions
 	lastSalvage           board.SalvagePointer
 
 	errFor map[string]error
@@ -569,10 +570,11 @@ func (f *fakeBoardManager) UpdateTask(_ context.Context, actor board.Actor, _, i
 	return &board.Task{ID: "t1", ShortID: "tsk-cccc3333", ProjectID: "p1", EpicID: "e1", Title: in.Title, Description: in.Description, Stage: board.StageBacklog, Tags: []string{}}, nil
 }
 
-func (f *fakeBoardManager) MoveStage(_ context.Context, actor board.Actor, _, idOrShort, toStage, evidenceURL, requestID string) (*board.Task, error) {
+func (f *fakeBoardManager) MoveStageWith(_ context.Context, actor board.Actor, _, idOrShort, toStage string, opt board.MoveStageOptions) (*board.Task, error) {
 	f.call("move_stage")
-	f.lastActor, f.lastRequestID = actor, requestID
-	f.lastMoveStageTo, f.lastMoveStageEvidence = toStage, evidenceURL
+	f.lastActor, f.lastRequestID = actor, opt.RequestID
+	f.lastMoveStageTo, f.lastMoveStageEvidence = toStage, opt.EvidenceURL
+	f.lastMoveStageOpts = opt
 	_ = idOrShort
 	if err := f.errFor["move_stage"]; err != nil {
 		return nil, err

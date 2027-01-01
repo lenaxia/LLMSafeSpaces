@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 8 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
+| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) + 2,354,343 (`MC_SprintBoardClose`, the manual close) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg and `ClosedIsDone` + `ManualCloseReleasesOnlyWhatItHolds` on the close leg; 9 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`, `NEG_ManualCloseReleasesUnheld.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `TurnLifecycle.tla` | 141,689 distinct | 7 safety invariants + 3 liveness properties (design 0081, amended, with the PR-3 window fixes); 0081 as written and PR-3 as built fail some (recorded below); 1 counterexample regression (`NEG_RestartUnobserved`, #2596) that must keep failing |
@@ -35,6 +35,8 @@ java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard     
 java -cp tla2tools.jar tlc2.TLC -config NEG_PhantomReapStrikesEventWaiter.cfg SprintBoard      # EXPECTED to fail (also NEG_ReviewerReapStrikesEventWaiter)
 java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoardRequeue.cfg SprintBoard                  # the requeue liveness leg
 java -cp tla2tools.jar tlc2.TLC -config NEG_RequeueNeverRepicked.cfg SprintBoard               # EXPECTED to fail (also NEG_RefusedVerdictStrike)
+java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoardClose.cfg SprintBoard                    # the manual close leg
+java -cp tla2tools.jar tlc2.TLC -config NEG_ManualCloseReleasesUnheld.cfg SprintBoard          # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_RequeueFairness.cfg RequeueFairness                 # also NEG_RequeueUncapped (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config MC_KeyRotation.cfg KeyRotation
 java -cp tla2tools.jar tlc2.TLC -config NEG_DestroyBeforeRewrap.cfg KeyRotation                # EXPECTED to fail (negatives.tsv); also NEG_BlindWriteRewrap, NEG_BlindRotateWrite
@@ -78,6 +80,7 @@ machine-checked in CI:
   |---|---|---|---|
   | `MC_SprintBoard` | 1,402,083 | 1,830,000 | 1,580,000 |
   | `MC_SprintBoardRequeue` | 177,188 | 231,000 | 157,000 |
+  | `MC_SprintBoardClose` | 2,354,343 | 3,060,000 | 1,970,000 |
   | `MC_SessionPropagation` | 56,613 | 75,000 | 147,000 |
   | `MC_GenerationBreaker` | 8,244 | 11,000 | 3,200 |
   | `MC_SessionTurnLifecycle` | 213,824 | 280,000 | 1,000 |
@@ -110,7 +113,7 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 786,878 / SprintBoardRequeue 78,370,
+    exists to prevent (~2× the current prune count: SprintBoard 786,878 / SprintBoardRequeue 78,370 / SprintBoardClose 984,390,
     SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
@@ -144,6 +147,7 @@ budget.
   | Config | Budget | Why |
   |---|---|---|
   | `MC_SprintBoard` | 1800 s | The largest model, and it is still growing: 474,765 distinct took 343 s on one CI worker; #2689 took it to 633,005 (536 s); #2716's reap split takes it past 1,000,000 |
+  | `MC_SprintBoardClose` | 1200 s | The manual close leg: 2,354,343 distinct (safety only) took 403 s with `-coverage 1 -workers 4` on a 16-core host, too close to the 600 s default for a 4-core runner |
 
 - **The CI job's `timeout-minutes` (60)** covers the largest budget plus the
   rest of the lane (about 7 min on the 4-core runner). Otherwise a model
@@ -622,6 +626,38 @@ claim consumes no attempt (production: `claim_incremented_attempts=false`).
 | `RequeuePriority` | action property (both configs) | a backlog row is claimed only if no other candidate orders before it: re-queued rows first, FIFO by `requeued_at`, then never-started rows by id |
 | `RequeuedEventuallyRepicked` | liveness (`MC_SprintBoardRequeue`) | a re-queued story that keeps seeing a free seat is eventually claimed again — the requeue is not a parking lot |
 | `SlotSanity`, `NoClaimWhenFull` | invariants | the requeue mints nothing, and the re-queued row's claim passes the gate: no overshoot |
+
+**The manual close (IC-MC, 2027-01-01, owner report thread 149).** A story
+whose work had merged outside the board could not be closed: backlog left
+only by a claim, and a paused row refused every forward write.
+`ManualClose(s)` (`pkg/board/manual_close.go`) is the owner/manager move to
+`done` with a required reason: from backlog, or an in-flight row (production
+admits only a PAUSED one; pause is below the model's grain, so the model
+over-approximates with every in_progress / in_review row). It takes no
+Worker parameter (production refuses the worker surface and the claim
+holder's own session) and never fires on an owner-question row. The row's
+claim ends; the story slot is freed only if the row held an implementer
+claim. `closed` records the audit row (the `move_stage` event's
+`manual_close` + reason). `Blocked` reads a done row as unblocked (the
+close clears `is_blocked`), and dependents read the closed row as done.
+Two constants: `ManualCloseEnabled` (`FALSE` on every other config, whose
+state spaces are unchanged) and `ManualCloseReleasesOnlyHeld` (`FALSE` is
+the NEG).
+
+| Check | Kind | The production property it pins |
+|---|---|---|
+| `DoneGuard` (amended) | invariant | done implies criteria + evidence, or the audited close |
+| `ClosedIsDone` | invariant (`MC_SprintBoardClose`) | the close's audit exists only on a row it took to done |
+| `ManualCloseReleasesOnlyWhatItHolds` | action property (`MC_SprintBoardClose`) | the close frees a story slot exactly when the row held one, and touches no other row's claim. Born-red: `NEG_ManualCloseReleasesUnheld` |
+| `ActiveClaimNeverTaken` (amended) | action property | the human close of a paused story is not the platform taking a working claim |
+| `SlotCounterTracksClaims`, `SlotSanity`, `NoClaimWhenFull` | invariants | the close keeps the occupancy counter honest, so the gate still binds |
+
+`MC_SprintBoardClose` runs 2 stories (the fan-out dependency, story 2 on
+story 1) with every safety invariant and action property: 2,354,343
+distinct, depth 30, the constraint pruning 984,390 candidates
+(`13,798,640:14,783,030`). The liveness properties stay on the other
+configs: a human close ends pending work without a mint, so
+`ResumeUnstarves`' "eventually a fresh claim" is not this leg's claim.
 
 `RequeuedEventuallyRepicked` is checked on its own config, `MC_SprintBoardRequeue`
 (2 stories, 106,402 distinct): its per-story liveness branches multiply TLC's
@@ -1594,6 +1630,7 @@ property it pins).
 | `NEG_PhantomReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `PhantomLossNoStrike = FALSE` — the pre-2026-12-30 phantom reap charges a strike for a waiting claim | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: failures 0 → 1 while the wait is active | losing a session while waiting by design is not a failed attempt (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
 | `NEG_ReviewerReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `ReviewerLossNoStrike = FALSE` — the reviewer's dead-session reap charges a strike for a waiting claim | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer: ci_green) → RefreshKill → **ReviewerReap**: failures 0 → 1 | the incident: a reviewer on CI whose session the retainer deleted mid-wait |
 | `NEG_RequeueNeverRepicked` | `RequeuedEventuallyRepicked` | SprintBoard (2 stories): `RequeueClaimable = FALSE` — a candidate predicate that never re-picks a re-queued row | EngineClaim → ToReview(1) → ReviewerClaim(1) → … → **FailRequeue(1)** (backlog, requeued, the seat free) → Tick → PressureStart ⇄ PressureClear forever: story 1 is never claimed again | a fail verdict re-queues the story; it must come back (tsk-torrid-pulley-types; `candidateSQL`'s requeue ordering key, `engine.go`) |
+| `NEG_ManualCloseReleasesUnheld` | `ManualCloseReleasesOnlyWhatItHolds` | SprintBoard (2 stories): `ManualCloseReleasesOnlyHeld = FALSE` — the close frees a story slot on every close (the naive copy of the in-flight done arm) | EngineClaim (story 1, slot 1/1) → **ManualClose(2)** (backlog, holds nothing): slotInUse 1 → 0 while story 1's claim is live | a backlog row holds no claim, so its close releases nothing (`manual_close.go`); a freed phantom slot lets the gate mint past `worker_slots` |
 | `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the requeue armed) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
 | `NEG_ReviewerEventWaitReaped` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `ReviewerEventWaitHold = FALSE` — the reviewer reap arms ignore a reviewer's event-wait | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer, on its in_review claim: ci_green) → **ReviewerReap**: the idle waiting reviewer's claim is reaped while its wait is active and its session lives | a reviewer waiting on CI is the designed event-wait case (tsk-tonal-sitar-generates: reviewer western-sailboat-scores reaped 300s after its claim clock, +1 strike per replacement up to the cap) |
 | `NEG_RequeueUncapped` | `NeverStartedEventuallyPicked` | RequeueFairness: `Capped = FALSE` — no per-story review-round cap | Claim (story 1) → ToReview(1) → **FailVerdict(1)** (re-queued, `rq = <<1>>`) → back to Claim: story 1 sorts ahead of never-started story 2 and loops claim → review → fail forever | the review-round cap (`ReviewRoundCap`, default 5) is what makes the requeue-first ordering starvation-free (`requeue.go`) |

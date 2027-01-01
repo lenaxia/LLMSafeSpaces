@@ -383,12 +383,15 @@ func (h *PodAutomationHandler) BoardManagerMoveStage(c *gin.Context) {
 		ToStage     string `json:"toStage"`
 		EvidenceURL string `json:"evidenceUrl"`
 		RequestID   string `json:"requestId"`
+		Reason      string `json:"reason"`
+		PRRef       string `json:"prRef"`
 	}
 	if !bindBoardBody(c, raw, &req) {
 		return
 	}
-	t, err := h.boardMgr.MoveStage(c.Request.Context(), h.managerActor(owner, ws, session),
-		"", c.Param("id"), req.ToStage, req.EvidenceURL, req.RequestID)
+	t, err := h.boardMgr.MoveStageWith(c.Request.Context(), h.managerActor(owner, ws, session),
+		"", c.Param("id"), req.ToStage,
+		board.MoveStageOptions{EvidenceURL: req.EvidenceURL, RequestID: req.RequestID, Reason: req.Reason, PRRef: req.PRRef})
 	if err != nil {
 		renderBoardError(c, err)
 		return

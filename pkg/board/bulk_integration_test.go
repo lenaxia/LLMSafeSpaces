@@ -502,7 +502,8 @@ func (s *BoardSuite) TestBulk_PreCheckBoundaryDelegatesAuthority() {
 	e := s.seedEpic(p, board.EpicActive)
 
 	// REFUSE arm: backlog rows target done — pre-check passes (≠ done),
-	// the machine refuses (not enumerated), item failed, nothing written.
+	// the machine refuses (backlog → done is the manual close, and the
+	// bulk move carries no reason), item failed, nothing written.
 	backlog := s.seedTask(e, "backlog", nil, true)
 	res, err := s.svc.BulkMoveStage(ctx, s.owner(), []string{backlog.ShortID},
 		board.StageDone, "https://example/p", "pc-1")
@@ -510,7 +511,7 @@ func (s *BoardSuite) TestBulk_PreCheckBoundaryDelegatesAuthority() {
 	assert.Equal(s.T(), board.BulkFailed, res[0].Status,
 		"a stale pre-check never fabricates done — the seam's arbitration is authoritative")
 	require.NotNil(s.T(), res[0].Error)
-	assert.Equal(s.T(), board.GuardStage, res[0].Error.Code)
+	assert.Equal(s.T(), board.GuardInput, res[0].Error.Code)
 	assert.Equal(s.T(), board.StageBacklog, s.reloadTask(backlog.ID).Stage)
 	var transitions int
 	s.Require().NoError(s.pool.QueryRow(ctx,
