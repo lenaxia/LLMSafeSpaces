@@ -27,6 +27,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
@@ -49,6 +50,13 @@ type toolNetAuditor struct {
 	phrase      func(harnessID string) string
 	task        func(harnessID string) string
 	now         func() time.Time
+
+	// Stream lifecycle counters (/debug/vars tool_net_audit.stream): a
+	// slow-consumer drop is otherwise invisible, since the emitter's
+	// stats count only sink-side losses.
+	subscribes      atomic.Int64
+	streamDrops     atomic.Int64
+	subscribeErrors atomic.Int64
 
 	mu       sync.Mutex
 	seen     map[string]struct{}
@@ -93,6 +101,7 @@ func toolNetAuditDisabled(v string) bool {
 
 func (a *toolNetAuditor) start(ctx context.Context, wg *sync.WaitGroup) {
 	toolNetAuditVar.Set("stats", expvar.Func(func() any { return a.emitter.Stats() }))
+	toolNetAuditVar.Set("stream", expvar.Func(func() any { return a.streamStats() }))
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -109,11 +118,13 @@ func (a *toolNetAuditor) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		frames, stop, err := a.stream(ctx)
 		if err != nil {
+			a.subscribeErrors.Add(1)
 			if !notifySleep(ctx, notifyResubscribeBackoff) {
 				return
 			}
 			continue
 		}
+		a.subscribes.Add(1)
 		drained := false
 		for !drained {
 			select {
@@ -129,9 +140,28 @@ func (a *toolNetAuditor) run(ctx context.Context) {
 			}
 		}
 		stop()
+		if ctx.Err() != nil {
+			return
+		}
+		// The authority closed the stream under us (a slow-consumer
+		// drop): frames in the gap are lost; count it and resubscribe.
+		a.streamDrops.Add(1)
 		if !notifySleep(ctx, notifyResubscribeBackoff) {
 			return
 		}
+	}
+}
+
+// toolNetStreamStats is the auditor's stream lifecycle on /debug/vars.
+type toolNetStreamStats struct {
+	Subscribes      int64 `json:"subscribes"`
+	StreamDrops     int64 `json:"stream_drops"`
+	SubscribeErrors int64 `json:"subscribe_errors"`
+}
+
+func (a *toolNetAuditor) streamStats() toolNetStreamStats {
+	return toolNetStreamStats{
+		Subscribes: a.subscribes.Load(), StreamDrops: a.streamDrops.Load(), SubscribeErrors: a.subscribeErrors.Load(),
 	}
 }
 

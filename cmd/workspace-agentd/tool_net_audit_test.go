@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -263,6 +264,69 @@ func TestToolNetAudit_FailingSinkDoesNotAffectToolCalls(t *testing.T) {
 			}, 5*time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+// A slow-consumer drop (the authority cancels a subscriber whose buffers
+// overflow) is counted and followed by a resubscribe: tool calls after
+// the drop are still audited.
+func TestToolNetAudit_ResubscribesAfterFanoutDrop(t *testing.T) {
+	a := newToolNetTestAuthority(t, &opencode.ABITranslator{})
+	sink := &toolNetSink{}
+
+	release := make(chan struct{})
+	resubscribed := make(chan struct{})
+	var calls atomic.Int32
+	stream := func(ctx context.Context) (<-chan *abiv1.StreamFrame, func(), error) {
+		ch, stop, err := a.Stream(ctx)
+		if err != nil {
+			return ch, stop, err
+		}
+		if calls.Add(1) > 1 {
+			close(resubscribed)
+			return ch, stop, nil
+		}
+		// The first subscription is held undrained until released, so
+		// the authority's real backpressure drops it.
+		proxy := make(chan *abiv1.StreamFrame)
+		go func() {
+			defer close(proxy)
+			<-release
+			for f := range ch {
+				proxy <- f
+			}
+		}()
+		return proxy, stop, nil
+	}
+	aud := newToolNetAuditor(stream, sink, func(string) string { return "ws-e845e1d1" })
+	aud.phrase = func(string) string { return "amber-falcon-glides" }
+	aud.task = func(string) string { return "" }
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	aud.start(ctx, &wg)
+	t.Cleanup(func() { cancel(); wg.Wait() })
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
+
+	// Overflow both stream buffers (2 x 256) of the held subscription.
+	for i := 0; i < 1200; i++ {
+		a.Ingest(ocToolPart("call_r"+time.Duration(i).String(), "read", "completed", map[string]any{"filePath": "/workspace/x"}))
+	}
+	close(release)
+
+	select {
+	case <-resubscribed:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the auditor never resubscribed after the drop: %+v", aud.streamStats())
+	}
+	time.Sleep(50 * time.Millisecond) // the new subscription's snapshot frame is consumed first
+	a.Ingest(ocToolPart("call_after", "webfetch", "completed", map[string]any{"url": "https://after-drop.example.com/private/?token=SECRETQUERY"}))
+
+	require.Eventually(t, func() bool { return strings.Contains(sink.raw(), "after-drop.example.com") }, 5*time.Second, 10*time.Millisecond,
+		"a tool call after the drop must still be audited: %s", sink.raw())
+	assertToolNetRedacted(t, sink.raw())
+	st := aud.streamStats()
+	assert.Equal(t, int64(1), st.StreamDrops)
+	assert.Equal(t, int64(2), st.Subscribes)
+	assert.Equal(t, int64(0), st.SubscribeErrors)
 }
 
 func TestToolNetAuditDisabled(t *testing.T) {

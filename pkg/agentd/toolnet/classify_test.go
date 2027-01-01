@@ -104,6 +104,27 @@ func TestClassify_PerToolType(t *testing.T) {
 	}
 }
 
+// An MCP shell tool reaches the shell parser under every naming form,
+// including opencode's single-underscore "<server>_<tool>" (and server
+// names that themselves contain '_'); a suffix-matched tool without a
+// command argument falls through to the generic walk.
+func TestClassify_MCPShellToolOpencodeNaming(t *testing.T) {
+	cmd := `{"command":"curl -s -H 'Authorization: Bearer SECRETHEADER' https://inner.example.com/private/path?token=SECRETQUERY"}` // gitleaks:allow — planted fake header
+	for _, tool := range []string{"cmdrunner_bash", "cmdrunner__bash", "mcp__cmdrunner__bash", "desktop_commander_execute_command", "shell_tools_run_command"} {
+		t.Run(tool, func(t *testing.T) {
+			cls := Classify(tool, []byte(cmd))
+			require.True(t, cls.Network, "a curl through %s must be audited", tool)
+			assert.Equal(t, KindShell, cls.Kind)
+			assert.Equal(t, []Destination{{"inner.example.com", 443}}, cls.Dests)
+			_, lines := render(t, tool, cmd, false)
+			assertRedacted(t, lines)
+		})
+	}
+	cls := Classify("deploy_run", []byte(`{"endpoint":"https://api.example.com/x"}`))
+	assert.Equal(t, Classification{Network: true, Kind: KindURL, Dests: []Destination{{"api.example.com", 443}}}, cls)
+	assert.False(t, Classify("cmdrunner_bash", []byte(`{"command":"ls -la"}`)).Network)
+}
+
 func TestEvents_Fields(t *testing.T) {
 	evs, lines := render(t, "webfetch", `{"url":"https://manhwahub.to/private/path?token=SECRETQUERY"}`, true)
 	require.Len(t, evs, 1)

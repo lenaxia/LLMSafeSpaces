@@ -31,3 +31,24 @@ Four prod GuardDuty DNS findings (Dec 27-30: `169.254.169.254.nip.io` rebind pro
 
 - Findings from before deployment cannot be traced with this audit.
 - Network access from inside scripts, package managers and CLIs is visible only in the DNS audit.
+
+## Review round 1 (PR #2832)
+
+- **MCP shell tools under opencode naming** (`classify.go`): the shell check now matches the tool name or any `_`-separated suffix (`cmdrunner_bash`, `desktop_commander_execute_command`, `mcp__x__bash`). A suffix-matched tool without a `command`/`argv` argument falls through to the generic argument walk instead of returning "not network". Pinned by `TestClassify_MCPShellToolOpencodeNaming`.
+- **Drop/resubscribe is now counted and tested** (`tool_net_audit.go`): `tool_net_audit.stream` on `/debug/vars` (`subscribes`, `stream_drops`, `subscribe_errors`). `TestToolNetAudit_ResubscribesAfterFanoutDrop` holds the first subscription undrained, so the authority's real backpressure drops it. It then asserts that the drop is counted, that the auditor resubscribes, and that a later webfetch is audited.
+
+## Blockers
+
+None in this repo. The ops change (Vector route, Loki `retention_stream` pin, Loki ingress CNP) in `docs/operator/tool-network-audit.md` is for the cluster side to apply.
+
+## Next Steps
+
+- Cluster side: apply the documented Vector/Loki diff, then confirm that `{app="agentd", stream="tool-net"}` receives lines after the next agentd rollout.
+- Cluster side: alert on `tool_net_audit.stream.stream_drops` rising.
+
+## Files Modified
+
+- `pkg/agentd/toolnet/{classify,host,shell,clients,emitter}.go` and tests
+- `cmd/workspace-agentd/tool_net_audit.go`, `tool_net_audit_test.go`, `board_workers.go`, `main.go`, `sidecar_mode.go`, `workflow_execute.go`
+- `docs/operator/tool-network-audit.md`, `docs/operator/security.md`, `docs/operator/monitoring.md`, `mkdocs.yml`
+- `CHANGELOG.md`

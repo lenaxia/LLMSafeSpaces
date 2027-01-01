@@ -42,7 +42,7 @@ One JSON line per destination of each finished tool call (completed or failed):
 |---|---|---|
 | Fetch, search and browser tools | opencode `webfetch`, `websearch`; pi web tools; MCP `fetch_fetch`, `playwright_browser_navigate` | The `url` (and similar) argument. Search tools are logged with an empty host. |
 | MCP and other tools with a URL or host argument | any tool given `url`, `endpoint`, `href`, `host` + `port`, … | Only those argument names are read. Free-text arguments (prompts, queries, bodies) are never scanned. |
-| Shell tools (`bash` on both harnesses, and common MCP shell tools) | `curl`, `wget`, `nc`/`ncat`, `socat`, `telnet`, `ssh`/`scp`/`sftp`/`rsync`, `git clone/fetch/pull/push/ls-remote`, `dig`/`nslookup`/`host`, `ping`/`traceroute`/`mtr`, `nmap`, `openssl s_client`, httpie/`xh`, `aria2c`, `lynx`, `grpcurl`, `websocat`; `python`/`node`/… when an absolute URL appears in their arguments | A best-effort parse of the command text (see below). |
+| Shell tools (`bash` on both harnesses, and MCP shell tools under every naming form: `<server>_bash`, `<server>__bash`, `mcp__<server>__run_command`, …; the tool name or any `_`-separated suffix of it is a known shell tool name and a `command`/`argv` argument is present) | `curl`, `wget`, `nc`/`ncat`, `socat`, `telnet`, `ssh`/`scp`/`sftp`/`rsync`, `git clone/fetch/pull/push/ls-remote`, `dig`/`nslookup`/`host`, `ping`/`traceroute`/`mtr`, `nmap`, `openssl s_client`, httpie/`xh`, `aria2c`, `lynx`, `grpcurl`, `websocat`; `python`/`node`/… when an absolute URL appears in their arguments | A best-effort parse of the command text (see below). |
 
 ### Shell-command parsing and its limits
 
@@ -64,7 +64,7 @@ An empty-host line for a network client is itself a useful signal: something ran
 - **Never blocks.** Lines go through a bounded queue (512) to a writer goroutine. When the queue is full, the line is dropped and counted. A failing, blocking or panicking sink costs audit lines, never latency (`TestEmitter_FailingSinkNeverAffectsTheCaller`, `TestToolNetAudit_FailingSinkDoesNotAffectToolCalls`).
 - **Dedupe.** Identical (session, host, port) lines are folded for 60 s. The next line for that key carries `suppressed_since_last`. The dedupe table holds at most 4,096 keys.
 - **Rate limit.** At most 20 lines per second per pod, in bursts of up to 100. A re-delivered terminal event is audited once.
-- **Best-effort.** Events missed while the consumer is reconnecting are not replayed. The counters on `/debug/vars` under `tool_net_audit.stats` (`emitted`, `deduped`, `rate_limited`, `queue_drops`, `sink_errors`) show what the audit dropped.
+- **Best-effort.** Events missed while the consumer is reconnecting are not replayed. The counters on `/debug/vars` under `tool_net_audit.stats` (`emitted`, `deduped`, `rate_limited`, `queue_drops`, `sink_errors`) show what the audit dropped sink-side; `tool_net_audit.stream` (`subscribes`, `stream_drops`, `subscribe_errors`) shows stream-side gaps: each `stream_drops` tick is a slow-consumer drop by the authority (the audit resubscribes after 500 ms, and calls that finished in the gap are not logged). Alert on `stream_drops` rising, or on `subscribes` staying flat while `emitted` stops.
 - **Switch.** `AGENTD_TOOL_NET_AUDIT=off` disables it. It is on by default.
 
 ## The pipeline, retention and access (ops change)

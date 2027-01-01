@@ -86,14 +86,7 @@ func Classify(tool string, input []byte) Classification {
 	if len(input) > 0 {
 		_ = json.Unmarshal(input, &args)
 	}
-	base := name
-	// MCP tools arrive as "<server>_<tool>" (opencode) or
-	// "<server>__<tool>" / "mcp__<server>__<tool>"; the shell check keys
-	// on the tool half.
-	if i := strings.LastIndex(base, "__"); i >= 0 {
-		base = base[i+2:]
-	}
-	if m, ok := args.(map[string]any); ok && (shellTools[name] || shellTools[base]) {
+	if m, ok := args.(map[string]any); ok && isShellTool(name) {
 		if cmd := firstString(m, "command", "cmd", "script", "commandline", "command_line"); cmd != "" {
 			return shellClass(cmd)
 		}
@@ -106,7 +99,9 @@ func Classify(tool string, input []byte) Classification {
 			}
 			return shellClass(strings.Join(parts, " "))
 		}
-		return Classification{}
+		// No command argument: not a shell call after all (a suffix
+		// match like "<server>_run" may be anything); fall through to
+		// the generic argument walk.
 	}
 	w := argWalk{}
 	w.walk(args, "", 0)
@@ -121,6 +116,22 @@ func Classify(tool string, input []byte) Classification {
 		return Classification{Network: true, Kind: KindURL, Dests: dests}
 	}
 	return Classification{}
+}
+
+// isShellTool matches a harness shell tool by its whole name or by any
+// "_"-separated suffix, which covers every MCP naming form: opencode's
+// "<server>_<tool>" (server names may themselves contain '_'), and
+// "<server>__<tool>" / "mcp__<server>__<tool>".
+func isShellTool(name string) bool {
+	if shellTools[name] {
+		return true
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] == '_' && shellTools[name[i+1:]] {
+			return true
+		}
+	}
+	return false
 }
 
 func shellClass(cmd string) Classification {
