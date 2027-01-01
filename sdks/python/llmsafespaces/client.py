@@ -1322,10 +1322,12 @@ class _UsageAPI:
 
 def _late_answer_only(late: Any) -> InboxLateAnswerAccepted | None:
     """Live-vs-late classification for input replies: only the outbox's
-    accepted-entry body (status "queued") is a late answer. A live answer
-    is bodyless per the published contract — and if a server ever answers
-    200 with a body anyway, it must still classify as live (r1 review)."""
-    if isinstance(late, dict) and late.get("status") == "queued":
+    accepted-entry body (status "queued") is a late answer, and status
+    "already_answered" is a duplicate reply that queued nothing. A live
+    answer is bodyless per the published contract — and if a server ever
+    answers 200 with any other body, it must still classify as live (r1
+    review)."""
+    if isinstance(late, dict) and late.get("status") in ("queued", "already_answered"):
         return late
     return None
 
@@ -1350,7 +1352,9 @@ class _InputRequestsAPI:
         """Answer a live question. When the ask is no longer live but its
         unanswered-question inbox record is pending (#1313), the answer is
         accepted as a late answer through the delivery outbox (202) and
-        the outbox entry is returned; a live answer (200) returns None."""
+        the outbox entry is returned; a live answer (200) returns None. A
+        duplicate reply to an already-answered ask returns the body with
+        status "already_answered" (200, nothing queued)."""
         return _late_answer_only(
             self._c._request(
                 "POST",

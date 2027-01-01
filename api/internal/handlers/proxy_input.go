@@ -312,9 +312,9 @@ func (h *ProxyHandler) PermissionReply(c *gin.Context) {
 // answer is safe against a possibly-live ask by construction (the Q&A
 // message lands in history regardless; a still-live ask dies with its
 // turn). A TERMINAL-ANSWERED record takes it too (r2 f8): the re-click
-// maps to the original outbox entry via the dedupe marker (202
-// duplicate:true) — other tabs clear on the resolved event, which can
-// lag. A DISMISSED record is rejected (r3 f3): the user's explicit
+// maps to the original outbox entry via the dedupe marker (200
+// status "already_answered", duplicate:true — tsk-valiant-papaya-rushes)
+// — other tabs clear on the resolved event, which can lag. A DISMISSED record is rejected (r3 f3): the user's explicit
 // dismissal is terminal (two exits, no third state) — a stale tab's
 // click must not re-open the conversation or mint a post-mortem turn.
 // Buffers the reply body, composes the Q&A message, routes it through
@@ -329,7 +329,7 @@ func (h *ProxyHandler) tryLateAnswer(c *gin.Context, workspaceID, requestID stri
 		return false
 	}
 	if rec.Status == inbox.StatusDismissed {
-		c.JSON(http.StatusConflict, gin.H{"error": "this prompt was dismissed"})
+		c.JSON(http.StatusConflict, gin.H{"error": "this prompt was dismissed", "code": "dismissed"})
 		return true
 	}
 	if h.askLivenessOf(c.Request.Context(), workspaceID, rec.SessionID, requestID) == askLive {

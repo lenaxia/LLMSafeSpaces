@@ -202,6 +202,21 @@ func TestInputRequests_ReplyQuestion_LateAnswer202(t *testing.T) {
 	}
 }
 
+// A duplicate reply (the ask was already answered) is a 200 WITH the
+// already_answered body — distinct from both a live answer and a queued
+// late answer (tsk-valiant-papaya-rushes).
+func TestInputRequests_ReplyQuestion_Duplicate200AlreadyAnswered(t *testing.T) {
+	c := newInputClient(t, http.StatusOK,
+		`{"status":"already_answered","clientMessageID":"inbox-que_1-answer","messageID":"msg_out_1","duplicate":true}`, nil)
+	late, err := c.InputRequests.ReplyQuestion(context.Background(), "ws-1", "que_1", [][]string{{"Go"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if late == nil || late.Status != ReplyStatusAlreadyAnswered || late.MessageID != "msg_out_1" || !late.Duplicate {
+		t.Errorf("duplicate body not decoded: %+v", late)
+	}
+}
+
 func TestInputRequests_ReplyPermission_LiveAnswer(t *testing.T) {
 	rec := &inputRecorder{}
 	c := newInputClient(t, http.StatusOK, "", rec)

@@ -157,6 +157,23 @@ class InputRequestsServiceTest {
     }
 
     @Test
+    void replyQuestionDuplicateReturnsAlreadyAnswered() throws Exception {
+        var mock = startMock(200, "{\"status\":\"already_answered\",\"clientMessageID\":\"inbox-que_1-answer\","
+                + "\"messageID\":\"msg_out_1\",\"duplicate\":true}");
+        try {
+            var c = client(mock.server());
+            InboxLateAnswerAccepted late =
+                    c.inputRequests.replyQuestion("ws-1", "que_1", List.of(List.of("Go")));
+            assertNotNull(late);
+            assertEquals(InboxLateAnswerAccepted.STATUS_ALREADY_ANSWERED, late.status);
+            assertEquals("msg_out_1", late.messageID);
+            assertTrue(late.duplicate);
+        } finally {
+            mock.server().stop(0);
+        }
+    }
+
+    @Test
     void replyPermissionSendsVocabularyAndOptionalMessage() throws Exception {
         var mock = startMock(200, "");
         try {

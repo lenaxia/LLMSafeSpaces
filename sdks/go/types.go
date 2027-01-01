@@ -199,12 +199,20 @@ type ToolRef struct {
 // InboxLateAnswerAccepted is the 202 body for a reply that landed as a
 // late answer through the delivery outbox (#1313): the ask was no longer
 // live, so the answer rides a Q&A user message instead of the live ask.
+// The same shape is the 200 body of a duplicate reply (Status
+// ReplyStatusAlreadyAnswered, Duplicate true): nothing was queued.
 type InboxLateAnswerAccepted struct {
 	Status          string `json:"status"`
 	ClientMessageID string `json:"clientMessageID"`
 	MessageID       string `json:"messageID"`
 	Duplicate       bool   `json:"duplicate,omitempty"`
 }
+
+// Reply outcomes carried in InboxLateAnswerAccepted.Status.
+const (
+	ReplyStatusQueued          = "queued"
+	ReplyStatusAlreadyAnswered = "already_answered"
+)
 
 // CustomPart is the extension valve; Kind discriminates.
 type CustomPart struct {

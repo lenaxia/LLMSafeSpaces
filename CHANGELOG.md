@@ -29,6 +29,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A second answer to an answered question said "queued"** (tsk-valiant-papaya-rushes).
+  The owner answered a question that was already answered; the API returned
+  `202 {"status":"queued", "duplicate":true}` although nothing was queued, so
+  the UI gave no sign. Separately, a card whose ask was gone (a `404` from
+  reply or ✕) stayed on screen with no way out; the owner tapped it 9 times.
+  - A duplicate reply now returns `200 {"status":"already_answered"}`. It keeps
+    `clientMessageID`, the original `messageID` and `duplicate:true`, so a
+    client that only checks for a 2xx still works.
+  - The dismissed `409` gains `"code":"dismissed"`.
+  - The question and permission cards close with a notice on
+    `already_answered` ("Already answered — nothing new was sent."), on `404`
+    ("This question is no longer pending.") and on the dismissed `409`. A
+    retryable error (503, or the agentd-unreachable 409) keeps the card with
+    the error shown.
+  - OpenAPI, the four SDKs (TS, Python, Go, Java) and `docs/api/rest.md`
+    document the new status. The SDK reply methods return the body for
+    `already_answered` (Go and Java add status constants).
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

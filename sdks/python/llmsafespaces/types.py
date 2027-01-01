@@ -167,7 +167,9 @@ class InputRequest(TypedDict, total=False):
 class InboxLateAnswerAccepted(TypedDict, total=False):
     """The 202 body for a reply that landed as a late answer through the
     delivery outbox (#1313): the ask was no longer live, so the answer
-    rides a Q&A user message instead of the live ask."""
+    rides a Q&A user message instead of the live ask. The same shape is
+    the 200 body of a duplicate reply (status "already_answered",
+    duplicate True): the ask was already answered; nothing was queued."""
 
     status: str
     clientMessageID: str

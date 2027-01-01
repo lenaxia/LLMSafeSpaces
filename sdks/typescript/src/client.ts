@@ -715,12 +715,14 @@ class UsageAPI {
 
 /**
  * Live-vs-late classification for input replies: only the outbox's
- * accepted-entry body (status "queued") is a late answer. A live answer
- * is bodyless per the published contract — and if a server ever answers
- * 200 with a body anyway, it must still classify as live (r1 review).
+ * accepted-entry body (status "queued") is a late answer, and status
+ * "already_answered" is a duplicate reply that queued nothing. A live
+ * answer is bodyless per the published contract — and if a server ever
+ * answers 200 with any other body, it must still classify as live (r1
+ * review).
  */
 function lateAnswerOnly(late: InboxLateAnswerAccepted | undefined): InboxLateAnswerAccepted | undefined {
-  return late?.status === "queued" ? late : undefined;
+  return late?.status === "queued" || late?.status === "already_answered" ? late : undefined;
 }
 
 class InputRequestsAPI {
@@ -734,7 +736,9 @@ class InputRequestsAPI {
    * unanswered-question inbox record is pending (#1313), the server
    * accepts the answer as a late answer through the delivery outbox
    * (202) and the resolved value carries the outbox entry; a live
-   * answer (200) resolves to undefined.
+   * answer (200) resolves to undefined. A duplicate reply to an
+   * already-answered ask resolves to status "already_answered" (200,
+   * nothing queued).
    */
   replyQuestion(workspaceId: string, requestId: string, answers: string[][]) {
     return this.client.request<InboxLateAnswerAccepted | undefined>("POST", `/workspaces/${workspaceId}/question/${requestId}/reply`, { answers }).then(lateAnswerOnly);
@@ -750,7 +754,8 @@ class InputRequestsAPI {
    * Answers a live permission with the reply vocabulary
    * ("once" | "always" | "reject") and an optional message. A late
    * decision (ask no longer live, inbox record pending) resolves to the
-   * 202 outbox entry; a live answer (200) resolves to undefined.
+   * 202 outbox entry; a live answer (200) resolves to undefined; a
+   * duplicate resolves to status "already_answered".
    */
   replyPermission(workspaceId: string, requestId: string, reply: "once" | "always" | "reject", message?: string) {
     const body: Record<string, unknown> = { reply };

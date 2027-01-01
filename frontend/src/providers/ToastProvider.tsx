@@ -47,6 +47,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** useToast for components that may render outside the provider (tests, embeds). */
+export function useOptionalToast(): ToastContextValue | null {
+  return useContext(ToastContext);
+}
+
 export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (!ctx) throw new Error("useToast must be used within ToastProvider");

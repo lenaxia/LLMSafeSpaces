@@ -109,7 +109,7 @@ describe("inputRequests (contract InputRequest surface)", () => {
   it("replies to a question — late answer returns the 202 body", async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse(
-        { status: "queued", clientMessageID: "inbox-que_1-answer", messageID: "msg_out_1", duplicate: true },
+        { status: "queued", clientMessageID: "inbox-que_1-answer", messageID: "msg_out_1" },
         202,
       ),
     );
@@ -117,6 +117,19 @@ describe("inputRequests (contract InputRequest surface)", () => {
     const late = await client.inputRequests.replyQuestion("ws-1", "que_1", [["Go"]]);
     expect(late?.status).toBe("queued");
     expect(late?.clientMessageID).toBe("inbox-que_1-answer");
+    expect(late?.messageID).toBe("msg_out_1");
+  });
+
+  it("replies to a question — a duplicate returns the 200 already_answered body", async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse(
+        { status: "already_answered", clientMessageID: "inbox-que_1-answer", messageID: "msg_out_1", duplicate: true },
+        200,
+      ),
+    );
+
+    const late = await client.inputRequests.replyQuestion("ws-1", "que_1", [["Go"]]);
+    expect(late?.status).toBe("already_answered");
     expect(late?.messageID).toBe("msg_out_1");
     expect(late?.duplicate).toBe(true);
   });
