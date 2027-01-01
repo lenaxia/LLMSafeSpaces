@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Image builds: users see when builds are off, before filling in the form** (tsk-modest-raspberry-verifies). A user could fill in the whole image-build form and then get a 503 `image builds are not configured` with no reason; the cause was only in the admin health view (`probe.error`).
+  - `GET /api/v1/image-factory/catalog` now returns `buildsEnabled` and, when false, a user-safe `buildsDisabledReason`: `no image-build provider configured` or `the provider probe failed: <class>` (the provider error kind, e.g. `unauthorized`). It is never the raw probe error, so no ARNs, accounts or secrets.
+  - Creating an image config while builds are off answers 503 with the same `buildsDisabledReason` (error `image builds are unavailable: <reason>`) and never dispatches. This includes a failed provider probe.
+  - The settings form shows the reason above the fields and disables Save.
+  - Member surfaces read the cached probe outcome and never wait on the provider. An outcome older than 60 s starts a background re-probe, so a fixed provider re-enables builds within about a minute. A provider never probed (the legacy github-runner path) counts as enabled.
+  - OpenAPI: `ImageFactoryCatalog.buildsEnabled`/`buildsDisabledReason` and a new `ImageFactoryBuildsUnavailable` 503 body on the three create routes. Docs: `docs/operator/image-factory.md` § When builds are unavailable.
+
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the

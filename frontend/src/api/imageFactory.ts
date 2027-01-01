@@ -40,6 +40,11 @@ export interface Catalog {
   bases: Base[];
   extensions: Extension[];
   knownFailures: KnownFailure[];
+  // False when a create would be refused with 503 (no image-build provider
+  // configured, or its probe failed). Absent (an older API) = enabled.
+  buildsEnabled?: boolean;
+  // User-safe reason, present only when buildsEnabled is false.
+  buildsDisabledReason?: string;
 }
 
 export interface Config {

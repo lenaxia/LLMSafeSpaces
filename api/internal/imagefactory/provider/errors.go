@@ -71,6 +71,17 @@ func IsKind(err error) bool {
 	return false
 }
 
+// KindOf returns the taxonomy sentinel err matches (errors.Is), or nil
+// when it matches none.
+func KindOf(err error) error {
+	for _, k := range kinds {
+		if errors.Is(err, k) {
+			return k
+		}
+	}
+	return nil
+}
+
 // Error is the error type every provider returns. Its message must never
 // contain a credential (the conformance suite checks this).
 type Error struct {

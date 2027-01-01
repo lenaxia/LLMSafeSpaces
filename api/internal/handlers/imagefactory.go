@@ -59,6 +59,10 @@ type ImageFactoryHandler struct {
 	// provider runs the builds (image-factory design §3). nil = image
 	// builds are not configured: POST /configs returns 503.
 	provider provider.ImageFactoryProvider
+	// health is the provider's cached probe outcome; when set, a failed
+	// probe disables builds for members (catalog buildsEnabled, create
+	// 503). nil = only a missing provider disables builds.
+	health *ImageFactoryHealth
 
 	// S5: callback + failure handling.
 	buildStore  buildStore
@@ -76,6 +80,24 @@ func NewImageFactoryHandler(store imageFactoryStore, orgs orgResolver) *ImageFac
 // (provider.New; design §3.6). Without one, image builds are disabled.
 func (h *ImageFactoryHandler) SetProvider(p provider.ImageFactoryProvider) {
 	h.provider = p
+}
+
+// SetHealth wires the provider probe cache shared with the admin health
+// view, so members see builds disabled when the provider probe failed.
+func (h *ImageFactoryHandler) SetHealth(health *ImageFactoryHealth) {
+	h.health = health
+}
+
+// buildsStatus reports whether members can start builds and, when not,
+// the user-safe reason (catalog buildsDisabledReason, create 503).
+func (h *ImageFactoryHandler) buildsStatus() (enabled bool, reason string) {
+	if h.provider == nil {
+		return false, buildsReasonNoProvider
+	}
+	if h.health == nil {
+		return true, ""
+	}
+	return h.health.BuildsStatus()
 }
 
 // SetLogger installs a structured logger so the dispatch-failure path can
@@ -157,6 +179,12 @@ type CatalogResponse struct {
 	Bases         []imagefactory.Base         `json:"bases"`
 	Extensions    []imagefactory.Extension    `json:"extensions"`
 	KnownFailures []imagefactory.KnownFailure `json:"knownFailures"`
+	// BuildsEnabled is false when creating an image config would be
+	// refused with 503 (no provider configured, or its probe failed).
+	BuildsEnabled bool `json:"buildsEnabled"`
+	// BuildsDisabledReason is the user-safe why, set only when
+	// BuildsEnabled is false. Never a raw provider error.
+	BuildsDisabledReason string `json:"buildsDisabledReason,omitempty"`
 }
 
 // Catalog handles GET /v1/image-factory/catalog.
@@ -194,11 +222,14 @@ func (h *ImageFactoryHandler) Catalog(c *gin.Context) {
 		failures[i].FailureReason = ""
 	}
 
+	enabled, reason := h.buildsStatus()
 	c.JSON(http.StatusOK, CatalogResponse{
-		Architectures: pc.Architectures,
-		Bases:         bases,
-		Extensions:    exts,
-		KnownFailures: failures,
+		Architectures:        pc.Architectures,
+		Bases:                bases,
+		Extensions:           exts,
+		KnownFailures:        failures,
+		BuildsEnabled:        enabled,
+		BuildsDisabledReason: reason,
 	})
 }
 
