@@ -44,6 +44,7 @@ jsonpath "$" exists
 # Abort any in-flight message (bodyless 204; idempotent)
 POST {{base_url}}/workspaces/{{workspace_id}}/sessions/{{session_id}}/abort
 Authorization: Bearer {{token}}
+Prefer: code=204
 HTTP 204
 
 # Get the active session pointer
