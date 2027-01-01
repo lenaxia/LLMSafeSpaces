@@ -144,6 +144,7 @@ func (a *Authority) latchUserStop(sessionID string, ia *abiv1.InterruptAction) (
 	a.mu.Lock()
 	rec := a.sessions[sessionID]
 	inFlight := rec != nil && (rec.busy || len(rec.pending) > 0)
+	latched := false
 	switch {
 	case inFlight && rec.turnID == ia.GetIfTurnSeq():
 		a.mu.Unlock()
@@ -157,12 +158,13 @@ func (a *Authority) latchUserStop(sessionID string, ia *abiv1.InterruptAction) (
 		st := a.stopIntentLocked(sessionID)
 		st.latchedAt = stopIntentClock()
 		a.mu.Unlock()
+		latched = true
 		a.logger.Info("sessionstate: user stop latched — a turn is being admitted; it is aborted as soon as it starts, and auto-resume stays off",
 			zap.String("session", sessionID), zap.Duration("window", StopIntentLatchWindow))
 	}
 	return &abiv1.ActionResult{
 		SessionId: sessionID,
-		Result:    &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}},
+		Result:    &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{Latched: latched}},
 	}, nil
 }
 
