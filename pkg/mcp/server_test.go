@@ -333,8 +333,8 @@ func (m *MockAPIClient) BoardPauseStory(ctx context.Context, taskID, requestID s
 	return json.RawMessage(args.String(0)), args.Error(1)
 }
 
-func (m *MockAPIClient) BoardResumeStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error) {
-	args := m.Called(ctx, taskID, requestID)
+func (m *MockAPIClient) BoardResumeStory(ctx context.Context, taskID, requestID string, rerun bool) (json.RawMessage, error) {
+	args := m.Called(ctx, taskID, requestID, rerun)
 	return json.RawMessage(args.String(0)), args.Error(1)
 }
 

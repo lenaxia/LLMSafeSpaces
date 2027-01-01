@@ -64,3 +64,4 @@ NEG_DesignateBoardSession     WorkspaceOrchestrator  PtrEligible
 NEG_FreshDeletesFirst         WorkspaceOrchestrator  OrchestratorPresent
 NEG_NoProvisionRetry          WorkspaceOrchestrator  EventuallyLive
 NEG_ReapAfterHeartbeat        StaleLeaseReap   NoReapOfFreshHeartbeat
+NEG_ResumeNoMergedCheck       ResumeDispatch   HoldSound

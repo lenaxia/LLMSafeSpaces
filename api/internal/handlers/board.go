@@ -101,7 +101,7 @@ type boardManager interface {
 	DeposeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, ptr board.SalvagePointer, requestID string) (*board.Task, error)
 	DeleteTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, reconnect bool, requestID string) (*board.DeleteResult, error)
 	PauseTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string) (*board.Task, error)
-	ResumeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string) (*board.Task, error)
+	ResumeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string, opts board.ResumeOptions) (*board.Task, error)
 	AddDependency(ctx context.Context, actor board.Actor, taskID, shortIDOrID, dependsOnID, requestID string) error
 	RemoveDependency(ctx context.Context, actor board.Actor, taskID, shortIDOrID, dependsOnID, requestID string) error
 
@@ -860,10 +860,31 @@ func (h *BoardHandler) PauseTask(c *gin.Context) {
 	c.JSON(http.StatusOK, t)
 }
 
+// boardResumeRequest is the resume body: the lifecycle requestId plus
+// the explicit re-run lever (a merged recorded PR holds the story
+// paused unless rerun is true — resume_merged.go).
+type boardResumeRequest struct {
+	RequestID string `json:"requestId"`
+	Rerun     bool   `json:"rerun"`
+}
+
+func bindBoardResumeBody(c *gin.Context) boardResumeRequest {
+	var req boardResumeRequest
+	if c.Request.Body == nil {
+		return req
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		return boardResumeRequest{} // absent/empty body: every field optional
+	}
+	return req
+}
+
 // ResumeTask clears the pause and delivers the resume directive; a
-// lapsed lease re-enters the FIFO pool.
+// lapsed lease re-enters the FIFO pool. A merged recorded PR refuses
+// 409 already_merged (the story stays paused) unless rerun is set.
 func (h *BoardHandler) ResumeTask(c *gin.Context) {
-	t, err := h.board.ResumeTask(c.Request.Context(), h.boardActor(c), "", c.Param("id"), bindBoardLifecycleBody(c))
+	req := bindBoardResumeBody(c)
+	t, err := h.board.ResumeTask(c.Request.Context(), h.boardActor(c), "", c.Param("id"), req.RequestID, board.ResumeOptions{Rerun: req.Rerun})
 	if err != nil {
 		renderBoardError(c, err)
 		return

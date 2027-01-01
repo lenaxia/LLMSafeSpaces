@@ -32,6 +32,30 @@ BOARD PAUSE DIRECTIVE: your task tsk-… has been PAUSED by the owner. …
 1. Continue where you stopped.
 2. If your claim lapsed while paused (long pauses outlive the lease), your next write returns `409 claim_token`: re-read the task with `board_read`; the engine may already have spawned a fresh worker — in that case stop.
 
+### Resuming a story whose PR already merged (the merged-PR hold)
+
+Resuming a story that would go back to the claim pool (it is in backlog, or its lease lapsed while it was paused) first checks the PR the board has on record for it. The board looks in three places, in this order:
+
+1. the story's `pr:N` tag;
+2. the PR in its salvage pointer (`123`, `#123`, or a `…/pull/123` URL);
+3. the `pr_merged(N)` / `ci_green(N)` condition of its latest event-wait.
+
+If that PR is merged, the resume refuses with `409 already_merged` and the story **stays paused**, so no fresh worker redoes work that already landed (thread 149: story 28 got a worker after its PR had merged). The refusal says which PR and which record matched, and a `resume_held_merged` board event records it. Then do one of:
+
+- close the story as done; or
+- resume with the explicit re-run flag (`rerun: true` on `board_resume_story` or in the REST body `POST /me/tasks/{id}/resume`) to dispatch a fresh worker anyway. The `resume_task` event records `rerun: true`.
+
+What the hold does **not** do (today's behaviour is kept in each case, and the board never guesses):
+
+- **No PR record:** the story resumes as before.
+- **No PR host:** if the board has no PR host installed (`WithPRDriftSource` unset, the same source RC2 drift uses), it cannot tell whether a PR merged, so the story resumes as before.
+- **Host error:** if the host cannot answer for a PR, the failure is logged and the resume goes ahead.
+- **Live claim:** a story whose claim is still live keeps its own session, so the hold does not apply.
+- **Late merge:** the check runs at resume time. A PR that merges after the resume is not caught.
+- **Scope:** only task-level resume is checked. Epic and project resume do not run the check.
+
+The formal model is `spec/tla/ResumeDispatch.tla`.
+
 **DEPOSED (`BOARD DEPOSED DIRECTIVE`)** — not a pause lever, but the same transport: your lapsed claim was deposed and a salvage pointer recorded for the next claimant. **Stop working**; your token is revoked; do not re-claim the task yourself.
 
 ## Attribution (diagnosing an injection)

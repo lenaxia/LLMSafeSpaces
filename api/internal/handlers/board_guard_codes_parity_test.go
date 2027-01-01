@@ -50,9 +50,10 @@ var guardConstValues = map[string]string{
 	"GuardGraphLimit":       board.GuardGraphLimit,
 	"GuardBackpressure":     board.GuardBackpressure,
 	"GuardInput":            board.GuardInput,
-	"GuardClaimLive":        board.GuardClaimLive,    // S5: a live healthy claim refuses deposition
-	"GuardTextRejected":     board.GuardTextRejected, // #1837 P1b corruption class
-	"GuardWaitDeclared":     board.GuardWaitDeclared, // claim-wait lifecycle: ONE active event-wait per story
+	"GuardClaimLive":        board.GuardClaimLive,     // S5: a live healthy claim refuses deposition
+	"GuardTextRejected":     board.GuardTextRejected,  // #1837 P1b corruption class
+	"GuardWaitDeclared":     board.GuardWaitDeclared,  // claim-wait lifecycle: ONE active event-wait per story
+	"GuardAlreadyMerged":    board.GuardAlreadyMerged, // resume-time merged-PR hold (resume_merged.go)
 	// Design 0076 §4: the subscription registry's admission guards —
 	// the surfaced arms render them through the same
 	// renderBoardError path (REST + the seam twins), so the frontend

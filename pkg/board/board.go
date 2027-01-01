@@ -815,6 +815,10 @@ const (
 	// Claim-wait lifecycle (typed waits): the story already carries an
 	// active event-wait — ONE per story (migration 000060 / board_wait).
 	GuardWaitDeclared = "wait_already_declared"
+	// Resume-time merged-PR hold (resume_merged.go): the story's
+	// recorded PR is merged — the resume refuses, the story stays
+	// paused (ResumeOptions.Rerun overrides).
+	GuardAlreadyMerged = "already_merged"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )

@@ -130,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not count toward the trigger's auto-disable. A reconciler also claims
   only as many queued runs as it can start immediately, so a claimed run
   never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. The story stays paused, the refusal names the PR and which record matched, and a `resume_held_merged` event records it. Close the story as done, or re-run it on purpose.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has no PR record, when no PR host is installed (`WithPRDriftSource`, the RC2 drift source), or when the host cannot answer. A live held claim, epic resume and project resume are unchanged.
+  - New TLA model `spec/tla/ResumeDispatch.tla` (`MC_ResumeDispatch`, 2,704 states). Its counterexample regression `NEG_ResumeNoMergedCheck` reproduces story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`: a merged PR holds the story, `rerun` dispatches it, no record resumes as today, open or unknown PRs resume, and salvage and wait records are both found. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
+
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the

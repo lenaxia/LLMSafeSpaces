@@ -30,8 +30,9 @@ import (
 type fakeBoardManager struct {
 	calls map[string]int
 
-	lastActor     board.Actor
-	lastRequestID string
+	lastActor      board.Actor
+	lastRequestID  string
+	lastResumeOpts board.ResumeOptions
 
 	lastProjectID      string
 	lastAdoptProjectID string
@@ -426,9 +427,10 @@ func (f *fakeBoardManager) PauseTask(_ context.Context, actor board.Actor, _, _,
 	return &board.Task{ID: "t1", ShortID: "tsk-cccc3333", Stage: board.StageBacklog, Paused: true, Tags: []string{}}, nil
 }
 
-func (f *fakeBoardManager) ResumeTask(_ context.Context, actor board.Actor, _, _, requestID string) (*board.Task, error) {
+func (f *fakeBoardManager) ResumeTask(_ context.Context, actor board.Actor, _, _, requestID string, opts board.ResumeOptions) (*board.Task, error) {
 	f.call("resume_task")
 	f.lastActor, f.lastRequestID = actor, requestID
+	f.lastResumeOpts = opts
 	if err := f.errFor["resume_task"]; err != nil {
 		return nil, err
 	}

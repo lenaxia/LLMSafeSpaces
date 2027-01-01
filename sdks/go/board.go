@@ -498,10 +498,25 @@ func (s *BoardService) PauseTask(ctx context.Context, id string) (*BoardTask, er
 	return &t, nil
 }
 
-// ResumeTask clears the pause and delivers the RESUME directive.
+// ResumeTask clears the pause and delivers the RESUME directive. A story
+// whose recorded PR is already merged refuses 409 already_merged and
+// stays paused; ResumeTaskRerun is the explicit re-run.
 func (s *BoardService) ResumeTask(ctx context.Context, id string) (*BoardTask, error) {
+	return s.resumeTask(ctx, id, false)
+}
+
+// ResumeTaskRerun resumes with the explicit re-run lever: the story is
+// dispatched even when its recorded PR is already merged.
+func (s *BoardService) ResumeTaskRerun(ctx context.Context, id string) (*BoardTask, error) {
+	return s.resumeTask(ctx, id, true)
+}
+
+func (s *BoardService) resumeTask(ctx context.Context, id string, rerun bool) (*BoardTask, error) {
+	body := struct {
+		Rerun bool `json:"rerun,omitempty"`
+	}{Rerun: rerun}
 	var t BoardTask
-	if err := s.c.do(ctx, http.MethodPost, fmt.Sprintf("/me/tasks/%s/resume", id), struct{}{}, &t); err != nil {
+	if err := s.c.do(ctx, http.MethodPost, fmt.Sprintf("/me/tasks/%s/resume", id), body, &t); err != nil {
 		return nil, err
 	}
 	return &t, nil
