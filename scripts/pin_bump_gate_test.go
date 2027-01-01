@@ -205,10 +205,11 @@ func TestPinBumpGate_Wiring(t *testing.T) {
 		job = job[:j[0]+1]
 	}
 	for _, want := range []string{
-		"needs: [changes, lint, test, origin-plugin-pin]",
+		"needs: [changes, lint, test, test-full, origin-plugin-pin]",
 		"if: always()",
 		"ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}",
-		"TEST_RESULT: ${{ needs.test.result }}",
+		// On a PR the race suite is the one Go suite (docs/ci/workflow-costs.md).
+		"TEST_RESULT: ${{ github.event_name == 'pull_request' && needs.test-full.result || needs.test.result }}",
 		"LINT_RESULT: ${{ needs.lint.result }}",
 		"bash scripts/pin-bump-gate.sh origin/main HEAD",
 		"fetch-depth: 0",

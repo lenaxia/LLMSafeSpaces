@@ -1,5 +1,14 @@
 # Required checks and the merge queue
 
+> **Status (2026-12-31): no merge queue.** `lenaxia/LLMSafeSpaces` is owned
+> by a personal account, and GitHub offers merge queues only on
+> organization-owned repositories. The `merge_group` triggers below are
+> inert: nothing depends on them, and if a queue ever exists they run the
+> full, unfiltered set. The `Required: <workflow>` aggregators are what
+> matters today. Each is the one check per workflow that reports on every
+> PR, including PRs whose path filters skip every heavy job
+> ([workflow-costs.md](workflow-costs.md)).
+
 `main` merges through a GitHub merge queue (squash). The queue builds a
 temporary `gh-readonly-queue/main/pr-<n>-<sha>` commit (main + the PRs ahead
 in the queue + this PR), fires the `merge_group` event (type
@@ -23,7 +32,9 @@ checks the following:
 - the workflow file exists and its `name:` matches;
 - it triggers on `merge_group` with `types: [checks_requested]` and has no
   workflow-level `paths` / `paths-ignore` filter on `pull_request` (a
-  required check has to report on every PR and every merge group);
+  required check has to report on every PR and every merge group; heavy
+  jobs are path-filtered at job level instead, see
+  [workflow-costs.md](workflow-costs.md));
 - the required check is the `name:` of a `required` job with
   `if: always()` that runs `hack/ci-required-gate.sh`;
 - that job `needs` every other job in the workflow except the advisory
@@ -83,10 +94,11 @@ gh api -X POST repos/lenaxia/LLMSafeSpaces/rulesets --input docs/ci/merge-queue-
   export and manifest merge is gated on
   `github.event_name != 'pull_request' && github.event_name != 'merge_group'`.
   `gitleaks-history` (push/schedule only) is gated the same way.
-- **Fast paths apply as on a PR.** The `changes` jobs diff
-  `origin/main...HEAD`. On a merge group that diff covers this PR plus the
-  PRs ahead of it in the queue, so it's never narrower than the PR's own
-  diff.
+- **The full set runs.** Path filters (`hack/ci-filters.sh`,
+  [workflow-costs.md](workflow-costs.md)) apply to `pull_request` events
+  only. On a merge group, as on a push to main, every filter is true:
+  both Go suites, every lane, and multi-arch image builds (which still
+  don't publish).
 - **PR-only work stays off it.** `coverage-delta` (the PR comment) keeps
   `if: github.event_name == 'pull_request'`. Nothing in a `merge_group`
   workflow reads `github.event.pull_request.*` (the payload has
@@ -107,14 +119,14 @@ green and the PR is approved, so they keep gating at PR time.
 |---|---|
 | PR Review | The AI review runs once per PR head. Its verdict is the approving review that the ruleset's pull-request rule requires. Re-reviewing a queue commit makes no sense. |
 | Posture Gate (kind) | Path-filtered kind lane (`helm/**`, `controller/**`, `api/**`). Its trigger shape is pinned by `local/posture_gate_workflow_test.go`. Candidate follow-up: convert it to a job-level path gate like the TLA lane and add it here. |
-| Envtest, Migration safety, Workspace lifecycle integration, pi e2e | Path-filtered lanes with pinned `paths:` triggers. Same follow-up: a job-level `changes` gate (`hack/ci-paths-changed.sh`) plus a `required` aggregator. |
+| Envtest, Migration safety, Workspace lifecycle integration, pi e2e | Path-filtered lanes with pinned `paths:` triggers. Same follow-up: a job-level `changes` gate (a filter in `.github/ci-filters.txt`) plus a `required` aggregator. |
 | Mutation testing (`threshold ratchet`) | Runs only on PRs that edit the thresholds. It compares against `origin/main` and has nothing to add on a queue commit. |
 | `/shared` parked-PVC spike | A spike lane, not a gate. |
 
 To add a workflow to the required set:
 
 1. Drop its workflow-level `paths` filter in favour of a `changes` job
-   (see `tla-model-checking.yml`).
+   and a filter in `.github/ci-filters.txt` (see `tla-model-checking.yml`).
 2. Add `merge_group: {types: [checks_requested]}`.
 3. Add a `required` aggregator.
 4. Add a row to the table above.

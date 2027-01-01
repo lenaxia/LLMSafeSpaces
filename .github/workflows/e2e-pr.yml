@@ -3,8 +3,8 @@ name: E2E (PR)
 on:
   pull_request:
     branches: [main]
-  # Merge queue (docs/ci/required-checks.md): the changes gate applies to
-  # a merge group as to a PR (origin/main...HEAD is the group's diff).
+  # Merge queue (docs/ci/required-checks.md): a merge group runs the full
+  # set; the changes gate filters pull_request events only.
   merge_group:
     types: [checks_requested]
 
@@ -30,16 +30,18 @@ jobs:
           fetch-depth: 0
 
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          files=$(git diff --name-only origin/main...HEAD)
-          if [ -z "$files" ]; then
-            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$files" | grep -qE '^frontend/|^\.github/workflows/e2e-pr\.yml$'; then
-            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            changed=$(bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" | sed -n 's/^frontend=//p')
           else
-            echo "frontend_changed=false" >> "$GITHUB_OUTPUT"
+            changed=true
           fi
+          echo "frontend_changed=${changed}" >> "$GITHUB_OUTPUT"
+          echo "frontend_changed=${changed}"
 
   e2e-frontend:
     name: Frontend E2E (Playwright, mocked)

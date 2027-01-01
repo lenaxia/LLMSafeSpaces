@@ -1,0 +1,149 @@
+# .github/ci-filters.txt: the path filters of the PR workflows.
+#
+# One `<filter> <pattern>` per line, read by hack/ci-filters.sh (the
+# `changes` job of each workflow). For each changed file the LAST matching
+# pattern of a filter decides; `!` excludes. A filter is true when any
+# changed file matches it. Non-PR events (push to main, merge_group,
+# schedule, dispatch) set every filter to true, so they run the full set.
+#
+# docs/ci/workflow-costs.md carries the same list (between its
+# ci-filters:begin/end markers) with the reason for each pattern;
+# tests/ghaworkflows/ci_filters_test.go fails when the two differ, when a
+# workflow gates on a filter that is not defined here, or when a filter is
+# defined but unused.
+#
+# Every filter includes the filter machinery itself, so a change to it
+# runs everything it gates.
+
+# code: everything outside the docs fast lane. Gates the Go suites (race +
+# coverage, board PG suite, origin-plugin real-binary legs), the image
+# build metadata, and so every build. A PR that touches only docs,
+# design notes, worklogs, reports or top-level *.md runs Lint (repolint
+# checks worklog numbering and the doc ledgers) plus the aggregators.
+# Re-included: the docs that Go tests read, so editing one still runs the
+# test that pins it.
+code **
+code !docs/**
+code !design/**
+code !worklogs/**
+code !reports/**
+code !*.md
+code docs/ci/**
+code docs/automation/**
+code docs/api/mcp.md
+code docs/harness-behavior-*
+code CHANGELOG.md
+
+# images: the inputs of the Go-built images (api, controller, relay
+# router/proxy, runtime base, agentd, opencode, pi). The Dockerfiles COPY
+# only these trees. Test files and testdata never reach an image, so a
+# tests-only PR runs the Go suites but builds nothing.
+images api/**
+images cmd/**
+images controller/**
+images pkg/**
+images mocks/**
+images runtimes/**
+images go.mod
+images go.sum
+images **/Dockerfile*
+images **/.dockerignore
+images !**/*_test.go
+images !**/testdata/**
+images .github/workflows/ci.yml
+images .github/ci-filters.txt
+images hack/ci-filters.sh
+
+# arm64: what can break the arm64 leg when amd64 builds fine. On a PR the
+# image builds run linux/amd64 only unless this filter hits; main and
+# tags always build both and merge the manifests. ci.yml itself is left
+# out on purpose: about one PR in eight edits it (mostly test lists), and
+# a break in the arm64 leg's steps shows on the next main push.
+arm64 **/Dockerfile*
+arm64 **/.dockerignore
+arm64 runtimes/**
+arm64 **/*_arm64.go
+arm64 **/*_arm64.s
+arm64 go.mod
+arm64 go.sum
+arm64 .github/ci-filters.txt
+arm64 hack/ci-filters.sh
+
+# frontend: the frontend image's build context plus its unit/typecheck/
+# Playwright jobs (ci.yml frontend-test, build-frontend; e2e-pr.yml).
+frontend frontend/**
+frontend .github/workflows/ci.yml
+frontend .github/workflows/e2e-pr.yml
+frontend .github/ci-filters.txt
+frontend hack/ci-filters.sh
+
+# abi: the harness ABI schema job (buf lint/breaking, Go + TS stub
+# freshness, pkg/abi contract tests).
+abi abi/**
+abi pkg/abi/**
+abi pkg/session/**
+abi cmd/sessiongen/**
+abi frontend/src/abi/**
+abi frontend/package.json
+abi frontend/package-lock.json
+abi buf.yaml
+abi buf.gen.yaml
+abi Makefile
+abi go.mod
+abi go.sum
+abi .github/workflows/ci.yml
+abi .github/ci-filters.txt
+abi hack/ci-filters.sh
+
+# sdk: SDK contract tests (four SDKs + Hurl against the OpenAPI mock) and
+# the live-API canaries (the API server built from api/ and pkg/, seeded
+# over its migrations, exercised through the SDKs and cmd/mcp).
+sdk sdks/**
+sdk api/**
+sdk pkg/**
+sdk cmd/mcp/**
+sdk go.mod
+sdk go.sum
+sdk !**/*_test.go
+sdk !**/testdata/**
+sdk sdks/**/*_test.go
+sdk .github/workflows/ci.yml
+sdk .github/ci-filters.txt
+sdk hack/ci-filters.sh
+
+# tla: the TLC lane. The README is prose (its TestTrace_ table is pinned by
+# a Go test, which `code` runs).
+tla spec/tla/**
+tla !spec/tla/README.md
+tla .github/workflows/tla-model-checking.yml
+tla .github/ci-filters.txt
+tla hack/ci-filters.sh
+
+# trivy: dependency manifests, Dockerfiles and deploy manifests (the
+# inputs of `trivy fs` and `trivy config`). The scheduled daily run and
+# every push to main scan the whole tree, which catches new advisories
+# against unchanged files.
+trivy **/go.mod
+trivy **/go.sum
+trivy **/package.json
+trivy **/package-lock.json
+trivy **/requirements*.txt
+trivy **/pyproject.toml
+trivy **/pom.xml
+trivy **/Dockerfile*
+trivy helm/**
+trivy deploy/**
+trivy values-cluster.yaml
+trivy .trivyignore
+trivy .github/workflows/security-scan.yml
+trivy .github/ci-filters.txt
+trivy hack/ci-filters.sh
+
+# gosrc: govulncheck's inputs (reachability follows the Go code; the
+# vulnerability database moving is caught by the daily run).
+gosrc **/*.go
+gosrc **/go.mod
+gosrc **/go.sum
+gosrc .github/workflows/security-scan.yml
+gosrc .github/ci-filters.txt
+gosrc hack/ci-filters.sh

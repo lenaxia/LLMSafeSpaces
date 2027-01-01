@@ -8,10 +8,11 @@ name: Security scan
 #   - trivy config  : K8s misconfig, Dockerfile misconfig
 #
 # Triggers:
-#   - PR: blocks merge on CRITICAL/HIGH findings
-#   - merge_group: the same PR-time scans on the merge-queue commit
-#     (docs/ci/required-checks.md); full-history gitleaks stays off it
-#   - push to main: same as PR (catches force-pushes that bypass PR)
+#   - PR: blocks merge on CRITICAL/HIGH findings; Trivy and govulncheck
+#     are path-filtered (see the gitleaks job)
+#   - merge_group: every PR-time scan, unfiltered, on the merge-queue
+#     commit (docs/ci/required-checks.md); full-history gitleaks stays off it
+#   - push to main: every scan, unfiltered (catches force-pushes that bypass PR)
 #   - schedule: daily 06:00 UTC catches new CVEs against unchanged code
 #   - workflow_dispatch: manual rerun
 #
@@ -46,14 +47,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Also the path-filter job of this workflow (docs/ci/workflow-costs.md):
+  # gitleaks runs on every event anyway, so it computes the filters
+  # instead of paying for a separate `changes` job. On a PR, Trivy runs
+  # only when a dependency manifest, Dockerfile or deploy manifest changed
+  # (the `trivy` filter) and govulncheck only when Go code or go.mod/go.sum
+  # changed (`gosrc`). Every other event scans everything: push to main,
+  # merge groups, and the daily schedule (the nightly full scan, which
+  # catches new advisories against unchanged files).
   gitleaks:
     name: Gitleaks (secrets)
     runs-on: ubuntu-latest
+    outputs:
+      trivy: ${{ steps.filters.outputs.trivy }}
+      gosrc: ${{ steps.filters.outputs.gosrc }}
     steps:
-      # Shallow checkout is sufficient: the scan below runs with
-      # --no-git (working tree only). The previous fetch-depth: 0 was
-      # vestigial — full history was fetched and then never walked.
+      # Full history for the filters' origin/main...HEAD merge-base; the
+      # scan itself runs with --no-git (working tree only).
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - id: filters
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" > "$RUNNER_TEMP/filters"
+          else
+            bash hack/ci-filters.sh --all > "$RUNNER_TEMP/filters"
+          fi
+          cat "$RUNNER_TEMP/filters"
+          cat "$RUNNER_TEMP/filters" >> "$GITHUB_OUTPUT"
 
       - name: Install gitleaks
         run: |
@@ -101,6 +128,8 @@ jobs:
 
   govulncheck:
     name: govulncheck (Go vulns)
+    needs: [gitleaks]
+    if: needs.gitleaks.outputs.gosrc != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -127,6 +156,8 @@ jobs:
 
   trivy:
     name: Trivy (multi-language + config)
+    needs: [gitleaks]
+    if: needs.gitleaks.outputs.trivy != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

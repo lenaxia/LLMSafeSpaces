@@ -195,7 +195,9 @@ func gateStepByPrefix(t *testing.T, steps []gateStep, prefix string) gateStep {
 // Pin (a): the trigger surface — workflow_dispatch plus the §11
 // ruling-3 breadth: pull_request paths EXACTLY helm/**, controller/**,
 // api/**. A dropped path silently stops gating that surface; an added
-// path gates surface the owner did not confirm.
+// path gates surface the owner did not confirm. The only exclusions are
+// the tests-only fast lane's (Go tests, testdata, prose: none of them
+// reach the images or the chart the gate installs).
 func TestPostureGate_Triggers(t *testing.T) {
 	raw := []byte(mustRead(t, postureGateWorkflow))
 	var top map[string]json.RawMessage
@@ -242,8 +244,17 @@ func TestPostureGate_Triggers(t *testing.T) {
 		Paths []string `json:"paths"`
 	}
 	require.NoError(t, json.Unmarshal(onMap["pull_request"], &prPaths))
-	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**", ".github/workflows/posture-gate.yml"}, prPaths.Paths,
-		"pull_request paths must be exactly the ruling-3 breadth + the gate's own self-test (a gate change must run the gate — the #2348 Assert 6 discipline)")
+	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**", ".github/workflows/posture-gate.yml", "!**/*_test.go", "!**/testdata/**", "!**/*.md"}, prPaths.Paths,
+		"pull_request paths must be exactly the ruling-3 breadth + the gate's own self-test (a gate change must run the gate — the #2348 Assert 6 discipline) + the tests-only exclusions (docs/ci/workflow-costs.md)")
+	// GitHub applies paths in order and the last match wins: an exclusion
+	// listed before an include would be overridden by it.
+	for i, p := range prPaths.Paths {
+		if !strings.HasPrefix(p, "!") {
+			for _, q := range prPaths.Paths[:i] {
+				require.False(t, strings.HasPrefix(q, "!"), "the ! exclusions must come after every include (%q follows %q)", p, q)
+			}
+		}
+	}
 }
 
 // assertionSpec is one of the four §5 assertions: the parsed-name

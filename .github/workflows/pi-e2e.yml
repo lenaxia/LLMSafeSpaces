@@ -51,6 +51,12 @@ on:
       - 'local/postgres-redis.yaml'
       - '.github/workflows/pi-e2e.yml'
       - '.github/workflows/e2e-nightly.yml'
+      # Tests-only fast lane (docs/ci/workflow-costs.md): the lane runs
+      # local/pi-restart-e2e.sh against built images; Go tests and
+      # testdata never reach them (*.md stays in: runtimes/pi prompts
+      # ship in the image). Negations stay last.
+      - '!**/*_test.go'
+      - '!**/testdata/**'
 
 # Per-PR: a new push cancels that PR's previous run. Distinct from the
 # nightly's global group.

@@ -157,7 +157,7 @@ func TestRequiredChecks_EveryRequiredWorkflowRunsOnMergeGroup(t *testing.T) {
 				}
 				for _, k := range []string{"paths", "paths-ignore"} {
 					if _, has := prSpec[k]; has {
-						t.Fatalf("%s: pull_request.%s hides the required check from untouched PRs (and merge_group has no paths support); gate at job level with hack/ci-paths-changed.sh", row.file, k)
+						t.Fatalf("%s: pull_request.%s hides the required check from untouched PRs (and merge_group has no paths support); gate at job level with a filter in .github/ci-filters.txt (hack/ci-filters.sh)", row.file, k)
 					}
 				}
 			}
@@ -352,32 +352,6 @@ func runHack(t *testing.T, stdin string, env []string, script string, args ...st
 		t.Fatalf("%s: %v", script, err)
 	}
 	return strings.TrimSpace(string(out)), code
-}
-
-func TestCIPathsChanged_GlobSemantics(t *testing.T) {
-	cases := []struct {
-		name     string
-		files    []string
-		patterns []string
-		want     string
-	}{
-		{"double star crosses dirs", []string{"spec/tla/sub/MC_X.cfg"}, []string{"spec/tla/**"}, "true"},
-		{"exact file", []string{".github/workflows/tla-model-checking.yml"}, []string{"spec/tla/**", ".github/workflows/tla-model-checking.yml"}, "true"},
-		{"dot is literal", []string{".github/workflows/tla-model-checkingXyml"}, []string{".github/workflows/tla-model-checking.yml"}, "false"},
-		{"single star stays in segment", []string{"cmd/workspace-agentd/sub/pi_x.go"}, []string{"cmd/workspace-agentd/pi_*"}, "false"},
-		{"single star matches in segment", []string{"cmd/workspace-agentd/pi_x.go"}, []string{"cmd/workspace-agentd/pi_*"}, "true"},
-		{"untouched", []string{"docs/README.md", "api/main.go"}, []string{"spec/tla/**"}, "false"},
-		{"one hit in a mixed list", []string{"docs/README.md", "spec/tla/A.tla"}, []string{"spec/tla/**"}, "true"},
-		{"empty diff fails safe", nil, []string{"spec/tla/**"}, "true"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, code := runHack(t, strings.Join(tc.files, "\n"), nil, "hack/ci-paths-changed.sh", tc.patterns...)
-			if code != 0 || got != tc.want {
-				t.Fatalf("files %q patterns %q: got %q (exit %d), want %q", tc.files, tc.patterns, got, code, tc.want)
-			}
-		})
-	}
 }
 
 // ghCanceledResult is GitHub's literal job result for a canceled job. It is

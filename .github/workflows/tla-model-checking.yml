@@ -23,9 +23,10 @@ name: TLA model checking
 # loudly instead of completing a silently-pruned (incomplete) exploration.
 #
 # Triggers:
-#   - pull_request / merge_group — every one; the `changes` job runs the
-#     models only when the diff touches spec/tla/** (or this workflow
-#     file), otherwise the lane reports "skipped". A workflow-level paths
+#   - pull_request — every one; the `changes` job runs the models only
+#     when the diff touches spec/tla/** other than the README (or this
+#     workflow, or the filter machinery), otherwise the lane reports
+#     "skipped". merge_group always runs them. A workflow-level paths
 #     filter cannot back a required check: an untouched PR would never get
 #     the check, and merge_group has no paths support, so the queue would
 #     wait forever (docs/ci/required-checks.md).
@@ -54,9 +55,11 @@ permissions:
   contents: read
 
 jobs:
-  # The path gate (hack/ci-paths-changed.sh). push/schedule/dispatch
-  # bypass it in the tlc `if:`; the lane skips only on an explicit
-  # "false", and a detection failure fails this job (visible, retryable).
+  # The path gate: the `tla` filter of .github/ci-filters.txt
+  # (hack/ci-filters.sh, docs/ci/workflow-costs.md). Only pull_request
+  # events are filtered; merge_group, schedule and dispatch run the
+  # models. The lane skips only on an explicit "false", and a detection
+  # failure fails this job (visible, retryable).
   changes:
     name: Detect TLA spec changes
     runs-on: ubuntu-latest
@@ -67,11 +70,16 @@ jobs:
         with:
           fetch-depth: 0
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          run=$(git diff --name-only origin/main...HEAD | bash hack/ci-paths-changed.sh \
-            'spec/tla/**' \
-            '.github/workflows/tla-model-checking.yml')
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            run=$(bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" | sed -n 's/^tla=//p')
+          else
+            run=true
+          fi
           echo "run=${run}" >> "$GITHUB_OUTPUT"
           echo "run=${run}"
 
@@ -79,7 +87,7 @@ jobs:
     name: TLC — all MC_*.cfg models
     runs-on: ubuntu-latest
     needs: [changes]
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.run != 'false'
+    if: needs.changes.outputs.run != 'false'
     # The job budget covers the largest per-config TLC budget
     # (spec/tla/timeouts.tsv: MC_SprintBoard 1800 s) plus the rest of the lane
     # (~7 min on the 4-core runner), with headroom. Raising a timeouts.tsv

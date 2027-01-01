@@ -58,20 +58,35 @@ env:
   PI_IMAGE: lenaxia/llmsafespaces/pi
 
 jobs:
-  # Docs-only fast path: a change confined to *.md / docs/ / design/ /
-  # worklogs/ cannot affect code, builds, or migrations, so the heavy
-  # jobs below gate on its output. Skipped jobs still report their
-  # (stable) names as "skipped" on the PR — unlike workflow-level path
-  # filters, which leave any future required-check config hanging as
-  # "expected". Detection failure (missing merge-base, etc.) resolves
-  # to docs_only=false → full suite: the fast path must fail safe.
-  # push/dispatch events bypass the gate and always run everything
-  # (main is the safety net that catches any misdetection).
+  # Path filters (docs/ci/workflow-costs.md): every heavy job below gates
+  # on one output of this job, computed by hack/ci-filters.sh from
+  # .github/ci-filters.txt. A gated job that its filter rules out reports
+  # "skipped", and "Required: CI" counts skipped as passing, so the check
+  # reports on every PR. Only pull_request events are filtered: push,
+  # merge_group and dispatch runs set every filter to true and run the
+  # full set (main is the safety net for any misdetection). An empty or
+  # unresolvable diff also runs everything; a detection failure fails
+  # this job, visibly.
+  #
+  # Outputs beyond the filters:
+  #   coverage_suite  "true" off PRs: the -short coverage suite (`test`)
+  #                   runs on main, merge groups and dispatches; on a PR
+  #                   the race suite (`test-full`) emits the coverage
+  #                   profile instead (one Go suite per PR).
+  #   build_matrix    the image-build platforms: linux/amd64 on a PR
+  #                   (plus linux/arm64 when the arm64 filter hits);
+  #                   both everywhere else.
   changes:
-    name: Detect docs-only change
+    name: Detect changed inputs
     runs-on: ubuntu-latest
     outputs:
-      docs_only: ${{ steps.detect.outputs.docs_only }}
+      code: ${{ steps.detect.outputs.code }}
+      images: ${{ steps.detect.outputs.images }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      abi: ${{ steps.detect.outputs.abi }}
+      sdk: ${{ steps.detect.outputs.sdk }}
+      coverage_suite: ${{ steps.detect.outputs.coverage_suite }}
+      build_matrix: ${{ steps.detect.outputs.build_matrix }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -79,13 +94,28 @@ jobs:
           fetch-depth: 0
 
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if git diff --name-only origin/main...HEAD | grep -qvE '\.md$|^docs/|^design/|^worklogs/'; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          amd64='{"platform":"linux/amd64","runner":"ubuntu-latest"}'
+          arm64='{"platform":"linux/arm64","runner":"ubuntu-24.04-arm"}'
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=false" >> "$RUNNER_TEMP/filters"
+            if grep -qx 'arm64=true' "$RUNNER_TEMP/filters"; then
+              echo "build_matrix=[${amd64},${arm64}]" >> "$RUNNER_TEMP/filters"
+            else
+              echo "build_matrix=[${amd64}]" >> "$RUNNER_TEMP/filters"
+            fi
           else
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            bash hack/ci-filters.sh --all > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=true" >> "$RUNNER_TEMP/filters"
+            echo "build_matrix=[${amd64},${arm64}]" >> "$RUNNER_TEMP/filters"
           fi
+          cat "$RUNNER_TEMP/filters"
+          cat "$RUNNER_TEMP/filters" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint
@@ -181,6 +211,10 @@ jobs:
         run: go vet ./...
         working-directory: sdks/canary/go
 
+      # Moved from the coverage suite, which no longer runs on PRs.
+      - name: Validate OpenAPI spec
+        run: make openapi-validate
+
       # context.TODO() in production code is forbidden (US-46.5). It means
       # "I don't know what context belongs here" and silently drops deadline
       # propagation. context.Background() is allowed in main/init/background
@@ -246,7 +280,10 @@ jobs:
     name: Test (-short, with coverage)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    # The coverage suite: push to main, merge groups and dispatches only.
+    # A PR runs one Go suite, the race suite (`test-full`), which emits the
+    # coverage profile there (docs/ci/workflow-costs.md).
+    if: needs.changes.outputs.coverage_suite == 'true'
     # No `needs: [lint]` — lint is a serial 3.5m gate that added nothing
     # but latency; a lint failure now wastes one test run instead of
     # delaying every run by the lint duration. Verified 2026-08-15:
@@ -338,21 +375,17 @@ jobs:
       # the coverage-delta job below, which consumes this artifact and
       # blocks nothing.
 
-      - name: Run go vet
-        run: go vet ./...
 
-      - name: Validate OpenAPI spec
-        run: make openapi-validate
-
-  # Coverage delta vs merge-base, extracted from the `test` job so the
-  # base-suite re-run never sits on the critical path (it used to extend
-  # `test` — and therefore the builds behind it — by ~5min). Nothing
-  # `needs` this job; the merge gate is the 50% floor in `test` plus the
-  # required checks. The comment it posts is informational.
+  # Coverage delta vs merge-base, extracted from the test jobs so the
+  # base-suite re-run never sits on the critical path. Nothing `needs`
+  # this job; the merge gate is the 50% floor plus the required checks.
+  # The comment it posts is informational. PR-only: on a PR the profile
+  # comes from the race suite (`test-full`, full suite, no -short), so
+  # the base run below is the full suite too.
   coverage-delta:
     name: Coverage delta (vs merge-base)
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test-full]
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -375,11 +408,11 @@ jobs:
           name: coverage-profile
 
       # Base coverage is generated in a worktree at the merge-base
-      # commit. Three deliberate differences from the PR run in `test`:
+      # commit. Deliberate differences from the PR run in `test-full`:
       #   - no -race: the race detector does not change coverage
       #     percentages, and skipping it roughly halves the base run.
-      #   - -short kept: must select the same test set as the PR run
-      #     for the delta to be apples-to-apples.
+      #   - no -short, like the PR run: the same test set on both sides
+      #     keeps the delta apples-to-apples.
       #   - exit-status gated: a base run that fails partway still
       #     writes a PARTIAL coverage-base.out; computing a total from
       #     it would understate base coverage and post an optimistic
@@ -398,7 +431,7 @@ jobs:
           git worktree add /tmp/base-tree "$base_sha"
           base_test_ok=false
           if (cd /tmp/base-tree && \
-            go test -timeout 600s -short \
+            go test -timeout 1500s \
               -coverprofile=coverage-base.out \
               -covermode=atomic \
               -coverpkg=./... \
@@ -486,10 +519,9 @@ jobs:
               });
             }
 
-  # Full-suite test (no -short). The fast `test` job above is sufficient
-  # for most PR feedback; this job runs the long tests too, with the race
-  # detector. Lives in a separate job so it doesn't gate the fast path
-  # but still blocks merge.
+  # Full-suite test (no -short), with the race detector. This is the one
+  # Go suite a PR runs (the coverage suite `test` runs off PRs), so on a
+  # PR it also emits the coverage profile and enforces the 50% floor.
   #
   # Why split: today the codebase doesn't actually have any
   # -short-skipped tests, but the gate exists so future contributors
@@ -499,7 +531,7 @@ jobs:
     name: Test (full suite, race detector)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
       - uses: actions/checkout@v6
@@ -519,11 +551,41 @@ jobs:
           curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
           sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
 
+      # One Go suite per PR (docs/ci/workflow-costs.md): on a PR the
+      # coverage suite (`test`) does not run, so this run emits the
+      # coverage profile (-coverprofile -coverpkg=./..., the same flags as
+      # `test`) for the 50% floor and for coverage-delta. Off PRs `test`
+      # owns the profile and this run stays coverage-free.
       - name: Run full test suite with race detector
+        env:
+          EMIT_COVERAGE: ${{ needs.changes.outputs.coverage_suite != 'true' }}
         run: |
+          cover=()
+          if [ "$EMIT_COVERAGE" = true ]; then
+            cover=(-coverprofile=coverage.out -covermode=atomic -coverpkg=./...)
+          fi
           # 1500s (2026-12-08): match release.yml — cmd/workspace-agentd
           # outgrew the 600s per-package race ceiling (see release.yml note).
-          go test -timeout 1500s -race -count=1 ./...
+          go test -timeout 1500s -race -count=1 "${cover[@]}" ./...
+
+      - name: Enforce coverage floor (50%)
+        if: needs.changes.outputs.coverage_suite != 'true'
+        run: |
+          set -euo pipefail
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}' | tr -d '%')
+          if awk -v t="$total" 'BEGIN { exit !(t < 50) }'; then
+            echo "FAIL: total coverage ${total}% is below the 50.0% floor (see the test job)."
+            exit 1
+          fi
+          echo "OK: total coverage ${total}% (floor 50.0%)"
+
+      - name: Upload coverage profile
+        if: needs.changes.outputs.coverage_suite != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-profile
+          path: coverage.out
+          retention-days: 7
 
       # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
       # reproduction needs root (uid-1000 link ownership + a uid-2000
@@ -573,7 +635,7 @@ jobs:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     services:
       postgres:
         image: postgres:16
@@ -674,7 +736,7 @@ jobs:
     # @playwright/test is bumped past the 26.04 support boundary.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.frontend != 'false'
     # Belt for any wedging step in this job: the Playwright browser download has stalled for
     # 25-57 minutes and blocked every PR behind it. 30 minutes is well above a normal run.
     timeout-minutes: 30
@@ -731,7 +793,7 @@ jobs:
     name: Harness ABI schema (buf lint + freeze gate + codegen freshness)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.abi != 'false'
     # US-69.1: the .proto schema is the ABI. This job proves the gates the
     # S2 freeze depends on: buf lint, breaking-change detection (armed via
     # abi/FROZEN at S2 entrance; proven on fixtures by
@@ -779,7 +841,7 @@ jobs:
     # on the 26.04 ubuntu-latest image. Unpin together with it.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     # #1465: the tool.execute.before hook contract is load-bearing
     # platform surface (the origin-injection plugin mutates outgoing MCP
     # tool arguments through it). This job pins it EMPIRICALLY against
@@ -1034,7 +1096,7 @@ jobs:
   pin-bump-gate:
     name: Pin-bump gate (real-binary legs on a harness pin change)
     runs-on: ubuntu-latest
-    needs: [changes, lint, test, origin-plugin-pin]
+    needs: [changes, lint, test, test-full, origin-plugin-pin]
     if: always()
     steps:
       - uses: actions/checkout@v6
@@ -1043,7 +1105,8 @@ jobs:
       - name: Require the real-binary legs on a pin bump
         env:
           ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}
-          TEST_RESULT: ${{ needs.test.result }}
+          # On a PR the race suite is the one Go suite (`test` runs off PRs).
+          TEST_RESULT: ${{ github.event_name == 'pull_request' && needs.test-full.result || needs.test.result }}
           LINT_RESULT: ${{ needs.lint.result }}
         run: bash scripts/pin-bump-gate.sh origin/main HEAD
 
@@ -1054,7 +1117,10 @@ jobs:
     # (all SDK language suites still pass). Same runner-image break as
     # the frontend-test pin above; unpin together with it.
     runs-on: ubuntu-24.04
-    needs: [test, test-full, frontend-test]
+    needs: [changes, test, test-full, frontend-test]
+    # !failure(): on a PR `test` (and, off the frontend filter,
+    # frontend-test) is skipped, which would skip this job too.
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.sdk != 'false' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -1531,7 +1597,7 @@ jobs:
     name: Prepare build metadata
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     outputs:
       timestamp: ${{ steps.ts.outputs.timestamp }}
       version: ${{ steps.v.outputs.version }}
@@ -1560,7 +1626,8 @@ jobs:
 
   build-api:
     name: Build API (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1568,11 +1635,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -1672,7 +1737,8 @@ jobs:
 
   build-controller:
     name: Build Controller (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1680,11 +1746,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -1799,7 +1863,8 @@ jobs:
 
   build-relay-router:
     name: Build Relay Router (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1807,11 +1872,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -1902,7 +1965,8 @@ jobs:
 
   build-relay-proxy:
     name: Build Relay Proxy (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1910,11 +1974,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -2005,7 +2067,8 @@ jobs:
 
   build-runtime:
     name: Build Runtime Base (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2013,11 +2076,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -2050,7 +2111,8 @@ jobs:
 
   build-agentd:
     name: Build Agentd (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2058,11 +2120,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -2273,7 +2333,8 @@ jobs:
   # values block on non-PR events.
   build-opencode:
     name: Build Opencode (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2281,11 +2342,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -2524,7 +2583,8 @@ jobs:
   # runtimes/pi/Dockerfile.
   build-pi:
     name: Build Pi (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2532,11 +2592,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -2727,7 +2785,8 @@ jobs:
 
   build-frontend:
     name: Build Frontend (${{ matrix.platform }})
-    needs: [prepare]
+    needs: [changes, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2735,11 +2794,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@v6
 
