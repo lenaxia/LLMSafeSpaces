@@ -748,6 +748,28 @@ type SecretsDeliveryStatus struct {
 	// means no conflict (converged); the warning line rides the
 	// AgentHealthy condition message alongside.
 	ConfigConflicts []AgentConfigDeliveryConflict `json:"configConflicts,omitempty"`
+	// SkippedEntries (#2759) mirrors agentd's per-entry materialize
+	// skip set (healthz materializeSkips): each secrets-batch entry the
+	// last materialize did not land — skipped on validation (e.g. an
+	// MCP server name outside the shared charset) or failed on I/O —
+	// with the materializer's redacted reason. Before this the skip was
+	// visible only in the pod's init-container log. Empty means every
+	// entry landed.
+	SkippedEntries []SecretsDeliveryEntrySkip `json:"skippedEntries,omitempty"`
+}
+
+// SecretsDeliveryEntrySkip is one non-materialized secrets-batch entry
+// mirrored from agentd's healthz (agentd.MaterializeSkip — the
+// controller-side wire twin).
+type SecretsDeliveryEntrySkip struct {
+	// Type is the batch entry type (e.g. "mcp-server", "env-secret").
+	Type string `json:"type"`
+	// Name is the entry name as delivered.
+	Name string `json:"name"`
+	// Outcome is "skipped" (validation) or "failed" (I/O).
+	Outcome string `json:"outcome"`
+	// Reason is the materializer's redacted reason (never secret material).
+	Reason string `json:"reason,omitempty"`
 }
 
 // AgentConfigDeliveryConflict is one typed agent-config conflict

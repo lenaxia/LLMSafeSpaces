@@ -238,6 +238,17 @@ func (r *WorkspaceReconciler) checkAgentHealth(ctx context.Context, ws *v1.Works
 	} else if ws.Status.SecretsDelivery != nil {
 		ws.Status.SecretsDelivery.ConfigConflicts = nil
 	}
+	// #2759: the per-entry materialize skip set rides the same surface
+	// under the same evidence rule — a skipped batch entry (e.g. an MCP
+	// server name outside the shared charset) is never pod-log-only.
+	if len(healthResp.MaterializeSkips) > 0 {
+		if ws.Status.SecretsDelivery == nil {
+			ws.Status.SecretsDelivery = &v1.SecretsDeliveryStatus{}
+		}
+		ws.Status.SecretsDelivery.SkippedEntries = skippedEntriesFromHealthz(healthResp.MaterializeSkips)
+	} else if ws.Status.SecretsDelivery != nil {
+		ws.Status.SecretsDelivery.SkippedEntries = nil
+	}
 	// US-72.6 (design 0058 §8): the one-time legacy-key scrub report →
 	// the LegacyKeysScrubbed condition (+ the exactly-once event).
 	r.mirrorLegacyScrub(ctx, ws, healthResp.LegacyScrub)
@@ -485,6 +496,30 @@ func configConflictsFromHealthz(in []agentd.AgentConfigConflict) []v1.AgentConfi
 			Path:          c.Path,
 			Reason:        c.Reason,
 			QuarantinedTo: c.QuarantinedTo,
+		})
+	}
+	return out
+}
+
+// maxSkippedEntries mirrors the CRD's skippedEntries maxItems — a
+// longer healthz set (a skewed agentd) must not fail the status write.
+const maxSkippedEntries = 32
+
+// skippedEntriesFromHealthz maps agentd's wire records onto the CRD twin.
+func skippedEntriesFromHealthz(in []agentd.MaterializeSkip) []v1.SecretsDeliveryEntrySkip {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > maxSkippedEntries {
+		in = in[:maxSkippedEntries]
+	}
+	out := make([]v1.SecretsDeliveryEntrySkip, 0, len(in))
+	for _, s := range in {
+		out = append(out, v1.SecretsDeliveryEntrySkip{
+			Type:    s.Type,
+			Name:    s.Name,
+			Outcome: s.Outcome,
+			Reason:  s.Reason,
 		})
 	}
 	return out

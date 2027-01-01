@@ -57,6 +57,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Workspace status lists secrets entries the pod skipped** (#2759 item 3,
+  `tsk-crystal-bloom-refrains`). agentd's materializer skipped an entry it
+  could not apply (for example, an MCP server name outside the shared
+  charset), and the skip was logged only in the pod's init container. Now
+  both the boot and the reload materialize record the skipped and failed
+  entries. healthz reports them as `materializeSkips` (and as warning
+  lines), and the controller copies them into
+  `status.secretsDelivery.skippedEntries` (type, name, outcome and the
+  redacted reason, at most 32 entries). A clean materialize clears the list.
+
+
 - **A workspace lost all presence for ~2 minutes after an agentd restart**
   (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
   re-derivation published a `suspended_ask` row with no `turnStartedAt`
