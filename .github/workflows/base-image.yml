@@ -28,9 +28,6 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
-  # cosign keyless signing (Fulcio/Rekor) needs id-token.
-  id-token: write
 
 env:
   REGISTRY: ghcr.io
@@ -40,6 +37,11 @@ jobs:
   publish:
     name: Publish base (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+      # cosign keyless signing (Fulcio/Rekor) needs id-token.
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +51,7 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Resolve the content version from the catalog seed
         id: version
@@ -65,9 +67,9 @@ jobs:
             echo "::error::base version '$VERSION' is not CalVer YYYY.MM.x — content versioning is the single source (design 0053 §4.3)"; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -84,7 +86,7 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         if: steps.exists.outputs.exists == 'false'
         id: build
         with:
@@ -103,7 +105,7 @@ jobs:
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.exists.outputs.exists == 'false'
         with:
           name: base-digests-${{ matrix.runner }}
@@ -120,7 +122,7 @@ jobs:
       packages: write
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Resolve the content version from the catalog seed
         id: version
@@ -133,7 +135,7 @@ jobs:
           [ -n "$VERSION" ] || { echo "::error::could not read bookworm version"; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -151,7 +153,7 @@ jobs:
 
       - name: Download digests
         if: steps.exists.outputs.exists == 'false'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: base-digests-*

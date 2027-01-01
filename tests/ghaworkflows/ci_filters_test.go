@@ -556,7 +556,7 @@ func withJobs(base []string, more ...[]string) []string {
 }
 
 var (
-	ciAlways  = []string{"changes", "lint", "pin-bump-gate", "required"}
+	ciAlways  = []string{"changes", "lint", "pin-bump-gate", "required", "runner"}
 	ciGoSuite = []string{"test-full", "coverage-delta", "board-generation-suite", "origin-plugin-pin", "prepare"}
 	ciSDK     = []string{"sdk-contract", "sdk-canary"}
 )
@@ -862,6 +862,11 @@ func TestCIFilters_GatedJobsMatchTheInventory(t *testing.T) {
 			spec := wf.jobs[id]
 			for _, m := range gateRef.FindAllStringSubmatch(spec.If, -1) {
 				name := m[2]
+				if m[1] == "runner" {
+					// The self-hosted trust guard (docs/ci/self-hosted-runners.md),
+					// not a path filter.
+					continue
+				}
 				if name == "coverage_suite" {
 					name = "(not a PR)"
 				} else if a, ok := alias[name]; ok {
