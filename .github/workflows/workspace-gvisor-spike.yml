@@ -1,0 +1,242 @@
+name: Workspace gVisor spike (kind)
+
+# tsk-slick-rosemary-picnics (design NNNN_2027-01-01_workspace-gvisor):
+# spike, NOT a gate. Two legs, each a fresh kind cluster with runsc on
+# every node (local/lib/gvisor.sh):
+#   netpath   — Cilium 1.17.6 kubeProxyReplacement (the prod datapath):
+#               ClusterIP / pod-IP / DNS / apiserver reachability from a
+#               runc vs a gvisor pod, with socket-LB in pod namespaces
+#               (prod today) and with socketLB.hostNamespaceOnly=true.
+#   workspace — the chart with gvisor.enabled=true and the production
+#               topology (agentd sidecar, inference relay): REAL
+#               controller-built opencode + pi workspaces under runsc
+#               vs an admin-opted-out runc workspace; boot, memory, the
+#               in-pod compatibility/latency battery.
+# Probe results are R lines in the step summary + artifact; a broken
+# feature is a recorded finding, never a red step. Only provisioning
+# failures fail the job.
+concurrency:
+  group: workspace-gvisor-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  pull_request:
+    # Until the file is on main the spike fires from its PR (the #1709
+    # shared-folder-spike precedent); the paths filter keeps it off
+    # every other PR.
+    paths:
+      - local/gvisor-spike/**
+      - .github/workflows/workspace-gvisor-spike.yml
+
+jobs:
+  netpath:
+    name: "gVisor × Cilium KPR network path"
+    # Hosted on purpose: runsc inside kind nodes and Cilium's BPF
+    # datapath need a real VM kernel, not a runner pod on EKS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CLUSTER_NAME: gvisor-netpath
+      CTX: kind-gvisor-netpath
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install kind + helm
+        run: |
+          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash -s -- --version v3.21.4
+
+      - name: Create kind cluster (no kube-proxy, no CNI)
+        run: kind create cluster --config local/gvisor-spike/kind-cilium.yaml --name $CLUSTER_NAME
+
+      - name: Provision runsc on every node
+        run: |
+          for node in $(kind get nodes --name $CLUSTER_NAME); do
+            bash local/lib/gvisor.sh install "$node"
+          done
+          bash local/lib/gvisor.sh runtimeclass
+
+      - name: Leg N1 — Cilium KPR, socket-LB in pod namespaces (prod today)
+        run: |
+          mkdir -p /tmp/spike
+          bash local/gvisor-spike/netpath.sh cilium default | tee /tmp/spike/cilium-default.txt
+          bash local/gvisor-spike/netpath.sh setup
+          bash local/gvisor-spike/netpath.sh probe kpr_socketlb_all | tee /tmp/spike/netpath-default.txt
+
+      - name: Leg N2 — Cilium KPR, socketLB.hostNamespaceOnly=true
+        run: |
+          bash local/gvisor-spike/netpath.sh cilium hostns | tee /tmp/spike/cilium-hostns.txt
+          bash local/gvisor-spike/netpath.sh probe kpr_socketlb_hostns | tee /tmp/spike/netpath-hostns.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## gVisor × Cilium KPR network path"
+            echo '```'
+            cat /tmp/spike/cilium-*.txt /tmp/spike/netpath-*.txt 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gvisor-spike-netpath
+          path: /tmp/spike
+
+  workspace:
+    name: "Workspaces under gVisor (chart, sidecar topology)"
+    # Hosted on purpose: runsc inside kind nodes and Cilium's BPF
+    # datapath need a real VM kernel, not a runner pod on EKS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CLUSTER_NAME: gvisor-spike
+      IMAGE_TAG: gvspike
+      NS: llmsafespaces
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install kind + helm
+        run: |
+          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash -s -- --version v3.21.4
+
+      - name: Start local registry (digest-pinned delivery images)
+        run: |
+          docker run -d --restart=always -p "127.0.0.1:5001:5000" --network bridge --name lss-e2e-registry registry:3
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5001/v2/ >/dev/null 2>&1 && exit 0; sleep 1; done
+          echo "registry did not become ready"; exit 1
+
+      - name: Create kind cluster (the nightly topology)
+        run: |
+          kind create cluster --config local/kind-cluster-nightly.yaml --name $CLUSTER_NAME
+          for node in $(kind get nodes --name $CLUSTER_NAME); do
+            docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5001
+            printf '[host."http://lss-e2e-registry:5000"]\n' | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5001/hosts.toml
+          done
+          if [ "$(docker inspect -f='{{json .NetworkSettings.Networks.kind}}' lss-e2e-registry)" = "null" ]; then
+            docker network connect kind lss-e2e-registry
+          fi
+
+      - name: Provision runsc on every node (RuntimeClass comes from the chart)
+        run: |
+          for node in $(kind get nodes --name $CLUSTER_NAME); do
+            bash local/lib/gvisor.sh install "$node"
+          done
+
+      - name: Build and load images
+        # The posture gate's build chain (api, controller, the three
+        # digest-pinned delivery artifacts, relay router). The base image
+        # is the chart's published pin (what production runs). No
+        # frontend: frontend.enabled=false below (not under test).
+        run: |
+          set -euo pipefail
+          docker build --network host --build-arg VERSION="$IMAGE_TAG" --build-arg COMMIT_SHA="${{ github.sha }}" -f api/Dockerfile -t llmsafespaces/api:$IMAGE_TAG .
+          docker build --network host --build-arg VERSION="$IMAGE_TAG" --build-arg COMMIT_SHA="${{ github.sha }}" -f controller/Dockerfile -t llmsafespaces/controller:$IMAGE_TAG .
+          docker build --network host --build-arg VERSION="$IMAGE_TAG" --build-arg COMMIT_SHA="${{ github.sha }}" -f cmd/relay-router/Dockerfile -t llmsafespaces/relay-router:$IMAGE_TAG .
+          push_pin() { # name dockerfile context binary-path-in-image ENVPREFIX
+            docker build --network host --build-arg VERSION="$IMAGE_TAG" --build-arg COMMIT_SHA="${{ github.sha }}" -f "$2" -t "localhost:5001/llmsafespaces/$1:$IMAGE_TAG" "$3"
+            docker push "localhost:5001/llmsafespaces/$1:$IMAGE_TAG" >/dev/null
+            local ref cid
+            ref=$(docker inspect --format '{{index .RepoDigests 0}}' "localhost:5001/llmsafespaces/$1:$IMAGE_TAG")
+            ref="localhost:5001/llmsafespaces/$1:$IMAGE_TAG@${ref##*@}"
+            cid=$(docker create "localhost:5001/llmsafespaces/$1:$IMAGE_TAG" no-start)
+            docker cp "$cid:$4" "/tmp/$1-bin" >/dev/null
+            docker rm -f "$cid" >/dev/null
+            echo "${5}_REF=$ref" >> "$GITHUB_ENV"
+            echo "${5}_BINARY_SHA=$(sha256sum "/tmp/$1-bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          }
+          push_pin agentd cmd/workspace-agentd/Dockerfile . /usr/local/bin/workspace-agentd AGENTD
+          push_pin opencode runtimes/opencode/Dockerfile . /usr/local/bin/opencode OPENCODE
+          push_pin pi runtimes/pi/Dockerfile runtimes/pi /pi PI
+          for img in llmsafespaces/api llmsafespaces/controller llmsafespaces/relay-router; do
+            kind load docker-image "$img:$IMAGE_TAG" --name $CLUSTER_NAME
+          done
+
+      - name: Install cert-manager, Postgres, Valkey
+        run: |
+          kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.0/cert-manager.yaml
+          kubectl -n cert-manager rollout status deployment/cert-manager --timeout=180s
+          kubectl -n cert-manager rollout status deployment/cert-manager-webhook --timeout=180s
+          kubectl create namespace $NS --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n $NS create secret generic llmsafespaces-credentials \
+            --from-literal=postgres-password=e2e-pg-pw-2026 --from-literal=redis-password=e2e-redis-pw-2026 \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -f local/postgres-redis.yaml
+          kubectl -n $NS rollout status deployment/postgres --timeout=180s
+          kubectl -n $NS rollout status deployment/valkey --timeout=180s
+
+      - name: Helm install (gvisor.enabled=true, sidecar topology)
+        run: |
+          helm upgrade --install llmsafespaces helm \
+            -n $NS --create-namespace \
+            --set gvisor.enabled=true \
+            --set controller.agentdSidecar.enabled=true \
+            --set controller.inferenceRelay.enabled=true \
+            --set "controller.watchNamespaces=$NS" \
+            --set frontend.enabled=false \
+            --set api.image.repository=llmsafespaces/api \
+            --set "api.image.tag=$IMAGE_TAG" \
+            --set api.image.pullPolicy=IfNotPresent \
+            --set controller.image.repository=llmsafespaces/controller \
+            --set "controller.image.tag=$IMAGE_TAG" \
+            --set controller.image.pullPolicy=IfNotPresent \
+            --set mcp.enabled=false \
+            --set postgresql.host=postgres \
+            --set postgresql.port=5432 \
+            --set postgresql.user=llmsafespaces \
+            --set postgresql.database=llmsafespaces \
+            --set redis.host=redis-master \
+            --set redis.port=6379 \
+            --set externalSecret.create=true \
+            --set "externalSecret.postgresPassword=e2e-pg-pw-2026" \
+            --set "externalSecret.redisPassword=e2e-redis-pw-2026" \
+            --set "controller.agentdDelivery.image=${{ env.AGENTD_REF }}" \
+            --set "controller.agentdDelivery.binarySHA256Amd64=${{ env.AGENTD_BINARY_SHA }}" \
+            --set "controller.agentdDelivery.binarySHA256Arm64=${{ env.AGENTD_BINARY_SHA }}" \
+            --set "controller.opencodeDelivery.image=${{ env.OPENCODE_REF }}" \
+            --set "controller.opencodeDelivery.binarySHA256Amd64=${{ env.OPENCODE_BINARY_SHA }}" \
+            --set "controller.opencodeDelivery.binarySHA256Arm64=${{ env.OPENCODE_BINARY_SHA }}" \
+            --set "controller.piDelivery.image=${{ env.PI_REF }}" \
+            --set "controller.piDelivery.binarySHA256Amd64=${{ env.PI_BINARY_SHA }}" \
+            --set "controller.piDelivery.binarySHA256Arm64=${{ env.PI_BINARY_SHA }}" \
+            --set controller.inferenceRelay.router.image.repository=llmsafespaces/relay-router \
+            --set "controller.inferenceRelay.router.image.tag=$IMAGE_TAG" \
+            --wait --timeout 10m
+          kubectl get runtimeclass
+          kubectl -n $NS get deploy llmsafespaces-controller -o jsonpath='{.spec.template.spec.containers[0].args}' | tr ',' '\n' | grep -i runtime-class
+
+      - name: Spike — workspaces under gVisor
+        run: |
+          mkdir -p /tmp/spike
+          bash local/gvisor-spike/workspace.sh 2>&1 | tee /tmp/spike/workspace.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Workspaces under gVisor"
+            echo '```'
+            grep '^R ' /tmp/spike/workspace.txt 2>/dev/null || echo "(no results)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dump cluster state
+        if: always()
+        run: |
+          kubectl -n $NS get pods -o wide > /tmp/spike/pods.txt 2>&1 || true
+          kubectl -n $NS get events --sort-by=.lastTimestamp > /tmp/spike/events.txt 2>&1 || true
+          kubectl -n $NS logs deployment/llmsafespaces-controller --tail=300 > /tmp/spike/controller.log 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gvisor-spike-workspace
+          path: /tmp/spike
