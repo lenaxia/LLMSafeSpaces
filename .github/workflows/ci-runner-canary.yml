@@ -29,6 +29,22 @@ jobs:
       - name: Runner identity
         run: |
           echo "runner=$RUNNER_NAME host=$(hostname)"; nproc; free -g; df -h /home/runner/_work
+      - name: Hosted-toolset parity (runner image)
+        run: |
+          # Keep in step with the build-time check in
+          # .github/ci-runner-image/Dockerfile.
+          missing=()
+          for t in kubectl make gcc g++ cc xz zip unzip wget rsync file nc lsof \
+                   shellcheck yq jq psql pg_isready redis-cli node npm npx pip3 \
+                   python3 buf protoc docker docker-compose helm kind git curl \
+                   openssl sha256sum base64 timeout bc awk sed tar gzip zstd ss tc \
+                   dig patch tree column diff ps envsubst socat sqlite3 xxd; do
+            command -v "$t" >/dev/null || missing+=("$t")
+          done
+          docker compose version >/dev/null || missing+=("docker-compose-plugin")
+          if [ ${#missing[@]} -gt 0 ]; then echo "FAIL: missing tools: ${missing[*]}"; exit 1; fi
+          kubectl version --client; node --version; docker compose version
+          echo "ok: every required tool present"
       - name: IMDS and Pod Identity agent unreachable (pod and DinD container)
         run: |
           eval "$MUST_FAIL"

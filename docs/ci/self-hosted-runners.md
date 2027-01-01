@@ -50,6 +50,22 @@ jobs just choosing runners, against the account's cap of about 20
 concurrent hosted jobs. Every heavy job also waited behind the hosted backlog
 for it. Evaluating the rule in `runs-on` costs no job and no wait.
 
+### Runner image
+
+The `llmsafespaces-ci` runners use `ghcr.io/lenaxia/llmsafespaces-ci-runner`,
+built from `.github/ci-runner-image/Dockerfile` by `ci-runner-image.yml`
+(GitHub-hosted, amd64 only) and pinned by digest in llmsafespaces-ops-prod
+`ci-cluster/apps/arc-runners/helm-release.yaml`. It is `actions-runner` plus
+the ubuntu-24.04 hosted tools that heavy jobs call without installing them
+(kubectl, make/gcc/g++, psql, redis-cli, node/npm, yq, docker compose, helm,
+kind, buf, protoc, shellcheck, and the usual CLI utilities). Go, Java and
+Python still come from the `setup-*` actions. The bare `actions-runner`
+image lacks these, so jobs failed only on self-hosted runners.
+
+A heavy job that starts using a new preinstalled tool must either install
+it in a step or add it to the Dockerfile **and** the toolset check in
+`ci-runner-canary.yml`, then move the digest pin in ops-prod.
+
 ## Trust boundary
 
 **The trusted-actor allowlist** lives in one place, the `TRUSTED_ACTORS` array in
