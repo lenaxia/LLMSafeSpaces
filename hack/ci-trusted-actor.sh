@@ -63,7 +63,7 @@ predicate() {
 }
 
 runs_on_expr() {
-  printf '${{ (%s) && vars.CI_RUNNER || '"'"'%s'"'"' }}' "$(predicate)" "$HOSTED_DEFAULT"
+  printf '${{ (%s) && (vars.CI_RUNNER || '"'"'llmsafespaces-ci'"'"') || '"'"'%s'"'"' }}' "$(predicate)" "$HOSTED_DEFAULT"  # PROOF BRANCH ONLY (DO NOT MERGE)
 }
 
 if_expr() {

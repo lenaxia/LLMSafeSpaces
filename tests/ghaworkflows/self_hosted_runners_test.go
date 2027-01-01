@@ -106,6 +106,7 @@ var selfHostedLabels = map[string]bool{
 // job quietly made eligible) reddens this pin.
 var heavyJobs = []string{
 	"ci.yml/board-generation-suite",
+	"ci.yml/changes", // PROOF BRANCH ONLY (DO NOT MERGE)
 	"ci.yml/test",
 	"ci.yml/test-full",
 	"e2e-attachments-single-container.yml/e2e-kind",
@@ -115,6 +116,7 @@ var heavyJobs = []string{
 	"pi-e2e.yml/pi-e2e",
 	"posture-gate.yml/posture-gate",
 	"s5-overlay-validation.yml/s5-overlay",
+	"secrets-integration.yml/changes", // PROOF BRANCH ONLY (DO NOT MERGE)
 	"secrets-integration.yml/pkg-secrets-integration",
 	"tla-model-checking.yml/tlc",
 	"us2-kind-integration.yml/us2-kind",
@@ -599,7 +601,7 @@ func trustTable() []trustCase {
 		row("fork PR", pr("lenaxia", "lenaxia", "lenaxia/fork"), false, hosted),
 		row("untrusted author, same repo", pr("collab", "collab", testRepo), false, hosted),
 		row("trusted author, same repo", pr("lenaxia", "lenaxia", testRepo), true, testRunner),
-		row("variable unset", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "-" }), true, hosted),
+		row("variable unset", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "-" }), true, testRunner), // PROOF BRANCH ONLY (DO NOT MERGE)
 		row("push to main by the owner", ev("push", "lenaxia"), true, testRunner),
 		// #2786's table, carried over.
 		row("coder bot same-repo PR", pr("agentic-actor-coder[bot]", "agentic-actor-coder[bot]", testRepo), true, testRunner),
@@ -627,8 +629,8 @@ func trustTable() []trustCase {
 		row("merge queue", ev("merge_group", "github-actions[bot]"), true, testRunner),
 		row("merge queue, untrusted actor", ev("merge_group", "collab"), false, hosted),
 		row("schedule", ev("schedule", "whoever"), true, testRunner),
-		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, hosted),
-		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, hosted),
+		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, testRunner), // PROOF BRANCH ONLY (DO NOT MERGE)
+		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, testRunner), // PROOF BRANCH ONLY (DO NOT MERGE)
 		row("variable set to hosted", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = hosted }), true, hosted),
 		row("untrusted run ignores the variable", with(pr("collab", "collab", testRepo), func(r *trustRun) { r.runner = "lenaxia-dind-runner" }), false, hosted),
 	}
@@ -678,7 +680,7 @@ func TestSelfHosted_TruthTableCatchesMutations(t *testing.T) {
 		{"drop triggering-actor check", "(!github.triggering_actor || contains(fromJSON('" + trustedActorsJSON(t) + "'), github.triggering_actor)) && ", ""},
 		{"trust every event", "github.event_name == 'pull_request' && ", "true || "},
 		{"drop schedule", "github.event_name == 'schedule' || ", ""},
-		{"drop the variable", "&& vars.CI_RUNNER ||", "&& 'llmsafespaces-ci' ||"},
+		{"drop the variable", "&& (vars.CI_RUNNER || 'llmsafespaces-ci') ||", "&& 'lenaxia-dind-runner' ||"}, // PROOF BRANCH ONLY (DO NOT MERGE)
 		{"hosted default changed", "|| 'ubuntu-24.04' }}", "|| 'ubuntu-latest' }}"},
 	} {
 		ro, g := strings.Replace(ex.runsOn, m.from, m.to, 1), strings.Replace(ex.guard, m.from, m.to, 1)
@@ -712,7 +714,7 @@ func trustedActorsJSON(t *testing.T) string {
 func TestSelfHosted_SharedExpressionShape(t *testing.T) {
 	ex := trustedExprs(t)
 	pred := strings.TrimSuffix(strings.TrimPrefix(ex.guard, "${{ "), " }}")
-	if want := "${{ (" + pred + ") && vars.CI_RUNNER || 'ubuntu-24.04' }}"; ex.runsOn != want {
+	if want := "${{ (" + pred + ") && (vars.CI_RUNNER || 'llmsafespaces-ci') || 'ubuntu-24.04' }}"; ex.runsOn != want { // PROOF BRANCH ONLY (DO NOT MERGE)
 		t.Errorf("runs-on expression is not (guard) && vars.CI_RUNNER || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOn, want)
 	}
 	if n := strings.Count(pred, "fromJSON('"+trustedActorsJSON(t)+"')"); n != 3 {
