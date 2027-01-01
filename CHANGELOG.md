@@ -433,7 +433,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`authority_loops_inventory_test.go`) fails when someone adds a starter
   to one entry point without declaring how the other topology handles it.
   No behavior change.
+
 ### Fixed
+
+- **Orphaned sessions are listed, purgeable, and no longer count toward the
+  session limit** (session anti-entropy S5, tsk-wayward-spangle-loses). A
+  history-bearing session the agent no longer has was never auto-deleted, so it
+  stayed in the top-level count (75) forever, and nothing showed it or removed
+  it. This was 11 of the 74/75 in the incident. The reconcile pass now probes
+  each such row by ID. After 2 definitive not-found verdicts on separate passes
+  (a list miss alone never counts) the row is **orphaned**:
+  - it is listed by `GET /workspaces/:id/sessions/orphaned`;
+  - it is shown in the sidebar's new collapsed **"Orphaned (n)"** group, which
+    has a one-click **Purge**;
+  - it is excluded from `CountTopLevelSessions`.
+
+  `POST /workspaces/:id/sessions/orphaned/purge` (optional `sessionIds`)
+  re-probes each row, then deletes it through the normal session delete. A
+  session that answers alive is never listed as orphaned and never purged.
+  Migration `000077` adds `session_index.orphan_confirmations` and
+  `orphaned_at`. The TLA+ model gains the `ProbeKept` knob (generic, in
+  `AntiEntropy.tla`), the `NoLiveOrphaned` invariant, and the
+  `NEG_OrphanWithoutProbe` counterexample regression; the state space is
+  unchanged (357,732 distinct states, with S4 and ID1).
 - **pi: an owner message queued during a long turn could be lost when the
   turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
   delivery admitted, and the outbox removed its entry, when pi had only
