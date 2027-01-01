@@ -181,6 +181,10 @@
          <lastmod>2027-01-01</lastmod>
     </url>
     <url>
+         <loc>https://lenaxia.github.io/LLMSafeSpaces/ci/required-checks/</loc>
+         <lastmod>2027-01-01</lastmod>
+    </url>
+    <url>
          <loc>https://lenaxia.github.io/LLMSafeSpaces/ci/self-hosted-runners/</loc>
          <lastmod>2027-01-01</lastmod>
     </url>
