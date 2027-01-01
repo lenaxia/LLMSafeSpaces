@@ -13,6 +13,13 @@ on:
 
   pull_request:
     branches: [main]
+  # Merge queue (docs/ci/required-checks.md): the queue tests each PR once
+  # against main plus the PRs ahead of it. A merge_group run is a PR-like
+  # verification run: it never publishes images (every publish step gates
+  # on event_name being neither pull_request nor merge_group), and the
+  # docs-only fast path applies to it as it does to a PR.
+  merge_group:
+    types: [checks_requested]
   # Manual trigger so a branch can produce a registry-pushed image set
   # (sha-<short>, ts-<timestamp>) for live cluster verification before
   # merge. The build steps gate on `event_name != 'pull_request'`, so
@@ -35,6 +42,8 @@ permissions:
 #     runs on top of each other. Consequence: an intermediate commit
 #     whose pending run was replaced never publishes sha-<commit>
 #     images — pin rollbacks by the surviving ts-<unix>/dev tags.
+# merge_group runs key on their own gh-readonly-queue/main/pr-<n>-<sha>
+# ref, so each queue entry gets its own group and never cancels another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -114,7 +123,7 @@ jobs:
       # VALUE old-vs-new — file moves that keep the value (e.g. the S3
       # relocation) must not false-positive.
       - name: Opencode bump requires fixture refresh
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: |
           pin_of() {
             # $1 = git ref, $2 = preferred file, $3 = fallback file
@@ -142,7 +151,7 @@ jobs:
       # scripts/pi_bump_gate_test.go — the fail/pass matrix is pinned
       # there, not here).
       - name: Pi bump requires fixture refresh
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: bash scripts/pi-bump-gate.sh origin/main HEAD
 
       # gofmt: blocks PRs containing un-formatted Go. The Makefile target
@@ -240,7 +249,7 @@ jobs:
     name: Test (-short, with coverage)
     runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     # No `needs: [lint]` — lint is a serial 3.5m gate that added nothing
     # but latency; a lint failure now wastes one test run instead of
     # delaying every run by the lint duration. Verified 2026-08-15:
@@ -493,7 +502,7 @@ jobs:
     name: Test (full suite, race detector)
     runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -567,7 +576,7 @@ jobs:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
     runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     services:
       postgres:
         image: postgres:16
@@ -668,7 +677,7 @@ jobs:
     # @playwright/test is bumped past the 26.04 support boundary.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     # Belt for any wedging step in this job: the Playwright browser download has stalled for
     # 25-57 minutes and blocked every PR behind it. 30 minutes is well above a normal run.
     timeout-minutes: 30
@@ -725,7 +734,7 @@ jobs:
     name: Harness ABI schema (buf lint + freeze gate + codegen freshness)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     # US-69.1: the .proto schema is the ABI. This job proves the gates the
     # S2 freeze depends on: buf lint, breaking-change detection (armed via
     # abi/FROZEN at S2 entrance; proven on fixtures by
@@ -773,7 +782,7 @@ jobs:
     # on the 26.04 ubuntu-latest image. Unpin together with it.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     # #1465: the tool.execute.before hook contract is load-bearing
     # platform surface (the origin-injection plugin mutates outgoing MCP
     # tool arguments through it). This job pins it EMPIRICALLY against
@@ -1525,7 +1534,7 @@ jobs:
     name: Prepare build metadata
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
     outputs:
       timestamp: ${{ steps.ts.outputs.timestamp }}
       version: ${{ steps.v.outputs.version }}
@@ -1573,7 +1582,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -1590,9 +1599,9 @@ jobs:
           context: .
           file: api/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=api-${{ matrix.platform }}
           # mode=min on ALL image builds in this file (PR #2015): the gha
           # cache store is capped at 10 GB per repo, and mode=max on nine
@@ -1610,14 +1619,14 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: api-digests-${{ matrix.runner }}
@@ -1628,7 +1637,7 @@ jobs:
   merge-api:
     name: Merge API Manifest
     needs: [build-api, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1685,7 +1694,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -1702,9 +1711,9 @@ jobs:
           context: .
           file: controller/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=controller-${{ matrix.platform }}
           cache-to: type=gha,scope=controller-${{ matrix.platform }},mode=min
           build-args: |
@@ -1713,7 +1722,7 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
@@ -1744,7 +1753,7 @@ jobs:
           echo "Controller binary smoke test passed: llmsafespaces_* metric strings present"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: controller-digests-${{ matrix.runner }}
@@ -1755,7 +1764,7 @@ jobs:
   merge-controller:
     name: Merge Controller Manifest
     needs: [build-controller, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1812,7 +1821,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -1829,9 +1838,9 @@ jobs:
           context: .
           file: cmd/relay-router/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=relay-router-${{ matrix.platform }}
           cache-to: type=gha,scope=relay-router-${{ matrix.platform }},mode=min
           build-args: |
@@ -1840,14 +1849,14 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: relay-router-digests-${{ matrix.runner }}
@@ -1858,7 +1867,7 @@ jobs:
   merge-relay-router:
     name: Merge Relay Router Manifest
     needs: [build-relay-router, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1915,7 +1924,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -1932,9 +1941,9 @@ jobs:
           context: .
           file: cmd/relay-proxy/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=relay-proxy-${{ matrix.platform }}
           cache-to: type=gha,scope=relay-proxy-${{ matrix.platform }},mode=min
           build-args: |
@@ -1943,14 +1952,14 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: relay-proxy-digests-${{ matrix.runner }}
@@ -1961,7 +1970,7 @@ jobs:
   merge-relay-proxy:
     name: Merge Relay Proxy Manifest
     needs: [build-relay-proxy, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2018,7 +2027,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -2063,7 +2072,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -2080,9 +2089,9 @@ jobs:
           context: .
           file: cmd/workspace-agentd/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=agentd-${{ matrix.platform }}
           cache-to: type=gha,scope=agentd-${{ matrix.platform }},mode=min
           build-args: |
@@ -2127,7 +2136,7 @@ jobs:
           tls_ok /tmp/bogus-ca.pem && { echo "FAIL: guard is vacuous — bogus CA accepted"; exit 1; }
           echo "functional acceptance: real bundle verifies; bogus CA rejected"
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file, not the image — design 0053). Tag the arch image,
@@ -2154,7 +2163,7 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/agentd-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agentd-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
@@ -2163,14 +2172,14 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agentd-digests-${{ matrix.runner }}
@@ -2181,7 +2190,7 @@ jobs:
   merge-agentd:
     name: Merge Agentd Manifest
     needs: [build-agentd, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2286,7 +2295,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -2303,9 +2312,9 @@ jobs:
           context: .
           file: runtimes/opencode/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=opencode-${{ matrix.platform }}
           cache-to: type=gha,scope=opencode-${{ matrix.platform }},mode=min
           build-args: |
@@ -2374,7 +2383,7 @@ jobs:
           fi
 
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file, not the image — design 0053). Tag the arch image,
@@ -2401,7 +2410,7 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/opencode-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: opencode-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
@@ -2410,14 +2419,14 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: opencode-digests-${{ matrix.runner }}
@@ -2428,7 +2437,7 @@ jobs:
   merge-opencode:
     name: Merge Opencode Manifest
     needs: [build-opencode, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2537,7 +2546,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -2557,9 +2566,9 @@ jobs:
           context: runtimes/pi
           file: runtimes/pi/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.PI_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.PI_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=pi-${{ matrix.platform }}
           cache-to: type=gha,scope=pi-${{ matrix.platform }},mode=min
 
@@ -2600,7 +2609,7 @@ jobs:
           fi
 
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file at the image root (/pi, pod path /pi/pi) —
@@ -2620,7 +2629,7 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/pi-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pi-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
@@ -2629,14 +2638,14 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pi-digests-${{ matrix.runner }}
@@ -2647,7 +2656,7 @@ jobs:
   merge-pi:
     name: Merge Pi Manifest
     needs: [build-pi, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2740,7 +2749,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -2757,21 +2766,21 @@ jobs:
           context: ./frontend
           file: frontend/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=frontend-${{ matrix.platform }}
           cache-to: type=gha,scope=frontend-${{ matrix.platform }},mode=min
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-digests-${{ matrix.runner }}
@@ -2782,7 +2791,7 @@ jobs:
   merge-frontend:
     name: Merge Frontend Manifest
     needs: [build-frontend, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2828,4 +2837,51 @@ jobs:
   # catch-up) so any future [skip ci] bypass is recovered within 6h.
   # See worklog 0552/0553 for the incident and resolution.
 
-
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md). It needs every gating job, so adding a
+  # job here (and to `needs`) gates merges without a ruleset edit;
+  # tests/ghaworkflows/required_checks_test.go fails if a job is neither
+  # needed here nor listed as advisory in the doc. Advisory (not needed):
+  # coverage-delta (informational PR comment) and sdk-canary
+  # (continue-on-error until its workspace scenarios are fixed).
+  required:
+    name: "Required: CI"
+    if: always()
+    needs:
+      - changes
+      - lint
+      - test
+      - test-full
+      - board-generation-suite
+      - frontend-test
+      - abi-schema
+      - origin-plugin-pin
+      - pin-bump-gate
+      - sdk-contract
+      - prepare
+      - build-api
+      - merge-api
+      - build-controller
+      - merge-controller
+      - build-relay-router
+      - merge-relay-router
+      - build-relay-proxy
+      - merge-relay-proxy
+      - build-runtime
+      - build-agentd
+      - merge-agentd
+      - build-opencode
+      - merge-opencode
+      - build-pi
+      - merge-pi
+      - build-frontend
+      - merge-frontend
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh
