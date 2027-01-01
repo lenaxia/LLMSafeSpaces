@@ -58,6 +58,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pi, a re-drive during an abort's restart no longer queues a message twice**
+  (tsk-savvy-leopard-supports; the CI flake in
+  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`). When the child restarted
+  between an abort's drain and its re-queue, the new child's dedupe ledger did
+  not hold the drained keys until each re-queued follow_up had been answered.
+  A held re-drive landing in that window reached the child, and the message
+  was delivered twice. The bridge now answers a drained key's re-drive as a
+  deduped "queued" no-op in any child generation until the re-queue restores
+  it (past the restore grace the re-drive still re-prompts, as before). The
+  restore re-admits the key before it clears the drained mark, so no re-drive
+  falls between the two. A pause-mode hold whose child restarts now waits
+  for the grace like any other drain, and its late RESUME re-queue is
+  swallowed rather than delivered a second time.
 - **A workspace lost all presence for ~2 minutes after an agentd restart**
   (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
   re-derivation published a `suspended_ask` row with no `turnStartedAt`
