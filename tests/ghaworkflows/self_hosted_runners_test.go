@@ -442,7 +442,7 @@ func TestSelfHosted_RunnerSelectWorkflowContract(t *testing.T) {
 		"PR_AUTHOR: ${{ github.event.pull_request.user.login }}",
 		"PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}",
 		"REPOSITORY: ${{ github.repository }}",
-		"CI_RUNNER: ${{ vars.CI_RUNNER }}",
+		"CI_RUNNER: llmsafespaces-ci", // PROOF BRANCH ONLY (do not merge)
 		"run: bash hack/ci-trusted-actor.sh",
 		"label: ${{ steps.pick.outputs.label }}",
 		"trusted: ${{ steps.pick.outputs.trusted }}",
