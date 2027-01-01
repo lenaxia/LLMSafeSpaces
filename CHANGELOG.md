@@ -26,33 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- agentd sidecar mode now runs US-72.4 relay liveness, started from the
-  shared authority-loop table (`relay_liveness` row) in every topology.
-  Before, sidecar healthz/readyz/statusz carried no `relay` slice, so the
-  controller's `SecretsDelivery` never saw a relay degrade code or the
-  applied relay revision. Semantics: no relay-marked batch entries
-  (relay-only off, or a migration-mode raw batch) report `present=false`
-  with no warning and no degrade; relay-only on reports reachability and
-  the degrade code as a `degraded:<code>` warning and the SecretsDelivery
-  reason. Healthy and Ready never flip on relay state. **Rollout:** every
-  sidecar pod's healthz gains the `relay` slice at its next recycle; with
-  relay-only off that is `present=false` and no condition changes state
-  (a pod with no spawn-env mirror yet gains an empty `SecretsDelivery`);
-  with relay-only on, `CredentialStale` / `CredentialRejected` and the
-  §4.2 lineage conjunct (rotate escalation) start acting on sidecar pods.
-  The parity walker (`topology_loop_parity_test.go`) now expands the
-  shared table row by row, and the `startRelayLiveness` GAP rows are gone.
-
-- agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)
-  mode now arm the session-state reseed, watchdog, board presence
-  publisher and harness zombie sweep from one table
-  (`cmd/workspace-agentd/authority_loops.go`), with each per-topology
-  exception written on its row. They were hand-maintained copies, and the
-  0.44.81 P0 was one copy missing the publisher. Both modes also share one
-  notifier/eventbus wiring. A new inventory test
-  (`authority_loops_inventory_test.go`) fails when someone adds a starter
-  to one entry point without declaring how the other topology handles it.
-  No behavior change.
 ### Security
 
 - **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
@@ -458,6 +431,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+### Changed
+- agentd sidecar mode now runs US-72.4 relay liveness, started from the
+  shared authority-loop table (`relay_liveness` row) in every topology.
+  Before, sidecar healthz/readyz/statusz carried no `relay` slice, so the
+  controller's `SecretsDelivery` never saw a relay degrade code or the
+  applied relay revision. Semantics: no relay-marked batch entries
+  (relay-only off, or a migration-mode raw batch) report `present=false`
+  with no warning and no degrade; relay-only on reports reachability and
+  the degrade code as a `degraded:<code>` warning and the SecretsDelivery
+  reason. Healthy and Ready never flip on relay state. **Rollout:** every
+  sidecar pod's healthz gains the `relay` slice at its next recycle; with
+  relay-only off that is `present=false` and no condition changes state
+  (a pod with no spawn-env mirror yet gains an empty `SecretsDelivery`);
+  with relay-only on, `CredentialStale` / `CredentialRejected` and the
+  §4.2 lineage conjunct (rotate escalation) start acting on sidecar pods.
+  The parity walker (`topology_loop_parity_test.go`) now expands the
+  shared table row by row, and the `startRelayLiveness` GAP rows are gone.
+- agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)
+  mode now arm the session-state reseed, watchdog, board presence
+  publisher and harness zombie sweep from one table
+  (`cmd/workspace-agentd/authority_loops.go`), with each per-topology
+  exception written on its row. They were hand-maintained copies, and the
+  0.44.81 P0 was one copy missing the publisher. Both modes also share one
+  notifier/eventbus wiring. A new inventory test
+  (`authority_loops_inventory_test.go`) fails when someone adds a starter
+  to one entry point without declaring how the other topology handles it.
+  No behavior change.
+- **Orphaned sessions are listed, purgeable, and no longer count toward the
+  session limit** (session anti-entropy S5, tsk-wayward-spangle-loses). A
+  history-bearing session the agent no longer has was never auto-deleted, so it
+  stayed in the top-level count (75) forever, and nothing showed it or removed
+  it. This was 11 of the 74/75 in the incident. The reconcile pass now probes
+  each such row by ID. After 2 definitive not-found verdicts on separate passes
+  (a list miss alone never counts) the row is **orphaned**:
+  - it is listed by `GET /workspaces/:id/sessions/orphaned`;
+  - it is shown in the sidebar's new collapsed **"Orphaned (n)"** group, which
+    has a one-click **Purge**;
+  - it is excluded from `CountTopLevelSessions`.
+  `POST /workspaces/:id/sessions/orphaned/purge` (optional `sessionIds`)
+  re-probes each row, then deletes it through the normal session delete. A
+  session that answers alive is never listed as orphaned and never purged.
+  Migration `000077` adds `session_index.orphan_confirmations` and
+  `orphaned_at`. The TLA+ model gains the `ProbeKept` knob (generic, in
+  `AntiEntropy.tla`), the `NoLiveOrphaned` invariant, and the
+  `NEG_OrphanWithoutProbe` counterexample regression; the state space is
+  unchanged (357,732 distinct states, with S4 and ID1).
 - **pi: an owner message queued during a long turn could be lost when the
   turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
   delivery admitted, and the outbox removed its entry, when pi had only

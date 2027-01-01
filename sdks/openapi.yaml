@@ -1122,6 +1122,69 @@ paths:
                 $ref: "#/components/schemas/ActiveSessionsResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /workspaces/{id}/sessions/orphaned:
+    get:
+      tags: [sessions]
+      summary: List orphaned sessions (kept-for-operator rows confirmed gone at the harness)
+      description: >
+        Session anti-entropy S5. History-bearing session-index rows whose
+        session the harness no longer has. The reconcile pass never
+        auto-deletes them; it confirms each one with the by-ID probe on
+        N passes (a harness-list miss alone never counts) and then lists
+        it here. Orphaned rows are excluded from the top-level session
+        quota. Each row is re-checked by ID at read time; a session that
+        answers alive is never listed.
+      operationId: listOrphanedSessions
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The orphaned rows, oldest confirmation first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrphanedSessionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          description: The orphan list read failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /workspaces/{id}/sessions/orphaned/purge:
+    post:
+      tags: [sessions]
+      summary: Purge orphaned sessions
+      description: >
+        Session anti-entropy S5. Deletes orphaned rows through the
+        session hard-delete flow (tombstone, index row and descendants,
+        the deleted event). Each row is re-probed first and purged only
+        on the harness's definitive not-found verdict; a live session is
+        skipped (reason live) and is no longer orphaned. No body (or an
+        empty sessionIds) purges every orphaned row.
+      operationId: purgeOrphanedSessions
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PurgeOrphanedRequest"
+      responses:
+        "200":
+          description: The purge result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurgeOrphanedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: Workspace not ready
   /workspaces/{id}/sessions/{sessionId}/title:
     put:
       tags: [sessions]
@@ -11947,6 +12010,56 @@ components:
             stays viewable; unarchiving restores chat instantly).
             ABSENT means not archived — the field is omitempty on the
             wire for backward compatibility.
+        orphanedAt:
+          type: string
+          format: date-time
+          description: >
+            Set only on GET /workspaces/{id}/sessions/orphaned rows
+            (session anti-entropy S5): when the reconcile pass confirmed
+            the session gone at the harness.
+
+    OrphanedSessionsResponse:
+      type: object
+      required: [sessions, count]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionListItem"
+        count:
+          type: integer
+
+    PurgeOrphanedRequest:
+      type: object
+      properties:
+        sessionIds:
+          type: array
+          items:
+            type: string
+          description: Sessions to purge (phrase or harness id). Empty purges every orphaned row.
+
+    PurgeOrphanedResponse:
+      type: object
+      required: [purged, skipped, remaining]
+      properties:
+        purged:
+          type: array
+          items:
+            type: string
+        skipped:
+          type: array
+          items:
+            type: object
+            required: [id, reason]
+            properties:
+              id:
+                type: string
+              reason:
+                type: string
+                enum: [not_orphaned, live, probe_indeterminate, delete_failed]
+        remaining:
+          type: integer
+          description: The orphaned count after the purge.
 
     AskNotificationRecord:
       type: object

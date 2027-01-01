@@ -40,6 +40,7 @@ import {
   Archive,
   KanbanSquare,
   Bot,
+  Ghost,
 } from "lucide-react";
 import { Spinner } from "../ui/Spinner";
 import { BusyIndicator } from "../ui/BusyIndicator";
@@ -825,16 +826,34 @@ function WorkspaceSessionList({
     refetchOnWindowFocus: true,
   });
 
+  // Session anti-entropy S5: the orphaned rows (history-bearing rows the
+  // reconcile pass confirmed gone at the harness — out of the quota,
+  // purgeable). Own cache key, NOT under ["sessions", wsId] (the
+  // SessionQuotaStrip rationale: consumers read every ["sessions", *]
+  // entry as the session-list shape). They leave the main list and the
+  // Archived group for the "Orphaned (n)" group below.
+  const { data: orphaned } = useQuery({
+    queryKey: ["session-orphans", workspaceId],
+    queryFn: () => workspacesApi.getOrphanedSessions(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+  const orphanedSessions = useMemo(() => orphaned?.sessions ?? [], [orphaned]);
+
   const mergedSessions = useMemo(() => {
-    if (!sessions || !sessionOrigins || sessionOrigins.length === 0) {
-      return sessions;
+    const orphanIds = new Set(orphanedSessions.map((s) => s.id));
+    const listed = orphanIds.size > 0 ? sessions?.filter((s) => !orphanIds.has(s.id)) : sessions;
+    if (!listed || !sessionOrigins || sessionOrigins.length === 0) {
+      return listed;
     }
     const originMap = new Map(sessionOrigins.map((o) => [o.sessionId, o.origin]));
-    return sessions.map((s) => ({
+    return listed.map((s) => ({
       ...s,
       origin: originMap.get(s.id) || s.origin,
     }));
-  }, [sessions, sessionOrigins]);
+  }, [sessions, sessionOrigins, orphanedSessions]);
 
   // S36.5: Subscribe to workspace status cache (populated by ChatPage poller)
   // to show per-session context usage indicators. staleTime:Infinity + enabled:false
@@ -1014,6 +1033,8 @@ function WorkspaceSessionList({
   // deliberate friction. Expanding requires a human click; nothing
   // auto-expands it (not even selecting an archived session).
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+  // S5: the Orphaned group is collapsed by default, like Archived.
+  const [orphanedExpanded, setOrphanedExpanded] = useState(false);
 
   // #1966/rulings 6+7: the Workers group is collapsed by default
   // (the group IS the decluttering), but — unlike Archived — a live
@@ -1162,6 +1183,15 @@ function WorkspaceSessionList({
             />
           )}
         </div>
+      )}
+
+      {orphanedSessions.length > 0 && (
+        <OrphanedGroup
+          workspaceId={workspaceId}
+          sessions={orphanedSessions}
+          expanded={orphanedExpanded}
+          onToggleExpand={() => setOrphanedExpanded((v) => !v)}
+        />
       )}
     </div>
   );
@@ -1478,6 +1508,83 @@ function ArchivedGroup({
           />
         ))}
     </>
+  );
+}
+
+interface OrphanedGroupProps {
+  workspaceId: string;
+  /** The orphaned rows (GET /sessions/orphaned), oldest confirmation first. */
+  sessions: SessionListItem[];
+  expanded: boolean;
+  onToggleExpand: () => void;
+}
+
+/**
+ * Session anti-entropy S5: "Orphaned (n)" — history-bearing sessions the
+ * agent no longer has (the reconcile pass confirmed each one gone by ID
+ * on several passes). They no longer count toward the session limit.
+ * The rows are informational (there is nothing left to open); the
+ * group's one-click Purge removes them all. The server re-probes every
+ * row before it deletes it, so a session that came back is skipped.
+ */
+function OrphanedGroup({ workspaceId, sessions, expanded, onToggleExpand }: OrphanedGroupProps) {
+  const queryClient = useQueryClient();
+  const purge = useMutation({
+    mutationFn: () => workspacesApi.purgeOrphanedSessions(workspaceId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["session-orphans", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["session-quota", workspaceId] });
+    },
+  });
+  return (
+    <div className="mt-0.5" data-testid="orphaned-group">
+      <div className="group flex items-center rounded-md transition-colors hover:bg-accent/50">
+        <button
+          onClick={onToggleExpand}
+          className="flex flex-1 items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground"
+          aria-label={expanded ? "Collapse orphaned sessions" : "Expand orphaned sessions"}
+          aria-expanded={expanded}
+          title="Sessions the agent no longer has. They keep their history entry until purged and do not count toward the session limit."
+        >
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 flex-shrink-0" />
+          ) : (
+            <ChevronRight className="h-3 w-3 flex-shrink-0" />
+          )}
+          <Ghost className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate text-muted-foreground/80">Orphaned ({sessions.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => purge.mutate()}
+          disabled={purge.isPending}
+          className="mr-1 flex-shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          data-testid="orphaned-purge"
+          aria-label="Purge orphaned sessions"
+        >
+          {purge.isPending ? "Purging…" : "Purge"}
+        </button>
+      </div>
+      {purge.isError && (
+        <div className="px-2 py-0.5 text-xs text-destructive" data-testid="orphaned-purge-error">
+          Purge failed — try again.
+        </div>
+      )}
+      {expanded &&
+        sessions.map((session) => (
+          <div
+            key={session.id}
+            className="flex items-center gap-1 px-2 py-1 pl-6 text-sm text-muted-foreground/70"
+            data-testid="orphaned-session"
+            title={session.title || session.id}
+          >
+            <MessageSquareText className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">{sessionDisplayTitle(session.title, session.lastMessageAt)}</span>
+            <span className="flex-shrink-0 text-xs text-muted-foreground/50">{session.messageCount}</span>
+          </div>
+        ))}
+    </div>
   );
 }
 

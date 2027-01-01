@@ -641,6 +641,8 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 				MaxActive: getMaxActiveSessions(c.Request.Context(), cfg.InstanceSettings),
 			})
 		})
+
+		registerOrphanedSessionRoutes(idGroup, services, proxyHandler)
 	}
 
 	// Authenticated workspace CRUD routes (Create, List, Get, Delete, Status).
@@ -2830,4 +2832,25 @@ func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConf
 	if cfg.FsAuditHandler != nil {
 		idGroup.POST("/fs-audit", cfg.FsAuditHandler.Audit)
 	}
+}
+
+// registerOrphanedSessionRoutes is session anti-entropy S5: the
+// kept-for-operator rows the reconcile pass confirmed gone at the
+// harness (history-bearing, probe-confirmed on N passes) — the sidebar's
+// "Orphaned (n)" group — and their purge (no body: every orphaned row).
+func registerOrphanedSessionRoutes(idGroup *gin.RouterGroup, services interfaces.Services, proxyHandler *handlers.ProxyHandler) {
+	idGroup.GET("/sessions/orphaned", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.OrphanedSessionsHandler(c, c.Param("id"))
+	})
+	idGroup.POST("/sessions/orphaned/purge", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.PurgeOrphanedSessionsHandler(c, c.Param("id"))
+	})
 }
