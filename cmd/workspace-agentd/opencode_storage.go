@@ -279,8 +279,11 @@ func opencodeStoragePreSpawn() {
 
 // dispatchSplitOutTool is callMCPTool's single pre-switch hop over the
 // split-out tool families (harness tools, storage tools).
-func dispatchSplitOutTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+func dispatchSplitOutTool(ctx context.Context, password, name string, args map[string]any) (string, bool, error) {
 	if out, handled, err := dispatchHarnessTool(ctx, name, args); handled {
+		return out, handled, err
+	}
+	if out, handled, err := dispatchOrchestratorTool(ctx, password, name, args); handled {
 		return out, handled, err
 	}
 	return dispatchStorageTool(ctx, name)

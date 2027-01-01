@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
@@ -58,6 +59,13 @@ type boardSessionArchivePublisher func(workspaceID, sessionID string, archived b
 // posted to a raw-keyed route is a deterministic 404).
 func newBoardSessionArchiver(scope boardScopeResolver, sender boardV1Sender, index boardSessionArchiveIndex, publish boardSessionArchivePublisher) board.SessionArchiver {
 	return func(ctx context.Context, workspaceID, sessionID, taskShortID, reason string) error {
+		if apiwf.IsProtectedSession(ctx, workspaceID, sessionID) {
+			// tsk-junior-henna-wounds: the board never archives the
+			// workspace orchestrator.
+			slog.InfoContext(ctx, "board: session archive skipped — the session is the workspace orchestrator",
+				"workspace_id", workspaceID, "session_id", sessionID, "task_short_id", taskShortID)
+			return nil
+		}
 		// MARKER FIRST (the archive's truth — its failure returns for
 		// the sweep's idempotent re-run).
 		if err := index.SetArchived(ctx, workspaceID, sessionID, true); err != nil {

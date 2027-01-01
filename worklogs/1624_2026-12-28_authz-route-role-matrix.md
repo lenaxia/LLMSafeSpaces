@@ -159,4 +159,4 @@ None.
 - `pkg/repolint/authz_matrix.go` (new)
 - `pkg/repolint/authz_matrix_test.go` (new)
 - `cmd/repolint/main.go` (wire `runAuthzMatrix`)
-- `worklogs/NNNN_2026-12-28_authz-route-role-matrix.md` (this file)
+- `worklogs/1624_2026-12-28_authz-route-role-matrix.md` (this file)
