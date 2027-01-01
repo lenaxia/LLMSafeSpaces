@@ -389,6 +389,19 @@ func TestSessionsAct_AbortSession_ForwardsThePrecondition(t *testing.T) {
 	assert.Equal(t, map[string]any{"reason": "INTERRUPT_REASON_USER", "ifTurnSeq": "7", "ifRevision": "42"}, payload["interrupt"])
 }
 
+// tsk-basic-abbey-rambles: agentd's latch answer (the stop raced a turn
+// admission; that turn is aborted as it goes live) is a 202 the UI can
+// tell apart from an executed stop's 204.
+func TestSessionsAct_AbortSession_LatchedIs202(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{
+		terminus: true,
+		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"latched": true}},
+	})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	assert.JSONEq(t, `{"latched":true}`, w.Body.String())
+}
+
 // A stale view is refused by agentd (failed_precondition) and surfaces as
 // a typed 409 — never the 502 "failed to abort" that reads like an outage.
 func TestSessionsAct_AbortSession_StaleTurnIs409(t *testing.T) {
