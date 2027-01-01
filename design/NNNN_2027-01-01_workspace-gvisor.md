@@ -36,8 +36,18 @@ kit in `local/gvisor-spike/` and its CI runs (§3).
    one-line Cilium value, not an application workaround.
 4. **Workspaces work under gVisor** (spike §3.2). Real controller-built pods booted under
    `runsc` and served: the agentd native sidecar, the opencode harness, the pi harness, the
-   PVC subPaths, the image-volume overlays, the Memory emptyDirs and the terminal (pty). The
-   gaps and costs are in §3.2 and §6.
+   PVC subPaths, the image-volume overlays, the Memory emptyDirs and the terminal (pty). pi's
+   control RPC returned 60 models, resume took 16.7 s, and the API ClusterIP (resync-secrets)
+   answered 10/10.
+   - **Costs:** compiles +16-34%, fork/exec-heavy tool calls 2-6× (about +10-20 ms per shell
+     call), fsync unchanged. The fixed memory cost is ≤ 85-102 MiB per pod (the whole pi pod)
+     and lost in page-cache noise against runc.
+   - **One real gap needs a fix before default-on (§6 G1):** cgroupfs is not visible inside
+     the sandbox and `/proc/meminfo` shows the node. agentd's memory guards, the board's
+     SpawnDefer and the pressure latch, would therefore not fire before an OOM kill. The fix
+     is a small, runtime-independent downward-API limit env.
+   - RWX is unmeasured (§6 G6). Debuggers, io_uring and Docker are unchanged relative to
+     runc.
 5. **Plan:** a dedicated, tainted AL2023 workspace node group with runsc baked in at boot (no
    privileged installer DaemonSet, §4.1). Cilium `socketLB.hostNamespaceOnly=true` lands
    first (§4.2). A RuntimeClass with `scheduling` and `overhead` (§4.3). The existing
@@ -140,12 +150,125 @@ Findings:
    same pods, one Helm value plus a Cilium restart. The runc rows do not move (98 → 98 ms
    ClusterIP), so per-packet LB at the veth costs runc pods nothing measurable here.
 3. **gVisor's network cost is visible but small for this workload.** It adds about 18 ms per
-   short HTTP request (ClusterIP 116 vs 98 ms, exec included) and about 100 ms per cold
-   internet TLS handshake (258 vs 154 ms). The Sentry netstack does the TCP and TLS round
+   short HTTP request (ClusterIP 116 vs 98 ms, exec included). The cold internet handshake was
+   258 vs 154 ms here, but §3.2's two rounds showed no consistent internet-path penalty. The Sentry netstack does the TCP and TLS round
    trips in user space. Agent traffic is long-lived LLM streams plus package downloads, so
    this is a per-connection cost, not a per-token one.
 
-SPIKE_RESULTS_PLACEHOLDER
+### 3.2 Workspaces under gVisor (real controller-built pods)
+
+Run [53208418998](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/53208418998), job
+"Workspaces under gVisor":
+- **Chart:** the chart built from this commit, with `gvisor.enabled=true` (so the chart's
+  RuntimeClass and `--default-runtime-class=gvisor`), `controller.agentdSidecar.enabled=true`,
+  the inference relay on, and digest-pinned agentd/opencode/pi image volumes.
+- **Cluster:** kind's default kindnet/kube-proxy CNI, so no Cilium socket-LB; §3.1 covers that.
+  runsc is `release-20261231.0` with defaults.
+- **Workspaces:** three real Workspace CRs:
+  - `gv-oc`: opencode harness, chart default, so gVisor.
+  - `rc-oc`: opencode harness, the admin opt-out (`spec.runtimeClass: ""` + annotation), so runc.
+  - `gv-pi`: pi harness, gVisor.
+- **Probes:** the battery (`probe.sh`) runs as uid 1000 in the `workspace` container, runc
+  first, then gVisor. Round 2 ([53212335151](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/53212335151)) re-ran it with the fixed dispatcher for the Python
+  probes (inotify, fs, spawn), which round 1 skipped.
+
+**Works unchanged under gVisor:**
+- All three pods went Ready with **0 restarts** in any container. That covers the agentd
+  native sidecar's startup probe gating main, `platform-init` and `platform-dirs`, and agentd
+  supervising the harness.
+- The pod carries `runtimeClassName: gvisor`, and the guest kernel reports `4.19.0-gvisor`.
+- The harness answers:
+  - opencode answers `GET /session` with 200 through agentd's auth.
+  - pi answers `get_available_models` on its control RPC with **60 models**. That is the
+    #2348 chain: the uid-2000-rendered config is read through the links by uid 1000 across
+    the container split.
+- The API's ClusterIP (the resync-secrets path) is reachable from all three workspaces,
+  10/10.
+- Image-volume overlays (`/agentd`, `/opencode`, `/pi`), PVC subPaths (`/workspace`,
+  `/home/sandbox`, `/tmp`) and Memory emptyDirs all mount. Under gVisor every one of them
+  appears as a 9p gofer mount (`ext4`/`overlay`/`tmpfs` under runc).
+- pty (the terminal) works (`/dev/pts/0`). POSIX shm works. gcc, go, node, npm, tsc, git,
+  sqlite and python all run.
+- Suspend → resume under gVisor: the pod is rebuilt and Ready in **16.7 s / 16.4 s** (warm images).
+  README-LLM's runc resume figure is ~13-19 s.
+- There is no Docker, podman or socket in the image, under either runtime (as §2 says).
+
+**Same under both runtimes, so not a gVisor gap:**
+- `io_uring_setup` → EPERM, because RuntimeDefault seccomp blocks it under runc too.
+- `ptrace(PTRACE_TRACEME)` works (strace/gdb-run shape: 60 syscall stops).
+  `PTRACE_ATTACH` to a sibling → EPERM on **both**: the pod has no `CAP_SYS_PTRACE`, and Yama
+  applies under runc. gVisor does not make debuggers worse than today.
+
+**Latency** (wall seconds unless noted; **round 1 / round 2** on fresh runners, because runner speed varies about 1.6× between rounds; ratio = gVisor / runc within a round; "—" = that probe was skipped in round 1, see above):
+
+| Operation | runc r1 / r2 | gVisor r1 / r2 | Ratio | What it stands for |
+|---|---|---|---|---|
+| 50 × `bash -c "cd; ls -la; git --version"` | 0.211 / 0.128 | 1.320 / 0.734 | 5.7-6.3× | one agent shell tool call: ~3-4 ms → ~15-26 ms |
+| `/bin/true` spawn p50 (300×) | — / 0.34 ms | — / 1.91 ms | 5.6× | fork+exec |
+| `stat()` µs/call (PVC / tmpfs) | — / 0.80, 0.75 | — / 3.03, 2.95 | 3.8-3.9× | metadata syscall |
+| 5000 small files create / stat / unlink (PVC), ms | — / 91 / 8.5 / 32 | — / 233 / 46 / 63 | 2.6× / 5.4× / 2.0× | tree-walking tools |
+| 20 × `python3 -c pass` | 0.673 / 0.402 | 1.359 / 0.837 | 2.0-2.1× | interpreter start |
+| 20 × `node -e 0` | 0.891 / 0.535 | 1.917 / 1.103 | 2.1-2.2× |  |
+| `git commit` of 2000 new files | 0.432 / 0.159 | 1.938 / 0.922 | 4.5-5.8× | metadata-heavy FS |
+| 20 × `git status` (2000 files) | 0.382 / 0.154 | 0.966 / 0.433 | 2.5-2.8× | ~8-19 ms → ~22-48 ms each |
+| `go build` cold (net/http + json) | 19.73 / 12.24 | 25.98 / 14.67 | **1.20-1.32×** | CPU-bound compile |
+| `go build` warm (cache hit) | 0.121 / 0.073 | 0.608 / 0.273 | 3.7-5.0× | stat/open of the cache |
+| `go test -count=1 strings` | 6.47 / 3.86 | 7.82 / 4.46 | 1.16-1.21× |  |
+| `npm install typescript@5` | 1.53 / 1.04 | 3.25 / 1.50 | 1.45-2.1× | network + many small files |
+| `tsc` one file | 1.17 / 0.79 | 1.56 / 0.94 | 1.19-1.34× |  |
+| 4 KiB write+fsync p50 / p99 (PVC, 300×) | — / 0.16 / 0.45 ms | — / 0.15 / 0.22 ms | ≈1× | fsync is host-bound |
+| 256 MiB write + fsync (PVC) | 0.432 / 0.211 | 0.524 / 0.159 | 0.75-1.2× | streaming I/O |
+| 500 sqlite inserts, WAL, synchronous=FULL | 0.164 / 0.082 | 0.270 / 0.116 | 1.4-1.6× | fsync-bound |
+| opencode `serve` → listening | 0.373 / 0.246 | 0.848 / 0.345 | 1.4-2.3× | harness start |
+| opencode `GET /config` p50 (loopback) | 0.85 / 0.57 ms | 2.26 / 1.16 ms | 2.0-2.7× | per local API call |
+| DNS lookup p50 (github.com) | — / 1.26 ms | — / 2.06 ms | 1.6× |  |
+| shallow `git clone`, HTTPS TTFB, 40 MB download | 0.20 s, 52 ms, 1994 Mbit/s / 0.79 s, 147 ms, 930 Mbit/s | 0.41 s, 76 ms, 969 Mbit/s / 0.51 s, 69 ms, 1059 Mbit/s | noise | internet-bound; no consistent direction |
+
+Reading:
+- CPU-bound work (compiles, tests) costs **+16-34%**. fsync and streaming I/O cost nothing
+  measurable (host-bound).
+- fork/exec and metadata syscalls cost **2-6×**. In absolute terms that is about **+10-20 ms
+  per shell tool call** and tens of ms per git operation on a 2000-file tree.
+- An agent turn is dominated by model latency (seconds) plus a handful of tool calls. The
+  expected added wall time is **well under a second per turn**. It is noticeable only in
+  tool-call storms (a `find`/`grep` loop over a big tree, a large `npm install`).
+- Internet throughput showed no consistent gVisor penalty across the two rounds. The §3.1
+  TLS-handshake delta is within that noise too.
+- Epic 51 AC-8's end-to-end "<30% on an LLM-coding session" still needs a real model. The
+  spike has no provider credentials, so that measurement is phase 1's canary soak (§7).
+
+**Compatibility, round 2** (the Python probes):
+- inotify on the PVC and on the Memory emptyDir: **ok** under both runtimes (a watch and a
+  write in the same sandbox).
+- A unix socket on the shared `/sandbox-runtime` emptyDir: **ok**.
+
+**Memory** (node-side pod cgroup, `memory.current`, MiB; idle is 30 s after Ready; r1 / r2):
+
+| | runc (`rc-oc`) | gVisor (`gv-oc`) | gVisor pi (`gv-pi`) |
+|---|---|---|---|
+| idle total | 278 / 593 | 346 / 365 | 102 / 85 |
+| idle anon / file | 250, 23 / 261, 326 | 28, 305 / 28, 325 | 19, 76 / 20, 59 |
+| after the battery | 316 / 662 | 522 / 480 | — |
+
+- The runc pod's total swings 278 → 593 MiB between rounds, because the host page cache
+  charged to the pod (file 23 → 326 MiB) swings. The gVisor pod stays at 346-365 MiB. The
+  gVisor cost therefore **does not show up as a reliable delta** at this resolution: it is
+  smaller than the page-cache noise.
+- Under gVisor almost everything is charged as file/shmem (the Sentry's memory file holds
+  the guest's memory and its own file cache). The host's anon/file split stops meaning
+  "process vs cache".
+- **Upper bound on the fixed sandbox cost:** the *whole* gVisor pi pod (Sentry, gofer,
+  agentd, pi) is 85-102 MiB idle. That matches the 50-100 MiB upstream estimate in
+  `docs/operator/gvisor-benchmark.md:136`. §4.3's `overhead.podFixed.memory: 128Mi` is sized
+  from this.
+- Guest-reported RSS (opencode 426-436 MB under gVisor vs 196-210 MB under runc) counts
+  differently inside the Sentry, so it is not comparable.
+
+**Boot** (CR create → pod Ready, r1 / r2): gv-oc 54.8 / 61.6 s and rc-oc 58.8 / 49.3 s. Both include a **cold pull**
+of the ~2 GB base image onto their node, so the two cannot be compared with each other.
+gv-pi: 20.8 / 22.6 s (warm). gv-oc resume: 16.7 / 16.4 s (warm). The runtime is not the boot bottleneck;
+image pulls are.
+
 
 ---
 
@@ -235,7 +358,7 @@ kind: RuntimeClass
 metadata: {name: gvisor}
 handler: runsc
 overhead:                       # gvisor.overhead (default: none)
-  podFixed: {cpu: 50m, memory: <§3.2 measured idle overhead, rounded up>}
+  podFixed: {cpu: 50m, memory: 128Mi}   # §3.2: whole gVisor pi pod 85-102 MiB idle
 scheduling:                     # gvisor.scheduling (default: none)
   nodeSelector: {llmsafespaces.dev/runtime: gvisor}
   tolerations:
@@ -304,13 +427,29 @@ turn.
 
 ---
 
+## 6. Compatibility gaps and mitigations
+
+| # | Gap | Evidence | Impact | Mitigation |
+|---|---|---|---|---|
+| G0 | **ClusterIP, and therefore DNS, is dead from gVisor pods under Cilium KPR + pod-namespace socket-LB** | §3.1: 0/20 on every Service path; pod IP 20/20 | Total. This is why production turned gVisor off | `socketLB.hostNamespaceOnly=true` (§4.2), **phase 0, before any gVisor pod**. §3.1 measured it as a complete fix |
+| G1 | **The cgroup v2 interface files are absent inside the sandbox.** `/sys/fs/cgroup/memory.max`, `memory.current` and `cpu.max` return ENOENT, and `/proc/meminfo` reports the **host's** 16 GiB, not the pod's 2 GiB limit | §3.2 `cgroup.*` rows | agentd's memory guards read exactly these files: `memory_pressure.go:219`, `board_pressure.go:307-309` (SpawnDefer / the #1747 pressure latch), `socket_metrics.go:52-55`, `sysmetrics.go:70,85`. They fall back to `/proc/meminfo`, so under gVisor the board's spawn-defer floor and the memory-pressure warning compare against the node's memory. **They will not arm before the pod is OOM-killed.** Runtimes that size themselves from cgroups (JVM, Node's `availableMemory`, automaxprocs) see the node too. `GOMAXPROCS` is already set by env (`pod_builder.go:654`) | Before phase 2: the controller injects the container's memory and CPU **limits** through the downward API (`resourceFieldRef: limits.memory/limits.cpu`) as `LLMSAFESPACES_MEMORY_LIMIT_BYTES` / `_CPU_LIMIT`. agentd uses them as the denominator when `memory.max` is absent, and reads usage from the sandbox's `/proc/meminfo` (`MemTotal − MemAvailable`, which gVisor computes per sandbox). Also set `NODE_OPTIONS=--max-old-space-size` and `JAVA_TOOL_OPTIONS=-XX:MaxRAM` from the same values. This is a small, runtime-independent agentd + pod_builder change with its own tests. It is a no-op under runc, where `memory.max` exists |
+| G2 | The guest's memory **and its file cache** are charged as pod file/shmem (gv-oc file 305-325 MiB idle, 437-545 MiB after the battery) | §3.2 memory table | Totals matched runc within page-cache noise. But if the host cannot reclaim the Sentry's cache at the limit the way it reclaims runc page cache, I/O-heavy workspaces reach OOM earlier. The spike did not test this | `overhead.podFixed.memory` covers idle (§4.3). Phase 1 runs a deliberate fill-to-limit test (a large `npm install` plus builds at a 2 GiB limit) and watches `memory.events` `oom_kill`. If it OOMs where runc does not, raise the overhead or cap the Sentry's cache |
+| G3 | fork/exec and metadata syscalls are 2-6× slower | §3.2 latency table | ~+20 ms per shell tool call, 2-5× on git over big trees | Accept (per-turn cost well under 1 s). The per-workspace runc opt-out (§4.4) exists for measured outliers. Revisit platform=KVM only if metal instances ever make sense |
+| G4 | Netstack cost | §3.1: +~18 ms per short in-cluster request. §3.2: download and TTFB showed no consistent direction over two rounds (0.49× then 1.14×) | Small | Accept. Re-measure on EKS in the soak (the ENA path differs from kind's veth) |
+| G5 | inotify | §3.2 round 2: **ok** on the PVC and the Memory emptyDir for watch+write inside the sandbox. Writes from **outside** the sandbox (another pod on a shared volume, the host) are not delivered to gVisor watches on gofer mounts | None today: agentd already polls its config layer (`cmd/workspace-agentd/xdg_config_layer.go:391-397`) instead of trusting inotify under the sandbox runtime, and no workspace volume is shared across pods | Keep polling for cross-boundary signals. G6 covers the RWX case |
+| G6 | **RWX / cross-pod shared volumes are unmeasured** | kind has no RWX. The #1709 runsc×RWX leg never ran (§1) | Nothing today: production workspaces use RWO gp3 only. It becomes relevant for design 0068's `/shared` | Gate 0068's implementation on a real-cluster runsc×RWX leg (EFS or Longhorn): file visibility latency across pods, inotify (expected **not** to fire for writes from another sandbox, because gVisor only sees its own mutations on gofer mounts), and fsync. Use gVisor mount hints (`dev.gvisor.spec.mount.<vol>.share=shared`) if coherence needs them |
+| G7 | Docker/podman inside the workspace | None ships (§2). S5.7 found rootless podman only works in host-userns mode under gVisor, and full builds are blocked by google/gvisor#13944 | None today | Keep image builds off-pod (the image factory). Any future in-pod container feature needs its own design under gVisor |
+| G8 | Debuggers | TRACEME works; ATTACH is EPERM on **both** runtimes | None new | None needed. `gdb -p`/`py-spy` need `CAP_SYS_PTRACE` on either runtime |
+| G9 | Host-side observability: GuardDuty runtime monitoring and Falco (removed 2027-01-01, ops-prod #66) see the Sentry, not guest processes | Architecture | Process-level findings inside workspaces become invisible to host eBPF agents | Tell the sibling egress/GuardDuty story. Network-level detection (VPC flow logs, Hubble) is unaffected. gVisor's own `runsc` trace points (seccheck) can feed a collector if process-level visibility is required |
+| G10 | The CDK installer's pinned GCS download path | `lib/gvisor-installer.ts` uses `storage.googleapis.com/…/20260622`. Upstream stopped publishing the shim there (§1), and the repo moved to `gvisor/gvisor` (this PR's `gvisor.sh` fix: `google/gvisor`'s first redirect is now the rename) | A new node may fail to install | Replaced by §4.1 option A (pinned bundle from an S3 mirror, pinned sha512) |
+
 ## 7. Rollout gates (what "soak passed" means)
 
 - resync-secrets pull-back, the relay, the event bus, board presence and previews work from a
   gVisor workspace (the 2026-12-22 failure class is re-tested first).
 - Boot and resume p95 within 1.5× of the runc figure (README-LLM: ~13-19 s resume).
-- No OOMKill attributable to the overhead. Pod cgroup peak minus the container working set
-  stays under the configured `overhead.podFixed.memory`.
+- No OOMKill attributable to the overhead. A deliberate fill-to-limit test (G2) OOMs no
+  earlier than under runc.
 - The §6 gap list holds: no new user-visible breakage reported beyond it.
 - GuardDuty: no new runtime findings from the gVisor pool. gVisor pods produce *fewer* host
   syscalls to observe. Check that the runtime-monitoring agent still sees process events,
@@ -331,3 +470,25 @@ turn.
   phase 0 itself regressed.
 - **Precondition:** rollback needs runc capacity, so the general pool keeps headroom until
   phase 4 plus 2 weeks. With cluster-autoscaler/Karpenter this is just its max size.
+
+---
+
+## 9. Cost
+
+Inputs:
+- **Per-workspace overhead (§3.2):** ≤ ~100 MiB fixed memory (sized as 128Mi). CPU is +16-34%
+  on compiles, 2-6× on syscall-bound bursts. Bursts run inside the same CPU limit,
+  so the effect is longer wall time, not more reserved CPU.
+- **Workspace sizing (design NNNN_2026-12-27):** a guaranteed memory request (owner value
+  4 GiB) and a CPU request of 500m.
+
+| Item | Estimate |
+|---|---|
+| `overhead.podFixed` 128Mi / 50m per pod | 3% of a 4 GiB workspace request. At 30 workspaces: 3.75 GiB plus 1.5 vCPU of reservations. That is < 0.1 of an r7g.2xlarge (64 GiB) on memory and ~0.2 on CPU |
+| Dedicated pool fragmentation | The gVisor pool must exist in every AZ that holds workspace PVs (§4.1). The floor is 1 node per such AZ, where a shared pool could pack them. At today's scale (well under 2 nodes of workspaces) that is **+1 to +2 nodes** during migration. After phase 4 the general pool shrinks by about the same amount |
+| Instance price | r7g.2xlarge ≈ $0.43/h on demand (≈ $310/month), spot roughly ⅓ of that; m6a.xlarge ≈ $0.17/h (approximate us-west-2 list prices). Net steady-state delta after phase 4: **≈ $0-300/month** at current scale, dominated by the per-AZ floor, not by overhead |
+| CPU time | Syscall-heavy agent work finishes later, inside the same limits. More node CPU-seconds are consumed per turn, but idle-dominated workspaces (waiting on the model) keep reservations flat. The soak measures the real utilisation delta |
+| Engineering | CDK node group + user data (§4.1). Chart `overhead/scheduling` values (§4.3). The G1 agentd/pod_builder limit-env change. The Cilium value (§4.2). Each is an independent, no-op-by-default PR |
+
+No cost comes from the runtime itself: gVisor is free software and needs no special
+instances (systrap; no `.metal`, no nested virtualisation).
