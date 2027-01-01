@@ -12,9 +12,12 @@
  * story's RECORDED PR (pr:N tag, salvage PR, pr_merged/ci_green wait
  * reference) is checked; merged -> the resume refuses and the story
  * stays paused, unless the manager passes the explicit rerun flag.
- * A story with NO PR record resumes as before (the board never
- * guesses) - the model keeps that gap visible: a story that landed
- * without a record is dispatched, exactly as today.
+ * A recorded PR whose merge state cannot be read (no PR host installed
+ * - today's production wiring - or a host error) holds FAIL-CLOSED: the
+ * story stays paused with merge_state_unknown. A story with NO PR
+ * record resumes as before (the board never guesses) - the model keeps
+ * that gap visible: a story that landed without a record is dispatched,
+ * exactly as today.
  *
  * SprintBoard.tla models claims but not the task-level pause; this
  * model abstracts everything but pause / lapse / resume / claim and the
@@ -22,11 +25,20 @@
  *
  *   HoldSound       - a resume that lifts the pause of a pooled story
  *                     whose recorded PR is merged is always an explicit
- *                     rerun. Born-red: NEG_ResumeNoMergedCheck (the
- *                     check removed - today's pre-fix behavior).
- *   HoldNeedsRecord - a hold is only ever raised on a recorded, merged
- *                     PR (no record: today's behavior, never a guess).
+ *                     rerun - with or without a PR host. Born-red:
+ *                     NEG_ResumeNoMergedCheck (the check removed - the
+ *                     pre-fix ResumeTask) and NEG_ResumeNoHostFailOpen
+ *                     (no host, and an unreadable merge state lets the
+ *                     resume through - the first cut of this fix, which
+ *                     production's missing host made inert).
+ *   HoldNeedsRecord - a hold is only ever raised on a recorded PR that
+ *                     is merged or whose merge state is unreadable (no
+ *                     record: today's behavior, never a guess).
  *   HeldStaysParked - a held story is never claimable unless rerun.
+ *
+ * The fail-closed arm's cost is visible too: with no host, an OPEN
+ * recorded PR also holds (rerun is the way through) - the model allows
+ * that; HoldNeedsRecord bounds it to recorded stories.
  *
  * Scope: the check runs at resume time against the host's answer then;
  * a PR that merges AFTER the resume (between resume and claim) is not
@@ -37,7 +49,9 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS NStories,
-          HoldEnabled   \* the resume-time merged-PR check (FALSE: NEG_ResumeNoMergedCheck)
+          HoldEnabled,   \* the resume-time merged-PR check (FALSE: NEG_ResumeNoMergedCheck)
+          HostInstalled, \* a PR host answers merge state (FALSE: production today; a host error reads the same)
+          FailClosed     \* an unreadable merge state holds (FALSE: NEG_ResumeNoHostFailOpen)
 
 VARIABLES stage,     \* [Story -> {"backlog","working","done"}]
           paused,    \* [Story -> BOOLEAN] tasks.paused
@@ -85,8 +99,11 @@ Lapse(s) == /\ stage[s] = "working" /\ paused[s]
             /\ stage' = [stage EXCEPT ![s] = "backlog"]
             /\ UNCHANGED << paused, recorded, merged, rerun, held >>
 
-\* The check (resume_merged.go mergedPRHold): recorded AND merged.
-Holds(s) == HoldEnabled /\ recorded[s] /\ merged[s]
+\* The check (resume_merged.go mergedPRHold): a recorded PR that the host
+\* answers merged, or - no host - whose merge state is unreadable.
+Unknowable == ~HostInstalled
+Holds(s) == /\ HoldEnabled /\ recorded[s]
+            /\ IF HostInstalled THEN merged[s] ELSE FailClosed
 
 \* ResumeTask on a pooled (backlog) row. r = the explicit rerun flag.
 Resume(s, r) == /\ paused[s] /\ stage[s] = "backlog"
@@ -144,8 +161,8 @@ HoldSound == [][\A s \in Story :
     (paused[s] /\ ~paused'[s] /\ stage[s] = "backlog" /\ recorded[s] /\ merged[s])
         => rerun'[s]]_vars
 
-\* A hold is raised only on a recorded, merged PR.
+\* A hold is raised only on a recorded PR that is merged or unreadable.
 HoldNeedsRecord == [][\A s \in Story :
-    (~held[s] /\ held'[s]) => (recorded[s] /\ merged[s])]_vars
+    (~held[s] /\ held'[s]) => (recorded[s] /\ (merged[s] \/ Unknowable))]_vars
 
 =============================================================================

@@ -499,8 +499,9 @@ func (s *BoardService) PauseTask(ctx context.Context, id string) (*BoardTask, er
 }
 
 // ResumeTask clears the pause and delivers the RESUME directive. A story
-// whose recorded PR is already merged refuses 409 already_merged and
-// stays paused; ResumeTaskRerun is the explicit re-run.
+// whose recorded PR is already merged refuses 409 already_merged (409
+// merge_state_unknown when its merge state cannot be read) and stays
+// paused; ResumeTaskRerun is the explicit re-run.
 func (s *BoardService) ResumeTask(ctx context.Context, id string) (*BoardTask, error) {
 	return s.resumeTask(ctx, id, false)
 }

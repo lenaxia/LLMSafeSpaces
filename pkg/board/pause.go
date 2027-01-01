@@ -85,8 +85,10 @@ func (s *Service) PauseTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 // the row in backlog — it re-enters the FIFO pool now.
 //
 // The merged-PR hold (resume_merged.go): a row that would re-enter the
-// pool whose recorded PR is already merged refuses GuardAlreadyMerged
-// and stays paused, unless opts.Rerun asks for the re-run explicitly.
+// pool whose recorded PR is already merged refuses GuardAlreadyMerged,
+// and one whose recorded PR's merge state cannot be read refuses
+// GuardMergeStateUnknown; either way it stays paused, unless opts.Rerun
+// asks for the re-run explicitly.
 func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOrID, requestID string, opts ResumeOptions) (*Task, error) {
 	t, p, err := s.taskProjectForActor(ctx, actor, taskID, shortIDOrID)
 	if err != nil {
@@ -96,9 +98,13 @@ func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 		return nil, &GuardError{Code: GuardPaused, Detail: "the task is not paused"}
 	}
 	if !opts.Rerun && resumeReentersPool(t, time.Now()) {
-		if hold := s.mergedPRHold(ctx, t); hold != nil {
+		hold, err := s.mergedPRHold(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if hold != nil {
 			s.recordResumeHold(ctx, actor, t, hold)
-			return nil, &GuardError{Code: GuardAlreadyMerged, Detail: hold.detail(t.ShortID)}
+			return nil, hold.guard(t.ShortID)
 		}
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "resume_task", itemKind: "task", itemID: t.ID, actor: actor}

@@ -40,16 +40,20 @@ Resuming a story that would go back to the claim pool (it is in backlog, or its 
 2. the PR in its salvage pointer (`123`, `#123`, or a `…/pull/123` URL);
 3. the `pr_merged(N)` / `ci_green(N)` condition of its latest event-wait.
 
-If that PR is merged, the resume refuses with `409 already_merged` and the story **stays paused**, so no fresh worker redoes work that already landed (thread 149: story 28 got a worker after its PR had merged). The refusal says which PR and which record matched, and a `resume_held_merged` board event records it. Then do one of:
+The resume refuses, and the story **stays paused**, in two cases:
 
-- close the story as done; or
+- **`409 already_merged`:** the PR is merged, so no fresh worker redoes work that already landed (thread 149: story 28 got a worker after its PR had merged).
+- **`409 merge_state_unknown`:** a PR is recorded but the board cannot read its merge state. It fails closed, because a recorded PR is exactly the case where the work may have landed. This happens when no PR host is installed (`WithPRDriftSource` unset, which is production today) or when the host returns an error.
+
+The refusal says which PR, which record matched and, for the unknown case, why. A `resume_held_pr` board event records it (`merge_state` is `merged` or `unknown`). Then do one of:
+
+- close the story as done (for `merge_state_unknown`, check the PR first); or
 - resume with the explicit re-run flag (`rerun: true` on `board_resume_story` or in the REST body `POST /me/tasks/{id}/resume`) to dispatch a fresh worker anyway. The `resume_task` event records `rerun: true`.
 
 What the hold does **not** do (today's behaviour is kept in each case, and the board never guesses):
 
-- **No PR record:** the story resumes as before.
-- **No PR host:** if the board has no PR host installed (`WithPRDriftSource` unset, the same source RC2 drift uses), it cannot tell whether a PR merged, so the story resumes as before.
-- **Host error:** if the host cannot answer for a PR, the failure is logged and the resume goes ahead.
+- **No PR record:** the story resumes as before, with or without a PR host.
+- **Open PR:** if the host answers that every recorded PR is open, the story resumes. With no host installed, an open PR can't be told apart from a merged one, so it holds too. Use `rerun: true`.
 - **Live claim:** a story whose claim is still live keeps its own session, so the hold does not apply.
 - **Late merge:** the check runs at resume time. A PR that merges after the resume is not caught.
 - **Scope:** only task-level resume is checked. Epic and project resume do not run the check.

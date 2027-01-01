@@ -510,10 +510,11 @@ var boardResumeStoryTool = mcp.NewTool("board_resume_story",
 	mcp.WithDescription("Resume a paused story: clears the flag, delivers the RESUME directive — the held "+
 		"session continues if its lease survived; a lapsed one re-enters the FIFO pool (fresh worker). "+
 		"A story that would re-enter the pool whose RECORDED PR (pr:N tag, salvage PR, or pr_merged/ci_green "+
-		"wait reference) is already merged refuses 409 already_merged and STAYS paused — close it as done, or "+
-		"pass rerun=true to dispatch a fresh worker anyway. No PR record: resumes as before."),
+		"wait reference) is already merged refuses 409 already_merged, and one whose merge state cannot be read "+
+		"(no PR host, or a host error) refuses 409 merge_state_unknown; either way it STAYS paused — close it as "+
+		"done, or pass rerun=true to dispatch a fresh worker anyway. No PR record: resumes as before."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id, phrase form (tsk-crimson-finch-blooms; legacy tsk-XXXXXXXX still resolves, deprecated)")),
-	mcp.WithBoolean("rerun", mcp.Description("Explicit re-run: dispatch even when the story's recorded PR is merged (default false — a merged story stays paused)")),
+	mcp.WithBoolean("rerun", mcp.Description("Explicit re-run: dispatch even when the story's recorded PR is merged or its merge state is unknown (default false — such a story stays paused)")),
 )
 
 var boardDeleteTool = mcp.NewTool("board_delete",

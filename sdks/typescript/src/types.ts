@@ -852,7 +852,8 @@ export interface BoardLifecycleRequest {
 }
 
 /** The story resume body: `rerun` is the explicit re-run lever — a story
- * whose recorded PR is already merged refuses 409 `already_merged` and
+ * whose recorded PR is already merged refuses 409 `already_merged` (or
+ * 409 `merge_state_unknown` when its merge state cannot be read) and
  * stays paused unless `rerun` is true. */
 export interface BoardResumeRequest extends BoardLifecycleRequest {
   rerun?: boolean;

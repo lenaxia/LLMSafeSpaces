@@ -819,6 +819,9 @@ const (
 	// recorded PR is merged — the resume refuses, the story stays
 	// paused (ResumeOptions.Rerun overrides).
 	GuardAlreadyMerged = "already_merged"
+	// The hold's fail-closed arm: a PR is recorded but its merge state
+	// cannot be read (no PR host installed, or the host errored).
+	GuardMergeStateUnknown = "merge_state_unknown"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )
