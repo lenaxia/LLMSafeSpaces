@@ -185,3 +185,24 @@ func TestSessionIDScrubByRecord_PerRecordWorkspace(t *testing.T) {
 	_, present = body.Orphan["sessionId"]
 	assert.False(t, present, "outside any workspace record: omitted, never raw")
 }
+
+// A nil resolver (no database wired) still refuses the retired forms —
+// the 400 is syntactic and never depends on the index.
+func TestSessionRefResolution_NilResolverStillRefusesRetiredForms(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reached := false
+	router := gin.New()
+	router.Group("/api/v1/workspaces/:id", middleware.SessionRefResolution(nil)).
+		GET("/sessions/:sessionId", func(c *gin.Context) { reached = true; c.Status(http.StatusOK) })
+	for _, ref := range []string{"ses_nil_resolver_1", "0123456789abcdef0123456789abcdef", "oc-ab12cd34"} {
+		reached = false
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/sessions/"+ref, nil))
+		require.Equal(t, http.StatusBadRequest, w.Code, ref)
+		assert.Contains(t, w.Body.String(), middleware.ErrCodeSessionIDFormatRetired)
+		assert.False(t, reached)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/sessions/amber-falcon-glides", nil))
+	assert.Equal(t, http.StatusOK, w.Code, "a phrase passes through with no resolver")
+}

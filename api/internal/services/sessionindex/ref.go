@@ -87,6 +87,10 @@ type RefResolution struct {
 // pass through: a name was meant, and the caller gets the structured
 // not-found/did-you-mean instead of a silent ghost-row write.
 func ResolveSessionRef(ctx context.Context, r RefResolver, workspaceID, ref string) RefResolution {
+	if shortid.IsRetiredInputForm(ref) {
+		// Retired forms are refused even with no resolver wired.
+		return RefResolution{FormatRetired: true}
+	}
 	if r == nil {
 		return RefResolution{CanonicalID: ref, MatchedBy: MatchPassthrough}
 	}

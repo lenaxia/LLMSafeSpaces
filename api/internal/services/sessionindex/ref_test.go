@@ -56,9 +56,13 @@ func lower(s string) string {
 }
 
 func TestResolveSessionRef_NilResolverPassthrough(t *testing.T) {
-	res := ResolveSessionRef(context.Background(), nil, "ws", "ses_abc")
-	if res.CanonicalID != "ses_abc" || res.MatchedBy != MatchPassthrough {
-		t.Fatalf("nil resolver must pass through byte-identical: %+v", res)
+	res := ResolveSessionRef(context.Background(), nil, "ws", "amber-falcon-glides")
+	if res.CanonicalID != "amber-falcon-glides" || res.MatchedBy != MatchPassthrough {
+		t.Fatalf("nil resolver must pass a phrase through byte-identical: %+v", res)
+	}
+	// Retired forms are refused even with no resolver wired.
+	if res := ResolveSessionRef(context.Background(), nil, "ws", "ses_abc"); !res.FormatRetired {
+		t.Fatalf("nil resolver must still refuse a retired form: %+v", res)
 	}
 }
 

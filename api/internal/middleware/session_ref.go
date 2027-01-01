@@ -43,16 +43,18 @@ func SessionIDFormatRetiredBody() gin.H {
 // did-you-mean payload immediately (§4.6); a phrase that matches
 // nothing passes through untouched so the adapter stays the authority.
 //
-// A nil resolver disables the layer: every ref passes through
-// byte-identical (the migration's degradation posture).
+// A nil resolver disables resolution (phrases and aliases pass through
+// byte-identical), but the retired forms are refused either way.
 func SessionRefResolution(resolver sessionindex.RefResolver) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if resolver == nil {
-			c.Next()
+		ref := c.Param("sessionId")
+		// The retired forms are refused SYNTACTICALLY, before any index
+		// consult — the 400 never depends on the resolver being wired.
+		if shortid.IsRetiredInputForm(ref) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, SessionIDFormatRetiredBody())
 			return
 		}
-		ref := c.Param("sessionId")
-		if ref == "" {
+		if resolver == nil || ref == "" {
 			c.Next()
 			return
 		}

@@ -345,6 +345,19 @@ func boardSubscriptionViewJSON(row board.SubscriptionView, subscriberPhrase stri
 	return body
 }
 
+// BoardSubscriptionWireKeysForTest lists every key the subscription row
+// renderer can emit (a registered subscriber's full row) — the OpenAPI
+// parity pin (api/internal/server) checks them against the spec.
+func BoardSubscriptionWireKeysForTest() []string {
+	body := boardSubscriptionViewJSON(board.SubscriptionView{SubscriptionRow: board.SubscriptionRow{Subscriber: "ses_x"}}, "amber-falcon-glides")
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // renderBoardSubscriptionList renders the surfaced rows with the
 // subscriber phrases rendered — ONE consult per DISTINCT workspace the
 // rows span (bounded: the caller's board workspaces); a session the
