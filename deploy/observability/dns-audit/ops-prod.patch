@@ -138,7 +138,7 @@ index 27354bc..97533cd 100644
          enabled: false
 +      # Workspace DNS audit: visibility-only CNP that routes workspace DNS
 +      # through the Cilium DNS proxy so Hubble records it (LLMSafeSpaces
-+      # docs/operator/dns-audit.md). Adds no enforcement.
++      # docs/operator/dns-audit.md). Widens nothing (publicResolvers: auto).
 +      dnsAudit:
 +        enabled: true
  

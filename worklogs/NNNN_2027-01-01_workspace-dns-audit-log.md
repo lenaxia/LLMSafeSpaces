@@ -44,7 +44,8 @@ GuardDuty DNS findings on PROD nodes (Dec 27–30: `169.254.169.254.nip.io` on 3
 ## Key Decisions
 
 - **Hubble over the CoreDNS `log` plugin.** Hubble gives pod identity and answers at capture and sees queries that bypass CoreDNS. It exports workspace DNS only, and the config is IaC. The CoreDNS deployment is EKS-bootstrapped and outside IaC, and its log has only the client IP (ENI IPs get reused) and no answers. The comparison table is in docs/operator/dns-audit.md.
-- **The public-resolver rule is `0.0.0.0/0` minus `blockedEgressCIDRs`.** Internal resolvers are opt-in (`resolverCIDRs`), so the audit policy never adds an internal destination and never bypasses CoreDNS-side name refusals from the sibling egress story.
+- **The public-resolver rule is `0.0.0.0/0` minus `blockedEgressCIDRs`, and `auto` by default.** Review round 1: Cilium unions allow rules, so an unconditional `0.0.0.0/0:53` allow re-opens direct public DNS under `mode: allowlist` or an operator CNP. `auto` renders it only where the chart's public-mode NP already allows that range on every port; `always` / `never` are explicit. Internal resolvers stay opt-in (`resolverCIDRs`).
+- **The workspace resolver gets its own rule.** The sibling sandbox story (`workspaceDNS`) points workspace pods at a dedicated CoreDNS; without a rule for it every query would bypass the proxy and go unlogged. The rule is keyed on `.Values.workspaceDNS.enabled`, so it is inert until that lands.
 - **The CNP is a separate template from the egress NP**, to stay out of the sibling story's way (`tsk-mild-uniform-reviews`).
 - **Session attribution is a candidate list** (session_index / tombstones overlapping the window) plus the transcript check. The platform has no per-query session tag, and adding one would mean a DNS-aware agent hook.
 
@@ -63,6 +64,7 @@ None for this repo. The ops side has to apply the two patches, in order: CDK fir
 - `go test ./hack/dns-audit/`: 8 pass.
 - `vector test deploy/observability/dns-audit/vector-dns-audit.yaml`: 4 pass. A mutation (no answer classification) fails.
 - shellcheck: both scripts clean.
+- Review round 1 (advisories): `go test ./helm/ -run TestDNSAudit` 11 pass (adds `PublicResolvers_AutoNeverWidens`, `PublicResolvers_RejectsUnknownValue`, `WorkspaceResolverIsProxied`); `go test ./helm/` full package pass; `go test ./hack/dns-audit/` pass (adds `TestTrace_Durations`: `1h30m`, bare seconds, and malformed values exit 2); the ops patch still `git apply --check`s on ops-prod `a96fb87`.
 
 ---
 

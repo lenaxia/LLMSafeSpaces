@@ -18,7 +18,8 @@
 #   --name      the queried name. Subdomains match too (x.manhwahub.to).
 #   --time      the finding's time (eventFirstSeen / the resolver log's
 #               query_timestamp), any format `date -d` accepts.
-#   --before    look back this far from --time (default 15m). CoreDNS
+#   --before    look back this far from --time (default 15m; h/m/s units,
+#               combinable: 1h30m). CoreDNS
 #               caches answers (cache 30 + the record TTL), so the pod's
 #               query that caused the upstream lookup can precede it, and
 #               later pod queries may never reach the resolver at all.
@@ -55,15 +56,21 @@ done
 [ -n "$TIME" ] || die "--time is required"
 for bin in aws jq date; do command -v "$bin" >/dev/null || die "$bin not on PATH"; done
 
-# 15m / 90s / 2h -> seconds.
+# 15m / 90s / 2h / 1h30m / 600 (seconds) -> seconds. Prints nothing for
+# anything else; the caller refuses an empty result.
 to_secs() {
-  case "$1" in
-    *h) echo $(( ${1%h} * 3600 )) ;;
-    *m) echo $(( ${1%m} * 60 )) ;;
-    *s) echo $(( ${1%s} )) ;;
-    *[!0-9]*|"") die "bad duration: $1" ;;
-    *) echo "$1" ;;
-  esac
+  local d="$1" total=0 n u
+  [[ "$d" =~ ^[0-9]+$ ]] && { echo $(( 10#$d )); return; }
+  [[ "$d" =~ ^([0-9]+[hms])+$ ]] || return 0
+  while [[ "$d" =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    n=$(( 10#${BASH_REMATCH[1]} )) u="${BASH_REMATCH[2]}" d="${BASH_REMATCH[3]}"
+    case "$u" in
+      h) total=$(( total + n * 3600 )) ;;
+      m) total=$(( total + n * 60 )) ;;
+      s) total=$(( total + n )) ;;
+    esac
+  done
+  echo "$total"
 }
 
 # Names are DNS labels: letters, digits, '-', '_', '.'. Anything else is
@@ -76,8 +83,10 @@ NAME_LC="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
 NAME_RE="$(printf '%s' "$NAME_LC" | sed 's/\./\\./g')"
 
 T="$(date -u -d "$TIME" +%s)" || die "cannot parse --time: $TIME"
-START=$(( T - $(to_secs "$BEFORE") ))
-END=$(( T + $(to_secs "$AFTER") ))
+BEFORE_S="$(to_secs "$BEFORE")"; [ -n "$BEFORE_S" ] || die "bad --before duration: $BEFORE (e.g. 15m, 1h30m, 90s)"
+AFTER_S="$(to_secs "$AFTER")"; [ -n "$AFTER_S" ] || die "bad --after duration: $AFTER (e.g. 2m, 1h30m, 90s)"
+START=$(( T - BEFORE_S ))
+END=$(( T + AFTER_S ))
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # qname is the fully qualified name with the trailing dot, lowercased by

@@ -169,3 +169,32 @@ func TestTrace_RejectsNonDNSName(t *testing.T) {
 		t.Fatal("aws must not be called for a rejected name")
 	}
 }
+
+// Composite durations widen the window exactly; a malformed one is a
+// usage error (exit 2), never the no-record signal (exit 1).
+func TestTrace_Durations(t *testing.T) {
+	env, awsLog, _ := stubEnv(t, insightsResult)
+	out, code := run(t, env, "--name", "manhwahub.to", "--time", "2027-01-02T20:41:07Z", "--before", "1h30m", "--after", "90")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	b, err := os.ReadFile(awsLog)
+	must(t, err)
+	// 1798922467 - 5400 and + 90.
+	for _, want := range []string{"--start-time\n1798917067\n", "--end-time\n1798922557\n"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("aws invocation missing %q\n%s", want, b)
+		}
+	}
+
+	for _, bad := range []string{"1h30", "15x", "m", "", "-5m", "1.5h"} {
+		env, awsLog, _ := stubEnv(t, insightsResult)
+		out, code := run(t, env, "--name", "manhwahub.to", "--time", "2027-01-02T20:41:07Z", "--before", bad)
+		if code != 2 || !strings.Contains(out, "bad --before duration") {
+			t.Errorf("--before %q: want exit 2 + usage message, got %d:\n%s", bad, code, out)
+		}
+		if _, err := os.Stat(awsLog); err == nil {
+			t.Errorf("--before %q: aws must not be called", bad)
+		}
+	}
+}

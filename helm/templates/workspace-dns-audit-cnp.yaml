@@ -1,4 +1,16 @@
 {{- if and .Values.networkPolicy.enabled .Values.networkPolicy.dnsAudit.enabled }}
+{{- $audit := .Values.networkPolicy.dnsAudit -}}
+{{- $publicMode := toString (hasKey $audit "publicResolvers" | ternary $audit.publicResolvers "auto") -}}
+{{- if not (has $publicMode (list "auto" "always" "never")) -}}
+  {{- fail (printf "networkPolicy.dnsAudit.publicResolvers must be \"auto\", \"always\" or \"never\", got %q" $publicMode) -}}
+{{- end -}}
+{{- $egress := .Values.networkPolicy.workspaceEgress | default dict -}}
+{{- $egressEnabled := true -}}
+{{- if hasKey $egress "enabled" -}}{{- $egressEnabled = $egress.enabled -}}{{- end -}}
+{{- $egressMode := $egress.mode | default "public" -}}
+{{- $publicAlreadyAllowed := and $egressEnabled (eq $egressMode "public") (has "0.0.0.0/0" (.Values.networkPolicy.allowedEgressCIDRs | default list)) -}}
+{{- $renderPublic := or (eq $publicMode "always") (and (eq $publicMode "auto") $publicAlreadyAllowed) -}}
+{{- $wsDNS := .Values.workspaceDNS | default dict -}}
 {{- /*
 Workspace DNS audit (tsk-olive-teapot-generates): a VISIBILITY-ONLY
 CiliumNetworkPolicy. Cilium records a DNS query's name, type and answers
@@ -19,6 +31,23 @@ nothing else:
     (0.0.0.0/0 minus blockedEgressCIDRs, so no internal range is added)
     and, opt-in, dnsAudit.resolverCIDRs (e.g. the VPC resolver).
     Port 53 only, UDP and TCP.
+  - Cilium UNIONS allow rules across policies (NetworkPolicy + CNP), so
+    any destination here is ALLOWED even if another egress policy leaves
+    it out. To keep this policy from widening the egress posture, the
+    public-resolver rule (dnsAudit.publicResolvers=auto, the default)
+    renders only when the chart's own egress NetworkPolicy already
+    allows 0.0.0.0/0 minus blockedEgressCIDRs on every port
+    (workspaceEgress enabled, mode=public, 0.0.0.0/0 in
+    allowedEgressCIDRs). Under mode=allowlist, or with workspaceEgress
+    disabled in favour of an operator CNP, it is NOT rendered, and
+    direct queries to public resolvers are not proxied (so not logged)
+    there. "always" renders it regardless and WIDENS a narrower egress
+    policy to public port 53; "never" drops it. resolverCIDRs is an
+    explicit operator opt-in and likewise widens.
+  - With the chart's dedicated workspace resolver (workspaceDNS.enabled)
+    workspace pods query it instead of kube-dns, so it gets its own
+    rule. It is an in-release platform endpoint every workspace egress
+    posture already allows on port 53.
 
 The flows reach durable storage through the Hubble exporter + the log
 shipper on the cluster side; see docs/operator/dns-audit.md for the
@@ -58,7 +87,23 @@ spec:
           rules:
             dns:
               - matchPattern: "*"
-    {{- if .Values.networkPolicy.dnsAudit.publicResolvers }}
+    {{- if $wsDNS.enabled }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- range $k, $v := (include "llmsafespaces.selectorLabels" . | fromYaml) }}
+            k8s:{{ $k }}: {{ $v | quote }}
+            {{- end }}
+            k8s:app.kubernetes.io/component: workspace-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- end }}
+    {{- if $renderPublic }}
     - toCIDRSet:
         - cidr: 0.0.0.0/0
           {{- with .Values.networkPolicy.blockedEgressCIDRs }}

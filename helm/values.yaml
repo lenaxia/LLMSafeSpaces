@@ -1217,8 +1217,11 @@ networkPolicy:
   # (templates/workspace-dns-audit-cnp.yaml) that sends workspace pod DNS
   # through the Cilium DNS proxy, so Hubble records each query's name,
   # type, answers and the pod's labels (including the workspace id). It
-  # never enables default-deny and allows every name; it adds no
-  # enforcement. Requires Cilium >= 1.15 (enableDefaultDeny) with Hubble.
+  # never enables default-deny and allows every name. Cilium unions allow
+  # rules across policies, so each destination below is ALLOWED on port
+  # 53 even where another egress policy leaves it out; the defaults add
+  # none that the chart's egress posture does not already allow.
+  # Requires Cilium >= 1.15 (enableDefaultDeny) with Hubble.
   # The cluster side (Hubble exporter, log shipper, 30-day store,
   # admin-only access) is specified in docs/operator/dns-audit.md.
   # Workspace DNS reveals what users look up: see the privacy section
@@ -1226,9 +1229,20 @@ networkPolicy:
   dnsAudit:
     enabled: false
     # Also proxy (and so log) DNS sent straight to public resolvers
-    # (8.8.8.8 etc.). The rule covers 0.0.0.0/0 minus blockedEgressCIDRs
-    # on port 53 only, so it adds no internal destination.
-    publicResolvers: true
+    # (8.8.8.8 etc.): a port-53 rule to 0.0.0.0/0 minus
+    # blockedEgressCIDRs (never an internal destination).
+    #   auto   - render it only when the chart's egress NetworkPolicy
+    #            already allows that range on every port
+    #            (workspaceEgress.enabled, mode=public, 0.0.0.0/0 in
+    #            allowedEgressCIDRs), so it adds nothing. Not rendered
+    #            under mode=allowlist or with workspaceEgress disabled for
+    #            an operator CNP: direct public DNS is then not logged.
+    #   always - render it regardless. WIDENS a narrower egress policy
+    #            (mode=allowlist, an operator CNP) to public port 53,
+    #            re-opening direct DNS exfiltration. Only for clusters
+    #            with no other workspace egress policy.
+    #   never  - do not render it.
+    publicResolvers: auto
     # Internal resolvers a workspace pod may query directly, e.g. the VPC
     # resolver (VPC base + 2, 169.254.169.253/32). Empty by default:
     # listing one ALLOWS port-53 traffic to it from every workspace pod,

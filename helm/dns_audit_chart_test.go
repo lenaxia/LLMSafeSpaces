@@ -156,7 +156,7 @@ func TestDNSAudit_ResolverCIDRsAndPublicToggle(t *testing.T) {
 	cnps := dnsAuditCNPs(t, `networkPolicy:
   dnsAudit:
     enabled: true
-    publicResolvers: false
+    publicResolvers: never
     resolverCIDRs: ["169.254.169.253/32", "10.42.0.2/32"]
 `)
 	require.Len(t, cnps, 1)
@@ -171,6 +171,78 @@ func TestDNSAudit_ResolverCIDRsAndPublicToggle(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []any{"169.254.169.253/32", "10.42.0.2/32"}, cidrs)
+}
+
+// publicResolvers=auto must never widen the egress posture: Cilium
+// unions allow rules, so a 0.0.0.0/0:53 rule re-opens direct public DNS
+// wherever a narrower egress policy (allowlist mode, or an operator CNP
+// with the chart NP disabled) leaves it out. It renders only where the
+// chart's public-mode NP already allows that range on every port.
+func TestDNSAudit_PublicResolvers_AutoNeverWidens(t *testing.T) {
+	hasPublic := func(t *testing.T, values string) bool {
+		t.Helper()
+		cnps := dnsAuditCNPs(t, values)
+		require.Len(t, cnps, 1)
+		for _, r := range asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress") {
+			if _, ok := asMap(t, r, "rule")["toCIDRSet"]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	cases := []struct {
+		name, values string
+		want         bool
+	}{
+		{"default public mode already allows it", "networkPolicy:\n  dnsAudit:\n    enabled: true\n", true},
+		{"allowlist mode", "networkPolicy:\n  workspaceEgress:\n    mode: allowlist\n  dnsAudit:\n    enabled: true\n", false},
+		{"chart egress NP disabled for an operator CNP", "networkPolicy:\n  workspaceEgress:\n    enabled: false\n  dnsAudit:\n    enabled: true\n", false},
+		{"public mode narrowed below 0.0.0.0/0", "networkPolicy:\n  allowedEgressCIDRs: [\"203.0.113.0/24\"]\n  dnsAudit:\n    enabled: true\n", false},
+		{"always overrides allowlist", "networkPolicy:\n  workspaceEgress:\n    mode: allowlist\n  dnsAudit:\n    enabled: true\n    publicResolvers: always\n", true},
+		{"never in public mode", "networkPolicy:\n  dnsAudit:\n    enabled: true\n    publicResolvers: never\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, hasPublic(t, tc.values))
+		})
+	}
+}
+
+func TestDNSAudit_PublicResolvers_RejectsUnknownValue(t *testing.T) {
+	err := helmTemplateErr(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\n    publicResolvers: true\n")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `networkPolicy.dnsAudit.publicResolvers must be "auto", "always" or "never"`)
+}
+
+// With the chart's dedicated workspace resolver (workspaceDNS, the
+// sibling sandbox story) workspace pods stop querying kube-dns, so the
+// resolver needs its own L7 rule or every query goes unlogged.
+func TestDNSAudit_WorkspaceResolverIsProxied(t *testing.T) {
+	sel := func(t *testing.T, values string) map[string]any {
+		t.Helper()
+		cnps := dnsAuditCNPs(t, values)
+		require.Len(t, cnps, 1)
+		for _, r := range asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress") {
+			eps, ok := asMap(t, r, "rule")["toEndpoints"]
+			if !ok {
+				continue
+			}
+			ml := asMap(t, asMap(t, asList(t, eps, "toEndpoints")[0], "toEndpoints[0]")["matchLabels"], "matchLabels")
+			if ml["k8s:app.kubernetes.io/component"] == "workspace-dns" {
+				return ml
+			}
+		}
+		return nil
+	}
+	assert.Nil(t, sel(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\nworkspaceDNS:\n  enabled: false\n"))
+	ml := sel(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\nworkspaceDNS:\n  enabled: true\n")
+	require.NotNil(t, ml, "workspace resolver rule missing")
+	assert.Equal(t, map[string]any{
+		"k8s:io.kubernetes.pod.namespace": "test-ns",
+		"k8s:app.kubernetes.io/name":      "llmsafespaces",
+		"k8s:app.kubernetes.io/instance":  "test-release",
+		"k8s:app.kubernetes.io/component": "workspace-dns",
+	}, ml)
 }
 
 // The exporter writes only workspace DNS flows, for both directions, and
