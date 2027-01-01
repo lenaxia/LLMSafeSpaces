@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **pi, a re-drive during an abort's restart no longer queues a message twice**
+  (tsk-savvy-leopard-supports; the CI flake in
+  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`). When the child restarted
+  between an abort's drain and its re-queue, the new child's dedupe ledger did
+  not hold the drained keys until each re-queued follow_up had been answered.
+  A held re-drive landing in that window reached the child, and the message
+  was delivered twice. The bridge now answers a drained key's re-drive as a
+  deduped "queued" no-op in any child generation until the re-queue restores
+  it (past the restore grace the re-drive still re-prompts, as before). The
+  restore re-admits the key before it clears the drained mark, so no re-drive
+  falls between the two. A pause-mode hold whose child restarts now waits
+  for the grace like any other drain, and its late RESUME re-queue is
+  swallowed rather than delivered a second time.
+- **A workspace lost all presence for ~2 minutes after an agentd restart**
+  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
+  re-derivation published a `suspended_ask` row with no `turnStartedAt`
+  (a reseeded ask has no busy-mark), the board writer refused it, and one
+  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
+  now sends the interrupted turn's start read from the harness store tail
+  (the open turn's user prompt); with no clock at all the row publishes
+  the boot rule's `unknown`. The presence endpoint now validates rows
+  individually: the valid rows and the beat land, refused rows come back
+  per row in `rejected` (index, session, error), and only a publication
+  whose rows are all refused is a 400. agentd treats a refusal as a
+  partial outcome: only landed rows are marked published, refused rows
+  re-send next tick, and refused dead reaps re-queue.
 ### Security
 
 - **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
@@ -60,32 +88,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **pi, a re-drive during an abort's restart no longer queues a message twice**
-  (tsk-savvy-leopard-supports; the CI flake in
-  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`). When the child restarted
-  between an abort's drain and its re-queue, the new child's dedupe ledger did
-  not hold the drained keys until each re-queued follow_up had been answered.
-  A held re-drive landing in that window reached the child, and the message
-  was delivered twice. The bridge now answers a drained key's re-drive as a
-  deduped "queued" no-op in any child generation until the re-queue restores
-  it (past the restore grace the re-drive still re-prompts, as before). The
-  restore re-admits the key before it clears the drained mark, so no re-drive
-  falls between the two. A pause-mode hold whose child restarts now waits
-  for the grace like any other drain, and its late RESUME re-queue is
-  swallowed rather than delivered a second time.
-- **A workspace lost all presence for ~2 minutes after an agentd restart**
-  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
-  re-derivation published a `suspended_ask` row with no `turnStartedAt`
-  (a reseeded ask has no busy-mark), the board writer refused it, and one
-  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
-  now sends the interrupted turn's start read from the harness store tail
-  (the open turn's user prompt); with no clock at all the row publishes
-  the boot rule's `unknown`. The presence endpoint now validates rows
-  individually: the valid rows and the beat land, refused rows come back
-  per row in `rejected` (index, session, error), and only a publication
-  whose rows are all refused is a 400. agentd treats a refusal as a
-  partial outcome: only landed rows are marked published, refused rows
-  re-send next tick, and refused dead reaps re-queue.
 - **Chat Stop shows every outcome and never drops queued messages**
   (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
   and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
