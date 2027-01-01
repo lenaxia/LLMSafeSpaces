@@ -356,10 +356,12 @@ type Authority struct {
 
 	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
 	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
-	// re-surfaced asks and their resumed answers.
+	// re-surfaced asks and their resumed answers; asksExpired counts
+	// recovered asks retired past recoveredAskTTL.
 	asks                      *askStore
 	asksRecovered             int64
 	asksAnsweredAfterRecovery int64
+	asksExpired               int64
 	// askAbsence tracks durable asks the live registry lacks, per input
 	// id: the first gather that saw it absent and the consecutive count
 	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
@@ -1354,9 +1356,10 @@ type Metrics struct {
 	// answered 200 and the turn may still be running.
 	StopLatchAbortFailures int64
 	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
-	// after a restart, recovered asks answered (resume delivered), and asks
-	// the lost-input reaper re-surfaced.
-	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped int64
+	// after a restart, recovered asks answered (resume delivered), asks
+	// the lost-input reaper re-surfaced, and recovered asks retired past
+	// recoveredAskTTL instead of being re-surfaced.
+	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped, AsksExpired int64
 	// PermissionAskDenied (#2127) is the cumulative count of permission
 	// asks on board-worker sessions resolved DENIED past the
 	// PermissionAskBound (resolve-by-absence races included) — every
@@ -1457,7 +1460,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
 	m.StopLatchAbortFailures = a.stopLatchAbortFails
-	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
+	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped, m.AsksExpired = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped, a.asksExpired
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures

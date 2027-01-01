@@ -223,7 +223,12 @@ func TestRequiredChecks_EveryRequiredWorkflowRunsOnMergeGroup(t *testing.T) {
 // in a merge_group workflow may read the PR payload only behind an `if:`
 // that restricts it to pull_request events. Workflow-level keys (the
 // concurrency group, env) can't be restricted, so they must not read it.
+// Exempt: verbatim copies of the shared trusted runs-on / if expressions
+// (hack/ci-trusted-actor.sh), whose PR-payload reads sit behind
+// `github.event_name == 'pull_request' &&` and whose merge_group rows are
+// pinned by TestSelfHosted_TrustedActorDecisions.
 func TestRequiredChecks_NoPullRequestPayloadOnMergeGroup(t *testing.T) {
+	shared := trustedExprs(t)
 	for _, row := range parseRequiredChecks(t) {
 		wf, raw := loadRequiredWorkflow(t, row.file)
 		var top map[string]yaml.Node
@@ -240,7 +245,18 @@ func TestRequiredChecks_NoPullRequestPayloadOnMergeGroup(t *testing.T) {
 			}
 		}
 		for id, node := range wf.Jobs {
-			out, _ := yaml.Marshal(&node)
+			scan := node
+			if node.Kind == yaml.MappingNode {
+				scan.Content = nil
+				for i := 0; i+1 < len(node.Content); i += 2 {
+					k, v := node.Content[i].Value, strings.TrimSpace(node.Content[i+1].Value)
+					if (k == "runs-on" && v == shared.runsOn) || (k == "if" && v == shared.guard) {
+						continue
+					}
+					scan.Content = append(scan.Content, node.Content[i], node.Content[i+1])
+				}
+			}
+			out, _ := yaml.Marshal(&scan)
 			if !strings.Contains(string(out), "github.event.pull_request") {
 				continue
 			}

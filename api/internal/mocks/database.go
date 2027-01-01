@@ -233,6 +233,11 @@ func (m *MockDatabaseService) TombstoneSessionTree(ctx context.Context, workspac
 	return ids, args.Error(1)
 }
 
+func (m *MockDatabaseService) TombstoneSessionRow(ctx context.Context, workspaceID, sessionID string) error {
+	args := m.Called(ctx, workspaceID, sessionID)
+	return args.Error(0)
+}
+
 func (m *MockDatabaseService) CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error) {
 	args := m.Called(ctx, workspaceID)
 	n, _ := args.Get(0).(int64)
@@ -288,8 +293,13 @@ func (m *MockDatabaseService) FindWorkspaceIDByName(ctx context.Context, userID,
 	return args.String(0), args.Error(1)
 }
 
-func (m *MockDatabaseService) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
-	args := m.Called(ctx, workspaceID, sessionID, harnessType)
+func (m *MockDatabaseService) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID, birth)
+	return args.String(0), args.Error(1)
+}
+
+func (m *MockDatabaseService) EnsureSessionPhrase(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID)
 	return args.String(0), args.Error(1)
 }
 

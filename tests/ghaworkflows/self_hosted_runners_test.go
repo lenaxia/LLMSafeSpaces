@@ -7,12 +7,14 @@ package ghaworkflows
 // runners (docs/ci/self-hosted-runners.md). Four properties, over every
 // workflow in .github/workflows:
 //
-//  1. Guard: every job that can land on a self-hosted runner either takes
-//     runs-on from needs.runner.outputs.label (the reusable
-//     ci-runner.yml, which resolves vars.CI_RUNNER only for same-repo
-//     runs with allowlisted actors) or, for a job pinned to a self-hosted
-//     label, gates on needs.runner.outputs.trusted == 'true'. The
-//     allowlist lives in ONE place (hack/ci-trusted-actor.sh). No
+//  1. Guard: every job that can land on a self-hosted runner either has
+//     runs-on exactly equal to the shared trusted expression
+//     (`hack/ci-trusted-actor.sh runs-on`: vars.CI_RUNNER only for
+//     same-repo runs with allowlisted actors, else ubuntu-24.04) or, for a
+//     job pinned to a self-hosted label, `if:` exactly equal to the shared
+//     trusted predicate (`hack/ci-trusted-actor.sh if`). There is no
+//     runner-selector job and nothing reads needs.runner. The allowlist
+//     lives in ONE place (hack/ci-trusted-actor.sh). No
 //     pull_request_target workflow may carry such a job.
 //  2. Publishing jobs (registry / release / signing credentials, or any
 //     write grant) run GitHub-hosted, always: a literal hosted label, a
@@ -33,16 +35,55 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-const (
-	runnerSelectWorkflow = "./.github/workflows/ci-runner.yml"
-	runnerLabelExpr      = "${{ needs.runner.outputs.label }}"
-	trustedGuard         = "needs.runner.outputs.trusted == 'true'"
+// trustedActorScript renders the shared trusted expressions from the one
+// allowlist; the workflows carry verbatim copies.
+const trustedActorScript = "hack/ci-trusted-actor.sh"
+
+type sharedExprs struct {
+	runsOn string // ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+	guard  string // ${{ <trusted> }}
+}
+
+var (
+	sharedExprsOnce sync.Once
+	sharedExprsVal  sharedExprs
+	sharedExprsErr  string
 )
+
+func runTrustedActorScript(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(t), trustedActorScript)}, args...)...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	b, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(b)), err
+}
+
+func trustedExprs(t *testing.T) sharedExprs {
+	t.Helper()
+	sharedExprsOnce.Do(func() {
+		ro, err := runTrustedActorScript(t, "runs-on")
+		if err != nil {
+			sharedExprsErr = "runs-on: " + err.Error() + ": " + ro
+			return
+		}
+		g, err := runTrustedActorScript(t, "if")
+		if err != nil {
+			sharedExprsErr = "if: " + err.Error() + ": " + g
+			return
+		}
+		sharedExprsVal = sharedExprs{runsOn: ro, guard: g}
+	})
+	if sharedExprsErr != "" {
+		t.Fatalf("%s %s", trustedActorScript, sharedExprsErr)
+	}
+	return sharedExprsVal
+}
 
 // hostedLabels are the GitHub-hosted images this repo uses. A publishing
 // job's runs-on must resolve to one of these.
@@ -317,7 +358,7 @@ type runnerClass int
 
 const (
 	runnerHosted     runnerClass = iota // literal hosted label or all-hosted matrix
-	runnerEligible                      // needs.runner.outputs.label
+	runnerEligible                      // reads vars.CI_RUNNER (must be the shared expression)
 	runnerSelfHosted                    // literal self-hosted label
 	runnerUnknown
 )
@@ -330,7 +371,7 @@ func classifyRunsOn(j shJob) (runnerClass, string) {
 	switch {
 	case hostedLabels[v]:
 		return runnerHosted, v
-	case v == runnerLabelExpr:
+	case strings.Contains(v, "vars.CI_RUNNER"):
 		return runnerEligible, v
 	case selfHostedLabels[v]:
 		return runnerSelfHosted, v
@@ -372,20 +413,26 @@ func isPublishing(w loadedWorkflow, j shJob) (bool, string) {
 	return false, ""
 }
 
+func jobNeeds(j shJob, id string) bool {
+	if j.Needs.Kind == yaml.ScalarNode {
+		return j.Needs.Value == id
+	}
+	for _, n := range nodeStrings(j.Needs) {
+		if n == id {
+			return true
+		}
+	}
+	return false
+}
+
 func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
+	ex := trustedExprs(t)
 	gotHeavy := map[string]bool{}
 	for _, w := range loadAllWorkflows(t) {
 		trig := w.triggers()
-		runnerJob, hasRunnerJob := w.wf.Jobs["runner"]
-		if hasRunnerJob && runnerJob.Uses != runnerSelectWorkflow {
-			t.Errorf("%s: job id `runner` is reserved for `uses: %s`", w.name, runnerSelectWorkflow)
-		}
 		for id, j := range w.wf.Jobs {
 			where := w.name + "/" + id
 			if j.Uses != "" {
-				if j.Uses == runnerSelectWorkflow && id != "runner" {
-					t.Errorf("%s: call the runner-selection workflow as job id `runner`", where)
-				}
 				if ro, ok := j.With["runs_on"]; ok {
 					if s, _ := ro.(string); !hostedLabels[s] {
 						t.Errorf("%s: reusable-workflow runs_on %v is not a GitHub-hosted label (credentialed reusable workflows stay hosted)", where, ro)
@@ -409,35 +456,25 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 			if trig["pull_request_target"] {
 				t.Errorf("%s: self-hosted-eligible job in a pull_request_target workflow — never", where)
 			}
-			if !hasRunnerJob || runnerJob.Uses != runnerSelectWorkflow {
-				t.Errorf("%s: self-hosted-eligible job but the workflow has no `runner: uses: %s` job", where, runnerSelectWorkflow)
-			}
-			needsRunner := false
-			for _, n := range nodeStrings(j.Needs) {
-				needsRunner = needsRunner || n == "runner"
-			}
-			if !needsRunner {
-				t.Errorf("%s: self-hosted-eligible job must list `runner` in needs", where)
-			}
 			if w := writeScopes(j.Permissions); len(w) > 0 {
 				t.Errorf("%s: self-hosted-eligible job holds write grants %v — self-hosted jobs run read-only", where, w)
 			}
 			switch class {
 			case runnerEligible:
+				if strings.TrimSpace(j.RunsOn.Value) != ex.runsOn {
+					t.Errorf("%s: runs-on reads vars.CI_RUNNER but is not the shared trusted expression (run `%s sync`)\n got: %s\nwant: %s", where, trustedActorScript, j.RunsOn.Value, ex.runsOn)
+				}
 				gotHeavy[where] = true
 			case runnerSelfHosted:
-				cond := strings.TrimSpace(j.If)
-				cond = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(cond, "${{"), "}}"))
-				rest := strings.TrimSpace(strings.TrimPrefix(cond, trustedGuard))
-				if !strings.HasPrefix(cond, trustedGuard) || (rest != "" && !strings.HasPrefix(rest, "&&")) {
-					t.Errorf("%s: job pinned to self-hosted label %s must gate `if: %s && (...)`; got %q", where, detail, trustedGuard, j.If)
+				if strings.TrimSpace(j.If) != ex.guard {
+					t.Errorf("%s: job pinned to self-hosted label %s must gate `if:` on exactly the shared trusted predicate (`%s if`); got %q", where, detail, trustedActorScript, j.If)
 				}
 			}
 		}
 	}
 	for _, want := range heavyJobs {
 		if !gotHeavy[want] {
-			t.Errorf("%s: heavy job must take runs-on from %s", want, runnerLabelExpr)
+			t.Errorf("%s: heavy job must take runs-on from the shared trusted expression", want)
 		}
 		delete(gotHeavy, want)
 	}
@@ -449,7 +486,8 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 // TestSelfHosted_HostedLabelExpression: a publishing job may pick its
 // label with an expression only when every label it can evaluate to is a
 // GitHub-hosted literal. Anything that could reach the runner variable or
-// a self-hosted label is unclassifiable, which the guard test reports.
+// a self-hosted label classifies as non-hosted, which
+// TestSelfHosted_PublishingHostedLiteralOnly reports for a publishing job.
 func TestSelfHosted_HostedLabelExpression(t *testing.T) {
 	job := func(runsOn string) shJob {
 		var j shJob
@@ -476,7 +514,8 @@ func TestSelfHosted_HostedLabelExpression(t *testing.T) {
 		{`"${{ vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
 		{`"${{ vars.CI_RUNNER != '' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
 		{`"${{ matrix.platform == 'linux/arm64' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
-		{`"${{ needs.runner.outputs.trusted == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ needs.changes.outputs.arm64 == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ github.actor == 'lenaxia' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
 		{`"${{ matrix.runner == 'ubuntu-latest' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}"`, false},
 		{`"${{ matrix.platform == 'linux/arm64' && matrix.runner || 'ubuntu-latest' }}"`, false},
 		{`"${{ format('{0}', 'ubuntu-latest') }}"`, false},
@@ -490,138 +529,290 @@ func TestSelfHosted_HostedLabelExpression(t *testing.T) {
 		if got := class == runnerHosted; got != tc.hosted {
 			t.Errorf("runs-on %s: hosted=%v (%s), want %v", tc.runsOn, got, detail, tc.hosted)
 		}
-		if !tc.hosted && class != runnerUnknown {
-			t.Errorf("runs-on %s: class %v, want unknown (reported by the guard test)", tc.runsOn, class)
-		}
 	}
 }
 
-func TestSelfHosted_RunnerVariableReadInOnePlace(t *testing.T) {
+// TestSelfHosted_NoRunnerSelectorJob: runner choice costs no job. A
+// selector job runs GitHub-hosted in every workflow and every heavy job
+// queues behind it in the hosted backlog — the cost #2786's
+// ci-runner.yml carried and this layout removes.
+func TestSelfHosted_NoRunnerSelectorJob(t *testing.T) {
+	if _, err := os.Stat(filepath.Join(repoRoot(t), ".github", "workflows", "ci-runner.yml")); err == nil {
+		t.Error(".github/workflows/ci-runner.yml exists — runner selection lives in each job's runs-on, not in a reusable selector")
+	}
 	for _, w := range loadAllWorkflows(t) {
 		body := stripYAMLCommentLines(w.raw)
-		if w.name != "ci-runner.yml" && strings.Contains(body, "vars.CI_RUNNER") {
-			t.Errorf("%s reads vars.CI_RUNNER directly — runner selection goes through %s only", w.name, runnerSelectWorkflow)
+		if strings.Contains(body, "ci-runner.yml") {
+			t.Errorf("%s references ci-runner.yml", w.name)
 		}
-		if strings.Contains(body, "ci-trusted-actor.sh") && w.name != "ci-runner.yml" {
-			t.Errorf("%s runs hack/ci-trusted-actor.sh — call %s instead", w.name, runnerSelectWorkflow)
+		if strings.Contains(body, "ci-trusted-actor.sh") {
+			t.Errorf("%s runs %s — the script renders the shared expression; workflows carry it inline", w.name, trustedActorScript)
 		}
-	}
-}
-
-func TestSelfHosted_RunnerSelectWorkflowContract(t *testing.T) {
-	var w loadedWorkflow
-	for _, x := range loadAllWorkflows(t) {
-		if x.name == "ci-runner.yml" {
-			w = x
-		}
-	}
-	if w.name == "" {
-		t.Fatal(".github/workflows/ci-runner.yml missing")
-	}
-	if trig := w.triggers(); len(trig) != 1 || !trig["workflow_call"] {
-		t.Errorf("ci-runner.yml must be workflow_call only; got %v", trig)
-	}
-	sel, ok := w.wf.Jobs["select"]
-	if !ok || len(w.wf.Jobs) != 1 {
-		t.Fatalf("ci-runner.yml must have exactly one job `select`")
-	}
-	if c, _ := classifyRunsOn(sel); c != runnerHosted || sel.RunsOn.Value == runnerLabelExpr {
-		t.Errorf("ci-runner.yml select must run GitHub-hosted; got %q", sel.RunsOn.Value)
-	}
-	for _, want := range []string{
-		"EVENT_NAME: ${{ github.event_name }}",
-		"ACTOR: ${{ github.actor }}",
-		"TRIGGERING_ACTOR: ${{ github.triggering_actor }}",
-		"PR_AUTHOR: ${{ github.event.pull_request.user.login }}",
-		"PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}",
-		"REPOSITORY: ${{ github.repository }}",
-		"CI_RUNNER: ${{ vars.CI_RUNNER }}",
-		"run: bash hack/ci-trusted-actor.sh",
-		"label: ${{ steps.pick.outputs.label }}",
-		"trusted: ${{ steps.pick.outputs.trusted }}",
-	} {
-		if !strings.Contains(w.raw, want) {
-			t.Errorf("ci-runner.yml missing %q", want)
+		for id, j := range w.wf.Jobs {
+			if id == "runner" {
+				t.Errorf("%s: job `runner` — no selector job; decide in runs-on", w.name)
+			}
+			if strings.Contains(strings.ToLower(j.Uses), "runner") {
+				t.Errorf("%s/%s: reusable-workflow call %s looks like a runner selector", w.name, id, j.Uses)
+			}
 		}
 	}
 }
 
-func runTrustedActor(t *testing.T, env map[string]string) map[string]string {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "out")
-	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "hack", "ci-trusted-actor.sh"))
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
+// TestSelfHosted_NoNeedsRunner: nothing waits on, or reads, a runner job.
+func TestSelfHosted_NoNeedsRunner(t *testing.T) {
+	for _, w := range loadAllWorkflows(t) {
+		if strings.Contains(stripYAMLCommentLines(w.raw), "needs.runner") {
+			t.Errorf("%s reads needs.runner.* — use the shared trusted expression inline", w.name)
+		}
+		for id, j := range w.wf.Jobs {
+			if jobNeeds(j, "runner") {
+				t.Errorf("%s/%s: needs `runner`", w.name, id)
+			}
+		}
 	}
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("ci-trusted-actor.sh: %v\n%s", err, b)
+}
+
+// TestSelfHosted_RunnerVariableReadInOnePlace: vars.CI_RUNNER appears only
+// inside verbatim copies of the shared runs-on expression, and every copy
+// matches the script's render (`check` is what `sync` would fix).
+func TestSelfHosted_RunnerVariableReadInOnePlace(t *testing.T) {
+	ex := trustedExprs(t)
+	for _, w := range loadAllWorkflows(t) {
+		for i, line := range strings.Split(stripYAMLCommentLines(w.raw), "\n") {
+			if !strings.Contains(line, "vars.CI_RUNNER") {
+				continue
+			}
+			if strings.TrimSpace(line) != "runs-on: "+ex.runsOn {
+				t.Errorf("%s (non-comment line %d) reads vars.CI_RUNNER outside the shared runs-on expression: %s", w.name, i+1, strings.TrimSpace(line))
+			}
+		}
 	}
-	b, err := os.ReadFile(out)
+	if out, err := runTrustedActorScript(t, "check"); err != nil {
+		t.Errorf("%s check: %v\n%s", trustedActorScript, err, out)
+	}
+}
+
+// TestSelfHosted_PublishingHostedLiteralOnly: a publishing job's runs-on
+// never involves the trusted expression, the runner variable or any
+// context but matrix — a literal hosted label, an all-hosted matrix, or a
+// hosted-label matrix expression (classifyRunsOn).
+func TestSelfHosted_PublishingHostedLiteralOnly(t *testing.T) {
+	n := 0
+	for _, w := range loadAllWorkflows(t) {
+		for id, j := range w.wf.Jobs {
+			if j.Uses != "" {
+				continue
+			}
+			pub, _ := isPublishing(w, j)
+			if !pub {
+				continue
+			}
+			n++
+			v := strings.TrimSpace(j.RunsOn.Value)
+			if c, detail := classifyRunsOn(j); c != runnerHosted {
+				t.Errorf("%s/%s: publishing job runs-on %q is not hosted-literal-only (%s)", w.name, id, v, detail)
+			}
+			for _, ctx := range []string{"vars.", "needs.", "github.", "inputs.", "env."} {
+				if strings.Contains(v, ctx) {
+					t.Errorf("%s/%s: publishing job runs-on reads %s — hosted literals only", w.name, id, ctx)
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no publishing jobs found — isPublishing is broken")
+	}
+}
+
+// trustCase is one row of the shared expression's truth table.
+type trustCase struct {
+	name string
+	ctx  map[string]any
+	// trusted is the guard's value; label is runs-on's.
+	trusted bool
+	label   string
+}
+
+const (
+	testRepo   = "lenaxia/LLMSafeSpaces"
+	testRunner = "llmsafespaces-ci"
+)
+
+type trustRun struct {
+	event, actor, triggering, author, head, runner string
+	noTriggering                                   bool
+}
+
+func (r trustRun) ctx() map[string]any {
+	gh := map[string]any{
+		"event_name": r.event,
+		"actor":      r.actor,
+		"repository": testRepo,
+		"event":      map[string]any{},
+	}
+	switch {
+	case r.noTriggering:
+	case r.triggering != "":
+		gh["triggering_actor"] = r.triggering
+	default:
+		gh["triggering_actor"] = r.actor
+	}
+	if r.event == "pull_request" || r.event == "pull_request_target" {
+		pr := map[string]any{"user": map[string]any{"login": r.author}}
+		if r.head != "" {
+			pr["head"] = map[string]any{"repo": map[string]any{"full_name": r.head}}
+		} else {
+			pr["head"] = map[string]any{"repo": nil}
+		}
+		gh["event"] = map[string]any{"pull_request": pr}
+	}
+	vars := map[string]any{}
+	if r.runner != "-" {
+		vars["CI_RUNNER"] = r.runner
+	}
+	return map[string]any{"github": gh, "vars": vars}
+}
+
+func trustTable() []trustCase {
+	pr := func(author, actor, head string) trustRun {
+		return trustRun{event: "pull_request", actor: actor, author: author, head: head, runner: testRunner}
+	}
+	ev := func(event, actor string) trustRun {
+		return trustRun{event: event, actor: actor, runner: testRunner}
+	}
+	with := func(r trustRun, f func(*trustRun)) trustRun { f(&r); return r }
+	row := func(name string, r trustRun, trusted bool, label string) trustCase {
+		return trustCase{name: name, ctx: r.ctx(), trusted: trusted, label: label}
+	}
+	const hosted = "ubuntu-24.04"
+	return []trustCase{
+		// The five rows the switch is judged on.
+		row("fork PR", pr("lenaxia", "lenaxia", "lenaxia/fork"), false, hosted),
+		row("untrusted author, same repo", pr("collab", "collab", testRepo), false, hosted),
+		row("trusted author, same repo", pr("lenaxia", "lenaxia", testRepo), true, testRunner),
+		row("variable unset", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "-" }), true, hosted),
+		row("push to main by the owner", ev("push", "lenaxia"), true, testRunner),
+		// #2786's table, carried over.
+		row("coder bot same-repo PR", pr("agentic-actor-coder[bot]", "agentic-actor-coder[bot]", testRepo), true, testRunner),
+		row("renovate same-repo PR", pr("renovate[bot]", "renovate[bot]", testRepo), true, testRunner),
+		row("fork PR by a stranger", pr("mallory", "mallory", "mallory/LLMSafeSpaces"), false, hosted),
+		row("fork PR by a stranger, trusted actor", pr("mallory", "lenaxia", "mallory/LLMSafeSpaces"), false, hosted),
+		row("same-repo PR by an untrusted author, trusted actor", pr("collab", "lenaxia", testRepo), false, hosted),
+		row("trusted author, untrusted pusher", pr("lenaxia", "collab", testRepo), false, hosted),
+		row("untrusted re-run of a trusted PR", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.triggering = "collab" }), false, hosted),
+		row("trusted re-run of a trusted PR", with(pr("agentic-actor-coder[bot]", "agentic-actor-coder[bot]", testRepo), func(r *trustRun) { r.triggering = "lenaxia" }), true, testRunner),
+		row("no triggering actor in context", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.noTriggering = true }), true, testRunner),
+		// GitHub logins are case-insensitive (one account), and so is
+		// expression equality: a case-folded login is the same login.
+		row("case-folded login is the same account", pr("Lenaxia", "Lenaxia", testRepo), true, testRunner),
+		row("missing head repo (deleted fork)", pr("lenaxia", "lenaxia", ""), false, hosted),
+		row("pull_request_target never", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.event = "pull_request_target" }), false, hosted),
+		row("issue_comment never", ev("issue_comment", "lenaxia"), false, hosted),
+		row("workflow_run never", ev("workflow_run", "lenaxia"), false, hosted),
+		row("push by non-allowlisted collaborator", ev("push", "collab"), false, hosted),
+		row("push by owner, re-run by collaborator", with(ev("push", "lenaxia"), func(r *trustRun) { r.triggering = "collab" }), false, hosted),
+		row("push by collaborator, re-run by owner", with(ev("push", "collab"), func(r *trustRun) { r.triggering = "lenaxia" }), false, hosted),
+		row("trusted author, untrusted pusher, re-run by owner", with(pr("lenaxia", "collab", testRepo), func(r *trustRun) { r.triggering = "lenaxia" }), false, hosted),
+		row("dispatch by owner", ev("workflow_dispatch", "lenaxia"), true, testRunner),
+		row("dispatch by collaborator", ev("workflow_dispatch", "collab"), false, hosted),
+		row("merge queue", ev("merge_group", "github-actions[bot]"), true, testRunner),
+		row("merge queue, untrusted actor", ev("merge_group", "collab"), false, hosted),
+		row("schedule", ev("schedule", "whoever"), true, testRunner),
+		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, hosted),
+		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, hosted),
+		row("variable set to hosted", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("untrusted run ignores the variable", with(pr("collab", "collab", testRepo), func(r *trustRun) { r.runner = "lenaxia-dind-runner" }), false, hosted),
+	}
+}
+
+// trustTableFailures evaluates both expressions over the table.
+func trustTableFailures(runsOn, guard string) ([]string, error) {
+	var fails []string
+	for _, c := range trustTable() {
+		label, err := evalGHExpr(runsOn, c.ctx)
+		if err != nil {
+			return nil, err
+		}
+		g, err := evalGHExpr(guard, c.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if label != c.label || exprTruthy(g) != c.trusted {
+			fails = append(fails, c.name+": runs-on="+exprString(label)+" trusted="+exprString(exprTruthy(g))+
+				", want runs-on="+c.label+" trusted="+exprString(c.trusted))
+		}
+	}
+	return fails, nil
+}
+
+// TestSelfHosted_TrustedActorDecisions: the truth table of the exact
+// expression text the workflows carry.
+func TestSelfHosted_TrustedActorDecisions(t *testing.T) {
+	ex := trustedExprs(t)
+	fails, err := trustTableFailures(ex.runsOn, ex.guard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		k, v, _ := strings.Cut(line, "=")
-		res[k] = v
+	for _, f := range fails {
+		t.Error(f)
 	}
-	return res
 }
 
-func TestSelfHosted_TrustedActorDecisions(t *testing.T) {
-	const repo = "lenaxia/LLMSafeSpaces"
-	pr := func(author, actor, head string) map[string]string {
-		return map[string]string{
-			"EVENT_NAME": "pull_request", "ACTOR": actor, "PR_AUTHOR": author,
-			"PR_HEAD_REPO": head, "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci",
+// TestSelfHosted_TruthTableCatchesMutations: each clause of the predicate
+// is load-bearing — dropping any one of them turns at least one row red.
+func TestSelfHosted_TruthTableCatchesMutations(t *testing.T) {
+	ex := trustedExprs(t)
+	for _, m := range []struct{ name, from, to string }{
+		{"drop same-repo check", "github.event.pull_request.head.repo.full_name == github.repository && ", ""},
+		{"drop PR-author check", "&& contains(fromJSON('" + trustedActorsJSON(t) + "'), github.event.pull_request.user.login)", ""},
+		{"drop actor check", "contains(fromJSON('" + trustedActorsJSON(t) + "'), github.actor) && ", ""},
+		{"drop triggering-actor check", "(!github.triggering_actor || contains(fromJSON('" + trustedActorsJSON(t) + "'), github.triggering_actor)) && ", ""},
+		{"trust every event", "github.event_name == 'pull_request' && ", "true || "},
+		{"drop schedule", "github.event_name == 'schedule' || ", ""},
+		{"drop the variable", "&& vars.CI_RUNNER ||", "&& 'llmsafespaces-ci' ||"},
+		{"hosted default changed", "|| 'ubuntu-24.04' }}", "|| 'ubuntu-latest' }}"},
+	} {
+		ro, g := strings.Replace(ex.runsOn, m.from, m.to, 1), strings.Replace(ex.guard, m.from, m.to, 1)
+		if ro == ex.runsOn && g == ex.guard {
+			t.Errorf("%s: mutation does not apply — the expression changed shape; update this test", m.name)
+			continue
 		}
-	}
-	with := func(m map[string]string, k, v string) map[string]string {
-		c := map[string]string{}
-		for a, b := range m {
-			c[a] = b
+		fails, err := trustTableFailures(ro, g)
+		if err != nil {
+			t.Errorf("%s: %v", m.name, err)
+			continue
 		}
-		c[k] = v
-		return c
-	}
-	cases := []struct {
-		name    string
-		env     map[string]string
-		trusted string
-		label   string
-	}{
-		{"owner same-repo PR", pr("lenaxia", "lenaxia", repo), "true", "llmsafespaces-ci"},
-		{"coder bot same-repo PR", pr("agentic-actor-coder[bot]", "agentic-actor-coder[bot]", repo), "true", "llmsafespaces-ci"},
-		{"renovate same-repo PR", pr("renovate[bot]", "renovate[bot]", repo), "true", "llmsafespaces-ci"},
-		{"fork PR by the owner", pr("lenaxia", "lenaxia", "lenaxia/fork"), "false", "ubuntu-24.04"},
-		{"fork PR by a stranger", pr("mallory", "mallory", "mallory/LLMSafeSpaces"), "false", "ubuntu-24.04"},
-		{"same-repo PR by a non-allowlisted author", pr("collab", "collab", repo), "false", "ubuntu-24.04"},
-		{"trusted author, untrusted pusher", pr("lenaxia", "collab", repo), "false", "ubuntu-24.04"},
-		{"untrusted re-run of a trusted PR", with(pr("lenaxia", "lenaxia", repo), "TRIGGERING_ACTOR", "collab"), "false", "ubuntu-24.04"},
-		{"trusted re-run of a trusted PR", with(pr("agentic-actor-coder[bot]", "agentic-actor-coder[bot]", repo), "TRIGGERING_ACTOR", "lenaxia"), "true", "llmsafespaces-ci"},
-		{"case-folded login is not the login", pr("Lenaxia", "Lenaxia", repo), "false", "ubuntu-24.04"},
-		{"missing head repo", pr("lenaxia", "lenaxia", ""), "false", "ubuntu-24.04"},
-		{"pull_request_target never", with(pr("lenaxia", "lenaxia", repo), "EVENT_NAME", "pull_request_target"), "false", "ubuntu-24.04"},
-		{"issue_comment never", map[string]string{"EVENT_NAME": "issue_comment", "ACTOR": "lenaxia", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "false", "ubuntu-24.04"},
-		{"push by owner", map[string]string{"EVENT_NAME": "push", "ACTOR": "lenaxia", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "true", "llmsafespaces-ci"},
-		{"push by non-allowlisted collaborator", map[string]string{"EVENT_NAME": "push", "ACTOR": "collab", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "false", "ubuntu-24.04"},
-		{"dispatch by owner", map[string]string{"EVENT_NAME": "workflow_dispatch", "ACTOR": "lenaxia", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "true", "llmsafespaces-ci"},
-		{"merge queue", map[string]string{"EVENT_NAME": "merge_group", "ACTOR": "github-actions[bot]", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "true", "llmsafespaces-ci"},
-		{"schedule", map[string]string{"EVENT_NAME": "schedule", "ACTOR": "whoever", "REPOSITORY": repo, "CI_RUNNER": "llmsafespaces-ci"}, "true", "llmsafespaces-ci"},
-		{"rollback: variable unset", with(pr("lenaxia", "lenaxia", repo), "CI_RUNNER", ""), "true", "ubuntu-24.04"},
-		{"variable set to hosted", with(pr("lenaxia", "lenaxia", repo), "CI_RUNNER", "ubuntu-24.04"), "true", "ubuntu-24.04"},
-		{"malformed variable falls back", with(pr("lenaxia", "lenaxia", repo), "CI_RUNNER", `["self-hosted", "x"]`), "true", "ubuntu-24.04"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := runTrustedActor(t, c.env)
-			if got["trusted"] != c.trusted || got["label"] != c.label {
-				t.Errorf("got trusted=%s label=%s, want trusted=%s label=%s", got["trusted"], got["label"], c.trusted, c.label)
-			}
-		})
+		if len(fails) == 0 {
+			t.Errorf("%s: no truth-table row catches this mutation", m.name)
+		}
 	}
 }
+
+func trustedActorsJSON(t *testing.T) string {
+	t.Helper()
+	var quoted []string
+	for _, a := range pinnedTrustedActors {
+		quoted = append(quoted, `"`+a+`"`)
+	}
+	return "[" + strings.Join(quoted, ",") + "]"
+}
+
+// TestSelfHosted_SharedExpressionShape: the rendered runs-on is the
+// guard's predicate wrapped in the variable/hosted-default ternary, so
+// the two can never disagree about who is trusted.
+func TestSelfHosted_SharedExpressionShape(t *testing.T) {
+	ex := trustedExprs(t)
+	pred := strings.TrimSuffix(strings.TrimPrefix(ex.guard, "${{ "), " }}")
+	if want := "${{ (" + pred + ") && vars.CI_RUNNER || 'ubuntu-24.04' }}"; ex.runsOn != want {
+		t.Errorf("runs-on expression is not (guard) && vars.CI_RUNNER || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOn, want)
+	}
+	if n := strings.Count(pred, "fromJSON('"+trustedActorsJSON(t)+"')"); n != 3 {
+		t.Errorf("predicate should test the pinned allowlist 3 times (actor, triggering actor, PR author); found %d", n)
+	}
+}
+
+var pinnedTrustedActors = []string{"lenaxia", "agentic-actor-coder[bot]", "ai-workflows-propagation[bot]", "renovate[bot]", "github-actions[bot]"}
 
 // TestSelfHosted_TrustedActorAllowlistPinned: the allowlist is a trust
 // decision — changing it is a deliberate, reviewed edit of both the script
@@ -636,7 +827,7 @@ func TestSelfHosted_TrustedActorAllowlistPinned(t *testing.T) {
 	for _, q := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(m[1], -1) {
 		got = append(got, q[1])
 	}
-	want := []string{"lenaxia", "agentic-actor-coder[bot]", "ai-workflows-propagation[bot]", "renovate[bot]", "github-actions[bot]"}
+	want := pinnedTrustedActors
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("TRUSTED_ACTORS = %v, want %v", got, want)
 	}

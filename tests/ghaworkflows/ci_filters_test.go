@@ -58,20 +58,20 @@ type exprCtx struct {
 	canceled bool
 }
 
-type exprParser struct {
+type simExprParser struct {
 	toks []string
 	pos  int
 	ctx  exprCtx
 	err  error
 }
 
-var exprTok = regexp.MustCompile(`\s*(\|\||&&|==|!=|!|\(|\)|,|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*|\d+)`)
+var simExprTok = regexp.MustCompile(`\s*(\|\||&&|==|!=|!|\(|\)|,|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*|\d+)`)
 
 func tokenizeExpr(s string) ([]string, error) {
 	var out []string
 	rest := strings.TrimSpace(s)
 	for rest != "" {
-		m := exprTok.FindStringSubmatchIndex(rest)
+		m := simExprTok.FindStringSubmatchIndex(rest)
 		if m == nil || m[0] != 0 {
 			return nil, fmt.Errorf("cannot tokenize %q at %q", s, rest)
 		}
@@ -94,7 +94,7 @@ func evalExpr(s string, ctx exprCtx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &exprParser{toks: toks, ctx: ctx}
+	p := &simExprParser{toks: toks, ctx: ctx}
 	v := p.or()
 	if p.err == nil && p.pos != len(p.toks) {
 		p.err = fmt.Errorf("trailing tokens %v", p.toks[p.pos:])
@@ -120,20 +120,20 @@ func truthy(v any) bool {
 	}
 }
 
-func (p *exprParser) peek() string {
+func (p *simExprParser) peek() string {
 	if p.pos < len(p.toks) {
 		return p.toks[p.pos]
 	}
 	return ""
 }
 
-func (p *exprParser) next() string {
+func (p *simExprParser) next() string {
 	t := p.peek()
 	p.pos++
 	return t
 }
 
-func (p *exprParser) or() any {
+func (p *simExprParser) or() any {
 	v := p.and()
 	for p.peek() == "||" {
 		p.next()
@@ -145,7 +145,7 @@ func (p *exprParser) or() any {
 	return v
 }
 
-func (p *exprParser) and() any {
+func (p *simExprParser) and() any {
 	v := p.cmp()
 	for p.peek() == "&&" {
 		p.next()
@@ -166,7 +166,7 @@ func looseEqual(a, b any) bool {
 	return fmt.Sprint(a) == fmt.Sprint(b)
 }
 
-func (p *exprParser) cmp() any {
+func (p *simExprParser) cmp() any {
 	v := p.unary()
 	for p.peek() == "==" || p.peek() == "!=" {
 		op := p.next()
@@ -181,7 +181,7 @@ func (p *exprParser) cmp() any {
 	return v
 }
 
-func (p *exprParser) unary() any {
+func (p *simExprParser) unary() any {
 	if p.peek() == "!" {
 		p.next()
 		return !truthy(p.unary())
@@ -189,7 +189,7 @@ func (p *exprParser) unary() any {
 	return p.primary()
 }
 
-func (p *exprParser) primary() any {
+func (p *simExprParser) primary() any {
 	t := p.next()
 	switch {
 	case t == "(":
@@ -227,7 +227,7 @@ func (p *exprParser) primary() any {
 	return p.context(t)
 }
 
-func (p *exprParser) call(name string, args []any) any {
+func (p *simExprParser) call(name string, args []any) any {
 	switch name {
 	case "always":
 		return true
@@ -257,7 +257,7 @@ func (p *exprParser) call(name string, args []any) any {
 	return nil
 }
 
-func (p *exprParser) context(path string) any {
+func (p *simExprParser) context(path string) any {
 	parts := strings.Split(path, ".")
 	switch {
 	case path == "github.event_name":
@@ -556,7 +556,7 @@ func withJobs(base []string, more ...[]string) []string {
 }
 
 var (
-	ciAlways  = []string{"changes", "lint", "pin-bump-gate", "required", "runner"}
+	ciAlways  = []string{"changes", "lint", "pin-bump-gate", "required"}
 	ciGoSuite = []string{"test-full", "coverage-delta", "board-generation-suite", "origin-plugin-pin", "prepare"}
 	ciSDK     = []string{"sdk-contract", "sdk-canary"}
 )
@@ -862,11 +862,6 @@ func TestCIFilters_GatedJobsMatchTheInventory(t *testing.T) {
 			spec := wf.jobs[id]
 			for _, m := range gateRef.FindAllStringSubmatch(spec.If, -1) {
 				name := m[2]
-				if m[1] == "runner" {
-					// The self-hosted trust guard (docs/ci/self-hosted-runners.md),
-					// not a path filter.
-					continue
-				}
 				if name == "coverage_suite" {
 					name = "(not a PR)"
 				} else if a, ok := alias[name]; ok {

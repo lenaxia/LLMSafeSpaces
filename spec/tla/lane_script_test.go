@@ -1038,3 +1038,50 @@ func TestTimeoutsTSV_JobTimeoutCoversLargestBudget(t *testing.T) {
 		t.Fatalf("job timeout-minutes %d (%d s) must cover the largest per-config budget (%d s) plus the rest of the lane (%d s)", minutes, minutes*60, largest, defaultBudget)
 	}
 }
+
+// duplicateFirstColumns returns every first-column name (model or NEG
+// config) that appears on more than one data row of a ledger TSV.
+func duplicateFirstColumns(raw string) []string {
+	seen := map[string]int{}
+	var dups []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name := strings.Fields(line)[0]
+		seen[name]++
+		if seen[name] == 2 {
+			dups = append(dups, name)
+		}
+	}
+	return dups
+}
+
+// TestLedgerTSVs_OneRowPerName — models.tsv, negatives.tsv and (#2737)
+// timeouts.tsv carry at most one row per model / NEG config, keyed on the
+// first column (models.tsv's optional fifth column is the module; budgets
+// live in timeouts.tsv, not in a models.tsv column). The lane runs a model once per row, so a
+// merge that leaves a stale row beside the current one (the #2714 merge of
+// main left MC_SessionIndexReconcile at both 369044 and 357732) makes one
+// of the two runs fail the drift check on every lane run.
+func TestLedgerTSVs_OneRowPerName(t *testing.T) {
+	t.Run("the detector catches the stale-duplicate merge shape", func(t *testing.T) {
+		corrupt := "# model distinct max_distinct max_prunes\n" +
+			"MC_SessionIndexReconcile    357732    480000        100\n" +
+			"MC_HarnessOffer             241       320           100\n" +
+			"MC_SessionIndexReconcile    369044    480000        100\n"
+		if got := duplicateFirstColumns(corrupt); len(got) != 1 || got[0] != "MC_SessionIndexReconcile" {
+			t.Fatalf("duplicateFirstColumns must report MC_SessionIndexReconcile once, got %v", got)
+		}
+	})
+	for _, name := range []string{laneTSV, "negatives.tsv", laneTimeouts} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if dups := duplicateFirstColumns(string(raw)); len(dups) > 0 {
+			t.Errorf("%s has more than one row for %v: one row per name (a merge left a stale duplicate?)", name, dups)
+		}
+	}
+}

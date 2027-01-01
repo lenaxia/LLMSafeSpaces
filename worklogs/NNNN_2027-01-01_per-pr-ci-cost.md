@@ -66,8 +66,8 @@ through about one PR at a time. This change is stacked on #2770 (the
 
 ## Effect (last 60 merged PRs, simulated on their real file lists)
 
-CI: 31.1 → 16.8 running jobs and 137 → 78 job-minutes per PR (counting
-#2786's `runner` job on both sides). All PR
+CI: 30.1 → 15.8 running jobs and 137 → 78 job-minutes per PR (no
+runner-selector job on either side since #2787). All PR
 workflows: 38.5 → 28.1 jobs and 181 → 119 job-minutes. A docs-only PR
 goes 9 → 13 jobs, because of #2770's five aggregators and the TLA
 `changes` job.

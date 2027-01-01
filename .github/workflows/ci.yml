@@ -61,12 +61,6 @@ env:
   PI_IMAGE: lenaxia/llmsafespaces/pi
 
 jobs:
-  # Runner selection (docs/ci/self-hosted-runners.md): heavy jobs take
-  # runs-on from needs.runner.outputs.label — vars.CI_RUNNER for trusted
-  # same-repo runs, GitHub-hosted ubuntu-24.04 otherwise.
-  runner:
-    uses: ./.github/workflows/ci-runner.yml
-
   # Path filters (docs/ci/workflow-costs.md): every heavy job below gates
   # on one output of this job, computed by hack/ci-filters.sh from
   # .github/ci-filters.txt. A gated job that its filter rules out reports
@@ -287,8 +281,8 @@ jobs:
 
   test:
     name: Test (-short, with coverage)
-    runs-on: ${{ needs.runner.outputs.label }}
-    needs: [runner, changes]
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    needs: [changes]
     # The coverage suite: push to main, merge groups and dispatches only.
     # A PR runs one Go suite, the race suite (`test-full`), which emits the
     # coverage profile there (docs/ci/workflow-costs.md).
@@ -538,8 +532,8 @@ jobs:
   # CI coverage on them.
   test-full:
     name: Test (full suite, race detector)
-    runs-on: ${{ needs.runner.outputs.label }}
-    needs: [runner, changes]
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    needs: [changes]
     if: needs.changes.outputs.code != 'false'
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
@@ -642,8 +636,8 @@ jobs:
   # testharness's own skip discipline against this job's service.
   board-generation-suite:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
-    runs-on: ${{ needs.runner.outputs.label }}
-    needs: [runner, changes]
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    needs: [changes]
     if: needs.changes.outputs.code != 'false'
     services:
       postgres:
@@ -2911,7 +2905,6 @@ jobs:
     name: "Required: CI"
     if: always()
     needs:
-      - runner
       - changes
       - lint
       - test
