@@ -998,9 +998,9 @@ func (r *Reconciler) endRunUnsuccessfully(ctx context.Context, logger Logger, ru
 	ec := errorCode
 	if err := r.Store.UpdateWorkflowRunStatus(ctx, run.ID, status, &ec, errMsg, nil); goerrors.Is(err, wf.ErrRunTerminal) {
 		// Already terminal (canceled mid-run — audit L1): the run did not
-		// fail, so neither the fire mirror nor the trigger's failure
-		// breaker may count it.
-		logger.Info("workflow run ended unsuccessfully after it went terminal; failure not recorded", "runId", run.ID, "status", status, "code", errorCode)
+		// fail or time out, so neither the fire mirror nor the trigger's
+		// failure breaker may count it.
+		logger.Info("workflow run ended unsuccessfully after it went terminal; outcome not recorded", "runId", run.ID, "status", status, "code", errorCode)
 		return
 	}
 	// The fire-status mirror (tsk-suave-corridor-loses, REPORT.md §C

@@ -515,8 +515,8 @@ func deprecationNote(ref string) string {
 // sessionArgsDeprecationNote scans one tools/call argument set for
 // caller-typed session refs in deprecated form (full/hashed ids) and
 // returns the standalone notice block for the result envelope (""
-// when every ref is clean). Covers `session_id` and the board manager
-// tools' camelCase `sessionId` — the CALLER-typed session args left
+// when every ref is clean). Covers `sessionId` and `destination` —
+// the CALLER-typed session args left
 // in the catalog (#1849: from_session_id is gone, origin is injected;
 // `lsp_injected_session` is the harness's own attestation, never
 // caller-typed, deliberately exempt — a deprecated INJECTED origin is
@@ -524,9 +524,9 @@ func deprecationNote(ref string) string {
 // platform can see it). #1816: envelope-level §2 parity with the REST
 // Deprecation/Sunset headers.
 func sessionArgsDeprecationNote(args map[string]any) string {
-	// #1849 casing pass: sessionId/destination are canonical; the
-	// snake_case spellings resolve as one-release legacy aliases.
-	for _, key := range []string{"session_id", "sessionId", "destination"} {
+	// #1849 casing pass: sessionId/destination are the only spellings
+	// (snake_case keys are ignored by dispatch, so never scanned here).
+	for _, key := range []string{"sessionId", "destination"} {
 		if ref, ok := args[key].(string); ok && shortid.IsDeprecatedInputForm(ref) {
 			return "DEPRECATED: you addressed a session by its full/hashed id; " +
 				"use the 3-word phrase (see session_list). Full/hashed session-id inputs are " +
@@ -537,7 +537,7 @@ func sessionArgsDeprecationNote(args map[string]any) string {
 	// deprecated form anywhere in the batch carries the same notice
 	// (the envelope-level carrier covers array-shaped tools the string
 	// scan cannot see).
-	for _, key := range []string{"sessionIds", "session_ids"} {
+	for _, key := range []string{"sessionIds"} {
 		items, ok := args[key].([]any)
 		if !ok {
 			continue
@@ -570,7 +570,7 @@ func (e *errSessionRef) Error() string { return e.msg }
 func resolveSessionRef(ctx context.Context, password, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 
 	// 1. short id, case-insensitive — replica, then on-miss pull.

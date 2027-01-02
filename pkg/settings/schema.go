@@ -232,7 +232,7 @@ func InstanceSettings() []SettingDef {
 		// credential files the agent must never silently read.
 		{Key: "workspace.allowedExternalDirectories", Tier: 2, Type: TypeStrings, Default: []string{"/tmp/*"}, Category: "Workspace", Label: "Allowed External Dirs", Description: "Glob patterns auto-approved as agent external_directory allow-rules (e.g. /tmp/*). Avoid credential paths like /sandbox-cfg/*."},
 		// Explicit workspace resources (owner decision 2026-12-27, design
-		// NNNN_2026-12-27_explicit-workspace-limits): each resource is a
+		// 0083_2026-12-27_explicit-workspace-limits): each resource is a
 		// guaranteed value (the Kubernetes request — what the scheduler and
 		// tenant quota pack by) plus a maximum (the Kubernetes limit). The
 		// API writes all four into every new Workspace CR; there is no

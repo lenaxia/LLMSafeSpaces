@@ -82,6 +82,13 @@ spec:
             - name: AGENTD_STATE_AUTHORITY
               value: {{ ternary "1" "0" $authority | quote }}
             {{- end }}
+            {{/* 2027-01-02 incident (RDS master-secret rotation): the API
+                   re-reads the DB password from this file for every NEW
+                   connection (dbcred), so a rotated value is used as soon as
+                   the kubelet refreshes the mount — no restart. The env var
+                   below is only the fallback for a missing/unreadable file. */}}
+            - name: LLMSAFESPACES_DATABASE_PASSWORD_FILE
+              value: /var/run/secrets/llmsafespaces/db/postgres-password
             - name: LLMSAFESPACES_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -341,6 +348,22 @@ spec:
             - name: LLMSAFESPACES_CANARY_CLASSES
               value: {{ join "," .Values.api.canary.classes | quote }}
             {{- end }}
+            {{- with .Values.api.readinessHeartbeat }}
+            {{- if .enabled }}
+            # 2027-01-02 incident: the CloudWatch readiness heartbeat (the
+            # dead-man's-switch alarm lives in llmsafespaces-aws-cdk).
+            - name: LLMSAFESPACES_READINESSHEARTBEAT_ENABLED
+              value: "true"
+            - name: LLMSAFESPACES_READINESSHEARTBEAT_NAMESPACE
+              value: {{ .namespace | default "LLMSafeSpaces/API" | quote }}
+            - name: LLMSAFESPACES_READINESSHEARTBEAT_REGION
+              value: {{ required "api.readinessHeartbeat.region is required when enabled" .region | quote }}
+            - name: LLMSAFESPACES_READINESSHEARTBEAT_CLUSTER
+              value: {{ required "api.readinessHeartbeat.cluster is required when enabled" .cluster | quote }}
+            - name: LLMSAFESPACES_READINESSHEARTBEAT_INTERVAL
+              value: {{ .interval | default "60s" | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.turnstile.enabled }}
             # Turnstile (US-63.x) — enables the /register CAPTCHA middleware
             # in the API. The secret key is loaded via valueFrom.secretKeyRef
@@ -422,6 +445,12 @@ spec:
               subPath: master-secret
               readOnly: true
             {{- end }}
+            {{/* A directory mount, NEVER subPath: the kubelet does not
+                   refresh subPath mounts, which would re-create the
+                   stale-password outage this volume exists to prevent. */}}
+            - name: db-password
+              mountPath: /var/run/secrets/llmsafespaces/db
+              readOnly: true
             - name: tmp
               mountPath: /tmp
             {{- if .Values.kms.aws.enabled }}
@@ -447,6 +476,15 @@ spec:
                 path: master-secret
             defaultMode: 0440
         {{- end }}
+        - name: db-password
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ include "llmsafespaces.secretName" . }}
+                  items:
+                    - key: postgres-password
+                      path: postgres-password
         {{- if .Values.kms.aws.enabled }}
         - name: aws-credentials
           secret:

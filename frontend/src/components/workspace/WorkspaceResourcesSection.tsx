@@ -8,7 +8,7 @@ import { formatRatio, packingRatio, validateResources } from "../../lib/resource
 import { normalizeSettingValue } from "../../lib/settingsNormalize";
 
 /** Per-workspace resize (explicit workspace limits, design
- * NNNN_2026-12-27_explicit-workspace-limits). Owner/org-admin edits the
+ * 0083_2026-12-27_explicit-workspace-limits). Owner/org-admin edits the
  * workspace's guaranteed + maximum CPU and memory, bounded by the cluster
  * caps the API reports; the PATCH never restarts the pod — the values
  * apply on the next restart, and the UI says so. Self-contained (own

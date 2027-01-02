@@ -84,7 +84,7 @@ func TestSocketVitals_HungPreservedWithVitalsCapability(t *testing.T) {
 		fakeVitalsSample{pid: 123, cpuTicks: 10},
 		fakeVitalsSample{pid: 123, cpuTicks: 12},
 	)
-	require.NoError(t, f.ln.Close()) // refuse the agent port
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	verdict, why := v.classify()
@@ -102,7 +102,7 @@ func TestSocketVitals_VitalsPidChangeMidSample_Respawn(t *testing.T) {
 		fakeVitalsSample{pid: 123, cpuTicks: 10},
 		fakeVitalsSample{pid: 456, cpuTicks: 10}, // respawn between samples
 	)
-	require.NoError(t, f.ln.Close())
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	require.True(t, v.pidGone)
@@ -118,7 +118,7 @@ func TestSocketVitals_VitalsPidDisagreesWithStatus_Respawn(t *testing.T) {
 	f := newCPUVitalsFixture(t,
 		fakeVitalsSample{pid: 999, cpuTicks: 10}, // status said 123
 	)
-	require.NoError(t, f.ln.Close())
+	f.refuseAgentPort(t)
 
 	v := f.g.gather(context.Background())
 	require.True(t, v.pidGone)

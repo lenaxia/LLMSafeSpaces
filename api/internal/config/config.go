@@ -42,10 +42,15 @@ type Config struct {
 	Kubernetes k8sconfig.KubernetesConfig `mapstructure:"kubernetes"`
 
 	Database struct {
-		Host            string        `mapstructure:"host"`
-		Port            int           `mapstructure:"port"`
-		User            string        `mapstructure:"user"`
-		Password        string        `mapstructure:"password"`
+		Host     string `mapstructure:"host"`
+		Port     int    `mapstructure:"port"`
+		User     string `mapstructure:"user"`
+		Password string `mapstructure:"password"`
+		// PasswordFile, when set, is re-read for every NEW connection
+		// (dbcred.Source) so a rotated credential takes effect without a
+		// restart; Password is then only the fallback used while the file
+		// is unreadable (2027-01-02 RDS rotation incident).
+		PasswordFile    string        `mapstructure:"passwordFile"`
 		Database        string        `mapstructure:"database"`
 		SSLMode         string        `mapstructure:"sslMode"`
 		MaxOpenConns    int           `mapstructure:"maxOpenConns"`
@@ -259,7 +264,7 @@ type Config struct {
 	// (settings audit S5).
 	//
 	// MaxCPUMillicores / MaxMemoryMi (explicit workspace limits, design
-	// NNNN_2026-12-27): the cluster caps on a workspace's guaranteed and
+	// 0083_2026-12-27): the cluster caps on a workspace's guaranteed and
 	// maximum CPU/memory. Sourced from the SAME Helm values the
 	// controller's validating webhook reads (webhooks.maxWorkspace
 	// {CPUMillicores,MemoryMi} → API ConfigMap workspace.max*), defaulting
@@ -291,6 +296,29 @@ type Config struct {
 		Timeout  time.Duration `mapstructure:"timeout"`
 		Classes  []string      `mapstructure:"classes"`
 	} `mapstructure:"canary"`
+
+	// ReadinessHeartbeat (2027-01-02 incident: the API was not ready for
+	// 72 minutes and nothing alerted). When enabled, every replica probes
+	// its own /readyz each Interval and publishes ApiReady (1/0) plus the
+	// DbAuthFailures delta to CloudWatch (Namespace, dimension Cluster). A
+	// CloudWatch alarm treating MISSING data as breaching turns this into
+	// a dead-man's switch that also fires when the pod, the node or the
+	// whole cluster is gone. Off by default; Enabled without Region or
+	// Cluster refuses to boot (an unaddressable heartbeat is no alarm).
+	//
+	// Wired via chart values (api.readinessHeartbeat.*) → env:
+	//   LLMSAFESPACES_READINESSHEARTBEAT_ENABLED   ("true" | unset)
+	//   LLMSAFESPACES_READINESSHEARTBEAT_NAMESPACE (default LLMSafeSpaces/API)
+	//   LLMSAFESPACES_READINESSHEARTBEAT_REGION
+	//   LLMSAFESPACES_READINESSHEARTBEAT_CLUSTER
+	//   LLMSAFESPACES_READINESSHEARTBEAT_INTERVAL  (Go duration; default 60s)
+	ReadinessHeartbeat struct {
+		Enabled   bool          `mapstructure:"enabled"`
+		Namespace string        `mapstructure:"namespace"`
+		Region    string        `mapstructure:"region"`
+		Cluster   string        `mapstructure:"cluster"`
+		Interval  time.Duration `mapstructure:"interval"`
+	} `mapstructure:"readinessHeartbeat"`
 
 	// RelayOnlyKeyDelivery (Epic 72 / US-72.4, design 0058 §4.5): when
 	// enabled, the API's batch builder (the one builder, US-70.2) emits
@@ -743,6 +771,9 @@ func Load(path string) (*Config, error) {
 	if err := validateCanary(&config); err != nil {
 		return nil, err
 	}
+	if err := validateReadinessHeartbeat(&config); err != nil {
+		return nil, err
+	}
 	if err := validateSecurity(&config); err != nil {
 		return nil, err
 	}
@@ -761,6 +792,9 @@ func Load(path string) (*Config, error) {
 func applyEnvOverrides(config *Config) {
 	if v := os.Getenv("LLMSAFESPACES_DATABASE_PASSWORD"); v != "" {
 		config.Database.Password = v
+	}
+	if v := os.Getenv("LLMSAFESPACES_DATABASE_PASSWORD_FILE"); v != "" {
+		config.Database.PasswordFile = v
 	}
 	if v := os.Getenv("LLMSAFESPACES_REDIS_PASSWORD"); v != "" {
 		config.Redis.Password = v
@@ -782,6 +816,53 @@ func applyEnvOverrides(config *Config) {
 
 	// Epic-71 / 0c: canary knob plumbing.
 	applyCanaryEnv(config)
+
+	applyReadinessHeartbeatEnv(config)
+}
+
+// applyReadinessHeartbeatEnv loads the readiness heartbeat knobs (see
+// Config.ReadinessHeartbeat). A malformed or non-positive interval keeps
+// the default; validateReadinessHeartbeat owns the boot refusal.
+func applyReadinessHeartbeatEnv(config *Config) {
+	hb := &config.ReadinessHeartbeat
+	if v := os.Getenv("LLMSAFESPACES_READINESSHEARTBEAT_ENABLED"); v != "" {
+		hb.Enabled = isTruthy(v)
+	}
+	if v := os.Getenv("LLMSAFESPACES_READINESSHEARTBEAT_NAMESPACE"); v != "" {
+		hb.Namespace = v
+	}
+	if v := os.Getenv("LLMSAFESPACES_READINESSHEARTBEAT_REGION"); v != "" {
+		hb.Region = v
+	}
+	if v := os.Getenv("LLMSAFESPACES_READINESSHEARTBEAT_CLUSTER"); v != "" {
+		hb.Cluster = v
+	}
+	if v := os.Getenv("LLMSAFESPACES_READINESSHEARTBEAT_INTERVAL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			hb.Interval = d
+		}
+	}
+	if hb.Namespace == "" {
+		hb.Namespace = "LLMSafeSpaces/API"
+	}
+	if hb.Interval <= 0 {
+		hb.Interval = 60 * time.Second
+	}
+}
+
+// validateReadinessHeartbeat refuses boot on an enabled heartbeat that
+// cannot be addressed: the alarm keys on Region + the Cluster dimension,
+// so publishing without either would leave the alarm permanently
+// INSUFFICIENT/missing — a silent dead man's switch.
+func validateReadinessHeartbeat(config *Config) error {
+	hb := config.ReadinessHeartbeat
+	if !hb.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(hb.Region) == "" || strings.TrimSpace(hb.Cluster) == "" {
+		return fmt.Errorf("readinessHeartbeat.enabled is true but region or cluster is empty — the CloudWatch alarm keys on both; set them or disable the heartbeat")
+	}
+	return nil
 }
 
 // applyCanaryEnv loads the canary config from env vars that viper's

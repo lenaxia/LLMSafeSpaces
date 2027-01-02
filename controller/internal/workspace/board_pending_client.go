@@ -59,6 +59,23 @@ type BoardPendingWork struct {
 	ReviewClaims int `json:"reviewClaims"`
 	PendingInput int `json:"pendingInput"`
 	Projects     int `json:"projects"`
+	// Activity is the agent-side idle answer (pkg/board/idle_activity.go);
+	// nil from an API build that predates it (no agent activity known).
+	Activity *BoardIdleActivity `json:"activity,omitempty"`
+}
+
+// BoardIdleActivity is the wire shape of pkg/board's
+// WorkspaceIdleActivity: the newest agent activity the platform has seen
+// on the workspace (agentd-published session frames — assistant output
+// and tool calls of every session, the orchestrator's included — and
+// live-claim heartbeats/progress), plus the claims and declared waits the
+// board holds on it in any pause state (tsk-visioned-toybox-restricts).
+type BoardIdleActivity struct {
+	LastActivityAt      *time.Time `json:"lastActivityAt,omitempty"`
+	LastSessionFrameAt  *time.Time `json:"lastSessionFrameAt,omitempty"`
+	LastClaimActivityAt *time.Time `json:"lastClaimActivityAt,omitempty"`
+	LiveClaims          int        `json:"liveClaims"`
+	DeclaredWaits       int        `json:"declaredWaits"`
 }
 
 // IsZero reports "no pending board work" — the only answer that lets the

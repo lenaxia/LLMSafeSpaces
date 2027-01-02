@@ -80,6 +80,11 @@ func TestAdapterPreSpawn_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 	a, srv := mkAdapterWithPuller(t, map[string]string{"KEEP": "last-good"}, "pw")
 	a.preSpawn()
 	srv.Close()
+	// Repoint at a guaranteed-refused port: the closed server's freed
+	// port could be taken by another process and answer the pull.
+	dead := newSpawnEnvPuller(refusedTCPAddr(t), "pw")
+	dead.bound, dead.attempt, dead.retryGap = fastTiming()
+	a.puller = dead
 
 	a.preSpawn() // pull now unreachable → last-good + degrade
 	cmd := a.composeChild()
