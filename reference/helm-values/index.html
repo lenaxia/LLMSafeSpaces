@@ -4171,6 +4171,66 @@
 <td>Egress posture (#821): <code>public</code> = legacy 0.0.0.0/0-minus-blocked-CIDRs deny-list (staged default); <code>allowlist</code> = explicit destination allowlist (no general public rule; DNS + API relay + optional relay-router + the CIDR groups below). Invalid values fail the render.</td>
 </tr>
 <tr>
+<td><code>networkPolicy.workspaceEgress.externalPolicies</code></td>
+<td>list</td>
+<td><code>[]</code></td>
+<td>Replacement policies (<code>{kind: NetworkPolicy\|CiliumNetworkPolicy, name}</code>) in the workspace namespace. With <code>workspaceEgress.enabled=false</code> the render fails unless this is set or <code>networkPolicy.cilium.enabled=true</code>. The controller holds workspace pods until each exists.</td>
+</tr>
+<tr>
+<td><code>networkPolicy.profile</code></td>
+<td>string</td>
+<td><code>""</code></td>
+<td><code>production</code> requires <code>networkPolicy.enabled</code> and non-empty <code>clusterCIDRs.vpc/node/pod/service</code>.</td>
+</tr>
+<tr>
+<td><code>networkPolicy.clusterCIDRs.{vpc,node,pod,service,kubeAPIServer}</code></td>
+<td>list</td>
+<td><code>[]</code></td>
+<td>The cluster's own ranges (IPv4/IPv6), subtracted from the workspace internet rules and denied by the Cilium deny.</td>
+</tr>
+<tr>
+<td><code>networkPolicy.blockedEgressCIDRsV6</code></td>
+<td>list</td>
+<td>ULA, link-local, loopback, multicast</td>
+<td>IPv6 ranges subtracted from <code>::/0</code> (ULA includes the IMDS <code>fd00:ec2::254</code>).</td>
+</tr>
+<tr>
+<td><code>networkPolicy.cilium.enabled</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Always render the non-widening CiliumNetworkPolicy <code>&lt;release&gt;-workspace-internal-deny</code> (egressDeny on nodes, kube API, internal CIDRs, non-platform pods, DNS to the world).</td>
+</tr>
+<tr>
+<td><code>networkPolicy.cilium.internalDeny.allowedNamespaces</code></td>
+<td>list</td>
+<td><code>[]</code></td>
+<td>Namespaces whose pods an allow policy may still grant (e.g. <code>kubernetes-mcp</code>).</td>
+</tr>
+<tr>
+<td><code>networkPolicy.cilium.internalDeny.allowedReleaseComponents</code></td>
+<td>list</td>
+<td><code>[api, relay-router, workspace-dns]</code></td>
+<td>Release-namespace <code>app.kubernetes.io/component</code> values not denied.</td>
+</tr>
+<tr>
+<td><code>workspaceDNS.enabled</code></td>
+<td>bool</td>
+<td><code>true</code></td>
+<td>Workspace-only CoreDNS that refuses DNS-rebind names; workspace pods get <code>dnsPolicy: None</code> pointing at it.</td>
+</tr>
+<tr>
+<td><code>workspaceDNS.rebindZones</code> / <code>extraBlockedZones</code></td>
+<td>list</td>
+<td>wildcard-IP zones / <code>[]</code></td>
+<td>Zones where hex/IPv6 address spellings are refused too / zones refused outright.</td>
+</tr>
+<tr>
+<td><code>workspaceDNS.legacyClusterDNSEgress</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Rollout lever: also allow DNS to kube-dns (for pods created before the resolver). Skips the rebind refusal while on.</td>
+</tr>
+<tr>
 <td><code>networkPolicy.workspaceEgress.allowlist.llmCIDRs</code></td>
 <td>list</td>
 <td><code>[]</code></td>
@@ -4858,7 +4918,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 28, 2026 11:35:32 UTC"><span class="timeago" datetime="2026-12-28T11:35:32+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 28, 2026 11:35:32 UTC">2026-12-28</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 2, 2027 02:25:32 UTC"><span class="timeago" datetime="2027-01-02T02:25:32+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 2, 2027 02:25:32 UTC">2027-01-02</span>
   </span>
 
     
