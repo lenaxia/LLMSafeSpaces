@@ -59,17 +59,9 @@ import (
 // with the file mediation it mostly is). Harness-agnostic: the file arm
 // is pure workspace I/O + the shared send path — no harness branch.
 func dispatchSendMessage(ctx context.Context, password string, args map[string]any) (string, error) {
-	// destination is canonical; session_id is its one-release legacy
-	// alias, gated STRICTLY on destination's ABSENCE (the rename is not
-	// a case fold, so argStr's wrong-type case cannot reach the alias
-	// here): an explicitly-present destination — empty string or
-	// mistyped — is authoritative and refuses loudly, never falling
-	// through (the silent-precedence class the round-1 review killed
-	// for file params).
+	// destination is the only spelling (the one-release session_id
+	// alias was removed): absent, empty, or mistyped refuses loudly.
 	sessionID := argStr(args, "destination")
-	if _, present := args["destination"]; !present {
-		sessionID, _ = args["session_id"].(string)
-	}
 	// #2030b: the body's two spellings — message (inline; short bodies
 	// stay first-class) and messageFile (a workspace file path whose
 	// contents become the body; the payload-file discipline above, the

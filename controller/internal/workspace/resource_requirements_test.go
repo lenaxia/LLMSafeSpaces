@@ -16,7 +16,7 @@ func assertQuantityEqual(t *testing.T, expected string, actual resource.Quantity
 	}
 }
 
-// Explicit limits (design NNNN_2026-12-27_explicit-workspace-limits): a CR
+// Explicit limits (design 0083_2026-12-27_explicit-workspace-limits): a CR
 // stating nothing gets the CRD default request and limit == request —
 // never a hidden multiple.
 func TestResourceRequirements_NoResources_GuaranteedAtCRDDefaults(t *testing.T) {

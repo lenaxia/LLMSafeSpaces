@@ -97,7 +97,7 @@ func TestSessionList_IncludeArchivedOptIn(t *testing.T) {
 	_, _, archived := setupArchivedFilterEnv(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_list", map[string]any{
-		"include_archived": true,
+		"includeArchived": true,
 	})
 	require.NoError(t, err)
 	ids := sessionIDs(t, out)
@@ -109,7 +109,7 @@ func TestSessionMetadata_AllSessions_DefaultExcludesArchived(t *testing.T) {
 	live1, live2, archived := setupArchivedFilterEnv(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{
-		"all_sessions": true,
+		"allSessions": true,
 	})
 	require.NoError(t, err)
 	var res metadataResult
@@ -125,8 +125,8 @@ func TestSessionMetadata_AllSessions_IncludeArchivedOptIn(t *testing.T) {
 	_, _, archived := setupArchivedFilterEnv(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{
-		"all_sessions":     true,
-		"include_archived": true,
+		"allSessions":     true,
+		"includeArchived": true,
 	})
 	require.NoError(t, err)
 	var res metadataResult
@@ -146,7 +146,7 @@ func TestSessionMetadata_ArchivedSingleIDResolves(t *testing.T) {
 	_, _, archived := setupArchivedFilterEnv(t)
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{
-		"session_id": archived,
+		"sessionId": archived,
 	})
 	require.NoError(t, err)
 	var res metadataResult

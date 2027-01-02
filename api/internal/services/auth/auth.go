@@ -1331,7 +1331,7 @@ func (s *Service) sessionRevokedByEpoch(tokenString string, user *types.User) bo
 }
 
 func (s *Service) recordFailedAttempt(ctx context.Context, email string) {
-	enabled, _, duration := s.lockoutConfig(ctx)
+	enabled, attempts, duration := s.lockoutConfig(ctx)
 	if !enabled {
 		return
 	}
@@ -1340,8 +1340,16 @@ func (s *Service) recordFailedAttempt(ctx context.Context, email string) {
 	if duration == 0 {
 		duration = 15 * time.Minute
 	}
-	if _, err := s.cacheService.Incr(ctx, lk, duration); err != nil {
+	n, err := s.cacheService.Incr(ctx, lk, duration)
+	if err != nil {
 		s.logger.Error("Failed to record lockout attempt", err, "email", email)
+		return
+	}
+	// Incr is atomic, so exactly one failed attempt observes the
+	// threshold crossing: one lockout_total increment per lockout window,
+	// not per refused attempt behind it.
+	if n == int64(attempts) {
+		metrics.RecordAuthLockout()
 	}
 }
 

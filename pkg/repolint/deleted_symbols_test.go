@@ -74,3 +74,75 @@ func TestDeletedSymbolsCheck_RepoTree(t *testing.T) {
 		t.Fatalf("US-70.5 demolition gate violated:\n%s", rep.String())
 	}
 }
+
+// TestDeletedSymbolsCheck_DeadAuthValidationMiddleware: re-adding the
+// deleted middleware-package auth/validation stack is reported, while the
+// live auth-service AuthMiddleware()/OptionalAuthMiddleware() methods and
+// the pkg/types AuthConfig wire type stay clean.
+func TestDeletedSymbolsCheck_DeadAuthValidationMiddleware(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		src  string
+		want string // "" = no violation
+	}{
+		{"package-level AuthMiddleware decl", "api/internal/middleware/auth.go", "package middleware\nfunc AuthMiddleware(a, l any) {}\n", "func AuthMiddleware"},
+		{"AuthConfig type decl", "api/internal/middleware/auth.go", "package middleware\ntype AuthConfig struct{}\n", "type AuthConfig"},
+		{"qualified AuthMiddleware call", "api/internal/server/r.go", "package server\nvar _ = middleware.AuthMiddleware(nil, nil)\n", "middleware.AuthMiddleware"},
+		{"RequirePermissions", "api/internal/server/r.go", "package server\nvar _ = middleware.RequirePermissions(\"admin:read\")\n", "RequirePermissions"},
+		{"AuthorizationMiddleware", "api/internal/middleware/authz.go", "package middleware\nfunc AuthorizationMiddleware() {}\n", "AuthorizationMiddleware"},
+		{"ValidationMiddleware", "api/internal/middleware/v.go", "package middleware\nfunc ValidationMiddleware() {}\n", "ValidationMiddleware"},
+		{"ValidateRequest", "api/internal/middleware/v.go", "package middleware\nfunc ValidateRequest() {}\n", "ValidateRequest"},
+		{"live service method", "api/internal/services/auth/auth.go", "package auth\nfunc (s *Service) AuthMiddleware() {}\nfunc (s *Service) OptionalAuthMiddleware() {}\nfunc (s *Service) extractToken() {}\n", ""},
+		{"live router call", "api/internal/server/router.go", "package server\nvar _ = services.GetAuth().AuthMiddleware()\n", ""},
+		{"pkg/types AuthConfig", "pkg/types/auth.go", "package types\ntype AuthConfig struct{}\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			full := filepath.Join(dir, filepath.FromSlash(tc.path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(tc.src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := DeletedSymbolsCheck(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if !rep.OK() {
+					t.Fatalf("expected clean, got %v", rep.Violations)
+				}
+				return
+			}
+			want := tc.path + ": " + tc.want
+			for _, v := range rep.Violations {
+				if v == want {
+					return
+				}
+			}
+			t.Fatalf("expected violation %q, got %v", want, rep.Violations)
+		})
+	}
+}
+
+// TestDeletedSymbolsCheck_APITree pins the api/ tree, where the dead
+// middleware-package auth/validation stack lived.
+func TestDeletedSymbolsCheck_APITree(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "api")); err != nil {
+		t.Skipf("api tree not present: %v", err)
+	}
+	rep, err := DeletedSymbolsCheck(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK() {
+		t.Fatalf("deleted-symbols gate violated:\n%s", rep.String())
+	}
+}

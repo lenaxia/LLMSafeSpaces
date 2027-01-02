@@ -78,7 +78,7 @@ func TestInjectCallerSession_VerifiedSessionStamps(t *testing.T) {
 	caller := f.newSession("pi caller")
 	withAgentServer(t, f.handler(t))
 
-	args := map[string]any{"session_id": "ses_target", "message": "hi"}
+	args := map[string]any{"destination": "ses_target", "message": "hi"}
 	injectCallerSession(context.Background(), mcpTestPassword, caller, "send_message", args)
 	assert.Equal(t, caller, args["lsp_injected_session"], "the verified session id must be stamped")
 }
@@ -242,7 +242,7 @@ func TestMCPHandler_CallerHeader_SendMessageDelivers(t *testing.T) {
 	withAgentServer(t, f.handler(t))
 
 	result := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "hello from the seam"}, caller)
+		map[string]any{"destination": target, "message": "hello from the seam"}, caller)
 
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr, "send_message must deliver from a header-carrying connection (was: 'no origin')")
@@ -275,7 +275,7 @@ func TestMCPHandler_CallerHeader_SubscribeSessionArmsAndLists(t *testing.T) {
 	withSubscriptionNotifier(t)
 
 	sub := callMCPEnvelopeWithHeader(t, mcpTestPassword, "subscribe_session",
-		map[string]any{"session_id": target}, caller)
+		map[string]any{"sessionId": target}, caller)
 	isErr, _ := sub["isError"].(bool)
 	require.False(t, isErr, "subscribe must arm from a header-carrying connection (was: 'no caller identity')")
 	var subOut map[string]any
@@ -326,7 +326,7 @@ func TestMCPHandler_NoHeader_OpencodePathByteIdentical(t *testing.T) {
 	// The plugin's stamp sits in the args, no header: byte-identical
 	// attribution.
 	result := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "via the plugin", "lsp_injected_session": caller}, "")
+		map[string]any{"destination": target, "message": "via the plugin", "lsp_injected_session": caller}, "")
 	isErr, _ := result["isError"].(bool)
 	require.False(t, isErr)
 	var out map[string]any
@@ -340,7 +340,7 @@ func TestMCPHandler_NoHeader_OpencodePathByteIdentical(t *testing.T) {
 
 	// No stamp, no header: the #1849 refusal, unchanged.
 	refused := callMCPEnvelopeWithHeader(t, mcpTestPassword, "send_message",
-		map[string]any{"session_id": target, "message": "nowhere to return"}, "")
+		map[string]any{"destination": target, "message": "nowhere to return"}, "")
 	isErr, _ = refused["isError"].(bool)
 	require.True(t, isErr, "no identity at all must still refuse delivery")
 	errBlocks := envelopeTextBlocks(t, refused)

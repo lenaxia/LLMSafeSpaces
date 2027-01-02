@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -154,10 +155,20 @@ func TestPin_0073_ChannelDown_FreezesThenEscalates_NeverKillNeverSilent(t *testi
 
 	w := newTestWatchdog(pool, 15*time.Minute)
 
+	// #2688: a beating channel with a live claim exports down=0.
+	presenceChannelBeatAge(t, pool, 5*time.Second)
+	w.pass(ctx)
+	require.Equal(t, 0.0, testutil.ToFloat64(boardPresenceDownGauge.WithLabelValues(presenceWatchWorkspace)))
+	require.Equal(t, 1.0, testutil.ToFloat64(boardPresenceLiveClaimsGauge.WithLabelValues(presenceWatchWorkspace)))
+
 	// The channel went dark 2 minutes ago (past the 90s staleness
 	// bound, far inside the 2h escalation bound).
 	presenceChannelBeatAge(t, pool, 2*time.Minute)
 	w.pass(ctx)
+	// #2688: the presence-gap gauge flips (the alert's input).
+	require.Equal(t, 1.0, testutil.ToFloat64(boardPresenceDownGauge.WithLabelValues(presenceWatchWorkspace)),
+		"stale channel + live claim = presence gap")
+	require.GreaterOrEqual(t, testutil.ToFloat64(boardPresenceBeatAgeGauge.WithLabelValues(presenceWatchWorkspace)), 120.0)
 
 	stage, pending, _, claim := taskStageAndPark(t, pool, presenceWatchTask)
 	require.Equal(t, "in_progress", stage, "the freeze is a renew-in-place — never a stage change")
@@ -195,6 +206,8 @@ func TestPin_0073_ChannelDown_FreezesThenEscalates_NeverKillNeverSilent(t *testi
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM board_events WHERE action='presence_escalation' AND item_id=$1`, presenceWatchTask).Scan(&escalations))
 	require.Equal(t, 1, escalations, "the escalation is audited (never silent)")
+	require.Equal(t, 1.0, testutil.ToFloat64(boardPresenceDownGauge.WithLabelValues(presenceWatchWorkspace)),
+		"#2688: the escalated (pending_input) claim is still live — the signal holds past the owner question")
 
 	// Idempotence: a second pass does not double-write.
 	w.pass(ctx)
