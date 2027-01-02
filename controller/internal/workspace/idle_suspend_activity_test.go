@@ -73,7 +73,9 @@ func TestIdleSuspendBusySessionTakesPrecedenceOverEmptyBoard(t *testing.T) {
 
 	require.Equal(t, v1.WorkspacePhaseActive, ws.Status.Phase,
 		"an empty board must not override a busy session")
-	require.Equal(t, 0, stub.calls, "a busy session already answers the question: no board consult")
+	// The board is consulted first for recent agent activity (a hold that
+	// outranks every bounded deferral); with none, the busy session defers.
+	require.Equal(t, string(v1.ReasonIdleSuspendDeferredBySessionBusy), idleSuspendDeferredCondition(ws).Reason)
 }
 
 func TestIdleSuspendProceedsWhenAllSessionsIdle(t *testing.T) {
