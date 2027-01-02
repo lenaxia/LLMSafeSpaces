@@ -18,6 +18,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
   - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
   - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+
+### Added
+
+- **Board admission controller, behind `board.admissionPolicy` (design 0082
+  S2).** A new instance setting picks how the board decides whether a story
+  may start. `legacy` (the default) keeps today's decisions. `flat` makes
+  one decision point for every claim:
+  - the owner's claim cap is checked under one per-owner lock, so two
+    workspaces (or a manual `task_start` and the drive) can no longer both
+    take the last seat;
+  - a full workspace fleet evicts only after the claim is admitted, counts
+    only seat-holding workers, and never blocks on a busy row;
+  - a worker whose question is answered resumes at once and is counted
+    (the one continuation); a resume above a cap is recorded;
+  - a worker answering its own wait is re-admitted; if a cap is full the
+    row is queued with its session kept and resumed when a seat frees;
+  - an orchestrator's `task_start` is refused only when it would take a
+    seat from a workspace or project below its fair share.
+
+  Mints now record their seat class (`tasks.claim_admission`, migration
+  000079). The setting is read on every decision, so both API replicas
+  switch together.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added

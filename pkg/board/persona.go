@@ -339,7 +339,7 @@ func (s *Service) applyPersonaRole(ctx context.Context, p *Project, persona *Per
 // from a task-worker claim on; every non-persona mint and every
 // token-clearing write sets it NULL (migration 000050).
 const personaClaimSQL = `
-	claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
+	claim_token=$2, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=now()+make_interval(secs=>$3::float8),
 	last_progress_at=now(), claim_incremented_attempts=false, claim_persona=$4,
 	nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 	wait_on=NULL, wait_reason=NULL`

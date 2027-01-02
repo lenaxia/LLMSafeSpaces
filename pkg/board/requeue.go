@@ -133,7 +133,7 @@ func (s *Service) requeueStoryTx(ctx context.Context, tx pgx.Tx, cur *Task, acto
 			UPDATE tasks SET stage='failed', stage_entered_at=now(),
 				pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_persona=NULL, claim_incremented_attempts=false,
 				requeued_at=NULL, review_rounds=$2
 			WHERE id=$1 AND stage='in_review' AND claim_token IS NOT DISTINCT FROM $3`,
@@ -167,7 +167,7 @@ func (s *Service) requeueStoryTx(ctx context.Context, tx pgx.Tx, cur *Task, acto
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=$4,
+			claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=$4,
 			claim_persona=NULL, claim_incremented_attempts=false,
 			requeued_at=now(), review_rounds=$2,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,

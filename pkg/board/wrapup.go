@@ -669,7 +669,7 @@ func (s *Service) RecordWrapUpVerdict(ctx context.Context, actor Actor, taskID, 
 		// review.go:113-120): evidence is the report URL.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='done', stage_entered_at=now(),
-				claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
+				claim_token=NULL, claim_admission=NULL, admission_queued_at=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL,
 				failure_count=0, last_attempt_failed=false, last_failure_at=NULL,
 				pending_origin=NULL, pending_input=false, wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL

@@ -1,0 +1,63 @@
+{
+ "recorded_at": "2026-12-30T03:09Z",
+ "source": "live board, owner e8116c27: board_list_projects(scope=user) + board_list(projectId) read from workspace 091fa3f6 (agent surface). Terminal (done/failed) rows dropped: they never reach admission. The project in workspace aacdc929 is listed with tasks=null: the agent read is workspace-scoped, so the replay synthesizes its rows (see TestAdmit0082_ParityAtLiveCap12).",
+ "owner_claim_cap": 12,
+ "projects": [
+  {"short_id": "prj-level-pamphlet-remembers", "workspace": "091fa3f6", "worker_slots": 2, "paused": false, "tasks": [
+   {"id": "tsk-vivid-estate-thirsts", "epic": "4a8fd931", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 0, "created_at": "2026-12-27T05:19:03.171472Z"},
+   {"id": "tsk-spherical-crayon-orders", "epic": "4a8fd931", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 0, "created_at": "2026-12-28T12:32:50.590487Z"}]},
+  {"short_id": "prj-claret-beacon-waits", "workspace": "091fa3f6", "worker_slots": 3, "paused": false, "tasks": [
+   {"id": "tsk-inky-finch-masks", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 0, "created_at": "2026-12-28T00:07:17.860521Z"},
+   {"id": "tsk-wayward-spangle-loses", "epic": "ffcb2b36", "stage": "in_review", "pending_input": false, "paused": true, "blocked": false, "attempts": 1, "created_at": "2026-12-28T01:34:41.502242Z"},
+   {"id": "tsk-dual-snorkel-covers", "epic": "ffcb2b36", "stage": "in_review", "pending_input": false, "paused": true, "blocked": false, "attempts": 1, "created_at": "2026-12-28T01:34:41.502242Z"},
+   {"id": "tsk-claret-octave-upholds", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T01:40:43.507034Z"},
+   {"id": "tsk-lacy-manger-folds", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-yeasty-nickel-drills", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-claret-diagram-mows", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-fragrant-lumber-hovers", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-vivid-shanty-restricts", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-fallow-ironwood-upholds", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-rounder-papaya-tints", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-chalky-cadet-puzzles", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-wooden-hurdle-blooms", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-daring-ulster-orders", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-visioned-inn-orders", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-inky-nutmeg-refrains", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-ultra-stockade-rushes", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-feral-toolbar-scores", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-superb-manger-covers", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-vanilla-branch-supports", "epic": "aac912d3", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-28T02:38:47.742045Z"},
+   {"id": "tsk-mild-signal-types", "epic": "005bccc9", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T07:31:26.111779Z"},
+   {"id": "tsk-handsome-pulley-waits", "epic": "005bccc9", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T12:01:12.649365Z"},
+   {"id": "tsk-skilled-larkspur-covers", "epic": "aac912d3", "stage": "in_review", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T16:25:40.118653Z"},
+   {"id": "tsk-remote-lilac-masks", "epic": "005bccc9", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T18:57:40.2691Z"},
+   {"id": "tsk-tidal-windmill-greets", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T19:00:39.177323Z"},
+   {"id": "tsk-feral-canal-covers", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-29T19:00:44.881373Z"},
+   {"id": "tsk-junior-henna-wounds", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T19:12:03.215299Z"},
+   {"id": "tsk-tonal-sitar-generates", "epic": "005bccc9", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T19:16:15.341678Z"}]},
+  {"short_id": "prj-silver-plaza-notices", "workspace": "aacdc929", "worker_slots": 5, "paused": false, "tasks": null},
+  {"short_id": "prj-marble-tray-squeals", "workspace": "091fa3f6", "worker_slots": 2, "paused": false, "tasks": [
+   {"id": "tsk-suave-textile-paints", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 0, "created_at": "2026-12-27T15:46:50.75866Z"},
+   {"id": "tsk-ember-condor-greets", "epic": "4c5aee3e", "stage": "in_review", "pending_input": true, "paused": true, "blocked": false, "attempts": 2, "created_at": "2026-12-27T15:46:50.75866Z"},
+   {"id": "tsk-fuzzy-henna-drills", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 0, "created_at": "2026-12-27T15:46:50.75866Z"},
+   {"id": "tsk-velvet-condor-tints", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": true, "blocked": false, "attempts": 1, "created_at": "2026-12-27T15:46:50.75866Z"},
+   {"id": "tsk-sober-sailboat-ambles", "epic": "4c5aee3e", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-28T23:06:16.656123Z"},
+   {"id": "tsk-sappy-parsley-snorts", "epic": "691ffcfe", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T08:56:14.880259Z"},
+   {"id": "tsk-fossil-cliff-picnics", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T10:26:11.885193Z"},
+   {"id": "tsk-cozy-rift-notices", "epic": "7fce787e", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T14:15:46.380453Z"},
+   {"id": "tsk-slick-moonlight-mows", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T14:56:11.512064Z"},
+   {"id": "tsk-outland-abbey-reprints", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T15:21:10.110329Z"},
+   {"id": "tsk-candid-echo-notices", "epic": "4c5aee3e", "stage": "backlog", "pending_input": false, "paused": false, "blocked": false, "attempts": 0, "created_at": "2026-12-29T19:20:44.746166Z"}]},
+  {"short_id": "prj-ivory-tanker-cheers", "workspace": "091fa3f6", "worker_slots": 2, "paused": false, "tasks": []},
+  {"short_id": "prj-ethereal-urn-reprints", "workspace": "091fa3f6", "worker_slots": 2, "paused": false, "tasks": []},
+  {"short_id": "prj-tangible-squeegee-supports", "workspace": "091fa3f6", "worker_slots": 2, "paused": false, "tasks": []},
+  {"short_id": "prj-peaceful-lobster-speeds", "workspace": "091fa3f6", "worker_slots": 1, "paused": false, "tasks": [
+   {"id": "tsk-gilded-harvest-notices", "epic": "b7b604ef", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T18:25:23.154431Z"}]},
+  {"short_id": "prj-arctic-orange-cheers", "workspace": "091fa3f6", "worker_slots": 1, "paused": false, "tasks": [
+   {"id": "tsk-salted-hurdle-covers", "epic": "8ca08495", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-29T20:30:12.555529Z"}]},
+  {"short_id": "prj-glassy-archer-invokes", "workspace": "091fa3f6", "worker_slots": 1, "paused": false, "tasks": [
+   {"id": "tsk-rational-papaya-puzzles", "epic": "0462d512", "stage": "in_progress", "pending_input": false, "paused": false, "blocked": false, "attempts": 1, "created_at": "2026-12-30T01:12:14.584309Z"},
+   {"id": "tsk-lacy-bloom-snorts", "epic": "0462d512", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-30T01:12:20.39288Z"},
+   {"id": "tsk-pristine-javelin-rockets", "epic": "0462d512", "stage": "backlog", "pending_input": false, "paused": false, "blocked": true, "attempts": 0, "created_at": "2026-12-30T01:12:20.421304Z"}]}
+ ]
+}
