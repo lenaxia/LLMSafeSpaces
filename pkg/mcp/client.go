@@ -187,7 +187,7 @@ type APIClient interface {
 	BoardRearmStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
 	BoardDeposeStory(ctx context.Context, taskID string, ptr board.SalvagePointer, requestID string) (json.RawMessage, error)
 	BoardPauseStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
-	BoardResumeStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
+	BoardResumeStory(ctx context.Context, taskID, requestID string, rerun bool) (json.RawMessage, error)
 	BoardDeleteStory(ctx context.Context, taskID string, reconnect bool) (json.RawMessage, error)
 	BoardImportPlan(ctx context.Context, projectID string, body BoardPlanBody) (json.RawMessage, error)
 	BoardAddDependency(ctx context.Context, taskID, dependsOn, requestID string) (json.RawMessage, error)
@@ -1575,6 +1575,13 @@ type boardLifecycleBody struct {
 	RequestID string `json:"requestId,omitempty"`
 }
 
+// boardResumeBody mirrors the REST boardResumeRequest (the lifecycle
+// body plus the explicit re-run lever past the merged-PR hold).
+type boardResumeBody struct {
+	RequestID string `json:"requestId,omitempty"`
+	Rerun     bool   `json:"rerun,omitempty"`
+}
+
 // boardActivateBody mirrors the REST boardActivateRequest.
 type boardActivateBody struct {
 	AcknowledgeInactiveDeps bool   `json:"acknowledgeInactiveDeps"`
@@ -1602,11 +1609,11 @@ func (c *HTTPClient) BoardPauseStory(ctx context.Context, taskID, requestID stri
 	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/pause", boardLifecycleBody{RequestID: requestID})
 }
 
-func (c *HTTPClient) BoardResumeStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error) {
+func (c *HTTPClient) BoardResumeStory(ctx context.Context, taskID, requestID string, rerun bool) (json.RawMessage, error) {
 	if err := validateID(taskID, "task_id"); err != nil {
 		return nil, err
 	}
-	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/resume", boardLifecycleBody{RequestID: requestID})
+	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/resume", boardResumeBody{RequestID: requestID, Rerun: rerun})
 }
 
 func (c *HTTPClient) BoardImportPlan(ctx context.Context, projectID string, body BoardPlanBody) (json.RawMessage, error) {

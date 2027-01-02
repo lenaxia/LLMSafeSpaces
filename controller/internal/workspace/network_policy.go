@@ -99,6 +99,7 @@ var privateOrInternalCIDRs = mustParseCIDRs(
 	"127.0.0.0/8",
 	"224.0.0.0/4",
 	"100.64.0.0/10", // CGNAT
+	"0.0.0.0/8",     // "this network" — 0.0.0.0 reaches local listeners
 )
 
 func mustParseCIDRs(cidrs ...string) []*net.IPNet {
@@ -230,24 +231,14 @@ func (r *WorkspaceReconciler) buildWorkspaceEgressNetworkPolicy(
 	tcp := corev1.ProtocolTCP
 	udp := corev1.ProtocolUDP
 
-	// Always allow DNS to kube-dns so the workspace can re-resolve
-	// the same domains itself (e.g. for HTTP(S) clients that don't
-	// pin IPs). kube-dns lives in kube-system with label
-	// k8s-app=kube-dns.
+	// Always allow DNS so the workspace can re-resolve the same domains
+	// itself (e.g. for HTTP(S) clients that don't pin IPs) — to the
+	// workspace DNS resolver when one is configured (it refuses
+	// DNS-rebind names; a kube-dns allow here would let the workspace
+	// skip it), else to kube-dns.
 	egressRules := []networkingv1.NetworkPolicyEgressRule{
 		{
-			To: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "kube-system",
-					},
-				},
-				PodSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						"k8s-app": "kube-dns",
-					},
-				},
-			}},
+			To: r.workspaceDNSPeers(),
 			Ports: []networkingv1.NetworkPolicyPort{
 				{Protocol: &udp, Port: &port53},
 				{Protocol: &tcp, Port: &port53},
@@ -291,6 +282,38 @@ func (r *WorkspaceReconciler) buildWorkspaceEgressNetworkPolicy(
 		},
 	}
 	return np, nil
+}
+
+// workspaceDNSPeers: the DNS destinations a workspace may use — the
+// workspace DNS resolver pods when configured, plus kube-dns when there is
+// no resolver or the chart keeps cluster DNS open (legacyClusterDNSEgress).
+func (r *WorkspaceReconciler) workspaceDNSPeers() []networkingv1.NetworkPolicyPeer {
+	cfg := r.SandboxNetwork
+	var peers []networkingv1.NetworkPolicyPeer
+	resolver := cfg.DNSServiceName != "" && len(cfg.DNSPodSelector) > 0
+	if resolver {
+		sel := make(map[string]string, len(cfg.DNSPodSelector))
+		for k, v := range cfg.DNSPodSelector {
+			sel[k] = v
+		}
+		peers = append(peers, networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"kubernetes.io/metadata.name": cfg.DNSServiceNamespace},
+			},
+			PodSelector: &metav1.LabelSelector{MatchLabels: sel},
+		})
+	}
+	if !resolver || cfg.ClusterDNSOpen {
+		peers = append(peers, networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"},
+			},
+			PodSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"k8s-app": "kube-dns"},
+			},
+		})
+	}
+	return peers
 }
 
 // resolveDomainIPv4 looks up a domain via the given resolver and
