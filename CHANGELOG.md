@@ -441,6 +441,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
+- **Refresh compute never shrinks a workspace** (tsk-level-keystone-wiggles).
+  Refresh compute re-applied the instance resource defaults to every workspace
+  without the `llmsafespaces.dev/custom-resources` marker, so a workspace sized
+  up outside the resize API (or before the marker existed) dropped to the
+  defaults on the next refresh — workspace aacdc929 would have gone from
+  8 CPU / 16Gi to 4 CPU / 4Gi on a routine restart. A workspace without the
+  marker that is larger than the defaults on any value now keeps its spec
+  unchanged, and the marker is backfilled so the resources UI, later refreshes
+  and the admin apply-defaults run treat it as custom. Workspaces at or below
+  the defaults still adopt them. This covers the agent's own
+  `refresh_workspace` MCP tool, which runs the same refresh path.
 
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
