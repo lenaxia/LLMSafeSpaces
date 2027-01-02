@@ -115,7 +115,7 @@ func (s *BoardSuite) TestKill_1747_PauseMustPause() {
 
 	// Resume a BACKLOG row: no directives (no live worker to message) —
 	// the flag is the whole story; the row re-enters candidacy.
-	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "")
+	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	require.Empty(s.T(), msg.calls, "backlog pause/resume messages nobody")
 
@@ -135,7 +135,7 @@ func (s *BoardSuite) TestKill_1747_PauseMustPause() {
 	s.Equal(board.GuardPaused, ge2.Code, "forward writes refuse while paused")
 
 	// Resume in-flight: forward writes resume after resume.
-	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "")
+	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	require.Len(s.T(), msg.calls, 2)
 	s.Contains(msg.calls[1], board.DirectiveResume)
@@ -560,7 +560,7 @@ func (s *BoardSuite) TestKill_1747_DepOnPausedStaysBlocking() {
 	// And done unblocks it (the contrast arm): resume the paused
 	// prerequisite (a paused row is unclaimable by design — that is the
 	// point of the pause), drive it to done, and the dependent frees.
-	_, err = s.svc.ResumeTask(context.Background(), s.owner(), prereq.ID, "", "")
+	_, err = s.svc.ResumeTask(context.Background(), s.owner(), prereq.ID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	_, err = s.svc.UpdateTask(context.Background(), s.owner(), prereq.ID, "",
 		board.TaskInput{AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c", Met: true}}}, "")
