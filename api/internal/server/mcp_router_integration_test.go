@@ -390,8 +390,8 @@ func mcpPasswordSecret(workspaceID, password string) *corev1.Secret {
 func newMCPRouterFixture(t *testing.T) *mcpFixture {
 	t.Helper()
 
-	// Stub opencode pod: answers history with an array (the adapter
-	// streams a JSON array) and serves the ABI Act op (#1372): the sends
+	// Stub opencode 2.x pod: answers the generation probe and the 2.x
+	// message store (the {data, cursor} envelope) and serves the ABI Act op (#1372): the sends
 	// arrive as Act send actions, and the stub answers with a completed
 	// assistant message in the ActionResult shape, recording the prompt
 	// body it received.
@@ -436,9 +436,26 @@ func newMCPRouterFixture(t *testing.T) *mcpFixture {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(res)
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/message"):
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			// The resolve seam's generation probe: an opencode 2.x pod.
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[{"info":{"role":"assistant","id":"msg_1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}]`))
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/message"):
+			// The 2.x message store (the recorded 2.4.5 store shape —
+			// testdata/history_2_4_5_store_tool.json): newest-first in
+			// the {data, cursor} envelope, the completed assistant reply
+			// at the tail.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"id":"msg_1","type":"assistant","time":{"created":1786400000000,"completed":1786400000050},"content":[{"type":"text","text":"ok"}],"finish":"stop"}` +
+				`],"cursor":{"next":null}}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/"):
+			// The 2.x session row: idle (time.idle after time.busy) —
+			// the history read's open-tail liveness check finds no
+			// interrupted turn.
+			w.Header().Set("Content-Type", "application/json")
+			sid := strings.TrimPrefix(r.URL.Path, "/api/session/")
+			_, _ = w.Write([]byte(`{"data":{"id":"` + sid + `","title":"","time":{"created":1786400000000,"updated":1786400000050,"busy":1786400000000,"idle":1786400000050}}}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))

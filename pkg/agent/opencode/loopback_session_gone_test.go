@@ -25,13 +25,18 @@ import (
 // carrier), and classification survives any reshaping of the error's
 // surface because errors.Is walks the wrap chain, not the text.
 
-// goneFake serves 404 (wire-shaped body) for every session-addressed
-// route and 200 elsewhere — the resolution behavior a mistyped id
-// hits. Body phrasings stay byte-faithful to the live wire.
+// goneBody is the 2.x wire's typed session-not-found answer (the
+// live-observed 2.4.5 shape).
+const goneBody = `{"_tag":"SessionNotFoundError","sessionID":"ses_gone","message":"Session not found"}`
+
+// goneFake serves the typed 404 for every route — the resolution
+// behavior a mistyped id hits. Body phrasings stay byte-faithful to
+// the live wire.
 func goneFake() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"name":"NotFoundError","data":{"message":"Session not found"}}`))
+		_, _ = w.Write([]byte(goneBody))
 	}
 }
 
@@ -115,10 +120,10 @@ func TestLoopback_PlatformIndexRoutes_DeclareGoneVerdict(t *testing.T) {
 }
 
 // TestLoopback_GoneText_IsByteIdentical pins that declaring the
-// verdict does NOT reshape the caller-visible text: every route's
-// error string is byte-exact with the pre-#2190 shapes (the pinned
-// lexicon agentd's callers and tests render verbatim). The typed
-// carrier delegates Error() to the wrapped error for exactly this.
+// verdict does NOT reshape the caller-visible text: each route's error
+// string is byte-exact with its untyped shape (the pinned lexicon
+// agentd's callers and tests render verbatim). The typed carrier
+// delegates Error() to the wrapped error for exactly this.
 func TestLoopback_GoneText_IsByteIdentical(t *testing.T) {
 	ctx := context.Background()
 	const body = `{"name":"NotFoundError"}`
@@ -128,43 +133,12 @@ func TestLoopback_GoneText_IsByteIdentical(t *testing.T) {
 		want string
 	}{
 		{
-			"rename",
-			func(c *Client) error { return c.SessionRename(ctx, "ses_x", "t") },
-			`PATCH /session/ses_x: status 404: ` + body,
-		},
-		{
-			"send",
-			func(c *Client) error {
-				_, err := c.SessionSend(ctx, "ses_x", "hi", "", nil)
-				return err
-			},
-			`POST /session/ses_x/message: status 404: ` + body,
-		},
-		{
-			"summarize",
-			func(c *Client) error { return c.SessionSummarize(ctx, "ses_x", "p", "m") },
-			`POST /session/ses_x/summarize: status 404: ` + body,
-		},
-		{
-			"messages raw",
-			func(c *Client) error {
-				_, _, err := c.SessionMessagesRaw(ctx, "ses_x", 10, "")
-				return err
-			},
-			`GET /session/ses_x/message: status 404: ` + body,
-		},
-		{
 			"context count",
 			func(c *Client) error {
 				_, err := c.SessionContextCount(ctx, "ses_x")
 				return err
 			},
 			`GET /api/session/ses_x/context: status 404: ` + body,
-		},
-		{
-			"abort",
-			func(c *Client) error { return c.Abort(ctx, "ses_x") },
-			`POST /session/ses_x/abort returned 404: no session`,
 		},
 		{
 			"session archive",
@@ -181,10 +155,6 @@ func TestLoopback_GoneText_IsByteIdentical(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusNotFound)
-				if r.URL.Path == "/session/ses_x/abort" {
-					_, _ = w.Write([]byte(`no session`))
-					return
-				}
 				if r.URL.Path == "/internal/v1/session-archive" || r.URL.Path == "/internal/v1/session-delete" {
 					_, _ = w.Write([]byte(`{"error":"session not found"}`))
 					return
@@ -208,9 +178,9 @@ func TestLoopback_GoneText_IsByteIdentical(t *testing.T) {
 func TestLoopback_SessionGoneWrappedStillClassifies(t *testing.T) {
 	ctx := context.Background()
 	t.Run("reshaped wire body still classifies", func(t *testing.T) {
-		// A future wire shape: no "status 404"-adjacent phrasing, no
-		// NotFoundError name — the verdict is carried by the type.
-		c := newSeamServer(t, goneWithBody(`{"code":"GX-9","message":"session evaporated during gc"}`))
+		// A future wire shape: reworded message, extra fields — the
+		// verdict is carried by the 2.x error tag, never the phrasing.
+		c := newSeamServer(t, goneWithBody(`{"_tag":"SessionNotFoundError","code":"GX-9","message":"session evaporated during gc"}`))
 		_, _, err := c.SessionMessagesRaw(ctx, "ses_gone", 10, "")
 		require.Error(t, err)
 		assert.ErrorIs(t, err, agent.ErrSessionNotFound,

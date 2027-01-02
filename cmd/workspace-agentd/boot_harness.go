@@ -655,17 +655,8 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 	}
 	// getAgentAddr: localhost:AgentPort in production (set once at
 	// boot); the seam tests point it at a real binary.
-	oc := opencode.NewClient(getAgentAddr(), password, lg,
-		// #2238 production wiring: the generation pin from the process
-		// latch (resolved once at boot — server_generation.go): a
-		// memory read at construction, never a wire probe. The stager is
-		// constructed before the harness answers, so the closure re-pins
-		// from the latch per apply (idempotent, one atomic store — the
-		// boot-window convergence; credential applies land post-boot
-		// when the latch is already resolved).
-		opencode.WithServerGeneration(agentdServerGeneration.Load()))
+	oc := opencode.NewClient(getAgentAddr(), password, lg)
 	return func(ctx context.Context, staged []sec.LLMProviderData) error {
-		oc.PinServerGeneration(agentdServerGeneration.Load())
 		// Serialized against the boot credential sweep's list→delete
 		// (boot_credential_sweep.go), so the sweep never deletes a key
 		// this push just bound.
@@ -675,7 +666,7 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 		// 2.x: the PUT above never reaches auth.json; re-merge the batch
 		// into the file so a superseded boot-time key does not linger
 		// (auth_store_resync.go).
-		if syncErr := syncAuthStoreFileAfterStage(getenv("HOME"), staged, agentdServerGeneration.Load()); syncErr != nil && lg != nil {
+		if syncErr := syncAuthStoreFileAfterStage(getenv("HOME"), staged, true); syncErr != nil && lg != nil {
 			lg.Warn("credential stage: auth.json resync failed", zap.Error(syncErr))
 		}
 		return err

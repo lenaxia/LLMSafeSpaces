@@ -50,30 +50,32 @@ import (
 
 // ---- the fake harness (opencode stand-in) ---------------------------------
 
-// fakeHarnessSession is one GET /session list row.
+// fakeHarnessSession is one GET /api/session list row.
 type fakeHarnessSession struct {
 	id       string
 	title    string
 	parentID string
 }
 
-// fakePost is one recorded V1 message POST (the notification vehicle's
-// wire shape: {"parts":[{"type":"text","text":…}]}).
+// fakePost is one recorded 2.x prompt POST (the notification vehicle's
+// wire shape: {"text":…}).
 type fakePost struct {
 	path string
 	body string
 }
 
-// fakeHarness serves every route the wiring touches: the session list
-// (ListSessions for the store reader + SessionListRaw for the lineage
-// pull — one body serves both decoders), the live turn registry
-// (#1722's settle gate), the ask lists (authoritative-empty), the V1
-// message POST target, and per-session GETs. failPosts arms 500s on
-// the POST route (the outbox scenario); liveBusy seeds /session/status.
+// fakeHarness serves every route the wiring touches on the 2.x wire: the
+// session list (ListSessions for the store reader + SessionListRaw for
+// the lineage pull), the presence-only live turn registry (#1722's
+// settle gate), the ask lists (authoritative-empty), the prompt POST
+// target (and the transcript its turn-await reads), and per-session
+// GETs. failPosts arms 500s on the prompt route (the outbox scenario);
+// liveBusy seeds /api/session/active.
 type fakeHarness struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	posts    []fakePost
+	anchors  map[string]string
 	failPost bool
 	sessions map[string]fakeHarnessSession
 	liveBusy map[string]bool
@@ -84,75 +86,95 @@ func newFakeHarness(t *testing.T, sessions ...fakeHarnessSession) *fakeHarness {
 	h := &fakeHarness{
 		sessions: map[string]fakeHarnessSession{},
 		liveBusy: map[string]bool{},
+		anchors:  map[string]string{},
 	}
 	for _, s := range sessions {
 		h.sessions[s.id] = s
 	}
+	row := func(s fakeHarnessSession) map[string]any {
+		r := map[string]any{"id": s.id, "title": s.title, "time": map[string]int64{"created": 1, "updated": 2}}
+		if s.parentID != "" {
+			r["parentID"] = s.parentID
+		}
+		return r
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/session/status", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, _ *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		out := map[string]map[string]string{}
 		for id, busy := range h.liveBusy {
 			if busy {
-				out[id] = map[string]string{"type": "busy"}
+				out[id] = map[string]string{"type": "running"}
 			}
 		}
-		writeJSONForTest(w, out)
+		writeJSONForTest(w, map[string]any{"data": out})
 	})
-	mux.HandleFunc("/session", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, _ *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		out := make([]map[string]any, 0, len(h.sessions))
 		for _, s := range h.sessions {
-			out = append(out, map[string]any{"id": s.id, "title": s.title, "parentID": s.parentID})
+			out = append(out, row(s))
 		}
-		writeJSONForTest(w, out)
+		writeJSONForTest(w, map[string]any{"data": out, "cursor": map[string]any{"previous": nil, "next": nil}})
 	})
-	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
-		rest := r.URL.Path[len("/session/"):]
-		if r.Method == http.MethodPost && len(rest) > len("/message") && rest[len(rest)-len("/message"):] == "/message" {
-			sid := rest[:len(rest)-len("/message")]
+	mux.HandleFunc("/api/session/", func(w http.ResponseWriter, r *http.Request) {
+		sid, action := apiSessionPath(r.URL.Path)
+		switch {
+		case r.Method == http.MethodPost && action == "prompt":
 			var body struct {
-				Parts []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"parts"`
+				ID   string `json:"id"`
+				Text string `json:"text"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			text := ""
-			for _, p := range body.Parts {
-				text += p.Text
-			}
 			h.mu.Lock()
-			h.posts = append(h.posts, fakePost{path: r.URL.Path, body: text})
+			h.posts = append(h.posts, fakePost{path: r.URL.Path, body: body.Text})
 			fail := h.failPost
+			anchor := body.ID
+			if anchor == "" {
+				anchor = fmt.Sprintf("msg_u_%d", len(h.posts))
+			}
+			if !fail {
+				h.anchors[sid] = anchor
+			}
 			h.mu.Unlock()
 			if fail {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"info":{"id":"msg_%s"},"parts":[]}`, sid)
-			return
-		}
-		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":1}}}`, anchor, sid)
+		case r.Method == http.MethodGet && action == "message":
 			h.mu.Lock()
-			s, ok := h.sessions[rest]
+			anchor := h.anchors[sid]
 			h.mu.Unlock()
-			if !ok {
-				http.NotFound(w, r)
+			w.Header().Set("Content-Type", "application/json")
+			if anchor == "" {
+				_, _ = w.Write([]byte(`{"data":[],"cursor":{"previous":null,"next":null}}`))
 				return
 			}
-			writeJSONForTest(w, map[string]any{"id": s.id, "title": s.title, "parentID": s.parentID})
-			return
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"msg_%s","type":"assistant","time":{"created":2,"completed":3},"content":[],"finish":"stop"},{"id":%q,"type":"user","time":{"created":1}}],"cursor":{"previous":null,"next":null}}`, sid, anchor)
+		case r.Method == http.MethodGet && action == "":
+			h.mu.Lock()
+			s, ok := h.sessions[sid]
+			h.mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"not found"}`))
+				return
+			}
+			writeJSONForTest(w, map[string]any{"data": row(s)})
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	})
-	mux.HandleFunc("/question", func(w http.ResponseWriter, _ *http.Request) { writeJSONForTest(w, []any{}) })
-	mux.HandleFunc("/permission", func(w http.ResponseWriter, _ *http.Request) { writeJSONForTest(w, []any{}) })
-	mux.HandleFunc("/global/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONForTest(w, map[string]any{"healthy": true, "version": "test-harness"})
+	mux.HandleFunc("/api/form", func(w http.ResponseWriter, _ *http.Request) { writeJSONForTest(w, map[string]any{"data": []any{}}) })
+	mux.HandleFunc("/api/permission/request", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONForTest(w, map[string]any{"data": []any{}})
+	})
+	mux.HandleFunc("/api/info", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONForTest(w, map[string]any{"version": "2.4.5"})
 	})
 	h.srv = httptest.NewServer(mux)
 	t.Cleanup(h.srv.Close)
@@ -363,7 +385,7 @@ func TestWiringE2E_HarnessIdleSettleNotifiesOnce(t *testing.T) {
 
 	waitForHarnessPosts(t, env.harness, 1)
 	post := env.harness.post(0)
-	assert.Equal(t, "/session/"+e2eSubscriber+"/message", post.path)
+	assert.Equal(t, "/api/session/"+e2eSubscriber+"/prompt", post.path)
 	assert.Contains(t, post.body, "is now idle — its turn is complete")
 	assert.Contains(t, post.body, "lsp:agent-message-v1", "the v1 provenance sentinel stamps the body")
 

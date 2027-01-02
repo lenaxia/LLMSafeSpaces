@@ -28,7 +28,7 @@ import (
 // first), this pin PASSES against current code by design — its job is
 // to fail if any future change actually introduces the alleged clip.
 
-// idFidelityFake is a store-faithful fake: POST /session mints the next
+// idFidelityFake is a store-faithful 2.x fake: POST /api/session mints the next
 // id from a fixed boundary-length schedule, PERSISTS it, and every read
 // surface (list, by-ID) serves the persisted bytes verbatim — the only
 // authority for "what the store holds" is the fake's map.
@@ -57,26 +57,30 @@ func (f *idFidelityFake) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		row := func(id string) map[string]any {
+			return map[string]any{"id": id, "title": "t", "time": map[string]any{"created": 1, "updated": 1}}
+		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/session":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			id := f.schedule()
 			f.minted = append(f.minted, id)
 			f.store[id] = true
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "title": "t"})
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": row(id)})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
 			list := make([]map[string]any, 0, len(f.minted))
 			for _, id := range f.minted {
-				list = append(list, map[string]any{"id": id, "title": "t"})
+				list = append(list, row(id))
 			}
-			_ = json.NewEncoder(w).Encode(list)
-		case r.Method == http.MethodGet && r.URL.Path != "/session":
-			id := r.URL.Path[len("/session/"):]
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": list, "cursor": map[string]any{"next": nil}})
+		case r.Method == http.MethodGet && r.URL.Path != "/api/session":
+			id := r.URL.Path[len("/api/session/"):]
 			if !f.store[id] {
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"name":"NotFoundError"}`))
+				_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "title": "t"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": row(id)})
 		default:
 			t.Errorf("idFidelityFake: unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

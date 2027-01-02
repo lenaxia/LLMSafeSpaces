@@ -590,5 +590,5 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 // #2238 construction-time pin — the boot reader and the resume arm
 // dispatch on it, never a per-call probe).
 func v2TestClient(srv *httptest.Server) *OpenCodeClient {
-	return (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	return &OpenCodeClient{password: "pw", client: srv.Client()}
 }

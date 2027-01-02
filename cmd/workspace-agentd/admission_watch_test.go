@@ -69,7 +69,7 @@ func newFakeOpencodeServe(t *testing.T, mode string) *fakeOpencodeServe {
 	t.Helper()
 	f := &fakeOpencodeServe{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/session/") || !strings.HasSuffix(r.URL.Path, "/message") {
+		if !strings.HasPrefix(r.URL.Path, "/api/session/") || !strings.HasSuffix(r.URL.Path, "/prompt") {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -85,7 +85,7 @@ func newFakeOpencodeServe(t *testing.T, mode string) *fakeOpencodeServe {
 			// bufio — without it nothing reaches the client until the
 			// handler returns, which would be the slow-headers shape.
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"info":{"id":"msg_1"`))
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_1"`))
 			if rc := http.NewResponseController(w); rc != nil {
 				_ = rc.Flush()
 			}
@@ -310,7 +310,7 @@ func TestAdmissionWatch_UnclassifiedErrorsNeverCount(t *testing.T) {
 
 	w := freshWatch()
 	for i := 0; i < 10; i++ {
-		w.record(fmt.Errorf("POST /session/ses_a/message returned 401: refused"))
+		w.record(fmt.Errorf("POST /api/session/ses_a/prompt returned 401: refused"))
 		w.record(context.Canceled)
 		w.record(nil)
 	}
@@ -791,7 +791,7 @@ func Test1732_TurnResume_NonTimeoutFailures_NeverDeclareSuspect(t *testing.T) {
 
 	// A fast 401 refusal from the harness: a failure, but never the
 	// wedge class.
-	p := &fakeResumePrompter{err: fmt.Errorf("POST /session/ses_a/message returned 401: refused")}
+	p := &fakeResumePrompter{err: fmt.Errorf("POST /api/session/ses_a/prompt returned 401: refused")}
 	s := newTurnResumeSupervisorWithWatch(p, freshWatch())
 	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 

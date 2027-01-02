@@ -34,12 +34,17 @@ func TestMCPBoard_ManagerSessionUnresolvableDeclaredRef(t *testing.T) {
 	log = zap.New(obsCore)
 	t.Cleanup(func() { log = prev })
 
-	// Loopback seam: the alias lookup succeeds with an EMPTY session
-	// list — a spaces-bearing ref matching nothing is the resolver's
-	// errSessionRef verdict (not the transport-failure passthrough).
+	// Loopback seam: the alias lookup (2.x GET /api/session) succeeds
+	// with an EMPTY session list — a spaces-bearing ref matching nothing
+	// is the resolver's errSessionRef verdict (not the transport-failure
+	// passthrough).
 	loopback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/session" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`[]`))
+		_, _ = w.Write([]byte(`{"data":[],"cursor":{}}`))
 	}))
 	t.Cleanup(loopback.Close)
 	origAddr := agentAddrAtomic.Load()

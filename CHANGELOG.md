@@ -210,16 +210,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The real-binary harness legs assert a prompt's cardinality with
     `localspawn.PromptCount` (exactly one user message carrying it), and
     the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
+- **opencode 1.x support** (tsk-daring-council-greets, owner decision
+  2026-12-31). **Breaking** for anyone still running an opencode 1.x
+  binary: pin opencode 2.x (the chart's default image already does).
+  - agentd checks the harness's `GET /api/info` at boot. A 1.x answer
+    (the 1.18.x HTML shell, a 404, a versionless body) that holds for
+    10 s logs `FATAL: opencode 1.x is not supported …` and exits 1. It
+    used to latch the 1.x routes and keep re-checking. A harness that
+    never answers within 180 s is left to the health checks, as before.
+  - The API refuses a workspace whose `/api/info` is not 2.x
+    (`opencode.ErrUnsupportedGeneration`) instead of building a 1.x
+    client for it.
+  - The generation latch is a constant: every opencode call takes its 2.x
+    route. Removed: `opencode.WithServerGeneration`,
+    `Client.PinServerGeneration`, agentd's process latch and its lifetime
+    re-verify and 1.x→2.x flip (with the boot credential sweep's
+    re-run on that flip).
+  - CI: the frozen 1.18.35 leg (the #1722 abort repro on the 1.x
+    routes) is gone.
 
 ### Added
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
   provider against a fake SigV4 endpoint, then runs a runtime
-  `env_secrets_changed` reload, a restart onto a damaged store, and a
-  V1→2.x generation flip. After each step `GET /api/credential` must hold
-  no empty key and a turn must authenticate. Reverting #2534, #2540 or
-  #2569 makes it fail. The agentd credential stager and boot sweep now
+  `env_secrets_changed` reload and a restart onto a damaged store. After
+  each step `GET /api/credential` must hold no empty key and a turn must
+  authenticate. Reverting #2534 or #2540 makes it fail. The agentd credential stager and boot sweep now
   address opencode through `getAgentAddr()` (still `localhost:4096` in
   production).
 

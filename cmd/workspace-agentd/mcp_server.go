@@ -1660,10 +1660,13 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 // pass-through (the raw shape is that tool's output contract, so
 // surviving entries are re-served byte-exact, never rewritten).
 func mcpSessionList(ctx context.Context, password string, includeArchived bool) (string, error) {
-	body, err := seamClientWithPassword(password).SessionListRaw(ctx)
+	raw, err := seamClientWithPassword(password).SessionListRaw(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to list sessions: %w", err)
 	}
+	// The 2.x raw list is the {data, cursor} page: the row transforms
+	// below operate on the data array, spliced back byte-exact.
+	body, rewrap := sessionListRows(raw)
 	// #1735: archived sessions are opt-in — the DEFAULT drops
 	// entries whose id is in the platform's archived set;
 	// include_archived:true keeps every row (surviving entries are
@@ -1691,7 +1694,37 @@ func mcpSessionList(ctx context.Context, password string, includeArchived bool) 
 	// per-row deprecation marker so callers can re-list later; the
 	// raw bytes pass through UNCHANGED only when the replica is empty
 	// (whole-list degraded window).
-	return emitShortOnlySessionList([]byte(filtered)), nil
+	return rewrap(emitShortOnlySessionList([]byte(filtered))), nil
+}
+
+// sessionListRows returns the row array of a raw session listing and
+// the inverse splice: a bare array is its own rows; an object (the 2.x
+// {data, cursor} page) yields its data value, and the splice replaces
+// exactly those bytes — every other byte of the page is preserved.
+func sessionListRows(raw []byte) ([]byte, func(string) string) {
+	identity := func(rows string) string { return rows }
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return raw, identity
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return raw, identity
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return raw, identity
+		}
+		if k, _ := key.(string); k == "data" {
+			end := int(dec.InputOffset())
+			start := end - len(val)
+			return val, func(rows string) string {
+				return string(raw[:start]) + rows + string(raw[end:])
+			}
+		}
+	}
+	return raw, identity
 }
 
 // emitShortOnlySessionList rewrites each row's id value to the

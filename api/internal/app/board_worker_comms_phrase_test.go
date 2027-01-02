@@ -7,7 +7,7 @@ package app
 // pins (issue #1959 root cause 2, comment 6425743005).
 //
 // The #1963 wiring pins (board_worker_comms_test.go) ran against a stub
-// opencode that ACCEPTED any session id on V1 — so the phrase-resolution
+// opencode that ACCEPTED any session id — so the phrase-resolution
 // gap was invisible to them: the engine's assignee/implementer_session
 // store the platform PHRASE (durable identity, #1850/#1816; live evidence
 // on 0.44.3: the re-dispatch POSTed /session/florid-teapot-verifies/message),
@@ -15,28 +15,30 @@ package app
 // is a 404, the 10s fast-fail returns it, and pkg/board deterministically
 // falls back to a fresh spawn (the token drain).
 //
-// These pins run against a REAL-SHAPE stub (stubRealOpencode):
+// These pins run against a REAL-SHAPE stub (stubRealOpencode), an
+// opencode 2.x pod:
 //
-//   - POST /session/:id/message and /session/:id/abort answer 404 for
-//     every id outside the stub's live session set — phrase ids are
-//     NEVER accepted by opencode routes (they are platform-layer
-//     identity, #1816; opencode has never heard of them);
-//   - GET /session lists the live sessions in the 1.18.x bare-array
-//     shape — with NO phrase field on the wire (the honest production
-//     finding: the opencode session list cannot carry the phrase→raw
-//     binding, so the SEAM's resolution — the platform's own phrase
-//     registry — is the only path to green).
+//   - POST /api/session/:id/prompt and /api/session/:id/interrupt
+//     answer 404 for every id outside the stub's live session set —
+//     phrase ids are NEVER accepted by opencode routes (they are
+//     platform-layer identity, #1816; opencode has never heard of
+//     them);
+//   - GET /api/session lists the live sessions in the 2.x {data,
+//     cursor} shape — with NO phrase field on the wire (the honest
+//     production finding: the opencode session list cannot carry the
+//     phrase→raw binding, so the SEAM's resolution — the platform's own
+//     phrase registry — is the only path to green).
 //
-// Born RED against the verbatim-delivery wiring (the pins compile against
-// main; every resolution pin fails exactly the way the live 0.44.3 probe
-// did: the phrase POST 404s and the fresh-worker fallback fires).
+// Born RED against the verbatim-delivery wiring (every resolution pin
+// fails exactly the way the live 0.44.3 probe did: the phrase POST
+// 404s and the fresh-worker fallback fires).
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -55,62 +57,33 @@ import (
 // it is the only shape under which a verbatim-phrase delivery REDS.
 type stubRealOpencode struct {
 	*httptest.Server
-	mu sync.Mutex
+	mu  sync.Mutex
+	pod *boardV2Pod
 
 	live        map[string]bool // raw ses_ ids opencode knows (phrases NEVER enter this set)
-	postedTo    []string        // session ids that received POST /session/:id/message, in order
-	abortedTo   []string        // session ids that received POST /session/:id/abort, in order
-	listServed  int             // GET /session count (the list endpoint exists; it carries no phrases)
-	v1Texts     []string
-	messageReqs int
+	postedTo    []string        // session ids admitted by POST /api/session/:id/prompt, in order
+	abortedTo   []string        // session ids that received POST /api/session/:id/interrupt, in order
+	listServed  int             // GET /api/session count (the list endpoint exists; it carries no phrases)
+	texts       []string
+	messageReqs int // prompt POSTs, known or not
 }
 
 func newStubRealOpencode(t *testing.T, live ...string) *stubRealOpencode {
 	t.Helper()
-	s := &stubRealOpencode{live: map[string]bool{}}
+	s := &stubRealOpencode{live: map[string]bool{}, pod: newBoardV2Pod()}
 	for _, id := range live {
 		s.live[id] = true
 	}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		switch {
-		case r.Method == http.MethodPost && isV1MessagePath(path):
-			id := v1SessionID(path, "/message")
-			var body struct {
-				Parts []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"parts"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			var texts []string
-			for _, p := range body.Parts {
-				if p.Type == "text" {
-					texts = append(texts, p.Text)
-				}
-			}
-			s.mu.Lock()
-			known := s.live[id]
-			s.messageReqs++
-			if known {
-				s.postedTo = append(s.postedTo, id)
-				s.v1Texts = append(s.v1Texts, strings.Join(texts, "\n"))
-			}
-			s.mu.Unlock()
-			s.answerSessionRoute(w, known)
-		case r.Method == http.MethodPost && strings.HasSuffix(path, "/abort"):
-			id := v1SessionID(path, "/abort")
-			s.mu.Lock()
-			known := s.live[id]
-			if known {
-				s.abortedTo = append(s.abortedTo, id)
-			}
-			s.mu.Unlock()
-			s.answerSessionRoute(w, known)
-		case r.Method == http.MethodGet && path == "/session":
-			// The 1.18.x list shape: a bare array of session objects,
-			// keyed by RAW ids — no phrase field exists on this wire
-			// (the phrase→raw binding is platform-layer, #1816).
+		if r.Method == http.MethodGet && path == "/api/info" {
+			serveBoardV2Info(w)
+			return
+		}
+		if r.Method == http.MethodGet && path == "/api/session" {
+			// The 2.x list shape: session rows keyed by RAW ids — no
+			// phrase field exists on this wire (the phrase→raw binding
+			// is platform-layer, #1816).
 			s.mu.Lock()
 			s.listServed++
 			ids := make([]string, 0, len(s.live))
@@ -118,45 +91,53 @@ func newStubRealOpencode(t *testing.T, live ...string) *stubRealOpencode {
 				ids = append(ids, id)
 			}
 			s.mu.Unlock()
-			var b strings.Builder
-			b.WriteString("[")
-			for i, id := range ids {
-				if i > 0 {
-					b.WriteString(",")
-				}
-				fmt.Fprintf(&b, `{"id":%q,"title":"session %s"}`, id, id)
+			sort.Strings(ids)
+			rows := make([]string, 0, len(ids))
+			for _, id := range ids {
+				rows = append(rows, fmt.Sprintf(`{"id":%q,"title":"session %s"}`, id, id))
 			}
-			b.WriteString("]")
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(b.String()))
+			_, _ = w.Write([]byte(`{"data":[` + strings.Join(rows, ",") + `],"cursor":{"next":null}}`))
+			return
+		}
+		id, verb, ok := boardV2SessionRoute(path)
+		switch {
+		case ok && r.Method == http.MethodPost && verb == "prompt":
+			text := decodeBoardV2PromptText(r)
+			s.mu.Lock()
+			known := s.live[id]
+			s.messageReqs++
+			if known {
+				s.postedTo = append(s.postedTo, id)
+				s.texts = append(s.texts, text)
+			}
+			s.mu.Unlock()
+			if !known {
+				writeBoardV2NotFound(w, id)
+				return
+			}
+			s.pod.admit(w, id, 0)
+		case ok && r.Method == http.MethodPost && verb == "interrupt":
+			s.mu.Lock()
+			known := s.live[id]
+			if known {
+				s.abortedTo = append(s.abortedTo, id)
+			}
+			s.mu.Unlock()
+			if !known {
+				writeBoardV2NotFound(w, id)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"interrupted":true}`))
+		case ok && r.Method == http.MethodGet && verb == "message":
+			s.pod.serveMessages(w, id)
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(s.Close)
 	return s
-}
-
-// answerSessionRoute renders opencode's raw-keyed route verdict: a known
-// RAW id gets the V1 success wire; anything else — an unknown id, or a
-// PHRASE id (never a member of the live set) — gets the 404 that fires
-// the seam's fast-fail and pkg/board's fresh-worker fallback.
-func (s *stubRealOpencode) answerSessionRoute(w http.ResponseWriter, known bool) {
-	w.Header().Set("Content-Type", "application/json")
-	if !known {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"session not found"}`))
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_v1_reply","time":{"created":1786400000000}},"parts":[{"type":"text","text":"V1 reply"}]}`))
-}
-
-// v1SessionID extracts the :id segment of /session/:id/<suffix>.
-func v1SessionID(path, suffix string) string {
-	trimmed := strings.TrimSuffix(path, suffix)
-	return strings.TrimPrefix(trimmed, "/session/")
 }
 
 func (s *stubRealOpencode) snapshot() (posted, aborted, texts []string, messageReqs int) {
@@ -164,7 +145,7 @@ func (s *stubRealOpencode) snapshot() (posted, aborted, texts []string, messageR
 	defer s.mu.Unlock()
 	return append([]string(nil), s.postedTo...),
 		append([]string(nil), s.abortedTo...),
-		append([]string(nil), s.v1Texts...),
+		append([]string(nil), s.texts...),
 		s.messageReqs
 }
 
@@ -223,7 +204,7 @@ func TestBoardWorkerComms_PhraseResolution_RedispatchPostsToRawID(t *testing.T) 
 		"a live phrase-addressed implementer must receive the re-dispatch — an error here is the phrase posted verbatim (the 404 → fresh-worker fallback, #1959 root cause 2)")
 
 	posted, _, texts, messageReqs := stub.snapshot()
-	require.Len(t, posted, 1, "the V1 POST must be attempted exactly once")
+	require.Len(t, posted, 1, "the prompt POST must be attempted exactly once")
 	assert.Equal(t, implRaw, posted[0],
 		"the stub must receive the RAW ses_ id — opencode routes are raw-keyed; a phrase id verbatim is a 404")
 	assert.Equal(t, 1, messageReqs)
@@ -239,8 +220,8 @@ func TestBoardWorkerComms_PhraseResolution_RedispatchPostsToRawID(t *testing.T) 
 // pins the liveness contract under resolution: a phrase NO live session
 // holds (reaped/archived/never-turned original) must surface as a
 // synchronous seam error within the fast-fail window — pkg/board's
-// fresh-implementer fallback keys on it — and NO V1 post may be
-// attempted against the phrase (the resolution failure precedes delivery).
+// fresh-implementer fallback keys on it — and NO prompt may be attempted
+// against the phrase (the resolution failure precedes delivery).
 func TestBoardWorkerComms_PhraseResolution_UnknownPhrase_FastFailKeepsFallback(t *testing.T) {
 	stub := newStubRealOpencode(t, implRaw)
 	adapter := newBoardCommsAdapter(t, stub.Server)
@@ -258,7 +239,7 @@ func TestBoardWorkerComms_PhraseResolution_UnknownPhrase_FastFailKeepsFallback(t
 		"the resolution verdict must arrive within the fast-fail window")
 
 	posted, _, _, messageReqs := stub.snapshot()
-	assert.Empty(t, posted, "no V1 post may fire for an unresolvable phrase")
+	assert.Empty(t, posted, "no prompt post may fire for an unresolvable phrase")
 	assert.Equal(t, 0, messageReqs, "delivery must not be attempted when resolution fails")
 }
 
@@ -285,7 +266,7 @@ func TestBoardWorkerComms_PhraseResolution_RegistryFailure_IsFallbackError(t *te
 
 // TestBoardWorkerComms_PhraseResolution_DirectivesResolveToo pins the
 // same-disease arm (halt/resume messenger): directives addressed by
-// phrase must land on the RAW id over V1 — a halt that 404s is a
+// phrase must land on the RAW id — a halt that 404s is a
 // pause-must-pause violation (#1747).
 func TestBoardWorkerComms_PhraseResolution_DirectivesResolveToo(t *testing.T) {
 	stub := newStubRealOpencode(t, implRaw)
@@ -320,8 +301,8 @@ func TestBoardWorkerComms_PhraseResolution_DirectivesResolveToo(t *testing.T) {
 }
 
 // TestBoardWorkerComms_PhraseResolution_AborterResolvesToo pins the
-// interrupt leg's resolution (the aborter rides the same raw-keyed V1
-// route): an abort addressed by the stored phrase must hit the RAW id —
+// interrupt leg's resolution (the aborter rides the same raw-keyed
+// route family — POST /api/session/:id/interrupt): an abort addressed by the stored phrase must hit the RAW id —
 // a verbatim-phrase abort 404s and the in-flight claim's interrupt
 // silently never lands.
 func TestBoardWorkerComms_PhraseResolution_AborterResolvesToo(t *testing.T) {

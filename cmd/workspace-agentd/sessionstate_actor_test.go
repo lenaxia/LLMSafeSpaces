@@ -507,19 +507,13 @@ func TestOpencodeActionSurface_SessionVerbsDeclared(t *testing.T) {
 	}
 }
 
-// --- #2145: the compact action rides the ONE mechanism (V1 summarize) ---
-//
-// The fakeAgent serves ONLY the V1 routes (no /api/session/:id/compact —
-// the pinned 1.18.15 shape), so these pins fail on the old arm: it posted
-// the absent V2 endpoint and, undeclared by the boot probe, surfaced
-// unimplemented (501) to the frontend while the MCP tool kept working on
-// this very V1 route.
+// --- #2145: the compact action rides the ONE mechanism (compactSession) ---
 
-// TestOpencodeActor_Compact_V1SummarizeRoute: the compact action executes
-// through compactSession — the same V1 summarize route the MCP compact
-// tool rides. The compaction is observable on the harness wire: the
-// summarize write lands with the session's current model.
-func TestOpencodeActor_Compact_V1SummarizeRoute(t *testing.T) {
+// TestOpencodeActor_Compact_CompactRoute: the compact action executes
+// through compactSession — the same compact route the MCP compact tool
+// rides. The compaction is observable on the harness wire: the
+// compaction lands with the session's current model.
+func TestOpencodeActor_Compact_CompactRoute(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, f.handler(t))
@@ -530,7 +524,7 @@ func TestOpencodeActor_Compact_V1SummarizeRoute(t *testing.T) {
 	require.NotNil(t, res.GetCompact())
 
 	summary := f.lastSummary(s1)
-	require.NotNil(t, summary, "the compaction must land on the harness wire (POST /session/:id/summarize)")
+	require.NotNil(t, summary, "the compaction must land on the harness wire (POST /api/session/:id/compact)")
 	assert.Equal(t, "p", summary["providerID"], "the session's current model is the summarizing model")
 	assert.Equal(t, "text", summary["modelID"])
 }
@@ -558,16 +552,16 @@ func TestOpencodeActor_Compact_BusyScheduled(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "the detached summarize must fire")
 }
 
-// TestOpencodeActor_Compact_NotFoundTyped: a 404 from the summarize
+// TestOpencodeActor_Compact_NotFoundTyped: a 404 from the compact
 // route surfaces as connect NotFound — the same typed pass-through the
 // other verbs pin, never a swallowed success.
 func TestOpencodeActor_Compact_NotFoundTyped(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/summarize") {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/compact") {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"message":"session not found"}`))
+			_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"session not found"}`))
 			return
 		}
 		f.handler(t)(w, r)

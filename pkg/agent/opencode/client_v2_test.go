@@ -293,24 +293,24 @@ func TestInterruptV2_AuthHeaderSent(t *testing.T) {
 	}
 }
 
-// --- Client.Abort (V1 /abort) tests ---
+// --- Client.Abort tests ---
 // The following tests mirror the InterruptV2 coverage: success, server
-// error, and auth-header assertion. Client.Abort hits POST /session/:id/abort
-// which is the only interrupt endpoint on opencode 1.18.10+.
+// error, and auth-header assertion. Client.Abort hits the 2.x POST
+// /api/session/:id/interrupt (AbortV2 — 200 {"interrupted":bool}).
 
 func TestClient_Abort_Success200(t *testing.T) {
 	pw := "pw"
 	ts := newV2TestServer(t, pw)
 	ts.respStatus = http.StatusOK
-	ts.respBody = ""
+	ts.respBody = `{"interrupted":true}`
 
 	c := NewClient(ts.server.URL, pw, nil)
 	err := c.Abort(context.Background(), "ses_123")
 	if err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
-	if ts.lastReq.URL.Path != "/session/ses_123/abort" {
-		t.Fatalf("path = %q, want /session/ses_123/abort", ts.lastReq.URL.Path)
+	if ts.lastReq.URL.Path != "/api/session/ses_123/interrupt" {
+		t.Fatalf("path = %q, want /api/session/ses_123/interrupt", ts.lastReq.URL.Path)
 	}
 	if ts.lastReq.Method != http.MethodPost {
 		t.Fatalf("method = %q, want POST", ts.lastReq.Method)

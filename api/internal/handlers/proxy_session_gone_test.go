@@ -166,13 +166,19 @@ func TestGetSession_Harness404_HistoryBearingRowKeptButStill410(t *testing.T) {
 }
 
 // Real classification chain through the mounted routes: the fake
-// opencode backend answers 404, the REAL adapter classifies
+// opencode 2.x backend answers the typed 404 (SessionNotFoundError) on
+// GET /api/session/:id, the REAL adapter classifies
 // agent.ErrSessionNotFound, the handler reaps the guard-admitted row
 // and answers the typed 410 — no synthetic errors injected.
 func TestE2E_SessionGone_RealAdapterClassifies(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/info" {
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"Session not found"}`))
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found"}`))
 	}))
 	t.Cleanup(backend.Close)
 

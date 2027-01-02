@@ -23,29 +23,21 @@ func titledBoardWorkerBody(title string) string {
 
 func TestAgentNode_CreateCarriesSpecTitle(t *testing.T) {
 	const title = "tsk-alpha Fix missing session titles"
-	for _, tc := range []struct {
-		name string
-		mk   func(*testing.T) *modelApplyHarness
-	}{
-		{"opencode 1.x", newModelApplyHarness},
-		{"opencode 2.x", newModelApplyHarnessV2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := tc.mk(t)
-			pointAgentAddrAt(t, h.srv.URL)
-			w := postStampedDispatch(t, titledBoardWorkerBody(title))
-			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			errCode, detail, sessionID, _, _ := decodeAgentNodeEnvelope(t, w)
-			require.Empty(t, errCode, "%s (%s)", w.Body.String(), detail)
-			require.NotEmpty(t, sessionID)
-			waitForCharter(t, h)
-			require.Equal(t, []string{`{"title":"` + title + `"}`}, h.creates(),
-				"the worker session is created titled — never left untitled for generation")
-		})
-	}
+	t.Run("titled spec creates titled", func(t *testing.T) {
+		h := newModelApplyHarness(t)
+		pointAgentAddrAt(t, h.srv.URL)
+		w := postStampedDispatch(t, titledBoardWorkerBody(title))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		errCode, detail, sessionID, _, _ := decodeAgentNodeEnvelope(t, w)
+		require.Empty(t, errCode, "%s (%s)", w.Body.String(), detail)
+		require.NotEmpty(t, sessionID)
+		waitForCharter(t, h)
+		require.Equal(t, []string{`{"title":"` + title + `"}`}, h.creates(),
+			"the worker session is created titled — never left untitled for generation")
+	})
 
 	t.Run("untitled spec creates untitled (the key omitted — the harness auto-titles)", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		pointAgentAddrAt(t, h.srv.URL)
 		w := postStampedDispatch(t, `{"nodeId":"board-worker","nodeType":"agent","spec":{"prompt":"p","session":"new"},"workflowId":"board:p-1","runId":"t-2-w-tok"}`)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())

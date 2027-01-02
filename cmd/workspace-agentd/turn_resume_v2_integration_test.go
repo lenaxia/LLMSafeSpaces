@@ -237,7 +237,7 @@ func startResumeRig245(t *testing.T, healOnResume bool) *resumeRig245 {
 	setAgentAddr(base)
 
 	const password = "test-password"
-	client := (&OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}).withServerGeneration(true)
+	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
 	// THE PRODUCTION WIRING (main.go's shape): the tracker feeds the
 	// turn-resume supervisor every raw event payload — on 2.x the

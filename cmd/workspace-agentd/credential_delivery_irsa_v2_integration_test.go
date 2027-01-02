@@ -46,12 +46,9 @@ import (
 	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,24 +141,6 @@ func awsEventStreamMessage(headers map[string]string, payload []byte) []byte {
 	return msg.Bytes()
 }
 
-// v1WindowProxy fronts the real binary and, while v1 is set, answers
-// /api/info with the 1.x HTML catch-all shape (the e845e1d1 boot-window
-// answer that latched a 2.5.1 server V1); every other request passes
-// through.
-type v1WindowProxy struct {
-	v1   atomic.Bool
-	next http.Handler
-}
-
-func (p *v1WindowProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if p.v1.Load() && r.URL.Path == "/api/info" {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
-		return
-	}
-	p.next.ServeHTTP(w, r)
-}
-
 type irsaLeg struct {
 	t *testing.T
 	// root owns every boot: a server booted from a subtest would be
@@ -191,7 +170,7 @@ func (l *irsaLeg) boot() {
 }
 
 func (l *irsaLeg) store() *opencode.Client {
-	return opencode.NewClient(l.srv.IntegrationBaseURL(), irsaOCPassword, nil, opencode.WithServerGeneration(true))
+	return opencode.NewClient(l.srv.IntegrationBaseURL(), irsaOCPassword, nil)
 }
 
 // emptyKeyCredentials lists the stored credentials whose value is a key
@@ -258,18 +237,6 @@ func (l *irsaLeg) requireTurnAuthenticates(name string) {
 	require.True(l.t, ok, "%s: the turn must authenticate through SigV4 (IRSA path) — %s", name, detail)
 }
 
-func (l *irsaLeg) waitNoEmptyKey(d time.Duration) []string {
-	l.t.Helper()
-	deadline := time.Now().Add(d)
-	for {
-		left := l.emptyKeyCredentials()
-		if len(left) == 0 || time.Now().After(deadline) {
-			return left
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 func TestV2CredentialDelivery_IRSAReloadNoEmptyKey(t *testing.T) {
 	// The AWS default credential chain inside the binary: static env
 	// credentials (IRSA's web-identity exchange yields the same shape).
@@ -286,14 +253,10 @@ func TestV2CredentialDelivery_IRSAReloadNoEmptyKey(t *testing.T) {
 
 	// Process-global agentd state this leg drives; restored after.
 	oldAddr := agentAddrAtomic.Load().(string)
-	oldGen := agentdServerGeneration.Load()
 	oldBound, oldRetry := bootCredentialSweepBound, bootCredentialSweepRetry
-	oldPoll, oldConfirm, oldReverify := generationPollEvery, generationV1Confirm, generationV1ReverifyEvery
 	t.Cleanup(func() {
 		agentAddrAtomic.Store(oldAddr)
-		agentdServerGeneration.Store(oldGen)
 		bootCredentialSweepBound, bootCredentialSweepRetry = oldBound, oldRetry
-		generationPollEvery, generationV1Confirm, generationV1ReverifyEvery = oldPoll, oldConfirm, oldReverify
 	})
 
 	bedrock := &fakeBedrock{}
@@ -324,10 +287,8 @@ func TestV2CredentialDelivery_IRSAReloadNoEmptyKey(t *testing.T) {
 	getenv := os.Getenv
 
 	l.boot()
-	if !l.srv.(interface{ ResolvedGeneration() bool }).ResolvedGeneration() {
-		t.Skip("the IRSA credential-store leg is 2.x-only (GET /api/credential); the booted binary is 1.x")
-	}
-	agentdServerGeneration.Store(true)
+	require.True(t, l.srv.(interface{ ResolvedGeneration() bool }).ResolvedGeneration(),
+		"opencode 1.x is unsupported — the booted binary must answer as 2.x")
 
 	// Precondition: the binary's own precedence — the reason this leg must
 	// be real-binary. With an empty key stored, the turn never reaches
@@ -397,7 +358,6 @@ func TestV2CredentialDelivery_IRSAReloadNoEmptyKey(t *testing.T) {
 		l.boot()
 		require.NotEmpty(t, l.emptyKeyCredentials(), "precondition: the empty-key row persists across a restart onto the same data dir (opencode.db on the PVC)")
 
-		agentdServerGeneration.Store(true)
 		done := startBootCredentialSweep(l.ctx, getenv, irsaOCPassword, lg)
 		select {
 		case <-done:
@@ -409,69 +369,5 @@ func TestV2CredentialDelivery_IRSAReloadNoEmptyKey(t *testing.T) {
 	})
 	l.t = t
 
-	t.Run("V1 mis-latch flipped to 2.x re-runs the sweep (#2569)", func(t *testing.T) {
-		l.t = t
-		l.seedPreFixRow()
-		l.boot()
-		require.NotEmpty(t, l.emptyKeyCredentials(), "precondition: the row persists across the restart")
-
-		target, err := url.Parse(l.srv.IntegrationBaseURL())
-		require.NoError(t, err)
-		proxy := &v1WindowProxy{next: httputil.NewSingleHostReverseProxy(target)}
-		proxy.v1.Store(true)
-		proxySrv := httptest.NewServer(proxy)
-		t.Cleanup(proxySrv.Close)
-		agentAddrAtomic.Store(proxySrv.URL)
-
-		generationPollEvery = 50 * time.Millisecond
-		generationV1Confirm = 300 * time.Millisecond
-		generationV1ReverifyEvery = 300 * time.Millisecond
-		bootCredentialSweepBound = 1 * time.Second
-		bootCredentialSweepRetry = 100 * time.Millisecond
-		agentdServerGeneration.Store(false)
-
-		// The pod wiring (main.go / sidecar_mode.go): the generation
-		// resolver with the production onFlip hook, and the boot sweep.
-		done := startPodCredentialWiring(t, l.ctx, getenv, lg)
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			t.Fatal("the boot sweep did not give up")
-		}
-		require.False(t, agentdServerGeneration.Load(), "precondition: the boot window latched V1")
-		require.NotEmpty(t, l.emptyKeyCredentials(), "precondition: the boot sweep gave up NotV2 and left the row")
-
-		// The boot window ends: /api/info answers 2.x; the re-verify flips.
-		proxy.v1.Store(false)
-		deadline := time.Now().Add(15 * time.Second)
-		for !agentdServerGeneration.Load() && time.Now().Before(deadline) {
-			time.Sleep(50 * time.Millisecond)
-		}
-		require.True(t, agentdServerGeneration.Load(), "the lifetime re-verify must flip the V1 latch to 2.x")
-		left := l.waitNoEmptyKey(20 * time.Second)
-		assert.Empty(t, left, "the V1→2.x flip did not re-run the credential sweep (the #2569 regression)")
-		l.requireTurnAuthenticates("after-generation-flip")
-	})
-	l.t = t
-
 	assert.Zero(t, bedrock.unsigned.Load(), "every call that reached the fake Bedrock endpoint must be a SigV4-signed converse-stream")
-}
-
-// startPodCredentialWiring starts what main.go / sidecar_mode.go start at
-// boot: the generation resolver with the production onFlip hook
-// (credentialSweepOnGenerationFlip) and the boot credential sweep. Both
-// stop at the test's end; the returned channel closes when the boot sweep
-// ends.
-func startPodCredentialWiring(t *testing.T, parent context.Context, getenv func(string) string, lg *zap.Logger) <-chan struct{} {
-	t.Helper()
-	ctx, cancel := context.WithCancel(parent)
-	var wg sync.WaitGroup
-	t.Cleanup(func() { cancel(); wg.Wait() })
-	client := &OpenCodeClient{password: irsaOCPassword, client: &http.Client{Timeout: 5 * time.Second}}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		resolveServerGeneration(ctx, client, lg, credentialSweepOnGenerationFlip(ctx, getenv, irsaOCPassword, lg))
-	}()
-	return startBootCredentialSweep(ctx, getenv, irsaOCPassword, lg)
 }

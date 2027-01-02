@@ -40,7 +40,7 @@ func TestHealthzCache_InitialState(t *testing.T) {
 
 func TestRefreshOnce_SuccessfulRefresh(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.2.3"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.2.3"})
 	}))
 	defer mock.Close()
 
@@ -89,7 +89,7 @@ func TestRefreshOnce_FailureThreshold_PreservesHealthyUntilThreshold(t *testing.
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		if callCount <= 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 		} else {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
@@ -129,7 +129,7 @@ func TestRefreshOnce_Recovery_AfterThresholdFlip(t *testing.T) {
 		if callCount <= 3 {
 			w.WriteHeader(http.StatusInternalServerError)
 		} else {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v2.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v2.0"})
 		}
 	}))
 	defer mock.Close()
@@ -158,8 +158,10 @@ func TestRefreshOnce_Recovery_AfterThresholdFlip(t *testing.T) {
 
 func TestRefreshOnce_OpencodeReportsUnhealthy(t *testing.T) {
 	// opencode itself says "not healthy" — different from a network error
+	// (the 2.x shape: /api/info answers a decodable ServerInfo with no
+	// version).
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": false, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": ""})
 	}))
 	defer mock.Close()
 
@@ -232,7 +234,7 @@ func TestRefreshOnce_PanicRecovery(t *testing.T) {
 
 func TestHealthzCache_ConcurrentReads_RaceFree(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -278,7 +280,7 @@ func TestHealthzCache_ConcurrentReads_RaceFree(t *testing.T) {
 
 func TestRefreshIsHealthyLoop_ExitsOnContextCancel(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -310,7 +312,7 @@ func TestRefreshIsHealthyLoop_ImmediateFirstRefresh(t *testing.T) {
 	var callCount atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -339,7 +341,7 @@ func TestRefreshIsHealthyLoop_RefreshesOnTick(t *testing.T) {
 	var callCount atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -366,7 +368,7 @@ func TestRefreshOnce_VersionPreservedOnFailure(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		if callCount == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v3.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v3.0"})
 		} else {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
@@ -538,7 +540,7 @@ func TestRefreshIsHealthyLoop_WatchdogFiresOnHang(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := callCount.Add(1)
 		if n == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 		} else {
 			// Simulate hang — sleep longer than the (shrunk) timeout.
 			time.Sleep(500 * time.Millisecond)
@@ -570,7 +572,7 @@ func TestRefreshIsHealthyLoop_WatchdogFiresOnHang(t *testing.T) {
 func TestRefreshIsHealthyLoop_WatchdogDoesNotFireOnHealthy(t *testing.T) {
 	setWatchdogTiming(t, 60*time.Millisecond, 40*time.Millisecond, 3)
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -607,7 +609,7 @@ func TestRefreshIsHealthyLoop_WatchdogDoesNotFireDuringBoot(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 	}))
 	defer mock.Close()
 
@@ -678,7 +680,7 @@ func TestRefreshIsHealthyLoop_WatchdogDefersWhenSessionsBusy(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := callCount.Add(1)
 		if n == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 		} else {
 			time.Sleep(500 * time.Millisecond)
 		}
@@ -716,7 +718,7 @@ func TestRefreshIsHealthyLoop_WatchdogFiresAfterSessionsGoIdle(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := callCount.Add(1)
 		if n == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v1.0"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.0"})
 		} else {
 			// Block longer than the (shrunk) readiness timeout so the
 			// probe fails, but bounded so the mock closes promptly.

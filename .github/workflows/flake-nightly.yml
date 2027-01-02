@@ -3,7 +3,8 @@ name: Flake nightly (real-binary legs)
 # Coverage audit S10 / gap 9 (test-audit/01-matrix.md §4–§5). The
 # real-binary integration legs of ci.yml's origin-plugin-pin job run
 # ONCE per PR on a 4-vCPU runner. Their races open only under scheduling
-# jitter: TestIntegration1722 failed 4 of 183 freeze-pin jobs (#2566),
+# jitter: TestIntegration1722 (the 1.x-only #1722 leg, since removed
+# with opencode 1.x support) failed 4 of 183 freeze-pin jobs (#2566),
 # and nothing tracked per-test failure rates, so the first signal was a
 # red merge gate on an unrelated PR and a misattributed regression hunt.
 #
@@ -93,7 +94,6 @@ jobs:
           - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
           - { id: session-title, pkg: ./pkg/agent/opencode/, run: "TestV2SessionTitle_|TestV2SessionParent_", binary: pin, needs_2x: true }
           - { id: ocstorage-gc, pkg: ./pkg/ocstorage/, run: TestIntegration_RealOpencodeStorageGC, binary: pin, needs_2x: true }
-          - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
           - { id: irsa-credential-delivery, pkg: ./cmd/workspace-agentd/, run: TestV2CredentialDelivery_, binary: pin, needs_2x: true }
     steps:
       - uses: actions/checkout@v6
@@ -103,8 +103,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Same binaries as ci.yml's origin-plugin-pin: the Dockerfile pin
-      # (production) and the frozen V1 floor for the #1722 leg.
+      # Same binary as ci.yml's origin-plugin-pin: the Dockerfile pin
+      # (production).
       - name: Fetch the opencode binary for this leg
         run: |
           set -euo pipefail
@@ -112,7 +112,6 @@ jobs:
           if [ "${pin%%.*}" -ge 2 ]; then echo "PIN_IS_2X=true" >> "$GITHUB_ENV"; else echo "PIN_IS_2X=false" >> "$GITHUB_ENV"; fi
           case "${{ matrix.leg.binary }}" in
             pin) version="${pin}" ;;
-            v1) version="1.18.35" ;;
           esac
           mkdir -p "$RUNNER_TEMP/opencode" && cd "$RUNNER_TEMP/opencode"
           curl -fsSL --retry 5 \

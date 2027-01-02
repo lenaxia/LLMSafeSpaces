@@ -40,9 +40,11 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
-// registryFloorFake is a fake opencode serving the session list and a
-// MUTABLE live /session/status registry (tests flip it between renders
-// to model the harness's own view changing under statusz).
+// registryFloorFake is a fake opencode (2.x wire) serving the session
+// list and a MUTABLE live registry — GET /api/session/active, the
+// presence-only busy map (tests flip it between renders to model the
+// harness's own view changing under statusz). A registry entry whose
+// word is "idle" is ABSENT from the active map (2.x: absence = idle).
 type registryFloorFake struct {
 	registry     atomic.Value // map[string]string
 	failRegistry atomic.Bool
@@ -56,48 +58,37 @@ func registryFakeHandler(t *testing.T, f *registryFloorFake, ids ...string) http
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/provider":
-			_ = json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			_ = json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			resp := make([]struct {
-				ID    string `json:"id"`
-				Title string `json:"title"`
-			}, 0, len(ids))
+		case "/api/provider":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "opencode"}}})
+		case "/api/model":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
+		case "/api/session":
+			rows := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
-				resp = append(resp, struct {
-					ID    string `json:"id"`
-					Title string `json:"title"`
-				}{ID: id, Title: id})
+				rows = append(rows, map[string]string{"id": id, "title": id})
 			}
-			_ = json.NewEncoder(w).Encode(resp)
-		case "/session/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+		case "/api/session/active":
 			if f.failRegistry.Load() {
 				http.Error(w, "registry unavailable", http.StatusInternalServerError)
 				return
 			}
 			reg, _ := f.registry.Load().(map[string]string)
-			if reg == nil {
-				reg = map[string]string{}
-			}
-			out := make(map[string]struct {
-				Type string `json:"type"`
-			}, len(reg))
+			active := map[string]map[string]string{}
 			for id, typ := range reg {
-				out[id] = struct {
-					Type string `json:"type"`
-				}{Type: typ}
+				if typ != "idle" {
+					active[id] = map[string]string{"type": "running"}
+				}
 			}
-			_ = json.NewEncoder(w).Encode(out)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": active})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}
 }
 
 // newRegistryFloorTestClient serves the given sessions plus a mutable
-// /session/status registry seeded from the given map.
+// live registry seeded from the given map.
 func newRegistryFloorTestClient(t *testing.T, registry map[string]string, ids ...string) (*OpenCodeClient, *registryFloorFake) {
 	t.Helper()
 	fake := &registryFloorFake{}
@@ -222,23 +213,18 @@ func TestCachedState_RegistryFloorNeverUnbusies(t *testing.T) {
 // rendered composition is EXACTLY today's tracker ∥ authority answer —
 // the floor degrades inert, never wrong.
 func TestCachedState_RegistryUnavailableKeepsComposition(t *testing.T) {
-	// A fake with NO /session/status route (all unknown paths return
-	// an empty JSON object, which decodes as an empty registry).
+	// A fake with NO live-registry route (GET /api/session/active
+	// answers 404 — the registry cannot be read).
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/provider":
-			_ = json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			_ = json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			_ = json.NewEncoder(w).Encode([]struct {
-				ID    string `json:"id"`
-				Title string `json:"title"`
-			}{{ID: "s1", Title: "s1"}, {ID: "s2", Title: "s2"}})
+		case "/api/provider":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "opencode"}}})
+		case "/api/model":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
+		case "/api/session":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "s1", "title": "s1"}, {"id": "s2", "title": "s2"}}})
 		default:
-			// /session/status lands here: an empty object — an EMPTY
-			// registry, the honest "registry knows nothing" answer.
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -328,17 +314,17 @@ func TestCachedState_RegistryFloorStalenessGraceBounded(t *testing.T) {
 }
 
 // TestOpenCodeClient_GetSessionStatuses pins the client seam itself:
-// map decode of the harness registry shape, and a transport-honest
-// error on non-200 (never an empty-but-successful registry).
+// the 2.x presence-only active map (GET /api/session/active) renders in
+// the registry's shape (present = "busy", absent = idle), and a
+// transport-honest error on non-200 (never an empty-but-successful
+// registry).
 func TestOpenCodeClient_GetSessionStatuses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/session/status" {
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+		if r.URL.Path != "/api/session/active" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]struct {
-			Type string `json:"type"`
-		}{"s1": {Type: "busy"}, "s2": {Type: "idle"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"s1": map[string]string{"type": "running"}}})
 	}))
 	t.Cleanup(server.Close)
 	origAddr := getAgentAddr()
@@ -348,7 +334,7 @@ func TestOpenCodeClient_GetSessionStatuses(t *testing.T) {
 
 	got, err := client.GetSessionStatuses(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"s1": "busy", "s2": "idle"}, got)
+	assert.Equal(t, map[string]string{"s1": "busy"}, got)
 
 	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)

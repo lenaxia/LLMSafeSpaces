@@ -198,12 +198,9 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 	// (agentdServerGeneration); the boot's /api/info probe latches the
 	// booted binary's generation for this test process (restored at
 	// cleanup so the V1-only #1722 repro never inherits it).
-	prevGen := agentdServerGeneration.Load()
-	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
-	agentdServerGeneration.Store(srv.ResolvedGeneration())
+	require.True(t, srv.ResolvedGeneration(), "opencode 1.x is unsupported — the booted binary must answer as 2.x")
 
-	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword,
-		opencode.WithServerGeneration(agentdServerGeneration.Load())), toolResults, provider
+	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider
 }
 
 // realAgentdMCCatalogHandler is realAgentdMCCHandler with the ONE

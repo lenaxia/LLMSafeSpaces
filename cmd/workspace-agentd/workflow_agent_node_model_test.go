@@ -44,15 +44,17 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
-// modelApplyHarness is a minimal opencode twin for the model-apply
-// pins: POST /session mints ses_N, POST /api/session/:id/model records
-// the model body (the actor's pinned route — note the /api prefix),
-// POST /session/:id/message returns the canned turn, DELETE /session/:id
-// records the teardown, GET /agent serves the A8 registry. Every
-// request is logged with a sequence number so the apply-precedes-charter
-// ordering is assertable, and every route — including anything a
-// config-writing implementation would need (404 here) — is logged: the
-// NeverPatchConfig pin reads that log.
+// modelApplyHarness is a minimal opencode 2.x twin for the model-apply
+// pins (the recorded 2.4.5 wire — the /api/* routes and the {data}
+// envelopes): POST /api/session mints ses_N, POST /api/session/:id/model
+// records the model body, POST /api/session/:id/prompt records the
+// charter and mints its turn, GET /api/session/:id serves the ROW (the
+// stamp surface), DELETE /api/session/:id records the teardown, GET
+// /api/agent serves the A8 registry. Every request is logged with a
+// sequence number so the apply-precedes-charter ordering is assertable,
+// and every route — including anything a config-writing implementation
+// would need (404 here) — is logged: the NeverPatchConfig pin reads
+// that log.
 type modelApplyHarness struct {
 	mu          sync.Mutex
 	seq         int
@@ -66,31 +68,24 @@ type modelApplyHarness struct {
 	requests    []string // every "METHOD /path" the stub served
 	// sessionModels is the harness's session-model truth (the stamp
 	// surface): the applied ref lands on the session and GET
-	// /session/:id reports it — the real-harness semantics the stamp
+	// /api/session/:id reports it — the real-harness semantics the stamp
 	// pins read back. silentNoopModel arms the pre-#2347 stillborn
 	// shape: the model POST is ACCEPTED (200) but never lands — the
-	// session keeps the harness default (stubDefaultModel), and the
-	// stamp read-back exposes exactly that.
+	// row stays model-less, and the stamp read-back exposes exactly
+	// that.
 	sessionModels   map[string]map[string]string
 	silentNoopModel bool
 	// stampStatus != 0 fails the stamp read-back itself (the
-	// unvalidatable-read arm); nilStamp makes the stamp surface report
-	// NO model (the born-model-blind arm).
+	// unvalidatable-read arm).
 	stampStatus int
-	nilStamp    bool
 	stampReads  []modelApplyStampRead
 
-	// v2 arms the 2.x-generation twin (newModelApplyHarnessV2): the
-	// routes move to the /api/* prefix (the recorded 2.4.5 wire) and
-	// the spawn path's seam constructions resolve V2 through the
-	// process latch. The stamp truth stays sessionModels — on 2.x the
-	// ROW reports it (the recorded 2.4.5 spec's Session.Info.model:
-	// the apply POST is the row's writer), a session no apply landed
-	// on reports NO model (the recorded fresh-row shape), and
-	// v2RowSilent models the older 2.x row that never carries the
-	// field (the anti-fabrication fixture's shape) — the transcript
-	// fold's floor then decides.
-	v2          bool
+	// The ROW reports the applied model (the recorded 2.4.5 spec's
+	// Session.Info.model: the apply POST is the row's writer); a session
+	// no apply landed on reports NO model (the recorded fresh-row
+	// shape), and v2RowSilent models the older 2.x row that never
+	// carries the field (the anti-fabrication fixture's shape) — the
+	// transcript fold's floor then decides.
 	v2RowSilent bool
 	// v2Transcript is the 2.x message store (newest FIRST, the wire
 	// order MessagesV2 answers): empty for a fresh spawn (the
@@ -98,9 +93,8 @@ type modelApplyHarness struct {
 	// with raw V2Message JSON objects when a transcript-floor arm
 	// needs attribution; the prompt route prepends the turn.
 	v2Transcript map[string][]string
-	// createBodies records every session-create request body, both
-	// generations (tsk-spurious-wagon-types: the worker's creation
-	// title rides it).
+	// createBodies records every session-create request body
+	// (tsk-spurious-wagon-types: the worker's creation title rides it).
 	createBodies []string
 }
 
@@ -108,11 +102,6 @@ type modelApplyStampRead struct {
 	seq       int
 	sessionID string
 }
-
-// stubDefaultModel is what a session the stub minted boots on when no
-// model ever landed — the harness-default boot (the born-model-blind
-// shape's stamp, never a silent pass-through).
-var stubDefaultModel = map[string]string{"id": "stub-default-model", "providerID": "stub-provider"}
 
 type modelApplyPost struct {
 	seq       int
@@ -143,11 +132,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 		seq := h.seq
 		h.requests = append(h.requests, r.Method+" "+r.URL.Path)
 		switch {
-		// --- the 2.x-generation routes (h.v2): the recorded 2.4.5
-		// wire — the /api/* prefix and the {data} envelopes. The V1
-		// routes below stay dead in this mode (the real 2.x pod's
-		// shape — the generation pin's premise).
-		case h.v2 && r.Method == http.MethodPost && r.URL.Path == "/api/session":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			// The 2.x create (SessionCreateV2 → doV2): the {data}
 			// envelope; the fresh row carries NO model (the recorded
 			// fresh-row shape — the apply is the row's only writer).
@@ -155,7 +140,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			h.recordCreateBody(r)
 			h.nextSession++
 			fmt.Fprintf(w, `{"data":{"id":"ses_%d","title":"board worker","time":{"created":1}}}`, h.nextSession)
-		case h.v2 && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && !strings.HasSuffix(r.URL.Path, "/message"):
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && !strings.HasSuffix(r.URL.Path, "/message"):
 			// The 2.x ROW (GET /api/session/:id — SessionGetV2): the
 			// stamp surface's ROW ARM. The applied model LANDS here
 			// (the recorded 2.4.5 spec's Session.Info.model) — the
@@ -173,7 +158,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 				return
 			}
 			fmt.Fprintf(w, `{"data":{"id":%q,"title":"board worker","time":{"created":1}}}`, sid)
-		case h.v2 && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
 			// The 2.x message store (GET /api/session/:id/message —
 			// MessagesV2): EMPTY for a fresh spawn (the pre-charter
 			// shape), armed when a transcript-floor arm needs it.
@@ -184,7 +169,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 				return
 			}
 			_, _ = w.Write([]byte(`{"data":[` + strings.Join(msgs, ",") + `]}`))
-		case h.v2 && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
 			// The 2.x charter dispatch (POST /api/session/:id/prompt —
 			// promptRawV2): record the delivery and mint the turn (the
 			// terminal assistant + the user anchor, newest first) so
@@ -207,39 +192,12 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			}
 			h.v2Transcript[sid] = append(turn, h.v2Transcript[sid]...)
 			fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":%d}}}`, anchor, sid, seq*10+1)
-		case h.v2 && r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/"):
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/"):
 			// The 2.x teardown (the ephemeral failure arm).
 			h.deletedSess = append(h.deletedSess, strings.TrimPrefix(r.URL.Path, "/api/session/"))
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/agent":
-			_, _ = w.Write([]byte(`[{"name":"build"}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/session":
-			h.createdSess++
-			h.recordCreateBody(r)
-			h.nextSession++
-			fmt.Fprintf(w, `{"id":"ses_%d"}`, h.nextSession)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/"):
-			// The stamp surface (design 0080 class 5): the model the
-			// session BOOTS with — the applied ref when one landed, the
-			// harness default when none did (the born-model-blind
-			// shape's truth).
-			if h.stampStatus != 0 {
-				h.stampReads = append(h.stampReads, modelApplyStampRead{seq: seq, sessionID: strings.TrimPrefix(r.URL.Path, "/session/")})
-				w.WriteHeader(h.stampStatus)
-				_, _ = w.Write([]byte(`{"error":"stamp read failed"}`))
-				return
-			}
-			sid := strings.TrimPrefix(r.URL.Path, "/session/")
-			h.stampReads = append(h.stampReads, modelApplyStampRead{seq: seq, sessionID: sid})
-			if h.nilStamp {
-				fmt.Fprintf(w, `{"id":%q,"model":null}`, sid)
-				return
-			}
-			m := h.sessionModels[sid]
-			if m == nil {
-				m = stubDefaultModel
-			}
-			fmt.Fprintf(w, `{"id":%q,"model":{"id":%q,"providerID":%q}}`, sid, m["id"], m["providerID"])
+		case r.Method == http.MethodGet && r.URL.Path == "/api/agent":
+			_, _ = w.Write([]byte(`{"data":[{"id":"build"}]}`))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/model"):
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
@@ -267,35 +225,11 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 				return
 			}
 			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			h.messages = append(h.messages, modelApplyMessage{
-				seq:       seq,
-				sessionID: strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/session/"), "/message"),
-			})
-			_, _ = w.Write([]byte(`{"info":{"id":"msg_asst_1","agent":"build","tokens":{"input":1,"output":2,"total":3}},"parts":[{"type":"text","text":"done"}]}`))
-		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/session/"):
-			h.deletedSess = append(h.deletedSess, strings.TrimPrefix(r.URL.Path, "/session/"))
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(h.srv.Close)
-	return h
-}
-
-// newModelApplyHarnessV2 is the 2.x-generation twin: the /api/* routes
-// plus the PROCESS LATCH (agentdServerGeneration — the production
-// wiring's boot resolution; the spawn path's seam constructions read
-// it at construction, seam_client.go's #2238 arm). Saved and restored
-// around the test — the latch is process-wide, never leaked.
-func newModelApplyHarnessV2(t *testing.T) *modelApplyHarness {
-	t.Helper()
-	prevGen := agentdServerGeneration.Load()
-	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
-	agentdServerGeneration.Store(true)
-	h := newModelApplyHarness(t)
-	h.v2 = true
 	return h
 }
 
@@ -353,17 +287,7 @@ func (h *modelApplyHarness) stampOf(sid string) map[string]string {
 		}
 		return out
 	}
-	return map[string]string{"id": stubDefaultModel["id"], "providerID": stubDefaultModel["providerID"]}
-}
-
-func (h *modelApplyHarness) stampReadSeqs() []int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]int, 0, len(h.stampReads))
-	for _, r := range h.stampReads {
-		out = append(out, r.seq)
-	}
-	return out
+	return nil
 }
 
 // waitForCharter polls for the detached board-worker charter delivery
@@ -513,16 +437,16 @@ func TestBoardModelApplication_NeverPatchConfig(t *testing.T) {
 	// The trap: NO config-write surface was touched. The stub logs every
 	// request; a PatchConfig-shaped apply (PUT/PATCH to a config route,
 	// a settings.json write leg) would appear here — the live model POST
-	// and the stamp read-back (GET /session/:id, design 0080 class 5's
-	// verification read) are the ONLY non-registry/create/message routes
+	// and the stamp read-back (GET /api/session/:id, design 0080 class
+	// 5's verification read) are the ONLY non-registry/create/message routes
 	// the paths may serve.
 	for _, r := range h.served() {
 		switch {
-		case strings.HasPrefix(r, "GET /agent"),
-			r == "POST /session",
+		case strings.HasPrefix(r, "GET /api/agent"),
+			r == "POST /api/session",
 			strings.HasPrefix(r, "POST /api/session/") && strings.HasSuffix(r, "/model"),
-			strings.HasPrefix(r, "GET /session/"),
-			strings.HasPrefix(r, "POST /session/") && strings.HasSuffix(r, "/message"):
+			strings.HasPrefix(r, "GET /api/session/"),
+			strings.HasPrefix(r, "POST /api/session/") && strings.HasSuffix(r, "/prompt"):
 			continue
 		default:
 			t.Fatalf("the board model application paths touched a non-live surface: %s (PatchConfig/settings.json are spawn-bounded — §5.4)", r)

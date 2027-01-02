@@ -332,6 +332,9 @@ func newOpenCodeDriver(ctx context.Context, env realLegEnv) (sessionDriver, erro
 	if err != nil {
 		return nil, fmt.Errorf("the opencode generation probe failed against the seam at %s: %w", env.SeamURL, err)
 	}
+	if !caps.ServerGenerationV2 {
+		return nil, fmt.Errorf("the seam at %s answered as opencode 1.x — unsupported (pin a 2.x binary)", env.SeamURL)
+	}
 	adapter := opencode.NewAdapter(
 		opencode.PasswordResolver(func(context.Context, string) (string, error) { return env.SeamPassword, nil }),
 		constantPodIP("127.0.0.1"),
@@ -339,8 +342,7 @@ func newOpenCodeDriver(ctx context.Context, env realLegEnv) (sessionDriver, erro
 		opencode.WithAdapterPort(env.SeamPort),
 	)
 	return &openCodeRealDriver{
-		seam: opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword,
-			opencode.WithServerGeneration(caps.ServerGenerationV2)),
+		seam:    opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword),
 		adapter: adapter,
 	}, nil
 }

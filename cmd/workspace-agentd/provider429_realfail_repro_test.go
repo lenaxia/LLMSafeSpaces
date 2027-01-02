@@ -135,9 +135,6 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 	// the resolve2xGen precedent. The spawned harness IS the 2.x server
 	// the probes above resolved, so the latch carries the same verdict
 	// the documented levers (the interrupter's seam client) dispatch on.
-	origGen := agentdServerGeneration.Load()
-	t.Cleanup(func() { agentdServerGeneration.Store(origGen) })
-	agentdServerGeneration.Store(true)
 
 	oc := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 15 * time.Second}}
 	gen := newOCAskGeneration(oc)

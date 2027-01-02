@@ -820,28 +820,11 @@ jobs:
             echo "- Dockerfile pin (production): v${version} — sha $(sha256sum /tmp/opencode-pin/opencode | cut -c1-16)… (2.x legs: ${PIN_IS_2X:-unset})"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The frozen last-V1 floor (1.18.35 — the pin main carried before
-      # the port): the ONE remaining V1-wire leg's binary — the #1722
-      # abort repro below (raw V1 routes by design; no plugin in its
-      # config, so the #2251 wedge class never applied to it). Retire
-      # together with the mixed-fleet window (see
-      # runtimes/opencode/Dockerfile).
-      - name: Fetch the frozen V1 opencode binary (1.18.35 — the #1722 V1 repro leg)
-        run: |
-          version="1.18.35"
-          mkdir -p /tmp/opencode-v1 && cd /tmp/opencode-v1
-          curl -fsSL --retry 5 \
-            "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" \
-            -o oc.tar.gz
-          tar -xzf oc.tar.gz opencode
-          echo "OPENCODE_V1_BINARY=/tmp/opencode-v1/opencode" >> "$GITHUB_ENV"
-          echo "- V1 repro floor (#1722 leg only): v${version} — sha $(sha256sum /tmp/opencode-v1/opencode | cut -c1-16)…" >> "$GITHUB_STEP_SUMMARY"
-
       # --- The 2.x port legs (#2234) run FIRST against the Dockerfile
       # pin — the production floor. #2238 review: ci-2x-legs-unreachable
-      # — they sat AFTER the V1 freeze legs and never executed when a
-      # V1 leg failed by design; ordering them first (plus the
-      # dual-binary fetch above) makes every leg reachable and
+      # — they once sat after the V1 freeze legs (since removed with
+      # opencode 1.x support) and never executed; ordering them first
+      # makes every leg reachable and
       # observable: the step summary records the binary each group ran
       # against. LEG 4 is the lifecycle integration (the seam + client
       # surface end-to-end); LEG 5 is the binary-contract variant
@@ -873,12 +856,6 @@ jobs:
       # 1500s (2026-12-08, main's #2249): these suites spin real
       # pinned-opencode subprocesses; CI runners are slower than local
       # runs.
-      # The #1722 abort repro below is the ONE remaining V1-wire leg:
-      # its repro is written against the raw V1 routes (POST /session,
-      # GET /event) by design, so it keeps the frozen last-V1 floor —
-      # the mixed-fleet surface existing deployments still run; retire
-      # it together with the mixed-fleet window (see
-      # runtimes/opencode/Dockerfile).
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
@@ -943,13 +920,13 @@ jobs:
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
       # Audit S3: the IRSA empty-credential incident (0.44.77; fixes
-      # #2534 runtime reload, #2540 boot sweep, #2569 generation flip) on
+      # #2534 runtime reload, #2540 boot sweep) on
       # the REAL binary — the precedence that turned an empty key into a
       # total outage ("type:key is checked before SigV4") lives inside the
       # binary, invisible to fakes. Boot with an IRSA-backed bedrock
       # provider against a fake SigV4 endpoint, push an
-      # env_secrets_changed batch, restart onto the same data dir, flip a
-      # V1 mis-latch; GET /api/credential must hold no empty key and a
+      # env_secrets_changed batch, restart onto the same data dir;
+      # GET /api/credential must hold no empty key and a
       # turn must authenticate after each. Reverting any one fix reddens
       # it. 2.x-only (the credential routes): the grep turns a t.Skip red.
       - name: "Run the IRSA credential-delivery leg (real opencode at the Dockerfile pin, fake SigV4 endpoint)"
@@ -996,14 +973,6 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           E2E_REAL_BINARY=1 OPENCODE_BINARY="${OPENCODE_BINARY}" npx playwright test contract-real-binary-browser-2480
-
-      # #1722: the abort-path busy-settle repro (real opencode + real
-      # abort mid-tool + the clear burst dropped at the /event boundary)
-      # is the one V1-wire freeze leg: raw V1 routes by design, so it
-      # rides the frozen 1.18.35 floor (no plugin in its config — the
-      # #2251 wedge class never applied to this leg).
-      - name: Run the #1722 abort busy-settle repro (real opencode, frozen V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,

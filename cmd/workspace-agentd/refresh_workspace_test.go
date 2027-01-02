@@ -423,11 +423,10 @@ func TestRefreshWorkspaceGraceEnv(t *testing.T) {
 // marker write, and the receipt's resume promise agrees with the actual
 // replay behavior (design 0080 §3.6 rows 2 and 5). ---
 
-// refreshFakeHarness is the transcript-truth stand-in: the evidence
-// route the decision-time capture reads (GET /session/:id/message — the
-// newest-first bare array) plus the V1-generation verdict (no /api/info
-// route: a real answer that is not the 2.x info route pins the V1 arm
-// definitively).
+// refreshFakeHarness is the transcript-truth stand-in (2.x wire): the
+// evidence route the decision-time capture reads (GET
+// /api/session/:id/message — newest first, the {data, cursor} page), the
+// 2.x info route, and the resume prompt route (recorded fires).
 type refreshFakeHarness struct {
 	mu       sync.Mutex
 	messages map[string][]fakeEvidenceRow
@@ -441,19 +440,10 @@ func newRefreshFakeHarness() *refreshFakeHarness {
 func (f *refreshFakeHarness) serve(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/global/health" {
-			// The V1 IsHealthy route: healthy (the boot pass's bounded
-			// wait passes immediately).
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"healthy":true,"version":"1.18.10"}`))
-			return
-		}
 		if r.URL.Path == "/api/info" {
-			// The 2.x Server Info document: the reader's generation pin
-			// resolves 2.x, so the decision-time capture's evidence walk
-			// takes the 2.x arm (the production capture runs on a pod
-			// whose latch is resolved; the fake mirrors the resolved
-			// verdict).
+			// The 2.x Server Info document: the health verdict (the boot
+			// pass's bounded wait passes immediately) and the reader's
+			// 2.x answer.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
 			return
@@ -474,27 +464,16 @@ func (f *refreshFakeHarness) serve(t *testing.T) *httptest.Server {
 				return
 			}
 		}
-		// The V1 resume route (the boot replay's fire — the receipt
-		// pin's behavior leg re-drives the cut turn through the same
-		// #1732-A2 POST the runtime supervisor serves).
-		if r.Method == http.MethodPost && len(r.URL.Path) > len("/session/") &&
-			r.URL.Path[:len("/session/")] == "/session/" &&
-			len(r.URL.Path) > len("/session/x/message") &&
-			r.URL.Path[len(r.URL.Path)-len("/message"):] == "/message" {
+		// The resume route (the boot replay's fire — the receipt pin's
+		// behavior leg re-drives the cut turn through the same 2.x
+		// prompt the runtime supervisor serves).
+		if sid, action := apiSessionPath(r.URL.Path); r.Method == http.MethodPost && action == "prompt" {
 			var body struct {
-				Parts []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"parts"`
+				Text string `json:"text"`
 			}
 			_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
-			text := ""
-			if len(body.Parts) > 0 {
-				text = body.Parts[0].Text
-			}
-			sid := r.URL.Path[len("/session/") : len(r.URL.Path)-len("/message")]
 			f.mu.Lock()
-			f.fires = append(f.fires, fakeResumeFire{SessionID: sid, Text: text})
+			f.fires = append(f.fires, fakeResumeFire{SessionID: sid, Text: body.Text})
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 			return
@@ -629,9 +608,9 @@ func TestPin_RR_ReceiptResumeText_Kept(t *testing.T) {
 		"the receipt's re-drive promise is backed by a replay that actually fires")
 }
 
-// fireCount counts the V1 resume fires recorded for one session (the
-// POST /session/:id/message route the OpenCodeClient's ResumeTurn dials
-// on the V1 arm — the stand-in records them like the replay fake does).
+// fireCount counts the resume fires recorded for one session (the POST
+// /api/session/:id/prompt route the OpenCodeClient's ResumeTurn dials —
+// the stand-in records them like the replay fake does).
 func (f *refreshFakeHarness) fireCount(sessionID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

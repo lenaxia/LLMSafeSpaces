@@ -3,35 +3,24 @@
 
 package main
 
-// server_generation_test.go — pins the #2238 production wiring (the
-// review round's critical finding: the generation pin had ZERO
-// non-test callers, so every real construction resolved V1 against
-// the 2.4.5 binary). THREE production-path assertions:
-//
-//   1. THE RESOLVER: pinServerGenerationWhenKnown latches the
-//      generation off a REAL /api/info body (200-JSON version string ⇒
-//      2.x; the 1.x HTML shell ⇒ V1) and pins BOTH the boot client and
-//      the process latch.
-//   2. THE SEAM CONSTRUCTION: seamClientWithPassword — the production
-//      seam path, no test shortcuts — dispatches on the latched value
-//      (2.x latch → GetSessionStatuses reads /api/session/active; V1
-//      latch → /session/status). The construction reads the latch's
-//      memory, never the wire.
-//   3. THE BOOT-CLIENT CONVERGENCE: a client constructed unpinned (the
-//      zero value, the real boot order) takes the V1 arm first and the
-//      V2 arm after the latch lands — the atomic flip mid-flight is the
-//      documented boot-window semantics.
+// server_generation_test.go — pins the boot generation check
+// (server_generation.go): opencode 1.x is refused at startup with a
+// FATAL exit once its /api/info evidence holds for the confirm window;
+// a 2.x answer (including after a boot window of 1.x-shaped or 5xx
+// answers — the e845e1d1 incident) passes; a pi workspace is never
+// checked; and the generation verdict every arm reads is constant 2.x.
 
 import (
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // fakeGenerationBackend serves the two /api/info shapes (2.x JSON /
@@ -50,15 +39,20 @@ type fakeGenerationBackend struct {
 	bootCode  int
 	bootOnce  sync.Once
 	bootUntil time.Time
+	// flap5xx interleaves a 503 between the steady answers (every other
+	// hit): 1.x evidence that never holds unbroken.
+	flap5xx bool
 
 	activeHits int
 	statusHits int
+	infoHits   int
 }
 
 func (f *fakeGenerationBackend) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
+			f.infoHits++
 			f.bootOnce.Do(func() { f.bootUntil = time.Now().Add(f.bootFor) })
 			if f.bootFor > 0 && time.Now().Before(f.bootUntil) {
 				if f.bootCode != 0 {
@@ -68,6 +62,11 @@ func (f *fakeGenerationBackend) handler() http.HandlerFunc {
 				}
 				w.Header().Set("Content-Type", "text/html")
 				_, _ = w.Write([]byte(f.bootBody))
+				return
+			}
+			if f.flap5xx && f.infoHits%2 == 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("bootstrapping"))
 				return
 			}
 			if f.infoCode != 0 {
@@ -102,106 +101,114 @@ func withGenerationBackend(t *testing.T, backend *fakeGenerationBackend) {
 	origAddr := getAgentAddr()
 	t.Cleanup(func() { setAgentAddr(origAddr) })
 	setAgentAddr(srv.URL)
-	// The process latch starts at the real boot zero value for every
-	// test; restore whatever the run had.
-	orig := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(false)
-	t.Cleanup(func() { agentdServerGeneration.Store(orig) })
-	// Fast resolver tunables: the production confirm window is 10s.
-	op, oc, or := generationPollEvery, generationV1Confirm, generationV1ReverifyEvery
-	generationPollEvery, generationV1Confirm, generationV1ReverifyEvery = 10*time.Millisecond, 150*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { generationPollEvery, generationV1Confirm, generationV1ReverifyEvery = op, oc, or })
-}
-
-// TestMain_WiresGenerationPin — the resolver: the boot goroutine reads
-// the REAL /api/info body and latches the verdict on the client AND
-// the process latch.
-func TestMain_WiresGenerationPin(t *testing.T) {
-	t.Run("2.x JSON info latches 2.x", func(t *testing.T) {
-		backend := &fakeGenerationBackend{infoBody: `{"version":"2.4.5","pid":1}`}
-		withGenerationBackend(t, backend)
-
-		client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-		require.False(t, client.serverGenerationV2(), "the boot zero value is V1")
-		pinServerGenerationWhenKnown(context.Background(), client, nil)
-
-		require.True(t, client.serverGenerationV2(), "the client pin must latch 2.x off the JSON body")
-		require.True(t, agentdServerGeneration.Load(), "the process latch must carry the same verdict")
-	})
-
-	t.Run("1.x HTML shell latches V1", func(t *testing.T) {
-		backend := &fakeGenerationBackend{infoBody: "<!doctype html><html><body>the 1.18.x web shell</body></html>"}
-		withGenerationBackend(t, backend)
-
-		client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-		pinServerGenerationWhenKnown(context.Background(), client, nil)
-
-		require.False(t, client.serverGenerationV2(), "the HTML shell is the 1.x verdict — never 2.x")
-		require.False(t, agentdServerGeneration.Load())
-	})
-}
-
-// TestMain_SeamConstructionDispatchesOnLatch — the production seam
-// construction (seamClientWithPassword, unchanged path) reads the
-// process latch at construction: the 2.x latch sends the status read
-// to /api/session/active; the V1 latch keeps /session/status.
-func TestMain_SeamConstructionDispatchesOnLatch(t *testing.T) {
-	backend := &fakeGenerationBackend{infoBody: `{"version":"2.4.5","pid":1}`}
-	withGenerationBackend(t, backend)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// V1 latch (the boot window): the seam construction pins V1.
-	agentdServerGeneration.Store(false)
-	v1Seam := seamClientWithPassword("pw")
-	_, err := v1Seam.GetSessionStatuses(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, backend.statusHits, "V1 latch: the seam reads /session/status")
-	require.Zero(t, backend.activeHits)
-
-	// The latch flips (the resolver landed): the NEXT construction —
-	// the per-call seam pattern MCP uses — pins 2.x.
-	agentdServerGeneration.Store(true)
-	v2Seam := seamClientWithPassword("pw")
-	_, err = v2Seam.GetSessionStatuses(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, backend.activeHits, "2.x latch: the seam reads /api/session/active")
-	require.Equal(t, 1, backend.statusHits, "no further V1-route traffic")
-}
-
-// TestMain_BootClientConvergesAfterLatch — the boot order pin: a
-// client constructed UNPINNED (the real main.go order — construction
-// precedes the harness answering) takes the V1 arm first and the V2
-// arm after the pin lands, without reconstruction (the atomic flip).
-func TestMain_BootClientConvergesAfterLatch(t *testing.T) {
-	backend := &fakeGenerationBackend{infoBody: `{"version":"2.4.5","pid":1}`}
-	withGenerationBackend(t, backend)
-
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// The boot window: unpinned = V1 (the tracker's first subscribe
-	// attempt rides this arm — dead route on 2.x, the reconnect loop
-	// retries).
-	require.False(t, client.serverGenerationV2())
-
-	// The resolver lands (synchronously here; the goroutine form is
-	// pinned by TestMain_WiresGenerationPin).
-	pinServerGenerationWhenKnown(ctx, client, nil)
-
-	// The SAME client now takes the 2.x arm — no reconstruction, the
-	// mid-flight flip the boot window documents.
-	require.True(t, client.serverGenerationV2())
+	// Fast check tunables: the production confirm window is 10s.
+	op, oc, ob := generationPollEvery, generationV1Confirm, generationCheckBound
+	generationPollEvery, generationV1Confirm, generationCheckBound = 10*time.Millisecond, 150*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { generationPollEvery, generationV1Confirm, generationCheckBound = op, oc, ob })
 }
 
 const htmlShell = "<!doctype html><html><body>the web shell</body></html>"
 
-// The 2026-12-27 e845e1d1 incident (design 0081 PR-5): a 2.5.1 server
-// latched V1 for the process lifetime because the boot resolver took
-// ONE boot-window answer as definitive. Each pin below is red against
-// the pre-fix resolver.
+// runGenerationCheck drives the boot check against the backend and
+// reports the exit code it called (-1: no exit) and the logs.
+func runGenerationCheck(t *testing.T, getenv func(string) string) (int, *observer.ObservedLogs) {
+	t.Helper()
+	core, logs := observer.New(zap.InfoLevel)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
+	exitCode := -1
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refuseUnsupportedServerGeneration(ctx, client, getenv, zap.New(core), func(code int) { exitCode = code })
+	return exitCode, logs
+}
+
+func opencodeEnv(k string) string {
+	if k == envAgentdHarness {
+		return "opencode"
+	}
+	return ""
+}
+
+func TestBootGenerationCheck_2xPasses(t *testing.T) {
+	withGenerationBackend(t, &fakeGenerationBackend{infoBody: `{"version":"2.5.1","pid":1}`})
+	code, logs := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, -1, code, "a 2.x harness must never be refused")
+	require.Equal(t, 1, logs.FilterMessageSnippet("2.x HttpApi").Len())
+}
+
+func TestBootGenerationCheck_1xIsRefusedWithAClearError(t *testing.T) {
+	withGenerationBackend(t, &fakeGenerationBackend{infoBody: "<!doctype html><html><body>the 1.18.x web shell</body></html>"})
+	code, logs := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, 1, code, "a 1.x harness must be refused with exit(1) — no silent V1 fallback")
+	fatal := logs.FilterMessageSnippet("opencode 1.x is not supported")
+	require.Equal(t, 1, fatal.Len(), "the refusal must name the problem")
+	require.Equal(t, zap.ErrorLevel, fatal.All()[0].Level)
+}
+
+func TestBootGenerationCheck_VersionlessOr404IsRefused(t *testing.T) {
+	t.Run("versionless JSON", func(t *testing.T) {
+		withGenerationBackend(t, &fakeGenerationBackend{infoBody: `{"pid":1}`})
+		code, _ := runGenerationCheck(t, opencodeEnv)
+		require.Equal(t, 1, code)
+	})
+	t.Run("404", func(t *testing.T) {
+		withGenerationBackend(t, &fakeGenerationBackend{infoCode: http.StatusNotFound})
+		code, _ := runGenerationCheck(t, opencodeEnv)
+		require.Equal(t, 1, code)
+	})
+}
+
+// The 2026-12-27 e845e1d1 incident: a 2.5.1 server answered its boot
+// window with the 1.x shape. A boot window shorter than the confirm
+// window must never refuse a healthy 2.x pod.
+func TestBootGenerationCheck_BootWindowHTMLThen2xPasses(t *testing.T) {
+	withGenerationBackend(t, &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`})
+	code, _ := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, -1, code, "boot-window HTML shorter than the confirm window must not refuse")
+}
+
+func TestBootGenerationCheck_BootWindow503Then2xPasses(t *testing.T) {
+	withGenerationBackend(t, &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootCode: http.StatusServiceUnavailable, infoBody: `{"version":"2.5.1","pid":1}`})
+	code, _ := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, -1, code, "a 503 boot window must not refuse")
+}
+
+func TestBootGenerationCheck_Unresolved5xxGivesUpWithoutRefusing(t *testing.T) {
+	withGenerationBackend(t, &fakeGenerationBackend{infoCode: http.StatusServiceUnavailable})
+	generationCheckBound = 100 * time.Millisecond
+	code, logs := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, -1, code, "an unreachable harness is a liveness problem, never a generation refusal")
+	require.Equal(t, 1, logs.FilterMessageSnippet("unresolved after the boot bound").Len())
+}
+
+// 1.x evidence broken by an indefinite answer (5xx) restarts the
+// confirm window: evidence that never holds UNBROKEN for the window is
+// never a refusal, however long the check runs in total.
+func TestBootGenerationCheck_BrokenEvidenceResetsConfirmation(t *testing.T) {
+	backend := &fakeGenerationBackend{infoBody: htmlShell, flap5xx: true}
+	withGenerationBackend(t, backend)
+	generationCheckBound = 3 * generationV1Confirm
+	code, logs := runGenerationCheck(t, opencodeEnv)
+	require.Equal(t, -1, code, "interrupted 1.x evidence must never confirm a refusal")
+	require.Zero(t, logs.FilterMessageSnippet("opencode 1.x is not supported").Len())
+	require.Equal(t, 1, logs.FilterMessageSnippet("unresolved after the boot bound").Len(),
+		"the check gives up at the bound, never refusing")
+	require.Greater(t, backend.infoHits, 4, "the check kept probing across the flapping answers")
+}
+
+func TestBootGenerationCheck_PiIsNeverChecked(t *testing.T) {
+	backend := &fakeGenerationBackend{infoBody: htmlShell}
+	withGenerationBackend(t, backend)
+	pi := func(k string) string {
+		if k == envAgentdHarness {
+			return "pi"
+		}
+		return ""
+	}
+	code, _ := runGenerationCheck(t, pi)
+	require.Equal(t, -1, code, "a pi workspace runs no opencode")
+	require.Zero(t, backend.infoHits, "the check must not probe a pi workspace")
+}
 
 func TestProbeServerGeneration_5xxIsNotAVerdict(t *testing.T) {
 	backend := &fakeGenerationBackend{infoCode: http.StatusServiceUnavailable}
@@ -211,77 +218,21 @@ func TestProbeServerGeneration_5xxIsNotAVerdict(t *testing.T) {
 	require.False(t, definitive, "a 503 is the harness boot window — never a generation verdict")
 }
 
-func TestPinServerGeneration_BootWindowHTMLThen2xLatches2x(t *testing.T) {
-	backend := &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
+// TestServerGeneration_IsConstant2x — the latch is a constant: an
+// unprobed client and the fold's ask-surface verdict read 2.x, and the
+// production seam construction takes the 2.x route with no wire probe.
+func TestServerGeneration_IsConstant2x(t *testing.T) {
+	backend := &fakeGenerationBackend{infoBody: htmlShell}
 	withGenerationBackend(t, backend)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	pinServerGenerationWhenKnown(context.Background(), client, nil)
-	require.True(t, client.serverGenerationV2(), "boot-window HTML shorter than the confirm window must not latch V1")
-	require.True(t, agentdServerGeneration.Load())
-}
+	require.True(t, client.serverGenerationV2())
+	require.True(t, newOCAskGeneration(client).v2(context.Background()))
 
-func TestPinServerGeneration_BootWindow503Then2xLatches2x(t *testing.T) {
-	backend := &fakeGenerationBackend{bootFor: 50 * time.Millisecond, bootCode: http.StatusServiceUnavailable, infoBody: `{"version":"2.5.1","pid":1}`}
-	withGenerationBackend(t, backend)
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	pinServerGenerationWhenKnown(context.Background(), client, nil)
-	require.True(t, client.serverGenerationV2(), "a 503 boot window must not latch V1")
-}
-
-func TestResolveServerGeneration_V1LatchReverifiesTo2x(t *testing.T) {
-	// HTML long enough to outlast the 150ms confirm window (V1 latches),
-	// then the server answers 2.x JSON: the lifetime re-verify flips it.
-	backend := &fakeGenerationBackend{bootFor: 400 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
-	withGenerationBackend(t, backend)
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	done := make(chan struct{})
-	go func() { resolveServerGeneration(ctx, client, nil, nil); close(done) }()
-	require.Eventually(t, func() bool { return client.serverGenerationV2() && agentdServerGeneration.Load() },
-		4*time.Second, 10*time.Millisecond, "a V1 latch must flip once /api/info answers 2.x JSON")
-	<-done
-}
-
-func TestOCAskGeneration_V1EvidenceIsReprobed(t *testing.T) {
-	backend := &fakeGenerationBackend{bootFor: 30 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
-	withGenerationBackend(t, backend)
-	orig := askGenerationReprobeEvery
-	askGenerationReprobeEvery = 20 * time.Millisecond
-	t.Cleanup(func() { askGenerationReprobeEvery = orig })
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	g := newOCAskGeneration(client)
-	require.False(t, g.v2(context.Background()), "the first (boot-window) answer reads V1")
-	require.Eventually(t, func() bool { return g.v2(context.Background()) },
-		2*time.Second, 10*time.Millisecond, "the ask-surface pin must re-probe a V1 verdict and converge on 2.x")
-}
-
-// #2540 follow-up: a pod that mis-latched V1 skipped the 2.x-only boot
-// credential sweep (it gave up NotV2 at its 90s bound), so a stale
-// empty-key row in opencode's DB survived. The re-verify's flip to 2.x
-// must run the sweep; a pod that was 2.x from the start must not run it
-// twice (the boot sweep already ran).
-func TestResolveServerGeneration_FlipToV2RunsTheCredentialSweep(t *testing.T) {
-	backend := &fakeGenerationBackend{bootFor: 400 * time.Millisecond, bootBody: htmlShell, infoBody: `{"version":"2.5.1","pid":1}`}
-	withGenerationBackend(t, backend)
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var swept atomic.Int32
-	resolveServerGeneration(ctx, client, nil, func() {
-		require.True(t, agentdServerGeneration.Load(), "the sweep runs only after the latch reads 2.x")
-		swept.Add(1)
-	})
-	require.True(t, client.serverGenerationV2())
-	require.Equal(t, int32(1), swept.Load(), "the V1→2.x flip must run the credential sweep exactly once")
-}
-
-func TestResolveServerGeneration_V2FromBootDoesNotRerunTheSweep(t *testing.T) {
-	backend := &fakeGenerationBackend{infoBody: `{"version":"2.5.1","pid":1}`}
-	withGenerationBackend(t, backend)
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	var swept atomic.Int32
-	resolveServerGeneration(context.Background(), client, nil, func() { swept.Add(1) })
-	require.True(t, client.serverGenerationV2())
-	require.Zero(t, swept.Load(), "a clean 2.x boot already ran the boot sweep — no second run")
+	_, err := seamClientWithPassword("pw").GetSessionStatuses(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, backend.activeHits, "the seam reads /api/session/active")
+	require.Zero(t, backend.statusHits, "no V1-route traffic")
+	require.Zero(t, backend.infoHits, "the arms never probe the generation")
 }

@@ -32,26 +32,27 @@ func newSeamServer(t *testing.T, h http.HandlerFunc) *Client {
 	return NewLoopbackClient(srv.URL, seamTestPassword)
 }
 
-// recordingFake is a minimal stateful fake opencode for the seam tests.
+// recordingFake is a minimal stateful fake opencode 2.x for the seam
+// tests: session create, the session-model route, the inbox prompt and
+// the message store a send awaits (one completed turn), and the
+// context route.
 type recordingFake struct {
-	mu         sync.Mutex
-	created    []string // session titles, in order
-	renamed    map[string]string
-	deleted    []string
-	sent       map[string][]map[string]any // sessionID -> message bodies
-	summaries  map[string]map[string]string
-	listBody   string
-	statusBody string
-	busy       bool
+	mu          sync.Mutex
+	created     []string                    // session titles, in order
+	createdRaw  []map[string]any            // the raw create bodies, in order
+	sent        map[string][]map[string]any // sessionID -> prompt bodies
+	modelSets   map[string][]string         // sessionID -> model-route bodies
+	turnMessage string                      // the message-store page a send awaits
 }
 
 func newRecordingFake() *recordingFake {
 	return &recordingFake{
-		renamed:    map[string]string{},
-		sent:       map[string][]map[string]any{},
-		summaries:  map[string]map[string]string{},
-		listBody:   `[{"id":"ses_1","title":"t","time":{"created":1,"updated":2}}]`,
-		statusBody: `{}`,
+		sent:      map[string][]map[string]any{},
+		modelSets: map[string][]string{},
+		turnMessage: `{"data":[` +
+			`{"id":"msg_1","type":"assistant","time":{"created":2,"completed":3},"model":{"id":"m1","providerID":"p1"},"content":[{"type":"text","id":"pt_1","text":"answer"}],"finish":"stop"},` +
+			`{"id":"msg_user","type":"user","time":{"created":1},"text":"q"}` +
+			`],"cursor":{"next":null}}`,
 	}
 }
 
@@ -65,52 +66,29 @@ func (f *recordingFake) handler(t *testing.T) http.HandlerFunc {
 
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		id := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/", 2)[0]
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/session":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			title, _ := body["title"].(string)
 			f.created = append(f.created, title)
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "ses_new", "title": title})
-		case (r.Method == http.MethodPost || r.Method == http.MethodPatch) && strings.HasPrefix(r.URL.Path, "/session/ses_"):
-			id := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/session/"), "/", 2)[0]
+			f.createdRaw = append(f.createdRaw, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "ses_new", "title": title}})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/model"):
+			raw, _ := io.ReadAll(r.Body)
+			f.modelSets[id] = append(f.modelSets[id], string(raw))
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
 			var raw map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&raw)
-			if strings.HasSuffix(r.URL.Path, "/message") {
-				f.sent[id] = append(f.sent[id], raw)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"info":  map[string]any{"id": "msg_1", "role": "assistant", "modelID": "m1"},
-					"parts": []map[string]any{{"type": "text", "text": "answer"}},
-				})
-				return
-			}
-			if strings.HasSuffix(r.URL.Path, "/summarize") {
-				prov, _ := raw["providerID"].(string)
-				model, _ := raw["modelID"].(string)
-				f.summaries[id] = map[string]string{"providerID": prov, "modelID": model}
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("true"))
-				return
-			}
-			title, _ := raw["title"].(string)
-			f.renamed[id] = title
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodDelete:
-			id := strings.TrimPrefix(r.URL.Path, "/session/")
-			f.deleted = append(f.deleted, id)
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
-			_, _ = w.Write([]byte(f.listBody))
-		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
-			if f.busy {
-				_, _ = w.Write([]byte(`{"ses_1":{"type":"busy"}}`))
-				return
-			}
-			_, _ = w.Write([]byte(f.statusBody))
+			f.sent[id] = append(f.sent[id], raw)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "msg_user", "sessionID": id}})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
+			_, _ = w.Write([]byte(f.turnMessage))
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/context"):
 			_, _ = w.Write([]byte(`{"data":[{"id":"m1"},{"id":"m2"}]}`))
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/config/providers"):
-			_, _ = w.Write([]byte(`{"providers":[{"id":"p1","models":{"m1":{"id":"m1","limit":{"context":1000},"capabilities":{"input":{"image":true}}}}}]}`))
 		default:
 			t.Errorf("unexpected seam request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -126,7 +104,8 @@ func TestSeam_SessionCreate_TitleOmittedWhenEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ses_new", id)
 	require.Len(t, f.created, 1)
-	assert.Equal(t, "", f.created[0])
+	_, hasTitle := f.createdRaw[0]["title"]
+	assert.False(t, hasTitle, "an empty title OMITS the key — an explicit \"\" disarms the harness's auto-title")
 
 	_, err = c.SessionCreate(context.Background(), "T")
 	require.NoError(t, err)
@@ -144,24 +123,17 @@ func TestSeam_SessionCreate_Non2xx(t *testing.T) {
 	assert.Contains(t, err.Error(), "/session")
 }
 
-func TestSeam_SessionRename_ExactWire(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	require.NoError(t, c.SessionRename(context.Background(), "ses_1", "New"))
-	assert.Equal(t, "New", f.renamed["ses_1"])
-}
-
 // The verb is load-bearing: POST is accepted-and-ignored by the real
 // agent (live-proven 2026-09-13). Pin PATCH.
 func TestSeam_SessionRename_UsesPatchNotPost(t *testing.T) {
 	var method, path string
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		method, path = r.Method, r.URL.Path
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusNoContent)
 	})
 	require.NoError(t, c.SessionRename(context.Background(), "ses_1", "t"))
 	assert.Equal(t, http.MethodPatch, method)
-	assert.Equal(t, "/session/ses_1", path)
+	assert.Equal(t, "/api/session/ses_1", path)
 }
 
 func TestSeam_SessionRename_Non2xx(t *testing.T) {
@@ -173,42 +145,15 @@ func TestSeam_SessionRename_Non2xx(t *testing.T) {
 	assert.Contains(t, err.Error(), "404")
 }
 
-func TestSeam_SessionDelete(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	require.NoError(t, c.SessionDelete(context.Background(), "ses_1"))
-	assert.Equal(t, []string{"ses_1"}, f.deleted)
-}
-
-func TestSeam_SessionSend_ModelOverrideObjectForm(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-
-	res, err := c.SessionSend(context.Background(), "ses_1", "hello", "prov/model-x", nil)
-	require.NoError(t, err)
-	assert.Equal(t, "answer", res.Text)
-	assert.Equal(t, "m1", res.ModelID)
-	assert.Equal(t, "msg_1", res.MessageID)
-
-	body := f.sent["ses_1"][0]
-	model, ok := body["model"].(map[string]any)
-	require.True(t, ok, "model override must be the OBJECT form — the string form 400s (#909)")
-	assert.Equal(t, "model-x", model["modelID"])
-	assert.Equal(t, "prov", model["providerID"])
-	parts := body["parts"].([]any)
-	require.Len(t, parts, 1)
-	text := parts[0].(map[string]any)
-	assert.Equal(t, "text", text["type"])
-	assert.Equal(t, "hello", text["text"])
-}
-
 func TestSeam_SessionSend_NoModelOmitted(t *testing.T) {
 	f := newRecordingFake()
 	c := newSeamServer(t, f.handler(t))
-	_, err := c.SessionSend(context.Background(), "ses_1", "hi", "", nil)
+	res, err := c.SessionSend(context.Background(), "ses_1", "hi", "", nil)
 	require.NoError(t, err)
+	assert.Equal(t, "answer", res.Text)
+	assert.Empty(t, f.modelSets["ses_1"], "empty model must skip the session model route — session default applies")
 	_, has := f.sent["ses_1"][0]["model"]
-	assert.False(t, has, "empty model must be omitted — session default applies")
+	assert.False(t, has, "the 2.x prompt never carries a model")
 }
 
 func TestSeam_SessionSend_ImagePartsAsDataURLs(t *testing.T) {
@@ -221,58 +166,25 @@ func TestSeam_SessionSend_ImagePartsAsDataURLs(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	parts := f.sent["ses_1"][0]["parts"].([]any)
-	require.Len(t, parts, 2)
-	file := parts[1].(map[string]any)
-	assert.Equal(t, "file", file["type"])
-	assert.Equal(t, "image/png", file["mime"])
-	assert.Equal(t, "a.png", file["filename"])
+	body := f.sent["ses_1"][0]
+	assert.Equal(t, "look", body["text"])
+	files := body["files"].([]any)
+	require.Len(t, files, 1)
+	file := files[0].(map[string]any)
+	assert.Equal(t, "a.png", file["name"])
 	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
-	assert.Equal(t, wantURL, file["url"])
+	assert.Equal(t, wantURL, file["uri"])
 }
 
-// TestSeam_SessionSendAgent_KeyedBodyIsByteIdentical (#2176): the
-// executor's turn body must stay byte-identical to the pre-seam
-// executor construction — the workflow_dedupe pins assert these exact
-// shapes against the handler, and this pin holds the arm side of the
-// contract: messageID first, agentID, then the single text part.
-func TestSeam_SessionSendAgent_KeyedBodyIsByteIdentical(t *testing.T) {
-	var gotBody, gotPath string
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		require.True(t, strings.HasSuffix(r.URL.Path, "/message"), "unexpected path %s", r.URL.Path)
-		gotPath = r.URL.Path
-		raw, _ := io.ReadAll(r.Body)
-		gotBody = string(raw)
-		_, _ = w.Write([]byte(`{"info":{"id":"msg_1","tokens":{"input":1,"output":2,"total":3}},"parts":[{"type":"text","text":"done"}]}`))
-	})
-	turn, err := c.SessionSendAgent(context.Background(), "ses_1", "summarize kv", "build", "msg_wf_wf-1_n1_run-1-5a812c0d")
-	require.NoError(t, err)
-
-	require.Equal(t, "/session/ses_1/message", gotPath)
-	require.JSONEq(t, `{"messageID":"msg_wf_wf-1_n1_run-1-5a812c0d","agentID":"build","parts":[{"type":"text","text":"summarize kv"}]}`, gotBody)
-
-	require.Equal(t, "msg_1", turn.MessageID)
-	require.Equal(t, "done", turn.Text)
-	require.NotNil(t, turn.Tokens, "tokens are parity material — always filled on this arm")
-	require.Equal(t, 1, turn.Tokens.Input)
-	require.Equal(t, 2, turn.Tokens.Output)
-	require.Equal(t, 3, turn.Tokens.Total)
-	require.Len(t, turn.Parts, 1)
-	require.Equal(t, agent.TurnPart{Type: "text", Text: "done"}, turn.Parts[0])
-}
-
-// TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID: the mixed-fleet
-// compat shape — empty identity keys stay keyless (no messageID field).
+// TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID: the keyless
+// shape — an empty identity key stays keyless (no prompt id field).
 func TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID(t *testing.T) {
-	var gotBody string
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		gotBody = string(raw)
-		_, _ = w.Write([]byte(`{"info":{"id":"m1"},"parts":[{"type":"text","text":"ok"}]}`))
-	})
+	f := newRecordingFake()
+	c := newSeamServer(t, f.handler(t))
 	_, err := c.SessionSendAgent(context.Background(), "ses_1", "hi", "", "")
 	require.NoError(t, err)
-	require.JSONEq(t, `{"agentID":"","parts":[{"type":"text","text":"hi"}]}`, gotBody)
+	require.Len(t, f.sent["ses_1"], 1)
+	assert.Equal(t, map[string]any{"text": "hi", "delivery": "steer"}, f.sent["ses_1"][0])
 }
 
 // TestSeam_SessionSendAgent_SessionGoneIsTyped: the 404 verdict is the
@@ -281,7 +193,7 @@ func TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID(t *testing.T) {
 func TestSeam_SessionSendAgent_SessionGoneIsTyped(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"name":"NotFoundError"}`))
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError"}`))
 	})
 	_, err := c.SessionSendAgent(context.Background(), "ses_gone", "hi", "", "")
 	require.Error(t, err)
@@ -305,21 +217,22 @@ func TestSeam_SessionSendAgent_StatusVerdictIsTyped(t *testing.T) {
 }
 
 // TestSeam_SessionSendAgent_WireDriftIsTyped (leg-10, #1312 — the
-// relocated TestWorkflowParse_WireDriftCorruption pin): the parse now
-// lives in this arm, and a corrupted 200 must fail AT THE PARSE with
-// the typed ErrTurnUnparseable verdict — a lenient decode would emit
-// phantom output. The trailing_garbage bodies are type-satisfying (a
-// real answer followed by drift bytes). The created-session ID drift
-// class rides TestSeam_SessionCreate_IDDriftLoud.
+// relocated TestWorkflowParse_WireDriftCorruption pin): a corrupted
+// prompt 200 must fail AT THE PARSE with the typed ErrTurnUnparseable
+// verdict — a lenient decode would emit phantom output. The
+// trailing_garbage body is type-satisfying (a real inbox item followed
+// by drift bytes). The created-session ID drift class rides
+// TestSeam_SessionCreate_IDDriftLoud.
 func TestSeam_SessionSendAgent_WireDriftIsTyped(t *testing.T) {
 	for _, mode := range []struct {
 		name string
 		body string
 	}{
-		{"invalid_json", `{"info":{"id":"msg_1","role":"assist`},
-		{"trailing_garbage", `{"info":{"id":"msg_1"},"parts":[{"type":"text","text":"the answer"}]}garbage`},
+		{"invalid_json", `{"data":{"id":"msg_1","sessionID":"ses`},
+		{"trailing_garbage", `{"data":{"id":"msg_1","sessionID":"ses_1"}}garbage`},
 		{"empty_body", ``},
 		{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
+		{"no_inbox_id", `{"data":{"sessionID":"ses_1"}}`},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			c := newSeamServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -332,11 +245,12 @@ func TestSeam_SessionSendAgent_WireDriftIsTyped(t *testing.T) {
 	}
 }
 
-// TestSeam_AgentNames: the A8 registry probe — names parsed, empty
-// names dropped, non-200 a typed status verdict.
+// TestSeam_AgentNames: the A8 registry probe — the 2.x agent ids
+// parsed (GET /api/agent), non-200 a probe failure.
 func TestSeam_AgentNames(t *testing.T) {
-	c := newSeamServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"name":"build"},{"name":"reviewer-coding"},{"name":""}]`))
+	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/agent", r.URL.Path)
+		_, _ = w.Write([]byte(`{"location":{"directory":"/d"},"data":[{"id":"build","name":"Build"},{"id":"reviewer-coding","name":"Reviewer"}]}`))
 	})
 	names, err := c.AgentNames(context.Background())
 	require.NoError(t, err)
@@ -347,7 +261,7 @@ func TestSeam_AgentNames(t *testing.T) {
 	})
 	_, err = c2.AgentNames(context.Background())
 	require.Error(t, err)
-	require.ErrorIs(t, err, agent.ErrHTTPStatus)
+	require.Contains(t, err.Error(), "500")
 }
 
 func TestSeam_SessionSend_BareModelRejectedPreCall(t *testing.T) {
@@ -392,13 +306,6 @@ func TestSeam_SessionSend_BusyBlocks(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-func TestSeam_SessionSummarize_ExactWire(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	require.NoError(t, c.SessionSummarize(context.Background(), "ses_1", "prov", "m"))
-	assert.Equal(t, map[string]string{"providerID": "prov", "modelID": "m"}, f.summaries["ses_1"])
-}
-
 func TestSeam_SessionSummarize_V2AbsenceClass(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -409,56 +316,36 @@ func TestSeam_SessionSummarize_V2AbsenceClass(t *testing.T) {
 	assert.Contains(t, err.Error(), "503")
 }
 
-func TestSeam_SessionList(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	list, err := c.SessionList(context.Background())
-	require.NoError(t, err)
-	require.Len(t, list, 1)
-	assert.Equal(t, "ses_1", list[0].ID)
-}
-
-func TestSeam_SessionMessagesRaw_CursorHeader(t *testing.T) {
+func TestSeam_SessionMessagesRaw_CursorFromBody(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "2", r.URL.Query().Get("limit"))
-		w.Header().Set("X-Next-Cursor", "cur_1")
-		_, _ = w.Write([]byte(`[{"info":{"id":"m1"}}]`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}],"cursor":{"next":"cur_1"}}`))
 	})
 	body, next, err := c.SessionMessagesRaw(context.Background(), "ses_1", 2, "")
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "m1")
-	assert.Equal(t, "cur_1", next)
-}
-
-func TestSeam_SessionMessagesRaw_CursorForwarded(t *testing.T) {
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "cur_1", r.URL.Query().Get("before"), "cursor must ride the `before` param (SDK contract)")
-		_, _ = w.Write([]byte(`[]`))
-	})
-	_, _, err := c.SessionMessagesRaw(context.Background(), "ses_1", 2, "cur_1")
-	require.NoError(t, err)
+	assert.Equal(t, "cur_1", next, "the 2.x continuation cursor rides the body envelope")
 }
 
 func TestSeam_SessionMessageCount_BoundedWalk(t *testing.T) {
 	pages := 0
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		pages++
-		w.Header().Set("X-Next-Cursor", fmt.Sprintf("cur_%d", pages))
-		// Two full pages then a short one.
+		// Two full pages then a short one that exhausts the cursor.
 		if pages >= 3 {
-			w.Header().Del("X-Next-Cursor")
-			_, _ = w.Write([]byte(`[{"info":{"id":"x"}}]`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"x"}],"cursor":{"next":null}}`))
 			return
 		}
-		arr := make([]string, 500)
+		require.Equal(t, "100", r.URL.Query().Get("limit"))
+		arr := make([]string, 100)
 		for i := range arr {
-			arr[i] = `{"info":{"id":"x"}}`
+			arr[i] = `{"id":"x"}`
 		}
-		_, _ = w.Write([]byte("[" + strings.Join(arr, ",") + "]"))
+		_, _ = fmt.Fprintf(w, `{"data":[%s],"cursor":{"next":"cur_%d"}}`, strings.Join(arr, ","), pages)
 	})
 	n, err := c.SessionMessageCount(context.Background(), "ses_1")
 	require.NoError(t, err)
-	assert.Equal(t, 1001, n)
+	assert.Equal(t, 201, n)
 	assert.Equal(t, 3, pages)
 }
 
@@ -472,12 +359,13 @@ func TestSeam_SessionContextCount(t *testing.T) {
 
 func TestSeam_SessionPromptTokens_Epic36Formula(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		// Last assistant message carries input+cache.read+cache.write.
-		_, _ = w.Write([]byte(`[
-			{"info":{"role":"assistant","tokens":{"input":100,"cache":{"read":1000,"write":50}}}},
-			{"info":{"role":"user"}},
-			{"info":{"role":"assistant","tokens":{"input":84,"cache":{"read":46208,"write":0}}}}
-		]`))
+		// Newest-first: the most recent assistant message carries
+		// input+cache.read+cache.write.
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"a2","type":"assistant","tokens":{"input":84,"output":1,"cache":{"read":46208,"write":0}}},
+			{"id":"u1","type":"user","text":"q"},
+			{"id":"a1","type":"assistant","tokens":{"input":100,"output":1,"cache":{"read":1000,"write":50}}}
+		],"cursor":{"next":null}}`))
 	})
 	got := c.SessionPromptTokens(context.Background(), "ses_1")
 	assert.Equal(t, int64(84+46208+0), got, "most recent assistant input+cache.read+cache.write")
@@ -488,23 +376,6 @@ func TestSeam_SessionPromptTokens_NoAssistant(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"info":{"role":"user"}}]`))
 	})
 	assert.Equal(t, int64(0), c.SessionPromptTokens(context.Background(), "ses_1"))
-}
-
-func TestSeam_ModelInfo(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	info, err := c.ModelInfo(context.Background(), "p1", "m1")
-	require.NoError(t, err)
-	assert.Equal(t, int64(1000), info.ContextLimit)
-	assert.True(t, info.ImageInput)
-}
-
-func TestSeam_ModelInfo_NotFound(t *testing.T) {
-	f := newRecordingFake()
-	c := newSeamServer(t, f.handler(t))
-	_, err := c.ModelInfo(context.Background(), "p1", "absent")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "catalog")
 }
 
 // Session IDs are interpolated into URL paths — hostile IDs must be
@@ -538,11 +409,11 @@ func TestSeam_SessionIDValidation(t *testing.T) {
 // last COMPLETED step.
 func TestSeam_SessionPromptTokens_SkipsInFlightZeroStamp(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[
-			{"info":{"role":"assistant","tokens":{"input":455,"cache":{"read":559168,"write":0}}}},
-			{"info":{"role":"user"}},
-			{"info":{"role":"assistant","tokens":{"input":0,"cache":{"read":0,"write":0}}}}
-		]`))
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"a2","type":"assistant","tokens":{"input":0,"output":0,"cache":{"read":0,"write":0}}},
+			{"id":"u1","type":"user","text":"q"},
+			{"id":"a1","type":"assistant","tokens":{"input":455,"output":1,"cache":{"read":559168,"write":0}}}
+		],"cursor":{"next":null}}`))
 	})
 	got := c.SessionPromptTokens(context.Background(), "ses_1")
 	assert.Equal(t, int64(455+559168), got, "must report the last COMPLETED step, skipping the zeroed in-flight stamp")
@@ -660,25 +531,25 @@ func TestSeam_WireDriftCorruption(t *testing.T) {
 // — the empty-ID guard is the seam's only shape-rename tripwire.
 func TestSeam_SessionCreate_IDDriftLoud(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"sessionID":"ses_x"}`))
+		_, _ = w.Write([]byte(`{"data":{"title":"t"}}`))
 	})
 	_, err := c.SessionCreate(context.Background(), "t")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no id")
+	assert.Contains(t, err.Error(), "lacks id")
 }
+
 func TestSeam_Abort_ExactWire(t *testing.T) {
 	var method, path, body string
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		method, path = r.Method, r.URL.Path
-		buf := make([]byte, r.ContentLength)
-		_, _ = r.Body.Read(buf)
-		body = string(buf)
-		w.WriteHeader(http.StatusOK)
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		_, _ = w.Write([]byte(`{"interrupted":true}`))
 	})
 	require.NoError(t, c.Abort(context.Background(), "ses_1"))
 	assert.Equal(t, http.MethodPost, method)
-	assert.Equal(t, "/session/ses_1/abort", path)
-	assert.Equal(t, "{}", body, "V1 abort takes an empty JSON body")
+	assert.Equal(t, "/api/session/ses_1/interrupt", path)
+	assert.Equal(t, "{}", body, "the interrupt takes an empty JSON body")
 }
 
 func TestSeam_Abort_Non2xx(t *testing.T) {
@@ -699,27 +570,29 @@ func TestSeam_Abort_InvalidID(t *testing.T) {
 
 // --- SessionExists (issue #1465 origin validation) -------------------------
 
-// The by-ID existence probe: GET /session/{id} — 2xx exists, 404 not
-// (live-proven on pinned 1.18.15: GET /session/{unknown} → 404
-// {"name":"NotFoundError"}), anything else an error. By-ID beats
-// session-list membership for origin validation: the #1452 bug class
-// has live sessions readable by ID while never appearing in the LIST.
+// The by-ID existence probe: GET /api/session/{id} — 2xx exists, the
+// typed 404 (SessionNotFoundError) not, anything else an error. By-ID
+// beats session-list membership for origin validation: the #1452 bug
+// class has live sessions readable by ID while never appearing in the
+// LIST.
 func TestSeam_SessionExists(t *testing.T) {
 	tests := []struct {
 		name      string
 		status    int
+		body      string
 		want      bool
 		wantError bool
 	}{
-		{"known session is 200", http.StatusOK, true, false},
-		{"unknown session is 404", http.StatusNotFound, false, false},
-		{"server error is indeterminate", http.StatusInternalServerError, false, true},
-		{"bad gateway is indeterminate", http.StatusBadGateway, false, true},
+		{"known session is 200", http.StatusOK, `{"data":{"id":"ses_1","title":"t","time":{"created":1,"updated":1}}}`, true, false},
+		{"unknown session is the typed 404", http.StatusNotFound, `{"_tag":"SessionNotFoundError","message":"Session not found"}`, false, false},
+		{"server error is indeterminate", http.StatusInternalServerError, `{}`, false, true},
+		{"bad gateway is indeterminate", http.StatusBadGateway, `{}`, false, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
 			})
 			got, err := c.SessionExists(context.Background(), "ses_1")
 			if tc.wantError {
@@ -736,13 +609,13 @@ func TestSeam_SessionExists_ExactWire(t *testing.T) {
 	var method, path string
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		method, path = r.Method, r.URL.Path
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":{"id":"ses_1","title":"t","time":{"created":1,"updated":1}}}`))
 	})
 	got, err := c.SessionExists(context.Background(), "ses_1")
 	require.NoError(t, err)
 	assert.True(t, got)
 	assert.Equal(t, http.MethodGet, method)
-	assert.Equal(t, "/session/ses_1", path)
+	assert.Equal(t, "/api/session/ses_1", path)
 }
 
 func TestSeam_SessionExists_InvalidID(t *testing.T) {

@@ -30,8 +30,7 @@ import (
 )
 
 // deliveredSentinelText waits for the detached delivery to land on the
-// target and returns the first text part (the sentinel-stamped
-// payload).
+// target and returns the prompt text (the sentinel-stamped payload).
 func deliveredSentinelText(t *testing.T, f *fakeAgent, target string) string {
 	t.Helper()
 	var delivered string
@@ -40,11 +39,7 @@ func deliveredSentinelText(t *testing.T, f *fakeAgent, target string) string {
 		if len(bodies) == 0 {
 			return false
 		}
-		parts, ok := bodies[0]["parts"].([]any)
-		if !ok || len(parts) == 0 {
-			return false
-		}
-		text, ok := parts[0].(map[string]any)["text"].(string)
+		text, ok := bodies[0]["text"].(string)
 		if !ok {
 			return false
 		}

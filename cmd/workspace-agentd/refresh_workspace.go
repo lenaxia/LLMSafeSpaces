@@ -348,15 +348,7 @@ func newestUserMessageID(ctx context.Context, harnessPassword, sessionID string)
 // walk serves; the 5s transport posture matches main's construction —
 // the capture's own ctx is the tighter bound).
 func newHarnessEvidenceClient(password string) *OpenCodeClient {
-	// The PROCESS-WIDE generation latch (#2238's discipline — the same
-	// pin newCredentialStager rides): the capture must take the same
-	// arm the pod's other harness-facing constructions take, never a
-	// per-call probe. The boot window's zero value (V1) is the
-	// mixed-fleet posture; the reader's own ocAskGeneration probe
-	// re-resolves when the latch has not landed yet (the capture is
-	// not on a hot path).
-	return (&OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}).
-		withServerGeneration(agentdServerGeneration.Load())
+	return &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 }
 
 // buildRefreshReceipt composes and marshals the receipt. Marshal of a

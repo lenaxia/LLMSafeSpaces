@@ -71,7 +71,11 @@ var sessionStatusTable = map[string]sessionStatusClass{
 	"retry":      {liveTurn: true},
 	"error":      {liveTurn: true},
 	"compacting": {liveTurn: true},
-	"idle":       {liveTurn: false},
+	// The 2.x active map's presence word (GET /api/session/active
+	// entries are {type: "running"}; the seam's GetSessionStatuses
+	// renders it verbatim): presence is a live turn.
+	"running": {liveTurn: true},
+	"idle":    {liveTurn: false},
 }
 
 // sessionStatusSaysBusy classifies one raw /session/status value with

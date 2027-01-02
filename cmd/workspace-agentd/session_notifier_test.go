@@ -720,40 +720,38 @@ func TestHarnessSessionFacts(t *testing.T) {
 }
 
 // TestPullHarnessSessionListCarriesParentID: the FactsPull adapter's
-// whole reason to exist — GET /session is the ONLY surface carrying
-// ParentID (investigation C1: the authority projection does not), and
-// the exclusion signal must survive the wire→contract translation.
+// whole reason to exist — the harness list (GET /api/session) is the
+// ONLY surface carrying ParentID (investigation C1: the authority
+// projection does not), and the exclusion signal must survive the
+// wire→contract translation.
 func TestPullHarnessSessionListCarriesParentID(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodGet, r.Method)
-		require.Equal(t, "/session", r.URL.Path)
+		require.Equal(t, "/api/session", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[
+		_, _ = w.Write([]byte(`{"data":[
 			{"id": "ses_top", "title": "manager"},
-			{"id": "ses_child", "parentID": "ses_top", "isSubtask": true},
-			{"id": "ses_old", "archived": true}
-		]`))
+			{"id": "ses_child", "parentID": "ses_top"}
+		],"cursor":{"previous":null,"next":null}}`))
 	}))
 	t.Cleanup(srv.Close)
 
 	t.Setenv("WORKSPACE_ID", "ws_test")
 	got, err := pullHarnessSessionList(context.Background(), opencode.NewLoopbackClient(srv.URL, "pw"))
 	require.NoError(t, err)
-	require.Len(t, got, 3)
+	require.Len(t, got, 2)
 
 	byID := map[string]session.Session{}
 	for _, s := range got {
 		byID[s.ID] = s
 	}
-	assert.Equal(t, "ses_top", byID["ses_child"].ParentID, "the parent fact rides the wire list path (translate.go)")
+	assert.Equal(t, "ses_top", byID["ses_child"].ParentID, "the parent fact rides the wire list path (adapter_v2.go)")
 	assert.Empty(t, byID["ses_top"].ParentID)
-	assert.True(t, byID["ses_old"].Archived)
 
 	facts := newHarnessSessionFacts()
 	facts.Load(got)
 	assert.True(t, facts.IsSubtask("ses_child"))
 	assert.False(t, facts.IsSubtask("ses_top"))
-	assert.True(t, facts.IsGone("ses_old"))
 }
 
 func TestRefreshFactsPrunesDeadRows(t *testing.T) {

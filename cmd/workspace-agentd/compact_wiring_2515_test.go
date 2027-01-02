@@ -32,10 +32,11 @@ import (
 )
 
 func TestPin_2515_RealWiring_CompactFailureFrameLandsOnAuthorityStream(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("wiring-fail")
+	f := newFakeAgent245()
+	s1 := "ses_wiring_fail"
+	f.addSession(s1)
 	f.busySet[s1] = true
-	withAgentServer(t, f.handler(t))
+	withAuthorityHarness245(t, f)
 
 	// The REAL production wiring: newStateAuthority assigns
 	// compactNoticePublisher = a.PublishNotice as its last act — no

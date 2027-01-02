@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -771,8 +772,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 			failAgentNode(http.StatusOK, "script_timeout", "agent call timed out")
 			return
 		}
-		var se *agent.HTTPStatusError
-		if errors.As(err, &se) {
+		if status, ok := harnessStatusOf(err); ok {
 			// "opencode returned %d" is the FROZEN engine-contract
 			// lexicon (retryableAgentdFailure greps exactly these
 			// phrases for the 500/502/503 provider-blip retry class;
@@ -781,7 +781,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 			// contract token, not a live claim about the running
 			// binary. The seam's typed status verdict carries the
 			// number.
-			failAgentNode(http.StatusOK, "script_failed", fmt.Sprintf("opencode returned %d", se.Status))
+			failAgentNode(http.StatusOK, "script_failed", fmt.Sprintf("opencode returned %d", status))
 			return
 		}
 		if errors.Is(err, agent.ErrTurnUnparseable) {
@@ -1011,10 +1011,9 @@ func applyAgentNodeModel(ctx context.Context, password, sessionID, model string)
 	if err == nil {
 		return "", ""
 	}
-	var se *agent.HTTPStatusError
-	if errors.As(err, &se) {
+	if status, ok := harnessStatusOf(err); ok {
 		return agentd.ErrorCodeModelApplyFailed,
-			fmt.Sprintf("harness refused the model apply (status %d): %s", se.Status, se.Error())
+			fmt.Sprintf("harness refused the model apply (status %d): %s", status, err.Error())
 	}
 	return agentd.ErrorCodeModelApplyFailed, err.Error()
 }
@@ -1208,12 +1207,39 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 // <story title>", tsk-spurious-wagon-types); "" creates untitled — the
 // seam omits the key so the harness auto-titles after the first
 // exchange.
+// harnessV2StatusRe matches the 2.x seam arms' status verdict text
+// ("<op> returned <status>: <body>" — classifyV2Error and the prompt
+// arm): those verdicts carry no exported typed status, so the status
+// is read from the verdict's own fixed phrasing.
+var harnessV2StatusRe = regexp.MustCompile(` returned ([1-5][0-9]{2})(?::|$)`)
+
+// harnessStatusOf extracts the harness HTTP status from a seam error:
+// the typed agent.HTTPStatusError first, else the 2.x arms' status
+// verdict text. ok is false for transport failures and untyped errors.
+func harnessStatusOf(err error) (int, bool) {
+	var se *agent.HTTPStatusError
+	if errors.As(err, &se) {
+		return se.Status, true
+	}
+	if err == nil {
+		return 0, false
+	}
+	m := harnessV2StatusRe.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 0, false
+	}
+	status, convErr := strconv.Atoi(m[1])
+	if convErr != nil {
+		return 0, false
+	}
+	return status, true
+}
+
 func createOpencodeSession(ctx context.Context, password, title string) (sessionID, failCode, failDetail string) {
 	id, err := seamClientWithPassword(password).SessionCreate(ctx, title)
 	if err != nil {
-		var se *agent.HTTPStatusError
-		if errors.As(err, &se) {
-			return "", "session_create_failed", fmt.Sprintf("opencode returned %d", se.Status)
+		if status, ok := harnessStatusOf(err); ok {
+			return "", "session_create_failed", fmt.Sprintf("opencode returned %d", status)
 		}
 		return "", "session_create_failed", fmt.Sprintf("opencode session create: %v", err)
 	}

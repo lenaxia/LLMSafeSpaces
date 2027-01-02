@@ -270,43 +270,6 @@ func TestSessionMetadata_ListingRendersFlaggedRawID(t *testing.T) {
 	require.False(t, flag, "the phrase ships unflagged (the green shape)")
 }
 
-// TestOpencodeActor_CreateSession_V1RegistersAtMint pins the V1
-// GENERATION arm's mint-time registration (review r0 finding
-// wiring1526): the bare actor construction (nil gen — the pre-port V1
-// arm) rides POST /session, and the created session still reaches the
-// control plane (the register POST carries the created harness id) with
-// the replica resolving the phrase — a dropped or miswired V1-arm call
-// regresses V1-generation pods' user-created sessions to exactly the
-// raw-id + id_deprecated defect this seam closes, and this pin reddens
-// for it.
-func TestOpencodeActor_CreateSession_V1RegistersAtMint(t *testing.T) {
-	stub := withStubHarness(t, nil)
-	stub.bodyByPrefix = map[string]string{"/session": `{"id":"ses_v1_created"}`}
-	srv, registered := registerCapturePlatform(t)
-	setupPodSessionEnv(t, srv)
-	t.Setenv("WORKSPACE_ID", "ws-mint-v1")
-	store := withShortIDStore(t)
-
-	// The bare construction is the V1 arm (the pre-port posture — the
-	// same shape TestOpencodeActor_CreateSession_TranslatesFixture pins).
-	actor := opencodeActor{password: mcpTestPassword, agentKey: "agentID"}
-	res, err := actor.Act(context.Background(), "", &abiv1.ActionRequest{
-		Action: &abiv1.ActionRequest_CreateSession{CreateSession: &abiv1.CreateSessionAction{Title: "user chat v1"}},
-	})
-	require.NoError(t, err, "the V1 POST /session create (the rollback state's wire)")
-	sid := res.GetCreateSession().GetSession().GetId()
-	require.Equal(t, "ses_v1_created", sid)
-
-	require.Eventually(t, func() bool {
-		return len(registeredSessions(registered)) > 0
-	}, 5*time.Second, 10*time.Millisecond,
-		"the V1 arm must register the fresh session with the control plane (both generations)")
-	require.Equal(t, []string{"ses_v1_created"}, registeredSessions(registered),
-		"the register POST carries the created harness session id")
-	require.Equal(t, "coral-mint-tides", store.shortIDFor("ses_v1_created"),
-		"the replica learned the minted phrase from the V1 arm's register round trip")
-}
-
 // TestCreateOpencodeSession_SuccessRegistersAtMint pins the engine
 // dispatch leg's mint-time registration (review r0 finding workflow1223):
 // createOpencodeSession — the dispatch seam the engine's routine/board
@@ -317,7 +280,7 @@ func TestOpencodeActor_CreateSession_V1RegistersAtMint(t *testing.T) {
 // unindexed class.
 func TestCreateOpencodeSession_SuccessRegistersAtMint(t *testing.T) {
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"ses_created_1"}`))
+		_, _ = w.Write([]byte(`{"data":{"id":"ses_created_1","title":"","time":{"created":1}}}`))
 	}))
 	defer stub.Close()
 	withStubAgentAddr(t, stub.URL)

@@ -34,28 +34,45 @@ func withAgentServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	return srv
 }
 
-// fakeAgent is the stateful L1 fake: an in-memory opencode sufficient
-// for every tool path — sessions, renames, sends (with part recording),
-// statuses (busy set), summarize, context, catalog, message pages.
+// fakeAgent is the stateful L1 fake: an in-memory opencode 2.x harness
+// sufficient for every tool path — sessions (the {data} envelopes),
+// renames, prompts (with body recording), the presence-only busy map,
+// compaction, context, the model catalog, message pages. Routes (the
+// 2.x HttpApi): POST/GET /api/session, GET/PATCH/DELETE
+// /api/session/{id}, GET /api/session/active, POST
+// /api/session/{id}/{prompt,model,compact,interrupt}, GET
+// /api/session/{id}/{message,context}, GET /api/model, GET /api/event
+// (headers + silence), GET /api/info. An unexpected route fails the test.
+//
+// Delivery semantics: a prompt to an idle session is delivered at once
+// (sentBodies) and its turn completes; a prompt to a BUSY session is
+// queued in the inbox (msgArrived only) and delivered at the turn
+// boundary — when the test clears the busy flag or the turn is
+// interrupted. msgDone counts prompts whose outcome the caller has
+// observed (the terminal transcript page served, or a refusal) — the
+// join point for detached delivery goroutines.
 type fakeAgent struct {
 	mu sync.Mutex
 
 	nextID       int
+	seq          int
 	titles       map[string]string // id -> title
 	renamed      map[string]string
 	deleted      []string
 	aborted      []string
-	msgArrived   map[string][]map[string]any
-	msgDone      map[string]int // POST completions (deliveries AND refusals) — joins detached goroutines
-	abortDropped map[string]bool
-	sentBodies   map[string][]map[string]any // id -> decoded message bodies
+	msgArrived   map[string][]map[string]any // every accepted prompt body (queued or delivered)
+	msgDone      map[string]int              // prompt outcomes the caller observed — joins detached goroutines
+	sentBodies   map[string][]map[string]any // id -> DELIVERED 2.x prompt bodies ({text, delivery, files?, id?})
 	summaries    map[string]map[string]string
 	busySet      map[string]bool
-	models       map[string]string // session -> "prov/model"
-	slugs        map[string]string // session -> adjective-noun slug (design 0066 alias material)
+	models       map[string]string // session -> "prov/model" (the session model route's landing place)
 	parents      map[string]string // session -> parent session id (subtask lineage, the wire list's parentID)
-
-	catalogImage map[string]bool // "prov/model" -> image input
+	modelPosts   map[string][]string
+	transcript   map[string][]map[string]any // id -> 2.x messages, NEWEST first
+	pending      []fakePrompt                // queued (busy-target) prompts awaiting the boundary
+	doneAnchors  map[string]bool             // anchors whose terminal page was served
+	turnAnchors  map[string]string           // assistant msg id -> user anchor (for msgDone accounting)
+	catalogImage map[string]bool             // "prov/model" -> image input
 
 	failCreate    bool
 	failSend      bool
@@ -64,9 +81,15 @@ type fakeAgent struct {
 	sendNoParts   bool // return a response with no parts at all
 	summarizeLat  time.Duration
 
-	// configProvidersJSON overrides the served /config/providers body
-	// (the vision-gate per-call resolution pin flips it mid-test).
-	configProvidersJSON string
+	// modelCatalogJSON overrides the served GET /api/model body (the
+	// vision-gate per-call resolution pin flips it mid-test).
+	modelCatalogJSON string
+}
+
+type fakePrompt struct {
+	sessionID string
+	anchor    string
+	body      map[string]any
 }
 
 func newFakeAgent() *fakeAgent {
@@ -79,10 +102,12 @@ func newFakeAgent() *fakeAgent {
 		busySet:      map[string]bool{},
 		msgArrived:   map[string][]map[string]any{},
 		msgDone:      map[string]int{},
-		abortDropped: map[string]bool{},
 		models:       map[string]string{},
-		slugs:        map[string]string{},
 		parents:      map[string]string{},
+		modelPosts:   map[string][]string{},
+		transcript:   map[string][]map[string]any{},
+		doneAnchors:  map[string]bool{},
+		turnAnchors:  map[string]string{},
 		catalogImage: map[string]bool{"p/vision": true, "p/text": false},
 	}
 }
@@ -92,6 +117,13 @@ func (f *fakeAgent) newSession(title string) string {
 	id := fmt.Sprintf("ses_%d", f.nextID)
 	f.titles[id] = title
 	f.models[id] = "p/text"
+	// A prior completed step: the context-occupancy read's witness
+	// (input + cache read = 1000).
+	f.transcript[id] = []map[string]any{{
+		"id": "msg_seed_" + id, "type": "assistant", "finish": "stop",
+		"time":   map[string]int64{"created": 1, "completed": 2},
+		"tokens": map[string]any{"input": 84, "output": 1, "reasoning": 0, "cache": map[string]int64{"read": 916, "write": 0}},
+	}}
 	return id
 }
 
@@ -104,6 +136,81 @@ func (f *fakeAgent) newSubtaskSession(parent, title string) string {
 	return id
 }
 
+func (f *fakeAgent) sessionRow(id string) map[string]any {
+	row := map[string]any{
+		"id": id, "title": f.titles[id],
+		"time":   map[string]int64{"created": 1789274402332, "updated": 1789274854576},
+		"tokens": map[string]int64{"input": 100, "output": 50},
+	}
+	if prov, model, ok := strings.Cut(f.models[id], "/"); ok {
+		row["model"] = map[string]string{"id": model, "providerID": prov}
+	}
+	if parent := f.parents[id]; parent != "" {
+		row["parentID"] = parent
+	}
+	return row
+}
+
+// deliverLocked runs one prompt's turn: the body is recorded delivered
+// and the terminal assistant message lands above its user anchor.
+func (f *fakeAgent) deliverLocked(p fakePrompt) {
+	f.sentBodies[p.sessionID] = append(f.sentBodies[p.sessionID], p.body)
+	f.seq++
+	content := []map[string]any{{"type": "text", "text": "answer"}}
+	switch {
+	case f.sendNoParts:
+		content = []map[string]any{}
+	case f.sendReasoning:
+		// The classifier shape: reasoning parts carry text, no text
+		// part ever arrives (#1598 ask 4).
+		content = []map[string]any{
+			{"type": "reasoning", "text": "cls: positive sentiment"},
+			{"type": "tool", "name": "x"},
+		}
+	case f.sendEmpty:
+		content = []map[string]any{{"type": "tool", "name": "x"}}
+	}
+	asst := map[string]any{
+		"id": fmt.Sprintf("msg_a_%d", f.seq), "type": "assistant", "finish": "stop", "agent": "build",
+		"time":    map[string]int64{"created": int64(f.seq*10 + 2), "completed": int64(f.seq*10 + 3)},
+		"content": content,
+		"tokens":  map[string]any{"input": 1, "output": 2, "reasoning": 0, "cache": map[string]int64{"read": 0, "write": 0}},
+	}
+	if prov, model, ok := strings.Cut(f.models[p.sessionID], "/"); ok {
+		asst["model"] = map[string]string{"id": model, "providerID": prov}
+	}
+	f.turnAnchors[asst["id"].(string)] = p.anchor
+	f.transcript[p.sessionID] = append([]map[string]any{asst}, f.transcript[p.sessionID]...)
+}
+
+// promoteLocked delivers every queued prompt whose session is no
+// longer busy (the turn boundary).
+func (f *fakeAgent) promoteLocked() {
+	kept := f.pending[:0]
+	for _, p := range f.pending {
+		if f.busySet[p.sessionID] {
+			kept = append(kept, p)
+			continue
+		}
+		f.deliverLocked(p)
+	}
+	f.pending = kept
+}
+
+func writeNotFoundV2(w http.ResponseWriter, id string) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found: ` + id + `"}`))
+}
+
+// apiSessionPath splits /api/session/{id}[/{action}].
+func apiSessionPath(path string) (id, action string) {
+	rest := strings.TrimPrefix(path, "/api/session/")
+	if i := strings.Index(rest, "/"); i >= 0 {
+		return rest[:i], rest[i+1:]
+	}
+	return rest, ""
+}
+
 func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
@@ -111,197 +218,69 @@ func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		path := r.URL.Path
+		// The event stream holds for the watcher's lifetime — never
+		// under the fake's mutex (it would deadlock every other route).
+		if r.Method == http.MethodGet && path == "/api/event" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		path := r.URL.Path
+		f.promoteLocked()
+		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && path == "/session":
+		case r.Method == http.MethodGet && path == "/api/info":
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.5"})
+		case r.Method == http.MethodPost && path == "/api/session":
 			if f.failCreate {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			title, _ := body["title"].(string)
-			_, hasTitle := body["title"]
+			title, hasTitle := body["title"].(string)
 			if !hasTitle {
 				// title omitted = auto-title (assertable via list)
 				title = "auto"
 			}
 			id := f.newSession(title)
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "title": title})
-		case r.Method == http.MethodPost && strings.HasSuffix(path, "/summarize"):
-			id := sessionIDFromPath(path, "/summarize")
-			if f.summarizeLat > 0 {
-				f.mu.Unlock()
-				time.Sleep(f.summarizeLat)
-				f.mu.Lock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": f.sessionRow(id)})
+		case r.Method == http.MethodGet && path == "/api/session":
+			rows := make([]map[string]any, 0, len(f.titles))
+			for id := range f.titles {
+				rows = append(rows, f.sessionRow(id))
 			}
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			f.summaries[id] = body
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("true"))
-		case (r.Method == http.MethodPost || r.Method == http.MethodPatch) && strings.HasPrefix(path, "/session/"):
-			id, action := splitSessionPath(path)
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			switch action {
-			case "/message":
-				if f.failSend {
-					w.WriteHeader(http.StatusBadGateway)
-					return
-				}
-				// Arrival sentinel: visible to tests BEFORE the busy wait,
-				// so a test can prove the detached POST actually arrived
-				// (and was held) rather than passing vacuously.
-				f.msgArrived[id] = append(f.msgArrived[id], body)
-				// Real wire shape: a BUSY session blocks the POST until
-				// the turn ends, then delivers as the next turn (L2-proven
-				// boundary delivery). ABORT during the wait drops the
-				// queued message (V1 abort is destructive to queued input
-				// — pinned by TestMCPSendMessage_AbortDropsQueued). Wait
-				// exhaustion while still busy refuses rather than
-				// delivering late.
-				dropped := false
-				for i := 0; i < 200 && f.busySet[id]; i++ {
-					f.mu.Unlock()
-					time.Sleep(25 * time.Millisecond)
-					f.mu.Lock()
-					if f.abortDropped[id] {
-						dropped = true
-					}
-				}
-				if dropped || f.busySet[id] {
-					w.WriteHeader(http.StatusConflict)
-					f.msgDone[id]++
-					return
-				}
-				f.sentBodies[id] = append(f.sentBodies[id], body)
-				f.msgDone[id]++
-				if m, ok := body["model"].(map[string]any); ok {
-					if pid, ok := m["providerID"].(string); ok {
-						if mid, ok := m["modelID"].(string); ok {
-							f.models[id] = pid + "/" + mid
-						}
-					}
-				}
-				parts := []map[string]any{{"type": "text", "text": "answer"}}
-				switch {
-				case f.sendNoParts:
-					parts = []map[string]any{}
-				case f.sendReasoning:
-					// The classifier shape: reasoning parts carry text,
-					// no text part ever arrives (#1598 ask 4).
-					parts = []map[string]any{
-						{"type": "step-start"},
-						{"type": "reasoning", "text": "cls: positive sentiment"},
-						{"type": "tool", "name": "x"},
-					}
-				case f.sendEmpty:
-					parts = []map[string]any{{"type": "tool", "name": "x"}}
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"info":  map[string]any{"id": "msg_1", "role": "assistant", "modelID": f.models[id]},
-					"parts": parts,
-				})
-			case "/abort":
-				// NOTE: no locking here — the handler holds f.mu for the
-				// whole request (locked at entry); re-locking deadlocks.
-				f.aborted = append(f.aborted, id)
-				f.busySet[id] = false
-				f.abortDropped[id] = true // queued input is dropped (real V1 semantics)
-				w.WriteHeader(http.StatusOK)
-			default: // rename
-				f.renamed[id], _ = body["title"].(string)
-				w.WriteHeader(http.StatusOK)
-			}
-		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/session/"):
-			id := strings.TrimPrefix(path, "/session/")
-			f.deleted = append(f.deleted, id)
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet && path == "/session":
-			var list []map[string]any
-			for id, title := range f.titles {
-				prov, model := "p", "text"
-				if strings.Contains(f.models[id], "/") {
-					prov, model, _ = strings.Cut(f.models[id], "/")
-				}
-				row := map[string]any{
-					"id": id, "title": title, "agent": "build", "version": "1.18.15",
-					"model": map[string]any{"id": model, "providerID": prov},
-					"time":  map[string]int64{"created": 1789274402332, "updated": 1789274854576},
-					"tokens": map[string]any{
-						"input": 100, "output": 50, "reasoning": 10,
-						"cache": map[string]int64{"read": 400, "write": 0},
-					},
-				}
-				if slug := f.slugs[id]; slug != "" {
-					row["slug"] = slug
-				}
-				if parent := f.parents[id]; parent != "" {
-					row["parentID"] = parent
-				}
-				list = append(list, row)
-			}
-			_ = json.NewEncoder(w).Encode(list)
-		case r.Method == http.MethodGet && path == "/session/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows, "cursor": map[string]any{"previous": nil, "next": nil}})
+		case r.Method == http.MethodGet && path == "/api/session/active":
 			out := map[string]map[string]string{}
 			for id, busy := range f.busySet {
 				if busy {
-					out[id] = map[string]string{"type": "busy"}
+					out[id] = map[string]string{"type": "running"}
 				}
 			}
-			_ = json.NewEncoder(w).Encode(out)
-		case r.Method == http.MethodGet && strings.Contains(path, "/context"):
-			_, _ = w.Write([]byte(`{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}`))
-		case r.Method == http.MethodGet && path == "/provider":
-			// The model catalog (opencode /provider shape): connected
-			// provider "p" offering vision + text. Bare-name
-			// did-you-mean and the catalog pre-check read this.
-			// "nocaps" is listed here but carries NO /config/providers
-			// entry — the vision-unknown join case for list_models.
-			_, _ = w.Write([]byte(`{"connected":["p"],"all":[{"id":"p","models":{
-				"vision":{"id":"vision","name":"Vision Model","limit":{"context":1000,"output":512}},
-				"text":{"id":"text","name":"Text Model","limit":{"context":2000,"output":256}},
-				"declared":{"id":"declared","name":"Declared Vision Model","limit":{"context":3000,"output":128}},
-				"nocaps":{"id":"nocaps","name":"No Caps Model","limit":{"context":4000,"output":64}}
-			}}]}`))
-		case r.Method == http.MethodGet && strings.Contains(path, "/config/providers"):
-			if f.configProvidersJSON != "" {
-				_, _ = w.Write([]byte(f.configProvidersJSON))
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
+		case r.Method == http.MethodGet && path == "/api/model":
+			if f.modelCatalogJSON != "" {
+				_, _ = w.Write([]byte(f.modelCatalogJSON))
 				return
 			}
-			_, _ = w.Write([]byte(`{"providers":[{"id":"p","models":{
-				"vision":{"id":"vision","limit":{"context":1000},"capabilities":{"input":{"image":true}}},
-				"text":{"id":"text","limit":{"context":2000},"capabilities":{"input":{"image":false}}},
-				"declared":{"id":"declared","limit":{"context":3000},"capabilities":{"attachment":true,"input":{"image":false}}}
-			}}]}`))
-		case r.Method == http.MethodGet && strings.Contains(path, "/message"):
-			_, _ = w.Write([]byte(`[{"info":{"role":"assistant","tokens":{"input":84,"cache":{"read":916,"write":0}}}}]`))
-		case r.Method == http.MethodGet && strings.HasPrefix(path, "/session/"):
-			// By-ID get (the SessionExists probe): unknown IDs return
-			// the live-proven 404 NotFoundError shape.
-			id := strings.TrimPrefix(path, "/session/")
-			title, ok := f.titles[id]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"name":"NotFoundError","data":{"message":"Session not found: ` + id + `"}}`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "title": title})
-		case r.Method == http.MethodGet && path == "/api/info":
-			// The authority's construction-time generation probe
-			// (newOCAskGeneration) — an unknown-route 404 latches the V1
-			// arm gracefully (the wiring's not-yet-up posture); never a
-			// test failure (the #2515 wiring pin rides this fake).
-			w.WriteHeader(http.StatusNotFound)
-		case r.Method == http.MethodGet && path == "/global/health":
-			// The authority's health probe — same graceful 404 posture.
-			w.WriteHeader(http.StatusNotFound)
-		case r.Method == http.MethodPost && strings.HasSuffix(path, "/switchAgent"):
-			// The actor surface's probe — graceful 404 (not a failure).
-			w.WriteHeader(http.StatusNotFound)
+			// The model catalog: connected provider "p" offering vision +
+			// text + declared; "nocaps" carries NO capabilities (the
+			// vision-unknown case for list_models).
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"p/vision","modelID":"vision","providerID":"p","name":"Vision Model","enabled":true,"limit":{"context":1000,"output":512},"capabilities":{"input":["text","image"]}},
+				{"id":"p/text","modelID":"text","providerID":"p","name":"Text Model","enabled":true,"limit":{"context":2000,"output":256},"capabilities":{"input":["text"]}},
+				{"id":"p/declared","modelID":"declared","providerID":"p","name":"Declared Vision Model","enabled":true,"limit":{"context":3000,"output":128},"capabilities":{"input":["text","image"]}},
+				{"id":"p/nocaps","modelID":"nocaps","providerID":"p","name":"No Caps Model","enabled":true,"limit":{"context":4000,"output":64}}
+			]}`))
+		case strings.HasPrefix(path, "/api/session/"):
+			id, action := apiSessionPath(path)
+			f.serveSessionRoute(t, w, r, id, action)
 		default:
 			t.Errorf("fakeAgent: unexpected %s %s", r.Method, path)
 			w.WriteHeader(http.StatusNotFound)
@@ -309,36 +288,143 @@ func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 	}
 }
 
-func sessionIDFromPath(path, suffix string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(path, "/session/"), suffix)
-}
-
-func splitSessionPath(path string) (id, action string) {
-	rest := strings.TrimPrefix(path, "/session/")
-	if i := strings.Index(rest, "/"); i >= 0 {
-		return rest[:i], rest[i:]
+// serveSessionRoute serves /api/session/{id}[/{action}] (caller holds f.mu).
+func (f *fakeAgent) serveSessionRoute(t *testing.T, w http.ResponseWriter, r *http.Request, id, action string) {
+	_, known := f.titles[id]
+	switch {
+	case action == "" && r.Method == http.MethodGet:
+		if !known {
+			writeNotFoundV2(w, id)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": f.sessionRow(id)})
+	case action == "" && r.Method == http.MethodPatch:
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.renamed[id], _ = body["title"].(string)
+		w.WriteHeader(http.StatusNoContent)
+	case action == "" && r.Method == http.MethodDelete:
+		f.deleted = append(f.deleted, id)
+		w.WriteHeader(http.StatusNoContent)
+	case action == "prompt" && r.Method == http.MethodPost:
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if f.failSend {
+			f.msgDone[id]++
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		f.msgArrived[id] = append(f.msgArrived[id], body)
+		f.seq++
+		anchor, _ := body["id"].(string)
+		if anchor == "" {
+			anchor = fmt.Sprintf("msg_u_%d", f.seq)
+		}
+		p := fakePrompt{sessionID: id, anchor: anchor, body: body}
+		// The user message lands at once (queued or not); its turn's
+		// terminal assistant message lands above it on delivery.
+		text, _ := body["text"].(string)
+		f.transcript[id] = append([]map[string]any{{
+			"id": anchor, "type": "user", "text": text, "time": map[string]int64{"created": int64(f.seq * 10)},
+		}}, f.transcript[id]...)
+		if f.busySet[id] {
+			f.pending = append(f.pending, p)
+		} else {
+			f.deliverLocked(p)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id": anchor, "sessionID": id, "type": "user", "time": map[string]int64{"created": int64(f.seq)},
+		}})
+	case action == "model" && r.Method == http.MethodPost:
+		var body struct {
+			Model struct {
+				ID         string `json:"id"`
+				ProviderID string `json:"providerID"`
+			} `json:"model"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		f.modelPosts[id] = append(f.modelPosts[id], string(raw))
+		f.models[id] = body.Model.ProviderID + "/" + body.Model.ID
+		w.WriteHeader(http.StatusNoContent)
+	case action == "compact" && r.Method == http.MethodPost:
+		if f.summarizeLat > 0 {
+			f.mu.Unlock()
+			time.Sleep(f.summarizeLat)
+			f.mu.Lock()
+		}
+		// The summarizer is the session's model (2.x: set via the model
+		// route first when one is wanted) — recorded as the pair.
+		prov, model, _ := strings.Cut(f.models[id], "/")
+		f.summaries[id] = map[string]string{"providerID": prov, "modelID": model}
+		f.seq++
+		item := fmt.Sprintf("msg_compact_%d", f.seq)
+		f.transcript[id] = append([]map[string]any{
+			{"id": fmt.Sprintf("msg_idle_%d", f.seq), "type": "idle", "outcome": "succeeded", "time": map[string]int64{"created": int64(f.seq*10 + 1)}},
+			{"id": item, "type": "compaction", "time": map[string]int64{"created": int64(f.seq * 10)}},
+		}, f.transcript[id]...)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id": item, "sessionID": id, "type": "compaction", "time": map[string]int64{"created": int64(f.seq * 10)},
+		}})
+	case action == "interrupt" && r.Method == http.MethodPost:
+		f.aborted = append(f.aborted, id)
+		f.busySet[id] = false
+		f.promoteLocked()
+		_ = json.NewEncoder(w).Encode(map[string]any{"interrupted": true})
+	case action == "message" && r.Method == http.MethodGet:
+		msgs := f.transcript[id]
+		for _, m := range msgs {
+			if anchor, ok := f.turnAnchors[m["id"].(string)]; ok && !f.doneAnchors[anchor] {
+				f.doneAnchors[anchor] = true
+				f.msgDone[id]++
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": msgs, "cursor": map[string]any{"previous": nil, "next": nil}})
+	case action == "context" && r.Method == http.MethodGet:
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}`))
+	default:
+		t.Errorf("fakeAgent: unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	}
-	return rest, ""
 }
 
-// awaitMsgDone blocks until n /message POSTs have COMPLETED (delivered
-// or refused) for the session — the join point for mcpSendMessage's
-// detached goroutine, so no goroutine outlives the test (the package
-// swaps the global log between tests; a live goroutine logging after
-// test end is the cross-test race).
+// awaitMsgDone blocks until n prompts' outcomes have been OBSERVED by the
+// caller (the terminal page served, or a refusal) for the session — the
+// join point for mcpSendMessage's detached goroutine, so no goroutine
+// outlives the test (the package swaps the global log between tests; a
+// live goroutine logging after test end is the cross-test race).
 func (f *fakeAgent) awaitMsgDone(t *testing.T, id string, n int) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.promoteLocked()
 		return f.msgDone[id] >= n
 	}, 7*time.Second, 25*time.Millisecond, "detached delivery goroutine must complete before test end")
 }
 
+// sentFor returns the DELIVERED 2.x prompt bodies for a session.
 func (f *fakeAgent) sentFor(id string) []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.promoteLocked()
 	return append([]map[string]any{}, f.sentBodies[id]...)
+}
+
+// sentText returns the i-th delivered prompt's text.
+func (f *fakeAgent) sentText(t *testing.T, id string, i int) string {
+	t.Helper()
+	bodies := f.sentFor(id)
+	require.Greater(t, len(bodies), i, "prompt %d must have been delivered to %s", i, id)
+	text, _ := bodies[i]["text"].(string)
+	return text
+}
+
+// modelPostsFor returns the session model route's recorded bodies.
+func (f *fakeAgent) modelPostsFor(id string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.modelPosts[id]...)
 }
 
 func (f *fakeAgent) lastSummary(id string) map[string]string {
@@ -513,16 +599,15 @@ func TestMCPCallWithModel_HappyPath_WireContract(t *testing.T) {
 	assert.Equal(t, "call_with_model", f.titles[carrierID])
 	assert.Equal(t, []string{carrierID}, f.deleted)
 
-	// The send: model override in the OBJECT form + text part.
+	// The send: the model rides the session model route FIRST (2.x has
+	// no per-prompt override), then the prompt carries the text.
+	posts := f.modelPostsFor(carrierID)
+	require.Len(t, posts, 1)
+	assert.JSONEq(t, `{"model":{"id":"vision","providerID":"p"}}`, posts[0])
 	bodies := f.sentFor(carrierID)
 	require.Len(t, bodies, 1)
-	model, ok := bodies[0]["model"].(map[string]any)
-	require.True(t, ok, "model override must be the V1 object form")
-	assert.Equal(t, "vision", model["modelID"])
-	assert.Equal(t, "p", model["providerID"])
-	parts := bodies[0]["parts"].([]any)
-	require.Len(t, parts, 1)
-	assert.Equal(t, "describe this", parts[0].(map[string]any)["text"])
+	assert.Equal(t, "describe this", bodies[0]["text"])
+	assert.NotContains(t, bodies[0], "files", "no images → no files")
 
 	var res map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
@@ -545,14 +630,12 @@ func TestMCPCallWithModel_ImagesAsDataURLs(t *testing.T) {
 	for id := range f.titles {
 		carrierID = id
 	}
-	parts := f.sentFor(carrierID)[0]["parts"].([]any)
-	require.Len(t, parts, 2)
-	file := parts[1].(map[string]any)
-	assert.Equal(t, "file", file["type"])
-	assert.Equal(t, "image/png", file["mime"], "extension match must be case-insensitive")
-	assert.Equal(t, "pic.PNG", file["filename"])
+	files, _ := f.sentFor(carrierID)[0]["files"].([]any)
+	require.Len(t, files, 1)
+	file := files[0].(map[string]any)
 	want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
-	assert.Equal(t, want, file["url"])
+	assert.Equal(t, want, file["uri"], "extension match must be case-insensitive (image/png)")
+	assert.Equal(t, "pic.PNG", file["name"])
 }
 
 func TestMCPCallWithModel_VisionIncapableModelRefused(t *testing.T) {
@@ -590,9 +673,8 @@ func TestMCPCallWithModel_DeclaredAttachment_OverridesSynthesizedTextOnly(t *tes
 	for id := range f.titles {
 		carrierID = id
 	}
-	parts := f.sentFor(carrierID)[0]["parts"].([]any)
-	require.Len(t, parts, 2)
-	assert.Equal(t, "file", parts[1].(map[string]any)["type"])
+	files, _ := f.sentFor(carrierID)[0]["files"].([]any)
+	require.Len(t, files, 1)
 }
 
 func TestMCPCallWithModel_BadImageInputs(t *testing.T) {
@@ -718,7 +800,7 @@ func TestMCPCallWithModel_CatalogUnreachable_FailOpen(t *testing.T) {
 	// be read must leave the call's fate to the wire itself.
 	f := newFakeAgent()
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/provider" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/model" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -762,42 +844,14 @@ func TestMCPListModels(t *testing.T) {
 	assert.True(t, *res.Models[3].Vision)
 	require.NotNil(t, res.Models[2].Vision, "p/text capabilities known")
 	assert.False(t, *res.Models[2].Vision)
-	require.NotNil(t, res.Models[0].Vision, "p/declared: attachment:true OR-merged")
+	require.NotNil(t, res.Models[0].Vision, "p/declared: image input declared")
 	assert.True(t, *res.Models[0].Vision)
 	assert.Nil(t, res.Models[1].Vision, "p/nocaps: no capability signal → field ABSENT (unknown, never guessed)")
 }
 
-// TestMCPListModels_CapabilityCatalogUnreachable_FailOpen pins the
-// join's fail direction: /config/providers failing must degrade
-// list_models to name-only output, never error — the name catalog is
-// still a valid answer.
-func TestMCPListModels_CapabilityCatalogUnreachable_FailOpen(t *testing.T) {
-	f := newFakeAgent()
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/config/providers") {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		f.handler(t)(w, r)
-	})
-	out, err := mcpListModels(context.Background(), mcpTestPassword)
-	require.NoError(t, err, "fail-open: capability failure must not break the catalog listing")
-	var res struct {
-		Count  int `json:"count"`
-		Models []struct {
-			Vision *bool `json:"vision"`
-		} `json:"models"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(out), &res))
-	assert.Equal(t, 4, res.Count)
-	for _, m := range res.Models {
-		assert.Nil(t, m.Vision, "no capability source → vision absent everywhere")
-	}
-}
-
 func TestMCPListModels_CatalogError(t *testing.T) {
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/provider" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/model" {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -856,7 +910,7 @@ func TestMCPCallWithModel_NoTextParts_ReasoningExcerpt(t *testing.T) {
 	_, err := mcpCallWithModel(context.Background(), mcpTestPassword, "classify", "p/vision", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no text parts")
-	assert.Contains(t, err.Error(), "response parts: step-start×1, reasoning×1, tool×1")
+	assert.Contains(t, err.Error(), "response parts: reasoning×1, tool×1")
 	assert.Contains(t, err.Error(), `first non-text excerpt: "cls: positive sentiment"`)
 }
 
@@ -908,17 +962,13 @@ func TestMCPCallWithModel_VisionGateResolvesPerCall(t *testing.T) {
 	require.NoError(t, os.WriteFile(png, []byte("x"), 0o600))
 
 	// Catalog v1: p/text is known text-only → refused.
-	f.configProvidersJSON = `{"providers":[{"id":"p","models":{
-		"text":{"id":"text","limit":{"context":2000},"capabilities":{"input":{"image":false}}}
-	}}]}`
+	f.modelCatalogJSON = `{"data":[{"id":"p/text","modelID":"text","providerID":"p","enabled":true,"limit":{"context":2000},"capabilities":{"input":["text"]}}]}`
 	_, err := mcpCallWithModel(context.Background(), mcpTestPassword, "look", "p/text", []string{png})
 	require.Error(t, err, "v1 catalog: known text-only must refuse images")
 
 	// Catalog v2 (served differently on the NEXT call): same model now
 	// vision-capable → the image must ride. No restart, no cache.
-	f.configProvidersJSON = `{"providers":[{"id":"p","models":{
-		"text":{"id":"text","limit":{"context":2000},"capabilities":{"input":{"image":true}}}
-	}}]}`
+	f.modelCatalogJSON = `{"data":[{"id":"p/text","modelID":"text","providerID":"p","enabled":true,"limit":{"context":2000},"capabilities":{"input":["text","image"]}}]}`
 	out, err := mcpCallWithModel(context.Background(), mcpTestPassword, "look", "p/text", []string{png})
 	require.NoError(t, err, "v2 catalog: per-call resolution must see the new capability")
 	assert.Contains(t, out, `"text"`)
@@ -947,7 +997,7 @@ func TestMCPCreateSession_HappyPath(t *testing.T) {
 	f.summarizeLat = 0
 	var sendDone = make(chan struct{})
 	srv := withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt") {
 			f.handler(t)(w, r)
 			select {
 			case <-sendDone:
@@ -979,11 +1029,8 @@ func TestMCPCreateSession_HappyPath(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(id)) == 1
 	}, 5*time.Second, 50*time.Millisecond)
-	bodies := f.sentFor(id)
-	parts := bodies[0]["parts"].([]any)
-	assert.Equal(t, "go build the feature", parts[0].(map[string]any)["text"])
-	_, hasModel := bodies[0]["model"]
-	assert.False(t, hasModel, "no model override — the new session runs its own default")
+	assert.Equal(t, "go build the feature", f.sentText(t, id, 0))
+	assert.Empty(t, f.modelPostsFor(id), "no model override — the new session runs its own default")
 	_ = srv
 }
 
@@ -1057,7 +1104,7 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 
 	assert.Equal(t, "ws-meta", res["workspace_id"])
-	assert.Equal(t, "1.18.15", res["agent_version"])
+	assert.Empty(t, res["agent_version"], "the 2.x session rows carry no harness version")
 	sessions := res["sessions"].([]any)
 	require.Len(t, sessions, 2)
 	byID := map[string]map[string]any{}
@@ -1071,10 +1118,13 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	assert.Equal(t, true, one["busy"])
 	assert.Equal(t, float64(3), one["in_context"])
 	assert.Equal(t, float64(1000), one["context_tokens"], "Epic36 formula from the fake's message page")
-	assert.Equal(t, float64(2000), one["context_limit"], "p/text catalog limit")
-	assert.InDelta(t, 0.5, one["context_fill"], 0.0001, "1000/2000")
-	assert.Equal(t, "p/text", one["model"])
-	assert.Equal(t, float64(160), one["tokens_total"], "input+output+reasoning")
+	// The 2.x list row names no model (the SessionSummary "no cheap
+	// truthful read" contract): model, and with it the catalog limit
+	// and the fill ratio, are absent — never fabricated.
+	assert.Nil(t, one["model"])
+	assert.Nil(t, one["context_limit"])
+	assert.Nil(t, one["context_fill"])
+	assert.Equal(t, float64(150), one["tokens_total"], "input+output (the 2.x row's token accounting)")
 	assert.NotEmpty(t, one["age"])
 	assert.NotEmpty(t, one["created_at"])
 	assert.Equal(t, false, byID[s2]["busy"])
@@ -1220,9 +1270,9 @@ func TestMCPCompact_SummarizeFails(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("one")
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/summarize") {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/compact") {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"message":"Session compact is not available yet"}`))
+			_, _ = w.Write([]byte(`{"_tag":"UnavailableError","message":"Session compact is not available yet"}`))
 			return
 		}
 		f.handler(t)(w, r)
@@ -1549,10 +1599,9 @@ func TestMCPHandler_CallWithModelFullStack(t *testing.T) {
 	for id := range f.titles {
 		carrierID = id
 	}
-	parts := f.sentFor(carrierID)[0]["parts"].([]any)
-	require.Len(t, parts, 2)
-	file := parts[1].(map[string]any)
-	assert.Contains(t, file["url"], "data:image/png;base64,")
+	files, _ := f.sentFor(carrierID)[0]["files"].([]any)
+	require.Len(t, files, 1)
+	assert.Contains(t, files[0].(map[string]any)["uri"], "data:image/png;base64,")
 }
 
 func TestMCPHandler_CompactBusyFullStack(t *testing.T) {
@@ -1652,15 +1701,13 @@ func TestMCPSendMessage_IdleTarget(t *testing.T) {
 		bodies := f.sentFor(s1)
 		return len(bodies) == 1
 	}, 5*time.Second, 50*time.Millisecond, "detached delivery must land")
-	parts := f.sentFor(s1)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, s1, 0)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "),
 		"delivered text must open with the sentinel, got %q", delivered)
 	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
 	assert.Contains(t, delivered, `"mode":"injected"`)
 	assert.True(t, strings.HasSuffix(delivered, "\nplease continue"), "payload follows the sentinel line")
-	_, hasModel := f.sentFor(s1)[0]["model"]
-	assert.False(t, hasModel, "no model override — the target runs its own default")
+	assert.Empty(t, f.modelPostsFor(s1), "no model override — the target runs its own default")
 }
 
 func TestMCPSendMessage_BusyTargetQueues(t *testing.T) {
@@ -1696,8 +1743,7 @@ func TestMCPSendMessage_BusyTargetQueues(t *testing.T) {
 		return len(f.sentFor(s1)) == 1
 	}, 7*time.Second, 50*time.Millisecond, "delivery lands once the turn ends (boundary)")
 	f.awaitMsgDone(t, s1, 1)
-	parts := f.sentFor(s1)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, s1, 0)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
 	assert.True(t, strings.HasSuffix(delivered, "\nnext: run the tests"))
 }
@@ -1785,8 +1831,8 @@ func TestMCPSendMessage_OriginProbeIndeterminateRefusesDelivery(t *testing.T) {
 	inner := f.handler(t)
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
 		// Fail ONLY the bare by-ID GET; everything else serves normally.
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/") &&
-			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/session/"), "/") {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") &&
+			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/") {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -1820,8 +1866,7 @@ func TestMCPSendMessage_SelfSend(t *testing.T) {
 	f.mu.Unlock()
 	require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 }, 7*time.Second, 50*time.Millisecond)
 	f.awaitMsgDone(t, s1, 1)
-	parts := f.sentFor(s1)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, s1, 0)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
 	assert.Contains(t, delivered, `"fromSession":"`+s1+`"`)
 }
@@ -1841,8 +1886,7 @@ func TestMCPSendMessage_ResendNeverDoubleSentinels(t *testing.T) {
 	require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 }, 5*time.Second, 50*time.Millisecond)
 	f.awaitMsgDone(t, s1, 1)
 
-	parts := f.sentFor(s1)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, s1, 0)
 	assert.Equal(t, 1, strings.Count(delivered, "<!-- lsp:agent-message-v1 "),
 		"exactly one sentinel line, never stacked")
 	assert.Contains(t, delivered, `"fromSession":"`+caller+`"`)
@@ -2761,8 +2805,7 @@ func TestMCPHandler_SendMessageFullStack(t *testing.T) {
 		return len(f.sentFor(s1)) == 1
 	}, 7*time.Second, 50*time.Millisecond)
 	f.awaitMsgDone(t, s1, 1)
-	parts := f.sentFor(s1)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, s1, 0)
 	assert.True(t, strings.HasPrefix(delivered, "<!-- lsp:agent-message-v1 "))
 	assert.True(t, strings.HasSuffix(delivered, "\npivot to the fallback design"))
 }
@@ -2816,82 +2859,6 @@ func TestMCPHandler_AbortSessionFullStack(t *testing.T) {
 	result := resp.Result.(map[string]any)
 	assert.Nil(t, result["isError"], "%v", result)
 	assert.Equal(t, []string{s1}, f.aborted)
-}
-
-// A session in retry backoff behaves like busy: the POST waits for the
-// retrying turn to settle, so the label says after_current_turn.
-func TestMCPSendMessage_RetryStatusTreatedAsBusy(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("retrying")
-	caller := f.newSession("caller")
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session/status" {
-			fmt.Fprintf(w, `{"%s":{"type":"retry","attempt":2}}`, s1)
-			return
-		}
-		f.handler(t)(w, r)
-	})
-
-	out, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "hold please", caller)
-	require.NoError(t, err)
-	assert.Contains(t, out, "delivering_after_current_turn")
-	require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 }, 7*time.Second, 25*time.Millisecond)
-	f.awaitMsgDone(t, s1, 1)
-}
-
-// The tools' one interaction: a message queued mid-turn is DROPPED when
-// the target is aborted (V1 abort is destructive to queued input — the
-// description tells the agent to re-send). The fake models the drop;
-// the pin keeps the warning honest.
-func TestMCPSendMessage_AbortDropsQueued(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("busy-abort")
-	f.busySet[s1] = true
-	caller := f.newSession("caller")
-	withAgentServer(t, f.handler(t))
-
-	_, err := mcpSendMessage(context.Background(), mcpTestPassword, s1, "will be dropped", caller)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return len(f.msgArrived[s1]) == 1
-	}, 2*time.Second, 25*time.Millisecond, "message must be queued (held)")
-
-	_, err = mcpAbortSession(context.Background(), mcpTestPassword, s1)
-	require.NoError(t, err)
-
-	require.Never(t, func() bool { return len(f.sentFor(s1)) > 0 }, 500*time.Millisecond, 50*time.Millisecond,
-		"the queued message must NOT deliver after abort — it was dropped")
-	f.awaitMsgDone(t, s1, 1) // the refusal completed the handler
-
-	// The detached goroutine captured its logger at spawn (mcp_tools.go),
-	// so it can no longer race the global log swap — but still join its
-	// completion window for cleanliness: the Warn is observable once the
-	// refusal's error propagates. Best-effort settle, not a correctness
-	// gate.
-	time.Sleep(50 * time.Millisecond)
-}
-
-// compact with omitted session_id resolves the single running session;
-// a RETRYING session counts as running (retry-as-busy convention).
-func TestMCPCompact_OmittedID_ResolvesRetryingSession(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("backing-off")
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/session/status" {
-			fmt.Fprintf(w, `{"%s":{"type":"retry","attempt":3}}`, s1)
-			return
-		}
-		f.handler(t)(w, r)
-	})
-
-	out, err := mcpCompact(context.Background(), mcpTestPassword, "", "")
-	require.NoError(t, err)
-	assert.Contains(t, out, "scheduled", "retrying target takes the busy path (detached summarize)")
-	assert.Contains(t, out, s1)
-	require.Eventually(t, func() bool { return f.lastSummary(s1) != nil }, 7*time.Second, 25*time.Millisecond,
-		"the detached summarize goroutine must complete before test end")
 }
 
 // --- get_datetime: user-timezone resolution ---------------------------------
@@ -3305,8 +3272,7 @@ func TestMCPSendMessage_SelfSendGuard_WarnsButDelivers_Injected(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(caller)) == 1
 	}, 5*time.Second, 50*time.Millisecond, "self-send still delivers (the self-note use case)")
-	parts := f.sentFor(caller)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, caller, 0)
 	assert.Contains(t, delivered, "self note: re-check the board")
 }
 
@@ -3356,8 +3322,7 @@ func TestMCPSendMessage_EmissionDuplicationGuard_RecoversTargetAndWarns(t *testi
 	require.Eventually(t, func() bool {
 		return len(f.sentFor(target)) == 1
 	}, 5*time.Second, 50*time.Millisecond, "the recovered send delivers to the intended target")
-	parts := f.sentFor(target)[0]["parts"].([]any)
-	delivered := parts[0].(map[string]any)["text"].(string)
+	delivered := f.sentText(t, target, 0)
 	assert.Contains(t, delivered, "lane report")
 	assert.NotContains(t, delivered, "lsp_injected_session", "no fragment bytes bleed into the delivered payload")
 }

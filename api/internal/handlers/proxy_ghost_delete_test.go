@@ -30,14 +30,21 @@ import (
 
 const ghostID = "ses_ghost0001"
 
-// v1NotFoundAdapter is the REAL opencode adapter against a harness
-// that 404s every route (V1 generation): its DeleteSession wraps
-// agent.ErrSessionNotFound.
-func v1NotFoundAdapter(t *testing.T) *opencode.Adapter {
+// v2NotFoundAdapter is the REAL opencode adapter against a 2.x harness
+// that answers the typed SessionNotFoundError on every session route:
+// its DeleteSession reads the miss as the idempotent already-gone
+// verdict (SessionDeleteV2, the #2176 rule).
+func v2NotFoundAdapter(t *testing.T) *opencode.Adapter {
 	t.Helper()
-	harness := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	harness := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not found: session"}`))
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"session not found"}`))
 	}))
 	t.Cleanup(harness.Close)
 	host, portStr, ok := strings.Cut(strings.TrimPrefix(harness.URL, "http://"), ":")
@@ -81,8 +88,8 @@ func TestHardDeleteSession_GhostRow_HarnessNotFound_TombstonesAndSucceeds(t *tes
 		name    string
 		adapter func(t *testing.T) agent.Adapter
 	}{
-		{name: "v1 harness 404 (real adapter)", adapter: func(t *testing.T) agent.Adapter { return v1NotFoundAdapter(t) }},
-		{name: "2.x SessionNotFoundError", adapter: func(*testing.T) agent.Adapter {
+		{name: "2.x harness SessionNotFoundError (real adapter)", adapter: func(t *testing.T) agent.Adapter { return v2NotFoundAdapter(t) }},
+		{name: "typed SessionNotFoundError", adapter: func(*testing.T) agent.Adapter {
 			return &mockAdapter{deleteSessionFn: func(context.Context, string, string, string) error {
 				return &agent.SessionNotFoundError{Err: errors.New("DELETE /api/session/x (2.x) returned 404")}
 			}}

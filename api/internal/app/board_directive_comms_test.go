@@ -10,14 +10,14 @@ package app
 //     a TYPED payload (mode board-directive, the kind, the task, the
 //     audit id) — one sentinel composer shared with leaseNudgeText;
 //   - the BORN-RED adapter-boundary pin: a directive driven through
-//     the PRODUCTION messenger lands at POST /session/:id/message with
-//     ≥1 NON-EMPTY text part carrying the sentinel (the 2026-11-15
+//     the PRODUCTION messenger lands at POST /api/session/:id/prompt
+//     with a NON-EMPTY text carrying the sentinel (the 2026-11-15
 //     incident saw user-role agent:"build" messages with ZERO parts —
 //     whatever loses the parts downstream, this seam must never send
 //     them);
 //   - a busy target (a held turn) queues the delivery at the turn
 //     boundary: the caller returns inside the fast-fail window, the
-//     POST completes when the turn does (admit-and-schedule, R4);
+//     delivery completes when the turn does (admit-and-schedule, R4);
 //   - a dead target's fast 4xx is the synchronous delivery outcome the
 //     audit event records.
 
@@ -93,7 +93,7 @@ func TestDirectiveSentinel_MatchesNudgeComposerShape(t *testing.T) {
 // TestBoardWorkerComms_Messenger_DirectiveSentinelAtAdapterBoundary is
 // the born-red #2046 pin: the directive delivered through the
 // PRODUCTION messenger (newBoardMessenger → boardResolvingSender.Send →
-// adapter → V1 POST) carries ≥1 NON-EMPTY text part holding the
+// adapter → 2.x prompt POST) carries a NON-EMPTY text holding the
 // sentinel — the incident's zero-parts injections can never originate
 // at this seam again.
 func TestBoardWorkerComms_Messenger_DirectiveSentinelAtAdapterBoundary(t *testing.T) {
@@ -106,14 +106,14 @@ func TestBoardWorkerComms_Messenger_DirectiveSentinelAtAdapterBoundary(t *testin
 		board.Directive{Kind: board.DirectiveHalt, TaskShortID: wireShortID, AuditID: "dir-red-1"}))
 
 	require.Eventually(t, func() bool {
-		v1, _, _ := stub.counts()
-		return v1 >= 1
-	}, 5*time.Second, 20*time.Millisecond, "the directive must be delivered over V1")
+		prompts, _ := stub.counts()
+		return prompts >= 1
+	}, 5*time.Second, 20*time.Millisecond, "the directive must be delivered")
 
-	_, _, texts := stub.counts()
+	_, texts := stub.counts()
 	require.Len(t, texts, 1)
 	text := texts[0]
-	require.NotEmpty(t, text, "the delivered text part is NON-EMPTY (the incident's zero-parts shape)")
+	require.NotEmpty(t, text, "the delivered text is NON-EMPTY (the incident's zero-parts shape)")
 	pl := directiveSentinelPayload(t, text)
 	assert.Equal(t, "board-directive", pl["mode"])
 	assert.Equal(t, "halt", pl["directive"])
@@ -124,14 +124,14 @@ func TestBoardWorkerComms_Messenger_DirectiveSentinelAtAdapterBoundary(t *testin
 
 // TestBoardWorkerComms_Messenger_BusyTargetQueuesAtTurnBoundary pins
 // R4's admit-and-schedule at the delivery seam: a directive to a BUSY
-// target (the stub holds the V1 response open — the running-turn shape)
+// target (the stub holds the turn open — the running-turn shape)
 // is dispatched without waiting the turn out (the caller returns inside
 // the fast-fail window) and completes when the turn does — delivery at
 // the turn boundary, never a mid-generation cut and never a drop.
 func TestBoardWorkerComms_Messenger_BusyTargetQueuesAtTurnBoundary(t *testing.T) {
 	stub := newStubOpencode(t)
 	stub.mu.Lock()
-	stub.v1Delay = 8 * time.Second // the held turn — LONGER than the fast-fail window
+	stub.turnDelay = 8 * time.Second // the held turn — LONGER than the fast-fail window
 	stub.mu.Unlock()
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	scope := &stubScope{}
@@ -151,7 +151,7 @@ func TestBoardWorkerComms_Messenger_BusyTargetQueuesAtTurnBoundary(t *testing.T)
 	case <-time.After(15 * time.Second):
 		t.Fatal("the queued directive delivery never completed at the turn boundary")
 	}
-	_, _, texts := stub.counts()
+	_, texts := stub.counts()
 	require.Len(t, texts, 1)
 	assert.Contains(t, texts[0], "lsp:agent-message-v1", "the boundary-delivered text carries the sentinel")
 }
@@ -163,7 +163,7 @@ func TestBoardWorkerComms_Messenger_BusyTargetQueuesAtTurnBoundary(t *testing.T)
 func TestBoardWorkerComms_Messenger_DeadSession4xxIsTheAuditOutcome(t *testing.T) {
 	stub := newStubOpencode(t)
 	stub.mu.Lock()
-	stub.v1Status = http.StatusNotFound // the dead/reaped session shape
+	stub.promptStatus = http.StatusNotFound // the dead/reaped session shape
 	stub.mu.Unlock()
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	scope := &stubScope{}

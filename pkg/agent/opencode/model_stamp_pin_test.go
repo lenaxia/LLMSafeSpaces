@@ -6,10 +6,10 @@ package opencode
 // model_stamp_pin_test.go — the #2420 class-5 (stillborn-spawn
 // re-validation) lane's OPENCODE-LEG stamp pins (design 0080 §3.5, the
 // #2416 conversion of the one-off probe procedure into permanent
-// behavior). The transcript/model-stamp surface here is the session
-// row's model object (GET /session/{id} — shape pinned by
-// testdata/session_get_1_18_10.json): what the harness reports the
-// session BOOTS with. The set→read roundtrip is the per-leg half of
+// behavior). The transcript/model-stamp surface here is the 2.x
+// session row's model object (GET /api/session/{id} —
+// Session.Info.model): what the harness reports the session BOOTS
+// with. The set→read roundtrip is the per-leg half of
 // TestPin_MS_SpawnedSessionModelMatchesRowStamp (the agentd-side
 // spawn-path pin, cmd/workspace-agentd/model_stamp_pin_test.go): the
 // spawn verification reads THIS surface back, so the surface must
@@ -40,8 +40,8 @@ func agentModelWire(provider, id string) agent.ModelRefWire {
 
 // stampStub is the minimal harness twin for the stamp pins: the model
 // POST (the actor's pinned /api/session/:id/model route) LANDS the ref
-// on the session — the real-harness semantics — and GET /session/:id
-// reports the session's boot model (the applied ref when one landed,
+// on the session — the real-harness semantics — and GET
+// /api/session/:id reports the session's boot model (the applied ref when one landed,
 // the harness default when none did: the born-model-blind shape's
 // truth). silentNoop arms the pre-#2347 stillborn shape: the POST is
 // ACCEPTED (200) but never lands.
@@ -75,26 +75,35 @@ func newStampStub(t *testing.T) *stampStub {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/"):
-			sid := strings.TrimPrefix(r.URL.Path, "/session/")
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/"):
+			rest := strings.TrimPrefix(r.URL.Path, "/api/session/")
+			sid, sub, _ := strings.Cut(rest, "/")
+			w.Header().Set("Content-Type", "application/json")
 			if s.gone[sid] {
 				// The harness does not know this session — its real
-				// answer is 404 (the typed gone verdict the client
+				// answer is the typed 404 (the gone verdict the client
 				// renders as an error, never a synthetic row).
 				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found"}`))
+				return
+			}
+			if sub == "message" {
+				// An empty transcript: the stamp rides the row alone.
+				_, _ = w.Write([]byte(`{"data":[],"cursor":{"next":null}}`))
 				return
 			}
 			id, pid := "stub-default-model", "stub-provider"
 			if m, ok := s.sessionModel[sid]; ok && m[0] != "" {
 				id, pid = m[0], m[1]
 			}
-			// The V1 session-row shape (session_get_1_18_10.json's
-			// model object; a session with no model answers null).
+			// The 2.x session-row shape (Session.Info.model — the
+			// apply's landing place; a session with no model carries
+			// no model field).
 			if m, ok := s.sessionModel[sid]; ok && m[0] == "" {
-				_, _ = w.Write([]byte(`{"id":"` + sid + `","model":null}`))
+				_, _ = w.Write([]byte(`{"data":{"id":"` + sid + `","title":"","time":{"created":1,"updated":1}}}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"` + sid + `","model":{"id":"` + id + `","providerID":"` + pid + `"}}`))
+			_, _ = w.Write([]byte(`{"data":{"id":"` + sid + `","title":"","time":{"created":1,"updated":1},"model":{"id":"` + id + `","providerID":"` + pid + `"}}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -106,7 +115,7 @@ func newStampStub(t *testing.T) *stampStub {
 // TestPin_MS_Opencode_StampSurfaceReflectsTheAppliedModel pins the
 // set→read consistency the spawn path's stamp verification stands on:
 // SessionSetModel (the actor's pinned providerID-keyed wire) lands the
-// ref, and the stamp surface (GET /session/{id} — the harness's own
+// ref, and the stamp surface (GET /api/session/{id} — the harness's own
 // boot-model answer) reports the APPLIED ref afterwards — never the
 // harness default, never a silent fallback. Born-red against the
 // silent-noop shape: the apply accepted but never landing leaves the

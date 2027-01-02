@@ -6,20 +6,18 @@ package app
 // board_worker_comms_test.go — the #1959 delivery-seam WIRING pins.
 //
 // The #1959 root cause: the bounce re-dispatch seam (and the halt/resume
-// directive messenger) delivered via adapter.SendAsync — opencode's V2
-// prompt route (POST /api/session/:sid/prompt, delivery:queue) — which is
-// DEAD on the pinned opencode 1.18.x (#755, CLOSED SEV1: the v2/ route
-// group was deleted in 1.18.10; every V2 admission 404s). The existing
-// fake-based TestBounce1959_* pins faked the adapter, so they could not
-// see the HTTP route the production adapter actually rides — every bounce
-// deterministically fell back to a fresh spawn (the owner's token-drain
-// concern) while the fakes stayed green.
+// directive messenger) delivered via a route the pinned opencode did
+// not serve, and the fake-based TestBounce1959_* pins faked the
+// adapter, so they could not see the HTTP route the production adapter
+// actually rides — every bounce deterministically fell back to a fresh
+// spawn (the owner's token-drain concern) while the fakes stayed green.
 //
 // These pins drive the PRODUCTION constructors against a stub opencode
-// that mirrors the 1.18.x reality: V1 POST /session/:id/message is LIVE,
-// the V2 prompt route 404s. Born RED against the SendAsync wiring (the
-// re-dispatch fails against the stub even though V1 answers), green only
-// on the V1-carrying path.
+// 2.x pod (boardV2Pod): the generation probe answers 2.x, the prompt
+// route (POST /api/session/:id/prompt) admits the turn into the inbox,
+// and the message store (GET /api/session/:id/message) carries the
+// turn's terminal records once the turn ends — the wire the adapter's
+// synchronous Send awaits.
 
 import (
 	"context"
@@ -41,72 +39,149 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
-// stubOpencode is the 1.18.x-shaped backend: V1 answers, V2 is gone.
+// boardV2Turn is one admitted turn in the stub's message store.
+type boardV2Turn struct {
+	anchor  string    // the inbox item id (the user record)
+	n       int       // the store-wide sequence (unique record ids)
+	readyAt time.Time // the turn ends (its terminal records appear) at this instant
+	served  bool      // the terminal records were served at least once
+}
+
+// boardV2Pod is the shared opencode 2.x wire core of the board-comms
+// stubs: the /api/info generation answer, the inbox admission, and the
+// newest-first {data, cursor} message store the adapter's Send awaits
+// (the assistant reply with a terminal finish, then the idle record).
+type boardV2Pod struct {
+	mu    sync.Mutex
+	seq   int
+	turns map[string][]*boardV2Turn // session id → turns, oldest first
+}
+
+func newBoardV2Pod() *boardV2Pod {
+	return &boardV2Pod{turns: map[string][]*boardV2Turn{}}
+}
+
+// serveBoardV2Info answers the resolve seam's generation probe as 2.x.
+func serveBoardV2Info(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+}
+
+// decodeBoardV2PromptText reads the 2.x flat prompt body {text,
+// delivery}.
+func decodeBoardV2PromptText(r *http.Request) string {
+	var body struct {
+		Text     string `json:"text"`
+		Delivery string `json:"delivery"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	return body.Text
+}
+
+// admit records a turn whose terminal records appear after delay and
+// writes the inbox item the prompt route answers.
+func (p *boardV2Pod) admit(w http.ResponseWriter, sessionID string, delay time.Duration) {
+	p.mu.Lock()
+	p.seq++
+	turn := &boardV2Turn{anchor: fmt.Sprintf("msg_user_%d", p.seq), n: p.seq, readyAt: time.Now().Add(delay)}
+	p.turns[sessionID] = append(p.turns[sessionID], turn)
+	p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","delivery":"queue"}}`, turn.anchor, sessionID)
+}
+
+// serveMessages writes the session's store newest-first and reports
+// how many turns ended for the FIRST time on this read (the "the turn
+// completed" signal the slow-turn pins wait on).
+func (p *boardV2Pod) serveMessages(w http.ResponseWriter, sessionID string) (completed int) {
+	p.mu.Lock()
+	turns := p.turns[sessionID]
+	now := time.Now()
+	records := make([]string, 0, 3*len(turns))
+	for i := len(turns) - 1; i >= 0; i-- {
+		t := turns[i]
+		if !now.Before(t.readyAt) {
+			records = append(records,
+				fmt.Sprintf(`{"id":"msg_idle_%d","type":"idle","outcome":"succeeded","time":{"created":1786400000300}}`, t.n),
+				fmt.Sprintf(`{"id":"msg_reply_%d","type":"assistant","time":{"created":1786400000200,"completed":1786400000250},"content":[{"type":"text","text":"reply"}],"finish":"stop"}`, t.n))
+			if !t.served {
+				t.served = true
+				completed++
+			}
+		}
+		records = append(records, fmt.Sprintf(`{"id":%q,"type":"user","text":"turn","time":{"created":1786400000100}}`, t.anchor))
+	}
+	p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"data":[` + strings.Join(records, ",") + `],"cursor":{"next":null}}`))
+	return completed
+}
+
+// boardV2SessionRoute splits /api/session/:id/<verb> into (id, verb);
+// ok is false for any other path.
+func boardV2SessionRoute(path string) (id, verb string, ok bool) {
+	rest, found := strings.CutPrefix(path, "/api/session/")
+	if !found {
+		return "", "", false
+	}
+	id, verb, found = strings.Cut(rest, "/")
+	if !found || id == "" {
+		return "", "", false
+	}
+	return id, verb, true
+}
+
+// writeBoardV2NotFound renders the 2.x typed session-not-found answer.
+func writeBoardV2NotFound(w http.ResponseWriter, sessionID string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = fmt.Fprintf(w, `{"_tag":"SessionNotFoundError","message":"session not found: %s"}`, sessionID)
+}
+
+// stubOpencode is the accept-any-session 2.x backend: every prompt is
+// admitted (or every prompt 404s — the dead-session shape).
 type stubOpencode struct {
 	*httptest.Server
-	mu sync.Mutex
+	mu  sync.Mutex
+	pod *boardV2Pod
 
-	v1Requests int           // POST /session/:id/message count
-	v2Requests int           // POST /api/session/:id/prompt count (must stay 0)
-	v1Texts    []string      // the text parts posted to V1, in order
-	v1Status   int           // V1 response status (0 → 200; 404 = dead session)
-	responded  chan struct{} // closed-per-response signal (delay-then-respond)
-	once       sync.Once     // responded channel construction
-	v1Delay    time.Duration // hold a V1 request before responding (the slow-turn shape)
+	promptRequests int           // POST /api/session/:id/prompt count
+	texts          []string      // the prompt texts, in order
+	promptStatus   int           // prompt response status (0 → admitted; 404 = dead session)
+	responded      chan struct{} // one signal per turn that ended (its terminal records served)
+	once           sync.Once     // responded channel construction
+	turnDelay      time.Duration // how long an admitted turn runs before it ends (the slow-turn shape)
 }
 
 func newStubOpencode(t *testing.T) *stubOpencode {
 	t.Helper()
-	s := &stubOpencode{}
+	s := &stubOpencode{pod: newBoardV2Pod()}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/info" {
+			serveBoardV2Info(w)
+			return
+		}
+		id, verb, ok := boardV2SessionRoute(r.URL.Path)
 		switch {
-		case r.Method == http.MethodPost && isV1MessagePath(r.URL.Path):
-			var body struct {
-				Parts []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"parts"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			var texts []string
-			for _, p := range body.Parts {
-				if p.Type == "text" {
-					texts = append(texts, p.Text)
-				}
-			}
+		case ok && r.Method == http.MethodPost && verb == "prompt":
+			text := decodeBoardV2PromptText(r)
 			s.mu.Lock()
-			s.v1Requests++
-			s.v1Texts = append(s.v1Texts, strings.Join(texts, "\n"))
-			status := s.v1Status
-			delay := s.v1Delay
+			s.promptRequests++
+			s.texts = append(s.texts, text)
+			status := s.promptStatus
+			delay := s.turnDelay
 			s.mu.Unlock()
-			if delay > 0 {
-				time.Sleep(delay)
+			if status == http.StatusNotFound {
+				writeBoardV2NotFound(w, id)
+				return
 			}
-			if status == 0 {
-				status = http.StatusOK
+			s.pod.admit(w, id, delay)
+		case ok && r.Method == http.MethodGet && verb == "message":
+			for n := s.pod.serveMessages(w, id); n > 0; n-- {
+				s.signal()
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			if status == http.StatusOK {
-				// The V1 message wire the adapter's ParseMessageWire
-				// consumes (same shape as the handlers e2e stub).
-				_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_v1_reply","time":{"created":1786400000000}},"parts":[{"type":"text","text":"V1 reply"}]}`))
-			}
-			s.signal()
-		case r.Method == http.MethodPost && isV2PromptPath(r.URL.Path):
-			// opencode 1.18.10: the v2/ route group is DELETED — every
-			// V2 admission meets a 404 (#755).
-			s.mu.Lock()
-			s.v2Requests++
-			s.mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
-			s.signal()
 		default:
-			w.WriteHeader(http.StatusNotFound)
-			s.signal()
+			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(s.Close)
@@ -123,20 +198,10 @@ func (s *stubOpencode) signal() {
 	s.responded <- struct{}{}
 }
 
-func (s *stubOpencode) counts() (v1, v2 int, texts []string) {
+func (s *stubOpencode) counts() (prompts int, texts []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.v1Requests, s.v2Requests, append([]string(nil), s.v1Texts...)
-}
-
-// isV1MessagePath matches POST /session/:id/message (the live route).
-func isV1MessagePath(p string) bool {
-	return strings.HasPrefix(p, "/session/") && strings.HasSuffix(p, "/message")
-}
-
-// isV2PromptPath matches POST /api/session/:id/prompt (the dead route).
-func isV2PromptPath(p string) bool {
-	return strings.HasPrefix(p, "/api/session/") && strings.HasSuffix(p, "/prompt")
+	return s.promptRequests, append([]string(nil), s.texts...)
 }
 
 // newBoardCommsAdapter builds the PRODUCTION opencode.Adapter pointed at
@@ -205,14 +270,13 @@ const (
 	wireShortID    = "tsk-wiring-pin"
 )
 
-// TestBoardWorkerComms_Redispatcher_RidesV1NotTheDeadV2Queue is THE
-// #1959 wiring pin: the production re-dispatch seam must deliver over
-// the LIVE V1 route (POST /session/:id/message) and must never touch
-// the dead V2 queue route. Born RED against the SendAsync wiring — the
-// stub implements V1 and 404s V2, so the old seam errors (the
-// deterministic fresh-worker fallback observed live on 0.44.2) even
-// though a live V1 endpoint sits right next to it.
-func TestBoardWorkerComms_Redispatcher_RidesV1NotTheDeadV2Queue(t *testing.T) {
+// TestBoardWorkerComms_Redispatcher_DeliversOverThePromptRoute is THE
+// #1959 wiring pin: the production re-dispatch seam must deliver the
+// turn to the ORIGINAL session over the live prompt route (POST
+// /api/session/:id/prompt) and return success once the turn ends — an
+// error here is the deterministic fresh-worker fallback observed live
+// on 0.44.2.
+func TestBoardWorkerComms_Redispatcher_DeliversOverThePromptRoute(t *testing.T) {
 	stub := newStubOpencode(t)
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	scope := &stubScope{}
@@ -220,26 +284,25 @@ func TestBoardWorkerComms_Redispatcher_RidesV1NotTheDeadV2Queue(t *testing.T) {
 
 	err := redispatch(context.Background(), "ses_original", redispatchText, wireShortID)
 	require.NoError(t, err,
-		"the re-dispatch must deliver over the LIVE V1 route — an error here is the dead V2 queue (#755) firing the fresh-worker fallback")
+		"the re-dispatch must deliver over the live prompt route — an error here fires the fresh-worker fallback")
 
-	v1, v2, texts := stub.counts()
-	assert.Equal(t, 1, v1, "V1 POST /session/:id/message must be hit exactly once")
-	assert.Equal(t, 0, v2, "V2 POST /api/session/:id/prompt must NEVER be hit (dead on opencode 1.18.x, #755)")
+	prompts, texts := stub.counts()
+	assert.Equal(t, 1, prompts, "POST /api/session/:id/prompt must be hit exactly once")
 	require.Len(t, texts, 1)
-	assert.Contains(t, texts[0], "BOARD BOUNCE RE-DISPATCH", "the V1 body must carry the re-dispatch turn text")
+	assert.Contains(t, texts[0], "BOARD BOUNCE RE-DISPATCH", "the prompt body must carry the re-dispatch turn text")
 	assert.Contains(t, texts[0], "tok-fresh", "the fresh bounce claim token must ride the delivered text")
 	assert.Equal(t, []string{wireShortID}, scope.recorded(), "the seam must resolve scope through the task ref")
 }
 
 // TestBoardWorkerComms_Redispatcher_DeadSession_FastFailKeepsFallback
-// pins the fallback contract: an immediate V1 4xx on a dead/reaped
+// pins the fallback contract: an immediate 4xx on a dead/reaped
 // session MUST surface as a synchronous seam error — pkg/board's
 // fresh-worker fallback keys on it (the engine's decision tree is
 // correct; only the transport was broken).
 func TestBoardWorkerComms_Redispatcher_DeadSession_FastFailKeepsFallback(t *testing.T) {
 	stub := newStubOpencode(t)
 	stub.mu.Lock()
-	stub.v1Status = http.StatusNotFound // the session is gone; V1 answers 404
+	stub.promptStatus = http.StatusNotFound // the session is gone; the prompt route answers 404
 	stub.mu.Unlock()
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	redispatch := newBoardRedispatcher((&stubScope{}).resolve, newBoardTestSender(adapter))
@@ -249,8 +312,9 @@ func TestBoardWorkerComms_Redispatcher_DeadSession_FastFailKeepsFallback(t *test
 	elapsed := time.Since(start)
 	require.Error(t, err, "a dead session's immediate 4xx must return error so pkg/board spawns a fresh worker")
 	assert.Less(t, elapsed, boardV1FastFail, "the fast-fail verdict must arrive within the window, not after the turn budget")
-	assert.Contains(t, err.Error(), "/session/ses_reaped/message",
-		"the error must name the V1 route (the liveness answer's provenance)")
+	assert.ErrorIs(t, err, agentoc.ErrV2SessionNotFound,
+		"the error must carry the harness's session-not-found verdict (the liveness answer's provenance)")
+	assert.Contains(t, err.Error(), "ses_reaped", "the error must name the dead session")
 }
 
 // TestBoardWorkerComms_Redispatcher_SlowTurnIsInFlight_NotCallerBlocked
@@ -268,7 +332,7 @@ func TestBoardWorkerComms_Redispatcher_SlowTurnIsInFlight_NotCallerBlocked(t *te
 
 	stub := newStubOpencode(t)
 	stub.mu.Lock()
-	stub.v1Delay = 600 * time.Millisecond // the slow-turn shape: the POST pends
+	stub.turnDelay = 600 * time.Millisecond // the slow-turn shape: the turn runs past the window
 	stub.mu.Unlock()
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	redispatch := newBoardRedispatcher((&stubScope{}).resolve, newBoardTestSender(adapter))
@@ -280,24 +344,23 @@ func TestBoardWorkerComms_Redispatcher_SlowTurnIsInFlight_NotCallerBlocked(t *te
 	require.NoError(t, err, "a window expiry is NOT a delivery failure — nil means in-flight, no fresh-worker fallback")
 	assert.Less(t, elapsed, 500*time.Millisecond, "the caller must return at the fast-fail window, not wait out the turn")
 
-	// The caller leaves; the detached V1 delivery must still complete.
+	// The caller leaves; the detached delivery must still await the turn.
 	cancel()
 	select {
 	case <-stub.respondedSignal():
 	case <-time.After(5 * time.Second):
-		t.Fatal("the detached V1 delivery did not complete after the caller's ctx was canceled — the re-dispatched turn died with the request")
+		t.Fatal("the detached delivery did not await the turn's end after the caller's ctx was canceled — the re-dispatched turn died with the request")
 	}
-	v1, v2, _ := stub.counts()
-	assert.Equal(t, 1, v1, "the detached delivery must land the V1 POST")
-	assert.Equal(t, 0, v2)
+	prompts, _ := stub.counts()
+	assert.Equal(t, 1, prompts, "the detached delivery must land exactly one prompt")
 }
 
-// TestBoardWorkerComms_Messenger_HaltAndResume_RideV1Detached pins the
-// same-disease fix: the pause/resume directives rode the SAME dead V2
-// route (halt was never live-verified on 1.18.x). The messenger is
-// fire-and-forget — the pause request must not block on the worker's
-// turn — and both directive texts must land on the LIVE V1 route.
-func TestBoardWorkerComms_Messenger_HaltAndResume_RideV1Detached(t *testing.T) {
+// TestBoardWorkerComms_Messenger_HaltAndResume_RideDetached pins the
+// same-disease fix: the pause/resume directives ride the same seam. The
+// messenger is fire-and-forget — the pause request must not block on
+// the worker's turn — and both directive texts must land on the live
+// prompt route.
+func TestBoardWorkerComms_Messenger_HaltAndResume_RideDetached(t *testing.T) {
 	stub := newStubOpencode(t)
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	scope := &stubScope{}
@@ -311,20 +374,19 @@ func TestBoardWorkerComms_Messenger_HaltAndResume_RideV1Detached(t *testing.T) {
 
 	// Wait for the detached delivery, then assert route + text.
 	require.Eventually(t, func() bool {
-		v1, _, _ := stub.counts()
-		return v1 >= 1
-	}, 5*time.Second, 20*time.Millisecond, "the halt directive must be delivered over V1")
+		prompts, _ := stub.counts()
+		return prompts >= 1
+	}, 5*time.Second, 20*time.Millisecond, "the halt directive must be delivered")
 
 	require.NoError(t, messenger(context.Background(), "ses_worker",
 		board.Directive{Kind: board.DirectiveResume, TaskShortID: wireShortID, AuditID: "dir-resume-1"}))
 	require.Eventually(t, func() bool {
-		v1, _, _ := stub.counts()
-		return v1 >= 2
-	}, 5*time.Second, 20*time.Millisecond, "the resume directive must be delivered over V1")
+		prompts, _ := stub.counts()
+		return prompts >= 2
+	}, 5*time.Second, 20*time.Millisecond, "the resume directive must be delivered")
 
-	v1, v2, texts := stub.counts()
-	assert.Equal(t, 2, v1, "both directives must land on V1 POST /session/:id/message")
-	assert.Equal(t, 0, v2, "no directive may touch the dead V2 route (#755)")
+	prompts, texts := stub.counts()
+	assert.Equal(t, 2, prompts, "both directives must land on POST /api/session/:id/prompt")
 	require.Len(t, texts, 2)
 	assert.Contains(t, texts[0], "lsp:agent-message-v1", "#2046: the directive carries the sentinel")
 	assert.Contains(t, texts[0], "BOARD PAUSE DIRECTIVE", "the halt text must carry the pause contract")
@@ -334,12 +396,12 @@ func TestBoardWorkerComms_Messenger_HaltAndResume_RideV1Detached(t *testing.T) {
 	assert.Contains(t, texts[1], wireShortID)
 }
 
-// TestBoardWorkerComms_Messenger_Deposed_RideV1Detached pins the S5
-// DEPOSED directive's transport: the same V1 detached seam as
+// TestBoardWorkerComms_Messenger_Deposed_RideDetached pins the S5
+// DEPOSED directive's transport: the same detached seam as
 // halt/resume (the HALT/RESUME family — the transport precedent), with
 // the deposed text carrying the stop contract (the token is revoked;
 // the salvage pointer lives on the row for the inheritor).
-func TestBoardWorkerComms_Messenger_Deposed_RideV1Detached(t *testing.T) {
+func TestBoardWorkerComms_Messenger_Deposed_RideDetached(t *testing.T) {
 	stub := newStubOpencode(t)
 	adapter := newBoardCommsAdapter(t, stub.Server)
 	scope := &stubScope{}
@@ -348,13 +410,12 @@ func TestBoardWorkerComms_Messenger_Deposed_RideV1Detached(t *testing.T) {
 	require.NoError(t, messenger(context.Background(), "ses_worker",
 		board.Directive{Kind: board.DirectiveDeposed, TaskShortID: wireShortID, AuditID: "dir-deposed-1"}))
 	require.Eventually(t, func() bool {
-		v1, _, _ := stub.counts()
-		return v1 >= 1
-	}, 5*time.Second, 20*time.Millisecond, "the deposed directive must be delivered over V1")
+		prompts, _ := stub.counts()
+		return prompts >= 1
+	}, 5*time.Second, 20*time.Millisecond, "the deposed directive must be delivered")
 
-	v1, v2, texts := stub.counts()
-	assert.Equal(t, 1, v1, "the deposed directive lands on V1 POST /session/:id/message")
-	assert.Equal(t, 0, v2, "no directive may touch the dead V2 route (#755)")
+	prompts, texts := stub.counts()
+	assert.Equal(t, 1, prompts, "the deposed directive lands on POST /api/session/:id/prompt")
 	require.Len(t, texts, 1)
 	assert.Contains(t, texts[0], "BOARD DEPOSED DIRECTIVE", "the deposed text must carry the deposed contract")
 	assert.Contains(t, texts[0], wireShortID)
@@ -374,7 +435,6 @@ func TestBoardWorkerComms_ScopeErrorPropagatesToFallback(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "re-dispatch scope", "the error must be attributable to the scope leg")
 
-	v1, v2, _ := stub.counts()
-	assert.Equal(t, 0, v1, "no delivery may fire when the scope fails")
-	assert.Equal(t, 0, v2)
+	prompts, _ := stub.counts()
+	assert.Equal(t, 0, prompts, "no delivery may fire when the scope fails")
 }

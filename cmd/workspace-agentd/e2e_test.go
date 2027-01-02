@@ -157,25 +157,25 @@ func TestE2E_SSEToStatusz(t *testing.T) {
 	// Mock opencode server with SSE endpoint
 	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "2.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"anthropic"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{
-				{ID: "ses_1"}, {ID: "ses_2"}, {ID: "ses_3"},
-			})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"title": "Auth refactor"})
-		case "/session/ses_2":
-			json.NewEncoder(w).Encode(map[string]string{"title": "Fix proxy"})
-		case "/session/ses_3":
-			json.NewEncoder(w).Encode(map[string]string{"title": ""})
-		case "/event":
+		case "/api/info":
+			json.NewEncoder(w).Encode(map[string]interface{}{"version": "2.0.0"})
+		case "/api/provider":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": []map[string]string{{"id": "anthropic"}}})
+		case "/api/model":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": []map[string]string{{"modelID": "m", "providerID": "anthropic"}}})
+		case "/api/session":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": []map[string]string{
+				{"id": "ses_1"}, {"id": "ses_2"}, {"id": "ses_3"},
+			}})
+		case "/api/session/active":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{}})
+		case "/api/session/ses_1":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": "ses_1", "title": "Auth refactor"}})
+		case "/api/session/ses_2":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": "ses_2", "title": "Fix proxy"}})
+		case "/api/session/ses_3":
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": "ses_3", "title": ""}})
+		case "/api/event":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.WriteHeader(http.StatusOK)
@@ -217,7 +217,7 @@ func TestE2E_SSEToStatusz(t *testing.T) {
 	assert.Equal(t, "Fix proxy", sessions[1].Title)
 
 	// --- Phase 2: SSE marks ses_1 as busy ---
-	sseEvents <- `{"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":"busy"}}}`
+	sseEvents <- `{"id":"evt_1","type":"session.execution.started","data":{"sessionID":"ses_1"}}`
 	time.Sleep(50 * time.Millisecond) // let tracker process
 
 	// Invalidate cache to force re-read with merged statuses
@@ -231,8 +231,8 @@ func TestE2E_SSEToStatusz(t *testing.T) {
 	assert.Equal(t, "idle", sessions[2].Status, "ses_3 should still be idle")
 
 	// --- Phase 3: SSE marks ses_2 as busy, ses_1 back to idle ---
-	sseEvents <- `{"type":"session.status","properties":{"sessionID":"ses_2","status":{"type":"busy"}}}`
-	sseEvents <- `{"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":"idle"}}}`
+	sseEvents <- `{"id":"evt_2","type":"session.execution.started","data":{"sessionID":"ses_2"}}`
+	sseEvents <- `{"id":"evt_3","type":"session.execution.succeeded","data":{"sessionID":"ses_1"}}`
 	time.Sleep(50 * time.Millisecond)
 
 	cache.mu.Lock()
@@ -282,7 +282,7 @@ func TestE2E_SSEReconnectsOnDrop(t *testing.T) {
 	connectionCount := 0
 
 	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/event" {
+		if r.URL.Path == "/api/event" {
 			mu.Lock()
 			connectionCount++
 			count := connectionCount
@@ -294,12 +294,12 @@ func TestE2E_SSEReconnectsOnDrop(t *testing.T) {
 
 			if count == 1 {
 				// First connection: send busy then close (simulates drop)
-				fmt.Fprintf(w, "data: %s\n\n", `{"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":"busy"}}}`)
+				fmt.Fprintf(w, "data: %s\n\n", `{"id":"evt_1","type":"session.execution.started","data":{"sessionID":"ses_1"}}`)
 				flusher.Flush()
 				return
 			}
 			// Second connection: send idle then hold open
-			fmt.Fprintf(w, "data: %s\n\n", `{"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":"idle"}}}`)
+			fmt.Fprintf(w, "data: %s\n\n", `{"id":"evt_2","type":"session.execution.succeeded","data":{"sessionID":"ses_1"}}`)
 			flusher.Flush()
 			<-r.Context().Done()
 			return
@@ -334,49 +334,6 @@ func TestE2E_SSEReconnectsOnDrop(t *testing.T) {
 	assert.GreaterOrEqual(t, connectionCount, 2, "should have reconnected")
 }
 
-// TestE2E_SSENestedFormat verifies the tracker handles the legacy nested event format.
-func TestE2E_SSENestedFormat(t *testing.T) {
-	sseEvents := make(chan string, 5)
-	var connected sync.WaitGroup
-	connected.Add(1)
-
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/event" {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			flusher := w.(http.Flusher)
-			connected.Done()
-			for evt := range sseEvents {
-				fmt.Fprintf(w, "data: %s\n\n", evt)
-				flusher.Flush()
-			}
-			return
-		}
-		json.NewEncoder(w).Encode(struct{}{})
-	}))
-	defer opencodeSrv.Close()
-
-	origAddr := getAgentAddr()
-	defer func() { agentAddrAtomic.Store(origAddr) }()
-	agentAddrAtomic.Store(opencodeSrv.URL)
-
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
-	tracker := newSessionStatusTracker()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go tracker.subscribe(ctx, client)
-	connected.Wait()
-
-	// Send nested format event
-	sseEvents <- `{"payload":{"type":"session.status","properties":{"sessionID":"ses_nested","status":{"type":"busy"}}}}`
-	time.Sleep(50 * time.Millisecond)
-
-	assert.Equal(t, "busy", tracker.get("ses_nested"))
-
-	close(sseEvents)
-}
-
 // TestE2E_SSELargeEventDoesNotDropConnection is the regression test for
 // the stuck-busy root cause. The SSE scanner had a 64KB per-line buffer.
 // opencode 1.18.10 emits message.part.updated events that exceed 300KB
@@ -384,10 +341,10 @@ func TestE2E_SSENestedFormat(t *testing.T) {
 // line, it failed silently and dropped the SSE connection, causing the
 // tracker to miss the subsequent session.status:idle event.
 //
-// This test sends:
-//  1. A session.status:busy event
-//  2. A very large (>64KB) message.part.updated event
-//  3. A session.status:idle event
+// This test sends (2.x dialect):
+//  1. A session.execution.started event (busy)
+//  2. A very large (>64KB) frame
+//  3. A session.execution.succeeded event (idle)
 //
 // With the old 64KB buffer, step 2 kills the scanner and step 3 is never
 // received → session stays "busy". With the fix (16MB buffer), all three
@@ -398,7 +355,7 @@ func TestE2E_SSELargeEventDoesNotDropConnection(t *testing.T) {
 	connected.Add(1)
 
 	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/event" {
+		if r.URL.Path == "/api/event" {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			flusher := w.(http.Flusher)
@@ -426,7 +383,7 @@ func TestE2E_SSELargeEventDoesNotDropConnection(t *testing.T) {
 	connected.Wait()
 
 	// Step 1: session goes busy
-	sseEvents <- `{"type":"session.status","properties":{"sessionID":"ses_big","status":{"type":"busy"}}}`
+	sseEvents <- `{"id":"evt_1","type":"session.execution.started","data":{"sessionID":"ses_big"}}`
 	require.Eventually(t, func() bool {
 		return tracker.get("ses_big") == "busy"
 	}, 3*time.Second, 20*time.Millisecond, "session must be busy before large event")
@@ -434,7 +391,7 @@ func TestE2E_SSELargeEventDoesNotDropConnection(t *testing.T) {
 	// Step 2: send a large event (>64KB, simulating a patch part with
 	// thousands of files). This must NOT kill the SSE connection.
 	largeFiles := strings.Repeat(`"file.go",`, 8000) // ~72KB of file paths
-	largeEvent := `{"type":"message.part.updated","properties":{"sessionID":"ses_big","part":{"type":"patch","files":[` +
+	largeEvent := `{"id":"evt_2","type":"session.tool.updated","data":{"sessionID":"ses_big","part":{"type":"patch","files":[` +
 		strings.TrimSuffix(largeFiles, ",") + `]},"time":1234567890}}`
 	require.Greater(t, len(largeEvent), 64*1024,
 		"large event must exceed the old 64KB scanner buffer (got %d bytes)", len(largeEvent))
@@ -442,7 +399,7 @@ func TestE2E_SSELargeEventDoesNotDropConnection(t *testing.T) {
 
 	// Step 3: session goes idle — this is the event that was missed when
 	// the scanner died on the large event.
-	sseEvents <- `{"type":"session.status","properties":{"sessionID":"ses_big","status":{"type":"idle"}}}`
+	sseEvents <- `{"id":"evt_3","type":"session.execution.succeeded","data":{"sessionID":"ses_big"}}`
 
 	// The tracker must receive the idle transition.
 	require.Eventually(t, func() bool {

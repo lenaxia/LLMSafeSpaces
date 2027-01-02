@@ -197,17 +197,10 @@ func main() {
 	bootAgentPassword = password
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
-	// #2238 production wiring: the ONE boot-time server-generation
-	// resolution. The client is constructed BEFORE the supervisor's
-	// child answers, so the pin lands from this bounded /api/info
-	// body-read (opencode answers /api/info before its DB routes leave
-	// the 503 window) — every generation-dispatching arm on this client
-	// and every later seam construction (the process latch) converges
-	// on it. Without this, the dual-stack arms take V1 routes against
-	// the 2.4.5-pinned binary (the #2238 review's critical finding).
-	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
-	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
-	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
+	// The boot generation check (server_generation.go): opencode 1.x
+	// is unsupported — a 1.x binary answering /api/info is refused
+	// with a FATAL exit once its evidence holds.
+	go refuseUnsupportedServerGeneration(bgCtx, client, os.Getenv, log, os.Exit)
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU

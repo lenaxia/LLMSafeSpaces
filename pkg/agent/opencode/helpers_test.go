@@ -14,6 +14,35 @@ import (
 
 const testPassword = "test-pw"
 
+// v2InfoBody is the live-observed opencode 2.x GET /api/info answer —
+// the body the resolve seam's generation gate (generation.go) accepts.
+const v2InfoBody = `{"version":"2.4.5"}`
+
+// isV2InfoProbe reports whether r is the generation gate's /api/info
+// read.
+func isV2InfoProbe(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/info"
+}
+
+// writeV2Info answers the generation probe as opencode 2.x.
+func writeV2Info(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(v2InfoBody))
+}
+
+// withV2Info wraps a fake opencode handler so GET /api/info answers as
+// opencode 2.x (the resolve seam refuses anything else); every other
+// request reaches next untouched.
+func withV2Info(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isV2InfoProbe(r) {
+			writeV2Info(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func requireAuth(t *testing.T, next http.Handler) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,15 +10,15 @@ package main
 // idle MUST settle to a terminal state in the harness store, and a
 // part whose session the registry shows live must NEVER be touched.
 //
-// The fake harness models the wire contracts the sweep rides
-// (live-verified on 1.18.35): GET /session (list), GET /session/status
-// (the live-turn registry — only sessions with active turns appear),
-// GET /session/:sid/message?limit=&before= (pages newest-window-first,
-// oldest-first within the page, X-Next-Cursor = the window's oldest
-// message id, `before` = strictly-older-than), GET /session/:sid/
-// message/:mid (the single-message re-read), and PATCH /session/:sid/
-// message/:mid/part/:pid (the store write path — updates the row and
-// records the body).
+// The fake harness models the 2.x wire contracts the sweep rides: GET
+// /api/session/active (the presence-only live-turn registry), GET
+// /api/session (the {data, cursor} list), GET /api/session/:sid/message
+// (the cursor-paged walk), GET /api/session/:sid/message/:mid (the
+// single-message re-read), and PATCH /session/:sid/message/:mid/part/
+// :pid (the store write path — 2.x has no part-update route; the fake
+// keeps it live so the settle path stays exercisable, and the
+// v1ServesHTML mode models the real 2.x refusal). The dead 1.x read
+// routes stay mounted only as never-touched witnesses.
 
 import (
 	"context"
@@ -383,6 +383,11 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		mid := apiMessageIDSegment(r.URL.Path)
 		for _, m := range f.messages[sid] {
 			if m.ID == mid {
+				for pi, p := range m.Parts {
+					if term, flip := f.flipOnRead[p["id"].(string)]; flip {
+						m.Parts[pi]["state"] = term
+					}
+				}
 				writeZombieJSON(w, map[string]any{"data": renderMessageV2(m)})
 				return
 			}
@@ -572,14 +577,6 @@ func (f *fakeZombieHarness) patchCount(sessionID, partID string) int {
 	return n
 }
 
-// requestedListLimits returns the limit sequence the sweep's
-// enumeration actually requested (the growth/cap pins).
-func (f *fakeZombieHarness) requestedListLimits() []int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]int(nil), f.listRequests...)
-}
-
 // zombieMetricDelta reads one parts-counter child before/after a sweep
 // for order-robust assertions (the promauto registry is package-global).
 func zombiePartDelta(t *testing.T, disposition string, fn func()) float64 {
@@ -592,94 +589,15 @@ func zombiePartDelta(t *testing.T, disposition string, fn func()) float64 {
 // --- the sweeper under test ----------------------------------------------
 
 // newTestSweeper builds the sweeper with the PRODUCTION seam resolution
-// (zombieSweepNewSeam — the ONE selection point, unpinned = the V1 wire
-// path). Every pre-existing test below is therefore the V1 parity pin:
-// the sweep's liveness consult now routes through the seam and the
-// suite's behavior is unchanged — same routes, same verdicts, same
-// settles (LEG 3's byte-identical V1 arm).
+// (zombieSweepNewSeam — the ONE selection point; the 2.x wire: the
+// liveness consult reads GET /api/session/active, the walk pages GET
+// /api/session and /api/session/{id}/message).
 func newTestSweeper() *harnessZombieSweeper {
 	return &harnessZombieSweeper{
 		client:  &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
 		newSeam: zombieSweepNewSeam,
 		now:     time.Now,
 	}
-}
-
-// TestZombieSweepSettlesIdleZombie_NeverTouchesLiveTurn is the P-D2
-// pin: the idle-registry session's stuck-running part settles to a
-// terminal state IN THE STORE (verified by a fresh read), and the
-// busy-registry session's running part is never written.
-func TestZombieSweepSettlesIdleZombie_NeverTouchesLiveTurn(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	f.sessions = []string{"ses_idle", "ses_busy"}
-	f.registry = map[string]string{"ses_busy": "busy"}
-
-	oldStart := time.Now().Add(-3 * time.Hour)
-	zombieID := "prt_idle_zombie"
-	f.addRunningToolPart("ses_idle", zombieID, oldStart, 0)
-	liveID := "prt_busy_live"
-	f.addRunningToolPart("ses_busy", liveID, oldStart, 0)
-
-	var reached bool
-	settledDelta := zombiePartDelta(t, "settled", func() {
-		reached = newTestSweeper().sweepOnce(context.Background(), "test")
-	})
-	require.True(t, reached, "harness was reachable — the sweep must complete")
-	assert.Equal(t, 1.0, settledDelta, "one settle is counted")
-
-	// The idle session's zombie settled, in the store, via ONE write.
-	assert.Equal(t, 1, f.patchCount("ses_idle", zombieID),
-		"the idle session's stuck-running part is written exactly once")
-	st, ok := f.partState("ses_idle", zombieID)
-	require.True(t, ok, "part still present after the sweep")
-	assert.Equal(t, "error", st["status"], "the part settles to a terminal state")
-	assert.Equal(t, session.ToolAbortReasonHarnessRestart, st["error"],
-		"the terminal reason is the shared harness-restart vocabulary")
-	timeMap, isMap := st["time"].(map[string]any)
-	require.True(t, isMap, "the terminal state carries a time map")
-	assert.InDelta(t, oldStart.UnixMilli(), timeMap["start"], 0.5,
-		"the original start is preserved (JSON number)")
-	assert.Greater(t, timeMap["end"], float64(0), "the end stamp is a real timestamp")
-	assert.Greater(t, timeMap["end"], timeMap["start"], "the end stamp is after the start")
-	input, _ := st["input"].(map[string]any)
-	assert.Equal(t, "echo stuck", input["command"], "the input payload is preserved verbatim")
-
-	// The busy session's part is untouched — never a write, still running.
-	assert.Equal(t, 0, f.patchCount("ses_busy", liveID),
-		"a session the registry shows live is never written")
-	stBusy, ok := f.partState("ses_busy", liveID)
-	require.True(t, ok)
-	assert.Equal(t, "running", stBusy["status"], "the live turn's part stays running")
-
-}
-
-// TestZombieSweepRegistryUnreadAborts pins the STRICT failure semantic:
-// an unreadable registry aborts the whole sweep — a transport failure
-// never reads as "idle" (#1310's lesson, the write-path edition).
-func TestZombieSweepRegistryUnreadAborts(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	f.sessions = []string{"ses_idle"}
-	f.addRunningToolPart("ses_idle", "prt_z", time.Now().Add(-3*time.Hour), 0)
-	f.registryStatus = http.StatusInternalServerError
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	assert.False(t, reached, "an unreadable registry makes the sweep unreachable")
-	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_z"),
-		"no write may happen when the registry cannot be read")
-	st, _ := f.partState("ses_idle", "prt_z")
-	assert.Equal(t, "running", st["status"], "the part is left as-is")
-}
-
-// TestZombieSweepListUnreadAborts pins the other abort leg.
-func TestZombieSweepListUnreadAborts(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	f.sessions = []string{"ses_idle"}
-	f.addRunningToolPart("ses_idle", "prt_z", time.Now().Add(-3*time.Hour), 0)
-	f.listStatus = http.StatusInternalServerError
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	assert.False(t, reached)
-	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_z"))
 }
 
 // TestZombieSweeperPiHarnessNeverAttemptsRegistry pins the pi topology
@@ -706,6 +624,7 @@ func TestZombieSweeperPiHarnessNeverAttemptsRegistry(t *testing.T) {
 	triggerHarnessZombieSweep()
 
 	assert.Equal(t, 0, f.statusRequests, "zero /session/status attempts under AGENTD_HARNESS=pi")
+	assert.Equal(t, 0, f.activeRequests, "zero /api/session/active attempts under AGENTD_HARNESS=pi")
 }
 
 // TestZombieSweepYoungPartUntouched pins the age belt: a running part
@@ -836,66 +755,6 @@ func TestZombieSweepZeroStartPartUntouched(t *testing.T) {
 	assert.Equal(t, 1.0, missing, "the zero-start skip is counted start_missing")
 }
 
-// TestZombieSweepEnumerationGrowsPastPartialPages pins the enumeration
-// growth — the behavior the live run's catch added: GET /session's
-// silent page cap hid the backlog in OLD sessions, so a full page
-// (len == limit) means TRUNCATED and the limit must grow. A regression
-// back to "full page = complete" leaves the oldest session's zombie
-// unrepaired — this test fails on exactly that.
-func TestZombieSweepEnumerationGrowsPastPartialPages(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	// 600 sessions, all registry-busy except the OLDEST (the last row
-	// — past the enumeration's 500-row start), which is registry-absent
-	// (turnless) and holds the zombie.
-	ids := make([]string, 0, 600)
-	for i := 0; i < 599; i++ {
-		id := fmt.Sprintf("ses_grow_%03d", i)
-		ids = append(ids, id)
-		f.registry[id] = "busy"
-	}
-	ids = append(ids, "ses_grow_old")
-	f.sessions = ids
-	f.addRunningToolPart("ses_grow_old", "prt_grow", time.Now().Add(-3*time.Hour), 0)
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	require.True(t, reached)
-	assert.Equal(t, 1, f.patchCount("ses_grow_old", "prt_grow"),
-		"the oldest session's zombie is reached by the grown enumeration")
-	assert.Equal(t, []int{500, 1000}, f.requestedListLimits(),
-		"a full 500-row page grows the limit once; the partial 1000-row page completes")
-}
-
-// TestZombieSweepEnumerationCapLoudAndBounded pins the cap leg: past
-// the 10k cap the growth CLAMPS (the request never exceeds the cap),
-// the walk takes the complete capped list to its last row, and the
-// surplus sessions ride the next interval.
-func TestZombieSweepEnumerationCapLoudAndBounded(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	// The realistic cap shape: >10k sessions in the store, NONE in the
-	// live-turn registry (the registry reports active turns only — the
-	// 64KB registry read caps at ~2k busy entries, so 9999-busy is not
-	// a real pod). The sweep walks every idle session's first page.
-	total := zombieSweepSessionListCap + 1
-	ids := make([]string, 0, total)
-	for i := 0; i < total; i++ {
-		ids = append(ids, fmt.Sprintf("ses_cap_%05d", i))
-	}
-	f.sessions = ids
-	// The zombie at the cap's LAST row (index cap-1) is walked; one
-	// PAST the cap (index cap) is not.
-	f.addRunningToolPart("ses_cap_09999", "prt_incap", time.Now().Add(-3*time.Hour), 0)
-	f.addRunningToolPart("ses_cap_10000", "prt_pastcap", time.Now().Add(-3*time.Hour), 0)
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	require.True(t, reached)
-	assert.Equal(t, 1, f.patchCount("ses_cap_09999", "prt_incap"),
-		"the complete capped list is walked to its last row")
-	assert.Equal(t, 0, f.patchCount("ses_cap_10000", "prt_pastcap"),
-		"a session past the enumeration cap rides the next interval")
-	assert.Equal(t, []int{500, 1000, 2000, 4000, 8000, 10000}, f.requestedListLimits(),
-		"the doubling clamps AT the cap — never a request past it")
-}
-
 // TestZombieSweepProductionBounds pins the sweep's bounds at their
 // production values (the seam-comment's claim, now real evidence):
 // tests may shrink the vars, the documented contract rides these.
@@ -927,40 +786,6 @@ func TestZombieSweepVocabulary(t *testing.T) {
 	}
 }
 
-// TestZombieSweepVocabularyEndToEnd runs the vocabulary through the
-// full sweep: sessions carrying one aged zombie each, varied registry
-// verdicts — only the turnless ones are written.
-func TestZombieSweepVocabularyEndToEnd(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	states := map[string]string{
-		"ses_absent": "", "ses_idle": "idle", "ses_busy": "busy",
-		"ses_retry": "retry", "ses_error": "error", "ses_compacting": "compacting", "ses_drift": "banana",
-	}
-	ids := make([]string, 0, len(states))
-	for sid := range states {
-		ids = append(ids, sid)
-		f.addRunningToolPart(sid, "prt_"+sid, time.Now().Add(-3*time.Hour), 0)
-	}
-	f.sessions = ids
-	for sid, st := range states {
-		if st != "" {
-			f.registry[sid] = st
-		}
-	}
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	require.True(t, reached)
-	for sid, st := range states {
-		want := st == "" || st == "idle"
-		n := f.patchCount(sid, "prt_"+sid)
-		if want {
-			assert.Equal(t, 1, n, "session %s (registry %q) is turnless — settled", sid, st)
-		} else {
-			assert.Equal(t, 0, n, "session %s (registry %q) is live — never written", sid, st)
-		}
-	}
-}
-
 // TestZombieSweepV2LivenessConsultsActiveMap pins the V2 arm (the 2.4.5
 // port, #2234): with a 2.x-pinned seam client the sweep's liveness
 // consult reads GET /api/session/active — the V1 /session/status route
@@ -988,7 +813,7 @@ func TestZombieSweepV2LivenessConsultsActiveMap(t *testing.T) {
 			// The 2.x pin: CONSTRUCTION truth on the seam client
 			// (WithServerGeneration), the generation dispatch the
 			// supervisor's binary pin will carry in production.
-			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,
 	}
@@ -1032,7 +857,7 @@ func TestZombieSweepV2RegistryUnreadAborts(t *testing.T) {
 	s := &harnessZombieSweeper{
 		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
 		newSeam: func(string) agent.SeamClient {
-			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,
 	}
@@ -1043,42 +868,6 @@ func TestZombieSweepV2RegistryUnreadAborts(t *testing.T) {
 		"no write may happen when the active map cannot be read")
 	st, _ := f.partState("ses_v2idle", "prt_v2z")
 	assert.Equal(t, "running", st["status"], "the part is left as-is")
-}
-
-// TestZombieSweepPatchBodyShape pins the wire body: the required Part
-// envelope fields ride verbatim, the state union's error member drops
-// the running state's title (not a member of the error schema), and
-// metadata rides along when present.
-func TestZombieSweepPatchBodyShape(t *testing.T) {
-	f := newFakeZombieHarness(t)
-	f.sessions = []string{"ses_idle"}
-	partID := "prt_shape"
-	mid := f.addRunningToolPart("ses_idle", partID, time.Now().Add(-3*time.Hour), 0)
-	// Add a title + metadata to the running state — the error-state
-	// member of the union has no title field.
-	f.mu.Lock()
-	f.messages["ses_idle"][0].Parts[0]["state"].(map[string]any)["title"] = "echo stuck"
-	f.messages["ses_idle"][0].Parts[0]["state"].(map[string]any)["metadata"] = map[string]any{"output": "partial\n"}
-	f.mu.Unlock()
-
-	reached := newTestSweeper().sweepOnce(context.Background(), "test")
-	require.True(t, reached)
-	require.Equal(t, 1, f.patchCount("ses_idle", partID))
-	f.mu.Lock()
-	p := f.patches[0]
-	f.mu.Unlock()
-	assert.Equal(t, partID, p.body["id"])
-	assert.Equal(t, mid, p.body["messageID"])
-	assert.Equal(t, "ses_idle", p.body["sessionID"])
-	assert.Equal(t, "tool", p.body["type"])
-	assert.Equal(t, "bash", p.body["tool"])
-	assert.Equal(t, "call_"+partID, p.body["callID"])
-	st, _ := p.body["state"].(map[string]any)
-	assert.Equal(t, "error", st["status"])
-	assert.Equal(t, session.ToolAbortReasonHarnessRestart, st["error"])
-	assert.NotContains(t, st, "title", "the error state carries no title (union member discipline)")
-	md, _ := st["metadata"].(map[string]any)
-	assert.Equal(t, "partial\n", md["output"], "metadata (partial output) is preserved")
 }
 
 // TestZombieSweepWriteBudgetBounds pins the per-sweep write budget:
@@ -1285,7 +1074,7 @@ func TestZombieSweepRetriesUntilReachable(t *testing.T) {
 	f := newFakeZombieHarness(t)
 	f.sessions = []string{"ses_retryboot"}
 	f.addRunningToolPart("ses_retryboot", "prt_bootfail", time.Now().Add(-3*time.Hour), 0)
-	f.registryStatus = http.StatusInternalServerError
+	f.activeStatus = http.StatusInternalServerError
 
 	ctx, cancel := context.WithCancel(context.Background())
 	sw := startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
@@ -1302,7 +1091,7 @@ func TestZombieSweepRetriesUntilReachable(t *testing.T) {
 		"no writes while the registry is unreadable")
 
 	f.mu.Lock()
-	f.registryStatus = 0
+	f.activeStatus = 0
 	f.mu.Unlock()
 	require.Eventually(t, func() bool { return f.patchCount("ses_retryboot", "prt_bootfail") == 1 },
 		15*time.Second, 25*time.Millisecond, "the retry ladder repairs once the harness answers")
@@ -1333,13 +1122,10 @@ func TestZombieSweepV2ListWalksTheCursorEnvelope(t *testing.T) {
 	f.addRunningToolPart("ses_v2c", liveID, oldStart, 0)
 
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
-	// The production pin on 2.4.5: the boot generation resolution
-	// latches 2.x on the sweep's OWN client too — not just the seam.
-	client.v2Server.Store(true)
 	s := &harnessZombieSweeper{
 		client: client,
 		newSeam: func(string) agent.SeamClient {
-			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,
 	}
@@ -1401,11 +1187,10 @@ func TestZombieSweepV2ListUnreadAborts(t *testing.T) {
 	f.addRunningToolPart("ses_v2amb", zombieID, oldStart, 0)
 
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
-	client.v2Server.Store(true)
 	s := &harnessZombieSweeper{
 		client: client,
 		newSeam: func(string) agent.SeamClient {
-			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,
 	}
@@ -1438,11 +1223,10 @@ func TestZombieSweepV2AmbiguousPageAborts(t *testing.T) {
 	f.addRunningToolPart("ses_v2spin", zombieID, oldStart, 0)
 
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
-	client.v2Server.Store(true)
 	s := &harnessZombieSweeper{
 		client: client,
 		newSeam: func(string) agent.SeamClient {
-			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,
 	}

@@ -61,26 +61,6 @@ func TestAdapterSessionModelRef_V2FixtureAnswersModel(t *testing.T) {
 	require.Equal(t, "thekaocloud", ref.Provider)
 }
 
-// TestAdapterSessionModelRef_V1FixtureAnswersModel pins the V1 half of
-// "BOTH generations": the 1.18.x row carries the model field directly
-// (GET /session/:id → model{id, providerID}) and the adapter arm
-// surfaces it through Client.SessionModelRef's generation dispatch.
-func TestAdapterSessionModelRef_V1FixtureAnswersModel(t *testing.T) {
-	f := newV2WireFake(t, false)
-	f.respond["GET /session/ses_v1"] = func(w http.ResponseWriter, _ string) {
-		// The V1 ROW shape Client.SessionModelRef strictly decodes: the
-		// model field at the TOP level (no data wrapper).
-		writeJSON(w, http.StatusOK, `{"id":"ses_v1","title":"board worker","model":{"id":"glm-5.3","providerID":"thekaocloud"}}`)
-	}
-	a := adapterAt(t, f)
-
-	ref, err := a.SessionModelRef(context.Background(), "user-1", "ws-1", "ses_v1")
-	require.NoError(t, err)
-	require.NotNil(t, ref, "the V1 row's model field answers through the same dedicated arm")
-	require.Equal(t, "glm-5.3", ref.ID)
-	require.Equal(t, "thekaocloud", ref.Provider)
-}
-
 // TestAdapterSessionModelRef_RowReadStaysNil pins the CONTRAST (the
 // design's critical §2.3 finding) on the SUPPORTED row shape: the 2.x
 // row now CARRIES the model (SessionInfoV2.Model — the recorded 2.4.5

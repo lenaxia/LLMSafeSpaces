@@ -12,11 +12,11 @@ package main
 //	writes it) → ensureBootAgentConfig (the REAL ConfigWriter — the
 //	same boot stamp production runs) → agent-config.json's `agent`
 //	map gains agent.<roleID> with prompt = the role's system prompt →
-//	a fake opencode serves GET /agent FROM that written config (as
+//	a fake opencode serves GET /api/agent FROM that written config (as
 //	opencode's own registry would) → the real workflowExecuteHandler
 //	dispatches spec["agent"] = <roleId> → the A8 gate passes (the
-//	role is IN the registry) and the message POST carries
-//	agentID = <roleId>, ≠ build.
+//	role is IN the registry) and the session-agent POST routes the
+//	turn to <roleId>, ≠ build.
 //
 // The negative arm (a role absent from the file) reds as
 // agent_not_found — proving the registry the gate consults is exactly
@@ -37,24 +37,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// materializationHarness — a fake opencode whose GET /agent is served
-// FROM a config file (the one the real ConfigWriter wrote), mirroring
-// how the real harness loads named agents from agent-config.json at
-// boot. Captures the message POST bodies.
+// materializationHarness — a fake opencode (2.x wire) whose GET
+// /api/agent is served FROM a config file (the one the real
+// ConfigWriter wrote), mirroring how the real harness loads named
+// agents from agent-config.json at boot. Captures the session-agent
+// routing POSTs (POST /api/session/{sid}/agent — the 2.x per-turn agent
+// selection) and answers each prompt with a terminal turn.
 type materializationHarness struct {
-	mu       sync.Mutex
-	cfgPath  string
-	srv      *httptest.Server
-	agentIDs []string // agentID per accepted message POST
+	mu         sync.Mutex
+	cfgPath    string
+	srv        *httptest.Server
+	agentIDs   []string            // agent per accepted session-agent POST
+	transcript map[string][]string // sid -> raw V2 messages, newest first
+	seq        int
 }
 
 func newMaterializationHarness(t *testing.T, cfgPath string) *materializationHarness {
 	t.Helper()
-	h := &materializationHarness{cfgPath: cfgPath}
+	h := &materializationHarness{cfgPath: cfgPath, transcript: map[string][]string{}}
 	mux := http.NewServeMux()
-	// GET /agent — opencode's registry, loaded from the config file the
-	// ConfigWriter wrote (the real harness reads the same key at boot).
-	mux.HandleFunc("GET /agent", func(w http.ResponseWriter, _ *http.Request) {
+	// GET /api/agent — opencode's registry, loaded from the config file
+	// the ConfigWriter wrote (the real harness reads the same key at boot).
+	mux.HandleFunc("GET /api/agent", func(w http.ResponseWriter, _ *http.Request) {
 		data, err := os.ReadFile(h.cfgPath)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -75,21 +79,51 @@ func newMaterializationHarness(t *testing.T, cfgPath string) *materializationHar
 		}
 		entries := make([]string, 0, len(names))
 		for _, n := range names {
-			entries = append(entries, fmt.Sprintf(`{"name":%q}`, n))
+			entries = append(entries, fmt.Sprintf(`{"id":%q}`, n))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, "[%s]", joinNonEmpty(entries))
+		fmt.Fprintf(w, `{"data":[%s]}`, joinNonEmpty(entries))
 	})
-	mux.HandleFunc("POST /session", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"id":"ses_mat_1"}`)
+	mux.HandleFunc("POST /api/session", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":{"id":"ses_mat_1","title":"board worker","time":{"created":1}}}`)
 	})
-	mux.HandleFunc("POST /session/ses_mat_1/message", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/session/ses_mat_1", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":{"id":"ses_mat_1","title":"board worker","time":{"created":1}}}`)
+	})
+	mux.HandleFunc("POST /api/session/ses_mat_1/agent", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		h.mu.Lock()
-		h.agentIDs = append(h.agentIDs, asString(body["agentID"]))
+		h.agentIDs = append(h.agentIDs, asString(body["agent"]))
 		h.mu.Unlock()
-		fmt.Fprint(w, `{"info":{"id":"msg_1","agent":"pinned-by-agentid"},"parts":[{"type":"text","text":"ok"}]}`)
+		fmt.Fprint(w, `{"data":{}}`)
+	})
+	mux.HandleFunc("POST /api/session/ses_mat_1/prompt", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		h.mu.Lock()
+		h.seq++
+		seq := h.seq
+		anchor := body.ID
+		if anchor == "" {
+			anchor = fmt.Sprintf("msg_u_%d", seq)
+		}
+		turn := []string{
+			fmt.Sprintf(`{"id":"msg_a_%d","type":"assistant","time":{"created":%d,"completed":%d},"agent":"pinned-by-session-agent","content":[{"type":"text","text":"ok"}],"finish":"stop"}`, seq, seq*10+2, seq*10+3),
+			fmt.Sprintf(`{"id":%q,"type":"user","time":{"created":%d},"text":%q}`, anchor, seq*10+1, body.Text),
+		}
+		h.transcript["ses_mat_1"] = append(turn, h.transcript["ses_mat_1"]...)
+		h.mu.Unlock()
+		fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":"ses_mat_1","type":"user","time":{"created":%d}}}`, anchor, seq*10+1)
+	})
+	mux.HandleFunc("GET /api/session/ses_mat_1/message", func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		msgs := append([]string(nil), h.transcript["ses_mat_1"]...)
+		h.mu.Unlock()
+		fmt.Fprintf(w, `{"data":[%s]}`, joinNonEmpty(msgs))
 	})
 	h.srv = httptest.NewServer(mux)
 	t.Cleanup(h.srv.Close)

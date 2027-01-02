@@ -154,12 +154,13 @@ func TestShortIDStore_PutAllMerges(t *testing.T) {
 
 // --- resolution ------------------------------------------------------------
 
-// fakeRefAgent serves a minimal GET /session inventory with slugs.
+// fakeRefAgent serves a minimal GET /api/session inventory (the 2.x
+// {data, cursor} page).
 func fakeRefAgent(t *testing.T, sessions ...map[string]any) {
 	t.Helper()
 	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session" {
-			_ = json.NewEncoder(w).Encode(sessions)
+		if r.URL.Path == "/api/session" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": sessions, "cursor": map[string]any{"previous": nil, "next": nil}})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -638,13 +639,13 @@ func newPlatServer(t *testing.T, fn http.HandlerFunc) *httptest.Server {
 	return srv
 }
 
-func TestResolveSessionRef_AliasTitleAndSlug(t *testing.T) {
+func TestResolveSessionRef_AliasTitle(t *testing.T) {
 	withShortIDStore(t)
 	fakeRefAgent(t,
-		map[string]any{"id": "ses_a", "title": "Worker: #1691 short ids", "slug": "sunny-wolf", "time": map[string]int64{"updated": 1}},
-		map[string]any{"id": "ses_b", "title": "Board lane", "slug": "quiet-tiger", "time": map[string]int64{"updated": 2}},
+		map[string]any{"id": "ses_a", "title": "Worker: #1691 short ids", "time": map[string]int64{"updated": 1}},
+		map[string]any{"id": "ses_b", "title": "Board lane", "time": map[string]int64{"updated": 2}},
 	)
-	for _, ref := range []string{"Worker: #1691 short ids", "sunny-wolf", "Sunny-Wolf"} {
+	for _, ref := range []string{"Worker: #1691 short ids", "worker: #1691 SHORT ids"} {
 		got, err := resolveSessionRef(context.Background(), "pw", ref)
 		if err != nil || got != "ses_a" {
 			t.Errorf("alias %q resolved to %q,%v; want ses_a", ref, got, err)
@@ -654,12 +655,12 @@ func TestResolveSessionRef_AliasTitleAndSlug(t *testing.T) {
 
 func TestResolveSessionRef_AliasCollisionRefuses(t *testing.T) {
 	withShortIDStore(t)
-	// The fleet's live case: two sessions share 'mighty-harbor'.
+	// Two sessions share one title.
 	fakeRefAgent(t,
-		map[string]any{"id": "ses_new", "title": "Explore", "slug": "mighty-harbor"},
-		map[string]any{"id": "ses_old", "title": "Architecture Q", "slug": "mighty-harbor"},
+		map[string]any{"id": "ses_new", "title": "Mighty Harbor"},
+		map[string]any{"id": "ses_old", "title": "mighty harbor"},
 	)
-	_, err := resolveSessionRef(context.Background(), "pw", "mighty-harbor")
+	_, err := resolveSessionRef(context.Background(), "pw", "Mighty Harbor")
 	if err == nil {
 		t.Fatal("ambiguous alias must refuse")
 	}
@@ -672,7 +673,7 @@ func TestResolveSessionRef_AliasCollisionRefuses(t *testing.T) {
 func TestResolveSessionRef_AliasMissPassesThroughForSeamVerdict(t *testing.T) {
 	withShortIDStore(t)
 	fakeRefAgent(t,
-		map[string]any{"id": "ses_a", "title": "Swift Heron — follow-up", "slug": "swift-heron"},
+		map[string]any{"id": "ses_a", "title": "Swift Heron — follow-up"},
 	)
 	// Charset-valid miss (the seam could still be asked): passthrough.
 	got, err := resolveSessionRef(context.Background(), "pw", "swift-heron-follow-ups")
@@ -803,7 +804,7 @@ func TestSessionList_EmitsPhraseAsTheID(t *testing.T) {
 
 func TestSessionList_EmptyReplicaPassesRawBytesThrough(t *testing.T) {
 	withShortIDStore(t)
-	raw := `[{"id":"ses_a","title":"Verbatim"}]`
+	raw := `{"data":[{"id":"ses_a","title":"Verbatim"}],"cursor":{"previous":null,"next":null}}`
 	withAgentServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(raw))
 	}))
@@ -851,33 +852,15 @@ func TestSendMessage_AcceptsShortIDAndAlias(t *testing.T) {
 	f.awaitMsgDone(t, target, 2)
 }
 
-func TestSessionMetadata_AcceptsSlugAlias(t *testing.T) {
-	withShortIDStore(t)
-	f := newFakeAgent()
-	withAgentServer(t, f.handler(t))
-	id := f.newSession("Board lane")
-	f.mu.Lock()
-	f.slugs[id] = "quiet-tiger"
-	f.mu.Unlock()
-
-	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "quiet-tiger", "", false, true)
-	if err != nil {
-		t.Fatalf("session_metadata must accept a slug alias: %v", err)
-	}
-	if !strings.Contains(out, id) {
-		t.Fatalf("metadata must describe the resolved session: %s", out)
-	}
-}
-
-func TestSessionMetadata_SlugCollisionRefuses(t *testing.T) {
+func TestSessionMetadata_TitleCollisionRefuses(t *testing.T) {
 	withShortIDStore(t)
 	fakeRefAgent(t,
-		map[string]any{"id": "ses_a", "title": "A", "slug": "twin-star"},
-		map[string]any{"id": "ses_b", "title": "B", "slug": "twin-star"},
+		map[string]any{"id": "ses_a", "title": "Twin Star"},
+		map[string]any{"id": "ses_b", "title": "twin star"},
 	)
-	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "twin-star", "", false, true)
+	_, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "Twin Star", "", false, true)
 	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
-		t.Fatalf("slug collision must refuse with ambiguity: %v", err)
+		t.Fatalf("title collision must refuse with ambiguity: %v", err)
 	}
 }
 

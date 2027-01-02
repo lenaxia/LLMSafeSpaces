@@ -6,8 +6,8 @@ package app
 // status_checker_factory_test.go — issue #2174 (parent #2164 scope 6)
 // pins at the selection point: the harness-keyed factory routes pi →
 // the bridge status shape (/v1/pi/status), opencode/"" → the opencode
-// shape (/session/status) — byte-identical to the pre-#2174 probe —
-// and any other harness fails CLOSED with a typed error instead of
+// 2.x active registry (/api/session/active) — and any other harness
+// fails CLOSED with a typed error instead of
 // probing a wrong shape.
 
 import (
@@ -24,7 +24,8 @@ import (
 )
 
 // statusProbeServer serves BOTH harness shapes and counts probes per
-// shape: "/v1/pi/status" (bridge) and "/session/status" (opencode).
+// shape: "/v1/pi/status" (bridge) and "/api/session/active" (opencode
+// 2.x — presence-only: a listed session is running).
 type statusProbeServer struct {
 	srv    *httptest.Server
 	mu     sync.Mutex
@@ -38,7 +39,7 @@ func newStatusProbeServer(piBody string) *statusProbeServer {
 	if piBody == "" {
 		piBody = `{"harness":"pi","sessions":{},"sessionsActive":0}`
 	}
-	s := &statusProbeServer{piBody: piBody, ocBody: `{"s1":{"type":"idle"}}`}
+	s := &statusProbeServer{piBody: piBody, ocBody: `{"data":{"s1":{"type":"busy"}}}`}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -47,7 +48,7 @@ func newStatusProbeServer(piBody string) *statusProbeServer {
 			s.piHits++
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(s.piBody))
-		case "/session/status":
+		case "/api/session/active":
 			s.ocHits++
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(s.ocBody))
@@ -99,7 +100,7 @@ func TestHarnessStatusCheckerFactory_OpencodeEncodings_ProbeSessionStatus(t *tes
 		checker := factory(harness, srv.addr(), "pw")
 		statuses, err := checker.GetSessionStatuses(context.Background())
 		require.NoError(t, err, "harness=%q", harness)
-		assert.Equal(t, map[string]string{"s1": "idle"}, statuses, "harness=%q", harness)
+		assert.Equal(t, map[string]string{"s1": "busy"}, statuses, "harness=%q", harness)
 	}
 
 	piHits, ocHits := srv.counts()

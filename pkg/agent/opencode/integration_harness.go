@@ -33,7 +33,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const opencodeVersion = "1.18.10"
+// opencodeVersion is the download fallback when OPENCODE_BINARY is unset:
+// the Dockerfile pin (opencode 1.x is unsupported).
+const opencodeVersion = "2.5.1"
 
 func findOrDownloadBinary(t *testing.T) string {
 	t.Helper()
@@ -152,13 +154,8 @@ func wedgeRetryCreate(t *testing.T, attempt func() (string, error), reboot func(
 	return sessionID, nil
 }
 
-func startOpencodeServer(t *testing.T, port int) *opencodeServer {
-	t.Helper()
-	return startOpencodeServerWithConfig(t, port, legacyIntegrationConfig)
-}
-
 // legacyIntegrationConfig is the historical integration-provider config
-// (opencode.ai zen) the provider/config endpoint tests run against.
+// (opencode.ai zen) the harness env pin boots against.
 const legacyIntegrationConfig = `{
 	"$schema": "https://opencode.ai/config.json",
 	"provider": {
@@ -447,9 +444,7 @@ func (s *opencodeServer) IntegrationBaseURL() string { return s.baseURL }
 // ALREADY waited for health (waitForHealthy answers both
 // generations), so the probe is definitive — an unreadable answer
 // here fails the boot loudly, never a guessed dialect. Callers that
-// mirror the agentd process wiring store the verdict on the process
-// latch (agentdServerGeneration); callers that just need a seam
-// client use ResolvedLoopbackClient below.
+// just need a seam client use ResolvedLoopbackClient below.
 func (s *opencodeServer) ResolvedGeneration() bool {
 	s.t.Helper()
 	probe := NewLoopbackClient(s.baseURL, "test-password")
@@ -487,15 +482,15 @@ func (s *opencodeServer) ResolvedGeneration() bool {
 }
 
 // ResolvedLoopbackClient constructs the loopback seam client for THIS
-// booted server with the server generation RESOLVED from the boot —
-// the freeze-pin legs' construction since the 2.4.5 re-advance
-// (#2255): a bare NewLoopbackClient is zero-value V1 (the mixed-fleet
-// rollback posture), which 405s every stateful verb against a 2.x
-// binary — the exact 0.44.34 wire shape, reproduced in a test. The
-// probe is ONE bounded read per boot (never per call — construction-
-// time truth, the seam's own discipline). Tag-gated export: the
-// out-of-package agentd e2e legs use the same construction.
+// booted server after confirming it runs opencode 2.x (ONE bounded
+// /api/info read per boot): opencode 1.x is unsupported, so a 1.x
+// binary fails the test loudly instead of yielding a client that
+// 404s every call. Tag-gated export: the out-of-package agentd e2e
+// legs use the same construction.
 func (s *opencodeServer) ResolvedLoopbackClient() *Client {
 	s.t.Helper()
-	return NewLoopbackClient(s.baseURL, "test-password", WithServerGeneration(s.ResolvedGeneration()))
+	if !s.ResolvedGeneration() {
+		s.t.Fatal("the booted opencode answered /api/info as 1.x — opencode 1.x is unsupported (pin a 2.x binary)")
+	}
+	return NewLoopbackClient(s.baseURL, "test-password")
 }

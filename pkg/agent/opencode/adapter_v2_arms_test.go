@@ -3,28 +3,20 @@
 
 package opencode
 
-// adapter_v2_arms_test.go — the wire-shape pins for the Adapter's
-// generation-dispatched V2 arms (the opencode 2.x port lane, story 2:
-// "the Adapter onto the dual-stack arms"). The gate (pin_gate_test.go)
-// proves the five verbs SURVIVE a 2.x server; these pins prove the
-// WIRE each verb speaks — route, payload, and response mapping — plus
-// the other half of the story's contract:
+// adapter_v2_arms_test.go — the wire-shape pins for the Adapter's V2
+// arms (the opencode 2.x port lane, story 2). The gate
+// (pin_gate_test.go) proves the five verbs SURVIVE a 2.x server; these
+// pins prove the WIRE each verb speaks — route, payload, and response
+// mapping. Every V2 arm is reached through the REAL resolve
+// (resolveWorkspaceClient → the /api/info body-read generation gate),
+// so what is under test is the production path exactly.
 //
-//   - every V2 arm is reached through the REAL dispatch (the adapter
-//     resolves via resolveWorkspaceClient → the /api/info body-read
-//     probe pins the client 2.x — no hand-pinned construction), so
-//     what is under test is the production path exactly;
-//   - the V1 path for 1.x pods is BYTE-IDENTICAL to the pre-dispatch
-//     posture: the same routes, the same order, the same bodies, with
-//     story 1's ONE generation probe at the resolve and nothing else
-//     added (the rollback state unaffected).
-//
-// The fixture (v2WireFake) is one fake speaking BOTH dialects: gen2x
-// answers /api/info with the live-observed 2.x JSON ({"version":…});
-// gen2x=false answers the live-observed 1.18.x HTML catch-all (the
-// silent-200 trap — the probe must read the BODY, never the status).
-// Every request is recorded with its full RequestURI and body, so the
-// pins assert exact wire sequences, not just membership.
+// The fixture (v2WireFake): gen2x answers /api/info with the
+// live-observed 2.x JSON ({"version":…}); gen2x=false answers the
+// live-observed 1.18.x HTML catch-all (the silent-200 trap — the gate
+// must read the BODY, never the status — and refuse the pod). Every
+// request is recorded with its full RequestURI and body, so the pins
+// assert exact wire sequences, not just membership.
 
 import (
 	"context"
@@ -80,13 +72,10 @@ func newV2WireFake(t *testing.T, gen2x bool) *v2WireFake {
 	f := &v2WireFake{
 		gen2x: gen2x,
 		respond: map[string]func(w http.ResponseWriter, body string){
-			// The MCP-status routes the #1312 create wait polls (the
+			// The MCP-status route the #1312 create wait polls (the
 			// wait moved from the service's raw create onto the seam):
-			// all-connected on both generations, so the wait settles in
-			// one poll and the wire pins below see exactly one GET.
-			"GET /mcp": func(w http.ResponseWriter, _ string) {
-				writeJSON(w, http.StatusOK, `{"llmsafespaces":{"status":"connected"}}`)
-			},
+			// all-connected, so the wait settles in one poll and the
+			// wire pins below see exactly one GET.
 			"GET /api/mcp": func(w http.ResponseWriter, _ string) {
 				writeJSON(w, http.StatusOK, `{"location":{"directory":"/ws"},"data":[{"name":"llmsafespaces","status":{"status":"connected"}}]}`)
 			},
@@ -111,24 +100,6 @@ func newV2WireFake(t *testing.T, gen2x bool) *v2WireFake {
 			},
 			"POST /api/session/ses_v2/model": func(w http.ResponseWriter, _ string) {
 				w.WriteHeader(http.StatusNoContent)
-			},
-			// The 1.x dialect's V1 routes (the rollback wire).
-			"POST /session": func(w http.ResponseWriter, _ string) {
-				writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v1","title":"t1","status":{"type":"idle"}}}`)
-			},
-			"GET /session": func(w http.ResponseWriter, _ string) {
-				writeJSON(w, http.StatusOK, `{"data":[{"id":"ses_v1","title":"gate","status":{"type":"idle"}}]}`)
-			},
-			"GET /session/ses_v1": func(w http.ResponseWriter, _ string) {
-				writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v1","title":"gate","status":{"type":"idle"}}}`)
-			},
-			"GET /session/ses_v1/message": func(w http.ResponseWriter, _ string) {
-				// V1 store shape: a BARE array (the 2.x {data,cursor}
-				// envelope is the V2 store's).
-				writeJSON(w, http.StatusOK, `[{"id":"m1","info":{"role":"user"},"parts":[{"type":"text","text":"hello"}]}]`)
-			},
-			"POST /session/ses_v1/message": func(w http.ResponseWriter, _ string) {
-				writeJSON(w, http.StatusOK, `{"data":{"id":"m1","info":{"role":"assistant"},"parts":[{"type":"text","text":"hi"}]}}`)
 			},
 		},
 	}
@@ -224,13 +195,10 @@ var activeRegistryRecord = wireRecord{http.MethodGet, "/api/session/active", ""}
 // reads; a row that reads idle stops there, no registry read).
 var interruptedRowRecord = wireRecord{http.MethodGet, "/api/session/ses_v2", ""}
 
-// mcpWaitRecordV1/mcpWaitRecordV2 are the #1312 MCP-startup wait's
-// single poll on the create path (the wait moved from the service's
-// raw create onto the seam — all-connected fakes settle in one GET).
-var (
-	mcpWaitRecordV1 = wireRecord{http.MethodGet, "/mcp", ""}
-	mcpWaitRecordV2 = wireRecord{http.MethodGet, "/api/mcp", ""}
-)
+// mcpWaitRecordV2 is the #1312 MCP-startup wait's single poll on the
+// create path (the wait moved from the service's raw create onto the
+// seam — all-connected fakes settle in one GET).
+var mcpWaitRecordV2 = wireRecord{http.MethodGet, "/api/mcp", ""}
 
 // --- The five verbs' V2 wire shapes (2.x pods) --------------------
 
@@ -415,88 +383,5 @@ func TestAdapterV2Arms_Send(t *testing.T) {
 		prompt := f3.wire()[1]
 		assert.Equal(t, `{"text":"hello","delivery":"steer"}`, prompt.body,
 			"the Admission knob maps exactly as SendAsync's (steer cuts into the running turn)")
-	})
-}
-
-// --- The 1.x half: the V1 path byte-identical ----------------------
-
-// TestAdapterV1Path_ByteIdentical pins the rollback state's wire for
-// the five dispatched verbs on a 1.x pod: story 1's ONE generation
-// probe at the resolve, then the V1 routes in the pre-dispatch order
-// and byte shape — NOTHING added by the 2.x arms. (This pin is run
-// unchanged on the pre-dispatch tree for the story's identity
-// evidence: same assertions, same result.)
-//
-// The raw-create seam story (#2255 lane, story 3) added ONE V1 record
-// to the create sequence: the #1312 MCP-startup wait's single GET
-// /mcp poll — moved here from the service's raw create, where the
-// same poll ran before the same POST. The PLATFORM wire (what the
-// 1.x pod sees from the session-create flow) is unchanged by the
-// move; this pin's create rows now document the seam's honest wire.
-func TestAdapterV1Path_ByteIdentical(t *testing.T) {
-	f := newV2WireFake(t, false)
-	a := adapterAt(t, f)
-	ctx := context.Background()
-
-	t.Run("CreateSession titled", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.CreateSession(ctx, "u-1", "ws-1", "t1")
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			mcpWaitRecordV1,
-			{http.MethodPost, "/session", `{"title":"t1"}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("CreateSession untitled omits the key", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.CreateSession(ctx, "u-1", "ws-1", "")
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			mcpWaitRecordV1,
-			{http.MethodPost, "/session", `{}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("GetSession", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.GetSession(ctx, "u-1", "ws-1", "ses_v1")
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session/ses_v1", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("ListSessions", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.ListSessions(ctx, "u-1", "ws-1")
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("GetHistoryPage", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.GetHistoryPage(ctx, "u-1", "ws-1", "ses_v1", 50)
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session/ses_v1/message?limit=50", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("Send", func(t *testing.T) {
-		before := len(f.wire())
-		_, err := a.Send(ctx, "u-1", "ws-1", "ses_v1", "hello", session.SendOpts{})
-		require.NoError(t, err)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodPost, "/session/ses_v1/message", `{"parts":[{"text":"hello","type":"text"}]}`},
-		}, f.wire()[before:])
 	})
 }

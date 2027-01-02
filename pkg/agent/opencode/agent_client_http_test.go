@@ -36,10 +36,14 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 	var requestCount int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&requestCount, 1)
+		if isV2InfoProbe(r) {
+			writeV2Info(w)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
-		// #2222 gap 2: ListModels parses the /provider body — the
+		// #2222 gap 2: ListModels parses the /api/model body — the
 		// fixture is a minimal (empty) catalog, not a bare array.
-		_, _ = w.Write([]byte(`{"connected":[],"all":[]}`))
+		_, _ = w.Write([]byte(`{"location":{"directory":"/ws"},"data":[]}`))
 	}))
 	defer srv.Close()
 
@@ -69,11 +73,10 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 	require.NoError(t, err)
 
 	// Each ListModels now makes TWO requests: the generation probe
-	// (GET /api/info — the dispatch's ONE bounded read, generation.go;
-	// this fixture's versionless 200 JSON body answers the 1.x line)
-	// plus the /provider fetch — both through the SAME shared transport
+	// (GET /api/info — the gate's ONE bounded read, generation.go)
+	// plus the /api/model fetch — both through the SAME shared transport
 	// (the pooling pin: the counter is shared, never reset).
-	assert.Equal(t, int32(4), atomic.LoadInt32(&requestCount), "both calls must reach the server (probe + provider each)")
+	assert.Equal(t, int32(4), atomic.LoadInt32(&requestCount), "both calls must reach the server (probe + model catalog each)")
 	// dialCount may be 1 or 2 depending on timing, but the key assertion is
 	// that the shared transport was used (not a fresh one). We verify this by
 	// checking the transport's counter was incremented at all.
@@ -84,13 +87,13 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 // package-level global. Two WorkspaceClients with different ports hit their
 // respective servers.
 func TestWorkspaceClient_CustomPort(t *testing.T) {
-	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"connected":["srv1"],"all":[{"id":"srv1","models":{"m":{"id":"m","name":"S1"}}}]}`))
-	}))
+	srv1 := httptest.NewServer(withV2Info(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"location":{"directory":"/ws"},"data":[{"id":"srv1/m","modelID":"m","providerID":"srv1","name":"S1","enabled":true}]}`))
+	})))
 	defer srv1.Close()
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"connected":["srv2"],"all":[{"id":"srv2","models":{"m":{"id":"m","name":"S2"}}}]}`))
-	}))
+	srv2 := httptest.NewServer(withV2Info(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"location":{"directory":"/ws"},"data":[{"id":"srv2/m","modelID":"m","providerID":"srv2","name":"S2","enabled":true}]}`))
+	})))
 	defer srv2.Close()
 
 	ip := &stubIPResolver{ip: "127.0.0.1"}

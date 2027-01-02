@@ -5,7 +5,7 @@ package main
 
 // session_interrupter_test.go — #1342 item 1: the force path's
 // interrupt seam. newSessionInterrupter must issue the Act interrupt
-// (V1 abort route) through the actor seam — Basic §D1 credential, JSON
+// (the 2.x interrupt route) through the actor seam — Basic §D1 credential, JSON
 // POST — without the restart path learning any opencode wire shape.
 
 import (
@@ -33,7 +33,7 @@ func withTestAgentAddr(t *testing.T, handler http.HandlerFunc) {
 	})
 }
 
-func TestNewSessionInterrupter_PostsV1Abort(t *testing.T) {
+func TestNewSessionInterrupter_PostsInterrupt(t *testing.T) {
 	var calls atomic.Int32
 	var gotPath, gotUser, gotPass string
 	withTestAgentAddr(t, func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +50,7 @@ func TestNewSessionInterrupter_PostsV1Abort(t *testing.T) {
 	require.NoError(t, intr(context.Background(), "ses_x"))
 
 	require.Equal(t, int32(1), calls.Load(), "exactly one interrupt POST")
-	assert.Equal(t, "/session/ses_x/abort", gotPath, "the interrupt must ride the V1 abort route")
+	assert.Equal(t, "/api/session/ses_x/interrupt", gotPath, "the interrupt must ride the 2.x interrupt route")
 	assert.Equal(t, "opencode", gotUser)
 	assert.Equal(t, "pw-1", gotPass)
 }

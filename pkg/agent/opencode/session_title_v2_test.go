@@ -44,7 +44,7 @@ func TestAdapterV2Arms_CreateSession_UntitledOmitsTitleKey(t *testing.T) {
 
 func TestClientV2_SessionCreate_UntitledOmitsTitleKey(t *testing.T) {
 	f := newV2WireFake(t, true)
-	c := NewClient(f.URL, testPassword, nil, WithServerGeneration(true))
+	c := NewClient(f.URL, testPassword, nil)
 	_, err := c.SessionCreate(context.Background(), "")
 	require.NoError(t, err)
 	_, err = c.SessionCreate(context.Background(), "tsk-alpha Story title")

@@ -92,8 +92,8 @@ func TestAgentNode_A8_KnownRoleAgentDispatchesOnIt(t *testing.T) {
 
 	msgs := h.acceptedMessages()
 	require.Len(t, msgs, 1)
-	agentID, _ := msgs[0].body["agentID"].(string)
-	require.Equal(t, roleID, agentID, "the dispatch must carry the role id as the opencode agentID")
+	agentID := msgs[0].agent
+	require.Equal(t, roleID, agentID, "the dispatch must route the turn to the role id (the session-agent route)")
 	require.NotEqual(t, "build", agentID, "a persona'd dispatch must never silently degrade to the build agent")
 }
 
@@ -120,19 +120,18 @@ func TestAgentNode_A8_ListFailureFailsLoud(t *testing.T) {
 // byte-identical to pre-persona (and pre-A8) behavior.
 func TestAgentNode_A8_EmptyAgentSkipsGate(t *testing.T) {
 	registryProbes := 0
+	stub := newV2TurnStub("ses_skip", "ok")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/agent" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/agent" {
 			registryProbes++
 			t.Error("the registry must not be probed when the dispatch carries no agent")
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		// The session/message legs answer so the node completes.
-		if r.Method == http.MethodPost && r.URL.Path == "/session" {
-			fmt.Fprint(w, `{"id":"ses_skip"}`)
-			return
+		// The session/prompt legs answer so the node completes.
+		if !stub.serve(w, r) {
+			w.WriteHeader(http.StatusNotFound)
 		}
-		fmt.Fprint(w, `{"info":{"id":"msg_1","agent":"build"},"parts":[{"type":"text","text":"ok"}]}`)
 	}))
 	t.Cleanup(srv.Close)
 	pointAgentAddrAt(t, srv.URL)

@@ -7,7 +7,8 @@ package handlers
 // the API handler seam: a pi-bound workspace's reload/drain legs probe
 // the BRIDGE status shape (the factory receives the workspace's bound
 // harness; the pi arm reads /v1/pi/status), never the opencode
-// /session/status shape that 404s on a pi pod — and the completed
+// status shape (2.x GET /api/session/active; the retired 1.x
+// /session/status) that 404s on a pi pod — and the completed
 // dispatch reports success (no dispose_failed) against the agentd pi
 // arm's honest no-op contract.
 
@@ -58,7 +59,7 @@ func newPiStatusProbeMock(t *testing.T, sessions string) *piStatusProbeMock {
 			m.bridgeHits++
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"harness":"pi","sessions":` + sessions + `,"sessionsActive":0}`))
-		case r.URL.Path == "/session/status":
+		case r.URL.Path == "/api/session/active" || r.URL.Path == "/session/status":
 			m.opencodeHits++
 			http.NotFound(w, r)
 		default:

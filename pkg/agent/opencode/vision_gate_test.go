@@ -23,6 +23,31 @@ import (
 // turn replays the same fatal history — the permanent-wedge signature.
 const wedgeBody = `{"name":"ProviderServerError","data":{"message":"Provider request failed with HTTP 400: litellm.BadRequestError: ZaiException - messages.content.type is invalid, allowed values: ['text']"}}`
 
+// wedgeSendServer is a 2.x fake for one send: the inbox prompt answers
+// status + body (a 200 admits msg_user), and the message store holds
+// the turn's terminal assistant message.
+func wedgeSendServer(t *testing.T, status int, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(withV2Info(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
+			w.WriteHeader(status)
+			if status < 400 {
+				_, _ = w.Write([]byte(`{"data":{"id":"msg_user","sessionID":"ses_wedge"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(body))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_a","type":"assistant","time":{"created":2,"completed":3},"content":[{"type":"text","id":"p1","text":"ok"}],"finish":"stop"}],"cursor":{"next":null}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func TestAdapterSend_ClassifiesTextOnlyWedge400(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -49,17 +74,11 @@ func TestAdapterSend_ClassifiesTextOnlyWedge400(t *testing.T) {
 		{
 			name:   "200 does not classify",
 			status: http.StatusOK,
-			body:   wedgeBody,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			defer srv.Close()
-			a := newTestAdapter(t, srv)
+			a := newTestAdapter(t, wedgeSendServer(t, tt.status, tt.body))
 
 			_, err := a.Send(context.Background(), "", "ws-1", "ses_wedge", "hello", session.SendOpts{})
 			if tt.status < 400 {
@@ -81,12 +100,7 @@ func TestAdapterSend_ClassifiesTextOnlyWedge400(t *testing.T) {
 // text: it must name the cause (image in history, text-only model) so the
 // raw provider body is not the only signal.
 func TestAdapterSend_WedgeErrorMessageActionable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(wedgeBody))
-	}))
-	defer srv.Close()
-	a := newTestAdapter(t, srv)
+	a := newTestAdapter(t, wedgeSendServer(t, http.StatusBadRequest, wedgeBody))
 
 	_, err := a.Send(context.Background(), "", "ws-1", "ses_wedge", "hello", session.SendOpts{})
 	require.Error(t, err)
@@ -96,15 +110,9 @@ func TestAdapterSend_WedgeErrorMessageActionable(t *testing.T) {
 }
 
 // TestAdapterSendAsync_ClassifiesTextOnlyWedge400 pins the same
-// classification on the V2 prompt path (dormant but revival-wired — it
-// must not regress the sentinel when revived).
+// classification on the async prompt path.
 func TestAdapterSendAsync_ClassifiesTextOnlyWedge400(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(wedgeBody))
-	}))
-	defer srv.Close()
-	a := newTestAdapter(t, srv)
+	a := newTestAdapter(t, wedgeSendServer(t, http.StatusBadRequest, wedgeBody))
 
 	_, err := a.SendAsync(context.Background(), "", "ws-1", "ses_wedge", "hello", session.SendOpts{})
 	require.Error(t, err)
@@ -113,27 +121,41 @@ func TestAdapterSendAsync_ClassifiesTextOnlyWedge400(t *testing.T) {
 
 // --- #1307 read-time repair (the #1374 pattern: strict failure semantics) ---
 
-// v1HistoryWithImage is the incident transcript shape: a user turn whose
-// parts carry the read tool's PNG as a file part (mime + data URL).
-const v1HistoryWithImage = `[{"info":{"id":"msg_img","sessionID":"ses_wedge","role":"user","time":{"created":1786374881330}},"parts":[
-	{"type":"text","text":"read the screenshot"},
-	{"type":"file","mime":"image/png","filename":"shot.png","url":"data:image/png;base64,aVBORw0KGgo="}
-]},
-{"info":{"id":"msg_img2","sessionID":"ses_wedge","role":"assistant","time":{"created":1786374885800}},"parts":[
-	{"type":"text","text":"Here is what the screenshot shows."}
-]}]`
+// historyWithImage is the incident transcript shape on the 2.x store:
+// an assistant turn whose content carries the read tool's PNG as a
+// file part (mime + data URL). No model attribution rides the
+// transcript — the session ROW is the model source under test.
+const historyWithImage = `{"data":[
+	{"id":"msg_img2","type":"assistant","time":{"created":1786374885800},"content":[
+		{"type":"text","id":"c1","text":"Here is what the screenshot shows."},
+		{"type":"file","id":"c2","mime":"image/png","filename":"shot.png","url":"data:image/png;base64,aVBORw0KGgo="}
+	],"finish":"stop"},
+	{"id":"msg_img","type":"user","time":{"created":1786374881330},"text":"read the screenshot"}
+],"cursor":{"next":null}}`
 
-const sessionGLM = `{"id":"ses_wedge","title":"w","model":{"id":"glm-5.3","providerID":"thekao"},"time":{"created":1,"updated":2}}`
+const sessionGLM = `{"data":{"id":"ses_wedge","title":"w","model":{"id":"glm-5.3","providerID":"thekao"},"time":{"created":1,"updated":2}}}`
 
-func registerWedgeFlow(f *fakeOpencode, providersBody string, providersStatus int) {
-	f.register("GET", "/session/ses_wedge/message", v1HistoryWithImage, 200)
-	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
-	f.register("GET", "/config/providers", providersBody, providersStatus)
+func registerWedgeFlow(f *fakeOpencode, catalogBody string, catalogStatus int) {
+	f.register("GET", "/api/session/ses_wedge/message", historyWithImage, 200)
+	f.register("GET", "/api/session/ses_wedge", sessionGLM, 200)
+	f.register("GET", "/api/model", catalogBody, catalogStatus)
 }
 
-const providersTextOnly = `{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","limit":{"context":1000},"capabilities":{"input":{"image":false}}}}}]}`
-const providersVision = `{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","limit":{"context":1000},"capabilities":{"input":{"image":true}}}}}]}`
-const providersNoCap = `{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","limit":{"context":1000}}}}]}`
+// wedgeCatalog renders the 2.x catalog (GET /api/model) for the
+// session's model with the given capabilities JSON ("" = none).
+func wedgeCatalog(capabilities string) string {
+	entry := `{"id":"thekao/glm-5.3","modelID":"glm-5.3","providerID":"thekao","limit":{"context":1000}`
+	if capabilities != "" {
+		entry += `,"capabilities":` + capabilities
+	}
+	return `{"location":{"directory":"/ws"},"data":[` + entry + `}]}`
+}
+
+var (
+	providersTextOnly = wedgeCatalog(`{"input":["text"]}`)
+	providersVision   = wedgeCatalog(`{"input":["text","image"]}`)
+	providersNoCap    = wedgeCatalog("")
+)
 
 func requireDowngradedImagePart(t *testing.T, msgs []session.Message) {
 	t.Helper()
@@ -164,46 +186,18 @@ func requireUndowngradedImagePart(t *testing.T, msgs []session.Message) {
 	}
 }
 
-// TestGetHistory_FilePartCarriesMetadataNotBlob: the translated file part
-// keeps mime+filename (an honest, renderable record) and NEVER the data
-// URL — regardless of model capability, image bytes stay off the platform
-// wire.
-func TestGetHistory_FilePartCarriesMetadataNotBlob(t *testing.T) {
-	f := newFakeOpencode(t)
-	registerWedgeFlow(f, providersVision, 200)
-	a := newTestAdapter(t, f.Server)
-
-	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
-	require.NoError(t, err)
-	require.Len(t, msgs, 2)
-	encoded, err := json.Marshal(msgs)
-	require.NoError(t, err)
-	require.NotContains(t, string(encoded), "data:image", "image data URL must not reach the platform history")
-	require.NotContains(t, string(encoded), "base64")
-	requireUndowngradedImagePart(t, msgs)
-	var sawFile bool
-	for _, p := range msgs[0].Parts {
-		if p.Custom != nil && p.Custom.Kind == "file" {
-			sawFile = true
-			require.Contains(t, string(p.Custom.Data), "image/png")
-			require.Contains(t, string(p.Custom.Data), "shot.png")
-		}
-	}
-	require.True(t, sawFile, "file part must survive translation as a Custom part")
-}
-
-// v1HistoryMinimalFilePart is the incident's EXACT minimal shape: a file
+// historyMinimalFilePart is the incident's EXACT minimal shape: a file
 // part with a data-URL uri and NO mime field — detection must derive the
 // image mime from the URL, not rely on a declared mime.
-const v1HistoryMinimalFilePart = `[{"info":{"id":"msg_min","sessionID":"ses_wedge","role":"user","time":{"created":1786374881330}},"parts":[
-	{"type":"file","uri":"data:image/png;base64,aVBORw0KGgo="}
-]}]`
+const historyMinimalFilePart = `{"data":[{"id":"msg_min","type":"assistant","time":{"created":1786374881330},"content":[
+	{"type":"file","id":"c1","uri":"data:image/png;base64,aVBORw0KGgo="}
+],"finish":"stop"}],"cursor":{"next":null}}`
 
 func TestGetHistory_Repair_MinimalFilePartShapeDerivedFromURI(t *testing.T) {
 	f := newFakeOpencode(t)
-	f.register("GET", "/session/ses_wedge/message", v1HistoryMinimalFilePart, 200)
-	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
-	f.register("GET", "/config/providers", providersTextOnly, 200)
+	f.register("GET", "/api/session/ses_wedge/message", historyMinimalFilePart, 200)
+	f.register("GET", "/api/session/ses_wedge", sessionGLM, 200)
+	f.register("GET", "/api/model", providersTextOnly, 200)
 	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
@@ -219,11 +213,6 @@ func TestGetHistory_Repair_MinimalFilePartShapeDerivedFromURI(t *testing.T) {
 	require.True(t, found)
 }
 
-// TestGetHistory_Repair_PartialCapabilitiesBlocksStayUnknown is the r1
-// finding-1 regression: a PARTIAL capabilities block
-// ("capabilities":{}, "input":{}, "input":{"text":true}) is UNKNOWN
-// capability — the value-struct decode flattened these to known-false
-// and the repair stripped images from possibly-vision models.
 // TestStripImageDataURLs pins the MCP session_read surface (r1 finding
 // 3): the raw opencode message array must never carry image data URLs —
 // image-bearing dicts keep their metadata and gain an explicit omission
@@ -251,11 +240,14 @@ func TestStripImageDataURLs(t *testing.T) {
 	require.JSONEq(t, string(plain), string(StripImageDataURLs(plain)))
 }
 
+// TestGetHistory_Repair_PartialCapabilitiesBlocksStayUnknown is the r1
+// finding-1 regression on the 2.x catalog: a PARTIAL capabilities
+// block (no input modality list) is UNKNOWN capability — flattening it
+// to known-text-only would strip images from possibly-vision models.
 func TestGetHistory_Repair_PartialCapabilitiesBlocksStayUnknown(t *testing.T) {
 	shapes := []string{
-		`{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","capabilities":{}}}}]}`,
-		`{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","capabilities":{"input":{}}}}}]}`,
-		`{"providers":[{"id":"thekao","models":{"glm-5.3":{"id":"glm-5.3","capabilities":{"input":{"text":true}}}}}]}`,
+		wedgeCatalog(`{}`),
+		wedgeCatalog(`{"tools":true,"output":["text"]}`),
 	}
 	for _, providers := range shapes {
 		f := newFakeOpencode(t)
@@ -276,8 +268,8 @@ func TestGetHistory_Repair_TextOnlyModelDowngrades(t *testing.T) {
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)
 	requireDowngradedImagePart(t, msgs)
-	require.Contains(t, f.requests, "GET /session/ses_wedge", "session model must be resolved")
-	require.Contains(t, f.requests, "GET /config/providers", "capability must be resolved")
+	require.Contains(t, f.requests, "GET /api/session/ses_wedge", "session model must be resolved")
+	require.Contains(t, f.requests, "GET /api/model", "capability must be resolved")
 }
 
 func TestGetHistory_Repair_VisionModelNoDowngrade(t *testing.T) {
@@ -291,20 +283,21 @@ func TestGetHistory_Repair_VisionModelNoDowngrade(t *testing.T) {
 }
 
 // TestGetHistory_Repair_SessionFetchFailureLeavesTranscriptUntouched: a
-// transport failure resolving the session model must never read as
+// failure resolving the session model (the row read fails and the
+// transcript carries no model attribution) must never read as
 // "text-only" — render as-is (the #1310 lesson carried into #1374's
 // STRICT failure semantics).
 func TestGetHistory_Repair_SessionFetchFailureLeavesTranscriptUntouched(t *testing.T) {
 	f := newFakeOpencode(t)
-	f.register("GET", "/session/ses_wedge/message", v1HistoryWithImage, 200)
-	f.register("GET", "/session/ses_wedge", `{"error":"boom"}`, 500)
-	f.register("GET", "/config/providers", providersTextOnly, 200)
+	f.register("GET", "/api/session/ses_wedge/message", historyWithImage, 200)
+	f.register("GET", "/api/session/ses_wedge", `{"error":"boom"}`, 500)
+	f.register("GET", "/api/model", providersTextOnly, 200)
 	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)
 	requireUndowngradedImagePart(t, msgs)
-	require.NotContains(t, f.requests, "GET /config/providers", "capability must not be fetched when the model is unresolvable")
+	require.NotContains(t, f.requests, "GET /api/model", "capability must not be fetched when the model is unresolvable")
 }
 
 // TestGetHistory_Repair_CapabilityFetchFailureLeavesTranscriptUntouched:
@@ -337,8 +330,8 @@ func TestGetHistory_Repair_CapabilityAbsentLeavesTranscriptUntouched(t *testing.
 // session model → nothing to gate on.
 func TestGetHistory_Repair_NoModelOnSessionLeavesTranscriptUntouched(t *testing.T) {
 	f := newFakeOpencode(t)
-	f.register("GET", "/session/ses_wedge/message", v1HistoryWithImage, 200)
-	f.register("GET", "/session/ses_wedge", `{"id":"ses_wedge","title":"w"}`, 200)
+	f.register("GET", "/api/session/ses_wedge/message", historyWithImage, 200)
+	f.register("GET", "/api/session/ses_wedge", `{"data":{"id":"ses_wedge","title":"w","time":{"created":1,"updated":2}}}`, 200)
 	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
@@ -351,20 +344,26 @@ func TestGetHistory_Repair_NoModelOnSessionLeavesTranscriptUntouched(t *testing.
 // (the repairOrphanedRunningTools scan-first discipline).
 func TestGetHistory_Repair_NoImagePartsMakesNoRemoteCalls(t *testing.T) {
 	f := newFakeOpencode(t)
-	f.register("GET", "/session/ses_plain/message", `[{"info":{"id":"m1","sessionID":"ses_plain","role":"user","time":{"created":1}},"parts":[{"type":"text","text":"hi"}]}]`, 200)
+	// A closed turn (the idle record is newest), so the #2596 open-turn
+	// liveness read does not fire either.
+	f.register("GET", "/api/session/ses_plain/message", `{"data":[`+
+		`{"id":"i1","type":"idle","outcome":"succeeded","time":{"created":3}},`+
+		`{"id":"a1","type":"assistant","time":{"created":2,"completed":3},"content":[{"type":"text","id":"p1","text":"hello"}],"finish":"stop"},`+
+		`{"id":"m1","type":"user","time":{"created":1},"text":"hi"}`+
+		`],"cursor":{"next":null}}`, 200)
 	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_plain")
 	require.NoError(t, err)
-	require.Len(t, msgs, 1)
-	// The resolution's ONE /api/info generation probe (generation.go)
-	// plus the history read — the repair itself adds NOTHING beyond
-	// those two (the scan-first discipline this test pins).
-	require.Equal(t, []string{"GET /api/info", "GET /session/ses_plain/message"}, f.requests)
+	require.NotEmpty(t, msgs)
+	// The history read alone (the fake does not record the resolve's
+	// /api/info probe) — the repair adds NOTHING (the scan-first
+	// discipline this test pins).
+	require.Equal(t, []string{"GET /api/session/ses_plain/message"}, f.requests)
 }
 
-// v2HistoryWithImage is the V2-store twin: the image rides both a file
-// content part and a tool state.structured copy (the runbook's dual-write).
+// v2HistoryWithImage: the image rides both a file content part and a
+// tool state.structured copy (the runbook's dual-write).
 const v2HistoryWithImage = `{"data":[
 	{"id":"msg_a2","type":"assistant","time":{"created":2},"model":{"id":"glm-5.3","providerID":"thekao"},"content":[
 		{"type":"text","id":"c1","text":"Reading the screenshot"},
@@ -377,10 +376,9 @@ const v2HistoryWithImage = `{"data":[
 func TestGetHistoryV2_RepairDowngradesFileAndToolStructuredImage(t *testing.T) {
 	f := newFakeOpencode(t)
 	f.register("GET", "/api/session/ses_wedge/message", v2HistoryWithImage, 200)
-	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
-	f.register("GET", "/config/providers", providersTextOnly, 200)
-	base := newTestAdapter(t, f.Server)
-	a := newV2StoreReader(base)
+	f.register("GET", "/api/session/ses_wedge", sessionGLM, 200)
+	f.register("GET", "/api/model", providersTextOnly, 200)
+	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)
@@ -414,10 +412,9 @@ func TestGetHistoryV2_RepairDowngradesFileAndToolStructuredImage(t *testing.T) {
 func TestGetHistoryV2_FilePartStripsBlobRegardlessOfCapability(t *testing.T) {
 	f := newFakeOpencode(t)
 	f.register("GET", "/api/session/ses_wedge/message", v2HistoryWithImage, 200)
-	f.register("GET", "/session/ses_wedge", sessionGLM, 200)
-	f.register("GET", "/config/providers", providersVision, 200)
-	base := newTestAdapter(t, f.Server)
-	a := newV2StoreReader(base)
+	f.register("GET", "/api/session/ses_wedge", sessionGLM, 200)
+	f.register("GET", "/api/model", providersVision, 200)
+	a := newTestAdapter(t, f.Server)
 
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_wedge")
 	require.NoError(t, err)

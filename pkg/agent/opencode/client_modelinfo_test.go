@@ -15,24 +15,18 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
-// client_modelinfo_test.go — pins ModelInfo's OR-merge of the two
-// independent image-input signals in /config/providers:
+// client_modelinfo_test.go — pins ModelInfo's image-input resolution
+// over the opencode 2.x model catalog (GET /api/model): the
+// capabilities.input modality list carries the signal.
 //
-//   - capabilities.input.image — opencode's models.dev catalog merge;
-//     for custom-endpoint models this is a SYNTHESIZED false (probe
-//     2026-10-05: every model of a custom provider carries the same
-//     all-text-only block, multimodal ones included)
-//   - capabilities.attachment — the credential-declared capability,
-//     flowed config → catalog; the only truthful signal a custom
-//     vision model can carry
-//
-// Either signal present = KNOWN; either true = vision-capable. No
-// signal = UNKNOWN (#1307 fail-safe: never refuse on unknown).
+// Capabilities present = KNOWN; "image" among the inputs =
+// vision-capable. No capabilities = UNKNOWN (#1307 fail-safe: never
+// refuse on unknown).
 
 func modelInfoServer(t *testing.T, body string) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/config/providers" {
+		if r.URL.Path != "/api/model" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -48,76 +42,46 @@ func modelInfoServer(t *testing.T, body string) *Client {
 	return NewClient(srv.URL, "pw", nil)
 }
 
+// modelCatalogBody renders a one-model /api/model document for p/m
+// with the given capabilities JSON ("" = no capabilities key).
+func modelCatalogBody(capabilities string) string {
+	entry := `{"id":"p/m","modelID":"m","providerID":"p","name":"M","enabled":true`
+	if capabilities != "" {
+		entry += `,"capabilities":` + capabilities
+	}
+	return `{"location":{"directory":"/ws"},"data":[` + entry + `}]}`
+}
+
 func TestModelInfo_ImageSignalVariants(t *testing.T) {
 	cases := []struct {
-		name string
-		json string
-		// wantKnown/wantInput describe the EXPECTED merged view.
+		name         string
+		capabilities string
+		// wantKnown/wantInput describe the EXPECTED resolved view.
 		wantKnown bool
 		wantInput bool
 	}{
 		{
-			// models.dev-known vision model.
-			name:      "image true",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"input":{"image":true}}}}}]}`,
-			wantKnown: true,
-			wantInput: true,
+			name:         "image input",
+			capabilities: `{"tools":true,"input":["text","image"],"output":["text"]}`,
+			wantKnown:    true,
+			wantInput:    true,
 		},
 		{
-			// models.dev-known text-only model.
-			name:      "image false",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"input":{"image":false}}}}}]}`,
-			wantKnown: true,
-			wantInput: false,
-		},
-		{
-			// THE CLASSIFIER CASE: custom-endpoint vision model —
-			// image is the synthesized false, attachment is the
-			// credential's declared true. Declared truth wins the OR.
-			name:      "attachment true overrides synthesized image false",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"attachment":true,"input":{"image":false}}}}}]}`,
-			wantKnown: true,
-			wantInput: true,
-		},
-		{
-			// Declared text-only: attachment false + synthesized false.
-			name:      "attachment false image false",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"attachment":false,"input":{"image":false}}}}}]}`,
-			wantKnown: true,
-			wantInput: false,
-		},
-		{
-			// Attachment alone, image block absent.
-			name:      "attachment true no image block",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"attachment":true}}}}]}`,
-			wantKnown: true,
-			wantInput: true,
+			name:         "text-only input",
+			capabilities: `{"tools":true,"input":["text"],"output":["text"]}`,
+			wantKnown:    true,
+			wantInput:    false,
 		},
 		{
 			// No capabilities at all: UNKNOWN, never text-only (#1307).
 			name:      "no capabilities unknown",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m"}}}]}`,
-			wantKnown: false,
-			wantInput: false,
-		},
-		{
-			// Partial blocks stay unknown (pointerized all the way
-			// down — #1307 review r1 finding 1).
-			name:      "empty capabilities unknown",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{}}}}]}`,
-			wantKnown: false,
-			wantInput: false,
-		},
-		{
-			name:      "input without image unknown",
-			json:      `{"providers":[{"id":"p","models":{"m":{"id":"m","capabilities":{"input":{"text":true}}}}}]}`,
 			wantKnown: false,
 			wantInput: false,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := modelInfoServer(t, tc.json)
+			c := modelInfoServer(t, modelCatalogBody(tc.capabilities))
 			info, err := c.ModelInfo(context.Background(), "p", "m")
 			require.NoError(t, err)
 			require.NotNil(t, info)
@@ -128,7 +92,7 @@ func TestModelInfo_ImageSignalVariants(t *testing.T) {
 }
 
 func TestModelInfo_ModelAbsent_Error(t *testing.T) {
-	c := modelInfoServer(t, `{"providers":[{"id":"p","models":{"other":{"id":"other"}}}]}`)
+	c := modelInfoServer(t, `{"location":{"directory":"/ws"},"data":[{"id":"p/other","modelID":"other","providerID":"p","name":"Other","enabled":true}]}`)
 	_, err := c.ModelInfo(context.Background(), "p", "m")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found in the workspace catalog")

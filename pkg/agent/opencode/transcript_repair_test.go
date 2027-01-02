@@ -23,19 +23,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// historyWithRunningTool is one assistant message whose tool part is
-// stuck "running" in the durable store — the incident's orphan shape.
-const historyWithRunningTool = `[
-	{
-		"info":{"role":"user","id":"msg_0"},
-		"parts":[{"type":"text","text":"run the build"}]
-	},
-	{
-		"info":{"role":"assistant","id":"msg_1"},
-		"parts":[{"type":"tool","tool":"bash","state":{"status":"running","key":"tpu_1"}}]
-	}
-]`
-
 func firstToolPart(t *testing.T, msgs []session.Message) *session.ToolPart {
 	t.Helper()
 	for _, m := range msgs {
@@ -49,10 +36,21 @@ func firstToolPart(t *testing.T, msgs []session.Message) *session.ToolPart {
 	return nil
 }
 
-func TestGetHistory_OrphanedRunningTool_RepairedWhenIdle(t *testing.T) {
+// The store route is `/api/session/:id/message` with the {data:[...]}
+// envelope; the live registry is the 2.x presence map
+// (GET /api/session/active — absence = idle). A running tool content
+// part is closed at read time when the registry says no turn runs,
+// untouched when one does.
+
+const v2HistoryWithRunningTool = `{"data":[
+	{"id":"msg_1","type":"assistant",
+	 "content":[{"type":"tool","id":"tpu_1","name":"bash","state":{"status":"running"}}]}
+]}`
+
+func TestGetHistoryV2_OrphanedRunningTool_RepairedWhenIdle(t *testing.T) {
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"idle"}}`, 0)
+	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+	srv.register("GET", "/api/session/active", `{"data":{}}`, 0)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -60,14 +58,14 @@ func TestGetHistory_OrphanedRunningTool_RepairedWhenIdle(t *testing.T) {
 
 	tool := firstToolPart(t, msgs)
 	assert.Equal(t, session.ToolStatusError, tool.State.Status,
-		"an orphaned running part on an idle session must render terminal")
+		"the V2 store path must repair an orphaned running part on an idle session (deleting its repair call site must fail this test)")
 	assert.Equal(t, session.ToolAbortReasonHarnessRestart, tool.State.Error)
 }
 
-func TestGetHistory_RunningTool_LiveBusySessionUntouched(t *testing.T) {
+func TestGetHistoryV2_RunningTool_LiveBusySessionUntouched(t *testing.T) {
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"busy"}}`, 0)
+	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+	srv.register("GET", "/api/session/active", `{"data":{"ses_a":{"type":"busy"}}}`, 0)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -75,15 +73,15 @@ func TestGetHistory_RunningTool_LiveBusySessionUntouched(t *testing.T) {
 
 	tool := firstToolPart(t, msgs)
 	assert.Equal(t, session.ToolStatusRunning, tool.State.Status,
-		"a live turn's running part must NEVER be falsely aborted")
+		"the V2 store path must never falsely abort a live turn's running part")
 	assert.Empty(t, tool.State.Error)
 }
 
 func TestGetHistory_RunningTool_RetryAndCompactingAreLive(t *testing.T) {
 	for _, typ := range []string{"retry", "compacting"} {
 		srv := newFakeOpencode(t)
-		srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-		srv.register("GET", "/session/status", `{"ses_a":{"type":"`+typ+`"}}`, 0)
+		srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+		srv.register("GET", "/api/session/active", `{"data":{"ses_a":{"type":"`+typ+`"}}}`, 0)
 
 		a := newTestAdapter(t, srv.Server)
 		msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -97,8 +95,8 @@ func TestGetHistory_RunningTool_SessionAbsentFromStatusRegistry_Repaired(t *test
 	// The incident's shape after a harness restart: the turn died with
 	// the process, so the live registry has no entry for the session.
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_other":{"type":"busy"}}`, 0)
+	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+	srv.register("GET", "/api/session/active", `{"data":{"ses_other":{"type":"busy"}}}`, 0)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -111,8 +109,8 @@ func TestGetHistory_RunningTool_SessionAbsentFromStatusRegistry_Repaired(t *test
 
 func TestGetHistory_RunningTool_StatusFetchFails_NoRepair(t *testing.T) {
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-	srv.register("GET", "/session/status", ``, 500)
+	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+	srv.register("GET", "/api/session/active", ``, 500)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -127,8 +125,8 @@ func TestGetHistory_RunningTool_ErrorSessionStatus_Repaired(t *testing.T) {
 	// A session in error state has no running turn — its running part is
 	// fiction left by a dead/failed turn.
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", historyWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"error"}}`, 0)
+	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
+	srv.register("GET", "/api/session/active", `{"data":{"ses_a":{"type":"error"}}}`, 0)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -139,28 +137,28 @@ func TestGetHistory_RunningTool_ErrorSessionStatus_Repaired(t *testing.T) {
 
 func TestGetHistory_NoRunningPart_NoStatusFetch(t *testing.T) {
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", `[
-		{"info":{"role":"user","id":"msg_0"},"parts":[{"type":"text","text":"hi"}]}
-	]`, 0)
-	// /session/status is NOT registered — a fetch would 404 and, more
-	// importantly, the request recorder proves it never happened.
+	srv.register("GET", "/api/session/ses_a/message", `{"data":[
+		{"id":"msg_0","type":"user","time":{"created":1},"text":"hi"}
+	]}`, 0)
+	// /api/session/active is NOT registered — a fetch would 404 and,
+	// more importantly, the request recorder proves it never happened.
 	a := newTestAdapter(t, srv.Server)
 	_, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
 	require.NoError(t, err)
 
 	for _, r := range srv.requests {
-		assert.NotContains(t, r, "/session/status",
+		assert.NotContains(t, r, "/api/session/active",
 			"pages without running parts must not pay the status-registry call")
 	}
 }
 
 func TestGetHistory_CompletedTool_NeverTouched(t *testing.T) {
 	srv := newFakeOpencode(t)
-	srv.register("GET", "/session/ses_a/message", `[
-		{"info":{"role":"assistant","id":"msg_1"},
-		 "parts":[{"type":"tool","tool":"bash","state":{"status":"completed","key":"tpu_1"}}]}
-	]`, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"idle"}}`, 0)
+	srv.register("GET", "/api/session/ses_a/message", `{"data":[
+		{"id":"msg_1","type":"assistant",
+		 "content":[{"type":"tool","id":"tpu_1","name":"bash","state":{"status":"completed"}}]}
+	]}`, 0)
+	srv.register("GET", "/api/session/active", `{"data":{"ses_a":{"type":"idle"}}}`, 0)
 
 	a := newTestAdapter(t, srv.Server)
 	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
@@ -169,47 +167,5 @@ func TestGetHistory_CompletedTool_NeverTouched(t *testing.T) {
 	tool := firstToolPart(t, msgs)
 	assert.Equal(t, session.ToolStatusCompleted, tool.State.Status,
 		"terminal parts keep their own state — the repair touches running only")
-	assert.Empty(t, tool.State.Error)
-}
-
-// --- the V2 store path (historyFromV2Store) ---------------------------------
-//
-// Same repair, second call site (r2 blocking finding): the V2 route is
-// `/api/session/:id/message` with the {data:[...]} envelope; a running
-// tool content part closed at read time when the live registry says no
-// turn runs, untouched when one does.
-
-const v2HistoryWithRunningTool = `{"data":[
-	{"id":"msg_1","type":"assistant",
-	 "content":[{"type":"tool","id":"tpu_1","name":"bash","state":{"status":"running"}}]}
-]}`
-
-func TestGetHistoryV2_OrphanedRunningTool_RepairedWhenIdle(t *testing.T) {
-	srv := newFakeOpencode(t)
-	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"idle"}}`, 0)
-
-	a := newV2StoreReader(newTestAdapter(t, srv.Server))
-	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
-	require.NoError(t, err)
-
-	tool := firstToolPart(t, msgs)
-	assert.Equal(t, session.ToolStatusError, tool.State.Status,
-		"the V2 store path must repair an orphaned running part on an idle session (deleting its repair call site must fail this test)")
-	assert.Equal(t, session.ToolAbortReasonHarnessRestart, tool.State.Error)
-}
-
-func TestGetHistoryV2_RunningTool_LiveBusySessionUntouched(t *testing.T) {
-	srv := newFakeOpencode(t)
-	srv.register("GET", "/api/session/ses_a/message", v2HistoryWithRunningTool, 0)
-	srv.register("GET", "/session/status", `{"ses_a":{"type":"busy"}}`, 0)
-
-	a := newV2StoreReader(newTestAdapter(t, srv.Server))
-	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_a")
-	require.NoError(t, err)
-
-	tool := firstToolPart(t, msgs)
-	assert.Equal(t, session.ToolStatusRunning, tool.State.Status,
-		"the V2 store path must never falsely abort a live turn's running part")
 	assert.Empty(t, tool.State.Error)
 }

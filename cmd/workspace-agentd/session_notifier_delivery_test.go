@@ -304,15 +304,18 @@ func TestComposeSettleNotification(t *testing.T) {
 
 // ---- §4.5 delivery: the detached vehicle ----
 
-// seamSrv is a recording fake V1 seam: every POST /session/{id}/message
-// lands in posts; per-test flags customize the response.
+// seamSrv is a recording fake 2.x seam: every POST
+// /api/session/{id}/prompt lands in posts (the turn the delivery awaits
+// completes on GET /api/session/{id}/message); per-test flags customize
+// the response.
 type seamSrv struct {
 	srv       *httptest.Server
 	mu        sync.Mutex
 	posts     []seamPost
+	anchors   map[string]string // sid -> last accepted prompt id
 	fail      bool
-	block     chan struct{} // non-nil ⇒ each request parks until released
-	inflight  chan struct{} // signaled when a request starts (block mode)
+	block     chan struct{} // non-nil ⇒ each prompt parks until released
+	inflight  chan struct{} // signaled when a prompt starts (block mode)
 	blockOnce sync.Once     // releaseBlock stays close-once across cleanups
 }
 
@@ -325,32 +328,43 @@ type seamPost struct {
 
 func newSeamSrv(t *testing.T) *seamSrv {
 	t.Helper()
-	s := &seamSrv{inflight: make(chan struct{}, 8)}
+	s := &seamSrv{inflight: make(chan struct{}, 8), anchors: map[string]string{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/message") || r.Method != http.MethodPost {
+	mux.HandleFunc("/api/session/", func(w http.ResponseWriter, r *http.Request) {
+		sid, action := apiSessionPath(r.URL.Path)
+		if r.Method == http.MethodGet && action == "message" {
+			s.mu.Lock()
+			anchor := s.anchors[sid]
+			s.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if anchor == "" {
+				_, _ = w.Write([]byte(`{"data":[],"cursor":{"previous":null,"next":null}}`))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"msg_fake","type":"assistant","time":{"created":2,"completed":3},"content":[],"finish":"stop"},{"id":%q,"type":"user","time":{"created":1}}],"cursor":{"previous":null,"next":null}}`, anchor)
+			return
+		}
+		if action != "prompt" || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return
 		}
 		var body struct {
-			Parts []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"parts"`
+			ID   string `json:"id"`
+			Text string `json:"text"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		var sb strings.Builder
-		for _, p := range body.Parts {
-			sb.WriteString(p.Text)
-		}
 		_, hasDeadln := r.Context().Deadline()
 		s.mu.Lock()
 		s.posts = append(s.posts, seamPost{
 			path:      r.URL.Path,
-			body:      sb.String(),
+			body:      body.Text,
 			hasDeadln: hasDeadln,
 			ctxErr:    ctxErrString(r.Context().Err()),
 		})
+		anchor := body.ID
+		if anchor == "" {
+			anchor = fmt.Sprintf("msg_u_%d", len(s.posts))
+		}
 		s.mu.Unlock()
 		if s.block != nil {
 			s.inflight <- struct{}{}
@@ -360,8 +374,11 @@ func newSeamSrv(t *testing.T) *seamSrv {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		s.mu.Lock()
+		s.anchors[sid] = anchor
+		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"id":"msg_fake"},"parts":[]}`))
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":1}}}`, anchor, sid)
 	})
 	s.srv = httptest.NewServer(mux)
 	t.Cleanup(s.srv.Close)
@@ -431,7 +448,7 @@ func TestDeliveryDetachedWithoutCancelNoDeadline(t *testing.T) {
 
 	require.Equal(t, 1, s.count())
 	post := s.last()
-	assert.Equal(t, "/session/ses_m/message", post.path)
+	assert.Equal(t, "/api/session/ses_m/prompt", post.path)
 	assert.False(t, post.hasDeadln, "no artificial deadline on the delivery request")
 	assert.Empty(t, post.ctxErr, "WithoutCancel: the served context is live even though the parent was canceled")
 

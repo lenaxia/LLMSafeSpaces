@@ -120,7 +120,7 @@ func TestRemoveEmptyKeyCredentials_RemovesStaleBedrockKeepsRealKeys(t *testing.T
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"amazon-bedrock", "custom"}, removed)
@@ -138,7 +138,7 @@ func TestRemoveEmptyKeyCredentials_DeleteNotFoundIsSuccess(t *testing.T) {
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"amazon-bedrock"}, removed)
@@ -155,7 +155,7 @@ func TestRemoveEmptyKeyCredentials_DeleteFailureContinues(t *testing.T) {
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
@@ -175,7 +175,7 @@ func TestRemoveEmptyKeyCredentials_ListFailureDeletesNothing(t *testing.T) {
 			set(store)
 			srv := httptest.NewServer(store)
 			defer srv.Close()
-			c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+			c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 			removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 			require.Error(t, err)
 			assert.Empty(t, removed)
@@ -189,27 +189,11 @@ func TestRemoveEmptyKeyCredentials_UnsafeIDSkipped(t *testing.T) {
 	store := newFakeCredentialStoreV2(credEntry("a/b", `{"type":"key","key":""}`))
 	srv := httptest.NewServer(store)
 	defer srv.Close()
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 	require.Error(t, err)
 	assert.Empty(t, removed)
 	assert.Empty(t, store.deletes)
-}
-
-// The 1.x arm has no credential list or delete verb: no wire traffic.
-func TestRemoveEmptyKeyCredentials_V1IsNoOp(t *testing.T) {
-	store := newFakeCredentialStoreV2(credEntry("amazon-bedrock", `{"type":"key","key":""}`))
-	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		store.ServeHTTP(w, r)
-	}))
-	defer srv.Close()
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t)) // unpinned = V1
-	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, removed)
-	assert.Zero(t, hits)
 }
 
 func TestIsEmptyKeyCredential(t *testing.T) {
@@ -239,7 +223,7 @@ func TestRemoveEmptyKeyCredentials_ConcurrentPushNotClobbered(t *testing.T) {
 	}
 	srv := httptest.NewServer(store)
 	defer srv.Close()
-	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "pw", zaptest.NewLogger(t))
 	removed, err := c.RemoveEmptyKeyCredentials(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, removed)

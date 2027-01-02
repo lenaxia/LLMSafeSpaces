@@ -79,8 +79,7 @@ func TestSessionList_StaleArchivedSet_StampedUnfiltered(t *testing.T) {
 
 	out, err := mcpSessionList(context.Background(), mcpTestPassword, false)
 	require.NoError(t, err)
-	var rows []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	rows := sessionListPageRows(t, out)
 	require.Len(t, rows, 2, "the outage degrade is still the unfiltered list (#1735 r1 f1)")
 	for _, row := range rows {
 		assert.Equal(t, true, row["archived_set_stale"],

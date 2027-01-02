@@ -374,11 +374,12 @@ func TestE2E_DrainMode_AlreadyIdle(t *testing.T) {
 		"ws-1": {changedAt: time.Now(), pending: true},
 	}}
 
-	// Mock opencode that returns all sessions idle
+	// Mock opencode 2.x that reports no running session (the active
+	// registry is presence-only: an absent session is idle)
 	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session/status" {
+		if r.URL.Path == "/api/session/active" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"s1":{"type":"idle"}}`))
+			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -420,7 +421,8 @@ func TestE2E_DrainMode_AlreadyIdle(t *testing.T) {
 // TestE2E_DrainMode_StatusCheckerDrain exercises the poll-based
 // WaitUntilIdle integration using a mock opencode that reports all
 // sessions idle (US-69.11: the tracker subscription is retired; the
-// agent's /session/status is the authority).
+// agent's active registry — GET /api/session/active — is the
+// authority).
 func TestE2E_DrainMode_StatusCheckerDrain(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -430,9 +432,9 @@ func TestE2E_DrainMode_StatusCheckerDrain(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path == "/session/status" {
+		if r.URL.Path == "/api/session/active" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{}`)) // no sessions = already idle
+			_, _ = w.Write([]byte(`{"data":{}}`)) // no running sessions = already idle
 			return
 		}
 		http.NotFound(w, r)
