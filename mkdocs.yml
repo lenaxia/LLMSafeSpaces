@@ -112,6 +112,7 @@ nav:
       - Networking: operator/networking.md
       - Security Hardening: operator/security.md
       - Workspace DNS Audit: operator/dns-audit.md
+      - Tool-call Network Audit: operator/tool-network-audit.md
       - Runtime Environments: operator/runtime-environments.md
       - Multi-tenant Isolation: operator/multi-tenant.md
       - OIDC SSO: operator/oidc-sso.md

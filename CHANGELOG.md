@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
+  - agentd now writes one JSON line to stdout for each destination of each finished network-capable tool call, on opencode and pi alike. Covered: fetch, search and browser-navigation tools; MCP and other tools given a URL or host argument; and shell commands running `curl`, `wget`, `nc`, `socat`, `ssh`/`scp`/`rsync`, `git clone/fetch/…`, `dig`/`nslookup`, `ping`, `nmap`, `openssl s_client` and similar, or an interpreter with a URL in its arguments.
+  - Fields: `ts_utc`, `ts_pt`, `workspace_id`, the session phrase (`session`) and `harness_session_id`, `task_id` (board workers only), `tool`, `kind`, `host`, `port` and `result` (`ok`/`error`). URL paths and query strings, userinfo, bodies, headers, tool output and prompt/message text are never logged: the parsers return only a validated host and port.
+  - The shell parse is best-effort. It handles quotes, pipes, chains, `$(…)`, `bash -c`, env prefixes and wrappers, and separates option values from hosts. It cannot see hosts held in variables, or network access made by scripts, package managers or CLIs.
+  - Bounded and off the tool-call path: the audit is a sibling consumer of the session-state authority's stream. Lines are deduped per (session, host, port) for 60 s and rate-limited to 20/s per pod (burst 100), then written through a bounded queue that drops (and counts) rather than waits. Counters are on `/debug/vars` under `tool_net_audit` (`stats` for sink-side losses, `stream` for slow-consumer drops and resubscribes). `AGENTD_TOOL_NET_AUDIT=off` disables it.
+  - The board worker registry (`/exchange/.opencode-board-workers`) now also records each worker's task short id, read from the spawn title.
+  - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
+  - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
+  - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+## [0.44.85] - 2027-01-02
+
 ### Added
 
 - **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
@@ -86,6 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged (357,732 distinct states, with S4 and ID1).
 ### Security
 
+- **CI: the two canary kind downloads are checksum-verified** (follow-up to #2827's GuardDuty risk registry). ci.yml `sdk-canary` and `ci-runner-canary.yml` downloaded kind v0.32.0 from `kind.sigs.k8s.io/dl/` with no checksum. They now download the runner image's pin (`KIND_VERSION`/`KIND_SHA256` in `.github/ci-runner-image/Dockerfile`, v0.33.0) from the GitHub release and run `sha256sum --check` before using it. `tests/ghaworkflows/kind_pin_test.go` requires every kind download to match the Dockerfile pin and be checked. The ten heavy kind legs still download v0.32.0 without a checksum; the test lists them in a shrink-only allowlist until they move to the pin. `runs-on`, routing, `CI_RUNNER`, the trust rules and `ci-runner-image.yml` are unchanged.
+- **CI: mise's GitHub API calls in image builds are authenticated.** The self-hosted runners share two NAT egress IPs, so they share GitHub's 60 requests/hour unauthenticated API limit. kind lanes failed in "Build and load images" when `mise install` (python, node, rust) in `runtimes/base/Dockerfile` got `403 Forbidden: API rate limit exceeded`. The mise step now takes the workflow's read-only `GITHUB_TOKEN` as the BuildKit secret `github_token` (`RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false`). It is never an ARG/ENV and never in a layer, and attestation verification stays on. Every CI build of the image passes the secret: ci.yml and base-image.yml (`secrets:`), the kind "Build and load images" steps in posture-gate, pi-e2e, e2e-nightly, us-70-delivery-pool and e2e-attachments-single-container, and the scripts behind workspace-lifecycle, us2-kind and s5-overlay (`--secret id=github_token,env=GITHUB_TOKEN`). Workflow permissions stay `contents: read`. Without the secret (forks, local builds) the build is unauthenticated, as before. `tests/ghaworkflows/mise_github_token_test.go` and `local/runtime_dockerfiles_test.go` pin both sides.
 - **Workspace network sandbox: internal ranges are denied, DNS-rebind names refused** (tsk-mild-uniform-reviews, GuardDuty P0 2027-01). Workspace internet egress stays unfiltered.
   - The workspace egress NetworkPolicy now subtracts `0.0.0.0/8` and the new `networkPolicy.clusterCIDRs` (VPC, node, pod, service, kube API) from `0.0.0.0/0`, adds `::/0` minus ULA (incl. the IPv6 IMDS `fd00:ec2::254`), link-local, loopback and multicast, and skips ports 53/853 on the internet rule.
   - `networkPolicy.cilium.enabled` renders the CiliumNetworkPolicy `<release>-workspace-internal-deny`: `egressDeny` rules (which override every allow) for the host, remote nodes, the kube-apiserver, health/unmanaged endpoints, the internal CIDRs, every non-platform pod and DNS to the world. It renders even with `workspaceEgress.enabled=false`.
@@ -146,6 +161,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not count toward the trigger's auto-disable. A reconciler also claims
   only as many queued runs as it can start immediately, so a claimed run
   never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. If a PR is recorded but the board cannot read its merge state, the resume **fails closed** with `409 merge_state_unknown`. That happens when no PR host is installed, which is production today (`WithPRDriftSource` is unset), or when the host returns an error. In both cases the story stays paused, the refusal names the PR and which record matched, and a `resume_held_pr` event records it with `merge_state`. Close the story as done, or re-run it on purpose. In production, story 28's path (a PR-waited story whose lease lapsed under a pause) is now held, not dispatched.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has **no PR record**, and when every recorded PR is open. A live held claim, epic resume and project resume are unchanged. The cost of failing closed: until a PR host is wired, **every** resume of a pooled story with a PR record holds, open PRs included. `rerun: true` is the way through.
+  - New TLA model `spec/tla/ResumeDispatch.tla`: `MC_ResumeDispatch` (with a host, 2,704 states) and `MC_ResumeDispatchNoHost` (no host, 3,136 states). Two counterexample regressions: `NEG_ResumeNoMergedCheck` (the check removed) and `NEG_ResumeNoHostFailOpen` (an unreadable merge state lets the resume through). Both reproduce story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`:
+    - a merged PR holds the story, and `rerun` dispatches it;
+    - no record resumes as today, and an open PR resumes;
+    - a host error holds fail-closed, and `rerun` overrides it;
+    - a merged PR outranks an unanswerable one;
+    - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
+    - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
+
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the
@@ -165,6 +194,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **agentd: a board worker's charter now rides the harness client its
+  model stamp was verified on** (tsk-rugged-railroad-wounds). The
+  self-hosted runners reddened
+  `TestPin_MS_V2Generation_FreshSpawnStampVerification` with the
+  charter prompt served before the stamp verification. Within one spawn
+  the order was already strict: the model apply and the stamp
+  verification run synchronously, a failed verification returns the
+  `model_apply_failed` envelope, and only then does the detached
+  charter start. The charter seen on the fake was a previous test's
+  spawn: its detached delivery looked up the agent address and the 2.x
+  generation latch when the goroutine started, not at spawn, so a late
+  goroutine delivered to whatever harness the process pointed at by
+  then. On a pod, a spawn during the boot window could verify on one
+  generation and charter on the other. The spawn now builds one seam
+  client and uses it for the apply, the verification and the charter.
+  The pin no longer reads request-arrival order: the fake holds the
+  verification's row read open (no charter and no spawn answer may
+  exist while it is held), records whether that read was answered when
+  each charter arrived, and attributes charters by the spawn's dedupe
+  key. A new mutant negative
+  (`TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative`)
+  launches the charter before the verdict and holds the verification
+  open until that charter lands, so the checker reddens on every run.
+  `TestPin_MS_DetachedCharter_RidesTheVerifiedHarness` pins the root
+  cause: it re-points the process at a second harness before the
+  launch, and the charter must still land on the verified one.
+  `scripts/model_stamp_order_mutation_matrix.sh` builds four mutants
+  (charter before the apply, between the apply and the verification,
+  after a failed verification, lazy harness resolution); each one
+  reddens the pins 20/20. A run counts RED only when the pins asserted;
+  a mutant that fails to build fails the matrix instead
+  (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A
