@@ -118,6 +118,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the
