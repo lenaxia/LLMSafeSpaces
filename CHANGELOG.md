@@ -166,6 +166,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **agentd: a board worker's charter now rides the harness client its
+  model stamp was verified on** (tsk-rugged-railroad-wounds). The
+  self-hosted runners reddened
+  `TestPin_MS_V2Generation_FreshSpawnStampVerification` with the
+  charter prompt served before the stamp verification. Within one spawn
+  the order was already strict: the model apply and the stamp
+  verification run synchronously, a failed verification returns the
+  `model_apply_failed` envelope, and only then does the detached
+  charter start. The charter seen on the fake was a previous test's
+  spawn: its detached delivery looked up the agent address and the 2.x
+  generation latch when the goroutine started, not at spawn, so a late
+  goroutine delivered to whatever harness the process pointed at by
+  then. On a pod, a spawn during the boot window could verify on one
+  generation and charter on the other. The spawn now builds one seam
+  client and uses it for the apply, the verification and the charter.
+  The pin no longer reads request-arrival order: the fake holds the
+  verification's row read open (no charter and no spawn answer may
+  exist while it is held), records whether that read was answered when
+  each charter arrived, and attributes charters by the spawn's dedupe
+  key. A new mutant negative
+  (`TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative`)
+  launches the charter before the verdict and holds the verification
+  open until that charter lands, so the checker reddens on every run.
+  `TestPin_MS_DetachedCharter_RidesTheVerifiedHarness` pins the root
+  cause: it re-points the process at a second harness before the
+  launch, and the charter must still land on the verified one.
+  `scripts/model_stamp_order_mutation_matrix.sh` builds four mutants
+  (charter before the apply, between the apply and the verification,
+  after a failed verification, lazy harness resolution); each one
+  reddens the pins 20/20. A run counts RED only when the pins asserted;
+  a mutant that fails to build fails the matrix instead
+  (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A
