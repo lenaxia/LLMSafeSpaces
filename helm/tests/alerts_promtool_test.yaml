@@ -998,7 +998,7 @@ tests:
   # Any 28P01 → fires at once; none for 5m → clears.
   - interval: 1m
     input_series:
-      - series: 'llmsafespaces_db_auth_failures_total{job="test-release-llmsafespaces-api",sqlstate="28P01"}'
+      - series: 'llmsafespaces_db_auth_failures_total{job="test-release-llmsafespaces-api",pool="sql",sqlstate="28P01"}'
         values: '0 0 0 4 4 4 4 4 4 4 4 4 4 4'
     alert_rule_test:
       - eval_time: 2m
@@ -1010,9 +1010,10 @@ tests:
           - exp_labels:
               severity: critical
               component: api
+              pool: sql
             exp_annotations:
               summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
-              description: 'New database connections were refused for a wrong password in the last 5 minutes. The credential likely rotated and the mounted password file has not caught up (or the rotation left the role and the Secret out of sync). Follow the DB credential rotation runbook; the manual fallback is a rollout restart of the api Deployment.'
+              description: 'New database connections on the sql pool were refused for a wrong password in the last 5 minutes. The credential likely rotated and the mounted password file has not caught up (or the rotation left the role and the Secret out of sync). Follow the DB credential rotation runbook; the manual fallback is a rollout restart of the api Deployment.'
       - eval_time: 13m
         alertname: LLMSafeSpacesDBAuthFailures
         exp_alerts: []

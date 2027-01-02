@@ -45,7 +45,7 @@ func New(cfg *config.Config, log *logger.Logger) (*Service, error) {
 	// llmsafespaces_db_errors_total; the registered driver path has no
 	// hook for per-connection configuration.
 	connConfig.Tracer = newQueryTracer()
-	db := dbcred.FromConfig(cfg, log).OpenDB(*connConfig)
+	db := dbcred.FromConfig(cfg, log, dbcred.WithPool("sql")).OpenDB(*connConfig)
 
 	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)

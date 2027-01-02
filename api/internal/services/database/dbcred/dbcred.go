@@ -76,6 +76,7 @@ type Source struct {
 	fallback string
 	user     string
 	host     string
+	pool     string
 	log      *logger.Logger
 	backoff  time.Duration
 
@@ -109,6 +110,14 @@ func WithRetryBackoff(d time.Duration) Option {
 	}
 }
 
+// WithPool names the connection pool this source feeds (the
+// pool label on llmsafespaces_db_auth_failures_total and the log
+// line): "sql" (the *sql.DB behind /readyz, handlers and the trigger
+// runner), "secrets", "board".
+func WithPool(name string) Option {
+	return func(s *Source) { s.pool = name }
+}
+
 // New builds a Source. file may be empty (the fallback is then the only
 // password); fallback is the startup environment value.
 func New(file, fallback string, log *logger.Logger, opts ...Option) *Source {
@@ -117,6 +126,7 @@ func New(file, fallback string, log *logger.Logger, opts ...Option) *Source {
 		fallback: fallback,
 		log:      log,
 		backoff:  DefaultRetryBackoff,
+		pool:     "api",
 		readFile: os.ReadFile,
 		sleep:    sleepCtx,
 		probe:    probeConnect,
@@ -222,11 +232,12 @@ func (s *Source) Observe(err error) {
 	}
 	s.suspect.Store(true)
 	authFailures.Add(1)
-	metrics.RecordDBAuthFailure(code)
+	metrics.RecordDBAuthFailure(s.pool, code)
 	// The PgError message names the user, never the password; the
 	// wrapped connect error is deliberately not logged whole.
 	s.log.Error("database authentication failed", nil,
 		"sqlstate", code,
+		"pool", s.pool,
 		"db_user", s.user,
 		"db_host", s.host,
 		"password_source", s.passwordSource(),

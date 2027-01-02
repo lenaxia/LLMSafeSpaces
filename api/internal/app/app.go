@@ -639,7 +639,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// llmsafespaces_db_errors_total. Without this the secret-store
 		// queries are invisible to the operational dashboard.
 		var pgxCfg *pgxpool.Config
-		pgxCfg, pgxErr = newDBPoolConfig(cfg, log)
+		pgxCfg, pgxErr = newDBPoolConfig(cfg, log, "secrets")
 		if pgxErr == nil {
 			secretsPool, pgxErr = pgxpool.NewWithConfig(context.Background(), pgxCfg)
 		}
@@ -1878,7 +1878,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// secrets pool discipline (pgx-native, traced); the reconciler sweep
 	// starts in Run beside the workflow engine.
 	if cfg.Board.Enabled {
-		boardCfg, boardErr := newDBPoolConfig(cfg, log)
+		boardCfg, boardErr := newDBPoolConfig(cfg, log, "board")
 		if boardErr == nil {
 			// #2535: MaxConns was left at pgxpool's default
 			// (max(4, runtime.NumCPU())) — on a host with NumCPU < 8

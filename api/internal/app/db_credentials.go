@@ -20,8 +20,8 @@ import (
 // (secrets, board): the shared query tracer, and the dbcred hook that
 // reads the password for every new connection from the mounted file
 // (2027-01-02 rotation incident) — never from a DSN.
-func newDBPoolConfig(cfg *config.Config, log *logger.Logger) (*pgxpool.Config, error) {
-	return dbcred.PoolConfig(cfg, log, database.NewQueryTracer())
+func newDBPoolConfig(cfg *config.Config, log *logger.Logger, pool string) (*pgxpool.Config, error) {
+	return dbcred.PoolConfig(cfg, log, database.NewQueryTracer(), dbcred.WithPool(pool))
 }
 
 // newReadinessBeat builds the CloudWatch readiness heartbeat (nil when

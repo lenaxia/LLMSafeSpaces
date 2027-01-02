@@ -32,7 +32,7 @@ See `worklogs/NNNN_2027-01-02_db-credential-rotation-incident.md`.
    - the API logs `database authentication failed` at ERROR with
      `sqlstate=28P01`, `db_user`, `db_host` and `password_source` (the
      password is never logged);
-   - it increments `llmsafespaces_db_auth_failures_total{sqlstate="28P01"}`;
+   - it increments `llmsafespaces_db_auth_failures_total{pool,sqlstate="28P01"}`, where `pool` is `sql` (the `*sql.DB`: `/readyz`, handlers, the trigger/routine runner), `secrets` or `board`;
    - it waits a bounded backoff (default 500 ms, capped at 5 s), re-reads
      the file, and retries once. On the pgxpool pools, the retry happens in
      the next connection's `BeforeConnect`, which checks the credential with
@@ -51,9 +51,9 @@ That is a second safeguard; correctness no longer depends on it.
 | Alert | Where | Fires when | Reaches |
 |---|---|---|---|
 | `llmsafespaces-gd-alerts-api-not-ready` | CloudWatch (aws-cdk MonitoringStack) | `Maximum(LLMSafeSpaces/API ApiReady{Cluster})` < 1 for 2 of 3 one-minute periods; **missing data counts as breaching** (pod, node or cluster gone, IRSA broken) | the owner by email, via the GuardDuty alerts topic (#44) and the alerts topic |
-| `llmsafespaces-gd-alerts-api-db-auth-failures` | CloudWatch | `Sum(DbAuthFailures)` ≥ 1 in a minute | same |
+| `llmsafespaces-gd-alerts-api-db-auth-failures` | CloudWatch | `Sum(DbAuthFailures)` ≥ 1 in a minute: any 28P01 on any pool. This would have paged at 03:12 on 2027-01-02, when the trigger runner's connections first failed, 4.5 hours before `/readyz` went red | same |
 | `LLMSafeSpacesAPINotReady` | chart PrometheusRule (`monitoring.enabled`) | 0 available api replicas while more than 0 are wanted, for 2m | wherever Alertmanager routes |
-| `LLMSafeSpacesDBAuthFailures` | chart PrometheusRule | any 28P01 in the last 5m | wherever Alertmanager routes |
+| `LLMSafeSpacesDBAuthFailures` | chart PrometheusRule | any 28P01 in the last 5m, per `pool` | wherever Alertmanager routes |
 
 The CloudWatch metrics come from the API's readiness heartbeat
 (`api.readinessHeartbeat`). Every replica GETs its own `/readyz`, the same

@@ -352,9 +352,9 @@ var (
 	dbAuthFailuresTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "llmsafespaces_db_auth_failures_total",
-			Help: "Database connection attempts refused for authentication, by SQLSTATE (28P01 = wrong password)",
+			Help: "Database connection attempts refused for authentication, by connection pool and SQLSTATE (28P01 = wrong password)",
 		},
-		[]string{"sqlstate"},
+		[]string{"pool", "sqlstate"},
 	)
 	dbPoolActiveConns = promauto.NewGauge(
 		prometheus.GaugeOpts{
@@ -433,9 +433,13 @@ func RecordDBError(operation, errorType string) {
 	dbErrorsTotal.WithLabelValues(operation, errorType).Inc()
 }
 
-func RecordDBAuthFailure(sqlstate string) {
-	dbAuthFailuresTotal.WithLabelValues(sqlstate).Inc()
+func RecordDBAuthFailure(pool, sqlstate string) {
+	dbAuthFailuresTotal.WithLabelValues(pool, sqlstate).Inc()
 }
+
+// DBAuthFailuresCounter exposes the counter for tests that pin the
+// alertable signal.
+func DBAuthFailuresCounter() *prometheus.CounterVec { return dbAuthFailuresTotal }
 
 func RecordDBPoolStats(active, idle, max int) {
 	dbPoolActiveConns.Set(float64(active))

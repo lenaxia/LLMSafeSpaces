@@ -18,12 +18,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/config"
 	"github.com/lenaxia/llmsafespaces/api/internal/logger"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 )
 
 // Test-only placeholder credentials — not secrets.
@@ -338,4 +340,31 @@ func TestConnStringHasNoPassword(t *testing.T) {
 	cfg.Database.Password = oldPW
 	assert.NotContains(t, ConnString(cfg), oldPW)
 	assert.NotContains(t, ConnString(cfg), "password=")
+}
+
+// TestAuthFailureCounterIsAlertable pins the addendum (thread 149, 09:11
+// PT): at 03:12 the trigger runner's new connections on the *sql.DB pool
+// failed with 28P01 4.5 h before /readyz went red. Every 28P01 — on any
+// pool, before any retry outcome — must bump
+// llmsafespaces_db_auth_failures_total{pool,sqlstate} (the
+// LLMSafeSpacesDBAuthFailures rule) and the process counter the readiness
+// heartbeat ships as DbAuthFailures (the CloudWatch owner alarm).
+func TestAuthFailureCounterIsAlertable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pw")
+	writePW(t, path, oldPW)
+	log, logs := logger.NewObserved()
+	src := FromConfig(testConfig(path), log, WithPool("sql"))
+	src.sleep = func(context.Context, time.Duration) error { return nil }
+	f := &fakePG{accept: newPW} // rotated; the file has not caught up
+	metric := metrics.DBAuthFailuresCounter().WithLabelValues("sql", "28P01")
+	beforeMetric := testutil.ToFloat64(metric)
+	beforeProc := AuthFailures()
+
+	require.Error(t, newSQLDB(t, f, src)(context.Background()))
+
+	assert.Equal(t, beforeMetric+2, testutil.ToFloat64(metric), "both attempts (first + the one retry) are counted")
+	assert.Equal(t, beforeProc+2, AuthFailures())
+	for _, e := range logs.FilterMessage("database authentication failed").All() {
+		assert.Equal(t, "sql", e.ContextMap()["pool"])
+	}
 }

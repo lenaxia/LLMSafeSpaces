@@ -9,6 +9,7 @@ Story: tsk-tangible-lumber-snorts (owner order, P0, thread 149).
 | 02:57 | The api pod starts. It reads `LLMSAFESPACES_DATABASE_PASSWORD` from its environment (the chart Secret's `postgres-password`). |
 | 03:12 | The RDS-managed master secret (`rds!db-7203cbea…`) auto-rotates on its 7-day schedule. Postgres rejects the old password from then on; open sessions stay authenticated. |
 | ≤04:12 | ESO (`refreshInterval: 1h`) syncs the new value into `llmsafespaces-credentials/postgres-password`. The running pod never reads it again. |
+| 03:12+ | The trigger runner's new connections (the `*sql.DB` pool) already fail with `workspace_retrieval_failed … 28P01`. Nothing counts them. |
 | ~07:41 | The pooled connections have aged out. Every new connection fails with `password authentication failed for user llmsafespaces_admin` (SQLSTATE 28P01). `/readyz` fails, and the Service has 0 endpoints. **API down.** |
 | 07:41-08:53 | **Nothing alerts.** The prod chart runs with `monitoring.enabled: false`, there is no public ingress (so no external probe target), and no CloudWatch signal covered API readiness. |
 | 08:53 | A manual `kubectl rollout restart` brings the API back. |
@@ -32,7 +33,7 @@ lagged by up to an hour), and no readiness alert that reached the owner.
   (`LLMSAFESPACES_DATABASE_PASSWORD_FILE`; env stays as the fallback). On a
   28P01 the API re-reads the file and retries once after a bounded backoff
   (500 ms default, 5 s cap). The failure is logged at ERROR with the
-  SQLSTATE, counted in `llmsafespaces_db_auth_failures_total`, and the
+  SQLSTATE, counted in `llmsafespaces_db_auth_failures_total{pool,sqlstate}` and in the heartbeat's `DbAuthFailures`, and the
   password never goes into a DSN, a log line, or an error.
   - pgxpool has no way to retry its own connect. Once a 28P01 has been seen
     (the connect tracer marks the source), `PoolBeforeConnect` checks the
@@ -50,6 +51,19 @@ lagged by up to an hour), and no readiness alert that reached the owner.
   `LLMSafeSpacesDBAuthFailures`) for clusters that run Alertmanager.
 - **Runbook**: `docs/runbooks/db-credential-rotation.md`, which also holds
   the exact ops-prod and aws-cdk diffs.
+
+## The 28P01 alert (thread 149 addendum, 09:11 PT)
+
+Any 28P01 on any API pool counts. The trigger/routine runner uses the
+`*sql.DB` (`pool="sql"`). The count goes to Prometheus
+(`LLMSafeSpacesDBAuthFailures`: > 0 in 5m, per pool) and to CloudWatch (the
+heartbeat's `DbAuthFailures` delta; alarm Sum ≥ 1 in a 1-minute period,
+which pages within about 2 minutes). On 2027-01-02 this would have fired at
+03:12. The counter label is `pool` and not `component`, because `component`
+is the alert-routing label these rules already set (`component: api`).
+Pinned by `TestAuthFailureCounterIsAlertable` and the promtool scenario.
+The db-init and migration Jobs are one-shot: a 28P01 there fails the Job
+(and the Helm upgrade) loudly on its own.
 
 ## Why this alert path
 

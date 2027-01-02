@@ -108,15 +108,15 @@ spec:
 
         - alert: LLMSafeSpacesDBAuthFailures
           expr: |
-            sum(increase(llmsafespaces_db_auth_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
+            sum by (pool) (increase(llmsafespaces_db_auth_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
           labels:
             severity: critical
             component: api
           annotations:
             summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
             description: >-
-              New database connections were refused for a wrong password in
-              the last 5 minutes. The credential likely
+              New database connections on the {{ `{{ $labels.pool }}` }} pool
+              were refused for a wrong password in the last 5 minutes. The credential likely
               rotated and the mounted password file has not caught up (or the
               rotation left the role and the Secret out of sync). Follow the DB
               credential rotation runbook; the manual fallback is a rollout
