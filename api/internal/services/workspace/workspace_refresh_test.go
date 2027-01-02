@@ -23,6 +23,7 @@ import (
 	lmocks "github.com/lenaxia/llmsafespaces/mocks/logger"
 
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -281,7 +282,7 @@ func TestRefreshWorkspaceCompute_OnlyCPUConfigured_MemoryGetsSchemaDefault(t *te
 
 	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
 	crd.Status.Phase = v1.WorkspacePhaseActive
-	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "250m", Memory: "4Gi"}
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "250m", Memory: "1Gi"}
 	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	f.ws.On("Update", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
@@ -303,7 +304,7 @@ func TestRefreshWorkspaceCompute_OnlyMemoryConfigured_CPUGetsSchemaDefault(t *te
 
 	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
 	crd.Status.Phase = v1.WorkspacePhaseActive
-	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "2000m", Memory: "512Mi"}
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "250m", Memory: "512Mi"}
 	f.db.On("GetWorkspace", ctx, "ws-1").Return(dbWorkspace("ws-1", "user1", "my-ws", "10Gi"), nil)
 	f.ws.On("Get", mock.Anything, "ws-1", mock.Anything).Return(crd, nil)
 	f.ws.On("Update", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
@@ -554,4 +555,129 @@ func TestRefreshWorkspaceCompute_ExceedsNamespaceLimitRange_Refused422(t *testin
 	assert.Equal(t, 422, apiErr.StatusCode())
 	assert.Equal(t, "workspace_resources_exceed_limits", apiErr.Code)
 	f.ws.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// === tsk-level-keystone-wiggles: refresh never shrinks a workspace ===
+//
+// Found restarting aacdc929: a workspace sized 8 CPU / 16Gi without the
+// custom-resources marker (sized before the marker existed) would have
+// dropped to the 4 CPU / 4Gi defaults on refresh. A refresh is a restart;
+// a workspace sized above the defaults keeps its spec and gets the marker
+// backfilled. Workspaces at or below the defaults keep converging.
+
+var keystoneDefaults = map[string]any{
+	"workspace.defaultResources.cpu":         "4.0",
+	"workspace.defaultResources.cpuLimit":    "4.0",
+	"workspace.defaultResources.memory":      "4Gi",
+	"workspace.defaultResources.memoryLimit": "4Gi",
+}
+
+func refreshCapturingUpdate(t *testing.T, f *fixture, crd *v1.Workspace) func() *v1.Workspace {
+	t.Helper()
+	ctx := context.Background()
+	f.db.On("GetWorkspace", ctx, crd.Name).Return(dbWorkspace(crd.Name, "user1", "my-ws", "10Gi"), nil)
+	f.ws.On("Get", mock.Anything, crd.Name, mock.Anything).Return(crd, nil)
+	var written *v1.Workspace
+	f.ws.On("Update", mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) { written = args.Get(1).(*v1.Workspace).DeepCopy() }).
+		Return(crd, nil)
+	return func() *v1.Workspace {
+		require.NotNil(t, written, "refresh must write the CR")
+		return written
+	}
+}
+
+func TestRefreshWorkspaceCompute_SizedAboveDefaultsNoMarker_KeepsResourcesAndBackfillsMarker(t *testing.T) {
+	f := newDefaultsFixture(t, keystoneDefaults)
+	crd := crdWorkspace("aacdc929", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	crd.Spec.RestartGeneration = 2
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "8", CPULimit: "8", Memory: "16Gi", MemoryLimit: "16Gi", CPUPinning: true}
+	written := refreshCapturingUpdate(t, f, crd)
+
+	res, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "aacdc929")
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), res.RestartGeneration, "the rebuild still fires")
+
+	got := written()
+	assert.Equal(t, v1.ResourceRequirements{CPU: "8", CPULimit: "8", Memory: "16Gi", MemoryLimit: "16Gi", CPUPinning: true},
+		*got.Spec.Resources, "a workspace sized above the defaults keeps its size across refresh")
+	assert.Equal(t, "true", got.Annotations[v1.AnnotationCustomResources],
+		"the custom-resources marker is backfilled so the size is recognized as custom from now on")
+	assert.Equal(t, "3", got.Annotations[v1.AnnotationForceRecycle])
+}
+
+// A single value above the defaults makes the whole spec custom: refresh
+// never splices defaults into a deliberate size.
+func TestRefreshWorkspaceCompute_OneValueAboveDefaults_WholeSpecKept(t *testing.T) {
+	f := newDefaultsFixture(t, keystoneDefaults)
+	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", CPULimit: "2", Memory: "1Gi", MemoryLimit: "8Gi"}
+	written := refreshCapturingUpdate(t, f, crd)
+
+	_, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "ws-1")
+	require.NoError(t, err)
+	got := written()
+	assert.Equal(t, v1.ResourceRequirements{CPU: "500m", CPULimit: "2", Memory: "1Gi", MemoryLimit: "8Gi"}, *got.Spec.Resources)
+	assert.Equal(t, "true", got.Annotations[v1.AnnotationCustomResources])
+}
+
+// Quantities compare by value, not spelling: "4000m" equals the "4.0"
+// default and "4096Mi" equals "4Gi" — a default-sized workspace.
+func TestRefreshWorkspaceCompute_DefaultSizedWorkspace_UnchangedBehaviour(t *testing.T) {
+	f := newDefaultsFixture(t, keystoneDefaults)
+	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "4000m", CPULimit: "4", Memory: "4096Mi", MemoryLimit: "4Gi"}
+	written := refreshCapturingUpdate(t, f, crd)
+
+	_, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "ws-1")
+	require.NoError(t, err)
+	got := written()
+	assert.Equal(t, v1.ResourceRequirements{CPU: "4.0", CPULimit: "4.0", Memory: "4Gi", MemoryLimit: "4Gi"}, *got.Spec.Resources,
+		"a default workspace is re-stamped with the defaults, as before")
+	_, marked := got.Annotations[v1.AnnotationCustomResources]
+	assert.False(t, marked, "a default workspace is never marked custom")
+}
+
+// The use case refresh exists for: defaults were raised, a workspace on
+// the old (smaller) defaults adopts them and stays unmarked.
+func TestRefreshWorkspaceCompute_BelowDefaults_AdoptsRaisedDefaults(t *testing.T) {
+	f := newDefaultsFixture(t, keystoneDefaults)
+	crd := crdWorkspace("ws-1", "default", "user1", "10Gi")
+	crd.Status.Phase = v1.WorkspacePhaseActive
+	crd.Spec.Resources = &v1.ResourceRequirements{CPU: "500m", CPULimit: "2000m", Memory: "2Gi"}
+	written := refreshCapturingUpdate(t, f, crd)
+
+	_, err := f.svc.RefreshWorkspaceCompute(context.Background(), "user1", "ws-1")
+	require.NoError(t, err)
+	got := written()
+	assert.Equal(t, v1.ResourceRequirements{CPU: "4.0", CPULimit: "4.0", Memory: "4Gi", MemoryLimit: "4Gi"}, *got.Spec.Resources)
+	_, marked := got.Annotations[v1.AnnotationCustomResources]
+	assert.False(t, marked)
+}
+
+func TestSizedAboveDefaults(t *testing.T) {
+	d := settings.WorkspaceResources{CPU: "500m", CPULimit: "4.0", Memory: "4Gi", MemoryLimit: "16Gi"}
+	for _, tc := range []struct {
+		name string
+		cur  *v1.ResourceRequirements
+		want bool
+	}{
+		{"nil", nil, false},
+		{"empty", &v1.ResourceRequirements{}, false},
+		{"equal", &v1.ResourceRequirements{CPU: "500m", CPULimit: "4.0", Memory: "4Gi", MemoryLimit: "16Gi"}, false},
+		{"equal other spelling", &v1.ResourceRequirements{CPU: "0.5", CPULimit: "4000m", Memory: "4096Mi", MemoryLimit: "16384Mi"}, false},
+		{"below", &v1.ResourceRequirements{CPU: "250m", CPULimit: "2", Memory: "1Gi", MemoryLimit: "8Gi"}, false},
+		{"cpu above", &v1.ResourceRequirements{CPU: "1"}, true},
+		{"cpuLimit above", &v1.ResourceRequirements{CPULimit: "8"}, true},
+		{"memory above", &v1.ResourceRequirements{Memory: "5Gi"}, true},
+		{"memoryLimit above", &v1.ResourceRequirements{MemoryLimit: "32Gi"}, true},
+		{"unparseable kept", &v1.ResourceRequirements{Memory: "lots"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sizedAboveDefaults(tc.cur, d))
+		})
+	}
 }

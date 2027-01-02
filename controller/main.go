@@ -591,13 +591,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Seed the WorkspacesRunning gauge from current cluster state.
-	// Without this, the gauge drifts negative on controller restart
-	// because existing Active workspaces don't re-trigger the
-	// Creating→Active transition that calls .Inc(), but Suspend
-	// unconditionally calls .Dec().
-	if err := mgr.Add(&workspaceGaugeSeeder{Client: mgr.GetClient()}); err != nil {
-		setupLog.Error(err, "unable to add workspace gauge seeder")
+	if err := setupWorkspaceGauges(mgr, ctrlmetrics.Registry); err != nil {
+		setupLog.Error(err, "unable to set up workspace gauges")
 		os.Exit(1)
 	}
 

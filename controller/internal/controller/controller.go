@@ -91,7 +91,7 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		logger.Info("idle-suspend board veto disabled (--api-service-url unset)")
 	}
 
-	// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits
+	// Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits
 	// §3): the one-time legacy-limits backfill + its Creating-phase gate.
 	var explicitLimitsReady func() bool
 	if legacyLimits.Enabled {

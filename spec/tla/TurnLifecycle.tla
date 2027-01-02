@@ -1,7 +1,8 @@
 ---------------------------- MODULE TurnLifecycle ----------------------------
 (***************************************************************************
  * The SERVER-AUTHORITATIVE turn lifecycle of design note 0081
- * (2026-12-27): the implementation spec for PR-3 (the interrupt protocol)
+ * (2026-12-27, design/0081_2026-12-27_server-authoritative-turn-lifecycle.md):
+ * the implementation spec for PR-3 (the interrupt protocol)
  * and PR-4 (durable asks). SessionTurnLifecycle.tla reproduces the
  * 2026-12-26 incident and checks an abstract fix. This module checks the
  * concrete protocol thread 220 designed, so its invariants are the ones the

@@ -35,7 +35,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with Back and Retry. A failed node-runs load no longer reads as "No node
   runs recorded.", and a refused cancel (409 once the run is already
   terminal) is shown and refreshes the run's status.
+- **The API survives a DB credential rotation without a restart, and an API outage now pages the owner** (tsk-tangible-lumber-snorts; P0 incident 2027-01-02, API down 07:41-08:53 PT). The RDS master secret rotated at 03:12 PT. The API had read the password from env once at startup, so once its pooled connections aged out every new connection failed with SQLSTATE 28P01, `/readyz` failed, and nothing alerted for 72 minutes.
+  - The chart mounts `postgres-password` as a read-only projected volume (`/var/run/secrets/llmsafespaces/db`, a directory mount so the kubelet refreshes it) and sets `LLMSAFESPACES_DATABASE_PASSWORD_FILE`. The env var stays as the fallback for dev/local.
+  - All three DB pools (the `*sql.DB` behind `/readyz` and the secrets and board pgxpools) read the password from the file for every new connection (`api/internal/services/database/dbcred`). The DSNs no longer contain the password.
+  - On 28P01 the API re-reads the file and retries once after a bounded backoff (500 ms, capped at 5 s). It logs `database authentication failed` at ERROR with `sqlstate=28P01` (never the password) and counts `llmsafespaces_db_auth_failures_total{pool,sqlstate}` (pool `sql`, `secrets` or `board`; the `sql` pool also carries the trigger/routine runner).
+  - Any 28P01 now pages the owner: the CloudWatch `DbAuthFailures` alarm (Sum ≥ 1 in a minute) and the `LLMSafeSpacesDBAuthFailures` rule (> 0 in 5m). This would have fired at 03:12, when the trigger runner's new connections first failed, 4.5 hours before `/readyz` went red.
+  - New readiness heartbeat (`api.readinessHeartbeat`, off by default): each replica publishes `LLMSafeSpaces/API ApiReady` (its own `/readyz`) and `DbAuthFailures` to CloudWatch every minute. The aws-cdk alarm treats missing data as breaching, so it also fires when the cluster is down, and it reaches the owner via the GuardDuty alerts topic within 5 minutes.
+  - New PrometheusRules `LLMSafeSpacesAPINotReady` (0 available api replicas) and `LLMSafeSpacesDBAuthFailures`.
+  - Runbook `docs/runbooks/db-credential-rotation.md` (what happens on a rotation, how to verify, the rollout-restart fallback, and the exact ops-prod and aws-cdk diffs). Incident notes: `worklogs/NNNN_2027-01-02_db-credential-rotation-incident.md`.
+  - Tests: `dbcred` unit tests over a fake Postgres wire server; `TestIntegrationDBCredentialRotation` (real Postgres: ALTER the password, rewrite the file, new connections succeed with no restart; CI Board suite (PG) job); chart render and promtool tests.
 
+### Added
+
+- **Board, observability (#2688):** a presence-gap signal. The API's
+  presence watchdog now exports, per workspace with live claims,
+  `llmsafespaces_board_presence_channel_down` (1 while the agentd presence
+  channel is stale and the workspace carries live claims: in-flight claims
+  are frozen, paused or escalated ones held), the last-beat age and the
+  live-claim count. The new warning alert
+  `LLMSafeSpacesBoardPresenceChannelDown` fires after 5 minutes in that
+  state (before, the only signal was the 2h `stale_presence` escalation).
+  `board_health`'s `presence_channel` line now carries `state`
+  (`ok` / `down` / `never_published`) and `since` (the oldest down
+  channel's last beat). A second warning alert,
+  `LLMSafeSpacesBoardPresenceGapBlind`, fires when the watchdog keeps
+  failing to read the channels or count claims
+  (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
+  gauges then hold stale values. The freeze and escalation behavior is
+  unchanged.
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -47,6 +74,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
   - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
   - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+
+### Fixed
+
+- Canceling a workflow run is now final (coverage audit L1). The run status
+  write had no state guard, so a run canceled through
+  `POST /runs/:runId/cancel` while its last node was executing was then
+  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
+  race was also possible: a cancel that read `running` overwrote a success
+  that committed just after the read. Terminal statuses (`succeeded`,
+  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
+  any status write to a terminal run, and the first terminal outcome stands.
+  The cancel API answers 409 when it loses that race. A run canceled mid-run
+  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
+  failure count, or counts toward its auto-disable threshold.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added
@@ -239,6 +281,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reddens the pins 20/20. A run counts RED only when the pins asserted;
   a mutant that fails to build fails the matrix instead
   (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+- **Tests: three `cmd/workspace-agentd` flakes on slow self-hosted runners** (tsk-rainy-cliff-masks). Test-only changes.
+  - `TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath` gave the supervisor 10s to shut down, but its shutdown waits up to 10s for the writeback flush (`shutdownFlushWait`). On a busy disk the test failed, and its cleanup then called `cmd.Wait()` a second time while the shutdown goroutine was still waiting, which is a data race. The new `startSupervisorProcess` helper makes one goroutine the only caller of `Wait`. Every other wait reads its done channel and fails as soon as the supervisor exits, with a 90s bound only as a hang guard. `TestSuperviseOpencode_BothOverlaysVerified_SupervisorServes` uses the same helper.
+  - `TestMCPCompact_PiHarness_FastCommandsKeepProbeBudget` failed with `TempDir RemoveAll cleanup: directory not empty`. The budget check itself was never at risk (80ms budget, answer held for at least 400ms). The cause was that `piSeamFixture` never stopped the fake pi children it spawned, so a child still booting or answering wrote into the fixture while the temp dir was being removed. The fixture now shuts down the policy's children before the temp dir is removed. This applies to every seam test that uses the fixture.
+  - `TestProcVitalsGatherer_RefusedAfterBootGraceIsHung` and 30 other tests dialed a port they had just freed (a closed `net.Listen` listener, a closed `httptest` server, or an unbound `freeTCPPort`) and expected the dial to be refused. Under `go test ./...` another process can take the freed port in between. The new `refusedTCPAddr` helper keeps the port bound by a socket that never listens, so connections are always refused and nothing else can bind it. It also checks that the dial is refused.
+  - Found during the sweep's stress runs (1 failure in 200): `TestWatchdogRespawnBootWindow_NeverKills_RealSubprocess` sent exactly ten ticks and expected ten failures. On a slow runner the 40ms boot probe can time out before the fake's one healthy answer is served. That answer then lands on a later tick and resets the count, so ten ticks give nine failures. The test now keeps ticking until ten failures are recorded. Every extra tick still falls inside the frozen boot grace.
+  - Also found by the stress runs: the sidecar integration harness (`newSidecarIntegrationHarness`) let `buildSidecarDeps` start the upload-staging sweeper with a background context whenever `/sandbox-runtime` exists, which it does in a dev workspace but not on a CI runner. The leaked goroutine's 10-minute tick read the clock seam while a later `manualClock` test swapped it, which `-race` reports in long runs. The harness now points the staging path at a directory that doesn't exist, the same condition a CI runner has, so the sweeper never starts.
 
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
@@ -395,6 +443,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Agent tools, three expired "one release" compatibility shims are removed**
+  (tsk-polished-flatboat-masks, code dive 2026-12-31 F8). They shipped in
+  October and November and have outlived their window by about 40 releases:
+  - board payload files (`bodyFile`/`patchFile`/`planFile`, and
+    `send_message`'s `messageFile`) given as an absolute `/workspace` path are
+    refused before any read, with an error that says payload files live
+    directly under `/exchange`. They used to be read, then left behind with a
+    cleanup warning, because the sidecar cannot delete from `/workspace`;
+  - the board-worker registry no longer reads the pre-#2100
+    `/workspace/.opencode-board-workers` file when `/exchange` has none, and
+    `LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH` is gone;
+  - the agent tool catalog is camelCase only. A snake_case argument
+    (`session_id`, `include_archived`, `all_sessions`, `session_ids`, …) is
+    ignored, so a required argument fails with its own camelCase
+    "…is required" error. Error messages that still named snake_case
+    arguments now name the camelCase ones.
+
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
   (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
   story in_review → in_progress with a fresh implementer claim, and #2720 made
@@ -462,6 +527,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
+- **Board, adopting an orphaned project now fully releases dead claims and
+  refuses a live reviewer claim** (tsk-solvent-hammer-upholds, code dive
+  2026-12-31). AdoptProject's force-clear of expired claims only cleared
+  the token and assignee, so the backlog row kept its lease, typed wait
+  (an event-wait could outlive its claim), persona provenance, nudge
+  ladder and attempts flag, and `stage_entered_at` was not stamped. Its
+  live-claim guard only checked in_progress, so a live in_review reviewer
+  claim was adopted past instead of refused (design 0078 §C2 refuses any
+  unexpired claim). Now:
+  - the guard refuses unexpired claims on in_progress AND in_review;
+  - an expired in_progress claim returns to backlog with every claim
+    column cleared and `stage_entered_at` stamped; an expired in_review
+    claim clears in place (the row stays in_review, unclaimed, with
+    `implementer_session` kept for the bounce); a pending_input row is a
+    human wait and carries through untouched;
+  - every claim-clearing UPDATE in `pkg/board` (25 sites) now uses one of
+    three named fragments in `pkg/board/claim_release.go`:
+    `claimReleaseSQL` (both identities cleared),
+    `claimReleaseKeepImplementerSQL` (review affinity kept) and
+    `claimEndSQL` (identity kept: forward exits to in_review/done). The
+    file documents which variant applies where. Sites that missed the
+    typed wait or nudge ladder (the throttle requeue, the RC done write,
+    salvage, rearm) now clear them too; every mint resets them anyway;
+  - `TestScan_ClaimClearsUseReleaseFragments` fails on any raw
+    `claim_token=NULL` / `lease_expires_at=NULL` outside
+    `claim_release.go`.
+- **Refresh compute never shrinks a workspace** (tsk-level-keystone-wiggles).
+  Refresh compute re-applied the instance resource defaults to every workspace
+  without the `llmsafespaces.dev/custom-resources` marker, so a workspace sized
+  up outside the resize API (or before the marker existed) dropped to the
+  defaults on the next refresh — workspace aacdc929 would have gone from
+  8 CPU / 16Gi to 4 CPU / 4Gi on a routine restart. A workspace without the
+  marker that is larger than the defaults on any value now keeps its spec
+  unchanged, and the marker is backfilled so the resources UI, later refreshes
+  and the admin apply-defaults run treat it as custom. Workspaces at or below
+  the defaults still adopt them. This covers the agent's own
+  `refresh_workspace` MCP tool, which runs the same refresh path.
+- **Dead API metrics: the suspended-workspaces panel always read 0 and
+  lockouts were never counted** (tsk-hilly-plaza-stencils, code dive
+  2026-12-31). Several metrics were registered but nothing wrote to them:
+  - `llmsafespaces_auth_lockouts_total` now counts once per lockout, on the
+    failed login that reaches `auth.lockoutAttempts`. Attempts refused while
+    the account is locked do not count again.
+  - The operational dashboard's "Suspended Workspaces (PVC retained)" panel
+    now reads a new controller gauge, `llmsafespaces_workspaces_suspended`.
+    The controller counts it from its workspace cache at each scrape, and the
+    panel takes `max` across controller replicas. The API's unwritten
+    `llmsafespaces_workspaces_suspended_total` is removed.
+  - Removed API metrics that had no writer and no dashboard:
+    `llmsafespaces_service_startup_duration_seconds`,
+    `llmsafespaces_session_duration_seconds`, `workspaces_created_total`,
+    `workspaces_terminated_total` and `workspace_resource_usage`. The
+    controller's `llmsafespaces_workspaces_created_total` is unaffected.
+  - A test now fails if any collector in `api/internal/services/metrics` has
+    no writer that production code calls.
 
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
@@ -607,6 +727,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
   `NEG_ReviewerEventWaitReaped`.
 
+### Removed
+- **API, the unwired auth/validation middleware in `api/internal/middleware`**
+  (tsk-arctic-cipher-notices). `middleware.AuthMiddleware`, `AuthConfig`,
+  `DefaultAuthConfig`, `AuthorizationMiddleware`, `RequirePermissions`,
+  `ValidationMiddleware`, `ValidateRequest`, `ValidationConfig` and their
+  helpers had no production callers. The router authenticates through the
+  auth service's `AuthMiddleware()` and authorizes through `AdminGuard`, the
+  org guards and `WorkspaceAccessMiddleware`. The deleted copy had its own
+  skip-path list and a permission model that nothing enforced, and the
+  package README told contributors to use it. The README now documents the
+  live stack, and the repolint deleted-symbols gate fails if any of these
+  names comes back. The org permission matrix test, which exercises the live
+  guards, moves to `tests/org_permission_matrix_test.go`.
+
 ### Added
 
 - Real-binary IRSA credential-delivery leg
@@ -747,6 +881,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle auto-suspend no longer suspends a workspace whose agents are
+  working off the user-proxy path** (tsk-visioned-toybox-restricts;
+  workspace 091fa3f6 was suspended mid-release on 2026-12-29 while the
+  orchestrator merged and tagged on a parked board, killing the in-pod
+  release scripts). The board-pending endpoint now also returns the
+  newest agentd session frame (assistant output and tool calls of every
+  session) and live-claim heartbeat. Activity younger than
+  `idleTimeoutSeconds` resets the idle clock, with no max-age, so an
+  abandoned workspace still suspends one timeout after its last activity.
+  Live claims and declared waits on paused rows defer the suspend under
+  the new `BoardClaimsHeld` reason, bounded by `--idle-suspend-max-deferral`.
+  The pod's authenticated `/internal/v1/automation/*` tool calls refresh
+  `last-activity-at`, except agentd's periodic telemetry routes.
 - **Idle board workers without a declared wait are no longer reaped as
   refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
   live-process leg is the wsstate ACTIVE set, but only the user proxy
