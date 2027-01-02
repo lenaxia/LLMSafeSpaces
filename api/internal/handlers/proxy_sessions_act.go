@@ -90,26 +90,30 @@ func (h *ProxyHandler) actSend(ctx context.Context, workspaceID, sessionID, text
 }
 
 // actAbort interrupts the in-flight turn through Act — the existing
-// interrupt verb IS the V1 abort route (D1: no new verb for abort).
-// latched reports agentd's latch answer (tsk-spatial-coach-picnics): the
+// interrupt verb IS the V1 abort route (D1: no new verb for abort). The
+// result carries agentd's latch answer (tsk-spatial-coach-picnics: the
 // stop was accepted while a turn was still being admitted, and that turn
-// is aborted as soon as it goes live — nothing was stopped yet.
-func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string, pre abortPrecondition) (latched bool, err error) {
+// is aborted as soon as it goes live) and, for an executed stop, what it
+// did (tsk-ember-pelican-supports: aborted or killed).
+func (h *ProxyHandler) actAbort(ctx context.Context, workspaceID, sessionID string, pre abortPrecondition) (*abi.InterruptResult, error) {
 	res, err := h.actSessionAction(ctx, workspaceID, sessionID, map[string]any{"interrupt": pre.interruptAction()})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return res.GetInterrupt().GetLatched(), nil
+	return res.GetInterrupt(), nil
 }
 
 // abortPrecondition is the client's view of the turn its stop targets
 // (design 0081 §3A): agentd executes the interrupt only while that turn
 // is still in flight (and, with ifRevision, only if nothing touched the
 // session since). Both fields optional — an empty body keeps the legacy
-// unconditional stop.
+// unconditional stop. Force (tsk-ember-pelican-supports) skips the
+// cooperative abort: the agent process serving the session is killed
+// at once (pi; opencode answers it with its normal abort).
 type abortPrecondition struct {
 	IfTurnSeq  *int64  `json:"ifTurnSeq,omitempty"`
 	IfRevision *uint64 `json:"ifRevision,omitempty"`
+	Force      bool    `json:"force,omitempty"`
 }
 
 func (p abortPrecondition) interruptAction() map[string]any {
@@ -121,7 +125,33 @@ func (p abortPrecondition) interruptAction() map[string]any {
 	if p.IfRevision != nil {
 		ia["ifRevision"] = strconv.FormatUint(*p.IfRevision, 10)
 	}
+	if p.Force {
+		ia["force"] = true
+	}
 	return ia
+}
+
+// Stop outcomes as the REST responses name them.
+const (
+	stopOutcomeAborted    = "aborted"
+	stopOutcomeKilled     = "killed"
+	stopOutcomeLatched    = "latched"
+	stopOutcomeMarkerOnly = "marker_only"
+)
+
+// stopOutcomeReport renders what an accepted stop did, in words the
+// user sees. An agentd too old to report an outcome aborted.
+func stopOutcomeReport(res *abi.InterruptResult, forced bool) (outcome, detail string) {
+	switch {
+	case res.GetLatched():
+		return stopOutcomeLatched, "a turn was being started; the stop is latched and aborts it as soon as it starts"
+	case res.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED && forced:
+		return stopOutcomeKilled, "killed and restarted the agent process; the session's history is kept"
+	case res.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED:
+		return stopOutcomeKilled, "the agent process did not stop in time, so it was killed and restarted; the session's history is kept"
+	default:
+		return stopOutcomeAborted, "aborted"
+	}
 }
 
 // actDeleteSession deletes the session through Act.

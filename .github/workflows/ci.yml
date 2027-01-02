@@ -81,7 +81,9 @@ jobs:
   #                   both everywhere else.
   changes:
     name: Detect changed inputs
-    runs-on: ubuntu-latest
+    # Shared trusted expression, like the heavy jobs that need this one:
+    # on a hosted label it re-added a hosted-queue hop in front of them.
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     outputs:
       code: ${{ steps.detect.outputs.code }}
       images: ${{ steps.detect.outputs.images }}
@@ -2111,6 +2113,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=runtime-${{ matrix.platform }}
           cache-to: type=gha,scope=runtime-${{ matrix.platform }},mode=min
+          # Authenticates mise's GitHub API calls (unauthenticated quota is
+          # per egress IP); a BuildKit secret mount, never an image layer.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
 
   build-agentd:
     name: Build Agentd (${{ matrix.platform }})

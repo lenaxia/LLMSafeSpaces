@@ -44,4 +44,4 @@ The three GAP follow-up stories above.
 - `cmd/workspace-agentd/sidecar_presence_publisher_test.go` (deleted)
 - `cmd/workspace-agentd/topology_loop_parity_test.go` (walker expands the shared table; red demo re-targeted)
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-29_shared-authority-loops.md`
+- `worklogs/1617_2026-12-29_shared-authority-loops.md`

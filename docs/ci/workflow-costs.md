@@ -48,8 +48,8 @@ share of the 161 CI runs in the same 24 h that also started the workflow.
   the PR-skipped coverage suite would otherwise never run, and the
   aggregator would count that skip as a pass.
 - **Workflow-level `paths` filters** remain only on workflows outside the
-  required set: the kind lanes, Envtest, Migration safety, Mutation, and
-  the spike.
+  required set: the kind lanes (including the workspace egress sandbox
+  e2e), Envtest, Migration safety, Mutation, and the spike.
 
 ### The filters
 
@@ -245,6 +245,7 @@ is pinned by `secrets_integration_paths_test.go`. It ran on 3 of the last
 | Posture Gate (kind) | 22.3m | 70% | `helm/**`, `controller/**`, `api/**` (owner ruling 3) | exclude `**/*_test.go`, `**/testdata/**`, `**/*.md` |
 | pi e2e (kind, sidecar) | 19.3m | 45% | pi runtime and delivery paths | exclude `**/*_test.go`, `**/testdata/**` |
 | Workspace lifecycle (kind, CRD-skew) | 13.1m | 34% | controller workspace/controller, CRDs, helm | exclude `**/*_test.go`, `**/*.md` (its script applies a testdata CRD, so testdata stays in) |
+| Workspace egress sandbox (kind + Cilium) | — (new, #2834) | — | the workspace sandbox helm templates and its script | none: every input is a chart template or the script |
 | Envtest | 6.5m | 25% | CRDs, webhooks, controller | none: it runs Go tests, so test files are inputs |
 | Migration safety | 4 × 0.5m | 10% | `api/migrations/**` | none |
 | Mutation (threshold ratchet) | 0.2m | rare | the thresholds file | none |

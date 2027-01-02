@@ -563,7 +563,7 @@ describe("ChatPage — session delete", () => {
     const forceStopBtn = await screen.findByText("Force Stop");
     await userEvent.click(forceStopBtn);
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", undefined); // unconditional
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", { force: true });
   });
 
   it("header kebab Force Stop fires without confirmation", async () => {
@@ -580,7 +580,7 @@ describe("ChatPage — session delete", () => {
     const forceStopBtn = await screen.findByText("Force Stop");
     await userEvent.click(forceStopBtn);
 
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", undefined); // unconditional
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "sess-1", { force: true });
     expect(confirmSpy).not.toHaveBeenCalled();
 
     confirmSpy.mockRestore();

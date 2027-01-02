@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/client-go/kubernetes"
 
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -30,6 +32,20 @@ type podSessionArchiver interface {
 type podSessionProxyAPI interface {
 	HardDeleteSession(ctx context.Context, workspaceID, sessionID string) error
 	PublishSessionArchived(workspaceID, sessionID string, archived bool)
+}
+
+// podOrchestratorAPI is the orchestrator half of the proxy
+// (*ProxyHandler); a proxy without it has no guard and no pointer routes.
+type podOrchestratorAPI interface {
+	GuardOrchestratorRemoval(c *gin.Context, workspaceID, sessionID string, d orchestrator.Decision) bool
+	Orchestrator() *orchestrator.Service
+	OrchestratorViewFor(ctx context.Context, workspaceID string) (OrchestratorView, error)
+	SetOrchestratorFromPod(c *gin.Context, workspaceID, sessionRef, expected, caller string)
+}
+
+func (h *PodSessionArchiveHandler) orch() podOrchestratorAPI {
+	o, _ := h.proxy.(podOrchestratorAPI)
+	return o
 }
 
 // podSessionLister feeds the archived-set read (production: the
@@ -135,6 +151,8 @@ func (h *PodSessionArchiveHandler) Archive(c *gin.Context) {
 		WorkspaceID string `json:"workspaceID"`
 		SessionID   string `json:"sessionID"`
 		Archived    *bool  `json:"archived"`
+		Successor   string `json:"successor,omitempty"`
+		Replace     string `json:"replace,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.WorkspaceID == "" || req.SessionID == "" || req.Archived == nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "workspaceID, sessionID, and archived (boolean) are required"})
@@ -149,6 +167,9 @@ func (h *PodSessionArchiveHandler) Archive(c *gin.Context) {
 	}
 	ownerID, ok := h.resolve(c, req.WorkspaceID)
 	if !ok {
+		return
+	}
+	if *req.Archived && !h.guardOrchestrator(c, req.WorkspaceID, req.SessionID, req.Successor, req.Replace) {
 		return
 	}
 	if err := h.archiver.SetSessionArchived(c.Request.Context(), ownerID, req.WorkspaceID, req.SessionID, *req.Archived); err != nil {
@@ -176,6 +197,8 @@ func (h *PodSessionArchiveHandler) Delete(c *gin.Context) {
 	var req struct {
 		WorkspaceID string `json:"workspaceID"`
 		SessionID   string `json:"sessionID"`
+		Successor   string `json:"successor,omitempty"`
+		Replace     string `json:"replace,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.WorkspaceID == "" || req.SessionID == "" {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "workspaceID and sessionID are required"})
@@ -192,6 +215,9 @@ func (h *PodSessionArchiveHandler) Delete(c *gin.Context) {
 	}
 	if h.proxy == nil {
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "delete unavailable"})
+		return
+	}
+	if !h.guardOrchestrator(c, req.WorkspaceID, req.SessionID, req.Successor, req.Replace) {
 		return
 	}
 	if err := h.proxy.HardDeleteSession(c.Request.Context(), req.WorkspaceID, req.SessionID); err != nil {
@@ -280,4 +306,95 @@ func (h *PodSessionArchiveHandler) ArchivedSet(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"archived": archived})
+}
+
+// guardOrchestrator is the pod twin of the REST guard: removing the
+// workspace orchestrator needs successor or replace=fresh
+// (tsk-junior-henna-wounds).
+func (h *PodSessionArchiveHandler) guardOrchestrator(c *gin.Context, workspaceID, sessionID, successor, replace string) bool {
+	o := h.orch()
+	if o == nil {
+		return true
+	}
+	d := orchestrator.Decision{Successor: strings.TrimSpace(successor)}
+	switch strings.TrimSpace(replace) {
+	case "":
+	case "fresh":
+		d.ReplaceFresh = true
+	default:
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "replace must be \"fresh\"", "code": "invalid_replace"})
+		return false
+	}
+	if d.Successor != "" && d.ReplaceFresh {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "pass successor or replace=fresh, not both", "code": "invalid_decision"})
+		return false
+	}
+	return o.GuardOrchestratorRemoval(c, workspaceID, sessionID, d)
+}
+
+// GetOrchestrator handles GET /internal/v1/session-orchestrator
+// ?workspaceID=&callerSessionID= — the agentd session_get_orchestrator
+// tool: the pointer plus whether the calling session is it.
+func (h *PodSessionArchiveHandler) GetOrchestrator(c *gin.Context) {
+	ws := c.Query("workspaceID")
+	if ws == "" {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "workspaceID is required"})
+		return
+	}
+	if _, ok := h.resolve(c, ws); !ok {
+		return
+	}
+	o := h.orch()
+	if o == nil || o.Orchestrator() == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "orchestrator pointer unavailable"})
+		return
+	}
+	v, err := o.OrchestratorViewFor(c.Request.Context(), ws)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Error("session-orchestrator: read failed", err, "workspaceID", ws)
+		}
+		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "failed to read the workspace orchestrator"})
+		return
+	}
+	if caller := strings.TrimSpace(c.Query("callerSessionID")); caller != "" {
+		you := false
+		if v.SessionID != "" {
+			raw, rerr := o.Orchestrator().Resolve(c.Request.Context(), ws, caller)
+			you = caller == v.SessionID || (rerr == nil && raw == v.SessionID)
+		}
+		v.You = &you
+	}
+	c.JSON(http.StatusOK, v)
+}
+
+// SetOrchestrator handles POST /internal/v1/session-orchestrator
+// {workspaceID, sessionID, expected?, callerSessionID} — the agentd
+// session_set_orchestrator tool. Only the current orchestrator session
+// may move the role from inside the pod.
+func (h *PodSessionArchiveHandler) SetOrchestrator(c *gin.Context) {
+	var req struct {
+		WorkspaceID     string `json:"workspaceID"`
+		SessionID       string `json:"sessionID"`
+		Expected        string `json:"expected,omitempty"`
+		CallerSessionID string `json:"callerSessionID,omitempty"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.WorkspaceID == "" || req.SessionID == "" {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "workspaceID and sessionID are required"})
+		return
+	}
+	if err := validateSessionID(req.SessionID); err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid sessionID: " + err.Error()})
+		return
+	}
+	if _, ok := h.resolve(c, req.WorkspaceID); !ok {
+		return
+	}
+	o := h.orch()
+	if o == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "orchestrator pointer unavailable"})
+		return
+	}
+	MarkPodOrchestratorRoute(c)
+	o.SetOrchestratorFromPod(c, req.WorkspaceID, req.SessionID, req.Expected, req.CallerSessionID)
 }

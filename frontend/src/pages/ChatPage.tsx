@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { workspacesApi, type AbortResult } from "../api/workspaces";
+import { workspacesApi, type AbortPrecondition, type AbortResult } from "../api/workspaces";
 import { useConfirmDialog } from "../hooks/useConfirmDialog";
 import { ApiClientError } from "../api/client";
+import { ORCHESTRATOR_NEEDS_DECISION } from "../lib/orchestrator";
+import { OrchestratorRemovalDialog } from "../components/layout/OrchestratorRemovalDialog";
+import type { SessionListItem } from "../api/types";
 import { fileNoticeText } from "../api/fileNotices";
 import { workspaceWorkflowApi } from "../api/workflows";
 import { useWorkspaceStatus } from "../hooks/useWorkspaces";
@@ -185,6 +188,8 @@ export function ChatPage() {
   const { workspaceId, sessionId } = useParams();
   const navigate = useNavigate();
   const { confirm: confirmDelete, dialog: confirmDialog } = useConfirmDialog();
+  // The API's 409 orchestrator_delete_needs_decision, as a dialog.
+  const [orchRemoval, setOrchRemoval] = useState(false);
   const [localMessages, setLocalMessages] = useState<Message[]>([]);
   // sessionErrors holds error messages surfaced by contract ERROR events.
   // Kept separate from localMessages so they survive between send and idle.
@@ -1336,9 +1341,13 @@ export function ChatPage() {
     // flight; the server stops only THAT turn and refuses (409) when it
     // already ended — a stale view can never stop the next turn. Force
     // stop is the unconditional one.
-    const precondition = !opts.force && foldSaysViewedBusy && foldViewedSession
-      ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
-      : undefined;
+    // Force stop also sends force: on pi the session's agent process is
+    // killed at once (tsk-ember-pelican-supports).
+    const precondition: AbortPrecondition | undefined = opts.force
+      ? { force: true }
+      : foldSaysViewedBusy && foldViewedSession
+        ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+        : undefined;
     setStopOutcome({ kind: "stopping" });
     const attempt = async (pre: typeof precondition) => {
       try {
@@ -1354,16 +1363,18 @@ export function ChatPage() {
     // a busy session and wants it stopped. A 409 is NOT retried — the
     // targeted turn ended, and stopping the next one is the user's call
     // (offered as Force stop).
-    if (!out.ok && precondition && isRetryableStopError(out.err)) {
+    if (!out.ok && precondition && !opts.force && isRetryableStopError(out.err)) {
       if (!live()) return;
       fellBack = true;
       out = await attempt(undefined);
     }
     if (!live()) return;
     if (out.ok) {
-      const latched = Boolean(out.res && (out.res as AbortResult).latched);
+      const res = out.res as AbortResult | undefined;
+      const latched = Boolean(res?.latched);
+      const killed = res?.outcome === "killed";
       if (opts.discardQueue) void queue.clearAll();
-      setStopOutcome({ kind: latched ? "latched" : "stopped", discarded: Boolean(opts.discardQueue) });
+      setStopOutcome({ kind: latched ? "latched" : killed ? "killed" : "stopped", discarded: Boolean(opts.discardQueue) });
       return;
     }
     const err = out.err;
@@ -1422,9 +1433,14 @@ export function ChatPage() {
             workspacesApi.deleteSession(workspaceId, sessionId)
               .catch((err: unknown) => {
                 if (err instanceof ApiClientError && err.status === 404) return;
+                if (err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION) {
+                  setOrchRemoval(true);
+                  return "needs-decision" as const;
+                }
                 throw err;
               })
-              .then(() => {
+              .then((outcome) => {
+                if (outcome === "needs-decision") return;
                 queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
                 navigate(`/chat/${workspaceId}`);
               })
@@ -1810,6 +1826,27 @@ export function ChatPage() {
         }}
       />
       {confirmDialog}
+      {orchRemoval && workspaceId && sessionId && (
+        <OrchestratorRemovalDialog
+          open
+          onOpenChange={(o) => { if (!o) setOrchRemoval(false); }}
+          action="delete"
+          sessionId={sessionId}
+          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", workspaceId])?.sessions ?? []}
+          onDecide={(decision) => {
+            setOrchRemoval(false);
+            workspacesApi.deleteSession(workspaceId, sessionId, decision)
+              .then(() => {
+                queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
+                queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] });
+                navigate(`/chat/${workspaceId}`);
+              })
+              .catch(() => {
+                try { window.alert("Failed to delete the orchestrator session."); } catch { /* blocked */ }
+              });
+          }}
+        />
+      )}
     </div>
   );
 }

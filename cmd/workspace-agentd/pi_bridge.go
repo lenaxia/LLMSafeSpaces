@@ -26,6 +26,7 @@ package main
 //	GET    /v1/pi/sessions/{id}/file   OpenSessionFile (raw JSONL)
 //	POST   /v1/pi/sessions/{id}/rpc    Session Call    (attach + command)
 //	POST   /v1/pi/sessions/{id}/release Release        (stop child, keep file — #2265 M1)
+//	POST   /v1/pi/sessions/{id}/kill   KillSession     (kill child now, keep file — the stop escalation)
 //	POST   /v1/pi/control/rpc          Control Call    (ephemeral --no-session child)
 //	GET    /v1/pi/sessions/{id}/events Events          (SSE of raw records)
 //	GET    /v1/pi/status               HarnessStatus   (live session→status map, #2174)
@@ -265,6 +266,8 @@ func (b *piBridge) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
 		b.handleSessionEvents(w, r, id)
 	case len(parts) == 2 && parts[1] == "release" && r.Method == http.MethodPost:
 		b.handleSessionRelease(w, r, id)
+	case len(parts) == 2 && parts[1] == "kill" && r.Method == http.MethodPost:
+		b.handleSessionKill(w, r, id)
 	default:
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	}
@@ -324,6 +327,24 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 func (b *piBridge) handleSessionRelease(w http.ResponseWriter, r *http.Request, id string) {
 	b.sup.policy.Release(id)
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
+}
+
+// handleSessionKill kills the session's live child at once and keeps
+// the persisted .jsonl (the stop escalation, pi_kill.go): the Stop
+// whose cooperative abort the child never answered, and the forced
+// stop. Unlike release there is no graceful rung — pi's stdin-EOF
+// shutdown waits for the very turn being stopped. Idempotent: a
+// session with no live child answers killed=false.
+func (b *piBridge) handleSessionKill(w http.ResponseWriter, _ *http.Request, id string) {
+	k, ok := b.sup.policy.(piChildKiller)
+	if !ok {
+		writeJSONBridge(w, http.StatusNotImplemented, map[string]any{"error": "this pi process policy cannot kill a session's child"})
+		return
+	}
+	killed := k.Kill(id)
+	b.log.Warn("pi bridge: session child killed (stop escalation)",
+		zap.String("session", id), zap.Bool("was_running", killed))
+	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id, "killed": killed})
 }
 
 // handleSessionRPC issues one id-correlated command against the
