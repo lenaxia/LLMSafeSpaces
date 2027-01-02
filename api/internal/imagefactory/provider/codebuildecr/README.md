@@ -82,8 +82,37 @@ imageFactory:
 serviceAccount:
   api:
     annotations:
-      eks.amazonaws.com/role-arn: "${IMAGE_FACTORY_API_ROLE_ARN}"
+      eks.amazonaws.com/role-arn: "${IMAGE_FACTORY_API_ROLE_ARN}"      # REQUIRED (see below)
+webhooks:
+  allowedImageRegistries:                              # the chart adds the ECR entry itself (see below)
+    - "ghcr.io/lenaxia/"
 ```
+
+### Two required settings outside `providers.codebuild-ecr`
+
+Prod first ran this provider without both of these (thread 149,
+2027-01-01). The chart now enforces the first and derives the second.
+
+1. **The API ServiceAccount's IRSA annotation**,
+   `serviceAccount.api.annotations."eks.amazonaws.com/role-arn"`, set to the
+   S6 API role (`IMAGE_FACTORY_API_ROLE_ARN`). Every AWS call is signed with
+   the API pod's web identity. Without the annotation the pod has no
+   credentials, every call fails `ErrUnauthorized`, and the probe reports
+   it. **The render fails** if the provider is `codebuild-ecr`,
+   `serviceAccount.api.create` is true and the annotation is missing or
+   empty. With `create: false` you own the ServiceAccount, so the chart
+   cannot check it. Annotate it yourself.
+2. **A `webhooks.allowedImageRegistries` entry for the ECR repository.** A
+   built image launches as `<repository>:<tag>@<digest>`, and the workspace
+   (and RuntimeEnvironment) webhook refuses any explicit image whose prefix
+   is not listed. **The chart adds the entry**: the repository's parent
+   path, because the webhook matches prefixes on a `/` boundary. For
+   `123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/ws` that is
+   `123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/`. It is
+   appended to your explicit list (or the chart default) unless it is
+   already there (with or without the trailing `/`). A missing repository,
+   or one that is not a private ECR URI (an unsubstituted `${…}` included),
+   fails the render.
 
 The `${IMAGE_FACTORY_*}` values come from the S8 `cluster-config` keys,
 substituted by Flux. There is no `providerSecretEnv` entry and nothing goes

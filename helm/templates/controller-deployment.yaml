@@ -118,8 +118,25 @@ spec:
                    image references and Spec.Storage parameters. Empty
                    allowed-image-registries means "no explicit images
                    allowed" (only RuntimeEnvironment-name references).
+                   With imageFactory.provider=codebuild-ecr the chart adds
+                   the ECR repository's prefix (thread 149: without it the
+                   webhook refuses every built image), unless the list
+                   already has it.
                 */ -}}
-            {{- with .Values.webhooks.allowedImageRegistries }}
+            {{- $allowedRegs := .Values.webhooks.allowedImageRegistries | default list }}
+            {{- $ecrPrefix := include "llmsafespaces.imageFactory.codebuildEcrRegistryPrefix" . }}
+            {{- if $ecrPrefix }}
+            {{- $hasPrefix := false }}
+            {{- range $allowedRegs }}
+            {{- if eq (trimSuffix "/" (toString .)) (trimSuffix "/" $ecrPrefix) }}
+            {{- $hasPrefix = true }}
+            {{- end }}
+            {{- end }}
+            {{- if not $hasPrefix }}
+            {{- $allowedRegs = append $allowedRegs $ecrPrefix }}
+            {{- end }}
+            {{- end }}
+            {{- with $allowedRegs }}
             - --allowed-image-registries={{ join "," . }}
             {{- end }}
             {{- /* Settings audit S5 / F9: a Helm-pinned

@@ -328,7 +328,7 @@ blockedEgressCIDRs:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `serviceAccount.api.create` | bool | `true` | Create the API SA. |
-| `serviceAccount.api.annotations` | object | `{}` | E.g. `eks.amazonaws.com/role-arn` for SES IRSA. |
+| `serviceAccount.api.annotations` | object | `{}` | IRSA: `eks.amazonaws.com/role-arn`. Needed for SES, and **required** with `imageFactory.provider=codebuild-ecr`: the render fails without it while `serviceAccount.api.create` is true. |
 | `serviceAccount.api.name` | string | `""` | Override SA name. |
 | `serviceAccount.controller.create` | bool | `true` | |
 | `serviceAccount.controller.annotations` | object | `{}` | |
@@ -352,7 +352,7 @@ Validating webhooks for Workspace and RuntimeEnvironment. **Requires cert-manage
 | `webhooks.existingIssuer` | string | `""` | Use an existing Issuer. Empty = create self-signed. |
 | `webhooks.failurePolicy` | string | `"Fail"` | `Fail` (recommended) or `Ignore`. |
 | `webhooks.timeoutSeconds` | int | `10` | Max 30s. |
-| `webhooks.allowedImageRegistries` | list | `["ghcr.io/lenaxia/"]` | Registry prefixes a Workspace runtime image reference must match. Empty = only RuntimeEnvironment-name references allowed. |
+| `webhooks.allowedImageRegistries` | list | `["ghcr.io/lenaxia/"]` | Registry prefixes a Workspace runtime image reference must match. Empty = only RuntimeEnvironment-name references allowed. With `imageFactory.provider=codebuild-ecr` the chart appends the ECR repository's parent path (e.g. `<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/`) unless it is already listed, so built images are admitted. |
 | `webhooks.allowedStorageClassNames` | list | `[]` | If non-empty, `spec.storage.storageClassName` must be one of these on create (or a class-changing update). Unset = `[workspace.defaultStorageClass]` when pinned, otherwise any. An explicit list must include the pin. |
 | `webhooks.maxWorkspaceStorageGi` | int | `1024` | Max workspace storage in GiB. 0 disables. |
 | `webhooks.maxWorkspaceCPUMillicores` | int | `16000` | Max CPU per workspace. 0 disables. |

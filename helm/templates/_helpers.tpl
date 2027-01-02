@@ -73,6 +73,52 @@ Service account names.
 {{- end }}
 {{- end }}
 
+{{/*
+Image factory provider codebuild-ecr (thread 149): two settings the
+provider cannot work without.
+
+llmsafespaces.imageFactory.codebuildEcrRegistryPrefix renders the
+webhooks.allowedImageRegistries entry for the provider's configured
+repository, or "" for any other provider. The webhook matches prefixes on
+a "/" boundary and a built image is "<repository>:<tag>@<digest>", so the
+entry is the repository's parent path ("<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/"
+for ".../llmsafespaces/ws"). A missing or non-ECR repository fails the
+render (the API would fail boot on it anyway).
+
+llmsafespaces.imageFactory.validate fails the render when the provider
+needs IRSA and the chart-created API ServiceAccount has no
+eks.amazonaws.com/role-arn annotation: without it every AWS call fails.
+With serviceAccount.api.create=false the operator owns the ServiceAccount
+and the chart cannot see its annotations, so the check is skipped.
+*/}}
+{{- define "llmsafespaces.imageFactory.codebuildEcrRegistryPrefix" -}}
+{{- $if := .Values.imageFactory | default dict -}}
+{{- if eq (toString ($if.provider | default "")) "codebuild-ecr" -}}
+{{- $sub := index ($if.providers | default dict) "codebuild-ecr" | default dict -}}
+{{- $repo := "" -}}
+{{- range $k, $v := $sub -}}
+{{- if eq (lower $k) "repository" -}}{{- $repo = trim (toString $v) -}}{{- end -}}
+{{- end -}}
+{{- if not $repo -}}
+{{- fail "imageFactory.provider=codebuild-ecr requires imageFactory.providers.codebuild-ecr.repository (the ECR repository URI <account>.dkr.ecr.<region>.amazonaws.com/<name>); the chart derives the webhooks.allowedImageRegistries entry from it" -}}
+{{- end -}}
+{{- if not (regexMatch `^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$` $repo) -}}
+{{- fail (printf "imageFactory.providers.codebuild-ecr.repository %q must be a private ECR repository URI <account>.dkr.ecr.<region>.amazonaws.com/<name>, without scheme, tag or digest (an unsubstituted ${...} lands here too)" $repo) -}}
+{{- end -}}
+{{- regexReplaceAll "/[^/]*$" $repo "/" -}}
+{{- end -}}
+{{- end }}
+
+{{- define "llmsafespaces.imageFactory.validate" -}}
+{{- $if := .Values.imageFactory | default dict -}}
+{{- if and (eq (toString ($if.provider | default "")) "codebuild-ecr") .Values.serviceAccount.api.create -}}
+{{- $ann := .Values.serviceAccount.api.annotations | default dict -}}
+{{- if not (trim (toString (index $ann "eks.amazonaws.com/role-arn" | default ""))) -}}
+{{- fail "imageFactory.provider=codebuild-ecr needs IRSA: set serviceAccount.api.annotations.\"eks.amazonaws.com/role-arn\" to the image factory API role ARN (IMAGE_FACTORY_API_ROLE_ARN). Without it every AWS call the provider makes fails" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{- define "llmsafespaces.controller.serviceAccountName" -}}
 {{- if .Values.serviceAccount.controller.create }}
 {{- default (printf "%s-controller" (include "llmsafespaces.fullname" .)) .Values.serviceAccount.controller.name }}
