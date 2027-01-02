@@ -406,6 +406,37 @@ func (a *piStateAggregator) SetLive(sessionID string, live bool) {
 	a.cellLocked(sessionID).live = live
 }
 
+// ChildExited folds a child's exit into the session cell: no live
+// child means no in-flight turn, so the dead process's busy episode is
+// void the instant it is reaped — not at the next respawn
+// (GenerationStart), which a released, evicted or stopped child never
+// gets. The 9e2704ef restart drain (tsk-outland-porcupine-orders): 16
+// of 35 sessions read busy with 0 live children, because a child that
+// ended without a folded agent_settled (released, evicted or stopped
+// mid-turn) left its cell busy forever — the get_state poll that
+// reconciles busy needs a live child. Silent like GenerationStart and the poll settle: the
+// exit is not a harness-attested turn end, so the board turn-end
+// observer and the tap never see it (the kill path's attested settle
+// is ApplyKilled's, pi_kill.go).
+func (a *piStateAggregator) ChildExited(sessionID string, now time.Time) {
+	if sessionID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.cellLocked(sessionID)
+	s.live = false
+	if s.busy {
+		s.settledAt = now
+	}
+	s.busy = false
+	s.busySince = time.Time{}
+	s.runsEnded = 0
+	s.streaming = false
+	s.compacting = false
+	s.queued = 0 // pi's queue lived in the dead process's memory
+}
+
 // busySessions snapshots which sessions are mid-turn (pi_reap.go's
 // never-touch set: the settle contract's busy truth — an in-flight
 // turn is never reaped).

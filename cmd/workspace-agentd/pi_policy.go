@@ -141,9 +141,12 @@ type supervisedPiChild struct {
 	lastRestartAt    time.Time
 	stopRequested    bool
 	restartRequested bool
-	upCh             chan struct{}
-	doneCh           chan struct{}
-	started          bool
+	// killRequested marks a stop that is a kill (pi_kill.go): the exit
+	// fold leaves the busy episode to ApplyKilled's attested settle.
+	killRequested bool
+	upCh          chan struct{}
+	doneCh        chan struct{}
+	started       bool
 	// attachedAt stamps the moment this supervised child entered the
 	// policy's map (pi_reap.go: the never-prompted grace measures from
 	// here — a crash-respawn does NOT reset it, so a crash-looping
@@ -246,14 +249,21 @@ func (s *supervisedPiChild) supervise() {
 		close(upCh)
 
 		<-child.exited // sole Wait owner is the child's wait goroutine
-		s.agg.SetLive(s.sessionOf(), false)
 
 		s.mu.Lock()
 		stop := s.stopRequested
 		restart := s.restartRequested
+		killed := s.killRequested
 		s.restartRequested = false
 		s.child = nil
 		s.mu.Unlock()
+		if killed {
+			// The kill's attested settle (ApplyKilled) folds right after
+			// the loop exits; voiding here would silence its turn end.
+			s.agg.SetLive(s.sessionOf(), false)
+		} else {
+			s.agg.ChildExited(s.sessionOf(), time.Now())
+		}
 		if stop {
 			return
 		}
