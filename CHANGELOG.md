@@ -524,6 +524,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     re-run on that flip).
   - CI: the frozen 1.18.35 leg (the #1722 abort repro on the 1.x
     routes) is gone.
+  - The 1.x pins and scripts: `opencode-version-bump.yml` refuses a 1.x
+    target and drops the 1.18.16–.18 skip window;
+    `local/opencode-binary-contract.sh` (the 1.x bump gate) and
+    `local/us-63.1-v2-session-spike.sh` are deleted, and
+    `local/release-preflight.sh --opencode-bin` runs
+    `local/opencode-binary-contract-v2.sh`; `local/test.sh`'s health probe
+    drops the `/global/health` fallback. Docs: the Dockerfile pin comment,
+    the release-bump checklist and the harness contract's opencode row
+    describe 2.x only.
 
 ### Added
 - **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).

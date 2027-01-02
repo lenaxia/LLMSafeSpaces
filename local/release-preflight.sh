@@ -21,7 +21,7 @@
 #       pin (runtimes/opencode/Dockerfile ARG OPENCODE_VERSION); a
 #       candidate shipping an unvalidated opencode is the 2026-08-29
 #       incident class. With --opencode-bin <path> the behavioral
-#       contract script (local/opencode-binary-contract.sh) is executed
+#       contract script (local/opencode-binary-contract-v2.sh) is executed
 #       against that binary as part of the pre-flight.
 #
 # Network checks (P1, the online half of P2) hit the registry API
@@ -39,7 +39,7 @@ GHCR_API="${GHCR_API:-https://ghcr.io}"
 SEED_FILE="${REPO_ROOT}/api/internal/imagefactory/catalog.seed.yaml"
 OPENCODE_DOCKERFILE="${REPO_ROOT}/runtimes/opencode/Dockerfile"
 PI_DOCKERFILE="${REPO_ROOT}/runtimes/pi/Dockerfile"
-CONTRACT_SCRIPT="${SCRIPT_DIR}/opencode-binary-contract.sh"
+CONTRACT_SCRIPT="${SCRIPT_DIR}/opencode-binary-contract-v2.sh"
 
 OFFLINE=0
 OPENCODE_BIN=""
@@ -212,7 +212,7 @@ elif [ -z "${OPENCODE_TAG}" ]; then
   # merge-opencode values block of the release that built this pin.
   ok "P4 opencode ref is digest-only — the ref carries no upstream version to compare against the repo pin (${PINNED_OPENCODE}); verified mechanically: P1 index membership (+ P2 annotations when pinned); the version binding is procedural: copy the digest from the merge-opencode values block of the release that built pin ${PINNED_OPENCODE} (checklist §2)"
 else
-  ok "P4 opencode coordinate aligned with the repo pin (${PINNED_OPENCODE}); contract gates: goldens + REFRESH.md + ci fixture-freshness + local/opencode-binary-contract.sh must be green for this pin"
+  ok "P4 opencode coordinate aligned with the repo pin (${PINNED_OPENCODE}); contract gates: goldens + REFRESH.md + ci fixture-freshness + local/opencode-binary-contract-v2.sh must be green for this pin"
 fi
 if [ -n "${OPENCODE_BIN}" ]; then
   if [ ! -x "${OPENCODE_BIN}" ] && ! command -v "${OPENCODE_BIN}" >/dev/null 2>&1; then
@@ -221,7 +221,7 @@ if [ -n "${OPENCODE_BIN}" ]; then
     if OPENCODE_BIN="${OPENCODE_BIN}" bash "${CONTRACT_SCRIPT}"; then
       ok "P4 behavioral contract script green against ${OPENCODE_BIN}"
     else
-      die "P4 behavioral contract script FAILED against ${OPENCODE_BIN} — do NOT bump (local/opencode-binary-contract.sh)"
+      die "P4 behavioral contract script FAILED against ${OPENCODE_BIN} — do NOT bump (local/opencode-binary-contract-v2.sh)"
     fi
   fi
 fi
