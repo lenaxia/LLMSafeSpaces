@@ -370,6 +370,9 @@ func (a *Authority) applyTailLocked(sid string, rec *sessionRecord, tail Presenc
 	if o.hasTurn {
 		rec.turnSeq = lamportOrdinal(rec.turnSeq, o.turn)
 	}
+	if tail.Open {
+		rec.storeTurnStart = tail.openTurnStart()
+	}
 	if tail.Open && len(rec.pending) == 0 {
 		owned := rec.busy || rec.status == abiv1.SessionStatus_SESSION_STATUS_BUSY || rec.seedLiveBusy
 		switch {
@@ -497,7 +500,9 @@ func (a *Authority) publishPass(ctx context.Context) {
 	a.mu.Unlock()
 
 	// Phase 1: the reaps (the one-shot dead publications), chunked at
-	// the cap. On any chunk's failure the ENTIRE drained set re-queues:
+	// the cap. A reap the platform refuses inside a landed chunk
+	// re-queues alone; on any chunk's failure the ENTIRE drained set
+	// re-queues:
 	// the accepted dead rows are terminal (re-publishing one is
 	// harmless — same state, fresher attestation), a LOST one is a
 	// session the truth plane never buries.
@@ -511,12 +516,27 @@ func (a *Authority) publishPass(ctx context.Context) {
 				Harness:    a.cfg.PresenceHarness,
 			})
 		}
+		// refusedReaps collects the reaps the platform refused inside a
+		// landed chunk: re-queued once the phase ends (a whole-POST
+		// failure re-queues the entire drained set, which covers them).
+		var refusedReaps []presenceDeadRow
 		for start := 0; start < len(reapRows); start += agentd.PresencePublicationMaxBatch {
 			end := start + agentd.PresencePublicationMaxBatch
 			if end > len(reapRows) {
 				end = len(reapRows)
 			}
-			if err := a.cfg.PresenceSink.PublishPresence(ctx, reapRows[start:end]); err != nil {
+			err := a.cfg.PresenceSink.PublishPresence(ctx, reapRows[start:end])
+			if refused, ok := presencePartial(err); ok {
+				for i := range refused {
+					if i >= 0 && start+i < end {
+						refusedReaps = append(refusedReaps, reaps[start+i])
+					}
+				}
+				a.logger.Warn("sessionstate presence: platform refused reap rows — re-queued, retried next tick",
+					zap.Int("refused", len(refused)))
+				continue
+			}
+			if err != nil {
 				a.mu.Lock()
 				a.presencePublishFails++
 				a.presenceDeadQueue = append(a.presenceDeadQueue, reaps...)
@@ -527,7 +547,9 @@ func (a *Authority) publishPass(ctx context.Context) {
 			}
 		}
 		a.mu.Lock()
-		a.presenceDeadPublished += int64(len(reaps))
+		a.presenceRowsRefused += int64(len(refusedReaps))
+		a.presenceDeadQueue = append(a.presenceDeadQueue, refusedReaps...)
+		a.presenceDeadPublished += int64(len(reaps) - len(refusedReaps))
 		a.mu.Unlock()
 	}
 
@@ -542,7 +564,9 @@ func (a *Authority) publishPass(ctx context.Context) {
 			end = len(rows)
 		}
 		chunk := rows[start:end]
-		if err := a.cfg.PresenceSink.PublishPresence(ctx, chunk); err != nil {
+		err := a.cfg.PresenceSink.PublishPresence(ctx, chunk)
+		refused, partial := presencePartial(err)
+		if err != nil && !partial {
 			a.mu.Lock()
 			a.presencePublishFails++
 			a.mu.Unlock()
@@ -551,12 +575,25 @@ func (a *Authority) publishPass(ctx context.Context) {
 			return
 		}
 		a.mu.Lock()
-		a.presenceRowsPublished += int64(len(chunk))
-		for _, r := range chunk {
+		for i, r := range chunk {
+			if _, bad := refused[i]; bad {
+				// Refused: forget the published-state so the row is
+				// dirty and re-sends next tick (an idle settle is never
+				// re-published by the cadence arm).
+				a.presenceRowsRefused++
+				delete(a.presencePublishedAt, r.SessionID)
+				delete(a.presencePublishedState, r.SessionID)
+				continue
+			}
+			a.presenceRowsPublished++
 			a.presenceMarkPublishedLocked(r.SessionID, r.State, now)
 			a.notePresencePublishedLocked(r)
 		}
 		a.mu.Unlock()
+		if partial {
+			a.logger.Warn("sessionstate presence: platform refused rows in a landed chunk — they stay dirty, retried next tick",
+				zap.Int("chunkRows", len(chunk)), zap.Int("refused", len(refused)))
+		}
 	}
 	a.flushPresenceHigh()
 	if beatDue {

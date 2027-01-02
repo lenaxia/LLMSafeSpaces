@@ -538,9 +538,9 @@ type captureIndex struct {
 	harness string
 }
 
-func (c *captureIndex) Register(_ context.Context, _, _, harness string) string {
-	c.harness = harness
-	return ""
+func (c *captureIndex) Create(_ context.Context, _, _ string, birth types.SessionBirth) (string, error) {
+	c.harness = birth.Harness
+	return "", nil
 }
 
 // A pi-bound workspace's session-create goes through the platform

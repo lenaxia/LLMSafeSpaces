@@ -84,6 +84,12 @@ func (g *gateCapIndex) DeleteSession(_ context.Context, _, id string) error {
 	return nil
 }
 
+// Reap is the ID1 reconciler reap (the tombstone plus the row removal):
+// here, the same row removal as DeleteSession.
+func (g *gateCapIndex) Reap(ctx context.Context, workspaceID, id string) error {
+	return g.DeleteSession(ctx, workspaceID, id)
+}
+
 func (g *gateCapIndex) passes() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
