@@ -1,4 +1,5 @@
 [
+  "already_merged",
   "authz",
   "backpressure",
   "claim_live",
@@ -13,6 +14,7 @@
   "graph_limit",
   "invalid_input",
   "manager_surface_only",
+  "merge_state_unknown",
   "project_state",
   "self",
   "stage_transition",
