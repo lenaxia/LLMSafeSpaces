@@ -1188,6 +1188,8 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 // Before S8 the WHERE filtered on parent_session_id alone, so 50
 // retained workers plus every PreserveAlways routine session consumed
 // the user's 75 (an hourly routine filled it in ~3 days → 429).
+// The workspace orchestrator (workspaces.orchestrator_session_id,
+// tsk-junior-henna-wounds) is exempt too, so it never crowds out work.
 // The origin compare casts uuid → text (session_origins.workspace_id is
 // uuid, session_index.workspace_id is text — the ListSessionIndex join's
 // form).
@@ -1212,7 +1214,10 @@ func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string)
 		       SELECT 1 FROM session_origins so
 		       WHERE so.session_id = si.session_id
 		         AND so.workspace_id::text = si.workspace_id
-		         AND so.origin IN ('worker', 'routine', 'workflow'))`, workspaceID).Scan(&n)
+		         AND so.origin IN ('worker', 'routine', 'workflow'))
+		   AND si.session_id IS DISTINCT FROM (
+		       SELECT w.orchestrator_session_id FROM workspaces w
+		       WHERE w.id::text = si.workspace_id)`, workspaceID).Scan(&n)
 	return n, err
 }
 
