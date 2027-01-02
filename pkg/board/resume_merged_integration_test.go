@@ -240,3 +240,26 @@ func (s *BoardSuite) TestResumeMerged_LiveClaimContinues() {
 	s.False(s.reloadTask(t.ID).Paused)
 	s.Equal(0, s.drift.askCount(), "a live claim is never checked")
 }
+
+// The hold's board-read arm: a failed wait-record read refuses the
+// resume before any mutation — the story stays paused, no resume_task
+// event, the pool never serves it (fail-closed, never warn-and-proceed).
+func (s *BoardSuite) TestResumeMerged_WaitRecordReadErrorHoldsFailClosed() {
+	s.drift.set(4108, board.PRState{})
+	ws, t := s.pausedBacklogStory([]string{"pr:4108"})
+	s.fps.armAt("resume.wait_record", errors.New("injected board_events read failure"))
+	defer s.fps.disarm("resume.wait_record")
+
+	_, err := s.svc.ResumeTask(context.Background(), s.owner(), t.ID, "", "", board.ResumeOptions{})
+	s.Require().Error(err)
+	s.Contains(err.Error(), "injected board_events read failure")
+	s.Equal(1, s.fps.hitsFor("resume.wait_record"))
+	s.True(s.reloadTask(t.ID).Paused, "a failed record read leaves the story paused")
+	s.Equal(0, s.countEventsFor("resume_task", t.ID), "no resume was recorded")
+	s.expectNoCandidate(ws)
+
+	s.fps.disarm("resume.wait_record")
+	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t.ID, "", "", board.ResumeOptions{})
+	s.Require().NoError(err, "once the read recovers, an open PR resumes")
+	s.Equal(t.ID, s.claimOrFail(ws).TaskID)
+}

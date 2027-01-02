@@ -141,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - a host error holds fail-closed, and `rerun` overrides it;
     - a merged PR outranks an unanswerable one;
     - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
     - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
 
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).

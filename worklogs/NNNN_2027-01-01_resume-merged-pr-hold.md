@@ -98,7 +98,12 @@ covers:
   story with no record still resumes;
 - the salvage PR is found;
 - the wait reference on a lapsed claim is found;
-- a live claim continues.
+- a live claim continues;
+- a failed wait-record read (failpoint `resume.wait_record`) refuses the
+  resume before any mutation: still paused, no `resume_task` event, the
+  pool serves nothing; once the read recovers, the resume goes through.
+  Born red: with the read error swallowed (warn-and-proceed) the test
+  fails.
 
 `pkg/board/resume_merged_test.go` unit-tests the salvage-PR parser and
 the pool predicate. The MCP table gains a `rerun` case.

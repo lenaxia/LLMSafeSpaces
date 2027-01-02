@@ -59,6 +59,11 @@ const (
 	prRecordWait    = "wait"
 )
 
+// fpResumeWaitRecord is the fault seam on the hold's wait-record read:
+// a failed read refuses the resume before any mutation (fail-closed),
+// never warn-and-proceed.
+const fpResumeWaitRecord = "resume.wait_record"
+
 type prRecord struct {
 	Number int
 	Source string
@@ -124,6 +129,11 @@ func (s *Service) recordedPRs(ctx context.Context, t *Task) ([]prRecord, error) 
 	if t.Salvage != nil {
 		if n, ok := parseSalvagePR(t.Salvage.PR); ok {
 			add(n, prRecordSalvage)
+		}
+	}
+	if s.failpoint != nil {
+		if ferr := s.failpoint(fpResumeWaitRecord); ferr != nil {
+			return out, ferr
 		}
 	}
 	var primitive, arg string

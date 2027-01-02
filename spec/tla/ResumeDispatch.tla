@@ -58,7 +58,7 @@ VARIABLES stage,     \* [Story -> {"backlog","working","done"}]
           recorded,  \* [Story -> BOOLEAN] the board holds a PR record for it
           merged,    \* [Story -> BOOLEAN] the host says that work merged
           rerun,     \* [Story -> BOOLEAN] the last resume was an explicit rerun
-          held       \* [Story -> BOOLEAN] a resume_held_merged refusal was recorded
+          held       \* [Story -> BOOLEAN] a resume_held_pr refusal was recorded
 
 vars == << stage, paused, recorded, merged, rerun, held >>
 
