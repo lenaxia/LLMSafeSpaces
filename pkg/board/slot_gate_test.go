@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -259,6 +260,14 @@ func (s *BoardSuite) TestSlotGate_PendingInputReleasesSlotAndReclaimsThroughTheG
 // the freed slot serves a fresh claim, and the sweep then reclaims the
 // dead claim exactly as RC1 always has.
 func (s *BoardSuite) TestSlotGate_ExpiredLeaseNeverCounted() {
+	// Only the explicit expireLease may lapse: under the suite's 200ms
+	// LeaseDuration the LIVE claims (b, then c) lapsed on their own on a
+	// stalled runner (1.13s run, in_use 1 at the cc assert).
+	orig := s.cfg
+	defer func() { s.cfg = orig }()
+	s.cfg.LeaseDuration = time.Hour
+	s.buildService()
+
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 2)
 	e := s.seedEpic(p, board.EpicActive)
