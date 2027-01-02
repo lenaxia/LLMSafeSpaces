@@ -27,9 +27,9 @@ package main
 // root: the sidecar's /workspace mount is read-only (design 0055 M2),
 // so a payload file there could never be auto-deleted (the live
 // 2026-10-30 failure: every payload call cleanup_warning'd EROFS).
-// Absolute /workspace paths stay readable for one release (compat
-// arm) and warn with a pointer at the exchange dir when the delete
-// fails.
+// Absolute /workspace paths are REFUSED at read time with a pointer
+// at the exchange dir (the one-release read+warn compat arm shipped
+// 2026-10-31 and was removed 2026-12-31, tsk-polished-flatboat-masks).
 //
 // The #1837 single-field params (descriptionFile/outcomeFile and
 // their resolver) are DELETED by the same cutover: a body/patch file
@@ -66,17 +66,15 @@ const boardPayloadFileMaxBytes = 256 << 10
 // the auto-delete contract structurally false in sidecar mode: the
 // sidecar's /workspace mount is ReadOnly (design 0055 M2), so every
 // payload call cleanup_warning'd EROFS. Absolute paths pass through
-// (an absolute /workspace path is the one-release compat arm — read +
-// pointed warning; see boardInjectCleanupWarning). A var (not the
-// const) so tests can pin the anchoring without touching /exchange.
+// (except under /workspace, refused — see refuseWorkspacePayloadPath).
+// A var (not the const) so tests can pin the anchoring without
+// touching /exchange.
 var boardFileExchangeRoot = agentd.ExchangePath
 
-// boardFileWorkspaceRoot names the LEGACY payload location (the
-// workspace root) for the compat predicate: an anchored path under it
-// was written by a pre-§2.4a script, stays READABLE for one release,
-// and cannot be auto-deleted in sidecar mode (the RO mount) — the
-// cleanup warning points at the exchange dir instead of issuing a
-// forever-manual rm chore. Also a var so tests can pin the predicate.
+// boardFileWorkspaceRoot names the former payload location (the
+// workspace root): an anchored path under it cannot be auto-deleted in
+// sidecar mode (the RO mount), so it is refused with a pointer at the
+// exchange dir. Also a var so tests can pin the predicate.
 var boardFileWorkspaceRoot = agentd.WorkspacePath
 
 // boardFileNotFoundHint is the missing-file error's second half: the
@@ -103,19 +101,33 @@ func anchorBoardFilePath(path string) string {
 	return filepath.Join(boardFileExchangeRoot, path)
 }
 
-// boardPathIsLegacyWorkspace reports whether an anchored (absolute)
-// payload path sits under the LEGACY workspace root — the compat arm:
-// readable for one release, undeletable in sidecar mode, and the
-// cleanup warning points at the exchange dir when the delete fails.
-func boardPathIsLegacyWorkspace(anchored string) bool {
-	if anchored == boardFileWorkspaceRoot {
-		return false // the root itself is not a file param
-	}
-	rel, err := filepath.Rel(boardFileWorkspaceRoot, anchored)
+// boardPathUnder reports whether an anchored (absolute) path sits at
+// or under root.
+func boardPathUnder(root, anchored string) bool {
+	rel, err := filepath.Rel(root, anchored)
 	if err != nil {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// boardWorkspacePayloadRefusalFmt is the refusal for a payload path
+// under the workspace root: formatted with the offending path and the
+// LIVE exchange root (the var), so overridden-root tests and
+// production agree.
+const boardWorkspacePayloadRefusalFmt = "%s is under the workspace root, which is not a payload location: " +
+	"payload files live DIRECTLY under %s (the payload exchange dir; relative paths resolve against it) — " +
+	"write the file there and re-submit; it deletes itself after a successful call"
+
+// refuseWorkspacePayloadPath returns the refusal message when an
+// anchored payload path sits under the workspace root ("" when the
+// path is fine). The exchange root wins if it ever nests inside the
+// workspace root.
+func refuseWorkspacePayloadPath(anchored string) string {
+	if !boardPathUnder(boardFileWorkspaceRoot, anchored) || boardPathUnder(boardFileExchangeRoot, anchored) {
+		return ""
+	}
+	return fmt.Sprintf(boardWorkspacePayloadRefusalFmt, anchored, boardFileExchangeRoot)
 }
 
 // boardExchangeFlatContractFmt is the exchange dir's flatness rule:
@@ -136,7 +148,7 @@ const boardExchangeFlatContractFmt = "payload files must live DIRECTLY under %s 
 // refuseNestedExchangePath returns the flat-contract error message
 // when an anchored payload path sits NESTED under the exchange root
 // ("" when the path is fine: flat inside the exchange tree, outside
-// it entirely — legacy workspace compat or absolute passthrough).
+// it entirely — absolute passthrough).
 func refuseNestedExchangePath(anchored string) string {
 	if anchored == boardFileExchangeRoot {
 		return "" // the root itself is not a file param
@@ -177,6 +189,9 @@ func boardReadFileField(key, path string, maxBytes int64, notFoundHint string) (
 	// a NESTED exchange path can never auto-delete — refuse at read
 	// time, the same choke point every payload consumer (CRUD
 	// resolver + board_validate_file) passes through.
+	if msg := refuseWorkspacePayloadPath(anchored); msg != "" {
+		return "", "", fmt.Errorf("%s: %s", key, msg)
+	}
 	if msg := refuseNestedExchangePath(anchored); msg != "" {
 		return "", "", fmt.Errorf("%s: %s", key, msg)
 	}

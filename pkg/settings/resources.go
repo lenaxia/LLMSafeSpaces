@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Explicit workspace resources (design NNNN_2026-12-27_explicit-workspace-limits).
+// Explicit workspace resources (design 0083_2026-12-27_explicit-workspace-limits).
 //
 // A workspace has two numbers per resource:
 //   - the GUARANTEED value (Kubernetes request) — what the scheduler and

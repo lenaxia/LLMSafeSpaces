@@ -14,7 +14,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with Back and Retry. A failed node-runs load no longer reads as "No node
   runs recorded.", and a refused cancel (409 once the run is already
   terminal) is shown and refreshes the run's status.
+- **The API survives a DB credential rotation without a restart, and an API outage now pages the owner** (tsk-tangible-lumber-snorts; P0 incident 2027-01-02, API down 07:41-08:53 PT). The RDS master secret rotated at 03:12 PT. The API had read the password from env once at startup, so once its pooled connections aged out every new connection failed with SQLSTATE 28P01, `/readyz` failed, and nothing alerted for 72 minutes.
+  - The chart mounts `postgres-password` as a read-only projected volume (`/var/run/secrets/llmsafespaces/db`, a directory mount so the kubelet refreshes it) and sets `LLMSAFESPACES_DATABASE_PASSWORD_FILE`. The env var stays as the fallback for dev/local.
+  - All three DB pools (the `*sql.DB` behind `/readyz` and the secrets and board pgxpools) read the password from the file for every new connection (`api/internal/services/database/dbcred`). The DSNs no longer contain the password.
+  - On 28P01 the API re-reads the file and retries once after a bounded backoff (500 ms, capped at 5 s). It logs `database authentication failed` at ERROR with `sqlstate=28P01` (never the password) and counts `llmsafespaces_db_auth_failures_total{pool,sqlstate}` (pool `sql`, `secrets` or `board`; the `sql` pool also carries the trigger/routine runner).
+  - Any 28P01 now pages the owner: the CloudWatch `DbAuthFailures` alarm (Sum ≥ 1 in a minute) and the `LLMSafeSpacesDBAuthFailures` rule (> 0 in 5m). This would have fired at 03:12, when the trigger runner's new connections first failed, 4.5 hours before `/readyz` went red.
+  - New readiness heartbeat (`api.readinessHeartbeat`, off by default): each replica publishes `LLMSafeSpaces/API ApiReady` (its own `/readyz`) and `DbAuthFailures` to CloudWatch every minute. The aws-cdk alarm treats missing data as breaching, so it also fires when the cluster is down, and it reaches the owner via the GuardDuty alerts topic within 5 minutes.
+  - New PrometheusRules `LLMSafeSpacesAPINotReady` (0 available api replicas) and `LLMSafeSpacesDBAuthFailures`.
+  - Runbook `docs/runbooks/db-credential-rotation.md` (what happens on a rotation, how to verify, the rollout-restart fallback, and the exact ops-prod and aws-cdk diffs). Incident notes: `worklogs/NNNN_2027-01-02_db-credential-rotation-incident.md`.
+  - Tests: `dbcred` unit tests over a fake Postgres wire server; `TestIntegrationDBCredentialRotation` (real Postgres: ALTER the password, rewrite the file, new connections succeed with no restart; CI Board suite (PG) job); chart render and promtool tests.
 
+### Added
+
+- **Board, observability (#2688):** a presence-gap signal. The API's
+  presence watchdog now exports, per workspace with live claims,
+  `llmsafespaces_board_presence_channel_down` (1 while the agentd presence
+  channel is stale and the workspace carries live claims: in-flight claims
+  are frozen, paused or escalated ones held), the last-beat age and the
+  live-claim count. The new warning alert
+  `LLMSafeSpacesBoardPresenceChannelDown` fires after 5 minutes in that
+  state (before, the only signal was the 2h `stale_presence` escalation).
+  `board_health`'s `presence_channel` line now carries `state`
+  (`ok` / `down` / `never_published`) and `since` (the oldest down
+  channel's last beat). A second warning alert,
+  `LLMSafeSpacesBoardPresenceGapBlind`, fires when the watchdog keeps
+  failing to read the channels or count claims
+  (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
+  gauges then hold stale values. The freeze and escalation behavior is
+  unchanged.
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -374,6 +401,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Agent tools, three expired "one release" compatibility shims are removed**
+  (tsk-polished-flatboat-masks, code dive 2026-12-31 F8). They shipped in
+  October and November and have outlived their window by about 40 releases:
+  - board payload files (`bodyFile`/`patchFile`/`planFile`, and
+    `send_message`'s `messageFile`) given as an absolute `/workspace` path are
+    refused before any read, with an error that says payload files live
+    directly under `/exchange`. They used to be read, then left behind with a
+    cleanup warning, because the sidecar cannot delete from `/workspace`;
+  - the board-worker registry no longer reads the pre-#2100
+    `/workspace/.opencode-board-workers` file when `/exchange` has none, and
+    `LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH` is gone;
+  - the agent tool catalog is camelCase only. A snake_case argument
+    (`session_id`, `include_archived`, `all_sessions`, `session_ids`, …) is
+    ignored, so a required argument fails with its own camelCase
+    "…is required" error. Error messages that still named snake_case
+    arguments now name the camelCase ones.
+
 - **Board, a reviewer's fail verdict re-queues the story to backlog**
   (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
   story in_review → in_progress with a fresh implementer claim, and #2720 made
@@ -441,6 +485,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
+- **Refresh compute never shrinks a workspace** (tsk-level-keystone-wiggles).
+  Refresh compute re-applied the instance resource defaults to every workspace
+  without the `llmsafespaces.dev/custom-resources` marker, so a workspace sized
+  up outside the resize API (or before the marker existed) dropped to the
+  defaults on the next refresh — workspace aacdc929 would have gone from
+  8 CPU / 16Gi to 4 CPU / 4Gi on a routine restart. A workspace without the
+  marker that is larger than the defaults on any value now keeps its spec
+  unchanged, and the marker is backfilled so the resources UI, later refreshes
+  and the admin apply-defaults run treat it as custom. Workspaces at or below
+  the defaults still adopt them. This covers the agent's own
+  `refresh_workspace` MCP tool, which runs the same refresh path.
+- **Dead API metrics: the suspended-workspaces panel always read 0 and
+  lockouts were never counted** (tsk-hilly-plaza-stencils, code dive
+  2026-12-31). Several metrics were registered but nothing wrote to them:
+  - `llmsafespaces_auth_lockouts_total` now counts once per lockout, on the
+    failed login that reaches `auth.lockoutAttempts`. Attempts refused while
+    the account is locked do not count again.
+  - The operational dashboard's "Suspended Workspaces (PVC retained)" panel
+    now reads a new controller gauge, `llmsafespaces_workspaces_suspended`.
+    The controller counts it from its workspace cache at each scrape, and the
+    panel takes `max` across controller replicas. The API's unwritten
+    `llmsafespaces_workspaces_suspended_total` is removed.
+  - Removed API metrics that had no writer and no dashboard:
+    `llmsafespaces_service_startup_duration_seconds`,
+    `llmsafespaces_session_duration_seconds`, `workspaces_created_total`,
+    `workspaces_terminated_total` and `workspace_resource_usage`. The
+    controller's `llmsafespaces_workspaces_created_total` is unaffected.
+  - A test now fails if any collector in `api/internal/services/metrics` has
+    no writer that production code calls.
 
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
@@ -726,6 +799,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle auto-suspend no longer suspends a workspace whose agents are
+  working off the user-proxy path** (tsk-visioned-toybox-restricts;
+  workspace 091fa3f6 was suspended mid-release on 2026-12-29 while the
+  orchestrator merged and tagged on a parked board, killing the in-pod
+  release scripts). The board-pending endpoint now also returns the
+  newest agentd session frame (assistant output and tool calls of every
+  session) and live-claim heartbeat. Activity younger than
+  `idleTimeoutSeconds` resets the idle clock, with no max-age, so an
+  abandoned workspace still suspends one timeout after its last activity.
+  Live claims and declared waits on paused rows defer the suspend under
+  the new `BoardClaimsHeld` reason, bounded by `--idle-suspend-max-deferral`.
+  The pod's authenticated `/internal/v1/automation/*` tool calls refresh
+  `last-activity-at`, except agentd's periodic telemetry routes.
 - **Idle board workers without a declared wait are no longer reaped as
   refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
   live-process leg is the wsstate ACTIVE set, but only the user proxy

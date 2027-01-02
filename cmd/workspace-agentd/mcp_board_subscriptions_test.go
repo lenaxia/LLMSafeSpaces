@@ -587,7 +587,7 @@ func TestListSubscriptions_BoardSectionWhenTargetNamed(t *testing.T) {
 	})
 
 	out := callMCPExpectOK(t, "list_subscriptions", map[string]any{
-		"session_id":           target,
+		"sessionId":            target,
 		"lsp_injected_session": caller,
 	})
 	count, _ := out["count"].(float64)

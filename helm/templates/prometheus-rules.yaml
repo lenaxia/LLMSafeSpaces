@@ -76,6 +76,52 @@ spec:
               Authentication failures are occurring at {{ `{{ $value | humanize }}` }}/s.
               Check for credential rotation issues or brute-force attempts.
 
+        {{- /* 2027-01-02 incident: after an RDS credential rotation the
+              API kept the retired password, /readyz failed and the
+              Service had 0 endpoints for 72 minutes with no alert.
+              APINotReady: no available api replica while replicas are
+              wanted (kube-state-metrics). DBAuthFailures: any SQLSTATE
+              28P01 on a new connection (dbcred). These are the
+              in-cluster half; the owner-paging path that survives a dead
+              cluster is the CloudWatch readiness heartbeat
+              (api.readinessHeartbeat; docs/runbooks/db-credential-rotation.md). */}}
+        - alert: LLMSafeSpacesAPINotReady
+          expr: |
+            (
+              kube_deployment_status_replicas_available{namespace="{{ .Release.Namespace }}",deployment="{{ include "llmsafespaces.fullname" . }}-api"} == 0
+            )
+            and on(namespace, deployment)
+            (
+              kube_deployment_spec_replicas{namespace="{{ .Release.Namespace }}",deployment="{{ include "llmsafespaces.fullname" . }}-api"} > 0
+            )
+          for: 2m
+          labels:
+            severity: critical
+            component: api
+          annotations:
+            summary: "LLMSafeSpaces API has no ready replica"
+            description: >-
+              The api Deployment has 0 available replicas (the Service has no
+              ready endpoints): /readyz is failing on every pod. Check the pod
+              logs for "database authentication failed" (SQLSTATE 28P01 — see
+              the DB credential rotation runbook) or a cache outage.
+
+        - alert: LLMSafeSpacesDBAuthFailures
+          expr: |
+            sum by (pool) (increase(llmsafespaces_db_auth_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
+          labels:
+            severity: critical
+            component: api
+          annotations:
+            summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
+            description: >-
+              New database connections on the {{ `{{ $labels.pool }}` }} pool
+              were refused for a wrong password in the last 5 minutes. The credential likely
+              rotated and the mounted password file has not caught up (or the
+              rotation left the role and the Secret out of sync). Follow the DB
+              credential rotation runbook; the manual fallback is a rollout
+              restart of the api Deployment.
+
         - alert: LLMSafeSpacesSSEBrokerDroppingEvents
           expr: |
             sum(rate(llmsafespaces_sse_broker_dropped_events_total{job=~"{{ $apiJob }}"}[5m])) > 0
@@ -489,6 +535,60 @@ spec:
               60s ParkedSweepInterval) — or never stamped at all (dead since boot; the
               absent arm). Parked user-visible errors will not re-arm or resolve until
               the API outbox Run loop recovers.
+
+        # Presence gap (#2688, the 2026-12-29 P0): a workspace with live
+        # claims whose agentd presence channel stopped beating — the
+        # watchdog freezes its claims (renew-in-place) and only files
+        # the stale_presence owner question at +2h. The gauge is 1
+        # exactly while the channel is stale (>90s) AND live claims > 0
+        # (series exist only for claims-carrying workspaces). max by
+        # workspace_id: every API replica runs the watchdog and exports
+        # the same verdict. Warning tier, held 5m; no absent() arm (a
+        # board with no claims legitimately exports nothing). The
+        # orchestrator sees the same state on board_health
+        # (presence_channel.state=down, since).
+        - alert: LLMSafeSpacesBoardPresenceChannelDown
+          expr: |
+            max by (workspace_id) (llmsafespaces_board_presence_channel_down{job=~"{{ $apiJob }}"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Board presence channel down for workspace {{ `{{ $labels.workspace_id }}` }} with live claims"
+            description: >-
+              Workspace {{ `{{ $labels.workspace_id }}` }} carries live board claims but its agentd presence
+              channel has not beaten for over 90s (see
+              llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen
+              by the presence watchdog and escalate to stale_presence owner questions 2h after the last
+              beat (paused or already-escalated claims are held as they are). Check that agentd is
+              publishing board presence (sidecar and single-container modes both start the presence
+              publisher), restore the pod, or release the claims.
+
+        # Presence-gap blindness (#2688 review): the watchdog pass could
+        # not read the presence channels or count live claims, so the
+        # presence-gap gauges above hold their last values — a held
+        # down=0 may be a stale "ok" while claims are frozen. One
+        # transient DB blip (a single failed 30s pass) leaves the
+        # increase() true for at most the 5m window and cannot outlast
+        # the 10m hold; only a recurring failure fires. No absent() arm
+        # (a healthy API never ticks it).
+        - alert: LLMSafeSpacesBoardPresenceGapBlind
+          expr: |
+            sum by (stage) (increase(llmsafespaces_board_presence_gap_observe_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Board presence-gap metric is blind ({{ `{{ $labels.stage }}` }} failing)"
+            description: >-
+              The API presence watchdog's {{ `{{ $labels.stage }}` }} read keeps failing, so
+              llmsafespaces_board_presence_channel_down is not being refreshed and
+              LLMSafeSpacesBoardPresenceChannelDown cannot be trusted (a workspace may be down with
+              frozen claims while its gauge still reads 0). Check API logs for "board presence
+              watchdog" and the board database's health; board_health's presence_channel line reads
+              the database directly and is unaffected.
 
         # Bind-not-persisted (#2092): the USER-IMPACT echo of the
         # controller's LLMSafeSpacesCRDSkew page — every tick is a real

@@ -26,6 +26,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -133,8 +134,7 @@ func TestSubscriptionTools_CatalogShape(t *testing.T) {
 
 	// Schema: sessionId required on the edge tools; events carries
 	// the closed vocabulary. One camelCase catalog (#1849 casing
-	// pass): the snake_case spelling resolves at dispatch for one
-	// release but is never advertised.
+	// pass): the snake_case spelling is neither advertised nor read.
 	subSchema := sub.InputSchema.(map[string]any)
 	props := subSchema["properties"].(map[string]any)
 	require.Contains(t, props, "sessionId")
@@ -683,21 +683,22 @@ func TestCreateSession_SubscribeOmitted(t *testing.T) {
 	f.awaitMsgDone(t, child, 1)
 }
 
-// TestSubscribeSession_LegacySnakeCaseArgResolved: the advertised
-// param is sessionId (one camelCase catalog); the legacy snake_case
-// spelling still resolves at dispatch for one release (the argStr
-// camelToSnake fallback shared with the rest of the catalog).
-func TestSubscribeSession_LegacySnakeCaseArgResolved(t *testing.T) {
+// TestSubscribeSession_LegacySnakeCaseArgIgnored: the param is
+// sessionId (one camelCase catalog); the retired snake_case spelling
+// is ignored at dispatch, so the call refuses as if sessionId were
+// absent and nothing arms.
+func TestSubscribeSession_LegacySnakeCaseArgIgnored(t *testing.T) {
 	f := newFakeAgent()
 	caller := f.newSession("manager")
 	target := f.newSession("worker")
 	withAgentServer(t, f.handler(t))
 	withSubscriptionNotifier(t)
 
-	out := callMCPExpectOK(t, "subscribe_session", map[string]any{
-		"session_id":           target, // legacy spelling, one release
+	_, err := callMCPTool(context.Background(), mcpTestPassword, "subscribe_session", map[string]any{
+		"session_id":           target, // retired spelling
 		"events":               []any{"idle"},
 		"lsp_injected_session": caller,
 	})
-	assert.Equal(t, "subscribed", out["status"])
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sessionId")
 }
