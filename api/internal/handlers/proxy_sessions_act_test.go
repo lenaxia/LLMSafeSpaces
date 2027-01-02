@@ -299,12 +299,12 @@ func TestSessionsAct_AbortSession_ActPayloadAnd204(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
 		result: map[string]any{
 			"sessionId": "ses_1",
-			"interrupt": map[string]any{},
+			"interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_ABORTED"},
 		},
 	})
 
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", "")
-	require.Equal(t, http.StatusNoContent, w.Code)
+	require.Equal(t, http.StatusNoContent, w.Code, "an executed abort is the bodyless 204")
 	assert.Empty(t, w.Body.String())
 
 	payload := env.captured(t)
@@ -323,6 +323,18 @@ func TestSessionsAct_AbortSession_ForwardsThePrecondition(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, w.Code)
 	payload := env.captured(t)
 	assert.Equal(t, map[string]any{"reason": "INTERRUPT_REASON_USER", "ifTurnSeq": "7", "ifRevision": "42"}, payload["interrupt"])
+}
+
+// tsk-basic-abbey-rambles: agentd's latch answer (the stop raced a turn
+// admission; that turn is aborted as it goes live) is a 202 the UI can
+// tell apart from an executed stop's 204.
+func TestSessionsAct_AbortSession_LatchedIs202(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"latched": true}},
+	})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	assert.JSONEq(t, `{"latched":true}`, w.Body.String())
 }
 
 // A stale view is refused by agentd (failed_precondition) and surfaces as
@@ -347,6 +359,32 @@ func TestSessionsAct_AbortSession_Transport502(t *testing.T) {
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", "")
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	assert.JSONEq(t, `{"error":"failed to abort session"}`, w.Body.String())
+}
+
+// tsk-ember-pelican-supports: Force Stop rides the interrupt's force
+// flag, and a stop that killed the agent process says so.
+func TestSessionsAct_AbortSession_ForceForwardedAndKillReported(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
+	})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"force":true}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, map[string]any{"reason": "INTERRUPT_REASON_USER", "force": true}, env.captured(t)["interrupt"])
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "killed", body["outcome"])
+	assert.Equal(t, "killed and restarted the agent process; the session's history is kept", body["detail"])
+}
+
+// A Stop whose cooperative abort the agent never completed is reported
+// as the kill it escalated to (a conditional stop too).
+func TestSessionsAct_AbortSession_EscalatedKillReported(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
+	})
+	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":3}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `{"outcome":"killed","detail":"the agent process did not stop in time, so it was killed and restarted; the session's history is kept"}`, w.Body.String())
 }
 
 // --- DeleteSession ------------------------------------------------------

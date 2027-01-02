@@ -30,16 +30,34 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// reapingSessionIndex is the index mock whose DeleteSession removes the
-// row, so successive passes see the converging index.
+// reapingSessionIndex is the index mock whose row removals converge, so
+// successive passes see the converging index. The reconcile pass reaps
+// through the registry's Reap, which in production (TombstoneSessionRow)
+// writes the tombstone and removes the row in one statement: the
+// override removes the row in the same call, not on the next pass's
+// CleanTombstoned sweep. DeleteSession also removes the row (the
+// delete-effects tail).
 type reapingSessionIndex struct {
 	*mockSessionIndex
+}
+
+func (r *reapingSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	if err := r.mockSessionIndex.Reap(ctx, workspaceID, sessionID); err != nil {
+		return err
+	}
+	r.dropRow(workspaceID, sessionID)
+	return nil
 }
 
 func (r *reapingSessionIndex) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	if err := r.mockSessionIndex.DeleteSession(ctx, workspaceID, sessionID); err != nil {
 		return err
 	}
+	r.dropRow(workspaceID, sessionID)
+	return nil
+}
+
+func (r *reapingSessionIndex) dropRow(workspaceID, sessionID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	kept := r.rows[workspaceID][:0]
@@ -49,7 +67,6 @@ func (r *reapingSessionIndex) DeleteSession(ctx context.Context, workspaceID, se
 		}
 	}
 	r.rows[workspaceID] = kept
-	return nil
 }
 
 func (r *reapingSessionIndex) rowCount(workspaceID string) int {

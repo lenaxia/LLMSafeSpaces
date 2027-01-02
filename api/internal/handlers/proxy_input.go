@@ -16,8 +16,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lenaxia/llmsafespaces/api/internal/services/contractstream"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/inbox"
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -61,7 +63,9 @@ func (h *ProxyHandler) ListQuestions(c *gin.Context) {
 
 // QuestionReply answers a live ask. A reply to a NON-live ask whose
 // inbox record is pending (the walk-away case, #1313) composes the Q&A
-// user message through the outbox instead.
+// user message through the outbox instead — unless agentd still holds the
+// ask (recovered after a harness restart), which is answered through
+// agentd so its durable copy is resolved (tsk-granite-diagram-loses).
 func (h *ProxyHandler) QuestionReply(c *gin.Context) {
 	requestID := c.Param("requestID")
 	if !validRequestID(requestID) {
@@ -127,7 +131,9 @@ func (h *ProxyHandler) QuestionReply(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-// QuestionReject dismisses a live ask. Rejecting a live ask is the
+// QuestionReject dismisses a live ask, or one agentd holds as recovered
+// (the session resolves through agentd's pending set even with no inbox
+// record left — tsk-granite-diagram-loses). Rejecting a live ask is the
 // dismiss exit for its inbox record (#1313 S11): the user saw it and
 // dismissed it — no whileAway re-presentation.
 func (h *ProxyHandler) QuestionReject(c *gin.Context) {
@@ -296,6 +302,15 @@ func (h *ProxyHandler) tryLateAnswer(c *gin.Context, workspaceID, requestID stri
 	if h.askLivenessOf(c.Request.Context(), workspaceID, rec.SessionID, requestID) == askLive {
 		return false
 	}
+	// tsk-granite-diagram-loses: an ask agentd still holds (recovered
+	// after a harness restart: the harness lost it, agentd re-surfaced it)
+	// is answered THROUGH agentd, never composed as a chat message here.
+	// agentd's answer path resumes the session once and deletes its
+	// durable copy; the outbox message never reached agentd, so the copy
+	// came back on every reseed and restart.
+	if _, held := h.agentdPendingAsk(c.Request.Context(), workspaceID, requestID); held {
+		return false
+	}
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unreadable reply body"})
@@ -352,10 +367,13 @@ func (h *ProxyHandler) actAnswerInputCtx(ctx context.Context, workspace, session
 
 // inputRequestSession resolves the session an ask belongs to: live
 // pending first, then the inbox record (a dead ask's Act still lands —
-// agentd's resolve-by-absence, #1310/1a). resolvable=false +
-// unknownSet=true means the live set could not be read AND no record
-// identifies the ask — callers must answer NON-authoritatively (503,
-// the #1302 doctrine), never an authoritative 404.
+// agentd's resolve-by-absence, #1310/1a), then agentd's own pending set
+// (tsk-granite-diagram-loses: a recovered ask is exactly what the app's
+// card is drawn from, and it outlives both the harness registry and the
+// inbox key). resolvable=false + unknownSet=true means the live set could
+// not be read AND nothing identifies the ask — callers must answer
+// NON-authoritatively (503, the #1302 doctrine), never an authoritative
+// 404.
 func (h *ProxyHandler) inputRequestSession(ctx context.Context, workspaceID, requestID string) (sessionID string, resolvable bool, unknownSet bool) {
 	pending, err := h.adapter.ListPending(ctx, "", workspaceID, "")
 	if err == nil {
@@ -372,7 +390,55 @@ func (h *ProxyHandler) inputRequestSession(ctx context.Context, workspaceID, req
 			return rec.SessionID, true, false
 		}
 	}
+	if sid, held := h.agentdPendingAsk(ctx, workspaceID, requestID); held {
+		return sid, true, false
+	}
 	return "", false, unknownSet
+}
+
+// agentdAskLookupBudget bounds the agentd pending-set read: the pod sends
+// its snapshot frame first, immediately on connect.
+const agentdAskLookupBudget = 3 * time.Second
+
+// agentdPendingAsk reports whether agentd's projection holds the ask (the
+// pod snapshot's pendingInputs, recovered asks included) and the harness
+// session it belongs to. A failed or slow read is
+// "not held" (the caller keeps its pre-existing path). The read is
+// side-effect free: the snapshot frame is taken and the stream closed.
+func (h *ProxyHandler) agentdPendingAsk(ctx context.Context, workspaceID, requestID string) (string, bool) {
+	if workspaceID == "" || requestID == "" {
+		return "", false
+	}
+	rctx, cancel := context.WithTimeout(ctx, agentdAskLookupBudget)
+	defer cancel()
+	base, pw, err := h.agentdEndpoint(rctx, workspaceID)
+	if err != nil {
+		return "", false
+	}
+	src, err := contractstream.ConnectStream(rctx, base, pw)
+	if err != nil {
+		h.logger.Warn("agentd pending-set read failed", "error", err, "workspaceID", workspaceID, "requestID", requestID)
+		return "", false
+	}
+	var frame *abiv1.StreamFrame
+	select {
+	case frame = <-src.Frames():
+	case <-rctx.Done():
+	}
+	for _, s := range frame.GetSnapshot().GetSnapshot().GetSessions() {
+		for _, in := range s.GetPendingInputs() {
+			if in.GetId() != requestID {
+				continue
+			}
+			// #1817: the wire session_id is the phrase when translated;
+			// Act takes the harness id, which then rides additively.
+			if sid := s.GetInternalSessionId(); sid != "" {
+				return sid, true
+			}
+			return s.GetSessionId(), true
+		}
+	}
+	return "", false
 }
 
 // resolveInboxOnProxySuccess terminalizes the ask's inbox record when one
