@@ -97,7 +97,7 @@ func TestBoardTools_Registration(t *testing.T) {
 // silently before).
 func TestBoardTools_PatternDocPointerPins(t *testing.T) {
 	for _, d := range []string{boardCreateStoryTool.Description, boardImportPlanTool.Description} {
-		assert.Contains(t, d, "/sandbox-runtime/docs/sprint-board-patterns/", "the worked-story-patterns doc pointer must stay")
+		assert.Contains(t, d, "/sandbox-runtime/docs/sprint-board/", "the worked-story-patterns doc pointer must stay")
 		assert.Contains(t, d, "grep '^Description:'", "the catalog is grepped, never hand-maintained")
 	}
 }

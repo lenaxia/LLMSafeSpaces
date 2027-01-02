@@ -102,7 +102,16 @@ func TestTerminalWS_ResizeDoesNotRecordActivity(t *testing.T) {
 	h := newTerminalWSHarness(t, terminalPod("ws-1-pod", "ws-1"))
 	rec := &fakeActivityRecorder{}
 	h.handler.SetActivityRecorder(rec)
+	// The executor consumes the handler's pre-buffered 80x24 at stream
+	// entry; until then the handler's 1-slot size buffer is full and a
+	// resize read off the socket is DROPPED (terminal.go's non-blocking
+	// send) — leaving Next() below blocked forever. The ready frame is
+	// the sync point: the client sends its resize only once the stream
+	// is running (the TestTerminalWS_Resize_ReachesExecStream shape).
 	h.exec.script = func(opts remotecommand.StreamOptions) error {
+		if _, err := opts.Stdout.Write([]byte("ready")); err != nil {
+			return err
+		}
 		if size := opts.TerminalSizeQueue.Next(); size == nil {
 			return io.ErrUnexpectedEOF
 		}
@@ -115,9 +124,14 @@ func TestTerminalWS_ResizeDoesNotRecordActivity(t *testing.T) {
 	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
 	defer func() { _ = conn.Close() }()
 
+	ready := readWSFrame(t, conn)
+	require.Equal(t, "output", ready.Type)
+	require.Equal(t, "ready", ready.Data)
+
 	require.NoError(t, conn.WriteJSON(TerminalMessage{Type: "resize", Cols: 100, Rows: 30}))
 	exit := readWSFrame(t, conn)
 	require.Equal(t, "exit", exit.Type)
+	require.Equal(t, 0, exit.Code)
 
 	assert.Empty(t, rec.recorded(), "a window resize is not user activity")
 }

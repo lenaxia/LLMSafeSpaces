@@ -42,6 +42,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
   gauges then hold stale values. The freeze and escalation behavior is
   unchanged.
+### Added
+
+- **Platform docs index, organized by topic, version-matched**
+  (tsk-tidal-windmill-greets). `docs/automation/` is now topic folders
+  (`sprint-board/`, `workflows/`, `triggers/`, `ci/`), each with a README
+  (purpose, when to read, files in order), under a top-level `README.md`
+  index. The pod copy at `/sandbox-runtime/docs/README.md` is stamped with
+  the agentd version and says these docs match this workspace's platform
+  version. They ship inside the agentd binary, never from the web. Tool
+  descriptions point at the new paths. The old pod paths
+  (`gate-script-patterns.md`, `sprint-board-patterns/`,
+  `workflow-patterns/`) stay as symlinks for one release. A workspace's
+  first `trigger_create` response carries a `note` pointing at the index;
+  later creates are unchanged and creation is never blocked. The default
+  platform prompt points at the index. The trigger docs now separate
+  transient external errors (quiet) from handler bugs (let them fail so
+  they count toward auto-disable) and add an operational-triggers page.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -947,6 +965,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   miss. The reconcile pass reaps such rows instead of deferring them forever,
   and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
   502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
+- **Four CI flakes: two from release PR #2700, two from #2705** (tsk-sappy-parsley-snorts), all
+  test-only, no production change:
+  `TestSlotGate_ExpiredLeaseNeverCounted` counted on the suite's 200ms lease
+  keeping the live claims alive, so on a slow runner they lapsed by
+  themselves (in_use 1, expected 2). It now runs with a 1h lease, so only the
+  lease the test expires on purpose can lapse. The slot gate's
+  `lease_expires_at >= now()` boundary is not racy: the gate, the health
+  pass and the sweep all read the same Postgres `now()`. In the
+  `TestResyncFlightE2E` fallback rows, the redial raced a 400ms backoff
+  against the filler ingests. When the redial won, it resumed from the
+  ring, so no snapshot seed and no resync notify happened. The kill switch
+  now holds the redial until the test releases it after the fillers.
+  Two race-suite flakes found on #2705 are fixed the same way.
+  `TestNotifyMetricsWired` read the `sent` counter as soon as the notice
+  reached the channel, but the notifier only increments it after
+  `DeliverSettle` returns, so the test now waits for the count.
+  `TestTerminalWS_ResizeDoesNotRecordActivity` could send its resize before
+  the exec stream had taken the handler's initial 80x24 size; the 1-slot
+  buffer then dropped the resize and the script blocked until the 5s read
+  timeout. The script now writes a ready frame and the client sends the
+  resize only after it.
 
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted

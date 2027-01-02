@@ -1,0 +1,113 @@
+{
+  "buildBatches": [
+    {
+      "id": "llmsafespaces-imagefactory:6e1d7b3f-8a52-4c9f-ab74-3d2a1f9c8e21",
+      "arn": "arn:aws:codebuild:us-west-2:123456789012:build-batch/llmsafespaces-imagefactory:6e1d7b3f-8a52-4c9f-ab74-3d2a1f9c8e21",
+      "startTime": "2026-12-28T05:20:03.215000+00:00",
+      "endTime": "2026-12-28T05:24:47.690000+00:00",
+      "currentPhase": "FAILED",
+      "buildBatchStatus": "FAILED",
+      "projectName": "llmsafespaces-imagefactory",
+      "phases": [
+        {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED", "startTime": "2026-12-28T05:20:03.215000+00:00", "endTime": "2026-12-28T05:20:03.561000+00:00", "durationInSeconds": 0},
+        {"phaseType": "DOWNLOAD_BATCHSPEC", "phaseStatus": "SUCCEEDED", "startTime": "2026-12-28T05:20:03.561000+00:00", "endTime": "2026-12-28T05:20:20.948000+00:00", "durationInSeconds": 17},
+        {"phaseType": "IN_PROGRESS", "phaseStatus": "FAILED", "startTime": "2026-12-28T05:20:20.948000+00:00", "endTime": "2026-12-28T05:24:46.302000+00:00", "durationInSeconds": 265},
+        {"phaseType": "FAILED", "startTime": "2026-12-28T05:24:46.302000+00:00"}
+      ],
+      "complete": true,
+      "buildBatchNumber": 42,
+      "buildGroups": [
+        {
+          "identifier": "DOWNLOAD_SOURCE",
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:4e0c8a5f-7b6d-4c9e-8f1a-3b4c5d6e7f80",
+            "requestedOn": "2026-12-28T05:20:21.004000+00:00",
+            "buildStatus": "SUCCEEDED"
+          }
+        },
+        {
+          "identifier": "amd64",
+          "dependsOn": [],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:5f1d9b6a-8c7e-4daf-9a2b-4c5d6e7f8091",
+            "requestedOn": "2026-12-28T05:20:33.418000+00:00",
+            "buildStatus": "STOPPED"
+          }
+        },
+        {
+          "identifier": "arm64",
+          "dependsOn": [],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:6a2e0c7b-9d8f-4eb0-8b3c-5d6e7f8091a2",
+            "requestedOn": "2026-12-28T05:20:33.529000+00:00",
+            "buildStatus": "FAILED"
+          }
+        },
+        {
+          "identifier": "merge",
+          "dependsOn": ["amd64", "arm64"],
+          "ignoreFailure": false,
+          "currentBuildSummary": {
+            "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:7b3f1d8c-0e9a-4fc1-9c4d-6e7f8091a2b3",
+            "requestedOn": "2026-12-28T05:20:33.640000+00:00",
+            "buildStatus": "STOPPED"
+          }
+        }
+      ]
+    }
+  ],
+  "builds": [
+    {
+      "id": "llmsafespaces-imagefactory:6a2e0c7b-9d8f-4eb0-8b3c-5d6e7f8091a2",
+      "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:6a2e0c7b-9d8f-4eb0-8b3c-5d6e7f8091a2",
+      "buildStatus": "FAILED",
+      "currentPhase": "COMPLETED",
+      "buildBatchArn": "arn:aws:codebuild:us-west-2:123456789012:build-batch/llmsafespaces-imagefactory:6e1d7b3f-8a52-4c9f-ab74-3d2a1f9c8e21",
+      "phases": [
+        {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "QUEUED", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "PROVISIONING", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "DOWNLOAD_SOURCE", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "INSTALL", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "PRE_BUILD", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "BUILD", "phaseStatus": "FAILED", "contexts": [
+          {"statusCode": "COMMAND_EXECUTION_ERROR", "message": "Error while executing command: docker buildx build --platform \"$PLATFORM\" --provenance=false --push -t \"$IMAGE_REPO:staging-$BUILD_ID-${PLATFORM#linux/}\" .. Reason: exit status 1"}
+        ]},
+        {"phaseType": "POST_BUILD", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "UPLOAD_ARTIFACTS", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "FINALIZING", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "COMPLETED"}
+      ],
+      "logs": {
+        "groupName": "/llmsafespaces/imagefactory",
+        "streamName": "arm64/6a2e0c7b-9d8f-4eb0-8b3c-5d6e7f8091a2",
+        "deepLink": "https://console.aws.amazon.com/cloudwatch/home?region=us-west-2#logEvent:group=/llmsafespaces/imagefactory;stream=arm64/6a2e0c7b-9d8f-4eb0-8b3c-5d6e7f8091a2"
+      }
+    },
+    {
+      "id": "llmsafespaces-imagefactory:7b3f1d8c-0e9a-4fc1-9c4d-6e7f8091a2b3",
+      "arn": "arn:aws:codebuild:us-west-2:123456789012:build/llmsafespaces-imagefactory:7b3f1d8c-0e9a-4fc1-9c4d-6e7f8091a2b3",
+      "buildStatus": "STOPPED",
+      "currentPhase": "COMPLETED",
+      "buildBatchArn": "arn:aws:codebuild:us-west-2:123456789012:build-batch/llmsafespaces-imagefactory:6e1d7b3f-8a52-4c9f-ab74-3d2a1f9c8e21",
+      "phases": [
+        {"phaseType": "SUBMITTED", "phaseStatus": "SUCCEEDED"},
+        {"phaseType": "QUEUED", "phaseStatus": "STOPPED"},
+        {"phaseType": "COMPLETED"}
+      ],
+      "logs": {
+        "groupName": "/llmsafespaces/imagefactory",
+        "deepLink": "https://console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group//llmsafespaces/imagefactory"
+      }
+    }
+  ],
+  "armLog": [
+    "#8 [linux/arm64 2/3] RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils libc6-i386",
+    "#8 2.913 Reading package lists...",
+    "#8 3.204 E: Unable to locate package libc6-i386",
+    "#8 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends poppler-utils libc6-i386\" did not complete successfully: exit code: 100"
+  ]
+}
