@@ -48,10 +48,15 @@ env:
 jobs:
   shared-folder-spike:
     name: "Spike A/B/C: runsc×RWX, hydration, snapshot→RO"
-    # lenaxia-dind-runner (same privileged set as the US-70 pool —
-    # spike A/B/C need kind + docker-exec node provisioning).
-    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
-    runs-on: lenaxia-dind-runner
+    # GitHub-hosted: spike A/B/C need kind + docker-exec node
+    # provisioning; the privileged lenaxia-dind-runner set is retired.
+    # Trusted runs only (the shared predicate, hack/ci-trusted-actor.sh
+    # if): the pull_request trigger stays for the maintainer's own PRs,
+    # but a fork or untrusted PR touching the spike paths must not start a
+    # 300-minute kind/gVisor job on the shared hosted queue
+    # (TestSelfHosted_LongHostedJobsGuardUntrustedPRs).
+    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

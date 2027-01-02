@@ -60,14 +60,13 @@ env:
 jobs:
   us70-delivery-pool:
     name: US-70 delivery pool (runsc + fault injection, SUSPEND_SECONDS=3600)
-    # lenaxia-dind-runner (ops-prod #2385): repo-scoped (lenaxia/LLMSafeSpaces) PRIVILEGED runner set —
-    # runner pod + docker:dind sidecar; kind runs in the pod's docker.
-    # DISPATCH/SCHEDULE ONLY (never fork PRs — privileged pods), which is
-    # this workflow's only trigger set. The 2-core GitHub-hosted runner
-    # could not absorb the RESUME_SCALE=100 batch (pool runs 10-16: API
-    # crash-loops, provisioner starvation — see the run-10 comment below).
-    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
-    runs-on: lenaxia-dind-runner
+    # GitHub-hosted: kind needs Docker, and the privileged
+    # lenaxia-dind-runner set (ops-prod #2385) is retired — the home
+    # runners are unprivileged pods with no Docker daemon
+    # (docs/ci/self-hosted-runners.md). The old 2-core hosted runner could
+    # not absorb the RESUME_SCALE=100 batch (pool runs 10-16); the 4-vCPU
+    # ubuntu-24.04 runner runs the calibrated 40-wave (RESUME_SCALE below).
+    runs-on: ubuntu-24.04
     # 300m: the pool runs TWO ~1h dwells (the #1087 gate in the delivery
     # suite's AC-2 and the faults suite's F4b JWT-exp sleep) — hard dwells
     # alone are ~120m — plus the RESUME_SCALE=100 batch under gVisor (W7

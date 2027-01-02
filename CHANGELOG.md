@@ -26,6 +26,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
   - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
   - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+
+### Changed
+
+- **CI routing for the home-cluster ARC runners** (`llmsafespaces-home` and
+  `llmsafespaces-home-small`; `vars.CI_RUNNER` stays unset, so nothing moves
+  yet). Jobs that need Docker (services, kind, buildx) are GitHub-hosted
+  literals; `merge_group` is never trusted; light jobs take a small-set
+  expression (`format('{0}-small', vars.CI_RUNNER)`, with any `ubuntu-*`
+  value (the rollback) resolving to `ubuntu-24.04` on both sets); the
+  300-minute shared-folder-spike keeps its trusted-actor guard on PRs; test-full's root-only
+  protected-symlinks step is its own hosted job, `test-root-seams`; the
+  test/test-full helm and promtool installs are sudo-free. The privileged
+  `lenaxia-dind-runner` lanes (US-70 pool, shared-folder-spike) run hosted, and
+  `lenaxia-dind-smoke.yml` is deleted. Four new pins in
+  `tests/ghaworkflows/home_runners_test.go`. The runner image gains a `-home`
+  variant (the runner Dockerfile's `home` stage) with Go, Temurin 21,
+  promtool, golangci-lint, gitleaks, hurl, maven, the envtest assets,
+  postgresql-16 and redis-server baked in, and no Docker tooling.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added

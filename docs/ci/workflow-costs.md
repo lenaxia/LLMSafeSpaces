@@ -178,6 +178,7 @@ output, not an `if:`.
 |---|---|---|
 | `.github/workflows/ci.yml` | `test` | `(not a PR)` |
 | `.github/workflows/ci.yml` | `test-full` | `code` |
+| `.github/workflows/ci.yml` | `test-root-seams` | `code` |
 | `.github/workflows/ci.yml` | `board-generation-suite` | `code` |
 | `.github/workflows/ci.yml` | `frontend-test` | `frontend` |
 | `.github/workflows/ci.yml` | `abi-schema` | `abi` |
@@ -216,6 +217,7 @@ Jobs that run downstream of a gate and inherit it: `coverage-delta`
 | Test (-short, with coverage) (`test`) | 22.6m | non-docs | **never** (main, merge groups, dispatch) | all Go code, the docs Go tests read |
 | Coverage delta (vs merge-base) | 15.0m | non-docs | `code`, fed by `test-full` | the coverage profile and the merge-base tree |
 | Test (full suite, race detector) (`test-full`) | 22.1m (about 24m with coverage, estimated) | non-docs | `code`; emits the coverage profile | all Go code, the docs Go tests read, frontend files read by parity tests |
+| Test (root-only kernel seams) (`test-root-seams`) | ~2m (estimated; one `go test -run` under sudo, split out of `test-full` by #2846) | — (new) | `code`; always GitHub-hosted | `pkg/agent/pi` |
 | Board suite (PG) | 4.1m | non-docs | `code` | pkg/board plus everything it imports |
 | Frontend (unit + typecheck + e2e) | 10.5m | non-docs | `frontend` | `frontend/**` |
 | Harness ABI schema | 5.6m | non-docs | `abi` | the .proto schema, codegen tools, Go and TS stubs |

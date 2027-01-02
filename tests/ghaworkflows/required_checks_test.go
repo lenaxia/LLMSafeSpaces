@@ -250,7 +250,7 @@ func TestRequiredChecks_NoPullRequestPayloadOnMergeGroup(t *testing.T) {
 				scan.Content = nil
 				for i := 0; i+1 < len(node.Content); i += 2 {
 					k, v := node.Content[i].Value, strings.TrimSpace(node.Content[i+1].Value)
-					if (k == "runs-on" && v == shared.runsOn) || (k == "if" && v == shared.guard) {
+					if (k == "runs-on" && shared.isShared(v)) || (k == "if" && v == shared.guard) {
 						continue
 					}
 					scan.Content = append(scan.Content, node.Content[i], node.Content[i+1])

@@ -8,8 +8,9 @@ package ghaworkflows
 // workflow in .github/workflows:
 //
 //  1. Guard: every job that can land on a self-hosted runner either has
-//     runs-on exactly equal to the shared trusted expression
-//     (`hack/ci-trusted-actor.sh runs-on`: vars.CI_RUNNER only for
+//     runs-on exactly equal to one of the shared trusted expressions
+//     (`hack/ci-trusted-actor.sh runs-on` for the large scale set,
+//     `runs-on-small` for <CI_RUNNER>-small: the runner variable only for
 //     same-repo runs with allowlisted actors, else ubuntu-24.04) or, for a
 //     job pinned to a self-hosted label, `if:` exactly equal to the shared
 //     trusted predicate (`hack/ci-trusted-actor.sh if`). There is no
@@ -46,9 +47,13 @@ import (
 const trustedActorScript = "hack/ci-trusted-actor.sh"
 
 type sharedExprs struct {
-	runsOn string // ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
-	guard  string // ${{ <trusted> }}
+	runsOn      string // ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+	runsOnSmall string // ${{ (<trusted>) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
+	guard       string // ${{ <trusted> }}
 }
+
+// isShared reports whether v is one of the shared runs-on expressions.
+func (e sharedExprs) isShared(v string) bool { return v == e.runsOn || v == e.runsOnSmall }
 
 var (
 	sharedExprsOnce sync.Once
@@ -72,12 +77,17 @@ func trustedExprs(t *testing.T) sharedExprs {
 			sharedExprsErr = "runs-on: " + err.Error() + ": " + ro
 			return
 		}
+		small, err := runTrustedActorScript(t, "runs-on-small")
+		if err != nil {
+			sharedExprsErr = "runs-on-small: " + err.Error() + ": " + small
+			return
+		}
 		g, err := runTrustedActorScript(t, "if")
 		if err != nil {
 			sharedExprsErr = "if: " + err.Error() + ": " + g
 			return
 		}
-		sharedExprsVal = sharedExprs{runsOn: ro, guard: g}
+		sharedExprsVal = sharedExprs{runsOn: ro, runsOnSmall: small, guard: g}
 	})
 	if sharedExprsErr != "" {
 		t.Fatalf("%s %s", trustedActorScript, sharedExprsErr)
@@ -95,35 +105,37 @@ var hostedLabels = map[string]bool{
 	"ubuntu-22.04-arm": true,
 }
 
-// selfHostedLabels are the self-hosted scale sets a job may name
-// literally (gated on the trusted output).
+// selfHostedLabels are the self-hosted scale sets: the home sets
+// (llmsafespaces-home = the CI_RUNNER value, and its -small sibling) and
+// llmsafespaces-ci, the AWS set only ci-runner-canary.yml names literally
+// (gated on the trusted output).
 var selfHostedLabels = map[string]bool{
-	"llmsafespaces-ci":    true,
-	"lenaxia-dind-runner": true,
+	"llmsafespaces-ci":         true,
+	"llmsafespaces-home":       true,
+	"llmsafespaces-home-small": true,
 }
 
 // heavyJobs is the exact set of jobs that take runs-on from the runner
-// variable. A heavy job silently moved back to a literal label (or a new
-// job quietly made eligible) reddens this pin.
+// variable with the large-set expression, smallJobs those with the
+// small-set one. A job silently moved back to a literal label, switched
+// set, or quietly made eligible reddens this pin. None of them needs
+// Docker (TestSelfHosted_DockerJobsNeverRoutable) or root
+// (TestSelfHosted_HomeJobsNeedNoRoot).
 var heavyJobs = []string{
-	"ci.yml/board-generation-suite",
-	"ci.yml/changes",
 	"ci.yml/test",
 	"ci.yml/test-full",
-	"e2e-attachments-single-container.yml/e2e-kind",
-	"e2e-nightly.yml/e2e-kind",
+}
+
+var smallJobs = []string{
+	"ci.yml/changes",
 	"envtest.yml/envtest",
 	"flake-nightly.yml/legs",
-	"pi-e2e.yml/pi-e2e",
-	"posture-gate.yml/posture-gate",
-	"s5-overlay-validation.yml/s5-overlay",
-	"secrets-integration.yml/changes",
-	"secrets-integration.yml/pkg-secrets-integration",
 	"tla-model-checking.yml/changes",
 	"tla-model-checking.yml/tlc",
-	"us2-kind-integration.yml/us2-kind",
-	"workspace-lifecycle-integration.yml/ws-lifecycle-kind",
 }
+
+// routableJobs is heavyJobs ∪ smallJobs.
+func routableJobs() []string { return append(append([]string{}, heavyJobs...), smallJobs...) }
 
 // publishingWorkflows are publishing end to end: every job in them is
 // treated as publishing, whatever its own grants say.
@@ -488,6 +500,7 @@ func jobNeeds(j shJob, id string) bool {
 func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	ex := trustedExprs(t)
 	gotHeavy := map[string]bool{}
+	gotSmall := map[string]bool{}
 	gotCarve := map[string]string{}
 	for _, w := range loadAllWorkflows(t) {
 		trig := w.triggers()
@@ -523,10 +536,14 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 			switch class {
 			case runnerEligible:
 				rest, key, vals, _ := stripCarveOut(j.RunsOn.Value)
-				if rest != ex.runsOn {
-					t.Errorf("%s: runs-on reads vars.CI_RUNNER but is not the shared trusted expression (run `%s sync`)\n got: %s\nwant: %s", where, trustedActorScript, j.RunsOn.Value, ex.runsOn)
+				switch rest {
+				case ex.runsOn:
+					gotHeavy[where] = true
+				case ex.runsOnSmall:
+					gotSmall[where] = true
+				default:
+					t.Errorf("%s: runs-on reads vars.CI_RUNNER but is not a shared trusted expression (run `%s sync`)\n got: %s\nwant: %s\n  or: %s", where, trustedActorScript, j.RunsOn.Value, ex.runsOn, ex.runsOnSmall)
 				}
-				gotHeavy[where] = true
 				if key != "" {
 					gotCarve[where] = key + "=" + strings.Join(vals, ",")
 				}
@@ -539,12 +556,21 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 	}
 	for _, want := range heavyJobs {
 		if !gotHeavy[want] {
-			t.Errorf("%s: heavy job must take runs-on from the shared trusted expression", want)
+			t.Errorf("%s: heavy job must take runs-on from the shared large-set trusted expression (`%s runs-on`)", want, trustedActorScript)
 		}
 		delete(gotHeavy, want)
 	}
 	for extra := range gotHeavy {
-		t.Errorf("%s: takes runs-on from the runner variable but is not in heavyJobs — add it deliberately", extra)
+		t.Errorf("%s: takes runs-on from the runner variable (large set) but is not in heavyJobs — add it deliberately", extra)
+	}
+	for _, want := range smallJobs {
+		if !gotSmall[want] {
+			t.Errorf("%s: small-set job must take runs-on from the shared small-set trusted expression (`%s runs-on-small`)", want, trustedActorScript)
+		}
+		delete(gotSmall, want)
+	}
+	for extra := range gotSmall {
+		t.Errorf("%s: takes runs-on from the runner variable (small set) but is not in smallJobs — add it deliberately", extra)
 	}
 	for where, cell := range hostedCarveOuts {
 		if gotCarve[where] != cell {
@@ -562,7 +588,7 @@ func TestSelfHosted_RunnerSelectionAndGuards(t *testing.T) {
 // trust table, the netlag cells (tc netem on lo, CAP_NET_ADMIN) and the
 // cpuquota cells (writable cgroupfs) always resolve to GitHub-hosted
 // ubuntu-24.04 — never a self-hosted label — and the gomaxprocs1 cells
-// resolve exactly as the shared expression does.
+// resolve exactly as the shared small-set expression does.
 func TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted(t *testing.T) {
 	ex := trustedExprs(t)
 	var legs *shJob
@@ -591,7 +617,7 @@ func TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("legs runs-on: %v", err)
 			}
-			want, err := evalGHExpr(ex.runsOn, ctx)
+			want, err := evalGHExpr(ex.runsOnSmall, ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -719,7 +745,7 @@ func TestSelfHosted_RunnerVariableReadInOnePlace(t *testing.T) {
 				continue
 			}
 			ro, isRunsOn := strings.CutPrefix(strings.TrimSpace(line), "runs-on: ")
-			if rest, _, _, _ := stripCarveOut(ro); !isRunsOn || rest != ex.runsOn {
+			if rest, _, _, _ := stripCarveOut(ro); !isRunsOn || !ex.isShared(rest) {
 				t.Errorf("%s (non-comment line %d) reads vars.CI_RUNNER outside the shared runs-on expression: %s", w.name, i+1, strings.TrimSpace(line))
 			}
 		}
@@ -772,7 +798,7 @@ type trustCase struct {
 
 const (
 	testRepo   = "lenaxia/LLMSafeSpaces"
-	testRunner = "llmsafespaces-ci"
+	testRunner = "llmsafespaces-home"
 )
 
 type trustRun struct {
@@ -852,20 +878,50 @@ func trustTable() []trustCase {
 		row("trusted author, untrusted pusher, re-run by owner", with(pr("lenaxia", "collab", testRepo), func(r *trustRun) { r.triggering = "lenaxia" }), false, hosted),
 		row("dispatch by owner", ev("workflow_dispatch", "lenaxia"), true, testRunner),
 		row("dispatch by collaborator", ev("workflow_dispatch", "collab"), false, hosted),
-		row("merge queue", ev("merge_group", "github-actions[bot]"), true, testRunner),
+		// merge_group is never trusted: its payload names no PR authors,
+		// and an approved fork PR can be queued.
+		row("merge queue", ev("merge_group", "github-actions[bot]"), false, hosted),
+		row("merge queue, owner", ev("merge_group", "lenaxia"), false, hosted),
 		row("merge queue, untrusted actor", ev("merge_group", "collab"), false, hosted),
 		row("schedule", ev("schedule", "whoever"), true, testRunner),
 		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, hosted),
 		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, hosted),
 		row("variable set to hosted", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = hosted }), true, hosted),
-		row("untrusted run ignores the variable", with(pr("collab", "collab", testRepo), func(r *trustRun) { r.runner = "lenaxia-dind-runner" }), false, hosted),
+		row("rollback to hosted, push to main", with(ev("push", "lenaxia"), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("rollback to hosted, schedule", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("variable set to ubuntu-latest", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "ubuntu-latest" }), true, "ubuntu-latest"),
+		row("untrusted run ignores the variable", with(pr("collab", "collab", testRepo), func(r *trustRun) { r.runner = "llmsafespaces-home" }), false, hosted),
 	}
 }
 
-// trustTableFailures evaluates both expressions over the table.
-func trustTableFailures(runsOn, guard string) ([]string, error) {
+// smallLabel is the small-set label a trust row resolves to: the
+// variable's value plus -small wherever the large set gets the variable.
+//
+// A GitHub-hosted label in the variable (the rollback sentinel) is not a
+// scale set: the small set must fall back to ubuntu-24.04, never to
+// "<hosted>-small", a label no runner serves.
+func smallLabel(c trustCase) string {
+	if !c.trusted {
+		return c.label
+	}
+	v, _ := c.ctx["vars"].(map[string]any)["CI_RUNNER"].(string)
+	switch {
+	case hostedLabels[v]:
+		return "ubuntu-24.04"
+	case v != "" && c.label == v:
+		return v + "-small"
+	}
+	return c.label
+}
+
+// trustTableFailures evaluates both expressions over the table; small
+// selects the small-set labels.
+func trustTableFailures(runsOn, guard string, small ...bool) ([]string, error) {
 	var fails []string
 	for _, c := range trustTable() {
+		if len(small) > 0 && small[0] {
+			c.label = smallLabel(c)
+		}
 		label, err := evalGHExpr(runsOn, c.ctx)
 		if err != nil {
 			return nil, err
@@ -893,6 +949,13 @@ func TestSelfHosted_TrustedActorDecisions(t *testing.T) {
 	for _, f := range fails {
 		t.Error(f)
 	}
+	small, err := trustTableFailures(ex.runsOnSmall, ex.guard, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range small {
+		t.Error("small set: " + f)
+	}
 }
 
 // TestSelfHosted_TruthTableCatchesMutations: each clause of the predicate
@@ -906,8 +969,10 @@ func TestSelfHosted_TruthTableCatchesMutations(t *testing.T) {
 		{"drop triggering-actor check", "(!github.triggering_actor || contains(fromJSON('" + trustedActorsJSON(t) + "'), github.triggering_actor)) && ", ""},
 		{"trust every event", "github.event_name == 'pull_request' && ", "true || "},
 		{"drop schedule", "github.event_name == 'schedule' || ", ""},
-		{"drop the variable", "&& vars.CI_RUNNER ||", "&& 'llmsafespaces-ci' ||"},
+		{"drop the variable", "&& vars.CI_RUNNER ||", "&& 'llmsafespaces-home' ||"},
 		{"hosted default changed", "|| 'ubuntu-24.04' }}", "|| 'ubuntu-latest' }}"},
+		{"re-admit merge_group", "github.event_name == 'push' || ", "github.event_name == 'push' || github.event_name == 'merge_group' || "},
+		{"trust merge_group unconditionally", "github.event_name == 'schedule' || ", "github.event_name == 'schedule' || github.event_name == 'merge_group' || "},
 	} {
 		ro, g := strings.Replace(ex.runsOn, m.from, m.to, 1), strings.Replace(ex.guard, m.from, m.to, 1)
 		if ro == ex.runsOn && g == ex.guard {
@@ -942,6 +1007,9 @@ func TestSelfHosted_SharedExpressionShape(t *testing.T) {
 	pred := strings.TrimSuffix(strings.TrimPrefix(ex.guard, "${{ "), " }}")
 	if want := "${{ (" + pred + ") && vars.CI_RUNNER || 'ubuntu-24.04' }}"; ex.runsOn != want {
 		t.Errorf("runs-on expression is not (guard) && vars.CI_RUNNER || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOn, want)
+	}
+	if want := "${{ (" + pred + ") && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}"; ex.runsOnSmall != want {
+		t.Errorf("runs-on-small expression is not (guard) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOnSmall, want)
 	}
 	if n := strings.Count(pred, "fromJSON('"+trustedActorsJSON(t)+"')"); n != 3 {
 		t.Errorf("predicate should test the pinned allowlist 3 times (actor, triggering actor, PR author); found %d", n)
@@ -1089,5 +1157,62 @@ func TestSelfHosted_HeavyJobsNeedNoHostedJob(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// rollbackFailures: with a GitHub-hosted label in CI_RUNNER (the documented
+// rollback sets ubuntu-24.04), every trusted event resolves the large set to
+// that hosted label and the small set to ubuntu-24.04. It never resolves to
+// "<hosted>-small", a label no runner serves, which would leave the job queued
+// forever. It doesn't go through smallLabel, so a bug mirrored there can't
+// hide one in the expression.
+func rollbackFailures(runsOn, runsOnSmall string) ([]string, error) {
+	var fails []string
+	for _, v := range []string{"ubuntu-24.04", "ubuntu-latest", "ubuntu-22.04"} {
+		for _, r := range []trustRun{
+			{event: "pull_request", actor: "lenaxia", author: "lenaxia", head: testRepo, runner: v},
+			{event: "push", actor: "lenaxia", runner: v},
+			{event: "schedule", actor: "whoever", runner: v},
+			{event: "workflow_dispatch", actor: "lenaxia", runner: v},
+		} {
+			large, err := evalGHExpr(runsOn, r.ctx())
+			if err != nil {
+				return nil, err
+			}
+			small, err := evalGHExpr(runsOnSmall, r.ctx())
+			if err != nil {
+				return nil, err
+			}
+			if large != v {
+				fails = append(fails, "CI_RUNNER="+v+" "+r.event+": large set resolves to "+exprString(large)+", want "+v)
+			}
+			if small != "ubuntu-24.04" {
+				fails = append(fails, "CI_RUNNER="+v+" "+r.event+": small set resolves to "+exprString(small)+", want ubuntu-24.04")
+			}
+		}
+	}
+	return fails, nil
+}
+
+// TestSelfHosted_RollbackSentinelHostedOnBothSets: the rollback documented
+// in docs/ci/self-hosted-runners.md (set CI_RUNNER to ubuntu-24.04) sends
+// BOTH sets to GitHub-hosted runners.
+func TestSelfHosted_RollbackSentinelHostedOnBothSets(t *testing.T) {
+	ex := trustedExprs(t)
+	fails, err := rollbackFailures(ex.runsOn, ex.runsOnSmall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fails {
+		t.Error(f)
+	}
+	// Mutation: the pre-fix small expression (no hosted-label guard) must
+	// fail this test.
+	unguarded := strings.Replace(ex.runsOnSmall, " && !startsWith(vars.CI_RUNNER, 'ubuntu-')", "", 1)
+	if unguarded == ex.runsOnSmall {
+		t.Fatal("the small expression lost its hosted-label guard shape; update this test")
+	}
+	if fails, err := rollbackFailures(ex.runsOn, unguarded); err != nil || len(fails) == 0 {
+		t.Errorf("rollback check does not catch the unguarded small expression (err %v)", err)
 	}
 }

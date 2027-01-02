@@ -95,7 +95,7 @@ jobs:
     name: Detect changed inputs
     # Shared trusted expression, like the heavy jobs that need this one:
     # on a hosted label it re-added a hosted-queue hop in front of them.
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
     outputs:
       code: ${{ steps.detect.outputs.code }}
       images: ${{ steps.detect.outputs.images }}
@@ -302,7 +302,7 @@ jobs:
 
   test:
     name: Test (-short, with coverage)
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
     # The coverage suite: push to main, merge groups and dispatches only.
     # A PR runs one Go suite, the race suite (`test-full`), which emits the
@@ -333,16 +333,27 @@ jobs:
       # it the chart tests silently skip via t.Skip("helm not on PATH").
       # Install before the test run so TestF1–TestF8 and the G16/G26/G2/G5
       # regression suite actually execute on every PR.
+      # Non-root and sudo-free on every runner: the self-hosted image
+      # ships helm and promtool (this step is then a no-op); hosted
+      # ubuntu-24.04 ships helm and fetches promtool into ~/.local/bin.
       - name: Install helm
-        run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          command -v helm >/dev/null && { helm version --short; exit 0; }
+          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 \
+            | HELM_INSTALL_DIR="$HOME/.local/bin" USE_SUDO=false bash
 
       # promtool is required by helm/promtool_rules_test.go — the alert
       # EXPRESSION tests (#906: a dead join shipped twice behind
       # name-only checks). Without it they skip like the helm tests.
       - name: Install promtool
         run: |
-          curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
-          sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
+          set -euo pipefail
+          command -v promtool >/dev/null && { promtool --version | head -1; exit 0; }
+          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C "$RUNNER_TEMP" prometheus-3.4.1.linux-amd64/promtool
+          install -m 0755 "$RUNNER_TEMP/prometheus-3.4.1.linux-amd64/promtool" "$HOME/.local/bin/promtool"
 
       # Coverage-instrumented test run. -coverpkg=./... means we count
       # coverage for ALL packages, even those without their own _test.go
@@ -553,7 +564,7 @@ jobs:
   # CI coverage on them.
   test-full:
     name: Test (full suite, race detector)
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
     if: needs.changes.outputs.code != 'false'
     # No `needs: [lint]` — see the comment on the `test` job.
@@ -566,14 +577,25 @@ jobs:
           cache: true
 
       # helm is required by chart_test.go — without it the tests skip silently.
+      # Non-root and sudo-free on every runner: the self-hosted image
+      # ships helm and promtool (this step is then a no-op); hosted
+      # ubuntu-24.04 ships helm and fetches promtool into ~/.local/bin.
       - name: Install helm
-        run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          command -v helm >/dev/null && { helm version --short; exit 0; }
+          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 \
+            | HELM_INSTALL_DIR="$HOME/.local/bin" USE_SUDO=false bash
 
       # promtool for the alert-expression tests (#906).
       - name: Install promtool
         run: |
-          curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
-          sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
+          set -euo pipefail
+          command -v promtool >/dev/null && { promtool --version | head -1; exit 0; }
+          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C "$RUNNER_TEMP" prometheus-3.4.1.linux-amd64/promtool
+          install -m 0755 "$RUNNER_TEMP/prometheus-3.4.1.linux-amd64/promtool" "$HOME/.local/bin/promtool"
 
       # One Go suite per PR (docs/ci/workflow-costs.md): on a PR the
       # coverage suite (`test`) does not run, so this run emits the
@@ -611,11 +633,28 @@ jobs:
           path: coverage.out
           retention-days: 7
 
-      # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
-      # reproduction needs root (uid-1000 link ownership + a uid-2000
-      # child). The REQUIRE env turns the test's skips into failures, so
-      # this step can never pass vacuously. Root gets its own build cache
-      # (the job cache stays runner-owned).
+  # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
+  # reproduction needs root (uid-1000 link ownership + a uid-2000 child).
+  # Split out of test-full, which may run on the non-root self-hosted
+  # runners (no sudo: allowPrivilegeEscalation is false); this job is
+  # GitHub-hosted, always. The REQUIRE env turns the test's skips into
+  # failures, so it can never pass vacuously. Root gets its own build
+  # cache (the job cache stays runner-owned).
+  test-root-seams:
+    name: Test (root-only kernel seams)
+    runs-on: ubuntu-24.04
+    needs: [changes]
+    if: needs.changes.outputs.code != 'false'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+
       - name: pi config seam under fs.protected_symlinks (real kernel, root)
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" GOCACHE=/tmp/root-gocache \
@@ -657,7 +696,10 @@ jobs:
   # testharness's own skip discipline against this job's service.
   board-generation-suite:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Needs Docker (services/kind/buildx): always GitHub-hosted. The
+    # self-hosted runners are unprivileged pods with no Docker daemon
+    # (docs/ci/self-hosted-runners.md, TestSelfHosted_DockerJobsNeverRoutable).
+    runs-on: ubuntu-24.04
     needs: [changes]
     if: needs.changes.outputs.code != 'false'
     services:
@@ -2967,6 +3009,7 @@ jobs:
       - lint
       - test
       - test-full
+      - test-root-seams
       - board-generation-suite
       - frontend-test
       - abi-schema

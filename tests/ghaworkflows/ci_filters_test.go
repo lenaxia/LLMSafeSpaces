@@ -572,7 +572,7 @@ func withJobs(base []string, more ...[]string) []string {
 
 var (
 	ciAlways  = []string{"changes", "lint", "pin-bump-gate", "required"}
-	ciGoSuite = []string{"test-full", "coverage-delta", "board-generation-suite", "origin-plugin-pin", "prepare"}
+	ciGoSuite = []string{"test-full", "test-root-seams", "coverage-delta", "board-generation-suite", "origin-plugin-pin", "prepare"}
 	ciSDK     = []string{"sdk-contract", "sdk-canary"}
 )
 
