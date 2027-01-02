@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
+  run) no longer leaves the page on a spinner forever. It shows the cause
+  with Back and Retry. A failed node-runs load no longer reads as "No node
+  runs recorded.", and a refused cancel (409 once the run is already
+  terminal) is shown and refreshes the run's status.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
