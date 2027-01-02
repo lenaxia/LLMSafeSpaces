@@ -30,7 +30,7 @@ in `runs-on`, with one shared expression:
 ```yaml
     runs-on: ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     # small set:
-    runs-on: ${{ (<trusted>) && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ (<trusted>) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
 ```
 
 One variable drives both sets: with `CI_RUNNER=llmsafespaces-home`, large jobs
@@ -148,14 +148,18 @@ every workflow:**
    comment. First-party `./` refs are exempt. So is `lenaxia/ai-workflows@vX.Y.Z`:
    it is the owner's repo, and its propagation bot rewrites those refs to the
    new tag on every release.
-7. **Home-runner fitness** (`home_runners_test.go`): a job that needs Docker
+7. **Long hosted PR jobs are trusted-only**: a `pull_request`-triggered job
+   longer than 180 minutes (today the 300-minute shared-folder-spike) gates
+   `if:` on the shared trusted predicate, so a fork or untrusted PR can't
+   start it on the shared hosted queue (`TestSelfHosted_LongHostedJobsGuardUntrustedPRs`).
+8. **Home-runner fitness** (`home_runners_test.go`): a job that needs Docker
    never reads the runner variable or names a home label
    (`TestSelfHosted_DockerJobsNeverRoutable`, with a mutation check); the
    predicate never trusts `merge_group`; the routable jobs' `run:` lines use
    no `sudo`, `--with-deps` or `/usr/local/bin` writes; and no Go test needs
    Docker (no testcontainers/dockertest/moby client in `go.mod`, no `_test.go`
    execs docker/kind/podman or reads `DOCKER_HOST`).
-8. The allowlist is pinned. The expression text the workflows carry is run
+9. The allowlist is pinned. The expression text the workflows carry is run
    through a small GitHub-expression evaluator (`gha_expr_test.go`) against a
    truth table: fork PRs, untrusted authors, pushers and re-runs, push to main,
    `merge_group`, `schedule`, `pull_request_target`, and an unset or empty
@@ -186,7 +190,10 @@ The hard boundary is enforced outside the repo:
   Variables, or `gh variable set CI_RUNNER --body llmsafespaces-home`). It is
   unset today.
 - **Roll back right away:** delete the variable (`gh variable delete CI_RUNNER`)
-  or set it to `ubuntu-24.04`. The next run is back on GitHub-hosted runners.
+  or set it to `ubuntu-24.04`. The next run is back on GitHub-hosted runners,
+  on both sets: the small-set expression treats any `ubuntu-*` value as
+  hosted and resolves to `ubuntu-24.04`, never to a nonexistent
+  `ubuntu-24.04-small` (`TestSelfHosted_RollbackSentinelHostedOnBothSets`).
   No code change is needed. Runs already queued on the old label finish (or
   can be cancelled) on the runners they were given.
 - The variable is used verbatim as one label. A value that is not a real

@@ -18,8 +18,9 @@ package ghaworkflows
 //     lives in ONE place (hack/ci-trusted-actor.sh). No
 //     pull_request_target workflow may carry such a job.
 //  2. Publishing jobs (registry / release / signing credentials, or any
-//     write grant) run GitHub-hosted, always: a literal hosted label or a
-//     matrix whose every value is a hosted label.
+//     write grant) run GitHub-hosted, always: a literal hosted label, a
+//     matrix whose every value is a hosted label, or a hosted-label
+//     expression (hostedLabelExprRe) whose every result is a hosted label.
 //  3. Least privilege: every workflow declares a top-level permissions
 //     block that is read-only; write grants live on jobs, only for the
 //     scopes allowlisted per workflow below, and never on a
@@ -47,7 +48,7 @@ const trustedActorScript = "hack/ci-trusted-actor.sh"
 
 type sharedExprs struct {
 	runsOn      string // ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
-	runsOnSmall string // ${{ (<trusted>) && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
+	runsOnSmall string // ${{ (<trusted>) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
 	guard       string // ${{ <trusted> }}
 }
 
@@ -171,7 +172,7 @@ var allowedJobWrites = map[string][]string{
 	"ai-comment.yml":             {"contents", "id-token", "issues", "pull-requests"},
 	"base-image.yml":             {"id-token", "packages"},
 	"ci-runner-image.yml":        {"packages"},
-	"ci.yml":                     {"packages", "pull-requests"},
+	"ci.yml":                     {"issues", "packages", "pull-requests"},
 	"docs.yml":                   {"contents"},
 	"e2e-nightly.yml":            {"issues"},
 	"flake-nightly.yml":          {"issues"},
@@ -304,6 +305,45 @@ func writeScopes(n yaml.Node) []string {
 
 var matrixRefRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$`)
 
+// A hosted-label expression picks a label by comparing matrix values:
+//
+//	${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+//
+// i.e. one or more `matrix.<key> ==|!= '<lit>' && '<label>' ||` arms and a
+// final '<label>'. Every label it can evaluate to is a string literal, so
+// checking each against hostedLabels proves the job stays GitHub-hosted
+// whatever the (possibly dynamic) matrix binds. Nothing else is accepted:
+// no vars., needs., inputs. or functions, and no key naming a runner.
+var (
+	hostedLabelExprRe = regexp.MustCompile(`^\$\{\{\s*((?:matrix\.[A-Za-z0-9_-]+\s*[!=]=\s*'[^']*'\s*&&\s*'[^']*'\s*\|\|\s*)+)'([^']*)'\s*\}\}$`)
+	hostedLabelArmRe  = regexp.MustCompile(`matrix\.([A-Za-z0-9_-]+)\s*[!=]=\s*'([^']*)'\s*&&\s*'([^']*)'`)
+)
+
+// classifyHostedLabelExpr reports whether v is a hosted-label expression,
+// and why not when it is not.
+func classifyHostedLabelExpr(v string) (bool, string) {
+	m := hostedLabelExprRe.FindStringSubmatch(v)
+	if m == nil {
+		return false, "unrecognized runs-on " + v + " (an expression must be `matrix.<key> == '<x>' && '<hosted>' || '<hosted>'`)"
+	}
+	labels := []string{m[2]}
+	for _, arm := range hostedLabelArmRe.FindAllStringSubmatch(m[1], -1) {
+		if strings.Contains(strings.ToLower(arm[1]), "runner") {
+			return false, "runs-on expression " + v + " selects on matrix." + arm[1] + "; a runner-valued matrix key is not a provable label"
+		}
+		if selfHostedLabels[arm[2]] {
+			return false, "runs-on expression " + v + " mentions self-hosted label " + arm[2]
+		}
+		labels = append(labels, arm[3])
+	}
+	for _, l := range labels {
+		if !hostedLabels[l] {
+			return false, "runs-on expression " + v + " can evaluate to " + l + ", not a GitHub-hosted label"
+		}
+	}
+	return true, ""
+}
+
 // hostedCarveOutRe: a heavy job whose matrix cells with key in a list of
 // values stay on a literal GitHub-hosted label, in front of the shared
 // trusted expression the other cells follow:
@@ -420,7 +460,10 @@ func classifyRunsOn(j shJob) (runnerClass, string) {
 		}
 		return runnerHosted, v
 	}
-	return runnerUnknown, "unrecognized runs-on " + v
+	if ok, why := classifyHostedLabelExpr(v); !ok {
+		return runnerUnknown, why
+	}
+	return runnerHosted, v
 }
 
 func isPublishing(w loadedWorkflow, j shJob) (bool, string) {
@@ -597,6 +640,55 @@ func TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted(t *testing.T) {
 	for _, p := range []string{"gomaxprocs1", "cpuquota", "netlag"} {
 		if !seen[p] {
 			t.Errorf("flake-nightly.yml legs: no %s profile", p)
+		}
+	}
+}
+
+// TestSelfHosted_HostedLabelExpression: a publishing job may pick its
+// label with an expression only when every label it can evaluate to is a
+// GitHub-hosted literal. Anything that could reach the runner variable or
+// a self-hosted label classifies as non-hosted, which
+// TestSelfHosted_PublishingHostedLiteralOnly reports for a publishing job.
+func TestSelfHosted_HostedLabelExpression(t *testing.T) {
+	job := func(runsOn string) shJob {
+		var j shJob
+		src := "runs-on: " + runsOn + "\n" +
+			"permissions:\n  contents: read\n  packages: write\n" +
+			"strategy:\n  matrix:\n    include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}\n" +
+			"steps:\n  - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0\n"
+		if err := yaml.Unmarshal([]byte(src), &j); err != nil {
+			t.Fatalf("%s: %v", runsOn, err)
+		}
+		return j
+	}
+	w := loadedWorkflow{name: "synthetic.yml"}
+	for _, tc := range []struct {
+		runsOn string
+		hosted bool
+	}{
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, true},
+		{`"${{ matrix.platform != 'linux/amd64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"`, true},
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || matrix.os == 'x' && 'ubuntu-22.04' || 'ubuntu-24.04' }}"`, true},
+		{`"${{ matrix.platform == 'linux/arm64' && 'llmsafespaces-ci' || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'llmsafespaces-ci' }}"`, false},
+		{`"${{ matrix.platform == 'llmsafespaces-ci' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ vars.CI_RUNNER != '' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ needs.changes.outputs.arm64 == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ github.actor == 'lenaxia' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.runner == 'ubuntu-latest' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && matrix.runner || 'ubuntu-latest' }}"`, false},
+		{`"${{ format('{0}', 'ubuntu-latest') }}"`, false},
+		{`"${{ 'ubuntu-latest' }}"`, false},
+	} {
+		j := job(tc.runsOn)
+		if pub, _ := isPublishing(w, j); !pub {
+			t.Fatalf("%s: synthetic job is not classified as publishing", tc.runsOn)
+		}
+		class, detail := classifyRunsOn(j)
+		if got := class == runnerHosted; got != tc.hosted {
+			t.Errorf("runs-on %s: hosted=%v (%s), want %v", tc.runsOn, got, detail, tc.hosted)
 		}
 	}
 }
@@ -795,18 +887,28 @@ func trustTable() []trustCase {
 		row("schedule, variable unset", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = "-" }), true, hosted),
 		row("rollback: variable empty", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "" }), true, hosted),
 		row("variable set to hosted", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("rollback to hosted, push to main", with(ev("push", "lenaxia"), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("rollback to hosted, schedule", with(ev("schedule", "whoever"), func(r *trustRun) { r.runner = hosted }), true, hosted),
+		row("variable set to ubuntu-latest", with(pr("lenaxia", "lenaxia", testRepo), func(r *trustRun) { r.runner = "ubuntu-latest" }), true, "ubuntu-latest"),
 		row("untrusted run ignores the variable", with(pr("collab", "collab", testRepo), func(r *trustRun) { r.runner = "llmsafespaces-home" }), false, hosted),
 	}
 }
 
 // smallLabel is the small-set label a trust row resolves to: the
 // variable's value plus -small wherever the large set gets the variable.
+//
+// A GitHub-hosted label in the variable (the rollback sentinel) is not a
+// scale set: the small set must fall back to ubuntu-24.04, never to
+// "<hosted>-small", a label no runner serves.
 func smallLabel(c trustCase) string {
 	if !c.trusted {
 		return c.label
 	}
 	v, _ := c.ctx["vars"].(map[string]any)["CI_RUNNER"].(string)
-	if v != "" && c.label == v {
+	switch {
+	case hostedLabels[v]:
+		return "ubuntu-24.04"
+	case v != "" && c.label == v:
 		return v + "-small"
 	}
 	return c.label
@@ -906,8 +1008,8 @@ func TestSelfHosted_SharedExpressionShape(t *testing.T) {
 	if want := "${{ (" + pred + ") && vars.CI_RUNNER || 'ubuntu-24.04' }}"; ex.runsOn != want {
 		t.Errorf("runs-on expression is not (guard) && vars.CI_RUNNER || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOn, want)
 	}
-	if want := "${{ (" + pred + ") && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}"; ex.runsOnSmall != want {
-		t.Errorf("runs-on-small expression is not (guard) && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOnSmall, want)
+	if want := "${{ (" + pred + ") && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}"; ex.runsOnSmall != want {
+		t.Errorf("runs-on-small expression is not (guard) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04'\n got: %s\nwant: %s", ex.runsOnSmall, want)
 	}
 	if n := strings.Count(pred, "fromJSON('"+trustedActorsJSON(t)+"')"); n != 3 {
 		t.Errorf("predicate should test the pinned allowlist 3 times (actor, triggering actor, PR author); found %d", n)
@@ -1055,5 +1157,62 @@ func TestSelfHosted_HeavyJobsNeedNoHostedJob(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// rollbackFailures: with a GitHub-hosted label in CI_RUNNER (the documented
+// rollback sets ubuntu-24.04), every trusted event resolves the large set to
+// that hosted label and the small set to ubuntu-24.04. It never resolves to
+// "<hosted>-small", a label no runner serves, which would leave the job queued
+// forever. It doesn't go through smallLabel, so a bug mirrored there can't
+// hide one in the expression.
+func rollbackFailures(runsOn, runsOnSmall string) ([]string, error) {
+	var fails []string
+	for _, v := range []string{"ubuntu-24.04", "ubuntu-latest", "ubuntu-22.04"} {
+		for _, r := range []trustRun{
+			{event: "pull_request", actor: "lenaxia", author: "lenaxia", head: testRepo, runner: v},
+			{event: "push", actor: "lenaxia", runner: v},
+			{event: "schedule", actor: "whoever", runner: v},
+			{event: "workflow_dispatch", actor: "lenaxia", runner: v},
+		} {
+			large, err := evalGHExpr(runsOn, r.ctx())
+			if err != nil {
+				return nil, err
+			}
+			small, err := evalGHExpr(runsOnSmall, r.ctx())
+			if err != nil {
+				return nil, err
+			}
+			if large != v {
+				fails = append(fails, "CI_RUNNER="+v+" "+r.event+": large set resolves to "+exprString(large)+", want "+v)
+			}
+			if small != "ubuntu-24.04" {
+				fails = append(fails, "CI_RUNNER="+v+" "+r.event+": small set resolves to "+exprString(small)+", want ubuntu-24.04")
+			}
+		}
+	}
+	return fails, nil
+}
+
+// TestSelfHosted_RollbackSentinelHostedOnBothSets: the rollback documented
+// in docs/ci/self-hosted-runners.md (set CI_RUNNER to ubuntu-24.04) sends
+// BOTH sets to GitHub-hosted runners.
+func TestSelfHosted_RollbackSentinelHostedOnBothSets(t *testing.T) {
+	ex := trustedExprs(t)
+	fails, err := rollbackFailures(ex.runsOn, ex.runsOnSmall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fails {
+		t.Error(f)
+	}
+	// Mutation: the pre-fix small expression (no hosted-label guard) must
+	// fail this test.
+	unguarded := strings.Replace(ex.runsOnSmall, " && !startsWith(vars.CI_RUNNER, 'ubuntu-')", "", 1)
+	if unguarded == ex.runsOnSmall {
+		t.Fatal("the small expression lost its hosted-label guard shape; update this test")
+	}
+	if fails, err := rollbackFailures(ex.runsOn, unguarded); err != nil || len(fails) == 0 {
+		t.Errorf("rollback check does not catch the unguarded small expression (err %v)", err)
 	}
 }
