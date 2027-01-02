@@ -97,27 +97,29 @@ concurrency:
 
 permissions:
   contents: read
-  # Fault comments on PRs.
-  pull-requests: write
-  # gh workflow run (ci.yml re-dispatch). workflow_dispatch created
-  # with GITHUB_TOKEN is one of the two recursion exemptions.
-  actions: write
-  # The core input: GET commits/{sha}/check-runs. Without this grant
-  # every check-runs call 403s under GITHUB_TOKEN, the per-PR guard
-  # skips every PR, and the sweep is SILENTLY INERT (r1 review critical
-  # — numbering-gate.yml grants checks: for the identical call). Pinned
-  # by TestRunWatchdogPermissionsPinned.
-  checks: read
 
 jobs:
   sweep:
     name: Detect zero-run PR heads (#1844)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Fault comments on PRs.
+      pull-requests: write
+      # gh workflow run (ci.yml re-dispatch). workflow_dispatch created
+      # with GITHUB_TOKEN is one of the two recursion exemptions.
+      actions: write
+      # The core input: GET commits/{sha}/check-runs. Without this grant
+      # every check-runs call 403s under GITHUB_TOKEN, the per-PR guard
+      # skips every PR, and the sweep is SILENTLY INERT (r1 review critical
+      # — numbering-gate.yml grants checks: for the identical call). Pinned
+      # by TestRunWatchdogPermissionsPinned.
+      checks: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true

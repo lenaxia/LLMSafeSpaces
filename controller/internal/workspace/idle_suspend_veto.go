@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
@@ -83,16 +84,12 @@ func busyAgentSessions(workspace *v1.Workspace) int {
 	}
 	busy := 0
 	for _, s := range workspace.Status.Sessions {
-		if s.Status == agentSessionStatusBusy {
+		if agentd.SessionStatusIsBusy(s.Status) {
 			busy++
 		}
 	}
 	return busy
 }
-
-// agentSessionStatusBusy is the AgentSessionStatus.Status value agentd
-// reports for a session with a turn in flight.
-const agentSessionStatusBusy = "busy"
 
 func (r *WorkspaceReconciler) idleSuspendMaxDeferral() time.Duration {
 	if r.IdleSuspendMaxDeferral > 0 {

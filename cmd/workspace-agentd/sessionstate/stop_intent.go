@@ -89,6 +89,14 @@ func isUserInterrupt(ia *abiv1.InterruptAction) bool {
 	}
 }
 
+// holdsAutoResume reports whether an interrupt is a person's stop that
+// auto-resume must honor: the user's, and an operator's force-abort
+// (tsk-ember-pelican-supports: the force-abort kills the turn — the
+// resume supervisor must not restart it). Only the user's stop latches.
+func holdsAutoResume(ia *abiv1.InterruptAction) bool {
+	return isUserInterrupt(ia) || ia.GetReason() == abiv1.InterruptReason_INTERRUPT_REASON_ADMIN
+}
+
 // stopIntentLocked returns the session's record, creating it. a.mu held.
 func (a *Authority) stopIntentLocked(sessionID string) *stopIntent {
 	if a.stopIntents == nil {
@@ -144,6 +152,7 @@ func (a *Authority) latchUserStop(sessionID string, ia *abiv1.InterruptAction) (
 	a.mu.Lock()
 	rec := a.sessions[sessionID]
 	inFlight := rec != nil && (rec.busy || len(rec.pending) > 0)
+	latched := false
 	switch {
 	case inFlight && rec.turnID == ia.GetIfTurnSeq():
 		a.mu.Unlock()
@@ -152,17 +161,20 @@ func (a *Authority) latchUserStop(sessionID string, ia *abiv1.InterruptAction) (
 		a.fireLatchedAbort(sessionID)
 	case inFlight:
 		a.mu.Unlock()
+		a.countStop(StopOutcomeStale)
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errText(InterruptRefusedStaleTurn+": the turn this stop was aimed at is no longer in flight"))
 	default:
 		st := a.stopIntentLocked(sessionID)
 		st.latchedAt = stopIntentClock()
 		a.mu.Unlock()
+		latched = true
 		a.logger.Info("sessionstate: user stop latched — a turn is being admitted; it is aborted as soon as it starts, and auto-resume stays off",
 			zap.String("session", sessionID), zap.Duration("window", StopIntentLatchWindow))
 	}
+	a.countStop(StopOutcomeLatched)
 	return &abiv1.ActionResult{
 		SessionId: sessionID,
-		Result:    &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}},
+		Result:    &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{Latched: latched}},
 	}, nil
 }
 
@@ -200,7 +212,8 @@ func (a *Authority) fireLatchedAbort(sessionID string) {
 				time.Sleep(latchedAbortBackoff)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), latchedAbortBudget)
-			_, err = a.cfg.Actor.Act(ctx, sessionID, &abiv1.ActionRequest{
+			var res *abiv1.ActionResult
+			res, err = a.cfg.Actor.Act(ctx, sessionID, &abiv1.ActionRequest{
 				SessionId: sessionID,
 				Action: &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{
 					Reason: abiv1.InterruptReason_INTERRUPT_REASON_USER,
@@ -209,6 +222,7 @@ func (a *Authority) fireLatchedAbort(sessionID string) {
 			cancel()
 			if err == nil {
 				a.forgetSessionAsks(sessionID)
+				a.noteInterruptResult(sessionID, res)
 				return
 			}
 		}
@@ -218,6 +232,7 @@ func (a *Authority) fireLatchedAbort(sessionID string) {
 		a.mu.Lock()
 		a.stopLatchAbortFails++
 		a.mu.Unlock()
+		a.countStop(StopOutcomeFailed)
 		a.logger.Error("sessionstate: latched user stop's abort failed — the turn the user stopped may still be running",
 			zap.String("session", sessionID), zap.Int("attempts", latchedAbortAttempts), zap.Error(err))
 	}()

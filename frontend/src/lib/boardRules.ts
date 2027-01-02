@@ -344,6 +344,8 @@ export const BOARD_GUARD_MESSAGES: Record<string, string> = {
   done_guard: "Done requires ALL acceptance criteria met + an evidence URL (ruling R2).",
   claim_token: "The story holds a live worker claim — stage writes need its claim token; the card snapped back.",
   // S5 (the DEPOSED directive): deposition targets lapsed claims only.
+  // tsk-solvent-sunrise-verifies: the caller's token was taken by a platform reap.
+  claim_reaped: "This claim was reaped by the platform (the story was re-queued); the next claim picks it up.",
   claim_live: "The claim is live and healthy — deposition refuses (the lease has not lapsed, or the worker shows life).",
   manager_surface_only: "Pending-input exits are human decisions (manager surfaces only).",
   workspace_binding: "The caller's workspace is not this project's target.",
@@ -367,6 +369,9 @@ export const BOARD_GUARD_MESSAGES: Record<string, string> = {
   // #1837 P1b: the emission-corruption rejection class.
   text_rejected: "The text failed corruption checks (degenerate repetition or raw JSON splice artifacts) — regenerate the content (long text: use a file-backed field).",
   // Claim-wait lifecycle (migration 000060): ONE active event-wait per story.
+  // Resume-time merged-PR hold: the story's recorded PR already merged.
+  already_merged: "This story's recorded PR is already merged — it stays paused so no worker re-does landed work. Close it as done, or resume with rerun to dispatch anyway.",
+  merge_state_unknown: "This story has a recorded PR whose merge state the board cannot check — it stays paused so no worker re-does work that may have landed. Close it as done if the PR merged, or resume with rerun to dispatch anyway.",
   wait_already_declared: "This story already carries an active event-wait — one per story; advance the row or clear the wait before declaring another.",
   // Design 0076 §4: the board-entity subscription admission guards (the
   // watch-edge surface — REST + MCP render them through the same
