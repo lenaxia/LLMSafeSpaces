@@ -1303,6 +1303,17 @@ func TestPostureGate_FailureSemantics(t *testing.T) {
 		// install-step levels was open on every OTHER step — an env
 		// block on an assertion step can re-scope its $NS-consuming
 		// checks.
+		//
+		// One exact exception: the image-build step maps the workflow's
+		// read-only GITHUB_TOKEN so runtimes/base's mise step can take it
+		// as the BuildKit secret github_token (shared-NAT egress exhausts
+		// the unauthenticated GitHub API quota). Exact map, exact step:
+		// a secret expression, never a posture lever.
+		if s.Name == "Build and load images" {
+			require.Equal(t, map[string]string{"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}, s.Env,
+				"the image-build step's env must be exactly the GITHUB_TOKEN build-secret source")
+			continue
+		}
 		require.Empty(t, s.Env,
 			"no step may carry an env block (found on %q) — step env is a value-carrier channel", s.Name)
 	}

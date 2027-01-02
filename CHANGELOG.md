@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The delivery-mode switches `OPENCODE_V2_DELIVERY` and
+  `AGENTD_STATE_AUTHORITY`** (tsk-obscure-recital-prosper, owner decision
+  2026-12-31). Both have defaulted on in the chart since S8, and both live
+  deploys ran them on. The "on" behaviour is now the only one:
+  - the outbox always delivers through the pod's agentd delivery ledger.
+    The adapter delivery path behind it is gone: the V1 sync send, the V2
+    admit-and-poll send with its promotion wait, and the text-scan
+    transcript verifier (`outboxVerify`). The outbox's per-attempt
+    timeout stays at the 50 s and lock TTL at the 2 min that deploys ran;
+  - session create, send, abort, delete, rename and the question and
+    permission replies always write through agentd's Act op. Their
+    adapter fallbacks are gone, and the error logs read `... Act failed`;
+  - `/sessions/:sessionId/actions` and `/contract-events` no longer have
+    a "flag off" 501 (an action the pod does not declare still 501s);
+  - removed: the env reads in `api/internal/app`, `ValidateDeliveryFlags`
+    and its boot exit, `SetV2Delivery`/`SetAgentdTerminus`, the chart
+    values `api.opencodeV2Delivery`/`api.agentdStateAuthority` with their
+    env rendering and render guard, and the docs rows.
+  - **Upgrade note:** a leftover `api.extraEnv` entry for either name is
+    ignored; remove it from release values.
+  - `docs/runbooks/authority-flip.md` and `local/authority-flip.sh` are
+    now `docs/runbooks/outbox-park.md` and `local/outbox-park.sh`: the
+    park/unpark/in-flight drill stays, the flip and rollback steps are
+    gone (there is no flag to roll back to).
+  - repolint's `RetiredDeliveryFlagsCheck` fails if either name, or either
+    chart value, appears anywhere outside this changelog and the
+    historical `worklogs/`, `design/` and `reports/` trees.
+- **The text-scan delivery oracle and the dead opencode 1.x adapter
+  wrappers** (tsk-obscure-recital-prosper, PR 2). With the outbox on the
+  agentd ledger nothing consumed them:
+  - `VerifyDelivery` is off `agent.Adapter`, with the opencode oracle
+    (`verifydelivery.go`, its dedicated HTTP client), pi's file scan
+    (`verifyScan`) and every pass-through;
+  - the outbox's verifier seam (`Verifier`, `Verdict`, `SetVerifier`,
+    `Ambiguous`/`AmbiguousError` and the verify timers). A `verifying`
+    entry (Recover's unknown-outcome requeue) now returns to the retry
+    path with its attempt counted, and the ledger deliverer resolves that
+    attempt's row before any re-POST;
+  - `AdapterV1`/`AdapterV2`, `getHistoryV1`/`getHistoryV2Store` and the
+    unreachable 1.x `Dialect` session-path and status helpers.
+  - The real-binary harness legs assert a prompt's cardinality with
+    `localspawn.PromptCount` (exactly one user message carrying it), and
+    the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
+- **opencode 1.x support** (tsk-daring-council-greets, owner decision
+  2026-12-31). **Breaking** for anyone still running an opencode 1.x
+  binary: pin opencode 2.x (the chart's default image already does).
+  - agentd checks the harness's `GET /api/info` at boot. A 1.x answer
+    (the 1.18.x HTML shell, a 404, a versionless body) that holds for
+    10 s logs `FATAL: opencode 1.x is not supported …` and exits 1. It
+    used to latch the 1.x routes and keep re-checking. A harness that
+    never answers within 180 s is left to the health checks, as before.
+  - The API refuses a workspace whose `/api/info` is not 2.x
+    (`opencode.ErrUnsupportedGeneration`) instead of building a 1.x
+    client for it.
+  - The generation latch is a constant: every opencode call takes its 2.x
+    route. Removed: `opencode.WithServerGeneration`,
+    `Client.PinServerGeneration`, agentd's process latch and its lifetime
+    re-verify and 1.x→2.x flip (with the boot credential sweep's
+    re-run on that flip).
+  - CI: the frozen 1.18.35 leg (the #1722 abort repro on the 1.x
+    routes) is gone.
+
+## [0.44.85] - 2027-01-02
+
 ### Added
 
 - **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
@@ -23,6 +89,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   F2: the probe order must rotate, or a live key that is missing from the
   hint takes the only probe on every pass. The design is in the worklog
   `session-antientropy-consolidation`.
+
+- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
+  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
+  by compare-and-set. New workspaces start `pending` and get a fresh session once
+  running. Existing workspaces are backfilled on the first converge pass: the most
+  recently active eligible session when the workspace role is Orchestrator, else a
+  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
+  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
+  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
+  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
+  It is healed only on a definitive harness loss. New REST `GET/PUT
+  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
+  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
 
 ### Changed
 
@@ -73,6 +152,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged (357,732 distinct states, with S4 and ID1).
 ### Security
 
+- **CI: mise's GitHub API calls in image builds are authenticated.** The self-hosted runners share two NAT egress IPs, so they share GitHub's 60 requests/hour unauthenticated API limit. kind lanes failed in "Build and load images" when `mise install` (python, node, rust) in `runtimes/base/Dockerfile` got `403 Forbidden: API rate limit exceeded`. The mise step now takes the workflow's read-only `GITHUB_TOKEN` as the BuildKit secret `github_token` (`RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false`). It is never an ARG/ENV and never in a layer, and attestation verification stays on. Every CI build of the image passes the secret: ci.yml and base-image.yml (`secrets:`), the kind "Build and load images" steps in posture-gate, pi-e2e, e2e-nightly, us-70-delivery-pool and e2e-attachments-single-container, and the scripts behind workspace-lifecycle, us2-kind and s5-overlay (`--secret id=github_token,env=GITHUB_TOKEN`). Workflow permissions stay `contents: read`. Without the secret (forks, local builds) the build is unauthenticated, as before. `tests/ghaworkflows/mise_github_token_test.go` and `local/runtime_dockerfiles_test.go` pin both sides.
+- **Workspace network sandbox: internal ranges are denied, DNS-rebind names refused** (tsk-mild-uniform-reviews, GuardDuty P0 2027-01). Workspace internet egress stays unfiltered.
+  - The workspace egress NetworkPolicy now subtracts `0.0.0.0/8` and the new `networkPolicy.clusterCIDRs` (VPC, node, pod, service, kube API) from `0.0.0.0/0`, adds `::/0` minus ULA (incl. the IPv6 IMDS `fd00:ec2::254`), link-local, loopback and multicast, and skips ports 53/853 on the internet rule.
+  - `networkPolicy.cilium.enabled` renders the CiliumNetworkPolicy `<release>-workspace-internal-deny`: `egressDeny` rules (which override every allow) for the host, remote nodes, the kube-apiserver, health/unmanaged endpoints, the internal CIDRs, every non-platform pod and DNS to the world. It renders even with `workspaceEgress.enabled=false`.
+  - Disabling the egress NetworkPolicy without `networkPolicy.cilium.enabled` or a declared `workspaceEgress.externalPolicies` fails the render. `networkPolicy.profile: production` requires the cluster CIDRs.
+  - New workspace DNS resolver (`workspaceDNS`, a dedicated CoreDNS, default on). Workspace pods get `dnsPolicy: None` pointing at it, and it answers REFUSED for names carrying a private/link-local/CGNAT address (`169.254.169.254.nip.io`, `a9fea9fe.nip.io`).
+  - Controller: `--required-sandbox-policies` holds workspace pods in Creating (condition `PodBuildFailed`, retried every 30 s) until every sandbox policy and the resolver exist. Per-workspace egress policies send DNS to the resolver.
+  - Upgrade note: pods created before the upgrade still use kube-dns. Set `workspaceDNS.legacyClusterDNSEgress: true` for the first release, recycle the workspaces, then remove it.
+  - Tests: `helm/networkpolicy_sandbox_test.go` (per-IP evaluation of every internal target, the rebind patterns), `controller/internal/workspace/sandbox_network_test.go`, and the kind + Cilium e2e `scripts/workspace-egress-sandbox-e2e.sh` (four policy modes, positive controls first).
+  - Docs: `docs/operator/networking.md` "Workspace network sandbox".
+
 - **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
 - **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.
@@ -95,6 +185,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. If a PR is recorded but the board cannot read its merge state, the resume **fails closed** with `409 merge_state_unknown`. That happens when no PR host is installed, which is production today (`WithPRDriftSource` is unset), or when the host returns an error. In both cases the story stays paused, the refusal names the PR and which record matched, and a `resume_held_pr` event records it with `merge_state`. Close the story as done, or re-run it on purpose. In production, story 28's path (a PR-waited story whose lease lapsed under a pause) is now held, not dispatched.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has **no PR record**, and when every recorded PR is open. A live held claim, epic resume and project resume are unchanged. The cost of failing closed: until a PR host is wired, **every** resume of a pooled story with a PR record holds, open PRs included. `rerun: true` is the way through.
+  - New TLA model `spec/tla/ResumeDispatch.tla`: `MC_ResumeDispatch` (with a host, 2,704 states) and `MC_ResumeDispatchNoHost` (no host, 3,136 states). Two counterexample regressions: `NEG_ResumeNoMergedCheck` (the check removed) and `NEG_ResumeNoHostFailOpen` (an unreadable merge state lets the resume through). Both reproduce story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`:
+    - a merged PR holds the story, and `rerun` dispatches it;
+    - no record resumes as today, and an open PR resumes;
+    - a host error holds fail-closed, and `rerun` overrides it;
+    - a merged PR outranks an unanswerable one;
+    - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
+    - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
+
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the
@@ -114,6 +230,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **agentd: a board worker's charter now rides the harness client its
+  model stamp was verified on** (tsk-rugged-railroad-wounds). The
+  self-hosted runners reddened
+  `TestPin_MS_V2Generation_FreshSpawnStampVerification` with the
+  charter prompt served before the stamp verification. Within one spawn
+  the order was already strict: the model apply and the stamp
+  verification run synchronously, a failed verification returns the
+  `model_apply_failed` envelope, and only then does the detached
+  charter start. The charter seen on the fake was a previous test's
+  spawn: its detached delivery looked up the agent address and the 2.x
+  generation latch when the goroutine started, not at spawn, so a late
+  goroutine delivered to whatever harness the process pointed at by
+  then. On a pod, a spawn during the boot window could verify on one
+  generation and charter on the other. The spawn now builds one seam
+  client and uses it for the apply, the verification and the charter.
+  The pin no longer reads request-arrival order: the fake holds the
+  verification's row read open (no charter and no spawn answer may
+  exist while it is held), records whether that read was answered when
+  each charter arrived, and attributes charters by the spawn's dedupe
+  key. A new mutant negative
+  (`TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative`)
+  launches the charter before the verdict and holds the verification
+  open until that charter lands, so the checker reddens on every run.
+  `TestPin_MS_DetachedCharter_RidesTheVerifiedHarness` pins the root
+  cause: it re-points the process at a second harness before the
+  launch, and the charter must still land on the verified one.
+  `scripts/model_stamp_order_mutation_matrix.sh` builds four mutants
+  (charter before the apply, between the apply and the verification,
+  after a failed verification, lazy harness resolution); each one
+  reddens the pins 20/20. A run counts RED only when the pins asserted;
+  a mutant that fails to build fails the matrix instead
+  (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A
@@ -463,89 +612,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **The delivery-mode switches `OPENCODE_V2_DELIVERY` and
-  `AGENTD_STATE_AUTHORITY`** (tsk-obscure-recital-prosper, owner decision
-  2026-12-31). Both have defaulted on in the chart since S8, and both live
-  deploys ran them on. The "on" behaviour is now the only one:
-  - the outbox always delivers through the pod's agentd delivery ledger.
-    The adapter delivery path behind it is gone: the V1 sync send, the V2
-    admit-and-poll send with its promotion wait, and the text-scan
-    transcript verifier (`outboxVerify`). The outbox's per-attempt
-    timeout stays at the 50 s and lock TTL at the 2 min that deploys ran;
-  - session create, send, abort, delete, rename and the question and
-    permission replies always write through agentd's Act op. Their
-    adapter fallbacks are gone, and the error logs read `... Act failed`;
-  - `/sessions/:sessionId/actions` and `/contract-events` no longer have
-    a "flag off" 501 (an action the pod does not declare still 501s);
-  - removed: the env reads in `api/internal/app`, `ValidateDeliveryFlags`
-    and its boot exit, `SetV2Delivery`/`SetAgentdTerminus`, the chart
-    values `api.opencodeV2Delivery`/`api.agentdStateAuthority` with their
-    env rendering and render guard, and the docs rows.
-  - **Upgrade note:** a leftover `api.extraEnv` entry for either name is
-    ignored; remove it from release values.
-  - `docs/runbooks/authority-flip.md` and `local/authority-flip.sh` are
-    now `docs/runbooks/outbox-park.md` and `local/outbox-park.sh`: the
-    park/unpark/in-flight drill stays, the flip and rollback steps are
-    gone (there is no flag to roll back to).
-  - repolint's `RetiredDeliveryFlagsCheck` fails if either name, or either
-    chart value, appears anywhere outside this changelog and the
-    historical `worklogs/`, `design/` and `reports/` trees.
-- **The text-scan delivery oracle and the dead opencode 1.x adapter
-  wrappers** (tsk-obscure-recital-prosper, PR 2). With the outbox on the
-  agentd ledger nothing consumed them:
-  - `VerifyDelivery` is off `agent.Adapter`, with the opencode oracle
-    (`verifydelivery.go`, its dedicated HTTP client), pi's file scan
-    (`verifyScan`) and every pass-through;
-  - the outbox's verifier seam (`Verifier`, `Verdict`, `SetVerifier`,
-    `Ambiguous`/`AmbiguousError` and the verify timers). A `verifying`
-    entry (Recover's unknown-outcome requeue) now returns to the retry
-    path with its attempt counted, and the ledger deliverer resolves that
-    attempt's row before any re-POST;
-  - `AdapterV1`/`AdapterV2`, `getHistoryV1`/`getHistoryV2Store` and the
-    unreachable 1.x `Dialect` session-path and status helpers.
-  - The real-binary harness legs assert a prompt's cardinality with
-    `localspawn.PromptCount` (exactly one user message carrying it), and
-    the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
-- **opencode 1.x support** (tsk-daring-council-greets, owner decision
-  2026-12-31). **Breaking** for anyone still running an opencode 1.x
-  binary: pin opencode 2.x (the chart's default image already does).
-  - agentd checks the harness's `GET /api/info` at boot. A 1.x answer
-    (the 1.18.x HTML shell, a 404, a versionless body) that holds for
-    10 s logs `FATAL: opencode 1.x is not supported …` and exits 1. It
-    used to latch the 1.x routes and keep re-checking. A harness that
-    never answers within 180 s is left to the health checks, as before.
-  - The API refuses a workspace whose `/api/info` is not 2.x
-    (`opencode.ErrUnsupportedGeneration`) instead of building a 1.x
-    client for it.
-  - The generation latch is a constant: every opencode call takes its 2.x
-    route. Removed: `opencode.WithServerGeneration`,
-    `Client.PinServerGeneration`, agentd's process latch and its lifetime
-    re-verify and 1.x→2.x flip (with the boot credential sweep's
-    re-run on that flip).
-  - CI: the frozen 1.18.35 leg (the #1722 abort repro on the 1.x
-    routes) is gone.
-
 ### Added
-- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
-  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
-  by compare-and-set. New workspaces start `pending` and get a fresh session once
-  running. Existing workspaces are backfilled on the first converge pass: the most
-  recently active eligible session when the workspace role is Orchestrator, else a
-  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
-  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
-  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
-  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
-  It is healed only on a definitive harness loss. New REST `GET/PUT
-  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
-  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
 
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
   It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
   provider against a fake SigV4 endpoint, then runs a runtime
-  `env_secrets_changed` reload and a restart onto a damaged store. After
-  each step `GET /api/credential` must hold no empty key and a turn must
-  authenticate. Reverting #2534 or #2540 makes it fail. The agentd credential stager and boot sweep now
+  `env_secrets_changed` reload, a restart onto a damaged store, and a
+  V1→2.x generation flip. After each step `GET /api/credential` must hold
+  no empty key and a turn must authenticate. Reverting #2534, #2540 or
+  #2569 makes it fail. The agentd credential stager and boot sweep now
   address opencode through `getAgentAddr()` (still `localhost:4096` in
   production).
 
