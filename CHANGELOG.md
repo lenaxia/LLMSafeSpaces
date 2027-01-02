@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Board, observability (#2688):** a presence-gap signal. The API's
+  presence watchdog now exports, per workspace with live claims,
+  `llmsafespaces_board_presence_channel_down` (1 while the agentd presence
+  channel is stale and the workspace carries live claims: in-flight claims
+  are frozen, paused or escalated ones held), the last-beat age and the
+  live-claim count. The new warning alert
+  `LLMSafeSpacesBoardPresenceChannelDown` fires after 5 minutes in that
+  state (before, the only signal was the 2h `stale_presence` escalation).
+  `board_health`'s `presence_channel` line now carries `state`
+  (`ok` / `down` / `never_published`) and `since` (the oldest down
+  channel's last beat). A second warning alert,
+  `LLMSafeSpacesBoardPresenceGapBlind`, fires when the watchdog keeps
+  failing to read the channels or count claims
+  (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
+  gauges then hold stale values. The freeze and escalation behavior is
+  unchanged.
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -667,22 +685,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Board, observability (#2688):** a presence-gap signal. The API's
-  presence watchdog now exports, per workspace with live claims,
-  `llmsafespaces_board_presence_channel_down` (1 while the agentd presence
-  channel is stale and the workspace carries live claims: in-flight claims
-  are frozen, paused or escalated ones held), the last-beat age and the
-  live-claim count. The new warning alert
-  `LLMSafeSpacesBoardPresenceChannelDown` fires after 5 minutes in that
-  state (before, the only signal was the 2h `stale_presence` escalation).
-  `board_health`'s `presence_channel` line now carries `state`
-  (`ok` / `down` / `never_published`) and `since` (the oldest down
-  channel's last beat). A second warning alert,
-  `LLMSafeSpacesBoardPresenceGapBlind`, fires when the watchdog keeps
-  failing to read the channels or count claims
-  (`llmsafespaces_board_presence_gap_observe_failures_total`), since the
-  gauges then hold stale values. The freeze and escalation behavior is
-  unchanged.
 - Five kind-backed failure journeys in e2e-nightly
   (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
   the error state the user sees:
