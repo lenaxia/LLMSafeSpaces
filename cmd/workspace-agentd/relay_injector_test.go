@@ -68,41 +68,77 @@ func TestShouldSkipRelay_DoesNotSkipWithMissingFile(t *testing.T) {
 
 // --- fetchFreeModels tests ---
 
-func TestFetchFreeModels_FiltersCorrectly(t *testing.T) {
+// relayCatalogServer serves the opencode 2.x catalog routes the relay
+// reads: GET /api/provider (the loaded providers) and GET /api/model
+// (the catalog rows; the Model.Info shape of openapi-2.4.5.json).
+func relayCatalogServer(t *testing.T, providers []string, models []map[string]any) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"connected": []string{"opencode"},
-			"all": []map[string]interface{}{
-				{"id": "opencode", "models": map[string]interface{}{
-					"free-model": map[string]interface{}{
-						"id": "free-model", "name": "Free Model",
-						"cost":  map[string]float64{"input": 0, "output": 0},
-						"limit": map[string]int{"context": 100000, "output": 10000},
-					},
-					"paid-model": map[string]interface{}{
-						"id": "paid-model", "name": "Paid Model",
-						"cost":  map[string]float64{"input": 0.01, "output": 0.03},
-						"limit": map[string]int{"context": 200000, "output": 20000},
-					},
-				}},
-				{"id": "anthropic", "models": map[string]interface{}{
-					"claude": map[string]interface{}{
-						"id": "claude", "name": "Claude",
-						"cost":  map[string]float64{"input": 0, "output": 0},
-						"limit": map[string]int{"context": 200000, "output": 8000},
-					},
-				}},
-			},
-		})
+		serveRelayCatalog(w, r, providers, models)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// serveRelayCatalog answers one request on the 2.x catalog routes
+// (GET /api/provider, GET /api/model); any other path — the deleted 1.x
+// routes included — answers the 2.x web-app shell.
+func serveRelayCatalog(w http.ResponseWriter, r *http.Request, providers []string, models []map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/provider":
+		data := make([]map[string]any, 0, len(providers))
+		for _, id := range providers {
+			data = append(data, map[string]any{"id": id, "name": id, "activation": "auto", "package": "@ai-sdk/" + id})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"location": map[string]any{"directory": "/ws"}, "data": data})
+	case "/api/model":
+		_ = json.NewEncoder(w).Encode(map[string]any{"location": map[string]any{"directory": "/ws"}, "data": models})
+	default:
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
+	}
+}
+
+// relayFreeCatalog is the one-free-model opencode catalog the injector
+// success paths serve.
+func relayFreeCatalog() []map[string]any {
+	return []map[string]any{relayModelRow("opencode", "free-model", 0, 100000)}
+}
+
+func relayModelRow(provider, id string, input float64, context int) map[string]any {
+	return map[string]any{
+		"id": provider + "/" + id, "modelID": id, "providerID": provider, "name": id, "enabled": true,
+		"cost":  []map[string]any{{"input": input, "output": input * 3, "cache": map[string]float64{"read": 0, "write": 0}}},
+		"limit": map[string]int{"context": context, "output": context / 10},
+	}
+}
+
+func TestFetchFreeModels_FiltersCorrectly(t *testing.T) {
+	srv := relayCatalogServer(t, []string{"opencode", "anthropic"}, []map[string]any{
+		relayModelRow("opencode", "free-model", 0, 100000),
+		relayModelRow("opencode", "paid-model", 0.01, 200000),
+		relayModelRow("anthropic", "claude", 0, 200000),
+	})
 
 	models, err := fetchFreeModels(context.Background(), srv.URL, "pw")
 	require.NoError(t, err)
 	require.Len(t, models, 1, "only free opencode models")
 	assert.Equal(t, "free-model", models[0].ID)
 	assert.Equal(t, 100000, models[0].ContextLimit)
+	assert.Equal(t, 10000, models[0].OutputLimit)
+}
+
+// TestFetchFreeModels_OpencodeNotLoadedIsEmpty: the opencode provider
+// absent from /api/provider (no public key yet) yields no models and no
+// error — the caller re-arms.
+func TestFetchFreeModels_OpencodeNotLoadedIsEmpty(t *testing.T) {
+	srv := relayCatalogServer(t, []string{"anthropic"}, []map[string]any{
+		relayModelRow("opencode", "free-model", 0, 100000),
+	})
+	models, err := fetchFreeModels(context.Background(), srv.URL, "pw")
+	require.NoError(t, err)
+	assert.Empty(t, models)
 }
 
 func TestFetchFreeModels_ServerError(t *testing.T) {
@@ -179,11 +215,12 @@ func TestStartRelayInjector_SkipsWhenPersonalKey(t *testing.T) {
 }
 
 // TestStartRelayInjector_RetriesTransientFetchErrors verifies that a transient
-// GET /provider failure (e.g. truncated response → decode EOF, observed in
-// production pods) is retried within the fetch deadline instead of
-// permanently skipping relay injection for the pod's lifetime. Before this
-// fix, one transient error left free-tier sessions routing direct-to-Zen,
-// which then failed with ModelUnavailableError.
+// GET /api/provider failure (e.g. truncated response → decode EOF, observed in
+// production pods as the 1.x "decode /provider: unexpected EOF") is retried
+// within the fetch deadline instead of permanently skipping relay injection
+// for the pod's lifetime. Before this fix, one transient error left
+// free-tier sessions routing direct-to-Zen, which then failed with
+// ModelUnavailableError.
 func TestStartRelayInjector_RetriesTransientFetchErrors(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "agent-config.json")
@@ -193,22 +230,14 @@ func TestStartRelayInjector_RetriesTransientFetchErrors(t *testing.T) {
 
 	var attempts int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&attempts, 1) == 1 {
-			// Truncated body — mimics the production "decode /provider:
-			// unexpected EOF" failure.
+		if r.URL.Path == "/api/provider" && atomic.AddInt32(&attempts, 1) == 1 {
+			// Truncated body — mimics the production decode EOF failure
+			// (1.x: "decode /provider: unexpected EOF").
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["open`))
+			w.Write([]byte(`{"data":[{"id":"open`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
-			"connected": ["opencode"],
-			"all": [
-				{"id":"opencode","models":{
-					"free-model": {"id":"free-model","name":"Free Model","cost":{"input":0,"output":0},"limit":{"context":100000,"output":10000}}
-				}}
-			]
-		}`))
+		serveRelayCatalog(w, r, []string{"opencode"}, relayFreeCatalog())
 	}))
 	defer srv.Close()
 
@@ -288,18 +317,7 @@ func TestStartRelayInjector_WritesConfigAndKills(t *testing.T) {
 	require.NoError(t, os.WriteFile(authPath,
 		[]byte(`{"opencode":{"type":"api","key":"public"}}`), 0o600))
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
-			"connected": ["opencode"],
-			"all": [
-				{"id":"opencode","models":{
-					"free-model": {"id":"free-model","name":"Free Model","cost":{"input":0,"output":0},"limit":{"context":100000,"output":10000}}
-				}}
-			]
-		}`))
-	}))
-	defer srv.Close()
+	srv := relayCatalogServer(t, []string{"opencode"}, relayFreeCatalog())
 
 	writer := opencode.NewConfigWriter(cfgPath)
 	killed := make(chan struct{}, 1)
@@ -365,18 +383,7 @@ func TestStartRelayInjector_ConfigWriteFailure_DoesNotKill(t *testing.T) {
 	require.NoError(t, os.WriteFile(authPath,
 		[]byte(`{"opencode":{"type":"api","key":"public"}}`), 0o600))
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{
-			"connected": ["opencode"],
-			"all": [
-				{"id":"opencode","models":{
-					"free-model": {"id":"free-model","name":"Free Model","cost":{"input":0,"output":0},"limit":{"context":100000,"output":10000}}
-				}}
-			]
-		}`))
-	}))
-	defer srv.Close()
+	srv := relayCatalogServer(t, []string{"opencode"}, relayFreeCatalog())
 
 	writer := opencode.NewConfigWriter(cfgPath)
 	killed := make(chan struct{}, 1)
@@ -404,7 +411,8 @@ func TestStartRelayInjector_ConfigWriteFailure_DoesNotKill(t *testing.T) {
 }
 
 // TestStartRelayInjector_RetriesWhenZeroModels verifies the race-condition fix:
-// when the first /provider call returns opencode connected but no free models
+// when the first catalog read finds opencode loaded (GET /api/provider) but
+// no free models on GET /api/model
 // (catalog not yet fully initialized), the relay injector retries rather than
 // permanently skipping.
 func TestStartRelayInjector_RetriesWhenZeroModels(t *testing.T) {
@@ -413,30 +421,15 @@ func TestStartRelayInjector_RetriesWhenZeroModels(t *testing.T) {
 		switch r.URL.Path {
 		case "/global/health":
 			_ = json.NewEncoder(w).Encode(map[string]bool{"healthy": true})
-		case "/provider":
+		case "/api/provider":
 			callCount++
-			w.Header().Set("Content-Type", "application/json")
-			if callCount == 1 {
-				_ = json.NewEncoder(w).Encode(map[string]interface{}{
-					"connected": []string{"opencode"},
-					"all": []map[string]interface{}{
-						{"id": "opencode", "models": map[string]interface{}{}},
-					},
-				})
-			} else {
-				_ = json.NewEncoder(w).Encode(map[string]interface{}{
-					"connected": []string{"opencode"},
-					"all": []map[string]interface{}{
-						{"id": "opencode", "models": map[string]interface{}{
-							"glm-5.1-free": map[string]interface{}{
-								"id": "glm-5.1-free", "name": "GLM 5.1 Free",
-								"cost":  map[string]float64{"input": 0, "output": 0},
-								"limit": map[string]int{"context": 8192, "output": 2048},
-							},
-						}},
-					},
-				})
+			serveRelayCatalog(w, r, []string{"opencode"}, nil)
+		case "/api/model":
+			var models []map[string]any
+			if callCount > 1 {
+				models = []map[string]any{relayModelRow("opencode", "glm-5.1-free", 0, 8192)}
 			}
+			serveRelayCatalog(w, r, []string{"opencode"}, models)
 		default:
 			http.NotFound(w, r)
 		}
@@ -472,7 +465,7 @@ func TestStartRelayInjector_RetriesWhenZeroModels(t *testing.T) {
 	}
 
 	assert.True(t, writer.HasRelay(), "writer must have relay after successful retry")
-	assert.Equal(t, 2, callCount, "expected exactly 2 /provider calls (initial + retry)")
+	assert.Equal(t, 2, callCount, "expected exactly 2 /api/provider calls (initial + retry)")
 }
 
 // TestStartRelayInjector_DoesNotSetRelayWhenSkipped verifies that when relay
@@ -606,7 +599,7 @@ func rearmTestCtx(t *testing.T) context.Context {
 }
 
 // TestStartRelayInjector_FetchFailedTerminal: a permanently erroring
-// /provider ends at the deadline-exhausted terminal — state 2 (degraded),
+// GET /api/provider ends at the deadline-exhausted terminal — state 2 (degraded),
 // exactly ONE fetch_failed tick, and NO no_free_models tick (the double-Inc
 // bug #906 F3 pinned).
 func TestStartRelayInjector_FetchFailedTerminal(t *testing.T) {
@@ -680,11 +673,7 @@ func TestStartRelayInjector_CatalogEmptyTerminal(t *testing.T) {
 // completes the injection — state 1 (ok).
 func TestStartRelayInjector_SuccessTerminal(t *testing.T) {
 	resetRelayState(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"connected":["opencode"],"all":[{"id":"opencode","models":{"free-model":{"id":"free-model","name":"Free Model","cost":{"input":0,"output":0},"limit":{"context":100000,"output":10000}}}}]}`))
-	}))
-	defer srv.Close()
+	srv := relayCatalogServer(t, []string{"opencode"}, relayFreeCatalog())
 	dir := t.TempDir()
 
 	startRelayInjector(context.Background(), relayInjectorConfig{
@@ -742,15 +731,15 @@ func TestUpdateAuthJSONForRelay_CrossUIDMode(t *testing.T) {
 
 // TestFetchFreeModels_WireDriftCorruption (leg-10, epic-71 / leg10-pins,
 // #1312 — r2 sweep): the four canonical corruption shapes riding a 200
-// on GET /provider must fail AT THE PARSE — a lenient decode would
+// on GET /api/provider must fail AT THE PARSE — a lenient decode would
 // hand the relay injector a phantom (empty) free-model catalog.
 func TestFetchFreeModels_WireDriftCorruption(t *testing.T) {
 	for _, mode := range []struct {
 		name string
 		body string
 	}{
-		{"invalid_json", `{"connected":["opencode"],"al`},
-		{"trailing_garbage", `{"connected":["opencode"],"all":[{"id":"opencode","models":{}}]}garbage`},
+		{"invalid_json", `{"data":[{"id":"opencode"`},
+		{"trailing_garbage", `{"data":[{"id":"opencode"}]}garbage`},
 		{"empty_body", ``},
 		{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
 	} {
