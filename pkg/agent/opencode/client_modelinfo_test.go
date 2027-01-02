@@ -73,6 +73,14 @@ func TestModelInfo_ImageSignalVariants(t *testing.T) {
 			wantInput:    false,
 		},
 		{
+			// A capability block WITHOUT an input list: UNKNOWN, never
+			// text-only (#1307) — the pre-fix predicate read it as known.
+			name:         "capabilities without input unknown",
+			capabilities: `{"tools":true,"output":["text"]}`,
+			wantKnown:    false,
+			wantInput:    false,
+		},
+		{
 			// No capabilities at all: UNKNOWN, never text-only (#1307).
 			name:      "no capabilities unknown",
 			wantKnown: false,
