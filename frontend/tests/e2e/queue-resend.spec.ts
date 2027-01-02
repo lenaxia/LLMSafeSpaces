@@ -299,7 +299,7 @@ test.describe("queue re-send (#1320: contended-delivery 503s + dedupe identity)"
   // r5 missing-case 2: the Abort → clearAll path had no browser-level
   // coverage at all. Contended entries survive the sweep with a hint;
   // confirmed deletes clear.
-  test("clearAll (Abort) under 503: contended pill survives hinted, confirmed delete clears", async ({ page }) => {
+  test("clearAll (Stop and discard) under 503: contended pill survives hinted, confirmed delete clears", async ({ page }) => {
     // This arm owns /events through ONE gated route: the connection is
     // held QUIETLY during setup (no churn, no state — the r8 root cause
     // stays closed), then the SAME connection answers with the busy
@@ -378,8 +378,10 @@ test.describe("queue re-send (#1320: contended-delivery 503s + dedupe identity)"
         await route.fulfill({ status: 404, body: "" });
       }
     });
+    // tsk-basic-abbey-rambles: plain Stop keeps the queue; clearAll runs
+    // only on the explicit "Stop and discard queued messages" choice.
     await clickUntilNetworked(
-      () => page.getByRole("button", { name: "Stop generating" }).first(),
+      () => page.getByRole("button", { name: "Stop and discard queued messages" }).first(),
       () => queue.calls.delete,
     );
     await expect(page.getByText(/delivery in progress/i).first()).toBeVisible({ timeout: 20_000 });

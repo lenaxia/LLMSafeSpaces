@@ -1,4 +1,11 @@
 {
   "defaultModel": "acme-large",
-  "defaultProvider": "acme"
+  "defaultProvider": "acme",
+  "defaultTools": [
+    "+web_search",
+    "+fetch_content"
+  ],
+  "packages": [
+    "npm:pi-web-access@0.49.0"
+  ]
 }

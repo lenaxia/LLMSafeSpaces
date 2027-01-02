@@ -18,6 +18,9 @@ vi.mock("../../api/workspaces", () => ({
   workspacesApi: {
     listModels: vi.fn(),
     setModel: vi.fn(),
+    // #2446: the readiness hook reads the workspace status cache — the
+    // selector renders the API's phase where the selection happens.
+    getStatus: vi.fn().mockResolvedValue({ phase: "Active" }),
   },
 }));
 

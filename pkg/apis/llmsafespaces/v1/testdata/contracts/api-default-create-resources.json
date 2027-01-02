@@ -1,0 +1,6 @@
+{
+  "cpu": "500m",
+  "memory": "2Gi",
+  "cpuLimit": "4.0",
+  "memoryLimit": "16Gi"
+}

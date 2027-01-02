@@ -30,14 +30,23 @@ import (
 )
 
 const (
-	ticketTTL          = 30 * time.Second
-	ticketPrefix       = "tkt_"
-	ticketKeyPrefix    = "terminal:ticket:"
-	defaultIdleTimeout = 30 * time.Minute
-	defaultMaxPerWS    = 5
-	defaultMaxGlobal   = 500
-	terminalShell      = "/bin/sh"
+	ticketTTL        = 30 * time.Second
+	ticketPrefix     = "tkt_"
+	ticketKeyPrefix  = "terminal:ticket:"
+	defaultMaxPerWS  = 5
+	defaultMaxGlobal = 500
+	terminalShell    = "/bin/sh"
+	// defaultTerminalActivityInterval rate-limits activity records per
+	// terminal connection (settings audit S3 / F4). Well under the
+	// tracker's 60s flush and the 5-minute idle-timeout floor.
+	defaultTerminalActivityInterval = 30 * time.Second
 )
+
+// ActivityRecorder records human activity on a workspace (the idle-suspend
+// clock). *ProxyHandler satisfies it via its ActivityTracker.
+type ActivityRecorder interface {
+	RecordActivity(workspaceID string)
+}
 
 // parameterScheme is used to encode PodExecOptions for the exec request.
 var parameterScheme = func() *runtime.Scheme {
@@ -52,7 +61,33 @@ var parameterScheme = func() *runtime.Scheme {
 // US-14.2); the WS-lifecycle pins (terminal_ws_test.go) substitute a
 // scripted remotecommand.Executor so the documented upgrade → ticket →
 // bridge → exit contract is executable tier-1 without a SPDY server.
-var newExecExecutor = remotecommand.NewSPDYExecutor
+var (
+	// newExecExecutor is bridgeExec's exec-transport seam — the one
+	// package-level swap the tests use. The reads (bridgeExec's exec
+	// setup on the WS handler's goroutine) and the writes (the tests'
+	// swap/restore, including the CLEANUP's restore racing a still-
+	// draining WS goroutine — the race detector's catch) are guarded
+	// by the RWMutex: the seam's discipline is the synchronized
+	// accessor pair below, never a bare var.
+	newExecExecutorMu sync.RWMutex
+	newExecExecutor   = remotecommand.NewSPDYExecutor
+)
+
+// setNewExecExecutor swaps the exec-transport seam under the lock (the
+// tests' swap/restore path).
+func setNewExecExecutor(f func(*rest.Config, string, *url.URL) (remotecommand.Executor, error)) {
+	newExecExecutorMu.Lock()
+	defer newExecExecutorMu.Unlock()
+	newExecExecutor = f
+}
+
+// currentNewExecExecutor reads the exec-transport seam under the lock
+// (bridgeExec's exec setup path).
+func currentNewExecExecutor() func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	newExecExecutorMu.RLock()
+	defer newExecExecutorMu.RUnlock()
+	return newExecExecutor
+}
 
 // TicketResponse is returned by POST /terminal/ticket.
 type TicketResponse struct {
@@ -113,6 +148,17 @@ type TerminalHandler struct {
 	clientset  kubernetes.Interface
 
 	upgrader websocket.Upgrader
+
+	// activity records terminal input as workspace activity (nil = off);
+	// activityInterval is the per-connection rate limit.
+	activity         ActivityRecorder
+	activityInterval time.Duration
+}
+
+// SetActivityRecorder makes terminal input count as workspace activity, so
+// a user working only in the terminal is not idle-suspended.
+func (h *TerminalHandler) SetActivityRecorder(r ActivityRecorder) {
+	h.activity = r
 }
 
 // NewTerminalHandler creates a new terminal handler.
@@ -146,6 +192,7 @@ func NewTerminalHandler(
 		wsConns:              make(map[string]int),
 		maxPerWorkspaceConns: defaultMaxPerWS,
 		maxGlobalConns:       defaultMaxGlobal,
+		activityInterval:     defaultTerminalActivityInterval,
 		upgrader: websocket.Upgrader{
 			CheckOrigin:      newCheckOriginChecker(allowedOrigins),
 			HandshakeTimeout: 10 * time.Second,
@@ -388,7 +435,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 			TTY:     true,
 		}, runtime.NewParameterCodec(parameterScheme))
 
-	exec, err := newExecExecutor(h.restConfig, http.MethodPost, execReq.URL())
+	exec, err := currentNewExecExecutor()(h.restConfig, http.MethodPost, execReq.URL())
 	if err != nil {
 		msg := TerminalMessage{Type: "error", Message: "exec setup failed"}
 		data, _ := json.Marshal(msg)
@@ -410,6 +457,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 	go func() {
 		defer close(done)
 		defer func() { _ = stdinW.Close() }()
+		var lastActivity time.Time
 		for {
 			_, raw, err := conn.ReadMessage()
 			if err != nil {
@@ -421,6 +469,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 			}
 			switch msg.Type {
 			case "input":
+				lastActivity = h.recordInputActivity(workspaceID, lastActivity)
 				_, _ = stdinW.Write([]byte(msg.Data))
 			case "resize":
 				select {
@@ -451,6 +500,21 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 	exitMsg := TerminalMessage{Type: "exit", Code: exitCode}
 	data, _ := json.Marshal(exitMsg)
 	_ = conn.WriteMessage(websocket.TextMessage, data)
+}
+
+// recordInputActivity records a terminal input frame as workspace activity
+// at most once per activityInterval for one connection, returning the time
+// of the latest record.
+func (h *TerminalHandler) recordInputActivity(workspaceID string, last time.Time) time.Time {
+	if h.activity == nil {
+		return last
+	}
+	now := time.Now()
+	if !last.IsZero() && now.Sub(last) < h.activityInterval {
+		return last
+	}
+	h.activity.RecordActivity(workspaceID)
+	return now
 }
 
 // acquireConnection attempts to acquire a terminal connection slot.

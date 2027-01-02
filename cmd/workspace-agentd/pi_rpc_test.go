@@ -255,6 +255,39 @@ func TestPiChildCmdArgv(t *testing.T) {
 	require.True(t, found, "PI_CODING_AGENT_DIR must be set")
 }
 
+// TestPiChildCmdArgv_NoToolRestrictions pins shell-allowed-by-default
+// on the pi leg's spawn: pi has no permission system, so a tool-selection
+// flag is the only argv that could disable its bash tool. Flag names and
+// short forms are pi v1.10.0's (packages/coding-agent/src/cli/args.ts).
+func TestPiChildCmdArgv_NoToolRestrictions(t *testing.T) {
+	fixture := t.TempDir()
+	for _, tc := range []struct {
+		name      string
+		ephemeral bool
+		offline   bool
+	}{
+		{"persisted", false, false},
+		{"ephemeral offline", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := piFakeBaseConfig(t, fixture)
+			cfg.SessionID = "sess-shell"
+			cfg.Ephemeral = tc.ephemeral
+			cfg.Offline = tc.offline
+			args := piChildCmd(cfg).Args[1:]
+			for _, flag := range []string{
+				"--tools", "-t",
+				"--exclude-tools", "-xt",
+				"--no-tools", "-nt",
+				"--no-builtin-tools", "-nbt",
+			} {
+				require.NotContains(t, args, flag,
+					"the pi spawn must not restrict tools: %s would disable or limit bash", flag)
+			}
+		})
+	}
+}
+
 func TestPiScanSessionDirUnderscoreIdsAndNewestWins(t *testing.T) {
 	dir := t.TempDir()
 	// Timestamps never contain '_'; session ids may.

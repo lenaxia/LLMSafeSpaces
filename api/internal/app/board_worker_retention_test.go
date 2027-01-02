@@ -217,6 +217,28 @@ func TestBoardWorkerRetention_ArchivedWorkerIsShielded(t *testing.T) {
 	}
 }
 
+// Design 0082 §12 Q8 condition 2: a session a live claim row references
+// is never deleted, whatever its age (the 2026-12-30 chain: a reviewer
+// idling on CI past the grace lost its session, then its claim to the
+// phantom reap). It still counts toward the cap; the next-oldest goes.
+func TestBoardWorkerRetention_ClaimReferencedWorkerIsShielded(t *testing.T) {
+	rows := []retentionRow{
+		{SessionID: "w-claimed", OriginWorker: true, LastActivity: ago(96 * time.Hour), UpdatedAt: ago(95 * time.Hour), ClaimReferenced: true},
+		row("w-live", true, false, 48*time.Hour, 47*time.Hour),
+		row("w-mid", true, false, 24*time.Hour, 23*time.Hour),
+		row("w-just-created", true, false, 1*time.Minute, 30*time.Second),
+	}
+	lister := &stubRetentionLister{rows: rows, verify: verifiedAll(rows)}
+	var deleted []string
+	r := newTestRetainer(lister, &deleted, nil)
+
+	r.prune(context.Background(), "ws-1", "10.42.0.7", "w-just-created")
+
+	if len(deleted) != 1 || deleted[0] != "w-live" {
+		t.Fatalf("expected the oldest UNCLAIMED worker deleted and the claimed one kept, got %v", deleted)
+	}
+}
+
 // At or under the cap: no deletes at all (the common case).
 func TestBoardWorkerRetention_AtOrUnderCapIsNoop(t *testing.T) {
 	rows := []retentionRow{

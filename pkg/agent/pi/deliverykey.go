@@ -66,6 +66,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // DeliveryRecord is one admission's durable metadata: the ledger's
@@ -143,10 +145,10 @@ func (l *DeliveryLedger) Record(sessionID, deliveryKey, text string, at time.Tim
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(p)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // G304: the platform dir is the ledger's own; the session id is charset-validated
+	f, err := sharedmode.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND) // the platform dir is the ledger's own; the session id is charset-validated
 	if err != nil {
 		return err
 	}

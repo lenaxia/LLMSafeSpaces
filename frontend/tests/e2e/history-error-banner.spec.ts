@@ -61,6 +61,14 @@ async function setupAPIMocks(page: Page, historyFailure: HistoryFailure) {
   await page.route(`${API}/workspaces/${WORKSPACE_ID}/sessions/*/seen`, (r: Route) => r.fulfill({ status: 204 }));
   await page.route(`${API}/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}`, (r: Route) =>
     r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: SESSION_ID, title: "History Error Test", status: "idle" }) }));
+  // The workspace-status contract (#2446's readiness panel): the
+  // workspace IS ready in this scenario — the error banner under test
+  // comes from the HISTORY 503, not from workspace readiness. Without
+  // this mock the status query 404s and the readiness panel replaces
+  // the history area (the banner never renders — the CI failure class
+  // on the 0.44.57 post-merge tree).
+  await page.route(`${API}/workspaces/${WORKSPACE_ID}/status`, (r: Route) =>
+    r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ phase: "Active", credentialState: { available: true }, agentHealth: { status: "healthy", agentVersion: "1.0.0" }, sessions: [] }) }));
 
   // The leg under test: GET history fails with the API-authored body.
   await page.route(`${API}/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}/message*`, (r: Route) =>
@@ -87,19 +95,24 @@ test.describe("History error banner from API-authored bodies (#1303)", () => {
     await expect(page.getByText(/^undefined$/)).toHaveCount(0);
   });
 
-  test("503 not-ready body: banner shows the red error state from API fields only", async ({ page }) => {
+  test("503 not-ready body: banner shows the yellow readiness state from API fields only (#2446 form)", async ({ page }) => {
     await setupAPIMocks(page, {
       status: 503,
       body: { error: "workspace not ready", phase: "Suspended", retryAfter: 10 },
     });
     await page.goto(`/chat/${WORKSPACE_ID}/${SESSION_ID}`);
 
-    // Real 503 shape (proxy_adapter_crosscutting.go) carries no
-    // recovery reason — the red state renders, message from body.error.
-    await expect(page.getByText("Chat history unavailable")).toBeVisible({ timeout: 15000 });
+    // #2446's not-ready redesign: a phase-carrying 503 renders the
+    // YELLOW readiness banner (the phase + the retry hint — the
+    // apply-on-ready arm refetches on that cadence), never the red
+    // "Chat history unavailable" state. All fields still come from the
+    // API-authored body — the #1303 contract holds in the new form.
+    await expect(page.getByText("Workspace is suspended — not ready yet")).toBeVisible({ timeout: 15000 });
     await page.getByText("Details").click();
     await expect(page.getByText("HTTP 503")).toBeVisible();
     await expect(page.getByText("workspace not ready")).toBeVisible();
+    await expect(page.getByText("Phase: Suspended")).toBeVisible();
+    await expect(page.getByText("Retry-After: 10s")).toBeVisible();
     await expect(page.getByText(/^Ref:/)).toHaveCount(0);
   });
 });

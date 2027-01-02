@@ -91,13 +91,13 @@ func TestEnvtestSetupWiring_DirectReaderServesRuntimeResolution(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, SetupControllers(mgr,
-		"", "", "", "", "", "",
+		"", "", "", "", "", "", "", "",
 		"", "", "", // design-0072 bus: the dormant default (this test pins the pre-0072 posture)
 		workspace.UploadStagingConfig{},
 		AgentdDelivery{Image: wiringAgentdImage, BinarySHA256AMD64: wiringAgentdSHAAMD, BinarySHA256ARM64: wiringAgentdSHAARM},
 		OpencodeDelivery{Image: wiringOpencodeImage, BinarySHA256AMD64: wiringOpencodeAMD, BinarySHA256ARM64: wiringOpencodeARM},
 		PiDelivery{Image: wiringPiImage, BinarySHA256AMD64: wiringPiAMD, BinarySHA256ARM64: wiringPiARM},
-		false, 1, nil, 0),
+		false, 1, nil, 0, false, workspace.LegacyLimitsBackfillConfig{}, 0, workspace.SandboxNetworkConfig{}),
 		"SetupControllers must register the Workspace controller with a wired direct reader (#1587)")
 
 	ctx, cancel := context.WithCancel(context.Background())

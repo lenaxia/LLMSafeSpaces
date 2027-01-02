@@ -257,7 +257,7 @@ func TestPin_2130_SilentWorkerWedgesWithinOneMeasureWindow(t *testing.T) {
 	seedLivenessSession(t, pool, ws, assignee, "", 2, false)
 
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {
@@ -368,7 +368,7 @@ func TestPin_2130_AnsweringWorkerRenewsOnResponseChannel(t *testing.T) {
 	seedLivenessSession(t, pool, ws, assignee, "", 2, false)
 
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {

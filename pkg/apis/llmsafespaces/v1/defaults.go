@@ -39,7 +39,7 @@ func SetDefaults_WorkspaceSpec(spec *WorkspaceSpec) {
 		spec.Harness = HarnessOpencode
 	}
 	if spec.Architecture == "" {
-		spec.Architecture = "amd64"
+		spec.Architecture = "arm64"
 	}
 	if spec.SecurityLevel == "" {
 		spec.SecurityLevel = "standard"

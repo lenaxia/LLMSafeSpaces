@@ -117,9 +117,8 @@ func TestAdmissionProbe_FreshSampleAlwaysWins(t *testing.T) {
 	s := bareProbeService(t, func(ctx context.Context, ws string) (int64, int64, bool) {
 		return 95, 100, true
 	})
-	s.pressure = map[string]PressureSample{}            // the bare Service has no store-initialized map
-	s.cfg.PressureSampleTTL = 2 * time.Minute           // the production default (a zero TTL makes every sample stale)
-	s.pressure["ws-1"] = PressureSample{At: time.Now()} // the zero sample reads healthy (no Pressure/SpawnDefer)
+	s.cfg.PressureSampleTTL = 2 * time.Minute                          // the production default (a zero TTL makes every sample stale)
+	s.setPressureSampleForTest("ws-1", PressureSample{At: time.Now()}) // the zero sample reads healthy (no Pressure/SpawnDefer)
 	deferred, _ := s.admissionDeferred(context.Background(), "ws-1")
 	require.False(t, deferred, "a fresh healthy sample wins over the CRD backstop")
 }
@@ -130,8 +129,7 @@ func TestAdmissionProbe_StaleSampleFallsThroughToProbe(t *testing.T) {
 	s := bareProbeService(t, func(ctx context.Context, ws string) (int64, int64, bool) {
 		return 95, 100, true
 	})
-	s.pressure = map[string]PressureSample{}
-	s.pressure["ws-1"] = PressureSample{At: time.Now().Add(-10 * time.Minute)}
+	s.setPressureSampleForTest("ws-1", PressureSample{At: time.Now().Add(-10 * time.Minute)})
 	s.cfg.PressureSampleTTL = 2 * time.Minute
 	deferred, reason := s.admissionDeferred(context.Background(), "ws-1")
 	require.True(t, deferred)

@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,16 +85,25 @@ func (m *abort1722Mock) handler() http.HandlerFunc {
 // armed, drops the abort clear-burst frames on /event — the exact class
 // of frames a recycle-gap reconnect loses in production.
 type dropClearBurstProxy struct {
-	target  string
-	mu      sync.Mutex
-	armed   bool
-	dropped int
+	target    string
+	mu        sync.Mutex
+	armed     bool
+	dropped   int
+	forwarded int
 }
 
 func (p *dropClearBurstProxy) arm() {
 	p.mu.Lock()
 	p.armed = true
 	p.mu.Unlock()
+}
+
+// forwardedCount is how many /event frames the proxy has written to
+// agentd so far (the ingest barrier's target).
+func (p *dropClearBurstProxy) forwardedCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.forwarded
 }
 
 func (p *dropClearBurstProxy) dropCount() int {
@@ -202,6 +212,9 @@ func (p *dropClearBurstProxy) serveEvent(w http.ResponseWriter, r *http.Request)
 					if flusher != nil {
 						flusher.Flush()
 					}
+					p.mu.Lock()
+					p.forwarded++
+					p.mu.Unlock()
 				}
 				frame.Reset()
 			}
@@ -288,7 +301,14 @@ func TestIntegration1722_AbortedLongToolSettlesBusy(t *testing.T) {
 	authority := newStateAuthority(client, password, "")
 	require.NotNil(t, authority)
 	t.Cleanup(func() { _ = authority.Close() })
-	tracker.onRawEvent = authority.Ingest
+	// ingested counts frames the authority has FOLDED (Ingest returned)
+	// — the ingest barrier below compares it to the proxy's forwarded
+	// count.
+	var ingested atomic.Int64
+	tracker.onRawEvent = func(b []byte) {
+		authority.Ingest(b)
+		ingested.Add(1)
+	}
 	busyTruth := busyTruthFrom(authority)
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -311,7 +331,7 @@ func TestIntegration1722_AbortedLongToolSettlesBusy(t *testing.T) {
 	frames, stop, err := authority.Stream(bgCtx)
 	require.NoError(t, err)
 	defer stop()
-	settled := make(chan *abiv1.Event, 4)
+	settled := make(chan *abiv1.Event, 64)
 	go func() {
 		for f := range frames {
 			if seq := f.GetEvent(); seq != nil {
@@ -343,16 +363,11 @@ func TestIntegration1722_AbortedLongToolSettlesBusy(t *testing.T) {
 		return st != nil && st.Busy
 	}, 30*time.Second, 50*time.Millisecond, "authority never derived busy")
 
-	// Drain the turn's own publications (session.status busy markers)
-	// so the settle channel carries ONLY post-reconcile frames.
-	for {
-		select {
-		case <-settled:
-			continue
-		default:
-		}
-		break
-	}
+	// No drain here: the turn's own BUSY publications can still be in
+	// flight through the stream fanout (a drain at this instant raced
+	// them — the CI flake "the published settle must carry the evidence
+	// status": expected IDLE, got BUSY). PIN 1 below skips BUSY frames
+	// and waits for the IDLE settle instead.
 
 	// Arm the burst drop, then abort — the clear events leave opencode
 	// but never reach agentd.
@@ -372,6 +387,21 @@ func TestIntegration1722_AbortedLongToolSettlesBusy(t *testing.T) {
 	require.Eventually(t, func() bool { return proxy.dropCount() >= 2 },
 		10*time.Second, 100*time.Millisecond, "the proxy must have dropped the clear burst (got %d)", proxy.dropCount())
 
+	// INGEST BARRIER: every frame the proxy forwarded must be FOLDED
+	// before the pass stamps its evidence seq. The post-abort frames the
+	// proxy passes through (message.updated → MESSAGE_START) re-mark busy
+	// with a fresh seq; folded DURING the pass (a lagging tracker on a
+	// loaded runner) they postdate seqAtEvidence, the busy-clear gate
+	// correctly refuses (a busy mark newer than the evidence), the
+	// single pass clears nothing and no later pass runs in this test —
+	// the CI flake "BusyCleared:0 / the projection-side heal". The gate
+	// is the product's correct behavior (production's watchdog cadence
+	// converges on the next pass); the race was the test's.
+	fwd := proxy.forwardedCount()
+	require.Eventually(t, func() bool { return ingested.Load() >= int64(fwd) },
+		10*time.Second, 10*time.Millisecond,
+		"the authority must fold every forwarded frame before the pass (forwarded %d)", fwd)
+
 	// THE SETTLE SIGNAL: store evidence (session list idle-biased +
 	// live registry clear — both proven post-abort on the wire) says the
 	// turn ended. Run the production watchdog's pass.
@@ -384,13 +414,24 @@ func TestIntegration1722_AbortedLongToolSettlesBusy(t *testing.T) {
 		return st == nil || !st.Busy
 	}, 5*time.Second, 50*time.Millisecond, "derived busy must converge after the evidence settle")
 
-	// PIN 1 — the publication: the bridge's input frame arrived.
-	select {
-	case evt := <-settled:
-		assert.Equal(t, abiv1.SessionStatus_SESSION_STATUS_IDLE, evt.GetStatus(),
-			"the published settle must carry the evidence status")
-	case <-time.After(5 * time.Second):
-		t.Fatal("#1722: the evidence settle was never PUBLISHED — the user stream cannot carry idle (stuck-busy badge)")
+	// PIN 1 — the publication: the bridge's input frame arrived. The
+	// turn's own BUSY publications may precede it on the channel (see
+	// the no-drain note above); skip them. Any other status, or no IDLE
+	// within the bound, fails (RED pre-fix: the settle never publishes).
+	settleDeadline := time.After(5 * time.Second)
+waitSettle:
+	for {
+		select {
+		case evt := <-settled:
+			if evt.GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY {
+				continue
+			}
+			assert.Equal(t, abiv1.SessionStatus_SESSION_STATUS_IDLE, evt.GetStatus(),
+				"the published settle must carry the evidence status")
+			break waitSettle
+		case <-settleDeadline:
+			t.Fatal("#1722: the evidence settle was never PUBLISHED — the user stream cannot carry idle (stuck-busy badge)")
+		}
 	}
 
 	// PIN 2 — the tracker settle: the composition (the statusz/sessions

@@ -174,6 +174,16 @@ func LeaseReclaimedTopic(taskID string) string {
 	return "lease." + taskID + ".reclaimed"
 }
 
+// LeaseDeferredTopic is lease.{task_id}.deferred (#2420 class 2, the
+// #2043/#2128 renewal plane's S4 vocabulary) — payload: task,
+// task_short_id, assignee, reason (renewal_write_exhausted |
+// consult_degraded — WHY the decision was held), source (the rung
+// that DECIDED the renewal — the decision was sound, the plane was
+// not). Design 0072 S4 + design 0080 §1.2.
+func LeaseDeferredTopic(taskID string) string {
+	return "lease." + taskID + ".deferred"
+}
+
 // ---- Lease payload builders (design 0072 S4) ----
 //
 // The payload contract for the lease family, as constructors — the
@@ -182,10 +192,28 @@ func LeaseReclaimedTopic(taskID string) string {
 // BODY cannot cross the api/agentd split — pkg/board drags pgx — but
 // the payload maps can; this is the byte-parity test's backstop).
 
-// LeaseNudgePayload builds the nudged event's payload.
-func LeaseNudgePayload(task, taskShortID, nudgeID, assignee string) map[string]string {
+// QuietWakeReason is the quiet-threshold wake's arm attribution as it
+// crosses the nudged payload's "reason" key — the literal of
+// board.NudgeReasonQuietWake (pkg/eventbus cannot import pkg/board:
+// pgx). The API's nudger passes board.NudgePayload.Reason through
+// LeaseNudgePayload; the agentd consumer keys its directive prose on
+// this value (quiet_wake → the CONTINUE prose, everything else → the
+// heartbeat RESPOND-first default). The test suites on BOTH sides pin
+// the two literals equal, so a pkg/board drift cannot silently
+// re-route the quiet wake onto the heartbeat arm.
+const QuietWakeReason = "quiet_wake"
+
+// LeaseNudgePayload builds the nudged event's payload. reason carries
+// the ladder arm that armed the nudge (board.NudgePayload.Reason — ""
+// = the ordinary quietness rung, "quiet_wake" = the quiet-threshold
+// wake): the pod-side consumer keys its directive prose on it, so the
+// arm attribution must survive the api→agentd hop (the v1 direct-send
+// fallback carries the reason in its composed body; the bus leg would
+// otherwise render the heartbeat prose for EVERY arm — the
+// quiet-wake-says-heartbeat drift the payload parity exists to prevent).
+func LeaseNudgePayload(task, taskShortID, nudgeID, assignee, reason string) map[string]string {
 	return map[string]string{
-		"task": task, "task_short_id": taskShortID, "nudge_id": nudgeID, "assignee": assignee,
+		"task": task, "task_short_id": taskShortID, "nudge_id": nudgeID, "assignee": assignee, "reason": reason,
 	}
 }
 
@@ -213,6 +241,17 @@ func LeaseReclaimPayload(task, taskShortID, assignee, reason string, failureCoun
 	return map[string]string{
 		"task": task, "task_short_id": taskShortID, "assignee": assignee,
 		"reason": reason, "failure_count": strconv.FormatInt(int64(failureCount), 10),
+	}
+}
+
+// LeaseDeferredPayload builds the deferred event's payload (#2420
+// class 2): reason names WHY the decision was held (the transport
+// plane's failure, never a verdict), source names the rung that
+// decided it.
+func LeaseDeferredPayload(task, taskShortID, assignee, reason, source string) map[string]string {
+	return map[string]string{
+		"task": task, "task_short_id": taskShortID, "assignee": assignee,
+		"reason": reason, "source": source,
 	}
 }
 

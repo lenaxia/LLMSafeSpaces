@@ -95,6 +95,26 @@ type AssigneeObservation struct {
 	// harness — distinct from Exists=false, which is positive
 	// dead-evidence).
 	Observed bool
+	// Degraded is the consult FAILURE typing (#2420 class 2, the
+	// #2043/#2128 transport plane): the source could not answer because
+	// of a transport/availability fault (relay stall, store stall, hub
+	// backlog) — NOT an honest unknown-session absence. The two are
+	// DIFFERENT facts and the ladder must never conflate them: unknown
+	// (Observed=false, Degraded=false) is evidence-absence and takes
+	// the quiet arms (#2047 fail-toward-silence, unchanged); degraded
+	// is an ERROR, and routing it to the quiet arms reads the fault as
+	// silence — a healthy mid-turn worker gets nudged, a
+	// sentinel-carrying one can wedge on an unmeasurable consult. A
+	// degraded answer routes the victim to the R4 defer posture
+	// (renewSource=consult_degraded: lease held in place, no nudge, no
+	// wedge, no attempt burn — re-decided next sweep with evidence
+	// re-consulted), bounded by the #2043 progress-lapse arm and the
+	// #2128 fresh-due-mark arm (a worker-anchored truth outranks the
+	// fault — a lapsed row still takes its quiet arms, a fresh park
+	// still gets its nudge this sweep). The zero value is INERT:
+	// sources that never report degraded (NilLiveness, pre-#2420
+	// adapters, fakes) take today's semantics unchanged.
+	Degraded bool
 	// MovedSinceLastSweep: renewal evidence (delta since the source's
 	// previous answer for this session). After the #2040 movement
 	// allowlist this is WORKER-ACTIVITY delta only (message/part
@@ -208,6 +228,17 @@ type NudgePayload struct {
 // attribution distinguishes "you were quiet" from "you have not
 // evidenced progress in N minutes" in every surface the payload feeds.
 const NudgeReasonHeartbeatLapse = "heartbeat_lapse"
+
+// NudgeReasonQuietWake is the quiet-threshold wake's arm attribution
+// (the 2026-12-16 incident's turn-idle wake arm): the sentinel was
+// armed because the
+// claim holder's WORKER activity has been quiet past QuietWakeThreshold
+// — a turn-idle worker between turns, INDEPENDENT of the lease TTL.
+// The harness-side sentinel and any bus projection distinguish "your
+// turn ended and the claim is idle — CONTINUE" (this reason, the
+// between-turns wake) from the heartbeat-lapse arm's "you have not
+// evidenced progress" shape.
+const NudgeReasonQuietWake = "quiet_wake"
 
 // NudgeSender delivers one sentinel nudge. An error means delivery
 // could not be attempted (bounce/transport) — the engine then treats

@@ -201,6 +201,11 @@ unbluffed by any of it.
   ignores its nudge dies like any other quiet claim; the trigger's resume signal is a
   courtesy that races the ladder, never a lease extension (it carries no renewal authority —
   the #2042 weak-channel rule).
+  **Amended 2026-12-27** (`pkg/board/event_wait_hold.go`; LLD §3 amendment): an ACTIVE
+  event-wait's lapsed lease is now HELD (renewed in place, audited `event_wait_hold`) — no
+  nudge, no wedge, no stuck_turn — until `EventWaitMax` (default 24h), past which the wait
+  escalates the owner question ("wait expired", claim held). The full-citizen posture
+  escalated a worker waiting on a saturated CI queue `stuck_turn` twice.
 - **No new renewal authority anywhere in this epic**: waits, reasons, and resume signals
   are row facts and messages. Renewal stays movement/heartbeat/busy per
   seamless-lease-design.md, untouched.

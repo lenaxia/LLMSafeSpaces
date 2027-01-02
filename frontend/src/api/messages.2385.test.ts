@@ -158,7 +158,7 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
     const cleanEmpty = transformHistory([{ id: "a2", type: "assistant", parts: [] }]);
     expect(cleanEmpty).toHaveLength(1);
     expect(cleanEmpty[0]!.error).toEqual({
-      code: "provider_error",
+      code: "empty_completion", // design 0081 §3B
       message: "generation produced no content (empty assistant turn)",
     });
   });
@@ -301,7 +301,7 @@ const ERROR_CLASS_MATRIX: Array<{
   {
     name: "empty error object = the drift shape — the zero-part rule marks it, never a clean completion",
     error: {},
-    expectEnvelope: { code: "provider_error", message: ZERO_PART_REASON },
+    expectEnvelope: { code: "empty_completion", message: ZERO_PART_REASON },
   },
 ];
 

@@ -111,8 +111,11 @@ type boardPhraseLookup func(ctx context.Context, workspaceID, phrase string) (ra
 func boardPhraseLookupFor(pool *pgxpool.Pool) boardPhraseLookup {
 	return func(ctx context.Context, workspaceID, phrase string) (string, error) {
 		var raw string
+		// deleted_at IS NULL: a tombstoned session (#1882, migration
+		// 000045) holds no live phrase — it is a registry miss (the
+		// provably-dead verdict one hop before the POST's 404).
 		err := pool.QueryRow(ctx,
-			`SELECT session_id FROM session_index WHERE workspace_id=$1 AND lower(short_id)=$2`,
+			`SELECT session_id FROM session_index WHERE workspace_id=$1 AND lower(short_id)=$2 AND deleted_at IS NULL`,
 			workspaceID, shortid.Normalize(phrase)).Scan(&raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
@@ -171,9 +174,20 @@ func (s *boardResolvingSender) ResolveSessionRef(ctx context.Context, workspaceI
 		return "", fmt.Errorf("board: session phrase lookup for %s: %w", phrase, err)
 	}
 	if raw == "" {
-		return "", fmt.Errorf("board: session phrase %s resolves to no live session in workspace %s", phrase, workspaceID)
+		return "", &boardSessionRefMissError{phrase: phrase, workspaceID: workspaceID}
 	}
 	return raw, nil
+}
+
+// boardSessionRefMissError is ResolveSessionRef's registry miss: the
+// phrase maps to no live (non-tombstoned) session. Typed so the wake
+// can tell a provable miss from a registry outage (a lookup error).
+type boardSessionRefMissError struct {
+	phrase, workspaceID string
+}
+
+func (e *boardSessionRefMissError) Error() string {
+	return fmt.Sprintf("board: session phrase %s resolves to no live session in workspace %s", e.phrase, e.workspaceID)
 }
 
 // Delivery knobs (package vars so the wiring tests can bound them):

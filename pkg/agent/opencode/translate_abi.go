@@ -168,6 +168,19 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 	d := &Dialect{}
 	d2 := &DialectV2{}
 
+	// The TITLE-BEARING session-record family (#2495 — the title sync's
+	// owning seam): the V1 STORE surface version-suffixes the created/
+	// updated pair ("session.updated.1" — the wire seam's documented
+	// tolerance), so the literal cases below would drop the suffixed
+	// frames' titles. Dispatch the suffixed forms ahead of the switch
+	// into the SAME arm body the unsuffixed names take (the live planes
+	// are unsuffixed on both generations; the suffix lives on the store
+	// replay).
+	if env.Type != "session.created" && env.Type != "session.updated" && env.Type != "session.renamed" &&
+		(wire.IsSessionCreated(env.Type) || wire.IsSessionUpdated(env.Type)) {
+		return translateSessionRecordEvent(env.Type, env.Properties, evt)
+	}
+
 	switch env.Type {
 	case "session.status":
 		sid, status, err := d.ParseSessionStatus(env.Properties)
@@ -191,28 +204,8 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		evt.Status = abiv1.SessionStatus_SESSION_STATUS_IDLE
 		return evt, true, nil
 
-	case "session.created", "session.updated":
-		var p struct {
-			SessionID string          `json:"sessionID"`
-			Info      json.RawMessage `json:"info"`
-			Title     string          `json:"title"`
-		}
-		if err := json.Unmarshal(env.Properties, &p); err != nil {
-			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
-		}
-		sess, err := translateSessionABI(p.Info)
-		if err != nil {
-			return nil, true, fmt.Errorf("%s info: %w", env.Type, err)
-		}
-		if sess == nil && p.SessionID != "" {
-			// The 2.x session.created payload is the record itself (no
-			// info wrapper): {sessionID, title, …}.
-			sess = &abiv1.Session{Id: p.SessionID, Title: p.Title}
-		}
-		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
-		evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
-		evt.Session = sess
-		return evt, sess != nil, nil
+	case "session.created", "session.updated", "session.renamed":
+		return translateSessionRecordEvent(env.Type, env.Properties, evt)
 
 	case "session.error":
 		var p struct {
@@ -549,23 +542,60 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		}
 		return evt, true, nil
 
-	case "session.text.delta":
+	case "session.text.started", "session.text.delta", "session.text.ended":
+		// The 2.x flat text stream — captured VERBATIM on the pinned
+		// 2.4.5 AND 2.5.1 binaries (#2469 iteration 2, the runtime trace):
+		//
+		//   session.text.started {"sessionID","assistantMessageID","ordinal"}
+		//   session.text.delta  {"sessionID","assistantMessageID","ordinal","delta"}
+		//   session.text.ended  {"sessionID","assistantMessageID","ordinal","text"}
+		//
+		// The family addresses its events by assistantMessageID + ordinal
+		// and carries NO part id — unlike the 2.4.x-shaped
+		// session.next.text.* arms below, whose tx_ ids came from the
+		// wire. The contract's delta join needs a part id BOTH folds can
+		// key: the server projection's PART_DELTA arm (projection.go)
+		// appends to an EXISTING part by id, and the frontend fold
+		// (fold.ts / abiclient's reference) does the same — an unkeyed
+		// delta is dropped at both, and with the part never announced
+		// there is nothing to attach to AT ALL. The pre-fix shape
+		// (this arm emitting PartId:"" and started/ended untranslated)
+		// delivered every delta LIVE through Authority.Events and the
+		// /contract-events proxy — first-hand traced — and rendered
+		// NOTHING: the #2469 symptom (the response appears only once
+		// completed, via MESSAGE_END + the history fetch). Derive the
+		// part identity from exactly the wire's stable keys (the same
+		// reconstruction the session.next.* arms got for free), announce
+		// the part on started, key the deltas, and land the full text on
+		// ended — the lifecycle both folds render natively.
 		var p struct {
 			SessionID          string `json:"sessionID"`
 			AssistantMessageID string `json:"assistantMessageID"`
+			Ordinal            int    `json:"ordinal"`
 			Delta              string `json:"delta"`
+			Text               string `json:"text"`
 		}
 		if err := json.Unmarshal(env.Properties, &p); err != nil {
-			return nil, true, fmt.Errorf("session.text.delta: %w", err)
+			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
 		}
-		// 2.x text deltas are ordinal-keyed (no partID): the delta
-		// addresses the assistant MESSAGE; the contract's PartId stays
-		// empty (the projection tolerates message-level deltas).
-		evt.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+		partID := derivedTextPartID(p.AssistantMessageID, p.Ordinal)
+		switch env.Type {
+		case "session.text.started":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_START
+			evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TEXT, Payload: &abiv1.Part_Text{Text: ""}}
+		case "session.text.delta":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+			evt.Delta = p.Delta
+		case "session.text.ended":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_END
+			evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TEXT, Payload: &abiv1.Part_Text{Text: p.Text}}
+		}
 		evt.SessionId = p.SessionID
 		evt.MessageId = p.AssistantMessageID
-		evt.Delta = p.Delta
-		return evt, evt.MessageId != "" || evt.Delta != "", nil
+		evt.PartId = partID
+		// Both keys are the identity's inputs: a frame missing either
+		// cannot derive a stable id — dropped (counted), not degenerate.
+		return evt, p.SessionID != "" && p.AssistantMessageID != "", nil
 
 	case "session.tool.input.started", "session.tool.called":
 		// input.delta/input.ended stay in the known-taxonomy drop below
@@ -814,15 +844,60 @@ func (c *costValue) usd() (float64, bool) {
 }
 
 type sessionInfo struct {
-	ID     string     `json:"id"`
-	Title  string     `json:"title"`
-	Cost   *costValue `json:"cost"`
-	Tokens *tokens    `json:"tokens"`
-	Time   *struct {
+	ID       string     `json:"id"`
+	Title    string     `json:"title"`
+	ParentID string     `json:"parentID"`
+	Cost     *costValue `json:"cost"`
+	Tokens   *tokens    `json:"tokens"`
+	Time     *struct {
 		Created int64 `json:"created"`
 		Updated int64 `json:"updated"`
 	} `json:"time"`
 	Directory string `json:"directory"`
+}
+
+// translateSessionRecordEvent is the TITLE-BEARING session-record
+// family's shared arm (#2495 — the title sync's owning seam, the pi's
+// EventSessionUpdated{Title} pattern mirrored on the opencode leg):
+// session.created / session.updated (both generations) and
+// session.renamed (2.x's title-change event — the 2.4.5 spec's bus
+// taxonomy fires a title change as renamed with {sessionID, title},
+// never session.updated) all carry the harness's own session title, and
+// all map onto the ONE ABI session-update event whose Session.Title the
+// projection records (rec.title) and the API's SessionTitle bridge
+// (the session index's UpsertTitle — the platform record's title)
+// consume. The payload shapes served verbatim:
+//   - V1: {sessionID, info:{id, title, …}} — the live /event stream and
+//     the store surface alike
+//   - 2.x session.created: the record itself, flat — {sessionID, title, …}
+//   - 2.x session.renamed: the minimal {sessionID, title}
+func translateSessionRecordEvent(eventType string, props json.RawMessage, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+	var p struct {
+		SessionID string          `json:"sessionID"`
+		Info      json.RawMessage `json:"info"`
+		Title     string          `json:"title"`
+		ParentID  string          `json:"parentID"`
+	}
+	if err := json.Unmarshal(props, &p); err != nil {
+		return nil, true, fmt.Errorf("%s: %w", eventType, err)
+	}
+	sess, err := translateSessionABI(p.Info)
+	if err != nil {
+		return nil, true, fmt.Errorf("%s info: %w", eventType, err)
+	}
+	if sess == nil && p.SessionID != "" {
+		// The 2.x created/renamed payloads carry no info wrapper: the
+		// record itself (created) or the minimal pair (renamed) — both
+		// read as {sessionID, title}; a subagent child's created record
+		// carries parentID (the 2.4.5 spec's session.created data) —
+		// the live parent link the sidebar nests by
+		// (tsk-spurious-wagon-types).
+		sess = &abiv1.Session{Id: p.SessionID, Title: p.Title, ParentId: p.ParentID}
+	}
+	evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
+	evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
+	evt.Session = sess
+	return evt, sess != nil, nil
 }
 
 func translateSessionABI(info json.RawMessage) (*abiv1.Session, error) {
@@ -836,7 +911,7 @@ func translateSessionABI(info json.RawMessage) (*abiv1.Session, error) {
 	if si.ID == "" {
 		return nil, nil
 	}
-	sess := &abiv1.Session{Id: si.ID, Title: si.Title}
+	sess := &abiv1.Session{Id: si.ID, Title: si.Title, ParentId: si.ParentID}
 	if si.Tokens != nil {
 		sess.Cost = si.Tokens.cost()
 	}
@@ -1107,6 +1182,19 @@ type nextStreamIDs struct {
 }
 
 func (p *nextStreamIDs) messageID() string { return firstNonEmpty(p.AssistantMessageID, p.MessageID) }
+
+// derivedTextPartID reconstructs the text part's contract identity on
+// the 2.x flat wire (#2469 iteration 2): the session.text.* family
+// carries no part id, only assistantMessageID + ordinal. Deterministic
+// across started/delta/ended — all three derive the SAME id from the
+// SAME keys, which is the whole join — and unique per text section
+// (the ordinal distinguishes sections within one message, so a
+// text→tool→text turn yields two distinct parts). The txt_ prefix
+// cannot collide with harness-issued tool part ids (call_/part_
+// families) or the 2.4.x wire's own tx_/rs_ ids.
+func derivedTextPartID(assistantMessageID string, ordinal int) string {
+	return fmt.Sprintf("txt_%s_%d", assistantMessageID, ordinal)
+}
 
 func translateNextText(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	var p nextStreamIDs

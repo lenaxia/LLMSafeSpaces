@@ -74,15 +74,27 @@ type opencodeStoreReader struct {
 // the authority wires) — and leaves the pin unresolved: the interim
 // serves the V1 arms byte-identically and the next store-surface call
 // re-probes, so the verdict converges exactly when the boot reseed's
-// retry loop does (opencode answering). A definitive answer LATCHES
-// for the authority's lifetime — no wire probing on any hot path
-// after the first definitive read.
+// retry loop does (opencode answering). Only a 2.x verdict LATCHES for
+// the authority's lifetime (no 1.x server answers a versioned JSON
+// /api/info). V1 evidence is held, never final: a 2.x server's boot
+// window can answer the same shape (the 2026-12-27 e845e1d1 incident),
+// so the pin converges on the process latch and re-probes at most every
+// askGenerationReprobeEvery.
 type ocAskGeneration struct {
 	mu      sync.Mutex
 	client  *OpenCodeClient
 	verdict bool
 	done    bool
+	// lastV1Probe stamps the last V1-evidence probe: a V1 answer is
+	// never latched for good (a boot-window answer from a 2.x server
+	// looks the same), so the pin re-probes at most every
+	// askGenerationReprobeEvery while it reads V1.
+	lastV1Probe time.Time
 }
+
+// askGenerationReprobeEvery bounds the V1-verdict re-probe cadence of
+// the fold's ask-surface pin (a var so tests can shorten it).
+var askGenerationReprobeEvery = 30 * time.Second
 
 // newOCAskGeneration builds the pin; newStateAuthority resolves it once
 // at the construction entry (the construction-time dispatch).
@@ -106,17 +118,35 @@ func (g *ocAskGeneration) v2(ctx context.Context) bool {
 	if g.done {
 		return g.verdict
 	}
+	// The process latch flipped to 2.x (the boot resolver or its V1
+	// re-verify loop): converge without a probe of our own.
+	if agentdServerGeneration.Load() {
+		g.verdict, g.done = true, true
+		return true
+	}
+	if !g.lastV1Probe.IsZero() && time.Since(g.lastV1Probe) < askGenerationReprobeEvery {
+		return g.verdict
+	}
 	if v2, definitive := probeServerGeneration(ctx, g.client); definitive {
-		g.verdict, g.done = v2, true
+		if v2 {
+			// 2.x is the only final verdict: no 1.x server answers
+			// /api/info with a versioned JSON body.
+			g.verdict, g.done = true, true
+		} else {
+			// V1 evidence: hold it, re-probe on the bounded cadence.
+			g.verdict = false
+			g.lastV1Probe = time.Now()
+		}
 	}
 	return g.verdict
 }
 
 // probeServerGeneration is the ONE bounded /api/info read behind the
-// pin: 200-JSON carrying a version string ⇒ 2.x; any other HTTP answer
-// (the 1.18.x HTML catch-all, a 404, a versionless body) ⇒ the 1.x
-// line, definitively; a transport failure ⇒ indefinite (retried on the
-// next ask-surface read — never latched).
+// pin: 200-JSON carrying a version string ⇒ 2.x (definitive); any other
+// non-5xx HTTP answer (the 1.18.x HTML catch-all, a 404, a versionless
+// body) ⇒ V1 EVIDENCE (definitive for this read only — callers confirm
+// it over time and re-verify); a 5xx (the harness boot window) or a
+// transport failure ⇒ indefinite.
 func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, definitive bool) {
 	if client == nil {
 		return false, false
@@ -131,6 +161,14 @@ func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, def
 		return false, false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		// A 5xx is the harness's own boot window (opencode answers 503
+		// while its routes come up) — never a generation verdict. The
+		// 2026-12-27 e845e1d1 incident: a boot-window answer latched a
+		// 2.5.1 server V1 for the process lifetime (every arm then read
+		// the HTML shell; no ask ever registered).
+		return false, false
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false, true // a real answer that is not the 2.x info route
 	}
@@ -182,7 +220,14 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		// The live-turn verdict reads the lane-6 table
 		// (session_status_vocab.go) — the ONE raw-status vocabulary the
 		// statusz floor and MCP busy judge by (D9).
-		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID])}
+		// #2495: the list's title rides the seed — the read it already
+		// performed and dropped (the pi's ListSessions title assignment
+		// mirrored at the sync's seam; the title-less record shape's fix).
+		out[s.ID] = sessionstate.SessionSeed{
+			Status:   status,
+			Title:    s.Title,
+			LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID]),
+		}
 	}
 	questions, qerr := r.fetchQuestionList(ctx)
 	if qerr != nil {
@@ -246,77 +291,38 @@ func (r opencodeStoreReader) fetchPermissionList(ctx context.Context) ([]*agent.
 	return fetchList(ctx, r.client, "/permission", unwrapBareItemList, (&opencode.Dialect{}).ParsePermissionListItem)
 }
 
-// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
-// §3.4, lane 1): the DURABLE harness event table's own counts for one
-// session — TOOL-part events (the #2130 reaction class: every persisted
-// tool call rides a typed part in its message) and assistant messages
-// (the turn-boundary proxy: one completed assistant message per turn).
-// The boot re-derivation anchors reaction_seq/turn_seq on these counts
-// so ordinals stay valid across agentd restarts — never a process
-// counter.
-//
-// Bounded by the CountMessages discipline (500/page × 40 pages); a
-// page-budget exhaustion is an UNPROVEN count (error) — the caller
-// keeps the row in the boot rule's unknown window, never a floor. Item
-// decode is lenient (unknown part shapes count as non-tool — the
-// count's failure direction is false-low, which suppresses reaction to
-// the heartbeat floor: the safe direction, §5).
-//
-// #2238: the pages walk the construction-pinned generation arm — V1's
-// X-Next-Cursor pages byte-identically, or the 2.x body-cursored typed
-// union (assistant items carry their parts in content[]; one assistant
-// item per turn, tool content parts per call — the same counts the V1
-// walk derives, from the 2.x store's own shape).
-func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
-	cursor := ""
-	for page := 0; page < messageEvidencePageBudget; page++ {
-		items, next, ferr := r.fetchMessageEvidencePage(ctx, sessionID, cursor)
-		if ferr != nil {
-			return 0, 0, ferr
-		}
-		for _, m := range items {
-			if m.Kind == "assistant" {
-				assistantMessages++
-			}
-			for _, p := range m.Parts {
-				if p == "tool" {
-					toolParts++
-				}
-			}
-		}
-		if next == "" {
-			return toolParts, assistantMessages, nil
-		}
-		cursor = next
-	}
-	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
-}
-
 // messageEvidenceItem is one message row in the evidence walk's
 // generation-neutral shape: the store id, the item's kind word (V1's
-// info.role / the 2.x top-level type — "assistant", "user", …), and
-// the part type words (V1's top-level parts[] / the assistant item's
-// content[] on 2.x). Both evidence readers (the presence recount and
-// the promotion-presence membership scan) walk pages of these.
+// info.role / the 2.x top-level type — "assistant", "user", …), the
+// part type words (V1's top-level parts[] / the assistant item's
+// content[] on 2.x), and the assistant row's turn-finish value (V1's
+// info.finish / the 2.x top-level finish — the #1732 discriminator:
+// "stop" the clean end, "unknown" the interrupted generation, "" the
+// row that never completed; empty on non-assistant rows). Both evidence
+// readers (the presence recount and the promotion-presence membership
+// scan) walk pages of these; the #2420 boot replay's settled-tail guard
+// reads the finish (#2420 item 6, the r1 review's correctness finding).
 type messageEvidenceItem struct {
-	ID    string
-	Kind  string
-	Parts []string
+	ID     string
+	Kind   string
+	Parts  []string
+	Finish string
 }
 
 // fetchMessageEvidencePage reads ONE page of a session's message
 // history through the construction-pinned generation arm:
 //
 //   - V1: GET /session/{id}/message?limit=N[&before=<cursor>] — the
-//     bare array of {info:{id,role}, parts:[{type}]} rows, the next
-//     cursor in the X-Next-Cursor response header (the wire
+//     bare array of {info:{id,role,finish}, parts:[{type}]} rows, the
+//     next cursor in the X-Next-Cursor response header (the wire
 //     byte-identical to the pre-port walk).
 //
 //   - 2.x: GET /api/session/{id}/message?limit=N[&cursor=<opaque>] —
 //     the {data:[items], cursor:{next}} envelope, the typed union rows
-//     (top-level id + type; the assistant items' content[] parts), the
-//     next cursor from the BODY (the header is gone). The path rides
-//     DialectV2's SessionMessagePath (never a hand-rolled literal).
+//     (top-level id + type + finish; the assistant items' content[]
+//     parts), the next cursor from the BODY (the header is gone). The
+//     path rides DialectV2's SessionMessagePath (never a hand-rolled
+//     literal).
 //
 // The failure philosophy is the leg-10 discipline on BOTH arms: a
 // transport failure, a non-2xx status, or a corrupted 200 body is an
@@ -340,8 +346,9 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 	}
 	var msgs []struct {
 		Info struct {
-			ID   string `json:"id"`
-			Role string `json:"role"`
+			ID     string `json:"id"`
+			Role   string `json:"role"`
+			Finish string `json:"finish"`
 		} `json:"info"`
 		Parts []struct {
 			Type string `json:"type"`
@@ -355,7 +362,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 	}
 	items := make([]messageEvidenceItem, 0, len(msgs))
 	for _, m := range msgs {
-		it := messageEvidenceItem{ID: m.Info.ID, Kind: m.Info.Role}
+		it := messageEvidenceItem{ID: m.Info.ID, Kind: m.Info.Role, Finish: m.Info.Finish}
 		for _, p := range m.Parts {
 			it.Parts = append(it.Parts, p.Type)
 		}
@@ -367,8 +374,8 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 // fetchMessageEvidencePageV2 is fetchMessageEvidencePage's 2.x arm:
 // the body-cursored typed-union page (route + envelope from the seam's
 // DialectV2, the shapes per the pinned 2.4.5 spec — Session.Message.
-// Info's union: top-level id + type, the assistant content[] parts).
-// A null/absent cursor.next is the exhaustion verdict ("" — absence
+// Info's union: top-level id + type + finish, the assistant content[]
+// parts). A null/absent cursor.next is the exhaustion verdict ("" — absence
 // proven / count complete), mirroring V1's empty X-Next-Cursor.
 func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, sessionID, cursor string) ([]messageEvidenceItem, string, error) {
 	path := (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(messageEvidencePageSize)
@@ -390,6 +397,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, ses
 			Content []struct {
 				Type string `json:"type"`
 			} `json:"content"`
+			Finish string `json:"finish"`
 		} `json:"data"`
 		Cursor struct {
 			Next string `json:"next"`
@@ -402,7 +410,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, ses
 	}
 	items := make([]messageEvidenceItem, 0, len(page.Data))
 	for _, m := range page.Data {
-		it := messageEvidenceItem{ID: m.ID, Kind: m.Type}
+		it := messageEvidenceItem{ID: m.ID, Kind: m.Type, Finish: m.Finish}
 		for _, p := range m.Content {
 			it.Parts = append(it.Parts, p.Type)
 		}
@@ -598,6 +606,14 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 			}},
 		Actor:        actor,
 		Capabilities: bootCapabilityReport(client, supportedActions),
+		// Design 0081 §3C: agentd's own evidence for a lost ask (the
+		// asking tool part COMPLETED = answered, its resolution event
+		// missed; running or errored = lost to the restart — the zombie
+		// sweep settles orphaned parts to error, so error is never read
+		// as "answered"), and the resume seam that carries a recovered
+		// ask's answer.
+		AskToolFinished: askToolFinishedFrom(client),
+		AnswerResumer:   client.ResumeTurn,
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
 		// the nudge — events completing the stalled row's turn promote or
 		// turn-end it; a still-missing promotion escalates via the
@@ -677,6 +693,15 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// every bounded retry's wait lands as a live part frame on the
 	// session surface (the pi seam's mirror).
 	notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the busy branch's
+	// detached fire (and the pi boundary watcher's, and both idle
+	// branches) publishes its start/completion/failure typed onto the
+	// session surface through the same late-bound posture (the authority
+	// exists only from here on; compactSession's callers run long after).
+	// The ATOMIC seat (the #2515 review-r1 follow-up): the store is
+	// race-clean against the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a
 }
 
@@ -708,12 +733,39 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 // current frame still passes the harness id through (heal window — never
 // worse); the pull converges the replica so subsequent frames for the
 // session carry the phrase.
+//
+// #2469: a miss is never silent. Every unresolved emission frame is
+// counted (agentd_emission_unresolved_phrase_total) and the session's
+// first miss warns ONCE at WARN (the never-works shape's smoke
+// detector — a workspace whose whole live plane died to unresolved
+// ids must be diagnosable from the pod alone; the #2367 owning-pod
+// lesson applied at the emission seam). The miss also feeds the warm
+// worker's REGISTER arm (#2469): after the pull (the pull cadence is
+// the worker's contract — the register never gates it), the worker
+// asks the platform to register the session (the idempotent mint), so
+// the NEXT cycle's pull resolves the phrase and a session the index
+// never learned (the #2470 registration-gap class — board workers,
+// adapter-created rows the accident mint never saw) converges within
+// the warm window instead of never.
 func emissionIDTranslator(harnessID string) string {
 	phrase := currentSessionShortIDs().shortIDFor(harnessID)
 	if phrase == "" && harnessID != "" {
+		recordEmissionUnresolved(harnessID)
 		warmSessionShortIDsOnMiss(harnessID)
 	}
 	return phrase
+}
+
+// recordEmissionUnresolved counts the unresolved emission frame and
+// warns once per session id (bounded: the warned set is pruned by the
+// warm worker's own entry lifecycle — see warmEmissionWarned). Never
+// blocks: emissionIDTranslator runs under the authority lock.
+func recordEmissionUnresolved(harnessID string) {
+	pkgOpsMetrics.RecordEmissionUnresolved(workspaceIDFromEnv())
+	if emissionMissFirstWarn(harnessID) {
+		log.Warn("sessionstate emission: unresolved phrase — frame leaves harness-keyed until the registry converges (#2469)",
+			zap.String("session", harnessID))
+	}
 }
 
 // startStateAuthorityReseed drives the boot reseed: opencode may not be
@@ -1279,6 +1331,19 @@ type opencodeActor struct {
 func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
 	switch a := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
+		// Force and the stop escalation (tsk-ember-pelican-supports) are
+		// pi's: there the child serving a session is its own process and
+		// killing it stops that session only. opencode serves EVERY
+		// session from one process, and its abort is handled by its HTTP
+		// server, not by the turn's tool call, so a busy tool never
+		// blocks it. Killing opencode would stop every session in the
+		// workspace; a wedged opencode process is the process-wide
+		// restart's job (the #2045 admission canary, the #2761 stall
+		// watchdog's escalation). Force is therefore answered with the
+		// normal abort, and the outcome says so.
+		done := &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED,
+		}}}
 		// 2.x: the V1 abort route is DELETED (the incident's 405 class) —
 		// the seam's Abort is the ported, pinned dispatch (interrupt on
 		// 2.x, abort on 1.x). Constructed per call so the generation
@@ -1287,7 +1352,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err := o.seamV2().Abort(ctx, sessionID); err != nil {
 				return nil, seamErrToConnect(err)
 			}
-			return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+			return done, nil
 		}
 		// V1 abort: the only interrupt route on pinned versions ≥ 1.18.10
 		// (V2 interrupt was removed upstream — e2e regression-pinned).
@@ -1296,7 +1361,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		if _, err := o.post(ctx, "/session/"+sessionID+"/abort", map[string]any{}, nil); err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return done, nil
 
 	case *abiv1.ActionRequest_SwitchModel:
 		m := a.SwitchModel.GetModel()
@@ -1447,6 +1512,16 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err != nil {
 				return nil, seamErrToConnect(err)
 			}
+			// #2470 user-session variant: register AT THE MINT — the
+			// creation seam that just minted the harness session asks
+			// the control plane to register it before returning (the
+			// #2474 spawner fix's shape; idempotent with the caller's
+			// own API-side registration). Best-effort: a degraded mint
+			// logs, the warm arms converge, creation never fails.
+			if _, ok := registerFreshSessionAtMint(ctx, sid); !ok {
+				log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+					zap.String("session", sid))
+			}
 			s := &session.Session{ID: sid, WorkspaceID: "", Title: title, Status: session.StatusIdle}
 			return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 				CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
@@ -1467,6 +1542,12 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		s, perr := opencode.ParseSessionWire(raw, "")
 		if perr != nil {
 			return nil, connect.NewError(connect.CodeInternal, perr)
+		}
+		// #2470 user-session variant: the V1 arm registers at the mint
+		// exactly like the 2.x arm above (one seam, both generations).
+		if _, ok := registerFreshSessionAtMint(ctx, s.ID); !ok {
+			log.Warn("opencode actor: create-session mint registration degraded (session still created)",
+				zap.String("session", s.ID))
 		}
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
 			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
@@ -2075,4 +2156,23 @@ func fetchListStrict[T any](ctx context.Context, client *OpenCodeClient, path st
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// askToolFinishedFrom is agentd's own evidence for a lost ask (design 0081
+// §3C): the asking tool part COMPLETED = answered (its resolution event was
+// missed); running or errored = lost to the restart (the zombie sweep
+// settles orphaned parts to error, so error is never read as answered). A
+// ref with no ids, or a part not found, is no evidence (false, nil). A read
+// error is returned: recovery keeps the ask (fail toward re-showing).
+func askToolFinishedFrom(client *OpenCodeClient) func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+	return func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+		if tool.GetMessageId() == "" || tool.GetCallId() == "" {
+			return false, nil
+		}
+		part, found, err := (&harnessZombieSweeper{client: client}).readToolPartByCall(ctx, sessionID, tool.GetMessageId(), tool.GetCallId())
+		if err != nil || !found || part.State == nil {
+			return false, err
+		}
+		return part.State.Status == "completed", nil
+	}
 }

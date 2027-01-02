@@ -36,6 +36,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 	"go.uber.org/zap"
 )
 
@@ -184,7 +185,7 @@ func countBoardTurnEnds(sessionID string) uint64 {
 // location resolves HERE (same-scope posture).
 func appendBoardTurnEnd(e boardTurnEndEntry) error {
 	path := boardTurnEndsPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
 		return err
 	}
 	if n := journalLineCount(); n > boardTurnEndJournalCompactLines {
@@ -195,7 +196,7 @@ func appendBoardTurnEnd(e boardTurnEndEntry) error {
 			log.Warn("pi board turn-end: journal compaction failed — appending past the bound", zap.Error(err))
 		}
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := sharedmode.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
@@ -246,7 +247,7 @@ func compactJournalTail() error {
 	}
 	lines = lines[len(lines)-keep:]
 	tmp := path + ".compact"
-	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tf, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
 	if err != nil {
 		return err
 	}

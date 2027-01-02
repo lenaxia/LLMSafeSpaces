@@ -518,7 +518,11 @@ func TestDrain_ArchDriftDefers(t *testing.T) {
 	ws := makeWorkspace("ws-drain-arch", "default", v1.WorkspacePhaseActive)
 	ws.Status.PodIP = "127.0.0.1"
 	pod := makeRunningPod(podName(ws.Name, string(ws.UID)), "default", "127.0.0.1")
-	pod.Spec.NodeSelector = map[string]string{"kubernetes.io/arch": "arm64"}
+	// makeWorkspace applies SetDefaults_Workspace, so ws.Spec.Architecture
+	// is now "arm64" (the 2026-12-26 Graviton-migration default). Give the
+	// pod the OTHER architecture so this test still exercises real drift,
+	// regardless of which one is the current default.
+	pod.Spec.NodeSelector = map[string]string{"kubernetes.io/arch": "amd64"}
 	pwSecret := makePasswordSecret(ws.Name, "default")
 	r, _ := reconcilerForDrain(t, ws, pod, pwSecret)
 

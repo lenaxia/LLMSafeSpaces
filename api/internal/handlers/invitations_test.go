@@ -709,11 +709,56 @@ func TestInvitations_Decline_Success(t *testing.T) {
 		InvitedBy: "user-1", TokenHash: hash, ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	store.tokenHashIndex[hash] = "inv-6"
+	store.userEmail = "E@test.com" // the invitee (case-insensitive match, as Accept)
 
 	router := setupInvitationRouter(t, store, nil)
 	w := doRequest(router, "POST", "/api/v1/invitations/"+token+"/decline", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if store.invitations["inv-6"].DeclinedAt == nil {
+		t.Fatal("the invitee's decline must mark the invitation declined")
+	}
+}
+
+// Decline shares Accept's invitee check (requireInvitee): holding the
+// token is not enough — a caller whose email is not the invited one is
+// refused with 403 and the invitation stays pending (still acceptable by
+// the real invitee). Same refusal when the caller's email is unreadable.
+func TestInvitations_Decline_EmailMismatch_Returns403(t *testing.T) {
+	cases := []struct {
+		name       string
+		userEmail  string
+		emailErr   error
+		wantStatus int
+	}{
+		{"different account", "attacker@test.com", nil, http.StatusForbidden},
+		{"empty caller email", "", nil, http.StatusForbidden},
+		{"email lookup fails", "", errors.New("db down"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockInvitationStore()
+			token := "decline-mismatch-token"
+			hash := hashToken(token)
+			store.invitations["inv-dm"] = &types.OrgInvitation{
+				ID: "inv-dm", OrgID: "org-1", Email: "invited@test.com", Role: types.OrgRoleMember,
+				InvitedBy: "user-1", TokenHash: hash, ExpiresAt: time.Now().Add(24 * time.Hour),
+			}
+			store.tokenHashIndex[hash] = "inv-dm"
+			store.userEmail = tc.userEmail
+			store.userEmailErr = tc.emailErr
+
+			router := setupInvitationRouter(t, store, nil)
+			w := doRequest(router, "POST", "/api/v1/invitations/"+token+"/decline", "")
+			if w.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, w.Code, w.Body.String())
+			}
+			inv := store.invitations["inv-dm"]
+			if inv.DeclinedAt != nil || inv.AcceptedAt != nil {
+				t.Fatalf("a refused decline must leave the invitation untouched: %+v", inv)
+			}
+		})
 	}
 }
 

@@ -54,6 +54,9 @@ type v2TurnResult struct {
 	// idleOutcome is the idle item's outcome ("succeeded" |
 	// "failed" | "interrupted") — the turn-end record.
 	idleOutcome string
+	// idleError is the idle item's own failure record (a "failed"
+	// outcome carries the provider's reason there on 2.5.1).
+	idleError *V2MessageError
 }
 
 // awaitTurnEndV2 blocks until the turn anchored on anchorID (the inbox
@@ -83,6 +86,7 @@ func (c *Client) awaitTurnEndV2(ctx context.Context, sessionID, anchorID string)
 				case "idle":
 					if res.idleOutcome == "" {
 						res.idleOutcome = m.Outcome
+						res.idleError = m.Error
 					}
 				case "compaction", "system", "synthetic":
 					// turn-scoped records; not terminal signals
@@ -319,8 +323,10 @@ func (c *Client) promptRawV2(ctx context.Context, sessionID string, body []byte)
 // compaction turn's end. NOTE: compaction FAILURE detail (the
 // session.compaction.failed event) is not observable at the message
 // layer — the 2.x compaction turn ends execution.succeeded even when
-// compaction itself failed (spike §3); the consumer port's compact
-// gate reads the event stream for the failure detail.
+// compaction itself failed (spike §3) — so the await is paired with a
+// session-scoped event-stream watch (watchCompactionFailureV2): the
+// failure frame overrides the turn-end verdict and surfaces as this
+// method's error (the caller's typed failure surface).
 func (c *Client) sessionSummarizeV2(ctx context.Context, sessionID, providerID, modelID string) error {
 	if providerID != "" || modelID != "" {
 		if providerID == "" || modelID == "" {
@@ -334,8 +340,59 @@ func (c *Client) sessionSummarizeV2(ctx context.Context, sessionID, providerID, 
 	if err != nil {
 		return err
 	}
-	_, err = c.awaitTurnEndV2(ctx, sessionID, item.ID)
-	return err
+	// PR #2515 review's correctness finding: the await's turn-end is a
+	// FALSE success signal — the 2.x compaction turn ends
+	// execution.succeeded even when the compaction itself failed
+	// (spike §3), and the failure detail rides ONLY
+	// session.compaction.failed on the event stream. Watch the stream
+	// for the failure frame while awaiting; the failure overrides the
+	// turn-end verdict, and the caller's typed failure surface fires
+	// instead of the false "Session history compacted.".
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failCh := c.watchCompactionFailureV2(watchCtx, sessionID)
+	type awaitRes struct {
+		err error
+	}
+	awaitCh := make(chan awaitRes, 1)
+	go func() {
+		_, err := c.awaitTurnEndV2(watchCtx, sessionID, item.ID)
+		awaitCh <- awaitRes{err: err}
+	}()
+	select {
+	case err := <-failCh:
+		// The failure frame beat the turn-end poll (or both landed
+		// together): the failure is the verdict.
+		if err != nil {
+			return err
+		}
+		return nil
+	case r := <-awaitCh:
+		if r.err != nil {
+			return r.err
+		}
+		// The turn-end beat the failure frame: bounded drain — an
+		// in-flight failed frame arriving with the turn end must
+		// still win over the false success (the ended and failed
+		// frames are mutually exclusive in practice; this window
+		// covers arrival-order jitter only).
+		if failCh != nil {
+			drain, drainCancel := context.WithTimeout(watchCtx, 250*time.Millisecond)
+			defer drainCancel()
+			select {
+			case err := <-failCh:
+				if err != nil {
+					return err
+				}
+				return nil
+			case <-drain.Done():
+				return nil
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("session %s: turn did not complete before context end: %w", sessionID, ctx.Err())
+	}
 }
 
 // sessionExistsV2: GET /api/session/{id} — 2xx exists, 404-typed absent.
@@ -516,10 +573,32 @@ func (c *Client) sessionPromptTokensV2(ctx context.Context, sessionID string) in
 	return 0
 }
 
-// sessionModelRefV2: the 2.x session rows carry no model — the newest
-// assistant message's model attribution is the truthful read (nil
-// when the session has no turns).
+// sessionModelRefV2 resolves the session's CURRENT model on the 2.x
+// dialect, from the FIRST surface that carries it:
+//   - the session ROW's model field (GET /api/session/:id — the
+//     recorded 2.4.5 spec's Session.Info.model): the apply's own
+//     landing place — POST /api/session/:sid/model writes it — so a
+//     FRESH session carries the applied ref pre-charter, the
+//     empty-transcript shape the spawn-path stamp verification reads
+//     (review round 0's finding: the transcript-only fold answered
+//     nil pre-charter and refused every fresh modeled spawn on the
+//     supported 2.x fleet — the tier-applied stamp structurally
+//     unable to flow).
+//   - the transcript fold (the newest assistant message's model
+//     attribution): the floor — a row that reports no model (the
+//     older 2.x row shape the anti-fabrication fixture recorded) or a
+//     row READ failure falls through to it; the row arm extends the
+//     surfaces, it never masks a transcript answer.
+//
+// Both silent ⇒ (nil, nil): the honest absence the caller's
+// verification refuses. The adapter's row MAPPING is untouched —
+// sessionFromInfoV2 still leaves Session.Model nil (the
+// anti-fabrication posture governs the LIST/GetSession read; this is
+// the DEDICATED model read, design 0077 §2.3).
 func (c *Client) sessionModelRefV2(ctx context.Context, sessionID string) (*session.ModelRef, error) {
+	if info, err := c.SessionGetV2(ctx, sessionID); err == nil && info != nil && info.Model != nil && info.Model.ID != "" {
+		return &session.ModelRef{ID: info.Model.ID, Provider: info.Model.ProviderID}, nil
+	}
 	msgs, err := c.MessagesV2(ctx, sessionID)
 	if err != nil {
 		return nil, err

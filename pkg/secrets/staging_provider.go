@@ -27,13 +27,13 @@ import (
 // an opaque envelope; the plaintext key exists only in controller and router
 // memory. Two interchangeable algorithms are discriminated by the envelope:
 //
-//   - KMS mode (prod): a 32-byte local KEK is generated once, wrapped by a
-//     cloud KMS (any RootKeyProvider), and stored ONLY wrapped in the
-//     `llm-relay-kek` Secret. Controller and router each unwrap it exactly
+//   - HPKE mode (the production default; design 0058 §4.2, owner ruling
+//     2026-12-31): the controller seals to the router's public key (RFC 9180
+//     via github.com/cloudflare/circl), so it never holds decrypt capability.
+//   - KMS mode (optional, not wired by default): a 32-byte local KEK is
+//     generated once, wrapped by a cloud KMS (any RootKeyProvider), and
+//     stored ONLY wrapped in the `llm-relay-kek` Secret. Controller and router each unwrap it exactly
 //     once at construction; sealing and resolving are local AES-256-GCM.
-//   - HPKE mode (dev / no-KMS production): the controller seals to the
-//     router's public key (RFC 9180 via github.com/cloudflare/circl), so it
-//     never holds decrypt capability.
 //
 // Wire format: `stg:v1:<alg>:<keyID>:<base64(payload)>`. The header
 // (version, algorithm, plaintext keyID) is bound as AEAD associated data, so
@@ -86,7 +86,7 @@ const (
 	RelayMintKeyName = "llm-relay-mint-key"
 	// RelayMintKeyDataKey is the mint-key Secret's data key.
 	RelayMintKeyDataKey = "mint-key"
-	// RelayKEKSecretName is the KMS-mode KEK Secret (prod deployments).
+	// RelayKEKSecretName is the KEK Secret of the optional KMS mode.
 	RelayKEKSecretName = "llm-relay-kek"
 	// RelayPubDataKey is the data key both keypair Secrets use for their
 	// JSON payload.
@@ -108,8 +108,8 @@ var (
 )
 
 // StagingSealer is the controller-side capability: seal a provider key into
-// an envelope. Implementations: KMSStagingProvider (prod), HPKEStagingSealer
-// (dev).
+// an envelope. Implementations: HPKEStagingSealer (production default),
+// KMSStagingProvider (optional, not wired by default).
 type StagingSealer interface {
 	Seal(ctx context.Context, providerKey []byte) (string, error)
 	KeyID() string
@@ -117,7 +117,7 @@ type StagingSealer interface {
 
 // StagingResolver is the router-side capability: recover the provider key
 // from an envelope. The HPKE sealer deliberately does NOT implement it — in
-// dev mode the controller holds no decrypt capability by construction.
+// HPKE mode the controller holds no decrypt capability by construction.
 type StagingResolver interface {
 	Resolve(ctx context.Context, envelope string) ([]byte, error)
 	KeyID() string
@@ -325,7 +325,12 @@ func ParseKEKSecretData(data map[string][]byte) (KEKSecretData, error) {
 	return KEKSecretData{KeyID: string(keyID), WrappedKEK: wrapped}, nil
 }
 
-// KMSStagingProvider is the prod-mode envelope provider. Construction
+// KMSStagingProvider is the OPTIONAL KMS-envelope provider. It is NOT wired
+// by default: HPKE is the production relay-staging mode (design 0058 §4.2 and
+// §10 item 3, owner ruling 2026-12-31 — "we aren't guaranteed to always be on
+// AWS"). It is kept, tested, as an optional cloud integration (the IRSA
+// posture) for a deployment that needs it; it has no production callers today
+// by design, so it is not dead code to sweep. Construction
 // performs the single KMS Decrypt that unwraps the local KEK; Seal and
 // Resolve are local AES-256-GCM (D2: KMS is O(boot), never O(request)). The
 // controller uses Seal; the router uses Resolve; both hold the same
@@ -530,7 +535,7 @@ func AssertHPKEKeyPair(p *HPKEKeyPairPayload, prevGeneration int64) error {
 	return nil
 }
 
-// HPKEStagingSealer is the dev-mode controller capability: seal provider
+// HPKEStagingSealer is the production-default controller capability: seal provider
 // keys to the router's public key. It holds no private key and implements
 // no Resolve — the controller cannot decrypt what it sealed.
 type HPKEStagingSealer struct {
@@ -578,7 +583,7 @@ func (s *HPKEStagingSealer) Seal(ctx context.Context, providerKey []byte) (strin
 	return envelope, nil
 }
 
-// HPKEStagingResolver is the dev-mode router capability: open envelopes
+// HPKEStagingResolver is the production-default router capability: open envelopes
 // sealed to the router's keypair. Dual-key resolve windows and prior-key
 // retention are router-side machinery (US-72.2) built on this primitive.
 type HPKEStagingResolver struct {

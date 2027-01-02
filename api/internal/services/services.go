@@ -78,6 +78,10 @@ func New(cfg *config.Config, log *logger.Logger, k8sClient interfaces.Kubernetes
 
 	workspaceConfig := &workspace.Config{
 		Namespace: cfg.Kubernetes.Namespace,
+		// Explicit workspace limits: the webhook's caps, threaded to the
+		// API so create/resize reject with a clear 422.
+		MaxCPUMillicores: cfg.Workspace.MaxCPUMillicores,
+		MaxMemoryMi:      cfg.Workspace.MaxMemoryMi,
 	}
 
 	workspaceService, err := workspace.New(

@@ -77,6 +77,8 @@ const INJECTED_SESSION_TOOLS = new Set([
   "llmsafespaces_session_metadata",
   "llmsafespaces_delete_session",
   "llmsafespaces_session_delete_bulk",
+  "llmsafespaces_session_get_orchestrator",
+  "llmsafespaces_session_set_orchestrator",
   "llmsafespaces_subscribe_session",
   "llmsafespaces_unsubscribe_session",
   "llmsafespaces_list_subscriptions",
@@ -113,6 +115,11 @@ const INJECTED_SESSION_TOOLS = new Set([
   "llmsafespaces_board_record_verdict",
   "llmsafespaces_board_wait",
   "llmsafespaces_board_import_plan",
+  // #2420 item 6: the refresh tool's pending-turn hint needs the
+  // calling session's identity at decision time (the marker's anchor
+  // for the boot-time resume-replay) — same provenance posture as the
+  // rest of the set.
+  "llmsafespaces_refresh_workspace",
   "llmsafespaces_board_list",
   "llmsafespaces_board_list_projects",
   "llmsafespaces_board_health",

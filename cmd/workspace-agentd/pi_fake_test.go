@@ -73,6 +73,25 @@ package main
 //	                             file as its own USER entry (distinct
 //	                             ids — pi mints one per delivered
 //	                             prompt), modeling the turn boundary
+//	                             (tsk-level-seasoning-seizes: while
+//	                             .defer is present, clear_queue returns
+//	                             and empties the .deferred texts, abort
+//	                             emits agent_settled aborted and leaves
+//	                             the queue; follow_up always queues)
+//	<script>/<sid>.suicide-after-abort the next abort answers and then
+//	                             kills the child (a restart between the
+//	                             drain and the re-queue), the marker
+//	                             consumed
+//	<script>/<sid>.wedge-on-<cmd> the next <cmd> (abort, clear_queue,
+//	                             ...) is never answered: the child stops
+//	                             reading stdin and stays alive (a child
+//	                             blocked inside a tool call — the stop
+//	                             escalation's pins), the marker consumed
+//	                             so the respawned child is healthy
+//	<script>/<sid>.sleeper       the next prompt starts a `sleep 300`
+//	                             child process (a long tool call) and
+//	                             writes its pid to <sid>.sleeper-pid,
+//	                             the marker consumed
 //	<script>/<sid>.suicide-once  the NEXT prompt kills the child
 //	                             mid-turn (agent_start + exit 9), the
 //	                             marker consumed — the queued message
@@ -87,6 +106,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -192,6 +212,39 @@ func piFakeStateData(sid string) any {
 			"contextWindow": 128000,
 		},
 	}
+}
+
+// piFakeApplySetModelState persists the applied model halves to the
+// session's state file — the real-pi semantics the stamp pins read
+// back (set_model lands on the child; get_state reports it). The
+// PI_FAKE_SET_MODEL_NOOP=1 knob arms the #2348 stillborn shape instead:
+// the apply ACCEPTED, the child's model resolution never landed, the
+// state keeps its boot default — the green-apply model-blind boot the
+// spawn path's stamp verification exists to refuse.
+func piFakeApplySetModelState(sid, provider, modelID string) {
+	if os.Getenv("PI_FAKE_SET_MODEL_NOOP") == "1" {
+		return
+	}
+	dir := os.Getenv("PI_FAKE_STATE_DIR")
+	if dir == "" || sid == "" {
+		return
+	}
+	data := map[string]any{
+		"sessionId":    sid,
+		"sessionName":  "Session " + sid,
+		"isStreaming":  false,
+		"isCompacting": false,
+		"model": map[string]any{
+			"id":            modelID,
+			"provider":      provider,
+			"contextWindow": 128000,
+		},
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	piFakeWriteFile(dir, sid+".state.json", string(raw))
 }
 
 // piFakeStatsData renders get_session_stats' data payload; the dir
@@ -354,6 +407,49 @@ func piFakeDeferFlush(sid string) {
 		return
 	}
 	_ = os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
+// piFakeDeferDrain empties the queued-prompt records and returns
+// their texts in order (the fake's clear_queue).
+func piFakeDeferDrain(sid string) []string {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	out := []string{}
+	if dir == "" {
+		return out
+	}
+	path := filepath.Join(dir, sid+".deferred")
+	raw := strings.TrimSpace(piFakeReadFile(path))
+	_ = os.Remove(path)
+	for _, line := range strings.Split(raw, "\n") {
+		var q struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &q) == nil && q.Text != "" {
+			out = append(out, q.Text)
+		}
+	}
+	return out
+}
+
+// piFakeMarkerOnce consumes <script>/<sid><suffix> and reports whether
+// it was present.
+func piFakeMarkerOnce(sid, suffix string) bool {
+	p := filepath.Join(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+suffix)
+	if piFakeReadFile(p) == "" {
+		return false
+	}
+	_ = os.Remove(p)
+	return true
+}
+
+// piFakeStartSleeper starts a long-running child process (a tool call
+// the agent is blocked in) and records its pid.
+func piFakeStartSleeper(sid string) {
+	cmd := exec.Command("sleep", "300") //nolint:gosec,noctx // fixed argv, test fixture
+	if cmd.Start() != nil {
+		return
+	}
+	piFakeWriteFile(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+".sleeper-pid", strconv.Itoa(cmd.Process.Pid))
 }
 
 // piFakeSuicideOnce reports whether the session's next prompt should
@@ -620,10 +716,16 @@ func piFakeRun() int {
 		// set_model logs BOTH halves (provider + modelId) — the #2307
 		// application pins assert the wire shape (pi REQUIRES the
 		// provider half) and the apply-precedes-prompt ordering off
-		// this log.
+		// this log. REAL-pi semantics (the stamp pins' truth): the
+		// applied model lands on the child's state, so a later get_state
+		// reports it — the fake persists <sid>.state.json with the
+		// applied halves (unless PI_FAKE_SET_MODEL_NOOP=1 arms the
+		// #2348 stillborn shape: the apply accepted, the child's model
+		// resolution never landed, the state keeps the boot default).
 		if cmd.Type == "set_model" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds",
 				fmt.Sprintf("set_model provider=%s modelId=%s", cmd.Provider, cmd.ModelID))
+			piFakeApplySetModelState(sid, cmd.Provider, cmd.ModelID)
 		} else if cmd.SessionPath != "" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type+" "+cmd.SessionPath)
 		} else {
@@ -640,8 +742,14 @@ func piFakeRun() int {
 				}
 			}
 		}
+		if piFakeMarkerOnce(sid, ".wedge-on-"+cmd.Type) {
+			piFakeBlockForever() // the child ignores its RPC channel from here on
+		}
 		switch cmd.Type {
 		case "prompt":
+			if piFakeMarkerOnce(sid, ".sleeper") {
+				piFakeStartSleeper(sid)
+			}
 			if piFakeDeferArmed(sid) {
 				// The 2026-12-13 queued window: accepted mid-run, persisted
 				// only at DELIVERY (the next turn boundary — the
@@ -723,7 +831,31 @@ func piFakeRun() int {
 				"tokensBefore":         150000,
 				"estimatedTokensAfter": 32000,
 			}, true, "")
-		case "switch_session", "clear_queue", "abort", "set_model":
+		case "clear_queue":
+			if piFakeDeferArmed(sid) {
+				// The queued window's drain (real pi: both queues emptied,
+				// their texts returned).
+				piFakeRespond(cmd.ID, cmd.Type, map[string]any{"steering": []string{}, "followUp": piFakeDeferDrain(sid)}, true, "")
+				break
+			}
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "abort":
+			if piFakeDeferArmed(sid) {
+				// pi 1.10: the aborted run settles; the queue is left as is
+				// and does not run until the next wake.
+				piFakeEmit(`{"type":"agent_settled","aborted":true}`)
+				piFakeRespond(cmd.ID, cmd.Type, nil, true, "")
+				if piFakeMarkerOnce(sid, ".suicide-after-abort") {
+					return 9 // the child dies between the drain and the re-queue
+				}
+				break
+			}
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "follow_up":
+			// Queued into the in-memory queue (delivered at the boundary).
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "queued"}, true, "")
+			piFakeDeferRecord(sid, cmd.Message)
+		case "switch_session", "set_model":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		default:
 			piFakeRespond(cmd.ID, cmd.Type, nil, false, "unknown command "+cmd.Type)

@@ -8,11 +8,15 @@ import type { OrgResponse } from "../../api/orgs";
 const mockListOrgPolicies = vi.fn();
 const mockSetOrgPolicy = vi.fn();
 const mockOutletContext = vi.fn();
+const mockBedrockCandidateModels = vi.fn();
 
 vi.mock("../../api/policies", () => ({
   policiesApi: {
     listOrg: (id: string) => mockListOrgPolicies(id),
     setOrg: (id: string, key: string, value: unknown) => mockSetOrgPolicy(id, key, value),
+  },
+  bedrockPoliciesApi: {
+    candidateModels: (id: string) => mockBedrockCandidateModels(id),
   },
 }));
 
@@ -50,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockListOrgPolicies.mockResolvedValue([]);
   mockSetOrgPolicy.mockResolvedValue(undefined);
+  mockBedrockCandidateModels.mockResolvedValue({ candidates: [], restricted: false });
 });
 
 describe("OrgAdminSettingsTab", () => {
@@ -117,6 +122,34 @@ describe("OrgAdminSettingsTab", () => {
     );
   });
 
+  it("merges the Bedrock checkbox subset with the free-text models into one allowed_models write", async () => {
+    // This task, 2026-12-23: the free-text textarea and the Bedrock
+    // picker both feed the same allowed_models policy.
+    mockBedrockCandidateModels.mockResolvedValue({
+      candidates: ["us.anthropic.claude-sonnet-5-5"],
+      restricted: false,
+    });
+    renderTab();
+    await waitFor(() => expect(screen.getByText("Restrict allowed models")).toBeInTheDocument());
+
+    const switches = screen.getAllByRole("switch");
+    fireEvent.click(switches[0]!); // restrict models on
+
+    await waitFor(() => expect(screen.getByPlaceholderText(/gpt-4o/)).toBeInTheDocument());
+    fireEvent.change(screen.getByPlaceholderText(/gpt-4o/), { target: { value: "gpt-4o" } });
+
+    await waitFor(() => expect(screen.getByLabelText("us.anthropic.claude-sonnet-5-5")).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText("us.anthropic.claude-sonnet-5-5"));
+
+    fireEvent.click(screen.getByText("Save Models"));
+    await waitFor(() =>
+      expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "allowed_models", [
+        "gpt-4o",
+        "us.anthropic.claude-sonnet-5-5",
+      ]),
+    );
+  });
+
   it("saves empty array when model restriction is disabled", async () => {
     // Start with models restricted
     mockListOrgPolicies.mockResolvedValue([
@@ -144,7 +177,7 @@ describe("OrgAdminSettingsTab", () => {
     fireEvent.change(inputs[inputs.length - 1]!, { target: { value: "5" } });
 
     // Change default runtime
-    const runtimeInput = screen.getByPlaceholderText(/python-3.12-node-22/);
+    const runtimeInput = screen.getByLabelText("Default workspace image");
     fireEvent.change(runtimeInput, { target: { value: "my-image" } });
 
     fireEvent.click(screen.getByText("Save Settings"));
@@ -240,5 +273,47 @@ describe("OrgAdminSettingsTab", () => {
     await waitFor(() =>
       expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "allowed_image_configs", []),
     );
+  });
+
+  // F18: the MCP cap's effective default when unset is 5 (the backend's
+  // DefaultMaxMcpServersPerWorkspace) — the form must show it rather than a
+  // 0 that a save would then persist.
+  it("shows the effective MCP default 5 when the cap is unset, and saves it unchanged", async () => {
+    mockListOrgPolicies.mockResolvedValue([]);
+    renderTab();
+    const mcp = (await screen.findByLabelText("Max MCP servers per workspace")) as HTMLInputElement;
+    expect(mcp.value).toBe("5");
+    expect(screen.getByText(/default 5/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Save Settings"));
+    await waitFor(() =>
+      expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "max_mcp_servers_per_workspace", 5),
+    );
+  });
+
+  it("round-trips a stored MCP cap of 0 as unlimited", async () => {
+    mockListOrgPolicies.mockResolvedValue([
+      { key: "max_mcp_servers_per_workspace", value: 0, updatedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    renderTab();
+    const mcp = (await screen.findByLabelText("Max MCP servers per workspace")) as HTMLInputElement;
+    expect(mcp.value).toBe("0");
+    expect(screen.getByText(/single workspace \(0 = unlimited/)).toBeInTheDocument();
+  });
+
+  it("unset workspace limits display 0, which the backend now reads as unlimited", async () => {
+    mockListOrgPolicies.mockResolvedValue([]);
+    renderTab();
+    const ws = (await screen.findByLabelText("Max workspaces per member")) as HTMLInputElement;
+    const active = screen.getByLabelText("Max active workspaces per member") as HTMLInputElement;
+    expect(ws.value).toBe("0");
+    expect(active.value).toBe("0");
+  });
+
+  it("describes the default image as a config hash (names never resolve)", async () => {
+    renderTab();
+    const input = (await screen.findByLabelText("Default workspace image")) as HTMLInputElement;
+    expect(input.placeholder).toMatch(/^e\.g\. s-/);
+    expect(screen.queryByText(/name or hash/)).not.toBeInTheDocument();
   });
 });

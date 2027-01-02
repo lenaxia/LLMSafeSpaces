@@ -101,6 +101,12 @@ func (s *e2eSecretStore) GetWorkspaceCredentials(_ context.Context, _ string) ([
 func (s *e2eSecretStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error {
 	return nil
 }
+func (s *e2eSecretStore) UpsertBedrockCredential(_ context.Context, _ []byte) error {
+	return nil
+}
+func (s *e2eSecretStore) RemoveBedrockCredential(_ context.Context) error {
+	return nil
+}
 func (s *e2eSecretStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil
 }

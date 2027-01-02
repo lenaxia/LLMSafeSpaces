@@ -49,6 +49,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,22 @@ type piAuthoritySeam struct {
 	notice429 func(sessionID string, p *abiv1.Part)
 }
 
+// envPiStopEscalate configures the stop escalation's bound in seconds
+// (unset, malformed or non-positive: pi.DefaultStopEscalateAfter).
+const envPiStopEscalate = "LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS"
+
+func piStopEscalateAfter() time.Duration {
+	v := strings.TrimSpace(os.Getenv(envPiStopEscalate))
+	if v == "" {
+		return pi.DefaultStopEscalateAfter
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return pi.DefaultStopEscalateAfter
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // newPiAuthoritySeam builds the seam against the pod's bridge
 // (getAgentAddr() — :4096, the supervise-pi process) with the §D1
 // workspace password. busy may be nil (no live-busy evidence — the
@@ -137,7 +154,11 @@ func newPiAuthoritySeam(password string, busy func(ctx context.Context) map[stri
 					Type:    abiv1.PartType_PART_TYPE_TEXT,
 					Payload: &abiv1.Part_Text{Text: p.Text},
 				})
-			})),
+			}),
+			// The stop escalation's bound (tsk-ember-pelican-supports):
+			// a child that has not completed the abort by then is
+			// killed.
+			pi.WithStopEscalation(piStopEscalateAfter())),
 		busy:       busy,
 		health:     &piStoreHealth{},
 		log:        log,
@@ -310,7 +331,7 @@ func contractEventToABI(e session.Event) *abiv1.Event {
 // piStoreReader implements sessionstate.StoreReader over the bridge
 // surface: the session list is the file scan (works while pi is down —
 // the dir IS the store, scoping §1.4), the transcript reads answer
-// MessagePresence / SessionEventCounts from the persisted entries, and
+// MessagePresence / SessionPresenceTail from the persisted entries, and
 // PendingInputs is an authoritative empty (§1.5: pi has no in-band
 // question/permission surface — nil error, never an unknown-set
 // signal). Every read records into the [Am. 12] health tracker.
@@ -357,7 +378,14 @@ func (r piStoreReader) SessionStates(ctx context.Context) (map[string]sessionsta
 	}
 	out := make(map[string]sessionstate.SessionSeed, len(sessions)+len(busy))
 	for _, s := range sessions {
-		seed := sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE}
+		seed := sessionstate.SessionSeed{
+			// #2495: the scan's title rides the seed — ListSessions
+			// already assigned it (adapter.go's sum.title()), the seed
+			// was the drop point (the title-less record shape's fix,
+			// mirrored on both legs).
+			Status: abiv1.SessionStatus_SESSION_STATUS_IDLE,
+			Title:  s.Title,
+		}
 		if sessionStatusSaysBusy(busy[s.ID]) {
 			seed.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
 			seed.LiveBusy = true
@@ -414,30 +442,27 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 	return present, nil
 }
 
-// SessionEventCounts is the sessionstate PresenceRederiver (design
-// 0073 §3.4): TOOL parts and assistant messages counted off the
-// persisted transcript — the ordinals' durable anchor, never a process
-// counter.
-func (r piStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+// SessionPresenceTail is the sessionstate PresenceTailReader (design
+// 0073 §3.4; tsk-windy-magnet-pearls): the newest limit messages of the
+// persisted transcript, metadata only, through the F4 file-scan read.
+// THE PI PATH, DELIBERATELY CHANGED: pi rows stay diagnostic-class
+// (every authority consult filters harness='opencode'), but the fold
+// that publishes them is the same Authority, so their ordinals follow
+// the same timestamp/Lamport rule as opencode's — one ordinal
+// definition per fold, never a harness-conditional count.
+func (r piStoreReader) SessionPresenceTail(ctx context.Context, sessionID string, limit int) (sessionstate.PresenceTail, error) {
 	// F4: the file-scan read — never the attach-on-demand GetHistory
 	// (the ruling rides the piStoreReader head comment).
 	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
-		return 0, 0, err
-	}
-	for _, m := range msgs {
-		if m.Type == session.MessageAssistant {
-			assistantMessages++
+		if errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, os.ErrNotExist) {
+			return sessionstate.PresenceTail{}, fmt.Errorf("pi presence tail: %w: %w", sessionstate.ErrPresenceSessionGone, err)
 		}
-		for _, p := range m.Parts {
-			if p.Type == session.PartTool {
-				toolParts++
-			}
-		}
+		return sessionstate.PresenceTail{}, err
 	}
 	r.seam.health.record(nil)
-	return toolParts, assistantMessages, nil
+	return presenceTailFromMessages(msgs, limit), nil
 }
 
 // PendingInputs is the §1.5 authoritative empty: pi has no ask
@@ -571,7 +596,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if a.seam.bootstrapFeed != nil {
 		a.seam.bootstrapFeed(ctx, sessionID)
 	}
-	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, base, opts)
+	msg, disposition, err := a.seam.adapter.SendForDelivery(ctx, "", "", sessionID, base, opts)
 	if err != nil {
 		// Send failed — but the record is written EITHER WAY (the
 		// uniform discipline: a record is evidence the admission RAN,
@@ -582,18 +607,55 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 		// correct). A record that cannot be written degrades to the
 		// windowed text scan (pass 2).
 		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+		if piDeliveryHeldInMemory(disposition) {
+			// pi took the prompt into its queue and the settle wait ran
+			// out: the message is held, not failed.
+			return "", fmt.Errorf("%w (pi %s, then: %v)", sessionstate.ErrAdmissionHeld, disposition, err)
+		}
 		return "", err
 	}
 	// The same record on the settled path (uniform shape, one
 	// discipline): the durable keyed record is what a re-drive
 	// resolves by when the WAL's own markAdmitted append is lost
 	// (agentd death in that window — the metadata arm is additive
-	// evidence; the windowed scan alone remains the fallback).
-	a.recordDeliveryMetadata(sessionID, messageID, base, started)
-	if msg == nil || msg.ID == "" {
-		return "", nil // handled/queued dispositions: admitted without a correlation id
+	// evidence; the windowed scan alone remains the fallback). A
+	// deduped answer issued no prompt, so it writes no record (a held
+	// row re-drives often; its record must keep naming the prompt that
+	// was actually issued).
+	if disposition != pi.DeliveryDeduped && disposition != pi.DeliveryDedupedStarted {
+		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+	}
+	if piDeliveryHeldInMemory(disposition) {
+		// tsk-level-seasoning-seizes: a queued (or bridge-deduped)
+		// prompt is durable only once pi writes its user entry. The
+		// settle that ended the wait may be an ABORT's, with this
+		// message still in pi's queue (the abort-racing-send window),
+		// and a deduped answer proves nothing at all. Admit only on
+		// the entry; otherwise the row stays ledgered (held) and the
+		// outbox keeps its entry.
+		id, rerr := piResolveAdmittedEntry(ctx, a.seam.adapter, a.seam.deliveries, sessionID, messageID, base, since)
+		if rerr == nil && id != "" {
+			return id, nil
+		}
+		if rerr != nil {
+			return "", fmt.Errorf("%w (pi %s; entry check: %v)", sessionstate.ErrAdmissionHeld, disposition, rerr)
+		}
+		return "", fmt.Errorf("%w (pi %s; no user entry yet)", sessionstate.ErrAdmissionHeld, disposition)
+	}
+	if msg == nil || msg.ID == "" || disposition == pi.DeliveryDedupedStarted {
+		// handled: an extension consumed it; deduped-started: the key's
+		// first forward started a run, so the entry was persisted then.
+		// Admitted without a correlation id.
+		return "", nil
 	}
 	return msg.ID, nil
+}
+
+// piDeliveryHeldInMemory reports the dispositions that leave a message
+// only in pi's in-memory queue (or prove nothing, for the bridge's
+// dedupe answer): neither may admit a row without the persisted entry.
+func piDeliveryHeldInMemory(d pi.DeliveryDisposition) bool {
+	return d == pi.DeliveryQueued || d == pi.DeliveryDeduped
 }
 
 // errPiAdmitUnverifiable is the admitter's fail-closed verdict for an
@@ -793,11 +855,20 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	switch act := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
 		// I7 non-destructive: the abort dance mutates turn state only;
-		// ledger/entry state is never touched here.
-		if err := o.seam.adapter.Abort(ctx, "", "", sessionID); err != nil {
+		// ledger/entry state is never touched here. A child that does
+		// not complete the abort within the stop bound — or any child,
+		// on a forced stop — is killed (pi.AbortEscalating; the
+		// transcript file survives and the next send starts a fresh
+		// child). Every interrupt rides this arm: the user's Stop and
+		// Force Stop, a latched stop, the admin force-abort, and the
+		// in-flight stall watchdog's ladder (one kill escalation).
+		outcome, err := o.seam.adapter.AbortEscalating(ctx, "", "", sessionID, act.Interrupt.GetForce())
+		if err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: piInterruptOutcome(outcome),
+		}}}, nil
 	case *abiv1.ActionRequest_SwitchModel:
 		if err := o.seam.adapter.SetSessionModel(ctx, "", "", sessionID, modelRefFromABI(act.SwitchModel.GetModel())); err != nil {
 			return nil, err
@@ -875,6 +946,14 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	default:
 		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
 	}
+}
+
+// piInterruptOutcome maps the adapter's abort outcome onto the ABI.
+func piInterruptOutcome(o pi.AbortOutcome) abiv1.InterruptOutcome {
+	if o == pi.AbortOutcomeKilled {
+		return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_KILLED
+	}
+	return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED
 }
 
 // errPiActionUnsupported renders the typed verdict for the frozen-union
@@ -1034,6 +1113,14 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 	// that the authority exists — every bounded retry's wait lands as
 	// a live part frame on the session surface.
 	seam.notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the pi boundary
+	// watcher's fire (and compactSessionPi's idle branch) publishes its
+	// start/completion/failure typed onto the session surface through
+	// the same late-bound posture as the opencode leg's wiring. The
+	// ATOMIC seat (the #2515 review-r1 follow-up): race-clean against
+	// the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a, seam.health
 }
 
@@ -1183,6 +1270,10 @@ type piEventPump struct {
 	password  string
 	logger    *zap.Logger
 	state     *piEventPumpState
+	// maxSubs is the subscription cap (the LRU relief valve's bound).
+	// Zero = piEventPumpMaxSubs (the production default 256); the pins
+	// drive it small so the drain-order geometry is observable.
+	maxSubs int
 	// ensure wakes the loop for one session's immediate subscription
 	// (the admission bootstrap's arm leg).
 	ensure chan string
@@ -1208,7 +1299,7 @@ func newPiEventPump(bridgeURL, password string, logger *zap.Logger) *piEventPump
 		bridgeURL: bridgeURL,
 		password:  password,
 		logger:    logger,
-		state:     &piEventPumpState{subs: map[string]struct{}{}, liveSub: map[string]struct{}{}},
+		state:     &piEventPumpState{subs: map[string]struct{}{}, liveSub: map[string]struct{}{}, lastEvent: map[string]time.Time{}, cancel: map[string]context.CancelFunc{}},
 		ensure:    make(chan string, 16),
 	}
 }
@@ -1273,14 +1364,33 @@ func (p *piEventPump) ensureSubscribed(ctx context.Context, sessionID string) bo
 // subscribeOne arms one session's subscription immediately (the ensure
 // leg): the add/cap/launch shape of scan's per-row branch, minus
 // the dir listing.
+func (p *piEventPump) maxSubsOrDefault() int {
+	if p.maxSubs > 0 {
+		return p.maxSubs
+	}
+	return piEventPumpMaxSubs
+}
+
 func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
 	if sid == "" {
 		return
 	}
-	if p.state.count() >= piEventPumpMaxSubs {
-		p.logger.Warn("pi event pump: ensure hit the subscription cap — the session streams on churn",
-			zap.String("session", sid), zap.Int("cap", piEventPumpMaxSubs))
-		return
+	if p.state.count() >= p.maxSubsOrDefault() {
+		// THE ENSURE LEG'S RELIEF VALVE (the 2026-12-20 storm's owner
+		// directive): an actively admitted session must NOT be refused
+		// while idle historical streams hold the cap — evict the
+		// least-recently-active subscription (the pi fleet's own
+		// evict-idle-child discipline mirrored) and arm the ensured
+		// session. A refused ensure = the turn's deltas and folds never
+		// stream = the busy latch + the dead streaming the storm shipped.
+		evicted := p.state.evictOldest()
+		if evicted == "" {
+			p.logger.Warn("pi event pump: ensure hit the subscription cap — nothing evictable, the session streams on churn",
+				zap.String("session", sid), zap.Int("cap", piEventPumpMaxSubs))
+			return
+		}
+		p.logger.Warn("pi event pump: ensure evicted the idlest subscription for the admitted session",
+			zap.String("session", sid), zap.String("evicted", evicted))
 	}
 	if !p.state.add(sid) {
 		return
@@ -1294,11 +1404,17 @@ func (p *piEventPump) spawnSession(ctx context.Context, sid string) {
 	if p.wg != nil {
 		p.wg.Add(1)
 	}
+	// The per-subscription dial context: the eviction's kill switch —
+	// a removed subscription's reader exits on its ctx.Err() at the
+	// next frame boundary (the LRU's own discipline).
+	subCtx, cancel := context.WithCancel(ctx)
+	p.state.setCancel(sid, cancel)
 	go func() {
 		if p.wg != nil {
 			defer p.wg.Done()
 		}
-		pumpSession(ctx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
+		defer p.state.remove(sid)
+		pumpSession(subCtx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
 	}()
 }
 
@@ -1310,6 +1426,22 @@ type piEventPumpState struct {
 	mu      sync.Mutex
 	subs    map[string]struct{}
 	liveSub map[string]struct{}
+	// lastEvent tracks each subscription's freshest event receipt — the
+	// LRU's recency (the eviction's victim: the idlest subscription, the
+	// one whose session has streamed nothing for the longest).
+	lastEvent map[string]time.Time
+	// cancel carries each subscription's dial-cancellation — the
+	// eviction's kill switch (a removed subscription's reader exits on
+	// its ctx.Err() at the next frame boundary).
+	cancel map[string]context.CancelFunc
+}
+
+// setCancel stores a subscription's dial-cancellation (the eviction's
+// kill switch — spawnSession's per-sub context).
+func (s *piEventPumpState) setCancel(id string, cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel[id] = cancel
 }
 
 func (s *piEventPumpState) count() int {
@@ -1326,6 +1458,59 @@ func (s *piEventPumpState) add(id string) bool {
 	}
 	s.subs[id] = struct{}{}
 	return true
+}
+
+// touch records an event receipt for the LRU's recency (the active
+// session's freshest stream keeps it out of the eviction's crosshairs).
+func (s *piEventPumpState) touch(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.subs[id]; ok {
+		s.lastEvent[id] = time.Now()
+	}
+}
+
+// has reports the subscription's membership — the reader's own exit
+// check (an evicted subscription's reader observes its removal and
+// exits at the next frame boundary).
+func (s *piEventPumpState) has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.subs[id]
+	return ok
+}
+
+// evictOldest removes the LEAST-recently-active subscription (the
+// idlest stream — the one whose session has streamed nothing for the
+// longest) and cancels its dial. Returns the evicted id, or "" when
+// there is nothing to evict. The ensure leg's relief valve: an actively
+// used session's admission outranks an idle historical stream (the
+// pi fleet's own LRU discipline — evict-idle-child — mirrored).
+func (s *piEventPumpState) evictOldest() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	victim := ""
+	var oldest time.Time
+	for id := range s.subs {
+		at, ok := s.lastEvent[id]
+		if !ok {
+			at = time.Time{} // never touched: the stalest candidate
+		}
+		if victim == "" || at.Before(oldest) {
+			victim, oldest = id, at
+		}
+	}
+	if victim == "" {
+		return ""
+	}
+	delete(s.subs, victim)
+	delete(s.liveSub, victim)
+	delete(s.lastEvent, victim)
+	if cancel := s.cancel[victim]; cancel != nil {
+		cancel()
+	}
+	delete(s.cancel, victim)
+	return victim
 }
 
 // markLive records an established subscription (the SSE response
@@ -1348,6 +1533,11 @@ func (s *piEventPumpState) remove(id string) {
 	defer s.mu.Unlock()
 	delete(s.subs, id)
 	delete(s.liveSub, id)
+	delete(s.lastEvent, id)
+	if cancel := s.cancel[id]; cancel != nil {
+		cancel()
+	}
+	delete(s.cancel, id)
 }
 
 // scan runs one discovery pass: list the session dir over the bridge
@@ -1372,7 +1562,7 @@ func (p *piEventPump) scan(ctx context.Context) {
 		if id == "" {
 			continue
 		}
-		if p.state.count() >= piEventPumpMaxSubs {
+		if p.state.count() >= p.maxSubsOrDefault() {
 			capped = true
 			break
 		}
@@ -1383,7 +1573,7 @@ func (p *piEventPump) scan(ctx context.Context) {
 	}
 	if capped {
 		p.logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
-			zap.Int("cap", piEventPumpMaxSubs))
+			zap.Int("cap", p.maxSubsOrDefault()))
 	}
 }
 
@@ -1483,6 +1673,11 @@ func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessio
 			continue
 		}
 		authority.Ingest(pi.InjectSessionID(append([]byte(nil), raw...), sessionID))
+		// The LRU's recency touch: an active session's freshest stream
+		// keeps it out of the eviction's crosshairs (the ensure leg's
+		// relief valve evicts the IDLEST subscription — a busy session
+		// never is).
+		state.touch(sessionID)
 	}
 }
 

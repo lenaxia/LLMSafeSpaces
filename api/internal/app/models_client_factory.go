@@ -76,6 +76,14 @@ var (
 	_ handlers.ModelClient = (*agentpi.ModelsClient)(nil)
 )
 
+// Compile-time check that the shared agent.Adapter (constructed once
+// in app.go as agentAdapter, the same instance proxyHandler holds)
+// satisfies ModelsHandler's SessionModelPusher — ListSessions and
+// SetSessionModel are already real, implemented methods there for
+// both harnesses, so SetModel's live per-session push needs no new
+// adapter code, only this narrower seam.
+var _ handlers.SessionModelPusher = agent.Adapter(nil)
+
 // newHarnessModelsClient builds the ModelsHandler's client at the ONE
 // harness-selection point: both concrete arms constructed once (the
 // opencode arm byte-identical to the pre-#2164 call-site

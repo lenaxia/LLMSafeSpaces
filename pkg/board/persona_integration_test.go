@@ -102,6 +102,73 @@ func (s *BoardSuite) TestPersona_StageEntryClaimsThenSpawns() {
 	s.Equal(1, s.countProjectEvents(p.ID, "persona_claim"), "the mint records its audit event")
 }
 
+// TestPersona_ReviewerSpawnCarriesResolvedModel — the #2307 §5.1
+// application lane across BOTH spawn legs. The 2026-12-21 live
+// exercise caught the reviewer lane born model-less: spawnFor never
+// attached the claim's resolved model, so every persona dispatch
+// carried NO model key and the harness default applied (on a
+// relay-configured pod: opencode-relay/big-pickle, whose exhausted
+// free tier 429'd each reviewer's first turn; the reclaim loop burned
+// the attempts into the failure terminus). The worker lane (spawnAfter)
+// already attached — this pin holds BOTH legs so the asymmetry cannot
+// return: a model-bearing story's persona spawn rides the SAME resolved
+// ref the worker dispatch rode; a model-less story's persona spawn
+// stays byte-identical (the honest-absence arm).
+func (s *BoardSuite) TestPersona_ReviewerSpawnCarriesResolvedModel() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "model-attach", nil, false)
+	// Stamp the story-level model (the chain's first level) on the row.
+	s.Require().NoError(func() error {
+		_, err := s.pool.Exec(ctx,
+			`UPDATE tasks SET model_ref=$1 WHERE id=$2`, "thekaocloud/glm-5.3-flash", task.ID)
+		return err
+	}(), "stamp model_ref")
+
+	spawner := &claimCapture{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithRoleDirectory(personaRoleDirectory()))
+	s.setStagePersonas(svc, p, map[string]board.PersonaConfig{
+		"in_review": {RoleID: reviewerRole.ID},
+	})
+
+	// Task 1 (model-bearing): the WORKER lane attached before this fix
+	// (spawnAfter's §5.1 attach) — keep it green; the REVIEWER lane is
+	// the born-red leg.
+	c, err := svc.ClaimNext(ctx, "w-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().Equal(task.ID, c.TaskID)
+	s.Require().Len(spawner.claims, 1, "worker grant")
+	s.Require().NotNil(spawner.claims[0].Model, "worker lane: the resolved model rides the dispatch (spawnAfter attach)")
+	s.Equal("thekaocloud/glm-5.3-flash", spawner.claims[0].Model.String())
+	s.Equal(board.ModelSourceStory, spawner.claims[0].ModelSource)
+
+	_, err = svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
+	s.Require().NoError(err)
+	s.Require().Len(spawner.claims, 2, "worker grant + reviewer spawn")
+	pc := spawner.claims[1]
+	s.Require().NotNil(pc.Persona, "the in_review spawn carries the persona")
+	s.Require().NotNil(pc.Model, "reviewer lane: the persona spawn carries the claim's resolved model (spawnFor attach) — born-RED")
+	s.Equal("thekaocloud/glm-5.3-flash", pc.Model.String())
+	s.Equal(board.ModelSourceStory, pc.ModelSource)
+
+	// Task 2 (model-less): the honest-absence arm — an empty chain
+	// dispatches model-less on BOTH lanes (byte-identical back-compat).
+	task2 := s.seedTask(e, "model-absent", nil, false)
+	c2, err := svc.ClaimNext(ctx, "w2-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().Equal(task2.ID, c2.TaskID)
+	s.Require().Len(spawner.claims, 3, "second worker grant")
+	s.Nil(spawner.claims[2].Model, "worker lane: an empty chain dispatches model-less")
+	_, err = svc.MoveStage(ctx, s.agent(c2.Assignee, c2.ClaimToken), "", c2.ShortID, board.StageInReview, "", "")
+	s.Require().NoError(err)
+	s.Require().Len(spawner.claims, 4, "second reviewer spawn")
+	s.Nil(spawner.claims[3].Model, "reviewer lane: an empty chain stays model-less (honest absence)")
+}
+
 // TestPersona_ExplicitOptOutIsByteIdenticalToday — the back-compat
 // pin after the #1939 defaults flip: a project carrying the EXPLICIT
 // stagePersonas opt-out ({}, the {}-owns-the-mapping semantics) sees
@@ -544,16 +611,20 @@ func (s *BoardSuite) TestPersona_BounceAfterPersonaClaim() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage)
+	s.Equal(board.StageBacklog, out.Stage, "the fail verdict re-queues (tsk-torrid-pulley-types)")
+	s.Require().Len(spawner.claims, 2, "the verdict itself spawns nothing")
+	_, err = svc.ClaimNext(ctx, "w-"+ws, ws) // the re-queued story's next claim
+	s.Require().NoError(err)
 
-	s.Require().Len(spawner.claims, 3, "the bounce's fresh implementer spawned")
+	s.Require().Len(spawner.claims, 3, "the re-queued story's implementer spawned")
 	bounced := spawner.claims[2]
 	s.Equal(board.StageInProgress, bounced.Stage)
 	require.NotNil(s.T(), bounced.Persona)
 	s.Equal(buildRole.ID, bounced.Persona.RoleID)
 	require.NotEmpty(s.T(), bounced.VerdictChain, "the bounced implementer sees the verdict chain")
 
-	// The persona review round's claim is consumed by the bounce.
+	// The persona review round's claim ended with the verdict; the row
+	// holds the requeue claim.
 	row := s.rawTask(task.ID)
 	s.Require().NotNil(row.ClaimToken)
 	s.Equal(*row.ClaimToken, bounced.ClaimToken)
@@ -599,8 +670,7 @@ func (s *BoardSuite) TestPersona_ApproveDoneOnPersonaClaim() {
 
 // TestReview_1832_VerdictChainRidesNextClaim — the absorbed suite's
 // verdict-chain pin (unchanged semantics: the chain rides EVERY spawn
-// — the fresh claim, the fail-bounce's re-arm, the post-lapse
-// re-claim).
+// — the fresh claim and the re-queued story's next claim).
 func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -622,8 +692,8 @@ func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	_, err = svc.MoveStage(ctx, s.agent(c1.Assignee, c1.ClaimToken), "", c1.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
 
-	// Fail verdict: findings land in the chain; the task bounces
-	// in_progress (attempts unchanged — B1's pin).
+	// Fail verdict: findings land in the chain; the task re-queues to
+	// backlog (attempts unchanged — B1's pin; tsk-torrid-pulley-types).
 	out, v, err := svc.RecordVerdict(ctx, s.owner(), "", c1.ShortID, board.VerdictInput{
 		Verdict:  board.VerdictFail,
 		Reviewer: "rev-chain",
@@ -631,33 +701,20 @@ func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage)
+	s.Equal(board.StageBacklog, out.Stage)
 
-	// Round 2: the bounced row's lease lapses; the sweep's #1813 path
-	// returns it to backlog with a failure backoff (a lapsed lease IS a
-	// failure event); the cooldown is cleared so the row re-enters the
-	// claimable set NOW — then a FRESH claimant spawns, and its charter
+	// Round 2: the next claim picks the re-queued story; its delivery
+	// (here the fresh-worker fallback — no re-dispatch seam is wired)
 	// carries the verdict chain (iteration history).
-	s.expireLease(task.ID)
-	s.sweep()
-	_, err = s.pool.Exec(ctx, `UPDATE tasks SET cooldown_until=NULL, attempts=0, last_attempt_failed=false WHERE id=$1`, task.ID)
-	s.Require().NoError(err)
 	c2, err := svc.ClaimNext(ctx, "w2-"+ws, ws)
 	s.Require().NoError(err)
 	s.Require().Equal(task.ID, c2.TaskID)
-	// THREE spawns: the fresh claim, the fail-bounce's re-arm (a new
-	// claim minted for the recorded assignee — spawn #2), and the
-	// post-lapse re-claim (the fresh claimant — spawn #3, whose charter
-	// carries the chain).
-	require.Len(s.T(), spawner.claims, 3, "spawns: fresh + bounce re-arm + re-claim")
-	third := spawner.claims[2]
-	require.NotEmpty(s.T(), third.VerdictChain, "the next claimant sees prior verdicts")
-	s.Equal(board.VerdictFail, third.VerdictChain[0].Verdict)
-	s.Equal("rev-chain", third.VerdictChain[0].Reviewer)
-	require.Len(s.T(), third.VerdictChain[0].Findings, 1)
-	// And the FIRST claim carried nothing (no verdicts existed); the
-	// bounce re-arm's charter carries the chain too (the bounced
-	// assignee is the first to see the findings).
+	require.Len(s.T(), spawner.claims, 2, "spawns: fresh + the re-queued story's claim")
+	second := spawner.claims[1]
+	require.NotEmpty(s.T(), second.VerdictChain, "the next claimant sees prior verdicts")
+	s.Equal(board.VerdictFail, second.VerdictChain[0].Verdict)
+	s.Equal("rev-chain", second.VerdictChain[0].Reviewer)
+	require.Len(s.T(), second.VerdictChain[0].Findings, 1)
+	// And the FIRST claim carried nothing (no verdicts existed).
 	require.Empty(s.T(), spawner.claims[0].VerdictChain)
-	require.NotEmpty(s.T(), spawner.claims[1].VerdictChain, "the bounce re-arm's charter embeds the verdict chain")
 }

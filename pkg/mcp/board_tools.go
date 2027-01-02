@@ -178,8 +178,12 @@ var boardRecordVerdictTool = mcp.NewTool("board_record_verdict", mcp.WithDescrip
 	"verdict core; forge adapters map "+
 	"INTO it, never re-implement it). approve → done STILL passes the Done guard (ALL criteria met + "+
 	"evidence_url); a refused transition is a RECORDED outcome (applied=false, transition=\"refused:"+
-	"<code>\"), not an error. fail → in_progress rides the bounce: fresh claim minted, attempts "+
-	"UNCHANGED (a bounce is an iteration inside the verdict chain, never a failure-ledger entry)."),
+	"<code>\"), not an error — the story did NOT move: read verdict.applied, and on false the response's "+
+	"notice / verdict.refusalReason / verdict.nextStep say why and what to do (done_guard with unmet criteria: "+
+	"check them off via setCriteriaMet with your claim token if verified, then approve again — or record fail). "+
+	"A refused verdict costs no strike. fail → backlog: the reviewer claim ends and the story re-queues ahead of never-started "+
+	"backlog (no strike, attempts UNCHANGED — a review round is an iteration inside the verdict chain, never a failure-ledger "+
+	"entry); the next claim resumes the previous implementer when alive. At the review-round cap (default 5) fail lands failed."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id (tsk-XXXXXXXX)")),
 	mcp.WithString("verdict", mcp.Required(), mcp.Description("approve or fail")),
 	mcp.WithString("reviewer", mcp.Required(), mcp.Description("Reviewer identity (the record's author)")),
@@ -201,7 +205,7 @@ var boardRecordVerdictTool = mcp.NewTool("board_record_verdict", mcp.WithDescrip
 var boardStoryVerdictsTool = mcp.NewTool("board_story_verdicts",
 	mcp.WithDescription("A story's ordered verdict chain (#1832 item 5): every recorded verdict with its "+
 		"findings, reviewer, and whether its transition applied — the record the next claimant's charter "+
-		"envelope embeds after a fail-bounce."),
+		"envelope embeds after a fail verdict."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id (tsk-XXXXXXXX)")),
 	mcp.WithReadOnlyHintAnnotation(true),
 )
@@ -504,8 +508,13 @@ var boardPauseStoryTool = mcp.NewTool("board_pause_story",
 
 var boardResumeStoryTool = mcp.NewTool("board_resume_story",
 	mcp.WithDescription("Resume a paused story: clears the flag, delivers the RESUME directive — the held "+
-		"session continues if its lease survived; a lapsed one re-enters the FIFO pool (fresh worker)."),
+		"session continues if its lease survived; a lapsed one re-enters the FIFO pool (fresh worker). "+
+		"A story that would re-enter the pool whose RECORDED PR (pr:N tag, salvage PR, or pr_merged/ci_green "+
+		"wait reference) is already merged refuses 409 already_merged, and one whose merge state cannot be read "+
+		"(no PR host, or a host error) refuses 409 merge_state_unknown; either way it STAYS paused — close it as "+
+		"done, or pass rerun=true to dispatch a fresh worker anyway. No PR record: resumes as before."),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id, phrase form (tsk-crimson-finch-blooms; legacy tsk-XXXXXXXX still resolves, deprecated)")),
+	mcp.WithBoolean("rerun", mcp.Description("Explicit re-run: dispatch even when the story's recorded PR is merged or its merge state is unknown (default false — such a story stays paused)")),
 )
 
 var boardDeleteTool = mcp.NewTool("board_delete",
@@ -1352,7 +1361,8 @@ func (h *handlers) boardResumeStory(ctx context.Context, req mcp.CallToolRequest
 	if taskID == "" {
 		return mcp.NewToolResultError("story_id is required"), nil
 	}
-	resp, err := h.client.BoardResumeStory(ctx, taskID, strArg(args, "request_id"))
+	rerun, _ := boolArg(args, "rerun")
+	resp, err := h.client.BoardResumeStory(ctx, taskID, strArg(args, "request_id"), rerun)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to resume task: %v", err)), nil
 	}

@@ -83,6 +83,7 @@ const (
 func Test1732_TurnResume_RollClassifiedLossFiresOneResume(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	turnEventFeed(t, s, evUserMsg1732, evCut1732)
 	assert.Equal(t, 1, p.count("ses_a"), "finish-unknown with no session.error must fire exactly one resume")
 	// The same interrupted turn's re-delivered upsert (SSE recycle
@@ -94,6 +95,7 @@ func Test1732_TurnResume_RollClassifiedLossFiresOneResume(t *testing.T) {
 func Test1732_TurnResume_UserAbortNeverResumes(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	// The abort marker BEFORE the finish (the #1722-proven order — the
 	// error lands first, then the terminal upsert).
 	turnEventFeed(t, s, evUserMsg1732, evAbort1732, evCut1732)
@@ -103,6 +105,7 @@ func Test1732_TurnResume_UserAbortNeverResumes(t *testing.T) {
 func Test1732_TurnResume_AbortRecencyBlocksLaterInterruptedTurns(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	turnEventFeed(t, s, evAbort1732)
 	// Within the recency window: even a LATER finish-unknown stays
 	// blocked (conservative — the session just errored explicitly).
@@ -113,6 +116,7 @@ func Test1732_TurnResume_AbortRecencyBlocksLaterInterruptedTurns(t *testing.T) {
 func Test1732_TurnResume_CleanTurnNeverResumes(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	turnEventFeed(t, s, evUserMsg1732, evStop1732)
 	assert.Equal(t, 0, p.count("ses_a"), "finish stop is a clean end — nothing to resume")
 }
@@ -120,6 +124,7 @@ func Test1732_TurnResume_CleanTurnNeverResumes(t *testing.T) {
 func Test1732_TurnResume_HourlyBudgetBoundsHotLoop(t *testing.T) {
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	// A persistently-broken provider: every resumed turn is cut again.
 	// The cooldown is 10m; drive the clock manually.
 	now := time.Now()
@@ -145,6 +150,7 @@ func Test1732_TurnResume_HourlyBudgetBoundsHotLoop(t *testing.T) {
 
 func Test1732_TurnResume_NilPrompterDisabled(t *testing.T) {
 	s := newTurnResumeSupervisor(nil)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	require.NotPanics(t, func() { turnEventFeed(t, s, evCut1732) })
 }
 
@@ -171,6 +177,7 @@ func Test1732_TurnResume_PromptFailureKeepsSessionRetryable(t *testing.T) {
 
 	p := &fakeResumePrompter{err: errors.New("harness wedged: connection refused")}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	now := time.Now()
 	s.now = func() time.Time { return now }
 
@@ -215,6 +222,7 @@ func Test1732_TurnResume_HumanTakeoverCancelsPendingEligibility(t *testing.T) {
 	// means the human took over — the session must not be eligible.
 	p := &fakeResumePrompter{}
 	s := newTurnResumeSupervisor(p)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise resume behavior, not the credential gate (PR #2533 review round 1 finding)
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	turnEventFeed(t, s, evCut1732)

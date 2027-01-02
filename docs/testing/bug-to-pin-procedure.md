@@ -183,10 +183,19 @@ parent-wins env semantics; worklog 1438 §A8 carries the full proof):
 - `TestPiSupervisor_SetSpawnEnvStores`
 - `TestPiChildCmd_ParentWinsOnDeltaConflict`
 
+2026-12-20 additions — the supervise-pi subprocess legs, the host's port-4099 collision
+(the control-socket bind fails against this pod's own listener → "Condition never satisfied"
+at the 60s deadline; pristine-worktree citation: `/tmp/opencode/ms-pristine` @ 3af7a40d4 —
+origin/main tip, unmodified production files, byte-identical failure shape to the lane tree;
+tsk-wayward-reservoir-refrains):
+
+- `TestSupervisePiSubprocess_GracefulShutdown`
+- `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce`
+
 The skip invocation:
 
 ```bash
-go test -timeout 1200s -skip 'TestPiRefreshEnv_AppliesDeltaToChildEnv|TestPiRefreshEnv_EmptyDeltaIsRevocation|TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades|TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev|TestPiSupervisor_SetSpawnEnvStores|TestPiChildCmd_ParentWinsOnDeltaConflict' ./cmd/workspace-agentd/
+go test -timeout 1200s -skip 'TestPiRefreshEnv_AppliesDeltaToChildEnv|TestPiRefreshEnv_EmptyDeltaIsRevocation|TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades|TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev|TestPiSupervisor_SetSpawnEnvStores|TestPiChildCmd_ParentWinsOnDeltaConflict|TestSupervisePiSubprocess_GracefulShutdown|TestSupervisePiSubprocess_RepeatSignalExitsAtOnce' ./cmd/workspace-agentd/
 ```
 
 The alternation enumerates each proven name EXPLICITLY — an unanchored family

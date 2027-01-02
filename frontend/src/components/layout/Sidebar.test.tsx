@@ -59,6 +59,11 @@ vi.mock("../../api/workspaces", () => ({
     getSessions: vi.fn().mockResolvedValue([
       { id: "sess-1", title: "My session", messageCount: 3, status: "idle" },
     ]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({
+      sessions: [{ id: "sess-1", title: "My session", messageCount: 3, status: "idle" }],
+      recovering: false,
+      unknownFresh: 0,
+    }),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
     renameSession: vi.fn().mockResolvedValue(undefined),
@@ -274,10 +279,44 @@ describe("Sidebar — workspace refresh compute", () => {
     expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
   });
 
-  it("sidebar has resize-x class for resizability", async () => {
-    renderSidebar();
-    const aside = await screen.findByLabelText("Navigation");
-    expect(aside.className).toContain("resize-x");
+  function mockDesktop(isDesktop: boolean) {
+    return vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: query.includes("min-width") ? isDesktop : false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList);
+  }
+
+  it("desktop: sidebar is the unchanged resizable 16rem column", async () => {
+    const spy = mockDesktop(true);
+    try {
+      renderSidebar();
+      const aside = await screen.findByLabelText("Navigation");
+      expect(aside.className).toContain("resize-x");
+      expect(aside.className).toContain("max-w-96");
+      expect(aside.style.width).toBe("16rem");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("mobile: sidebar fills the 90vw drawer (no 16rem width / max-w-96 clamp)", async () => {
+    const spy = mockDesktop(false);
+    try {
+      renderSidebar();
+      const aside = await screen.findByLabelText("Navigation");
+      expect(aside.className).toContain("w-full");
+      expect(aside.className).not.toContain("max-w-96");
+      expect(aside.className).not.toContain("resize-x");
+      expect(aside.style.width).toBe("");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("sidebar has overflow-x-hidden to prevent horizontal scroll", async () => {
@@ -295,9 +334,13 @@ describe("Sidebar — session delete", () => {
   it("calls deleteSession when session kebab delete is confirmed (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "My session", messageCount: 3, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("My session");
 
@@ -320,11 +363,15 @@ describe("Sidebar — session delete", () => {
   it("does not call deleteSession when confirm is cancelled (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
-      { id: "sess-1", title: "Keep me", messageCount: 1, status: "idle" },
-    ]);
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
+      { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
-    await screen.findByText("Keep me");
+    await screen.findByText("Cancel");
 
     const kebabButtons = await screen.findAllByLabelText("Actions");
     const sessionKebab = kebabButtons[kebabButtons.length - 1]!;
@@ -346,9 +393,13 @@ describe("Sidebar — session delete", () => {
     const err404 = new ApiClientError(404, { error: "not found" });
     (workspacesApi.deleteSession as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err404);
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Will 404", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Will 404");
 
@@ -371,11 +422,15 @@ describe("Sidebar — session delete", () => {
   it("works in sandboxed iframe (ConfirmDialog renders in DOM) (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
-      { id: "sess-1", title: "Keep me", messageCount: 1, status: "idle" },
-    ]);
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
+      { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
-    await screen.findByText("Keep me");
+    await screen.findByText("Cancel");
 
     // window.confirm blocked — ConfirmDialog should still work
     const confirmSpy = vi.spyOn(window, "confirm").mockImplementation(() => { throw new Error("Blocked"); });
@@ -450,10 +505,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Idle session", messageCount: 2, status: "idle" },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
   });
 
   it("shows spinner for busy session", async () => {
@@ -462,10 +521,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Idle session", messageCount: 2, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Busy session");
     const spinners = document.querySelectorAll(".animate-spin");
@@ -477,10 +540,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Selected", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Unread session", messageCount: 2, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Unread session");
     const pulsing = document.querySelectorAll(".animate-unread-pulse");
@@ -494,9 +561,13 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     await screen.findByText("alpha");
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Busy session");
 
@@ -513,10 +584,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
   // subtask is noise. Children still show the blue spinner while busy.
   it("only main-list sessions pulse; nested subtask rows do not pulse when unread (ruling 6)", async () => {
     mockIsSessionUnread = (sid: string) => sid === "sess-parent" || sid === "sess-child";
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent session", messageCount: 2, status: "idle", hasUnread: true },
       { id: "sess-child", parentId: "sess-parent", title: "Child task", messageCount: 1, status: "idle", hasUnread: true },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -540,10 +615,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
   it("nested subtask still shows blue spinner when busy", async () => {
     mockIsSessionBusy = (sid: string) => sid === "sess-child";
     mockWorkspaceBusyCount = (wsid: string) => wsid === "ws-1" ? 1 : 0;
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent session", messageCount: 2, status: "idle" },
       { id: "sess-child", parentId: "sess-parent", title: "Child task", messageCount: 1, status: "idle" },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -577,7 +656,11 @@ describe("Sidebar — suspended workspace does not auto-resume", () => {
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -594,7 +677,11 @@ describe("Sidebar — suspended workspace does not auto-resume", () => {
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -624,9 +711,13 @@ describe("Sidebar — pending action indicator", () => {
 
   it("shows HelpCircle with pulse when session has pending action", async () => {
     mockSessionPendingActions = () => new Set(["sess-pending"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-pending", title: "Needs action", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -640,9 +731,13 @@ describe("Sidebar — pending action indicator", () => {
     mockIsSessionBusy = (sid: string) => sid === "sess-busy-pending";
     mockWorkspaceBusyCount = (wsid: string) => wsid === "ws-1" ? 1 : 0;
     mockSessionPendingActions = () => new Set(["sess-busy-pending"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-busy-pending", title: "Busy Pending", messageCount: 1, status: "active", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -656,10 +751,14 @@ describe("Sidebar — pending action indicator", () => {
 
   it("pending subtask indicator bubbles up to the nesting parent row (ruling 6 restores the subtree)", async () => {
     mockSessionPendingActions = () => new Set(["sess-child"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent", messageCount: 1, status: "idle", hasUnread: false },
       { id: "sess-child", parentId: "sess-parent", title: "Child with prompt", messageCount: 0, status: "idle", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -684,9 +783,13 @@ describe("Sidebar — pending action indicator", () => {
   it("pending indicator shows even when session is unread", async () => {
     mockSessionPendingActions = () => new Set(["sess-urgent"]);
     mockIsSessionUnread = (sid: string) => sid === "sess-urgent";
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-urgent", title: "Urgent", messageCount: 2, status: "idle", hasUnread: true },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 

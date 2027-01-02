@@ -370,6 +370,24 @@ func IsSessionUpdated(eventType string) bool {
 	return eventType == "session.updated" || isSuffixed(eventType, "session.updated")
 }
 
+// IsSessionCreated reports whether eventType is a session.created event,
+// tolerating the store surface's version suffix ("session.created.1") —
+// the same tolerance IsSessionUpdated pins (the store capture's taxonomy;
+// #2495: the title-bearing session-record family must survive the store
+// surface's versioning at every translation seam, not only the live one).
+func IsSessionCreated(eventType string) bool {
+	return eventType == "session.created" || isSuffixed(eventType, "session.created")
+}
+
+// IsSessionRenamed reports whether eventType is a session.renamed event —
+// the 2.x title-bearing event (the 2.4.5 spec's bus taxonomy: a title
+// change fires session.renamed with {sessionID, title}, never
+// session.updated). 2.x type names are unsuffixed on the wire (store
+// versioning rides durable.version), so there is no suffix arm here.
+func IsSessionRenamed(eventType string) bool {
+	return eventType == "session.renamed"
+}
+
 // ParseSessionUpdated decodes a session.updated event's cumulative usage
 // and model attribution. ok=false (no error) when the event carries no
 // info block — session.updated legitimately fires without one (early

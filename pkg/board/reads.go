@@ -38,6 +38,9 @@ func (s *Service) GetTask(ctx context.Context, taskID, shortIDOrID string) (*Tas
 	// #2047: …and the quiet/busy-seconds surface (quiet.go) — the
 	// GetTask wire's net-new fields, same re-derived-per-read posture.
 	s.decorateAssigneeQuiet(ctx, t)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — the
+	// same re-derived-per-read posture.
+	s.decorateAssigneeLive(ctx, t)
 	return t, nil
 }
 
@@ -98,6 +101,9 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, stage, failed
 	// #2047: …and one batched quiet question (the feed's quiet/busy
 	// seconds ride the same single pass).
 	s.decorateAssigneeQuiet(ctx, scanned...)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — one
+	// batched question on the feed, beside the quiet pass.
+	s.decorateAssigneeLive(ctx, scanned...)
 	for _, t := range scanned {
 		if proj == nil || proj.ID != t.ProjectID {
 			p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
@@ -677,6 +683,9 @@ func (s *Service) SearchTasks(ctx context.Context, userID, q string, filters Sea
 	// #2047: …and the same quiet pass (a search hit's quiet/busy
 	// seconds tell the same truth a list row's do).
 	s.decorateAssigneeQuiet(ctx, scanned...)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — the
+	// same truth a list row's carries.
+	s.decorateAssigneeLive(ctx, scanned...)
 	for _, t := range scanned {
 		res.Results = append(res.Results, *t)
 	}
@@ -729,6 +738,7 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	if err := s.healthActiveLeases(ctx, userID, h); err != nil {
 		return nil, err
@@ -748,6 +758,9 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	if err := s.healthWaiting(ctx, &userID, nil, h); err != nil {
 		return nil, err
 	}
+	if err := s.healthVerdictLoops(ctx, &userID, nil, h); err != nil {
+		return nil, err
+	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
@@ -758,6 +771,8 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	s.healthDefaultModel(ctx, h)
+	s.healthBackpressure(ctx, h, `SELECT DISTINCT target_workspace_id::text FROM projects
+		WHERE user_id=$1 AND status <> 'archived' AND target_workspace_id IS NOT NULL`, userID)
 	if err := s.healthProjectSlots(ctx, userID, h); err != nil {
 		return nil, err
 	}
@@ -795,14 +810,32 @@ func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID s
 	// neverRegistered is the rows==0 check alone (IsZero is unreachable
 	// against a non-null COALESCE; the zero-time is never scanned).
 	neverRegistered := rows == 0
+	// The boot drain's visibility (the storm's second lesson): the fresh
+	// UNKNOWN presence rows are the re-derivation backlog in flight —
+	// bounded (the 128/tick parallel drain), but VISIBLE while it runs.
+	var unknownFresh int
+	if err := s.q().QueryRow(ctx, `
+		SELECT count(*) FROM session_presence
+		WHERE workspace_id = $1::uuid AND state = 'unknown'
+		  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err != nil {
+		// The probe's failure is a SILENT FALSE ZERO on exactly the
+		// visibility surface built to end the storm's blindness — the
+		// false-zero-from-unreachability class the storm's own fix #1
+		// killed. Loud, never silent (the router's twin probe logs too).
+		slog.Warn("board health: the truth-plane drain probe failed — UnknownFresh reports 0, the drain visibility is blind this pass",
+			"workspaceID", workspaceID, "error", err)
+		unknownFresh = 0
+	}
 	claimsActive := len(h.ActiveLeases)
 	degraded := false
 	if claimsActive > 0 {
-		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter
+		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter || unknownFresh > 0
 	}
 	line := &HealthTruthPlane{
 		IndexedRows:     rows,
 		NeverRegistered: neverRegistered,
+		UnknownFresh:    unknownFresh,
+		Recovering:      unknownFresh > 0,
 		ClaimsActive:    claimsActive,
 		Degraded:        degraded,
 	}
@@ -1342,6 +1375,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.title, t.project_id, coalesce(t.assignee_session, ''), t.lease_expires_at
@@ -1495,6 +1529,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	if err := s.healthWaiting(ctx, nil, &workspaceID, h); err != nil {
 		return nil, err
 	}
+	if err := s.healthVerdictLoops(ctx, nil, &workspaceID, h); err != nil {
+		return nil, err
+	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
@@ -1505,5 +1542,6 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	s.healthDefaultModel(ctx, h)
+	h.Backpressure = healthBackpressureOf([]*BoardPressure{s.BoardPressureFor(workspaceID)})
 	return h, nil
 }

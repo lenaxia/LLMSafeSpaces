@@ -46,6 +46,14 @@ type EngineConfig struct {
 	// (pre-increment attempts >= N) escalates to pending_input instead of
 	// granting. Default 3.
 	AttemptsCap int
+	// ReviewRoundCap bounds the fail-verdict review loop per story
+	// (requeue.go): a fail verdict re-queues the story to backlog
+	// without a strike and without an attempt, so this cap is what ends
+	// an endless backlog -> claim -> review -> fail loop. The fail verdict
+	// that brings review_rounds to the cap lands the story failed
+	// (pending_origin='escalated', "review-round cap reached") instead
+	// of re-queuing. Default 5; <=0 clamps to the default at use.
+	ReviewRoundCap int
 	// LeaseDuration is how long a claim holds without progress evidence
 	// (#1685 semantics: elapsed time is not liveness). Default 45m
 	// (000050: wall-clock is the DEATH detector, not the liveness
@@ -101,6 +109,17 @@ type EngineConfig struct {
 	// is lapsed-by-default. Default 90m (2 lease windows: one window of
 	// nudge measurement + one of response grace before the arm hardens).
 	HeartbeatLapseThreshold time.Duration
+	// SessionActivityWindow / SessionBusyQuietBound are the wedge
+	// verdict's session-activity veto bounds (the 2026-12-27 incident,
+	// session_activity.go): a holder session with a worker-activity
+	// frame inside SessionActivityWindow (default 10m), or derived-busy
+	// (a tool call in flight) with frame silence inside
+	// SessionBusyQuietBound (default 60m), is executing — its wedge is
+	// vetoed (deferred below the busy cap, escalated stuck_turn at it).
+	// HeartbeatLapseThreshold stays the progress clock; it is no longer
+	// sufficient on its own to kill an executing worker. Zero = default.
+	SessionActivityWindow time.Duration
+	SessionBusyQuietBound time.Duration
 	// NoAdvanceHeartbeatCap is K — the heartbeat-orbit budget (#2044,
 	// the third #2040 orbit channel): the ceiling on CONSECUTIVE
 	// heartbeat responses whose declared watermark never crosses the
@@ -117,6 +136,30 @@ type EngineConfig struct {
 	// (≈ 2¼ h of presence-only orbiting on the 45 m lease before the
 	// verdict — the same epoch-scale bound as boardBusyRenewCap).
 	NoAdvanceHeartbeatCap int
+	// QuietWakeThreshold is the quiet-threshold wake's cadence: a claim
+	// holder whose last WORKER activity has been quiet for this long
+	// receives a CONTINUE nudge — INDEPENDENT of the lease TTL (both
+	// directions: the ladder's own nudge cadence is already decoupled
+	// from the lease — the #2061 due-mark marks a turn-idle holder DUE
+	// at turn end and NudgeMeasureWindow (#2100) decouples the
+	// park→nudge→verdict latency — so the 2026-12-16 starvation was
+	// the empty-turn RESPONSE class, not a cadence gap; see the
+	// quiet_wake.go header for the re-diagnosis). This arm covers the
+	// lane the due-mark cannot: a turn-end event that never lands
+	// leaves the claimed row on its CLAIM-time lease, invisible to the
+	// ladder until expiry, while the WORKER-activity quiet clock still
+	// sees the idleness. Idle past the threshold, the holder is nudged
+	// to continue (the session's own transcript carries its context),
+	// the wake re-fires every threshold interval while the idleness
+	// lasts, and the row's lease is never read, shortened, or extended
+	// by the arm. A mid-turn
+	// attestation (the derived-busy truth) holds the session — a
+	// frame-silent mid-tool-call worker is ALIVE, never woken
+	// (the 2026-10-29 ruling); unknown quiet never alerts (fail toward
+	// silence, #1685). Zero (unset) clamps to the default (15m);
+	// negative disables the arm (the inert posture — the lease ladder
+	// owns every row again, today's semantics verbatim).
+	QuietWakeThreshold time.Duration
 	// DueMarkObservationLag bounds the fresh-due-mark renewal veto
 	// (#2128, probe B on v0.44.20: park 05:23:13.2 → due-mark
 	// 05:23:13.5 → sweep renewed 05:23:13.887, +45m, no nudge): the
@@ -134,6 +177,30 @@ type EngineConfig struct {
 	// harness's inert-by-default shape; production arms it at the
 	// default below through the app wiring).
 	DueMarkObservationLag time.Duration
+	// RenewalWriteAttempts is the bounded retry budget for one
+	// renewal-plane write (applyRenewTx / applyLadderDeferTx — the
+	// #2420 class-2 transport plane, the #2043/#2128 decision layers'
+	// underside): before this fix one failed write aborted the ENTIRE
+	// sweep transaction (every renewal, nudge, and reclaim decision in
+	// the pass discarded; the failure a bare log line) and sustained PG
+	// contention silently collapsed the effective renewal rate. Each
+	// write now runs in its own SAVEPOINT; a fault rolls back to it,
+	// ticks the retry counter, backs off, and re-attempts up to this
+	// budget; exhaustion DEFERS the victim (no write, no nudge, no
+	// wedge, no attempt burn — re-decided next sweep) loudly (counter +
+	// lease.{task}.deferred). Zero/negative clamps to the default (3):
+	// unlike the #2128 guard, production never sets this field through
+	// the app wiring (the compile-time-default posture, the #2043 v1
+	// precedent — NO api/internal/config knob, design 0080 §4.2's
+	// serialization rule), so "unset" must mean the fixed posture, not
+	// the dropped-renewal one.
+	RenewalWriteAttempts int
+	// RenewalWriteRetryBackoff is the pause between the renewal write's
+	// retry attempts (exponential-ish stepping is unnecessary at this
+	// scale: the budget is small and the sweep holds FOR UPDATE locks,
+	// so the backoff is a bounded micro-pause — clamped to ≤1s — never
+	// a lock-holding storm). Zero/negative clamps to 50ms.
+	RenewalWriteRetryBackoff time.Duration
 	// LadderV3 arms the engine-side presence consult (design 0073 lane
 	// 2, §11): the v3 decision rungs on, the nudge stamp writes the
 	// store-native ordinal anchor, the R1 response-quantum rule and the
@@ -234,6 +301,20 @@ type EngineConfig struct {
 	// PressureSampleTTL bounds how long a pod's resource-pressure report
 	// stays authoritative without a refresh (#1747 round 3). Default 2m.
 	PressureSampleTTL time.Duration
+	// PressureStartDwell / PressureClearDwell / PressureMinActive are
+	// the board backpressure state's TIME debounce over the
+	// spawn-admission guard (pressure_state.go, 2026-12-27): the guard
+	// must defer continuously for StartDwell before the state goes
+	// active, and stay open for ClearDwell (with the episode at least
+	// MinActive old) before it clears — no flapping events. Defaults
+	// 60s / 2m / 5m; <=0 clamps to the default at use.
+	PressureStartDwell time.Duration
+	PressureClearDwell time.Duration
+	PressureMinActive  time.Duration
+	// PressureHoldMax bounds ONE backpressure episode's lease hold
+	// (pressure_hold.go): past it the ladder ages a held lease
+	// normally even if the pressure persists. Default 6h.
+	PressureHoldMax time.Duration
 	// PhantomReapGrace bounds how long a live claim's owning session may
 	// stay unresolvable in the session index before the reconciler's
 	// phantom-reap arm reaps the claim (the claim-ledger integrity
@@ -269,6 +350,46 @@ type EngineConfig struct {
 	// DefaultEngineConfig remains the test/hand-built helper).
 	// Default 5m.
 	ResumeReconcileGrace time.Duration
+	// NudgeDeliveryConcurrency bounds deliverLadderNudges' and
+	// dispatchQuietWakes' per-sweep concurrent goroutine count — each
+	// goroutine holds a board-pool connection across its own short
+	// stamp transaction (issue #2535's defense-in-depth half: the
+	// double-acquire that caused the deadlock is fixed at its source,
+	// but staying comfortably below the board pool's MaxConns means a
+	// future regression degrades to slow/serialized delivery instead
+	// of hanging the whole sweep). <=0 clamps to
+	// boardNudgeDeliveryConcurrency (8) at use — never raised above it
+	// (that constant is also the hardcoded default every existing
+	// deployment already runs at, so an unset config changes nothing).
+	// A deployment with a smaller board-pool MaxConns should set this
+	// explicitly below that MaxConns.
+	NudgeDeliveryConcurrency int
+	// NudgeAcquireTimeout bounds EVERY board-pool acquire the nudge
+	// stamp/delivery path makes (stampLadderNudgeTx's Begin(),
+	// stampQuietWakeTx's Begin(), and the presence consult each runs
+	// inside that transaction) — issue #2535's other defense-in-depth
+	// half: before this fix's txQ threading, a full pool meant an
+	// unbounded hang; this is the backstop for pool exhaustion from
+	// ANY cause (not just this bug), so exhaustion fails loudly with a
+	// WARN log line and the row lapses to the next sweep, instead of
+	// hanging the delivery goroutine (and, transitively, the whole
+	// sweep's wg.Wait()) forever. <=0 clamps to 15s at use — comfortably
+	// above a healthy acquire, comfortably below leaving an operator
+	// with a silently wedged board engine.
+	NudgeAcquireTimeout time.Duration
+	// EventWaitMax bounds ONE declared event-wait's hold
+	// (event_wait_hold.go — the 2026-12-27 typed-wait incident): while
+	// a claimed in_progress row carries an ACTIVE board_wait
+	// {waitOn:'event'} younger than this bound, a lease-due sweep
+	// renews it in place and it never reaches the ladder (no
+	// heartbeat-lapse arm, no sentinel, no wedge, no stuck_turn). The
+	// condition grammar carries no deadline, so this is THE deadline:
+	// past it the next lease-due sweep escalates the owner question
+	// (pending_origin=stuck_turn, the claim HELD, a "wait expired"
+	// reason naming the declared prose and the bound). The wait's age
+	// keys on the wait_declared audit row's timestamp. Default 24h
+	// (EventWaitMaxDefault); <=0 clamps to the default at use.
+	EventWaitMax time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747
@@ -276,6 +397,7 @@ type EngineConfig struct {
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
 		AttemptsCap:             3,
+		ReviewRoundCap:          ReviewRoundCapDefault,
 		FailureBackoff:          time.Minute,
 		LeaseDuration:           45 * time.Minute,
 		NudgeMeasureWindow:      10 * time.Minute,
@@ -286,7 +408,7 @@ func DefaultEngineConfig() EngineConfig {
 		SweepInterval:           30 * time.Second,
 		UserClaimCap:            8,
 		GlobalClaimCap:          64,
-		WorkerCap:               8,
+		WorkerCap:               25,
 		MaxEdgesPerNode:         16,
 		MaxNodesPerEpic:         64,
 		WrapUpConsecutiveCap:    3,
@@ -354,6 +476,49 @@ func (c EngineConfig) nudgeMeasureWindowOrDefault() time.Duration {
 	return c.NudgeMeasureWindow
 }
 
+// nudgeDeliveryConcurrencyOrDefault renders the validated per-sweep
+// nudge/quiet-wake delivery concurrency (#2535 defense-in-depth): an
+// unset or non-positive value clamps to boardNudgeDeliveryConcurrency,
+// the long-standing hardcoded default every deployment already runs
+// at, so leaving this unset changes nothing. A configured value is
+// NEVER raised, only ever used as-is or clamped down — this is a cap
+// on concurrent board-pool connections held by nudge delivery, not a
+// floor.
+func (c EngineConfig) nudgeDeliveryConcurrencyOrDefault() int {
+	if c.NudgeDeliveryConcurrency <= 0 {
+		return boardNudgeDeliveryConcurrency
+	}
+	return c.NudgeDeliveryConcurrency
+}
+
+// nudgeAcquireTimeoutOrDefault renders the validated board-pool
+// acquire deadline for the nudge stamp/delivery path (#2535
+// defense-in-depth: bounds every Begin()/QueryRow the stamp's
+// transaction makes, so pool exhaustion from any cause fails loudly —
+// a WARN log line, the row lapsing to the next sweep — instead of
+// hanging the delivery goroutine forever).
+func (c EngineConfig) nudgeAcquireTimeoutOrDefault() time.Duration {
+	if c.NudgeAcquireTimeout <= 0 {
+		return 15 * time.Second
+	}
+	return c.NudgeAcquireTimeout
+}
+
+// quietWakeThresholdOrDefault renders the validated quiet-threshold
+// wake cadence (the hand-built-config posture: an unset config must
+// never collapse the arm to zero — a zero-threshold would fire every
+// sweep). Zero (unset) = the 15m default; negative = the explicit OFF
+// posture (0, the inert arm).
+func (c EngineConfig) quietWakeThresholdOrDefault() time.Duration {
+	if c.QuietWakeThreshold < 0 {
+		return 0
+	}
+	if c.QuietWakeThreshold == 0 {
+		return 15 * time.Minute
+	}
+	return c.QuietWakeThreshold
+}
+
 // deadClaimGraceOrDefault renders the validated #2124 dead-claim grace
 // (the same hand-built-config posture as nudgeMeasureWindowOrDefault:
 // the bound must never collapse to zero and mint phantom fires on
@@ -377,9 +542,11 @@ func (c EngineConfig) phantomReapGraceOrDefault() time.Duration {
 }
 
 // DefaultBoardWorkerCap is the workspace fleet cap's code default
-// (design 0076 §4.4 — the UserClaimCap twin: 8 is the per-owner
-// precedent AND the incident's own configured-and-sustained load).
-const DefaultBoardWorkerCap = 8
+// (design 0076 §4.4 — the UserClaimCap twin; the owner's 2026-12-21
+// quota ruling: 25 workers kept per workspace — the oldest surplus
+// evicted at dispatch and by the reconciliation sweep, dispatch never
+// blocked).
+const DefaultBoardWorkerCap = 25
 
 // workerCapOrDefault renders the validated workspace fleet cap (#2265
 // M2, F4): a zero or negative cap clamps to the default at use — the
@@ -406,6 +573,44 @@ func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
 		return 0
 	}
 	return c.DueMarkObservationLag
+}
+
+// renewalWriteAttemptsOrDefault renders the #2420 class-2 bounded
+// retry budget (the clamp posture — see the field's doc: production
+// never sets it, so unset MUST mean the fixed posture). Hard ceiling
+// 8: the retry runs INSIDE the sweep transaction holding the victims'
+// FOR UPDATE locks, so the budget is a micro-bound, never a stall.
+func (c EngineConfig) renewalWriteAttemptsOrDefault() int {
+	const (
+		renewalWriteAttemptsDefault = 3
+		renewalWriteAttemptsCeiling = 8
+	)
+	if c.RenewalWriteAttempts < 1 {
+		return renewalWriteAttemptsDefault
+	}
+	if c.RenewalWriteAttempts > renewalWriteAttemptsCeiling {
+		return renewalWriteAttemptsCeiling
+	}
+	return c.RenewalWriteAttempts
+}
+
+// renewalWriteBackoffOrDefault renders the pause between the renewal
+// write's retry attempts — a bounded micro-pause (≤1s hard ceiling):
+// the sweep transaction holds the victims' row locks while it waits,
+// so the backoff must never balloon a sweep's lock-hold time (the
+// design's "no per-sweep storm" discipline, the #2420 class-2 lane).
+func (c EngineConfig) renewalWriteBackoffOrDefault() time.Duration {
+	const (
+		renewalWriteBackoffDefault = 50 * time.Millisecond
+		renewalWriteBackoffCeiling = time.Second
+	)
+	if c.RenewalWriteRetryBackoff <= 0 {
+		return renewalWriteBackoffDefault
+	}
+	if c.RenewalWriteRetryBackoff > renewalWriteBackoffCeiling {
+		return renewalWriteBackoffCeiling
+	}
+	return c.RenewalWriteRetryBackoff
 }
 
 // presenceFreshnessOrDefault / presenceChannelStaleAfterOrDefault /
@@ -524,7 +729,15 @@ func StageInVocabulary(stage string) bool {
 // design 0073's three v3 escalation classes — migration 000062 extends
 // the tasks vocabulary; every one writes the paired flag shape).
 const (
-	PendingOriginWorker              = "worker"
+	PendingOriginWorker = "worker"
+	// PendingOriginManager: a flag-op set by a NON-worker surface (the
+	// REST/UI drag, the manager-grade agent surface — the tsk-smooth-
+	// myriad-remembers origin-provenance fix; migration 000068 extends
+	// the tasks CHECK). The origin is who the pending question BELONGS
+	// to: a worker-set flag is the setter's own question and retains its
+	// in-place retraction; a manager-set park keeps its manager-only
+	// exits (the worker must not withdraw a park it did not make).
+	PendingOriginManager             = "manager"
 	PendingOriginEscalated           = "escalated"
 	PendingOriginDependencyAbandoned = "dependency_abandoned" // historical only: cancel is eliminated (#1747), nothing new lands this origin
 	PendingOriginDriftReview         = "drift_review"
@@ -582,6 +795,7 @@ const (
 	GuardStage            = "stage_transition"     // not an enumerated transition
 	GuardDone             = "done_guard"           // criteria unmet or evidence missing
 	GuardClaimToken       = "claim_token"          // missing/mismatched token on an in-flight write
+	GuardClaimReaped      = "claim_reaped"         // the caller's token was reaped by the platform (claim_reaped.go)
 	GuardManagerSurface   = "manager_surface_only" // pending_input exits are human exits
 	GuardWorkspaceBinding = "workspace_binding"    // caller-workspace != project target (403)
 	GuardEpicState        = "epic_state"           // epic lifecycle refuses the action
@@ -601,6 +815,13 @@ const (
 	// Claim-wait lifecycle (typed waits): the story already carries an
 	// active event-wait — ONE per story (migration 000060 / board_wait).
 	GuardWaitDeclared = "wait_already_declared"
+	// Resume-time merged-PR hold (resume_merged.go): the story's
+	// recorded PR is merged — the resume refuses, the story stays
+	// paused (ResumeOptions.Rerun overrides).
+	GuardAlreadyMerged = "already_merged"
+	// The hold's fail-closed arm: a PR is recorded but its merge state
+	// cannot be read (no PR host installed, or the host errored).
+	GuardMergeStateUnknown = "merge_state_unknown"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )

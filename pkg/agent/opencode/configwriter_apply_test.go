@@ -129,6 +129,49 @@ func TestApply_RelayClear_DropsRelaySource(t *testing.T) {
 	assert.Empty(t, cfg.DisabledProviders, "disabled_providers must be empty after clear")
 }
 
+// TestApply_IRSABackedProvider_RendersRegionOnlyNoCredentials pins the
+// Bedrock-via-IRSA render (bedrock-irsa-design-sketch.md §2): an
+// IsIRSABacked ProviderEntry must render options.region only — no
+// apiKey, no baseURL — matching opencode's built-in amazon-bedrock
+// provider's AWS-SDK-default-credential-chain resolution (confirmed:
+// github.com/anomalyco/opencode#31147).
+func TestApply_IRSABackedProvider_RendersRegionOnlyNoCredentials(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent-config.json")
+	w := newTestWriter(t, path)
+
+	_, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{
+			{
+				ID:           "amazon-bedrock",
+				IsIRSABacked: true,
+				Region:       "us-west-2",
+				Models: []agent.ProviderModelEntry{
+					{ID: "us.anthropic.claude-sonnet-4-6"},
+				},
+			},
+		}},
+	})
+	require.NoError(t, err)
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(written, &raw))
+	var providers map[string]map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw["provider"], &providers))
+	entry, ok := providers["amazon-bedrock"]
+	require.True(t, ok, "bedrock-irsa provider entry must be present")
+
+	var options map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(entry["options"], &options))
+	assert.NotContains(t, options, "apiKey", "an IRSA-backed entry must never render apiKey")
+	assert.NotContains(t, options, "baseURL", "an IRSA-backed entry must never render baseURL")
+	var region string
+	require.NoError(t, json.Unmarshal(options["region"], &region))
+	assert.Equal(t, "us-west-2", region)
+}
+
 func TestApply_ModelOnly_RendersModel(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agent-config.json")

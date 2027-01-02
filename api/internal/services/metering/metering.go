@@ -708,7 +708,7 @@ func (s *Service) reportWithRetry(ctx context.Context, events []billing.UsageExp
 		if len(ids) < len(pending) {
 			pending = pending[len(ids):]
 		}
-		s.logger.Warn("Billing export partial failure, retrying failed groups", err,
+		s.logger.Warn("Billing export partial failure, retrying failed groups", "error", err,
 			"reported_so_far", len(events)-len(pending),
 			"pending", len(pending),
 			"attempt", attempt,

@@ -100,20 +100,35 @@ func (p *OrgPolicyValues) IsProviderAllowed(providerID string) bool {
 	return false
 }
 
-// MaxWorkspaces returns the per-member workspace creation limit, or -1 (unlimited) when unset.
-func (p *OrgPolicyValues) MaxWorkspaces() int {
-	if p == nil || p.MaxWorkspacesPerMember == nil {
-		return -1
+// UnlimitedQuota is the accessor result for "no limit". A stored limit of 0
+// (or below) means unlimited — the org settings UI labels it "0 = unlimited".
+const UnlimitedQuota = -1
+
+// limitOrUnlimited maps a stored limit to its enforced value: unset, 0 and
+// negative values are unlimited; a positive value is the cap.
+func limitOrUnlimited(v *int) int {
+	if v == nil || *v <= 0 {
+		return UnlimitedQuota
 	}
-	return *p.MaxWorkspacesPerMember
+	return *v
 }
 
-// MaxActive returns the per-member concurrent active workspace limit, or -1.
-func (p *OrgPolicyValues) MaxActive() int {
-	if p == nil || p.MaxActiveWorkspacesPerMem == nil {
-		return -1
+// MaxWorkspaces returns the per-member workspace creation limit, or
+// UnlimitedQuota when unset or set to 0.
+func (p *OrgPolicyValues) MaxWorkspaces() int {
+	if p == nil {
+		return UnlimitedQuota
 	}
-	return *p.MaxActiveWorkspacesPerMem
+	return limitOrUnlimited(p.MaxWorkspacesPerMember)
+}
+
+// MaxActive returns the per-member concurrent active workspace limit, or
+// UnlimitedQuota when unset or set to 0.
+func (p *OrgPolicyValues) MaxActive() int {
+	if p == nil {
+		return UnlimitedQuota
+	}
+	return limitOrUnlimited(p.MaxActiveWorkspacesPerMem)
 }
 
 // OrgPrompt returns the org-level system prompt overlay, or "" when unset.
@@ -158,16 +173,13 @@ func (p *OrgPolicyValues) IsUserMcpAllowed() bool {
 	return *p.AllowUserMcpServers
 }
 
-// MaxMcpServers returns the per-workspace MCP server quota, or the default
-// (DefaultMaxMcpServersPerWorkspace) when unset.
+// MaxMcpServers returns the per-workspace MCP server quota: the default
+// (DefaultMaxMcpServersPerWorkspace) when unset, UnlimitedQuota when set to 0.
 func (p *OrgPolicyValues) MaxMcpServers() int {
 	if p == nil || p.MaxMcpServersPerWorkspace == nil {
 		return DefaultMaxMcpServersPerWorkspace
 	}
-	if *p.MaxMcpServersPerWorkspace < 0 {
-		return 0
-	}
-	return *p.MaxMcpServersPerWorkspace
+	return limitOrUnlimited(p.MaxMcpServersPerWorkspace)
 }
 
 // --- US-43.13: Org-scoped audit log ---

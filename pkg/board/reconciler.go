@@ -58,9 +58,10 @@ const boardNudgeDeliveryConcurrency = 8
 
 // Failpoint names (the kill-test fault seams).
 const (
-	fpSpawnScanPre = "spawnscan.pre"
-	fpRC1Pre       = "rc1.pre"
-	fpRC1Post      = "rc1.post"
+	fpSpawnScanPre  = "spawnscan.pre"
+	fpRC1Pre        = "rc1.pre"
+	fpRC1Post       = "rc1.post"
+	fpQuietWakePost = "quietwake.post" // the quiet-threshold wake's post-pass fault (the pins observe the pass in isolation)
 	// fpPresenceDueMarkPre fires before the v3 due-mark scan's guarded
 	// UPDATE (0073 §3.5, lane 2) — the kill-test seam for the
 	// store-native leg's write (a fault here aborts the sweep before
@@ -68,7 +69,11 @@ const (
 	fpPresenceDueMarkPre = "presence.due_mark.pre"
 	fpPersonaPre         = "persona.pre"
 	fpPersonaPost        = "persona.post"
-	fpPhantomPre         = "phantom.pre"
+	// fpIndexPre fires before the #2470 session-index gap sweep (the
+	// kill-test seam: a fault here aborts only its phase; the next
+	// sweep converges).
+	fpIndexPre   = "index.pre"
+	fpPhantomPre = "phantom.pre"
 	// fpResumePre fires before the chain reconcile's scan (the
 	// kill-test seam: a fault here aborts only its phase; the next
 	// sweep converges).
@@ -88,6 +93,22 @@ const (
 	// transaction did not land.
 	fpNudgeReclaimCommit = "nudge.reclaim_commit"
 	fpRC1PreCommit       = "rc1.precommit" // S8: fault between the deposal recording and the commit — the abort must NOT fire on the rolled-back reclaim
+	// fpRC1RenewWrite / fpRC1DeferWrite fire INSIDE the per-write
+	// savepoint guard (#2420 class 2), replacing one renewal-plane
+	// write attempt with the armed fault: the kill-test seam for the
+	// bounded retry/backoff (the guard rolls back to the savepoint,
+	// counts, backs off, re-attempts; exhaustion DEFERS the victim —
+	// the outer transaction SURVIVES every fault, which is the fix's
+	// whole point and what these seams let the pins prove).
+	fpRC1RenewWrite = "rc1.renew_write"
+	fpRC1DeferWrite = "rc1.defer_write"
+)
+
+// Renewal-plane write ops — the retry/exhaustion counters' op label
+// (the two writes the #2420 class-2 guard wraps).
+const (
+	renewalOpRenew = "renew"
+	renewalOpDefer = "defer"
 )
 
 // Reconciler is the periodic convergence sweep (default 30s cadence; the
@@ -172,16 +193,59 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		}
 	}
 
+	// --- 2026-12-27: the board backpressure state ----------------------
+	// BEFORE RC1: re-evaluate every tracked workspace's spawn-admission
+	// verdict (a reporter that went silent reads open — the debounced
+	// state clears and the hold releases) so RC1's hold reads this
+	// sweep's state, and a transition's events fire at sweep cadence.
+	s.SweepPressure(ctx)
+
 	// --- RC1: lease reclaims -------------------------------------------
 	if err := s.failAt(ctx, fpRC1Pre); err != nil {
 		return res, err
 	}
 	reclaims, err := s.rc1Reclaims(ctx)
 	if err != nil {
+		// #2420 class 2: the WHOLE-SWEEP abort is counted, never a
+		// bare log line (the pre-fix shape — one failed renewal write
+		// aborted the pass and the failure was invisible on every
+		// surface an operator reads). The per-write savepoint guard
+		// below removes the renewal-write aborts; the residual abort
+		// surface (the victims scan, the commit, the non-renewal
+		// arms' writes) stays loud through this counter.
+		ladderSweepAborts.Inc()
 		return res, err
 	}
 	res.Reclaims = reclaims
 	if err := s.failAt(ctx, fpRC1Post); err != nil {
+		return res, err
+	}
+
+	// --- the quiet-threshold wake (the 2026-12-16 starvation leg) ------
+	// AFTER the RC1 ladder (its exact complement: candidates hold LIVE
+	// leases the ladder's victim scan excludes). Each wake stamps the
+	// sentinel slot in its own short transaction and delivers OUTSIDE
+	// any sweep transaction — the #2129 ordering, per sentinel. A
+	// delivery failure reclaims through the ladder's own arm (the
+	// dead-claim reaping this leg composes with the resume-time
+	// reconcile), so a compute-refresh-dead claim holder never
+	// outlives its first quiet wake.
+	quietWakes, quietEvents, err := s.quietWakePass(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.QuietWakes = quietWakes
+	// POST-PASS projection (the ladder's post-commit discipline, the
+	// 2026-10-30 invisible-reclaim class): the pass's stamps and
+	// delivery-failure reclaims are independent short transactions —
+	// already durable when the pass returns — so their lease events
+	// project HERE, before any fault seam. A committed quiet-arm
+	// reclaim reaches the lease-event plane (the pod-side
+	// lease-reclaimed WARN included) exactly like the ladder's own.
+	for _, ev := range quietEvents {
+		s.emitLease(ctx, ev)
+	}
+	if err := s.failAt(ctx, fpQuietWakePost); err != nil {
 		return res, err
 	}
 
@@ -203,6 +267,24 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		n.fire(ctx, s)
 	}
 
+	// --- #2470: the session-index gap sweep (board-claimed sessions) --
+	// The reconciler KNOWS the claims (the board's assignee ids); an
+	// index gap for exactly those ids is REPARABLE here — the mint-time
+	// registration (#2470 leg 1, board_spawner.go) makes it immediate,
+	// this sweep makes it EVENTUAL (a missed accident path, a degraded
+	// mint, a pre-fix spawn). Runs BEFORE the phantom reap: a repairable
+	// gap must heal before the reap judges the claim a phantom (the
+	// #2420 cascade's generation_unhealthy spam + ghost claims were
+	// exactly this state level-triggered per sweep).
+	if err := s.failAt(ctx, fpIndexPre); err != nil {
+		return res, err
+	}
+	indexRepairs, err := s.rcSessionIndexRepair(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.SessionIndexRepairs = indexRepairs
+
 	// --- claim-ledger integrity: phantom reap (the 2026-12-14 finding) --
 	// A live claim whose owning session does not resolve in the session
 	// index is a PHANTOM — invisible to every lapse-keyed arm, holding
@@ -218,6 +300,17 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		return res, err
 	}
 	res.PhantomReaps = reaped
+
+	// --- the worker quota's reconciliation arm (the owner's
+	// 2026-12-21 ruling): the create-triggered prune's blind spot is a
+	// cap LOWERED after the fact or a worker created outside the spawn
+	// path — the sweep enforces the quota EVENTUALLY (oldest-first,
+	// bounded bursts per sweep). ---
+	evicted, err := s.rcQuotaEvictions(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.QuotaEvictions = evicted
 
 	// --- the lease→session→claim-token chain reconcile (the 2026-12-15
 	// dispatch-starvation fix) --------------------------------------------
@@ -257,6 +350,21 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	res.PendingStaged = staged
 	res.Resumes = resumed
 	res.AskLoopEscalations = askLoop
+
+	// --- standing user-wait re-delivery (the 12-20 freeze class) -------
+	// A worker-declared waitOn:'user' freezes the ladder and asks a
+	// human a question; the ask's ENTRY wake is the only event it ever
+	// emits, and an absent human means silence for as long as the wait
+	// stands (the 2026-12-20 freeze: five days, zero events reaching
+	// the manager lane). This leg re-delivers the standing question to
+	// the subscription surface per window bucket — notify-only, the row
+	// untouched, the exit stays the human's (the timeout bound is a
+	// separate story's scope).
+	rewakes, err := s.userWaitRewakes(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.UserWaitRewakes = rewakes
 
 	// --- dispatch drive (§4.4, r1-C2): the sweep backstop ---------------
 	// "Event-driven with a sweep backstop": RC1's reclaims (and any work
@@ -488,6 +596,17 @@ type victim struct {
 	// stamp is the column's only writer and the claim mint's slot reset
 	// makes stale anchors unreachable.
 	nudgeReactionSeq *int64
+	// The typed event-wait (event_wait_hold.go, 2026-12-27): eventWait
+	// is wait_on='event' at scan time; waitSince is the wait_declared
+	// audit row's timestamp (nil when it aged out); waitExpired is the
+	// SERVER-SIDE bound verdict (age >= EventWaitMax, or no declaration
+	// row) in the scan's now() clock domain; waitCondition is the
+	// declared condition's canonical text (the audit prose).
+	eventWait     bool
+	waitReason    string
+	waitCondition string
+	waitSince     *time.Time
+	waitExpired   bool
 }
 
 // outboundNudge is one ladder-nudge decision awaiting its post-commit
@@ -556,20 +675,25 @@ type ladderPass struct {
 	// the row under and the wait_reason prose board_health renders.
 	escalateOrigin map[string]string
 	escalateReason map[string]string
+	// activityEvidence carries a session_active deferral's WHY (the
+	// 2026-12-27 wedge veto — session_activity.go): the signal that
+	// proved the session was executing, written to the defer audit row.
+	activityEvidence map[string]string
 	// outbound is the post-commit nudge queue (#2129).
 	outbound []outboundNudge
 }
 
 func newLadderPass(n int) *ladderPass {
 	return &ladderPass{
-		decisions:       make(map[string]ladderDecision, n),
-		wedgeEvidence:   make(map[string]string, n),
-		renewSource:     make(map[string]string, n),
-		reclaimReason:   make(map[string]string, n),
-		busyOnlyRenew:   make(map[string]bool, n),
-		hbNoMotionRenew: make(map[string]bool, n),
-		escalateOrigin:  make(map[string]string, n),
-		escalateReason:  make(map[string]string, n),
+		decisions:        make(map[string]ladderDecision, n),
+		wedgeEvidence:    make(map[string]string, n),
+		renewSource:      make(map[string]string, n),
+		reclaimReason:    make(map[string]string, n),
+		busyOnlyRenew:    make(map[string]bool, n),
+		hbNoMotionRenew:  make(map[string]bool, n),
+		escalateOrigin:   make(map[string]string, n),
+		escalateReason:   make(map[string]string, n),
+		activityEvidence: make(map[string]string, n),
 	}
 }
 
@@ -585,6 +709,91 @@ func (p *ladderPass) send(v victim) string {
 	return id
 }
 
+// renewalWriteRetry carries ONE renewal-plane write through its
+// bounded savepoint retry budget (#2420 class 2 — the #2043/#2128
+// decision layers' transport underside). Pre-fix, one faulted write
+// (lock contention, statement timeout, connection drop) propagated
+// straight up and aborted the ENTIRE sweep transaction — every
+// renewal, nudge, and reclaim decision in the pass discarded, the
+// failure a bare log line, and sustained PG contention silently
+// collapsed the effective renewal rate (the measured "renewals dropped
+// under load" class). The guard's contract:
+//
+//   - Each attempt runs inside its own SAVEPOINT (pgx nested tx): a
+//     fault rolls back to it — the outer transaction keeps every
+//     other victim's work, the victims' FOR UPDATE locks stay held
+//     (never released mid-sweep), and the sweep continues.
+//   - Between attempts: the retry counter ticks and the write backs
+//     off (RenewalWriteRetryBackoff, clamped ≤1s — the sweep holds
+//     row locks while it waits, so the pause is a bounded micro-pause,
+//     never a lock-holding storm).
+//   - The budget (RenewalWriteAttempts, clamped [1..8], default 3)
+//     bounds the whole loop: exhaustion is LOUD — the exhausted
+//     counter ticks, the operator-facing warn logs — and the CALLER
+//     DEFERS the victim (held: no write, no nudge, no wedge, no
+//     attempt burn; re-decided next sweep with evidence
+//     re-consulted). The error returned is the caller's
+//     exhaustion-hold signal, never a sweep abort.
+//
+// The armed failpoint (fp) replaces one attempt's write with the
+// injected fault AFTER the savepoint opens — the kill-test seam that
+// lets the pins prove the outer transaction survives the fault
+// (rc1.renew_write / rc1.defer_write).
+func (s *Service) renewalWriteRetry(ctx context.Context, tx pgx.Tx, op, fp string, write func(ctx context.Context, sp pgx.Tx) error) error {
+	budget := s.cfg.renewalWriteAttemptsOrDefault()
+	backoff := s.cfg.renewalWriteBackoffOrDefault()
+	var werr error
+	for attempt := 1; attempt <= budget; attempt++ {
+		var sp pgx.Tx
+		sp, werr = tx.Begin(ctx) // the SAVEPOINT: the fault rolls back to it, the sweep tx survives
+		if werr == nil {
+			if ferr := s.failAt(ctx, fp); ferr != nil {
+				werr = ferr // the armed fault replaces this attempt's write (the kill-test seam)
+			} else if werr = write(ctx, sp); werr == nil {
+				werr = sp.Commit(ctx) // RELEASE SAVEPOINT — the attempt landed
+			}
+			if werr != nil {
+				_ = sp.Rollback(ctx) // ROLLBACK TO SAVEPOINT — the outer tx keeps every other victim's work
+			}
+		}
+		if werr == nil {
+			return nil
+		}
+		if attempt >= budget {
+			break
+		}
+		if ctx.Err() != nil {
+			break // the sweep is dying (deadline/cancel); no retry can land
+		}
+		renewalWriteRetries.WithLabelValues(op).Inc()
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+	}
+	renewalWriteExhausted.WithLabelValues(op).Inc()
+	slog.WarnContext(ctx, "board: renewal-plane write exhausted its retry budget — victim DEFERRED (held; re-decided next sweep)",
+		"op", op, "attempts", budget, "backoff", backoff.String(), "err", werr.Error())
+	return werr
+}
+
+// holdVictimDeferred is the exhaustion-hold's S4 projection (#2420
+// class 2): the sweep decided to act on the victim but the renewal
+// plane could not carry the write, so the victim is HELD — no write,
+// no nudge, no wedge, no attempt burn; the next sweep re-decides with
+// evidence re-consulted. Projected POST-COMMIT as the typed
+// lease.{task}.deferred event (kind=deferred, reason=renewal_write_
+// exhausted) beside the exhausted/retry counters — the failure is a
+// DECISION, projected, counted, audited — never a vanishing.
+func holdVictimDeferred(v victim, source string) LeaseEvent {
+	return LeaseEvent{
+		Kind: LeaseEventDeferred, TaskID: v.id, TaskShortID: v.shortID,
+		ProjectID: v.project, Assignee: v.assignee,
+		Source: source, Reason: LeaseReasonRenewalExhausted,
+		FailureCount: v.failures,
+	}
+}
+
 // rc1Reclaims reclaims every lapsed in_progress row: guarded UPDATE
 // (stage predicate re-checked at write time; SKIP LOCKED lets concurrent
 // sweeps divide the work), attempts untouched (the increment belongs to
@@ -594,6 +803,8 @@ func (p *ladderPass) send(v victim) string {
 // whose project targets a SUSPENDED workspace is renewed in place (no
 // observation, no nudge, no attempt increment) — the 2026-11-13/14
 // incident's structural fix. Everything else is today's ladder.
+//
+//nolint:funlen // the RC1 pass is ONE transactional decide+write sweep — the ladder's decision rungs and the renewal plane's write arms share the transaction's lock scope; decomposing it would scatter the decide/write correspondence the #2420 class-2 guard (and the #2129/#2100 discipline) depends on
 func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
@@ -631,15 +842,36 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			(t.lease_expires_at IS NOT NULL
 				AND t.nudge_id IS NULL
 				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8)),
-			t.nudge_reaction_seq
+			t.nudge_reaction_seq,
+			-- 2026-12-27 (event_wait_hold.go): the typed event-wait's
+			-- facts. The declaration's own audit row (wait_declared,
+			-- minted in the SAME transaction as the wait_on write) is
+			-- the wait's clock; expiry is judged here, in this
+			-- transaction's now() clock domain. A missing declaration
+			-- row (aged out of board_events) is EXPIRED: an unmeasurable
+			-- wait is never an unbounded one.
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$3::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
 		JOIN epics e ON e.id = t.epic_id
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
 		WHERE t.stage='in_progress' AND NOT t.pending_input
 		  AND (t.lease_expires_at IS NULL OR t.lease_expires_at < now())
 		FOR UPDATE OF t SKIP LOCKED`,
 		s.cfg.HeartbeatLapseThreshold.Seconds(),
-		s.cfg.dueMarkObservationLagOrDefault().Seconds())
+		s.cfg.dueMarkObservationLagOrDefault().Seconds(),
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -648,7 +880,8 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var v victim
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.assignee, &v.nudgeID, &v.shortID,
 			&v.nudgedAt, &v.lastHeartbeat, &v.busyRenews, &v.lastProgress, &v.progressLapsed,
-			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq); err != nil {
+			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -725,7 +958,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// the ladder honestly. Positive evidence only — an unreadable
 	// channel consult freezes nothing.
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
-	if staleCh := s.stalePresenceChannels(ctx, victims); len(staleCh) > 0 {
+	// #2535 fix: txQ{tx} rides this transaction's own connection
+	// instead of acquiring a second one from the same board pool
+	// while this Begin() (above) already holds a connection.
+	if staleCh := s.stalePresenceChannelsQ(ctx, txQ{tx}, victims); len(staleCh) > 0 {
 		for i := len(victims) - 1; i >= 0; i-- {
 			ch := staleCh[victims[i].ws]
 			if ch == nil {
@@ -770,6 +1006,35 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 
+	// --- the backpressure hold (pressure_hold.go, 2026-12-27) ----------
+	// A victim whose workspace is under DEBOUNCED backpressure is
+	// renewed in place and never reaches the ladder (starvation is not
+	// a wedge); every other victim's heartbeat-lapse verdict excludes
+	// the pressured time from its progress clock's age.
+	victims, holdPending, holdOut, holdApplied, err := s.applyPressureHold(ctx, tx, victims, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, holdPending...)
+	freezeOut = append(freezeOut, holdOut...)
+	applied += holdApplied
+
+	// --- the event-wait hold (event_wait_hold.go, 2026-12-27) ----------
+	// A victim carrying an ACTIVE typed event-wait (board_wait
+	// {waitOn:'event'}, younger than EventWaitMax) is renewed in place
+	// and never reaches the ladder: a worker that declared what it is
+	// waiting on is neither lapsed, nudged, wedged, nor escalated
+	// stuck_turn. Past the bound the wait escalates the owner question
+	// (wait expired, claim HELD). Runs AFTER the backpressure hold: a
+	// pressured victim is held there first and never gets here.
+	victims, ewPending, ewOut, ewApplied, err := s.applyEventWaitHold(ctx, tx, victims)
+	if err != nil {
+		return 0, err
+	}
+	pending = append(pending, ewPending...)
+	freezeOut = append(freezeOut, ewOut...)
+	applied += ewApplied
+
 	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
 	// Per workspace: the flag AND a fresh presence channel decide which
 	// graph a victim takes. v3 victims NEVER consult the exhaust legs
@@ -779,7 +1044,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// quiet arms at all: a stale channel froze the row above, and a
 	// fresh channel with no rows falls to the v2 arms + the busy belt
 	// (never the 2026-10-29 mid-tool false-wedge).
-	v3Active, v3Rows, v2Victims := s.ladderV3Partition(ctx, victims)
+	// #2535 fix: txQ{tx} rides this transaction's own connection
+	// instead of a second acquire from the same board pool this
+	// Begin() already holds a connection on.
+	v3Active, v3Rows, v2Victims := s.ladderV3PartitionQ(ctx, txQ{tx}, victims)
 
 	// --- the seamless-lease ladder (000050) ------------------------------
 	// Observe FIRST; the wall-clock reclaim below is the fallback for
@@ -838,10 +1106,14 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				row = &r
 			}
 			s.decideVictimV3(ctx, p, v, row)
+			// The 2026-12-27 session-activity veto: a wedge verdict on
+			// an executing session never lands (session_activity.go).
+			s.vetoWedgeOnSessionActivity(ctx, p, v, row)
 			continue
 		}
 		o, ok := observations[v.assignee]
-		s.decideVictimV2(ctx, p, v, o, ok && o.Observed)
+		s.decideVictimV2(ctx, txQ{tx}, p, v, o, ok && o.Observed)
+		s.vetoWedgeOnSessionActivity(ctx, p, v, nil)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -918,10 +1190,31 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			if v3Active[v.ws] && p.hbNoMotionRenew[v.id] {
 				renewFor = s.cfg.nudgeMeasureWindowOrDefault()
 			}
-			evt, landed, rerr := s.applyRenewTx(ctx, tx, sys, v, p.renewSource[v.id],
-				p.busyOnlyRenew[v.id], p.hbNoMotionRenew[v.id], renewFor)
+			// #2420 class 2: the write runs inside the per-write
+			// savepoint guard — a faulted renewal write retries with
+			// bounded backoff (the sweep transaction survives every
+			// fault) and exhaustion DEFERS the victim loudly (held,
+			// re-decided next sweep), never the pre-fix whole-sweep
+			// abort (`return 0, rerr`) that discarded every decision
+			// in the pass and logged a bare line.
+			var evt Event
+			var landed bool
+			rerr := s.renewalWriteRetry(ctx, tx, renewalOpRenew, fpRC1RenewWrite,
+				func(ctx context.Context, sp pgx.Tx) error {
+					var err error
+					evt, landed, err = s.applyRenewTx(ctx, sp, sys, v, p.renewSource[v.id],
+						p.busyOnlyRenew[v.id], p.hbNoMotionRenew[v.id], renewFor)
+					return err
+				})
 			if rerr != nil {
-				return 0, rerr
+				// LOUD exhaustion: the victim is HELD (no write, no
+				// nudge, no wedge, no attempt burn — re-decided next
+				// sweep), projected as the typed deferred event beside
+				// the exhausted counter. The S4 source names the rung
+				// that DECIDED the renewal; the reason names the
+				// transport failure that held it.
+				leaseOut = append(leaseOut, holdVictimDeferred(v, p.renewSource[v.id]))
+				continue
 			}
 			if !landed {
 				// The stage guard lost the race: nothing written, no
@@ -983,17 +1276,49 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 					deferRow = &r
 				}
 			}
-			evt, landed, derr := s.applyLadderDeferTx(ctx, tx, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+			// #2420 class 2: the defer write rides the same per-write
+			// savepoint guard as the renewal (it is the same renewal
+			// plane — a faulted applyLadderDeferTx aborted the whole
+			// sweep pre-fix); exhaustion DEFERS the victim loudly.
+			var evt Event
+			var landed bool
+			derr := s.renewalWriteRetry(ctx, tx, renewalOpDefer, fpRC1DeferWrite,
+				func(ctx context.Context, sp pgx.Tx) error {
+					var err error
+					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id], p.activityEvidence[v.id])
+					return err
+				})
 			if derr != nil {
-				return 0, derr
+				// LOUD exhaustion: the victim is HELD (no write, no
+				// nudge, no wedge, no attempt burn — re-decided next
+				// sweep), projected as the typed deferred event beside
+				// the exhausted counter.
+				leaseOut = append(leaseOut, holdVictimDeferred(v, p.renewSource[v.id]))
+				continue
 			}
 			if !landed {
 				continue // raced a concurrent writer: converged by them
 			}
 			pending = append(pending, evt)
-			ev := leaseEvt(v, LeaseEventRenewed)
-			ev.Source = p.renewSource[v.id]
-			leaseOut = append(leaseOut, ev)
+			// The S4 projection splits by WHY the decision was held: a
+			// consult-degraded deferral is a FAILURE hold (the
+			// platform could not measure the session — the R4 write
+			// renewed the lease in place, but the DECISION is
+			// postponed, never a liveness attestation), so it
+			// projects kind=deferred with the typed reason; every
+			// evidence-backed deferral (mid_turn / suspended_ask /
+			// stale_mid_turn / busy_belt) stays the renewed-with-source
+			// freeze shape.
+			if p.renewSource[v.id] == RenewSourceConsultDegraded {
+				ev := leaseEvt(v, LeaseEventDeferred)
+				ev.Source = p.renewSource[v.id]
+				ev.Reason = LeaseReasonConsultDegraded
+				leaseOut = append(leaseOut, ev)
+			} else {
+				ev := leaseEvt(v, LeaseEventRenewed)
+				ev.Source = p.renewSource[v.id]
+				leaseOut = append(leaseOut, ev)
+			}
 			applied++
 			continue
 		case ladderEscalate:
@@ -1227,7 +1552,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 // contract, exactly the evolve ruling's pin-survival row. v3 victims
 // never reach this arm (the coverage partition routes them to
 // decideVictimV3).
-func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
+func (s *Service) decideVictimV2(ctx context.Context, q Queryer, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
 	// The heartbeat-orbit budget at cap (#2044, the third #2040
 	// orbit channel): K consecutive motionless heartbeat responses
 	// (the handler's response arm only COUNTS them — re-declaring a
@@ -1354,10 +1679,18 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 	// (review round 1): a not-busy observation owes the presence
 	// store nothing — the veto question exists only when the map
 	// claims mid-turn.
+	// #2420 class 2: the consult FAILURE typing — a degraded answer is
+	// an ERROR, never evidence-absence (unknown ≠ error ≠ quiet; the
+	// #2047 boundary asserted unchanged below). Count the fault
+	// unconditionally (the liveness seam's own loud-gauge duty: "the
+	// degraded state must be VISIBLE"), then route it.
+	if o.Degraded {
+		consultDegraded.Inc()
+	}
 	var rowVeto bool
 	var vetoRow *PresenceRow
 	if o.Busy {
-		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, v)
+		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, q, v)
 		if rowVeto {
 			s.alertPresenceInconsistent(ctx, v, vetoRow)
 		}
@@ -1371,6 +1704,30 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 		// (#2044): a renewal with no epoch motion is a budget
 		// cycle; motion resets it.
 		p.hbNoMotionRenew[v.id] = v.noEpochMotion
+		return
+	case o.Degraded && !v.progressLapsed && !v.dueMarkFresh:
+		// The consult DEFER posture (#2420 class 2, the pre-fix
+		// silent-drop's second seam): a faulted consult read as
+		// no-evidence and routed healthy mid-turn workers to the
+		// quiet arms (nudge → wedge on an unmeasurable silence).
+		// The fault now routes to the R4 defer write instead: the
+		// lease is held in place (the store plane is NOT the faulted
+		// one — the write lands, audited, source=consult_degraded),
+		// the nudge slot survives (a delivered sentinel is answered
+		// at the turn boundary), no wedge on an unmeasurable consult,
+		// no attempt burn — re-decided next sweep with evidence
+		// re-consulted. BOUNDED by the worker-anchored arms (the
+		// compose rule — the fault never overrides a landed row-side
+		// truth): a worker silent past the #2043 lapse threshold and
+		// a #2128-fresh park fall through to the quiet arms (they
+		// still get their nudge), and the heartbeat-response arm
+		// above already renewed a responder on row-side evidence
+		// alone. The posture's own bound is the #2043 arm: a
+		// degraded-deferred worker lapses the progress clock within
+		// one threshold window and takes the quiet arms — the fault
+		// can never hold a row beyond the worker-anchored truth.
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = RenewSourceConsultDegraded
 		return
 	case !observed:
 		// RUNG 3 — no-evidence (Nil source, degraded adapter,
@@ -1611,26 +1968,41 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	// reviewer spawn would auto-RESUME the workspace through the
 	// activator).
 	frozen := s.suspendSnapshot(ctx)
+	// 2026-12-27: the backpressure hold applies to reviewer claims too
+	// (the reviewer is a worker on the same starved pod).
+	pressureHeld := s.pressureHoldSnapshot(time.Now())
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
-			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind
+			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.kind,
+			-- tsk-tonal-sitar-generates: the reviewer's typed event-wait
+			-- (the rc1Reclaims scan's facts verbatim — the wait_declared
+			-- row is the clock, expiry judged in this now() domain, a
+			-- missing declaration is EXPIRED).
+			(t.wait_on IS NOT DISTINCT FROM 'event'),
+			COALESCE(t.wait_reason, ''),
+			COALESCE(wd.cond, ''),
+			wd.since,
+			(wd.since IS NULL OR wd.since <= now() - make_interval(secs=>$1::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
-		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`)
+		LEFT JOIN LATERAL (
+			SELECT be.created_at AS since, be.payload->'condition'->>'text' AS cond
+			FROM board_events be
+			WHERE t.wait_on = 'event'
+			  AND be.project_id = t.project_id AND be.item_kind = 'task'
+			  AND be.item_id = t.id AND be.action = 'wait_declared'
+			ORDER BY be.created_at DESC LIMIT 1
+		) wd ON true
+		WHERE t.stage='in_review' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < now()`,
+		s.cfg.eventWaitMaxOrDefault().Seconds())
 	if err != nil {
 		return out, err
 	}
-	type lapseVictim struct {
-		id, project, episode string
-		failures             int32
-		shortID, assignee    string
-		ws                   string
-		kind                 string
-	}
-	var lapses []lapseVictim
+	var lapses []reviewLapseVictim
 	for rows.Next() {
-		var v lapseVictim
-		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind); err != nil {
+		var v reviewLapseVictim
+		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee, &v.ws, &v.kind,
+			&v.eventWait, &v.waitReason, &v.waitCondition, &v.waitSince, &v.waitExpired); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -1639,7 +2011,8 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 	rows.Close()
 
 	for _, v := range lapses {
-		if frozen[v.ws] {
+		_, held := pressureHeld[v.ws]
+		if frozen[v.ws] || held {
 			// FREEZE: the reviewer's workspace is suspended — renew the
 			// persona lease in place, keep the claim, no accounting. The
 			// ordinary lapse/ladder runs when the workspace resumes.
@@ -1660,12 +2033,40 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				_ = tx.Rollback(ctx)
 				continue // raced a concurrent writer: converged by them
 			}
-			if err := tx.Commit(ctx); err != nil {
+			var pending []Event
+			if !frozen[v.ws] {
+				// The backpressure hold's audit row — the implementer
+				// arm's (applyPressureHold) one-row-per-lapse discipline,
+				// so a held reviewer is as visible as a held worker.
+				evt, err := recordEventTx(ctx, tx, v.project,
+					"reconciler:pressurehold:"+v.id+":"+v.episode,
+					ActionPressureHold, "task", v.id, Actor{Kind: ActorSystem, Surface: SurfaceReconciler},
+					map[string]any{
+						"task_id":      v.id,
+						"stage":        StageInReview,
+						"source":       RenewSourceBackpressure,
+						"workspace_id": v.ws,
+						"since":        pressureHeld[v.ws].UTC().Format(time.RFC3339),
+					})
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return out, err
+				}
+				if evt.ID != "" {
+					pending = append(pending, evt)
+				}
+			}
+			if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 				return out, err
+			}
+			source := RenewSourceSuspended
+			if !frozen[v.ws] {
+				source = RenewSourceBackpressure
+				leaseRenewalsBySource.WithLabelValues(RenewSourceBackpressure).Inc()
 			}
 			s.emitLease(ctx, LeaseEvent{
 				Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-				Assignee: v.assignee, Source: RenewSourceSuspended, FailureCount: v.failures,
+				Assignee: v.assignee, Source: source, FailureCount: v.failures,
 			})
 			out.applied++
 			continue
@@ -1680,6 +2081,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			} else {
 				persona = s.stagePersona(ctx, p, StageInReview)
 			}
+		}
+		// tsk-tonal-sitar-generates: a reviewer's ACTIVE event-wait (it
+		// declared board_wait{waitOn:event} on the PR's CI) is held — the
+		// implementer arm's applyEventWaitHold twin, after the freeze and
+		// the backpressure hold (the same composition order). Past
+		// EventWaitMax the wait expires and the lapse below RELEASES the
+		// claim (reviewerWaitExpiredTx's audit rides its transaction).
+		// A removed persona config still converges below (the mechanism
+		// left — no wait holds a claim it no longer owns).
+		if persona != nil && v.eventWait && !v.waitExpired {
+			held, err := s.holdReviewerEventWait(ctx, v)
+			if err != nil {
+				return out, err
+			}
+			if held {
+				out.applied++
+			}
+			continue
 		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
@@ -1708,6 +2127,12 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 				return out, err
 			}
 			pending := []Event{evt}
+			wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+			if werr != nil {
+				_ = tx.Rollback(ctx)
+				return out, werr
+			}
+			pending = append(pending, wevts...)
 			// S8: the config-removal lapse ends the reviewer's claim too
 			// — the deposed persona session is aborted post-commit.
 			d, aevt, ok, derr := s.deposeTx(ctx, tx, v.project, v.id, v.episode, v.assignee,
@@ -1761,16 +2186,24 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// accounting; a gate-suppressed same-episode requeue reports the
 		// real count, not a phantom +1). No row → raced a concurrent
 		// writer: converged by them.
+		// tsk-salted-hurdle-covers: an ANSWERED reviewer (a recorded-
+		// but-refused verdict under this claim) lapses WITHOUT a strike
+		// (verdict_refusal.go) — decided under the row lock.
+		answered, aerr := verdictAnsweredTx(ctx, tx, v.id)
+		if aerr != nil {
+			_ = tx.Rollback(ctx)
+			return out, aerr
+		}
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true,
-				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+answeredLastAttemptFailedSQL("$3")+`,
+				`+answeredFailureEpisodeCountSQL("$3")+`, `+answeredLastFailureAtSQL("$3")+`,
 				`+failureEpisodeCooldownSQL("$2")+`
 			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()
 			RETURNING failure_count`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), answered).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -1781,12 +2214,19 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": StageInReview, "persona": persona.Label(),
-				"failure_count": failuresAfter, "last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"reason": reclaimReasonFor(answered, ReclaimReasonPersonaLapse), "verdict_answered": answered,
+				"failure_count": failuresAfter, "last_attempt_failed": !answered, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, err
 		}
 		pending := []Event{evt}
+		wevts, werr := s.reviewerWaitExpiredTx(ctx, tx, v)
+		if werr != nil {
+			_ = tx.Rollback(ctx)
+			return out, werr
+		}
+		pending = append(pending, wevts...)
 		// S8: the persona lapse is the in_review twin of RC1's reclaim —
 		// the deposed reviewer session is aborted post-commit, its
 		// deposal audit-logged beside the lapse.
@@ -1808,8 +2248,11 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// incident's finding was that this transition left no event.
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPersonaLapse, FailureCount: failuresAfter,
+			Assignee: v.assignee, Reason: reclaimReasonFor(answered, ReclaimReasonPersonaLapse), FailureCount: failuresAfter,
 		})
+		if answered {
+			verdictAnsweredReleases.Inc()
+		}
 		if ok {
 			s.abortDeposed(ctx, d)
 		}
@@ -2567,22 +3010,22 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				}
 			}
 		case pr.Closed:
-			// Closed-unmerged: the one enumerated backward drift —
-			// in_progress with re-claim semantics for the recorded
-			// assignee (fresh token+lease, flag=false). A row with no
-			// recorded identity lands backlog (never a token-less
-			// in_progress row).
+			// Closed-unmerged: the story's PR was closed without merging —
+			// the work is not done. Since tsk-torrid-pulley-types (owner
+			// decision 2026-12-30) the row RE-QUEUES to backlog exactly
+			// like a fail verdict (requeue.go: requeued_at ordering key,
+			// the review-round cap, implementer affinity at the next
+			// claim). Nothing is minted here, so there is no gate to pass
+			// and no continuation to account: the next claim goes through
+			// the normal dispatch gates.
 			tx, err := s.store.pool.Begin(ctx)
 			if err != nil {
 				return done, review, reentry, err
 			}
 			// The effective-pause gate (story-pause candidacy, the
-			// 2026-12-14 finding): a paused row — itself, epic, or
-			// project — keeps NO claim candidacy; the re-entry mint IS a
-			// claim mint. It re-enters when it resumes (the loop-head
-			// skip read the pre-tx snapshot; this re-reads at write
-			// time, and the mint's own AND NOT paused closes the
-			// resolve→mint race).
+			// 2026-12-14 finding): a paused row re-enters when it resumes
+			// (the loop-head skip read the pre-tx snapshot; this re-reads
+			// at write time).
 			if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
 				_ = tx.Rollback(ctx)
 				return done, review, reentry, perr
@@ -2590,147 +3033,55 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				_ = tx.Rollback(ctx)
 				continue
 			}
-			var affected bool
-			var newToken string
-			// A recorded identity consumes the re-spawn semantics (the
-			// fresh worker receives the token in its charter); no identity
-			// lands backlog (never a token-less in_progress row).
-			if t.AssigneeSession != "" {
-				// SLOT GATE (slots.go): the re-entry mint is a story-claim
-				// mint. Blocked ⇒ skip this sweep — the row stays in_review
-				// tokenless and the next sweep converges (the persona re-arm's
-				// own shape). Decision logged, never silent.
-				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
-				if gerr != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, gerr
-				}
-				if blocked {
-					_ = tx.Rollback(ctx)
-					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
-						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
-					continue
-				}
-				newToken = uuidNew()
-				// S8 review round 3 (the capture-point guard, the
-				// re-entry twin of drift-done's): the deposal asserts the
-				// OUT-of-transaction snapshot's identity — so when the
-				// snapshot held a live claim, the mint requires the row to
-				// STILL hold that exact token. A raced re-claim/verdict in
-				// the window misses (affected=false): nobody deposed this
-				// sweep; the next sweep converges against the fresh claim.
-				// S8 review round 4 (Finding 1, the symmetric arm): a
-				// tokenless snapshot defends itself with claim_token IS
-				// NULL — drift-done's discipline, so the record's "gains
-				// the same predicate" holds for BOTH arms, and a future
-				// writer that ever lands a committed tokenless
-				// in_review row cannot be silently superseded by a
-				// stage-only mint (unreachable today: every
-				// claim-clearing write on an in_review row moves the
-				// stage in the same statement — validated by the
-				// round-3 skeptical pass).
-				claimPredicate := " AND claim_token IS NULL"
-				claimArgs := []any{t.ID, newToken, s.cfg.LeaseDuration.Seconds()}
-				if t.ClaimToken != "" {
-					claimPredicate = " AND claim_token=$4"
-					claimArgs = append(claimArgs, t.ClaimToken)
-				}
-				tag, err := tx.Exec(ctx, `
-					UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
-						claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
-						last_progress_at=now(), assignee_session=NULL,
-						claim_incremented_attempts=false, claim_persona=NULL,
-						-- The re-entry lands a NEW lease episode: resolve the
-						-- flag with the move (paired form — a drift_review
-						-- park reaching closed-unmerged must not violate
-						-- tasks_pending_input_set, review round 2 finding 4)
-						-- and reset the episode evidence slots (the typed
-						-- wait clears with the mint).
-						pending_input=false, pending_origin=NULL,
-						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review' AND NOT paused`+claimPredicate, claimArgs...)
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				affected = tag.RowsAffected() > 0
-			} else {
-				// #1946: the no-identity landing keeps claim_token
-				// (pre-existing) but drops the persona provenance —
-				// claim_persona rides ONLY a live persona claim. Stage-
-				// only predicate BY #1946's pinned design: this landing's
-				// target class is the zombie-token row (claim held,
-				// assignee gone) — it must land and KEEP the token
-				// (the 1946 pin's explicit retention semantics), and no
-				// live-claim race survives it anyway (every claim mint
-				// moves the stage, so the stage predicate is the live-
-				// claim guard here). S8 needs no arm: deposeTaskTx is
-				// assignee-gated — no session to abort on this branch.
-				tag, err := tx.Exec(ctx, `
-					UPDATE tasks SET stage='backlog', stage_entered_at=now(), claim_persona=NULL,
-						-- Paired-form flag resolution + episode reset (the
-						-- backlog twin of finding 4: a no-identity parked
-						-- row lands backlog flag-free, never a constraint
-						-- violation that poisons the sweep). The typed
-						-- wait clears with the move.
-						pending_input=false, pending_origin=NULL,
-						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review'`, t.ID)
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				affected = tag.RowsAffected() > 0
+			// The capture-point guard (S8 review rounds 3-4): the write
+			// asserts the OUT-of-transaction snapshot's claim — the exact
+			// token when the snapshot held one, claim_token IS NULL when
+			// tokenless. A raced re-claim/verdict in the window misses
+			// (GuardStage): nobody is deposed this sweep; the next sweep
+			// converges against the fresh row.
+			var expect *string
+			if t.ClaimToken != "" {
+				tok := t.ClaimToken
+				expect = &tok
 			}
-			if affected {
-				to := StageInProgress
-				if newToken == "" {
-					to = StageBacklog
+			to, n, rerr := s.requeueStoryTx(ctx, tx, t, sys, pr.URL, expect, requeueReasonDriftReopen)
+			if rerr != nil {
+				_ = tx.Rollback(ctx)
+				var guard *GuardError
+				if errors.As(rerr, &guard) {
+					continue // raced away: the next sweep converges
 				}
-				if err := writeTransition(ctx, txQ{tx}, t.ID, StageInReview, to, pr.URL, sys); err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				evt, err := recordEventTx(ctx, tx, t.ProjectID, "reconciler:drift_reentry:"+t.ID, "drift_reentry",
-					"task", t.ID, sys, map[string]any{"task_id": t.ID, "pr": prNum})
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, err
-				}
-				// S8: the re-entry's fresh mint supersedes the claim the
-				// in_review row held (external truth deposed the reviewer) —
-				// deposed on the PRE-mint task snapshot, aborted post-commit.
-				reentryDeposed, reentryAbortEvt, reentryOK, derr := s.deposeTaskTx(ctx, tx, t,
-					"reconciler:drift_reentry:"+t.ID)
-				if derr != nil {
-					_ = tx.Rollback(ctx)
-					return done, review, reentry, derr
-				}
-				publish := []Event{evt}
-				if reentryOK {
-					publish = append(publish, reentryAbortEvt)
-				}
-				reentry++
-				if err := s.commitPublishing(ctx, tx, publish...); err != nil {
-					return done, review, reentry, err
-				}
-				if reentryOK {
-					s.abortDeposed(ctx, reentryDeposed)
-				}
-			} else {
-				if err := tx.Commit(ctx); err != nil {
-					return done, review, reentry, err
-				}
+				return done, review, reentry, rerr
 			}
-			if newToken != "" && affected {
-				// After commit: the re-spawn delivers the token to a fresh
-				// worker (merged doc: no nudges to dead sessions). Gated
-				// on affected — a capture-point miss must not spawn a
-				// worker for a token that never landed (the guarded
-				// stamp would abort it as stillborn).
-				s.spawnFor(ctx, t.ID, newToken)
+			evt, err := recordEventTx(ctx, tx, t.ProjectID, "reconciler:drift_reentry:"+t.ID, "drift_reentry",
+				"task", t.ID, sys, map[string]any{"task_id": t.ID, "pr": prNum, "resulting_stage": to})
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, err
+			}
+			// S8: external truth ended the claim the in_review row held
+			// (the reviewer's) — deposed on the PRE-write snapshot,
+			// aborted post-commit.
+			reentryDeposed, reentryAbortEvt, reentryOK, derr := s.deposeTaskTx(ctx, tx, t,
+				"reconciler:drift_reentry:"+t.ID)
+			if derr != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, derr
+			}
+			publish := append([]Event{evt}, n.events...)
+			if reentryOK {
+				publish = append(publish, reentryAbortEvt)
+			}
+			reentry++
+			if err := s.commitPublishing(ctx, tx, publish...); err != nil {
+				return done, review, reentry, err
+			}
+			if reentryOK {
+				s.abortDeposed(ctx, reentryDeposed)
+			}
+			s.archiveSessions(ctx, n.archives)
+			for _, pid := range n.pokeProjects {
+				s.pokeDrive(pid)
 			}
 		}
 	}
@@ -3010,7 +3361,11 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 	var mu sync.Mutex
 	var events []LeaseEvent
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
+	// #2535 defense-in-depth: nudgeDeliveryConcurrencyOrDefault clamps
+	// to boardNudgeDeliveryConcurrency by default (unchanged behavior)
+	// but lets a deployment with a smaller board-pool MaxConns bound
+	// concurrent connection holds below it explicitly.
+	sem := make(chan struct{}, s.cfg.nudgeDeliveryConcurrencyOrDefault())
 	for _, pn := range outbound {
 		if ctx.Err() != nil {
 			// Canceled sweep: stop arming new sentinels — the remaining
@@ -3047,8 +3402,10 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 				// Delivery could not be attempted (bounce/transport):
 				// undecidable this sweep — the honest wall-clock path,
 				// never a phantom nudge state claiming a sentinel that
-				// never landed. The overlay clears OUR stamp only.
-				s.reclaimFailedNudgeTx(ctx, pn, sys, func(ev LeaseEvent) {
+				// never landed. The overlay clears OUR stamp only. The
+				// verbatim cause rides the audit row (the LOUD-failure
+				// discipline — boundedCause).
+				s.reclaimFailedNudgeTx(ctx, pn, sys, err, func(ev LeaseEvent) {
 					mu.Lock()
 					defer mu.Unlock()
 					events = append(events, ev)
@@ -3063,12 +3420,79 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 	return applied, events
 }
 
+// nudgeOrdinalAnchorTx reads the assignee's presence reaction_seq AT
+// STAMP TIME, inside the stamp's own short transaction — BEFORE the
+// slot write and long before the delivery (the markNudge doctrine: an
+// anchor that precedes its sentinel can only err false-alive, and a
+// tool call in the anchor-to-delivery gap is genuine activity anyway —
+// bounded at one measure window). NULL (no authority row — a session
+// that never published, a consult failure, or a v2 workspace) is the
+// honest unmeasured ordinal: the v3 reaction rung never evaluates an
+// unanchored silence (the no-evidence floor). Shared by the ladder's
+// stamp (stampLadderNudgeTx) and the quiet-threshold wake's stamp
+// (quiet_wake.go) — the anchor's one read, both sentinels' anchor.
+func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspaceID, shortID, assignee string) *int64 {
+	// #2535 fix: ladderV3ActiveQ with txQ{tx} rides THIS transaction's
+	// own connection instead of ladderV3Active's fresh board-pool
+	// acquire. The caller (stampLadderNudgeTx / stampQuietWakeTx) is
+	// already holding a connection from this same pool via its own
+	// Begin(); a second acquire from inside that held transaction is
+	// exactly the deadlock issue #2535 reported — N concurrent
+	// deliveries each hold slot 1 waiting on a slot 2 that no
+	// goroutine ever releases once N >= the pool's MaxConns, with no
+	// deadline on the acquire.
+	if !s.ladderV3ActiveQ(ctx, txQ{tx}, workspaceID) {
+		return nil
+	}
+	var a *int64
+	if qerr := tx.QueryRow(ctx, `
+		SELECT sp.reaction_seq FROM session_presence sp
+		WHERE sp.workspace_id=$1::uuid AND sp.harness=$2
+		  AND (sp.session_id=$3
+		       OR sp.session_id IN (SELECT si.session_id FROM session_index si
+		                            WHERE si.workspace_id=$1::text
+		                              AND lower(si.short_id)=lower($3)
+		                              AND si.deleted_at IS NULL))`,
+		workspaceID, PresenceHarnessOpencode, assignee).Scan(&a); qerr != nil &&
+		!errors.Is(qerr, pgx.ErrNoRows) {
+		slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
+			"task", shortID, "workspace", workspaceID, "assignee", assignee, "err", qerr.Error())
+		return nil
+	}
+	return a
+}
+
+// boundedCause caps a delivery-failure cause's text for the audit
+// row's payload (the diagnostic excerpt discipline — 512 bytes, the
+// same bound the wake worker's ledger uses).
+func boundedCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if len(msg) > 512 {
+		return msg[:512]
+	}
+	return msg
+}
+
 // stampLadderNudgeTx commits the delivery-time nudge slot: nudge_id,
 // nudged_at, and the measure-window extension — the #2129 contract's
 // first half. Returns false when the row moved (converged by the
 // superseding writer) or the write failed (fail-open: the victim
 // lapses to the next sweep — never a delivery without a slot).
+//
+// #2535 defense-in-depth: the whole stamp (acquire through commit)
+// runs under a bounded sub-context — nudgeAcquireTimeoutOrDefault,
+// default 15s — so board-pool exhaustion from ANY cause (not just the
+// double-acquire this issue's primary fix closes) fails loudly via the
+// WARN log lines below and lapses the row to the next sweep, instead
+// of hanging this goroutine (and therefore deliverLadderNudges'
+// wg.Wait(), and therefore the whole sweep) on an acquire with no
+// deadline of its own.
 func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.nudgeAcquireTimeoutOrDefault())
+	defer cancel()
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge stamp tx failed (row lapses to next sweep)",
@@ -3076,35 +3500,7 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 		return false
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The v3 ordinal anchor (0073 §3.4, lane 2): read the assignee's
-	// presence reaction_seq AT STAMP TIME, in the stamp's OWN short
-	// transaction — BEFORE the slot write and long before the delivery
-	// (the markNudge doctrine: an anchor that precedes its sentinel can
-	// only err false-alive, and a tool call in the anchor-to-delivery
-	// gap is genuine activity anyway — bounded at one measure window).
-	// The #2129 stamp-first ordering is UNCHANGED: the anchor rides the
-	// same committed-before-delivery transaction as the slot. NULL
-	// (no authority row — a session that never published, a consult
-	// failure) is the honest unmeasured ordinal: the v3 reaction rung
-	// never evaluates an unanchored silence (the no-evidence floor).
-	var anchor *int64
-	if s.ladderV3Active(ctx, pn.v.ws) {
-		var a *int64
-		if qerr := tx.QueryRow(ctx, `
-			SELECT sp.reaction_seq FROM session_presence sp
-			WHERE sp.workspace_id=$1::uuid AND sp.harness=$2
-			  AND (sp.session_id=$3
-			       OR sp.session_id IN (SELECT si.session_id FROM session_index si
-			                            WHERE si.workspace_id=$1::text
-			                              AND lower(si.short_id)=lower($3)
-			                              AND si.deleted_at IS NULL))`,
-			pn.v.ws, PresenceHarnessOpencode, pn.v.assignee).Scan(&a); qerr != nil &&
-			!errors.Is(qerr, pgx.ErrNoRows) {
-			slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
-				"task", pn.v.shortID, "err", qerr.Error())
-		}
-		anchor = a
-	}
+	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.shortID, pn.v.assignee)
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$4,
 			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),
@@ -3167,8 +3563,12 @@ func (s *Service) recordNudgeDeliveredTx(ctx context.Context, pn outboundNudge, 
 // on OUR sentinel id so it only reclaims the row this pass stamped.
 // A guard miss (0 rows) means a concurrent writer already converged
 // the row — most commonly the worker's own response clearing the slot
-// between the failed send and this write: nothing to do.
-func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sys Actor, emit func(LeaseEvent)) {
+// between the failed send and this write: nothing to do. cause rides
+// the audit row's payload (the LOUD-failure discipline, the
+// 2026-12-16 live-vs-restored leg: a wake that died on a
+// restored-but-not-running session leaves its VERBATIM cause on the
+// trail, not just a warn log line).
+func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sys Actor, cause error, emit func(LeaseEvent)) {
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure reclaim tx failed (row lapses to next sweep)",
@@ -3202,7 +3602,8 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 	evt, err := recordEventTx(ctx, tx, pn.v.project, "reconciler:reclaim:"+pn.v.id+":"+pn.v.episode, "reclaim",
 		"task", pn.v.id, sys,
 		map[string]any{"task_id": pn.v.id, "failure_count": pn.v.failures + 1,
-			"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+			"last_attempt_failed": true, "last_failure_at": time.Now().UTC(),
+			"cause": boundedCause(cause)})
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure event failed (row lapses to next sweep)",
 			"task", pn.v.shortID, "err", err.Error())

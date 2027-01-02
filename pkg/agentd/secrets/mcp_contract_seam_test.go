@@ -73,6 +73,8 @@ func (s *seamStore) QueryAudit(_ context.Context, _ string, _ sec.AuditQuery) ([
 	return nil, nil
 }
 func (s *seamStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error { return nil }
+func (s *seamStore) UpsertBedrockCredential(_ context.Context, _ []byte) error  { return nil }
+func (s *seamStore) RemoveBedrockCredential(_ context.Context) error            { return nil }
 func (s *seamStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil
 }

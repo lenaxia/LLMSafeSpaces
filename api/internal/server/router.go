@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -24,6 +25,7 @@ import (
 	apilogger "github.com/lenaxia/llmsafespaces/api/internal/logger"
 	"github.com/lenaxia/llmsafespaces/api/internal/middleware"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/auth"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/utilities"
@@ -111,6 +113,19 @@ type RouterConfig struct {
 	// UserProviderCredentialsHandler handles user credential CRUD (optional)
 	UserProviderCredentialsHandler *handlers.UserProviderCredentialsHandler
 
+	// BedrockStatusHandler serves the dedicated Bedrock-via-IRSA status
+	// endpoint (optional; nil when Bedrock status reporting is not
+	// wired — never blocks startup). See
+	// api/internal/handlers/bedrock_status.go for why this is a
+	// separate, read-only surface from AdminProviderCredentialsHandler.
+	BedrockStatusHandler *handlers.BedrockStatusHandler
+
+	// HarnessesHandler serves the harness catalog (GET /api/v1/harnesses,
+	// any authenticated user) and — when its pod identity is wired — the
+	// agentd harness_list / harness_enabled_set internal routes
+	// (tsk-torrid-sapling-kicks). Nil leaves all three unregistered.
+	HarnessesHandler *handlers.HarnessesHandler
+
 	// ImageFactoryHandler serves the consumer-facing image-factory endpoints
 	// (catalog, configs). Optional; nil when image-factory is disabled.
 	ImageFactoryHandler *handlers.ImageFactoryHandler
@@ -182,6 +197,11 @@ type RouterConfig struct {
 	// US-44.11: force-abort a workspace session stuck in activeSess after the
 	// workspace pod was deleted/unreachable.
 	AdminSessionHandler *handlers.AdminSessionHandler
+	// AdminWorkspaceDefaultsHandler serves the admin-only
+	// POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3:
+	// re-stamp current auto-suspend/TTL/CPU/memory defaults onto existing
+	// workspaces). Optional — nil leaves the route unmounted.
+	AdminWorkspaceDefaultsHandler *handlers.AdminWorkspaceDefaultsHandler
 
 	// PlatformAdminHandler handles platform-admin org/user suspension
 	// endpoints (US-43.19, D19/D20). Mounted behind AuthMiddleware + AdminGuard.
@@ -212,7 +232,7 @@ type RouterConfig struct {
 	// cluster-internal GET
 	// /api/v1/internal/workspaces/:workspaceID/board-pending endpoint the
 	// controller polls to drive the idle-suspend BOARD VETO
-	// (tsk-fuzzy-whistle-recants): pending non-terminal rows veto the
+	// (tsk-fuzzy-whistle-recants): pending board rows veto the
 	// AUTOMATIC idle-suspend. Same auth contract as
 	// InternalOrgStatusHandler (mandatory X-Internal-Token, fail-closed 403
 	// when unset). Returns pending-work counts only — never secrets, never
@@ -621,6 +641,8 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 				MaxActive: getMaxActiveSessions(c.Request.Context(), cfg.InstanceSettings),
 			})
 		})
+
+		registerOrphanedSessionRoutes(idGroup, services, proxyHandler)
 	}
 
 	// Authenticated workspace CRUD routes (Create, List, Get, Delete, Status).
@@ -669,9 +691,9 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		}
 	}
 
-	// Settings routes (admin + user)
+	// Settings routes (admin + user) + the harness catalog read (whose write IS the admin settings PUT)
 	if cfg.SettingsHandler != nil {
-		registerSettingsRoutes(router, services, cfg.SettingsHandler)
+		registerSettingsRoutes(router, services, cfg.SettingsHandler, cfg.HarnessesHandler)
 	}
 
 	// Auth-gated pprof (#901 G6): goroutine/heap/trace dumps for live
@@ -715,6 +737,18 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		adminCreds.POST("/:id/auto-apply", cfg.AdminProviderCredentialsHandler.CreateAutoApply)
 		adminCreds.GET("/:id/auto-apply", cfg.AdminProviderCredentialsHandler.ListAutoApply)
 		adminCreds.DELETE("/:id/auto-apply/:targetType/:targetId", cfg.AdminProviderCredentialsHandler.DeleteAutoApply)
+	}
+
+	// Bedrock-via-IRSA dedicated status route (follow-up to #2444 — see
+	// api/internal/handlers/bedrock_status.go's file header for why this
+	// is separate from the admin-provider-credentials CRUD surface
+	// above). Read-only; the enable/disable write path stays on the
+	// existing generic PUT /api/v1/admin/settings/credentials.bedrockEnabled.
+	if cfg.BedrockStatusHandler != nil {
+		bedrockStatus := router.Group("/api/v1/admin/bedrock")
+		bedrockStatus.Use(services.GetAuth().AuthMiddleware())
+		bedrockStatus.Use(middleware.AdminGuard())
+		bedrockStatus.GET("/status", cfg.BedrockStatusHandler.GetStatus)
 	}
 
 	// Anon credential probe — authenticated but credential-free.
@@ -789,13 +823,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		platformInfo.GET("", cfg.PlatformInfoHandler.GetPlatformInfo)
 	}
 
-	// Admin session recovery routes (US-44.11)
-	if cfg.AdminSessionHandler != nil {
-		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
-		adminSessions.Use(services.GetAuth().AuthMiddleware())
-		adminSessions.Use(middleware.AdminGuard())
-		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
-	}
+	registerAdminWorkspaceRoutes(router, services, cfg)
 
 	// US-69.13: the authority flip gate (park / unpark / in-flight).
 	if cfg.AuthorityFlipHandler != nil {
@@ -924,7 +952,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 
 	// Org CRUD routes (Epic 11)
 	if cfg.OrgsHandler != nil {
-		registerOrgRoutes(router, services, cfg.OrgsHandler, cfg.OrgCredentialsHandler, cfg.InvitationsHandler, cfg.PolicyHandler, cfg.PromptHandler, cfg.AgentRoleHandler, cfg.AuditHandler, cfg.SSOHandler)
+		registerOrgRoutes(router, services, cfg.OrgsHandler, cfg.OrgCredentialsHandler, cfg.InvitationsHandler, cfg.PolicyHandler, cfg.PromptHandler, cfg.AgentRoleHandler, cfg.AuditHandler, cfg.SSOHandler, cfg.BedrockStatusHandler)
 	}
 	// Metrics endpoint.
 	//
@@ -1352,6 +1380,17 @@ func registerInternalPodRoutes(router *gin.Engine, cfg RouterConfig) {
 		router.POST("/internal/v1/session-archive", cfg.PodSessionArchiveHandler.Archive)
 		router.POST("/internal/v1/session-delete", cfg.PodSessionArchiveHandler.Delete)
 		router.GET("/internal/v1/session-archived", cfg.PodSessionArchiveHandler.ArchivedSet)
+		router.GET("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.GetOrchestrator)
+		router.POST("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.SetOrchestrator)
+	}
+
+	// Pod-identity harness catalog + enabled-set write (agentd
+	// harness_list / harness_enabled_set; the write requires the pod
+	// owner to be a platform admin — tsk-torrid-sapling-kicks). An
+	// unwired pod identity answers 503, never a silent 404.
+	if cfg.HarnessesHandler != nil {
+		router.GET("/internal/v1/harnesses", cfg.HarnessesHandler.PodList)
+		router.PUT("/internal/v1/harnesses/enabled", cfg.HarnessesHandler.PodSetEnabled)
 	}
 
 	// Pod-identity automation CRUD (agentd trigger_/workflow_ MCP tools).
@@ -1567,7 +1606,90 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 			}
 		}
 	}
+	// The truth-plane recovery indication (the 2026-12-20 storm's
+	// lesson — the owner's directive: taking time is fine, SILENCE is
+	// not): the boot re-derivation's backlog (the fresh UNKNOWN
+	// presence rows) means the workspace is RECOVERING FROM A FAULT —
+	// the session states are syncing, and the user must SEE that
+	// instead of rendering unknown as busy. Additive response headers
+	// (the array contract preserved byte-for-byte): the frontend's
+	// list fetch reads them and renders the workspace-level recovering
+	// banner + the per-session syncing badge.
+	//
+	// RECOVERY MEANS A RE-DERIVATION WINDOW, never a steady state
+	// (tsk-windy-magnet-pearls — the #1686 principle: never a permanent
+	// line): a row counts only while it is INSIDE its boot re-derivation
+	// window — its unknown state began (state_since: agentd stamps the
+	// reseed instant, preserved across the ~60s re-publishes) within
+	// truthRecoveryWindow. One long-lived unknown row (the 2026-12-29
+	// shape: a >2000-message session agentd re-published unknown for a
+	// day) is that session's own syncing badge, not a workspace fault.
+	if dbRaw := services.GetDatabase(); dbRaw != nil {
+		if dbSvc, ok := dbRaw.(*database.Service); ok && dbSvc.DB != nil {
+			var unknownFresh int
+			if err := dbSvc.DB.QueryRowContext(c.Request.Context(), `
+				SELECT count(*) FROM session_presence
+				WHERE workspace_id = $1::uuid AND state = 'unknown'
+				  AND published_at > now() - interval '10 minutes'
+				  AND state_since > now() - make_interval(secs => $2)`,
+				workspaceID, truthRecoveryWindow.Seconds()).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
+				c.Header("X-Workspace-Truth-Recovering", "true")
+				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
+			} else if err == nil {
+				c.Header("X-Workspace-Truth-Recovering", "false")
+			} else {
+				// The recovery probe failed: the SILENT path is the storm's
+				// own class (a dead truth plane that nobody noticed for six
+				// hours). Loud, never silent — the headers omit, the log
+				// carries the failure.
+				slog.Warn("workspace sessions list: the truth-plane recovery probe failed — the recovery headers omitted",
+					"workspaceID", workspaceID, "error", err)
+			}
+		}
+	}
 	c.JSON(http.StatusOK, sessions)
+}
+
+// truthRecoveryWindow bounds the recovery banner to a real boot
+// re-derivation window: an unknown presence row whose unknown state
+// began longer ago than this is no longer "recovering". agentd's own
+// bound sits well inside it (the one-page tail read converges on the
+// first pass; a failing read degrades after 5 backed-off attempts,
+// ~4 minutes — cmd/workspace-agentd/sessionstate/presence_ordinal.go),
+// with headroom for a large boot backlog's batched drain.
+const truthRecoveryWindow = 15 * time.Minute
+
+// workspaceSessionsNewHandler is the POST /sessions/new route body
+// (extracted from registerWorkspaceRoutes for the gocyclo gate): the
+// MaxActiveSessions gate rides the creation (Epic 13's platform
+// config), then the bind-once harness and the EnsureSession.
+func workspaceSessionsNewHandler(c *gin.Context, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService, proxyHandler *handlers.ProxyHandler) {
+	userID := authSvc.GetUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if proxyHandler != nil {
+		if !proxyHandler.EnforceMaxActiveSessionsOnCreate(c, c.Param("id")) {
+			return
+		}
+	}
+	// Bind-once harness (owner ruling 2026-11-16): the optional body
+	// carries the picker's submit on an unbound workspace (binds
+	// atomically with the session). Empty body and empty harness are
+	// legal — the bound harness (or the opencode non-interactive
+	// default for a still-unbound workspace) is used; a mismatched
+	// harness on a bound workspace 409s in the service.
+	harness, ok := parseSessionsNewHarnessBody(c)
+	if !ok {
+		return
+	}
+	resp, err := wsSvc.EnsureSession(c.Request.Context(), userID, c.Param("id"), harness)
+	if err != nil {
+		respondWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // workspaceRefMiddleware builds #1757's workspace-phrase resolution
@@ -1646,21 +1768,22 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 			return
 		}
 
-		// G32 (Epic 17): per-user workspace quota. When the env var
-		// LLMSAFESPACES_MAX_WORKSPACES_PER_USER is set to a positive
-		// integer, count the user's existing non-deleted workspaces
-		// and reject CreateWorkspace if at or above the limit.
-		// Default unset = unbounded (single-tenant deployments).
-		if maxWS := os.Getenv("LLMSAFESPACES_MAX_WORKSPACES_PER_USER"); maxWS != "" {
-			if cap, parseErr := strconv.Atoi(maxWS); parseErr == nil && cap > 0 {
-				_, page, err := services.GetDatabase().ListWorkspaces(c.Request.Context(), userID, 1, 0)
-				if err == nil && page != nil && page.Total >= cap {
-					c.JSON(http.StatusTooManyRequests, gin.H{
-						"error": "workspace quota exceeded",
-						"limit": cap,
-					})
-					return
-				}
+		// G32 (Epic 17) / S8 (settings audit F22): per-user TOTAL
+		// workspace quota — the instance setting
+		// workspace.maxWorkspacesPerUser, read per request so an admin
+		// change binds on the next create (formerly the env-only
+		// LLMSAFESPACES_MAX_WORKSPACES_PER_USER). 0 (the default) =
+		// unlimited.
+		if limit := maxWorkspacesPerUser(c.Request.Context(), cfg.InstanceSettings); limit > 0 {
+			_, page, err := services.GetDatabase().ListWorkspaces(c.Request.Context(), userID, 1, 0)
+			// A count failure fails OPEN (pre-existing posture: the quota
+			// is a policy cap, not a security boundary).
+			if err == nil && page != nil && page.Total >= limit {
+				c.JSON(http.StatusTooManyRequests, gin.H{
+					"error": "workspace quota exceeded",
+					"limit": limit,
+				})
+				return
 			}
 		}
 
@@ -1825,6 +1948,7 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	// that function rides the gocyclo 65 ceiling and each new
 	// conditional route tips it.
 	registerWorkspaceMaintenanceRoutes(idGroup, cfg)
+	registerWorkspaceResourceRoutes(idGroup, wsSvc, authSvc)
 
 	idGroup.GET("/status", func(c *gin.Context) {
 		userID := authSvc.GetUserID(c)
@@ -1862,29 +1986,20 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		workspaceSessionsListHandler(c, wsSvc, authSvc, proxyHandler, services)
 	})
 
-	idGroup.POST("/sessions/new", func(c *gin.Context) {
-		userID := authSvc.GetUserID(c)
-		if userID == "" {
+	// GET /session-quota — the quota surface's API leg (the owner's
+	// 2026-12-21 ruling: the limits are CLEARLY DISPLAYED in
+	// mcp/api/sdk/ux): BOTH caps with their live counts and the
+	// creation-disabled flag.
+	idGroup.GET("/session-quota", func(c *gin.Context) {
+		if userID := authSvc.GetUserID(c); userID == "" {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 			return
 		}
-		// Bind-once harness (owner ruling 2026-11-16): the optional
-		// body carries the picker's submit on an unbound workspace
-		// (binds atomically with the session). Empty body and empty
-		// harness are legal — the bound harness (or the opencode
-		// non-interactive default for a still-unbound workspace) is
-		// used; a mismatched harness on a bound workspace 409s in the
-		// service.
-		harness, ok := parseSessionsNewHarnessBody(c)
-		if !ok {
-			return
-		}
-		resp, err := wsSvc.EnsureSession(c.Request.Context(), userID, c.Param("id"), harness)
-		if err != nil {
-			respondWithError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, resp)
+		proxyHandler.SessionQuotaHandler(c, c.Param("id"))
+	})
+
+	idGroup.POST("/sessions/new", func(c *gin.Context) {
+		workspaceSessionsNewHandler(c, wsSvc, authSvc, proxyHandler)
 	})
 
 	// PUT /harness — the explicit bind of an UNBOUND workspace's
@@ -1985,6 +2100,18 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		}
 		wsID := c.Param("id")
 		sID := c.Param("sessionId")
+		// tsk-junior-henna-wounds: archiving makes a session
+		// janitor-eligible, so archiving the workspace orchestrator needs
+		// the same decision as deleting it (successor= / replace=fresh).
+		if *body.Archived && proxyHandler != nil {
+			decision, ok := handlers.RemovalDecision(c)
+			if !ok {
+				return
+			}
+			if !proxyHandler.GuardOrchestratorRemoval(c, wsID, sID, decision) {
+				return
+			}
+		}
 		if err := wsSvc.SetSessionArchived(c.Request.Context(), userID, wsID, sID, *body.Archived); err != nil {
 			// Design 0066 §4.6: the update-only 404 (unindexed or
 			// unknown session) carries the did-you-mean payload —
@@ -2011,6 +2138,11 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	if cfg.PromptHandler != nil {
 		idGroup.GET("/prompt", cfg.PromptHandler.GetWorkspacePrompt)
 		idGroup.PUT("/prompt", cfg.PromptHandler.SetWorkspacePrompt)
+	}
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer.
+	if proxyHandler != nil {
+		idGroup.GET("/orchestrator", proxyHandler.GetWorkspaceOrchestrator)
+		idGroup.PUT("/orchestrator", proxyHandler.SetWorkspaceOrchestrator)
 	}
 	if cfg.AgentRoleHandler != nil {
 		idGroup.GET("/agent-role", cfg.AgentRoleHandler.GetWorkspaceRole)
@@ -2084,6 +2216,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
@@ -2203,9 +2339,46 @@ func respondWithError(c *gin.Context, err error) {
 	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 }
 
+// registerHarnessCatalogRoute mounts GET /api/v1/harnesses
+// (tsk-torrid-sapling-kicks): every registry harness with enabled/locked
+// flags + the read-failure fallback flag. Read-only and open to every
+// authenticated user (the picker's offer is not a secret); the
+// enabled-set write stays on the generic admin
+// PUT /api/v1/admin/settings/harness.enabled. Nil h leaves it unmounted.
+func registerHarnessCatalogRoute(router *gin.Engine, services interfaces.Services, h *handlers.HarnessesHandler) {
+	if h == nil {
+		return
+	}
+	harnesses := router.Group("/api/v1/harnesses")
+	harnesses.Use(services.GetAuth().AuthMiddleware())
+	harnesses.GET("", h.List)
+}
+
+// registerAdminWorkspaceRoutes mounts the admin-only /api/v1/admin/workspaces
+// surface (both behind AuthMiddleware + AdminGuard; nil handlers stay
+// unmounted):
+//   - US-44.11 session recovery: POST /:workspaceId/sessions/:sessionId/force-abort
+//   - settings audit S2 / F3: POST /apply-defaults — re-stamp the current
+//     auto-suspend/TTL/CPU/memory defaults onto existing workspaces.
+func registerAdminWorkspaceRoutes(router *gin.Engine, services interfaces.Services, cfg RouterConfig) {
+	if cfg.AdminSessionHandler != nil {
+		adminSessions := router.Group("/api/v1/admin/workspaces/:workspaceId/sessions")
+		adminSessions.Use(services.GetAuth().AuthMiddleware())
+		adminSessions.Use(middleware.AdminGuard())
+		adminSessions.POST("/:sessionId/force-abort", sessionRefMiddleware(services), cfg.AdminSessionHandler.ForceAbortSession)
+	}
+	if cfg.AdminWorkspaceDefaultsHandler != nil {
+		adminWorkspaces := router.Group("/api/v1/admin/workspaces")
+		adminWorkspaces.Use(services.GetAuth().AuthMiddleware())
+		adminWorkspaces.Use(middleware.AdminGuard())
+		adminWorkspaces.POST("/apply-defaults", cfg.AdminWorkspaceDefaultsHandler.ApplyDefaults)
+	}
+}
+
 // registerSettingsRoutes adds admin and user settings routes.
-func registerSettingsRoutes(router *gin.Engine, services interfaces.Services, h *handlers.SettingsHandler) {
+func registerSettingsRoutes(router *gin.Engine, services interfaces.Services, h *handlers.SettingsHandler, harnessesH *handlers.HarnessesHandler) {
 	authMW := services.GetAuth().AuthMiddleware()
+	registerHarnessCatalogRoute(router, services, harnessesH)
 
 	// Admin settings (authenticated + admin guard)
 	admin := router.Group("/api/v1/admin/settings")
@@ -2234,8 +2407,25 @@ func getMaxActiveSessions(ctx context.Context, instanceSettings *settings.Instan
 	return 5
 }
 
+// maxWorkspacesPerUser resolves the per-user total-workspace quota
+// (workspace.maxWorkspacesPerUser) for THIS request — no caching beyond
+// the InstanceService's own TTL, which Set invalidates, so an admin change
+// binds on the next create. Nil service (unit/dev harness), a read error
+// (settings DB unreachable), or a non-positive value all mean "no quota":
+// the quota is a policy cap and keeps its pre-S8 fail-open posture.
+func maxWorkspacesPerUser(ctx context.Context, instanceSettings *settings.InstanceService) int {
+	if instanceSettings == nil {
+		return 0
+	}
+	v, err := instanceSettings.GetInt(ctx, settings.KeyWorkspaceMaxWorkspacesPerUser.Name())
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
 // registerOrgRoutes adds all /api/v1/orgs routes.
-func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *handlers.OrgsHandler, credH *handlers.OrgCredentialsHandler, invH *handlers.InvitationsHandler, polH *handlers.PolicyHandler, promptH *handlers.PromptHandler, roleH *handlers.AgentRoleHandler, audH *handlers.AuditHandler, ssoH *handlers.SSOHandler) {
+func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *handlers.OrgsHandler, credH *handlers.OrgCredentialsHandler, invH *handlers.InvitationsHandler, polH *handlers.PolicyHandler, promptH *handlers.PromptHandler, roleH *handlers.AgentRoleHandler, audH *handlers.AuditHandler, ssoH *handlers.SSOHandler, bedrockH *handlers.BedrockStatusHandler) {
 	authMW := services.GetAuth().AuthMiddleware()
 
 	orgGroup := router.Group("/api/v1/orgs")
@@ -2294,6 +2484,18 @@ func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *hand
 		featurePolicy := orgAdminGroup.Group("", middleware.FeatureGuard(h, "policies"))
 		featurePolicy.PUT("/policies/:key", polH.Put)
 		featurePolicy.DELETE("/policies/:key", polH.Delete)
+	}
+
+	// Bedrock org-model-subset candidate list (this task, 2026-12-23):
+	// read-only, same admin guard as the rest of orgAdminGroup, open
+	// (not feature-gated) like polH.Get above — this is what the write
+	// UI needs to render checkboxes BEFORE a plan-restricted write is
+	// attempted, so the read must not itself require the "policies"
+	// feature. The write for the resulting subset still goes through
+	// the feature-gated PUT /policies/allowed_models above, which
+	// bedrockH validates Bedrock entries against.
+	if bedrockH != nil {
+		orgAdminGroup.GET("/policies/bedrock-models", bedrockH.GetBedrockCandidateModels)
 	}
 
 	if promptH != nil {
@@ -2450,6 +2652,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.PUT("/:workflowId", cfg.OrgWorkflowsHandler.OrgUpdate)
 		g.DELETE("/:workflowId", cfg.OrgWorkflowsHandler.OrgDelete)
 		g.POST("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgRunWorkflow)
+		g.GET("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgListRuns)
 	}
 
 	// User-scope trigger routes.
@@ -2563,9 +2766,12 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.GET("/:triggerId", cfg.OrgTriggersHandler.OrgGet)
 		g.PUT("/:triggerId", cfg.OrgTriggersHandler.OrgUpdate)
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
+		g.GET("/:triggerId/fires", cfg.OrgTriggersHandler.OrgListFires)
+		g.POST("/:triggerId/rotate-secret", cfg.OrgTriggersHandler.OrgRotateWebhookSecret)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())
@@ -2593,6 +2799,48 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 // recovery (#1601 — owner-only via idGroup's AuthMiddleware +
 // WorkspaceAccessMiddleware; dryRun=true renders report-before-free).
 // Both are optional wirings: absent handlers simply do not register.
+// registerWorkspaceResourceRoutes mounts GET/PATCH /workspaces/:id/resources
+// (explicit workspace limits, design NNNN_2026-12-27): the per-workspace
+// guaranteed + maximum CPU/memory. Owner or org admin (the idGroup's
+// WorkspaceAccessMiddleware + the service's verifyOwner). A resize is
+// bounded by limit >= request and the cluster caps (422 naming the field),
+// written to the CR without restarting the pod (applied on the next pod
+// rebuild), and audit-logged. Extracted for the same gocyclo reason as
+// registerWorkspaceMaintenanceRoutes.
+func registerWorkspaceResourceRoutes(idGroup *gin.RouterGroup, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService) {
+	idGroup.GET("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		res, err := wsSvc.GetWorkspaceResources(c.Request.Context(), userID, c.Param("id"))
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+	idGroup.PATCH("/resources", func(c *gin.Context) {
+		userID := authSvc.GetUserID(c)
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		var req types.UpdateWorkspaceResourcesRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "request body must be JSON: {memory, memoryLimit, cpu, cpuLimit} or {resetToDefaults: true}"})
+			return
+		}
+		res, err := wsSvc.UpdateWorkspaceResources(c.Request.Context(), userID, c.Param("id"), req)
+		if err != nil {
+			respondWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+}
+
 func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConfig) {
 	if cfg.AgentReloadHandler != nil {
 		idGroup.POST("/agent/reload", cfg.AgentReloadHandler.Reload)
@@ -2603,4 +2851,25 @@ func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConf
 	if cfg.FsAuditHandler != nil {
 		idGroup.POST("/fs-audit", cfg.FsAuditHandler.Audit)
 	}
+}
+
+// registerOrphanedSessionRoutes is session anti-entropy S5: the
+// kept-for-operator rows the reconcile pass confirmed gone at the
+// harness (history-bearing, probe-confirmed on N passes) — the sidebar's
+// "Orphaned (n)" group — and their purge (no body: every orphaned row).
+func registerOrphanedSessionRoutes(idGroup *gin.RouterGroup, services interfaces.Services, proxyHandler *handlers.ProxyHandler) {
+	idGroup.GET("/sessions/orphaned", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.OrphanedSessionsHandler(c, c.Param("id"))
+	})
+	idGroup.POST("/sessions/orphaned/purge", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.PurgeOrphanedSessionsHandler(c, c.Param("id"))
+	})
 }

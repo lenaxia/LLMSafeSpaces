@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { updateSessionsCache, removeSessionsRow, readSessionsRows, readSessionsCache } from "../lib/sessionsCache";
 import { useParams } from "react-router-dom";
 import { useUserEventStream } from "../hooks/useUserEventStream";
 import { workspacesApi } from "../api/workspaces";
@@ -536,8 +537,14 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         if (!Array.isArray(key) || key[0] !== "sessions" || typeof key[1] !== "string") continue;
         const wsId = key[1];
         if (seeded.has(wsId)) continue;
-        const data = query.state.data;
-        if (!Array.isArray(data)) continue;
+        // The cache entry is the truth-state META shape
+        // ({sessions, recovering, unknownFresh} — the query rides
+        // getSessionsWithTruthState): the rows come through the
+        // sessionsCache seam. A bare Array.isArray(data) guard skips
+        // EVERY workspace here — the mount-seed dies and the REST-truth
+        // busy badge never latches (the D6 e2e class).
+        const data = readSessionsRows(query.state.data);
+        if (!data) continue;
 
         // #1646 r3: never latch the gate from rows that predate the
         // last reconnect wipe. seedBusy is a FULL pass — any workspace's
@@ -660,8 +667,11 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         const key = query.queryKey;
         if (!Array.isArray(key) || key[0] !== "sessions" || typeof key[1] !== "string") continue;
         const wsId = key[1];
-        const data = query.state.data;
-        if (!Array.isArray(data)) continue;
+        // The cache entry is the truth-state META shape: the rows come
+        // through the sessionsCache seam (the bare-array guard skips
+        // every workspace — the unread reconcile dies silently).
+        const data = readSessionsRows(query.state.data);
+        if (!data) continue;
 
         for (const session of data as Array<{ id: string; hasUnread?: boolean }>) {
           const sid = session.id;
@@ -1414,17 +1424,17 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         // unguarded flip re-freezes the badge on remount via seedBusy's
         // add-only latch (the mirror pair must not contradict the
         // newest answer in EITHER direction).
-        const sessionsKey = ["sessions", wsId];
-        const existingCache = queryClient.getQueryData(sessionsKey);
+        const existingCache = readSessionsCache(queryClient, wsId);
         if (existingCache && busyRowIds.size > 0) {
-          queryClient.setQueryData(sessionsKey, (old: unknown) => {
-            if (!Array.isArray(old)) return old;
-            return old.map((s: Record<string, unknown>) =>
-              busyRowIds.has(String(s.id)) && (sessionLastDeltaIDRef.current.get(String(s.id)) ?? 0) <= cursor
-                ? { ...s, status: "active" }
-                : s
-            );
-          });
+          // The cache entry is the truth-state META shape: the mirror
+          // rides the sessionsCache seam (map the BODY, preserve the
+          // meta) — the bare-array guard returned the entry untouched
+          // and the busy mirror silently died.
+          updateSessionsCache(queryClient, wsId, (s) =>
+            busyRowIds.has(String(s.id)) && (sessionLastDeltaIDRef.current.get(String(s.id)) ?? 0) <= cursor
+              ? { ...s, status: "active" }
+              : s
+          );
         }
         // #1883: mirror the IDLE answers too — the symmetric half the
         // busy mirror lacked. The busy delta path stamps the row
@@ -1445,14 +1455,16 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         // delivers).
         const idleRowIds = staged.idleRowIds;
         if (existingCache && idleRowIds.size > 0) {
-          queryClient.setQueryData(sessionsKey, (old: unknown) => {
-            if (!Array.isArray(old)) return old;
-            return old.map((s: Record<string, unknown>) =>
-              idleRowIds.has(String(s.id)) && (sessionLastDeltaIDRef.current.get(String(s.id)) ?? 0) <= cursor
-                ? { ...s, status: "idle" }
-                : s
-            );
-          });
+          // The cache entry is the truth-state META shape: the mirror
+          // rides the sessionsCache seam (map the BODY, preserve the
+          // meta) — the bare-array guard returned the entry untouched
+          // and the idle mirror silently died (the frozen indicator
+          // returning after the authority healed it).
+          updateSessionsCache(queryClient, wsId, (s) =>
+            idleRowIds.has(String(s.id)) && (sessionLastDeltaIDRef.current.get(String(s.id)) ?? 0) <= cursor
+              ? { ...s, status: "idle" }
+              : s
+          );
         }
         return;
       }
@@ -1516,15 +1528,14 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
             return next;
           });
 
-          const sessionsKey = ["sessions", evt.workspace_id];
-          const existing = queryClient.getQueryData(sessionsKey);
+          const existing = readSessionsCache(queryClient, evt.workspace_id);
           if (existing) {
-            queryClient.setQueryData(sessionsKey, (old: unknown) => {
-              if (!Array.isArray(old)) return old;
-              return old.map((s: Record<string, unknown>) =>
-                s.id === evt.session_id ? { ...s, status: "active" } : s
-              );
-            });
+            // The cache entry is the truth-state META shape: the stamp
+            // rides the sessionsCache seam (map the BODY, preserve the
+            // meta) — the bare-array guard no-op'd the stamp.
+            updateSessionsCache(queryClient, evt.workspace_id, (s) =>
+              s.id === evt.session_id ? { ...s, status: "active" } : s
+            );
           }
         } else if (evt.status === "aborted" || evt.status === "deleted") {
           // #786: aborted (force-stop) and deleted were silently dropped
@@ -1579,15 +1590,13 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
             // The interrupted marker survives until a new turn starts —
             // the sidebar renders "was interrupted", not plain idle.
             setAbortedSessions((prev) => (prev.has(sid) ? prev : new Set(prev).add(sid)));
-            const sessionsKey = ["sessions", wsId];
-            const existing = queryClient.getQueryData(sessionsKey);
+            // The sessions cache rides the sessionsCache seam (the META
+            // entry): the stamp maps the BODY, preserves the meta.
+            const existing = readSessionsCache(queryClient, wsId);
             if (existing) {
-              queryClient.setQueryData(sessionsKey, (old: unknown) => {
-                if (!Array.isArray(old)) return old;
-                return old.map((s: Record<string, unknown>) =>
-                  s.id === sid ? { ...s, status: "aborted" } : s
-                );
-              });
+              updateSessionsCache(queryClient, wsId, (s) =>
+                s.id === sid ? { ...s, status: "aborted" } : s
+              );
             }
           } else {
             // The session is gone: drop every trace — unread, the
@@ -1606,14 +1615,9 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
               next.delete(sid);
               return next;
             });
-            const sessionsKey = ["sessions", wsId];
-            const existing = queryClient.getQueryData(sessionsKey);
-            if (existing) {
-              queryClient.setQueryData(sessionsKey, (old: unknown) => {
-                if (!Array.isArray(old)) return old;
-                return old.filter((s: Record<string, unknown>) => s.id !== sid);
-              });
-            }
+            // The sessions cache rides the sessionsCache seam: the
+            // session is GONE — the row is removed (the meta survives).
+            removeSessionsRow(queryClient, wsId, sid);
             queryClient.removeQueries({
               predicate: (q) => Array.isArray(q.queryKey) && q.queryKey.includes(sid),
             });
@@ -1647,15 +1651,13 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
               return next;
             });
 
-            const sessionsKey = ["sessions", evt.workspace_id];
-            const existing = queryClient.getQueryData(sessionsKey);
+            // The sessions cache rides the sessionsCache seam (the META
+            // entry): the stamp maps the BODY, preserves the meta.
+            const existing = readSessionsCache(queryClient, evt.workspace_id!);
             if (existing) {
-              queryClient.setQueryData(sessionsKey, (old: unknown) => {
-                if (!Array.isArray(old)) return old;
-                return old.map((s: Record<string, unknown>) =>
-                  s.id === evt.session_id ? { ...s, status: "idle", hasUnread: true } : s
-                );
-              });
+              updateSessionsCache(queryClient, evt.workspace_id!, (s) =>
+                s.id === evt.session_id ? { ...s, status: "idle", hasUnread: true } : s
+              );
             }
           } else {
             setPendingActions((prev) => {
@@ -1664,15 +1666,13 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
               next.delete(evt.session_id!);
               return next;
             });
-            const sessionsKey = ["sessions", evt.workspace_id];
-            const existing = queryClient.getQueryData(sessionsKey);
+            // The sessions cache rides the sessionsCache seam: the stamp
+            // maps the BODY, preserves the meta.
+            const existing = readSessionsCache(queryClient, evt.workspace_id!);
             if (existing) {
-              queryClient.setQueryData(sessionsKey, (old: unknown) => {
-                if (!Array.isArray(old)) return old;
-                return old.map((s: Record<string, unknown>) =>
-                  s.id === evt.session_id ? { ...s, status: "idle" } : s
-                );
-              });
+              updateSessionsCache(queryClient, evt.workspace_id!, (s) =>
+                s.id === evt.session_id ? { ...s, status: "idle" } : s
+              );
             }
           }
         }
@@ -1681,7 +1681,6 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
         // type — flip the cached flag in place so every open tab moves
         // the session into/out of the Archived group without a refetch.
         if (evt.status === "archived" || evt.status === "unarchived") {
-          const sessionsKey = ["sessions", evt.workspace_id];
           const archived = evt.status === "archived";
           // Per-session draft lifecycle (owner ask 2026-11-13): an
           // archived session is read-only — its composer draft can
@@ -1690,20 +1689,19 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
           if (archived && evt.session_id) {
             clearSessionDraft(evt.workspace_id!, evt.session_id);
           }
-          const existing = queryClient.getQueryData(sessionsKey);
+          // The sessions cache rides the sessionsCache seam: the
+          // archived-flag flip maps the BODY, preserves the meta.
+          const existing = readSessionsCache(queryClient, evt.workspace_id!);
           if (existing) {
-            queryClient.setQueryData(sessionsKey, (old: unknown) => {
-              if (!Array.isArray(old)) return old;
-              return old.map((s: Record<string, unknown>) => {
-                if (s.id !== evt.session_id) return s;
-                if (archived) return { ...s, archived: true };
-                // Unarchive restores the ABSENT-means-not-archived wire
-                // contract — delete the key rather than parking an
-                // explicit undefined on the cached row.
-                const next = { ...s };
-                delete next.archived;
-                return next;
-              });
+            updateSessionsCache(queryClient, evt.workspace_id!, (s) => {
+              if (s.id !== evt.session_id) return s;
+              if (archived) return { ...s, archived: true };
+              // Unarchive restores the ABSENT-means-not-archived wire
+              // contract — delete the key rather than parking an
+              // explicit undefined on the cached row.
+              const next = { ...s } as typeof s & { archived?: boolean };
+              delete next.archived;
+              return next;
             });
           }
         }
@@ -1969,8 +1967,11 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
       for (const query of queryClient.getQueryCache().getAll()) {
         const key = query.queryKey;
         if (!Array.isArray(key) || key[0] !== "sessions" || typeof key[1] !== "string") continue;
-        const data = query.state.data;
-        if (Array.isArray(data) && (data as Array<{ id: string }>).some((s) => s.id === sessionId)) {
+        // The cache entry is the truth-state META shape: the rows come
+        // through the sessionsCache seam (the bare-array guard never
+        // matched — the read-suppression record lost its workspace).
+        const data = readSessionsRows(query.state.data);
+        if (data && data.some((s) => s.id === sessionId)) {
           wsId = key[1];
           break;
         }
@@ -1994,15 +1995,13 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
     });
     // Mirror the user-stream idle row flip so the sessions cache does
     // not keep the busy frame's "active" status until the next refetch.
-    const sessionsKey = ["sessions", workspaceId];
-    const existing = queryClient.getQueryData(sessionsKey);
+    // The cache rides the sessionsCache seam: map the BODY, preserve
+    // the meta.
+    const existing = readSessionsCache(queryClient, workspaceId);
     if (existing) {
-      queryClient.setQueryData(sessionsKey, (old: unknown) => {
-        if (!Array.isArray(old)) return old;
-        return old.map((s: Record<string, unknown>) =>
-          s.id === sessionId ? { ...s, status: "idle" } : s
-        );
-      });
+      updateSessionsCache(queryClient, workspaceId, (s) =>
+        s.id === sessionId ? { ...s, status: "idle" } : s
+      );
     }
     // The turn ending resolves any hung alert for the workspace — same
     // rule as the user-stream idle path.
@@ -2068,15 +2067,13 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
     // Mirror the busy delta path's cache flip so the sidebar row reads
     // active until the next refetch (a flight commit's idle mirror may
     // have just flipped it — the live evidence puts it back).
-    const sessionsKey = ["sessions", workspaceId];
-    const existingCache = queryClient.getQueryData(sessionsKey);
+    // The cache rides the sessionsCache seam: map the BODY, preserve
+    // the meta.
+    const existingCache = readSessionsCache(queryClient, workspaceId);
     if (existingCache) {
-      queryClient.setQueryData(sessionsKey, (old: unknown) => {
-        if (!Array.isArray(old)) return old;
-        return old.map((s: Record<string, unknown>) =>
-          s.id === sessionId ? { ...s, status: "active" } : s
-        );
-      });
+      updateSessionsCache(queryClient, workspaceId, (s) =>
+        s.id === sessionId ? { ...s, status: "active" } : s
+      );
     }
   }, [queryClient]);
 

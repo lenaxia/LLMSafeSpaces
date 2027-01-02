@@ -52,7 +52,10 @@ not an oracle mismatch.
 The fixtures were captured from the pinned binary (v1.5.2, 2026-11-13)
 using the RPC-mode harness validated in the scoping spikes (see
 `/workspace/pi-eval` during the S1–S5 work; reproduce anywhere the
-pinned binary + python3 exist):
+pinned binary + python3 exist). Since the 1.10.0 refresh the harness is
+**checked in under `harness/`** (fake endpoint, fifo driver, extension,
+redaction pass — `harness/README.md`), so a refresh no longer starts
+from a blank directory.
 
 ```bash
 mkdir -p pi-refresh && cd pi-refresh
@@ -168,3 +171,42 @@ staged pod shows the new string.
 - 2026-11-13 — initial capture against v1.5.2 (the scoping-validated
   pin): events, three response envelopes, session file, surface
   manifest, command golden.
+- (the 1.8.0 bump (#2231) re-pinned `rpc_surface.json`'s piVersion and
+  the doc/code references without a re-capture — the fixtures above
+  stayed the v1.5.2 capture. The CI diff-gate was satisfied by that
+  testdata touch; this entry records it because the changelog should
+  not imply a re-capture that did not happen.)
+- 2026-12-23 — re-capture against v1.10.0 (the #2351 bump), the full
+  procedure: the pi-eval harness rebuilt from this doc and checked in
+  under `harness/`; the pinned binary reproduced through the
+  Dockerfile's own provenance (release source archive sha256-verified
+  against `PI_SOURCE_SHA256` `72f70d8e…`, bun 1.4.4,
+  `build-binaries.sh --offline-model-data` — the registry image still
+  carried 1.8.0 at refresh time; binary sha256 `19c7a758…`, for the
+  CI-stamped per-arch pin to confirm). The capture drives the full
+  lifecycle for real: text turn, bash tool-call turn with a one-shot
+  529 auto-retry, steer/follow_up queue surface + clear_queue,
+  set_session_name/set_thinking_level, the RPC bash stream, a
+  generic-event extension error, and a threshold auto-compaction with
+  a one-shot 529 summary failure (the summarization-retry family).
+  Findings (recorded in `rpc_surface.json`'s notes): NO command
+  added/removed/renamed — all 12 platform commands and all 24 captured
+  event types unchanged; shape/semantic deltas (contextUsage.tokens now
+  includes output tokens; turn_end full message + toolResult message
+  records; thinking blocks with thinkingSignature;
+  tool_execution_end's details -> structuredContent rename while
+  partialResult keeps details; extension_error via generic-event
+  handler errors; `<status> <body>` retry error messages;
+  reasoning-capable models default thinking medium — the capture pins
+  `--thinking off`; set_thinking_level emits only on change; the
+  system prompt's new `<model>` section; set_session_name persists a
+  session_info entry). The contract test's recorded-stats pins were
+  updated consciously in the same change (the contextUsage semantic
+  and the tool-result trailing newline + structuredContent shape).
+  `commands_golden.jsonl` regenerated: zero diff — the outgoing wire
+  is OURS and did not move, exactly as this file predicts for a pure
+  bump. Redaction as documented (ids mapped to the canonical synthetic
+  sequence, >2000-char strings trimmed, never reordered/subsampled);
+  the fixture-session snapshot keeps the original five-entry shape —
+  the extension entry lives only in the event stream (its parent is
+  the rename's session_info entry, persisted post-snapshot).

@@ -51,6 +51,15 @@ vi.mock("../../api/workspaces", () => ({
       { id: "ses-worker-a", title: "lane worker A", origin: "worker", messageCount: 5, status: "idle", hasUnread: false, lastMessageAt: "2026-11-02T00:00:00Z" },
       { id: "ses-worker-b", title: "lane worker B", origin: "worker", messageCount: 2, status: "idle", hasUnread: false, lastMessageAt: "2026-11-03T00:00:00Z" },
     ]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({
+      sessions: [
+      { id: "ses-user", title: "My chat", messageCount: 3, status: "idle", hasUnread: false, lastMessageAt: "2026-11-01T00:00:00Z" },
+      { id: "ses-worker-a", title: "lane worker A", origin: "worker", messageCount: 5, status: "idle", hasUnread: false, lastMessageAt: "2026-11-02T00:00:00Z" },
+      { id: "ses-worker-b", title: "lane worker B", origin: "worker", messageCount: 2, status: "idle", hasUnread: false, lastMessageAt: "2026-11-03T00:00:00Z" },
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    }),
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "ses-user", workspaceId: "ws-1" }),
     getStatus: vi.fn().mockResolvedValue(null),

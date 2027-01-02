@@ -62,7 +62,12 @@ type dedupeHarness struct {
 	blockMessages  bool
 	agentNames     []string // extra A8 registry names beyond "build"
 	agentListProbe int      // GET /agent reads served
-	srv            *httptest.Server
+	// providerCatalog, when set, is the GET /provider body — the
+	// harness image's live model catalog (the model gate's leg-(c)/(c2)
+	// probe target; the stamp pins' dispatch-level arm serves the
+	// catalog so the gate's verdict is the catalog's).
+	providerCatalog string
+	srv             *httptest.Server
 }
 
 type dedupeHarnessMessage struct {
@@ -103,6 +108,14 @@ func newDedupeHarness(t *testing.T) *dedupeHarness {
 				entries = append(entries, fmt.Sprintf(`{"name":%q}`, n))
 			}
 			fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
+		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+			// The harness image's live model catalog (the model gate's
+			// probe target) when the test arms one.
+			if h.providerCatalog == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(h.providerCatalog))
 		case r.Method == http.MethodPost && r.URL.Path == "/session":
 			h.createdSess++
 			h.nextSession++

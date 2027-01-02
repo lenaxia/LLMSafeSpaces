@@ -214,6 +214,16 @@ func adapterAt(t *testing.T, f *v2WireFake) *Adapter {
 // (generation.go — the /api/info body read).
 var probeRecord = wireRecord{http.MethodGet, "/api/info", ""}
 
+// activeRegistryRecord is the 2.x live-registry read (#2596): a busy
+// row or an open transcript tail costs one, to tell a running turn from
+// one whose process died.
+var activeRegistryRecord = wireRecord{http.MethodGet, "/api/session/active", ""}
+
+// interruptedRowRecord is the first read of the open-tail liveness
+// check (interruptedTurnV2 brackets the registry read with two row
+// reads; a row that reads idle stops there, no registry read).
+var interruptedRowRecord = wireRecord{http.MethodGet, "/api/session/ses_v2", ""}
+
 // mcpWaitRecordV1/mcpWaitRecordV2 are the #1312 MCP-startup wait's
 // single poll on the create path (the wait moved from the service's
 // raw create onto the seam — all-connected fakes settle in one GET).
@@ -333,6 +343,7 @@ func TestAdapterV2Arms_GetHistoryPage(t *testing.T) {
 	assert.Equal(t, []wireRecord{
 		probeRecord,
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+		interruptedRowRecord, // #2596: the fixture's tail has no idle record (an open turn), so the liveness check reads the row (idle: it stops there)
 	}, f.wire(), "the V2 store read pages at the route's hard limit; the newest-N slice is client-side")
 	// Chronological order, oldest of the newest page first.
 	assert.Equal(t, "msg_a", msgs[0].ID)

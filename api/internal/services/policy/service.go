@@ -163,13 +163,20 @@ func applyPolicyValue(vals *types.OrgPolicyValues, p *types.OrgPolicy) error {
 			return err
 		}
 		vals.DefaultRuntime = &s
+	case types.PolicyAllowedImageConfigs:
+		var hashes []string
+		if err := json.Unmarshal(p.Value, &hashes); err != nil {
+			return err
+		}
+		vals.AllowedImageConfigs = &hashes
 	}
 	return nil
 }
 
 // intersect returns the intersection of platform and org policies. For
 // allow-lists, intersection means the smaller (more restrictive) set. For
-// numeric limits, the minimum. A nil org means "use platform as-is".
+// numeric limits, the smaller positive cap (0 = unlimited never wins). A nil
+// org means "use platform as-is".
 func intersect(platform *types.OrgPolicyValues, org *types.OrgPolicyValues) *types.OrgPolicyValues {
 	if org == nil {
 		cp := *platform
@@ -179,8 +186,8 @@ func intersect(platform *types.OrgPolicyValues, org *types.OrgPolicyValues) *typ
 
 	result.AllowedModels = intersectLists(platform.AllowedModels, org.AllowedModels)
 	result.AllowedProviders = intersectLists(platform.AllowedProviders, org.AllowedProviders)
-	result.MaxWorkspacesPerMember = minInt(platform.MaxWorkspacesPerMember, org.MaxWorkspacesPerMember)
-	result.MaxActiveWorkspacesPerMem = minInt(platform.MaxActiveWorkspacesPerMem, org.MaxActiveWorkspacesPerMem)
+	result.MaxWorkspacesPerMember = minLimit(platform.MaxWorkspacesPerMember, org.MaxWorkspacesPerMember)
+	result.MaxActiveWorkspacesPerMem = minLimit(platform.MaxActiveWorkspacesPerMem, org.MaxActiveWorkspacesPerMem)
 
 	// Prompt-overlay fields are org-scoped (no platform counterpart in the
 	// intersection sense): pass the org value through, falling back to the
@@ -192,11 +199,14 @@ func intersect(platform *types.OrgPolicyValues, org *types.OrgPolicyValues) *typ
 	// toggle passed through like AllowUserPrompt. MaxMcpServersPerWorkspace is a
 	// numeric cap, so the more restrictive (smaller) value wins.
 	result.AllowUserMcpServers = firstNonNilBool(org.AllowUserMcpServers, platform.AllowUserMcpServers)
-	result.MaxMcpServersPerWorkspace = minInt(platform.MaxMcpServersPerWorkspace, org.MaxMcpServersPerWorkspace)
+	result.MaxMcpServersPerWorkspace = minLimit(platform.MaxMcpServersPerWorkspace, org.MaxMcpServersPerWorkspace)
 
 	// Image factory — default_runtime is an org-scoped default (not
 	// restrictive): pass the org value through, falling back to platform.
 	result.DefaultRuntime = firstNonNil(org.DefaultRuntime, platform.DefaultRuntime)
+
+	// Image factory — allowed_image_configs is an allow-list (design/0047 D3).
+	result.AllowedImageConfigs = intersectLists(platform.AllowedImageConfigs, org.AllowedImageConfigs)
 
 	return result
 }
@@ -231,11 +241,13 @@ func intersectLists(platform, org *[]string) *[]string {
 	return &out
 }
 
-func minInt(a, b *int) *int {
-	if a == nil {
+// minLimit returns the more restrictive of two stored limits. nil is unset
+// and a value ≤ 0 is "unlimited", so either loses to a positive cap.
+func minLimit(a, b *int) *int {
+	if a == nil || (*a <= 0 && b != nil) {
 		return b
 	}
-	if b == nil {
+	if b == nil || *b <= 0 {
 		return a
 	}
 	if *a < *b {

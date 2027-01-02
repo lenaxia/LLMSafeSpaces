@@ -10,6 +10,7 @@
  * events (removeById + refreshQueue) — the queued-echo strip is deleted.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { ApiClientError } from "../api/client";
 import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { render } from "@testing-library/react";
@@ -223,6 +224,7 @@ describe("ChatPage message queue (backend-backed)", () => {
     (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ phase: "Active", sessions: [{ id: "ses_1", status: "idle" }] });
     (workspacesApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ items: [], pagination: { limit: 20, offset: 0, total: 0 } });
     (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
   });
 
   it("sends immediately when not busy", async () => {
@@ -256,6 +258,62 @@ describe("ChatPage message queue (backend-backed)", () => {
     expect(screen.getByText("queued msg")).toBeInTheDocument();
     expect(screen.getByText("1 message queued")).toBeInTheDocument();
     expect(messagesApi.sendAsync).not.toHaveBeenCalled();
+  });
+
+  // Regression test for a real live incident (2026-12-23): a fresh
+  // workspace's pod passes Kubernetes readiness (phase flips to
+  // Active) well before agentd's own Bedrock/opencode provider
+  // handshake completes — readyz deliberately never blocks on it.
+  // Sending the instant isReady flips true raced the provider
+  // handshake and surfaced as a real "Missing auth credential"
+  // provider error. The fix queues instead of sending direct while
+  // agentHealth.providersConfigured is explicitly 0.
+  it("holds message in queue when agentHealth reports zero providers configured", async () => {
+    const qc = makeQueryClient();
+    const user = userEvent.setup();
+    await renderReady(qc);
+    // renderReady/renderChat seed a default Active status with no
+    // agentHealth; overwrite it AFTER mount (matching how a live
+    // status poll would update it) so the component re-renders
+    // against the new value rather than having it clobbered by
+    // renderChat's own default setQueryData call.
+    act(() => {
+      qc.setQueryData(["workspace-status", "ws-1"], {
+        phase: "Active",
+        sessions: [{ id: "ses_1", status: "idle" }],
+        agentHealth: { status: "Unknown", providersConfigured: 0 },
+      });
+    });
+    await user.type(document.querySelector("textarea")!, "too early");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(messagesApi.queueMessage).toHaveBeenCalledWith("ws-1", "ses_1", "too early", [] as string[], expect.any(String));
+    });
+    expect(messagesApi.sendAsync).not.toHaveBeenCalled();
+  });
+
+  // The same field, present but non-zero, must send directly, not
+  // queue — the steady-state case once providers connect.
+  it("sends directly once agentHealth reports at least one provider configured", async () => {
+    const qc = makeQueryClient();
+    const user = userEvent.setup();
+    await renderReady(qc);
+    act(() => {
+      qc.setQueryData(["workspace-status", "ws-1"], {
+        phase: "Active",
+        sessions: [{ id: "ses_1", status: "idle" }],
+        agentHealth: { status: "Healthy", providersConfigured: 1 },
+      });
+    });
+    await user.type(document.querySelector("textarea")!, "ready now");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(messagesApi.sendAsync).toHaveBeenCalledWith("ws-1", "ses_1", {
+        parts: [{ type: "text", text: "ready now" }],
+        clientMessageID: expect.any(String),
+      });
+    });
+    expect(messagesApi.queueMessage).not.toHaveBeenCalled();
   });
 
   it("holds message in queue when queue is non-empty, even after the session goes idle", async () => {
@@ -379,10 +437,31 @@ describe("ChatPage message queue (backend-backed)", () => {
     await waitFor(() => expect(screen.getByText("2 messages queued")).toBeInTheDocument());
 
     await user.click(screen.getByLabelText("Stop generating"));
-    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1");
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1", undefined); // no busy fold → the unconditional stop (design 0081 §3A)
   });
 
-  it("abort deletes queued messages from Redis via clearAll", async () => {
+  // tsk-basic-abbey-rambles: Stop keeps the queue (queued messages run
+  // after the stop unless dismissed); discarding is a separate choice.
+  it("Stop keeps queued messages and says so", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+    setBusy(true);
+    await user.type(document.querySelector("textarea")!, "queued msg");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(screen.getByText("1 message queued")).toBeInTheDocument());
+    expect(screen.getByTestId("queue-stop-choice").textContent).toMatch(/Stop keeps queued messages/);
+
+    await user.click(screen.getByLabelText("Stop generating"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "stopped"));
+    expect(screen.getByTestId("stop-outcome").textContent).toMatch(/queued message is kept/);
+    expect(messagesApi.deleteQueueMessage).not.toHaveBeenCalled();
+    expect(screen.getByText("1 message queued")).toBeInTheDocument();
+  });
+
+  it("a failed stop leaves the queue intact", async () => {
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiClientError(502, { error: "failed to abort session" } as never),
+    );
     const user = userEvent.setup();
     await renderReady();
     setBusy(true);
@@ -391,10 +470,52 @@ describe("ChatPage message queue (backend-backed)", () => {
     await waitFor(() => expect(screen.getByText("1 message queued")).toBeInTheDocument());
 
     await user.click(screen.getByLabelText("Stop generating"));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "retryable"));
+    expect(screen.getByRole("button", { name: "Retry stop" })).toBeInTheDocument();
+    expect(messagesApi.deleteQueueMessage).not.toHaveBeenCalled();
+    expect(screen.getByText("1 message queued")).toBeInTheDocument();
+  });
 
+  it("a failed 'Stop and discard' keeps the queue too", async () => {
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiClientError(502, { error: "failed to abort session" } as never),
+    );
+    const user = userEvent.setup();
+    await renderReady();
+    setBusy(true);
+    await user.type(document.querySelector("textarea")!, "queued msg");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(screen.getByText("1 message queued")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Stop and discard queued messages" }));
+    await waitFor(() => expect(screen.getByTestId("stop-outcome")).toHaveAttribute("data-outcome", "retryable"));
+    expect(messagesApi.deleteQueueMessage).not.toHaveBeenCalled();
+    expect(screen.getByText("1 message queued")).toBeInTheDocument();
+
+    // Retrying keeps the user's discard choice: once the stop lands, the
+    // queue is cleared.
+    (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    await user.click(screen.getByRole("button", { name: "Retry stop" }));
     await waitFor(() => {
       expect(messagesApi.deleteQueueMessage).toHaveBeenCalledWith("ws-1", "ses_1", "msg_q_test");
     });
+  });
+
+  it("the explicit 'Stop and discard queued messages' clears the queue", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+    setBusy(true);
+    await user.type(document.querySelector("textarea")!, "queued msg");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(screen.getByText("1 message queued")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Stop and discard queued messages" }));
+
+    expect(workspacesApi.abortSession).toHaveBeenCalledWith("ws-1", "ses_1", undefined);
+    await waitFor(() => {
+      expect(messagesApi.deleteQueueMessage).toHaveBeenCalledWith("ws-1", "ses_1", "msg_q_test");
+    });
+    await waitFor(() => expect(screen.getByTestId("stop-outcome").textContent).toMatch(/Queued messages were discarded/));
   });
 
   it("dismiss removes the error pill and deletes server-side", async () => {

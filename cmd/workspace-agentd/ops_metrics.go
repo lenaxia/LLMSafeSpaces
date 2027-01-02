@@ -86,6 +86,15 @@ type opsMetrics struct {
 	// admission WITHOUT reaching the child (the retry-landing class —
 	// each tick is one would-have-been duplicate delivery prevented).
 	messageDedupeNoops *prometheus.CounterVec
+	// emissionUnresolved (#2469) counts contract-stream emission frames
+	// whose session id the phrase replica could not resolve — the frame
+	// left harness-keyed and the phrase-keyed chat view can never join
+	// it (the no-streaming / no-live-appearance / reload-required shape).
+	// The never-works shape's smoke detector: a workspace whose whole
+	// live plane died to unresolved ids must be visible from the pod
+	// alone (the #2367 lesson — the owning pod logs NOTHING — one layer
+	// up: the owning EMISSION seam must count what it could not join).
+	emissionUnresolved *prometheus.CounterVec
 }
 
 // pkgOpsMetrics is the package-level singleton. Tests create their own
@@ -192,6 +201,10 @@ func newOpsMetrics() *opsMetrics {
 			Name: "agentd_message_dedupe_noops_total",
 			Help: "Session-message dedup no-ops (#2257, design 0076 §7.1): a re-admitted client dedup key answered 200 without enqueueing — a retried send landing after a successful turn, no-oping instead of creating a sibling",
 		}, []string{"workspace_id"}),
+		emissionUnresolved: promauto.NewCounterVec(prometheus.CounterOpts{
+			Name: "agentd_emission_unresolved_phrase_total",
+			Help: "Contract-stream emission frames whose session id the phrase replica could not resolve (#2469) — the frame left harness-keyed and the phrase-keyed chat view can never join it; the warm worker's register arm repairs the mapping",
+		}, []string{"workspace_id"}),
 	}
 }
 
@@ -201,6 +214,15 @@ func (m *opsMetrics) RecordTurnResume(workspaceID string) {
 		workspaceID = "unknown"
 	}
 	m.turnResumes.WithLabelValues(workspaceID).Add(1)
+}
+
+// RecordEmissionUnresolved counts one contract-stream emission frame
+// whose session id the phrase replica could not resolve (#2469).
+func (m *opsMetrics) RecordEmissionUnresolved(workspaceID string) {
+	if workspaceID == "" {
+		workspaceID = "unknown"
+	}
+	m.emissionUnresolved.WithLabelValues(workspaceID).Inc()
 }
 
 // RecordMessageAdmissionFailure counts one classified message-admission

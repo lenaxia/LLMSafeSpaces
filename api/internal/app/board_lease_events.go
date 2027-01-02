@@ -151,6 +151,16 @@ func (b *boardLeaseEventbus) LeaseEventSink(ctx context.Context, ev board.LeaseE
 	case board.LeaseEventReclaimed:
 		topic = eventbus.LeaseReclaimedTopic(ev.TaskID)
 		payload = eventbus.LeaseReclaimPayload(ev.TaskID, ev.TaskShortID, ev.Assignee, ev.Reason, ev.FailureCount)
+	case board.LeaseEventDeferred:
+		// #2420 class 2: the decision was HELD — the renewal plane
+		// could not carry it (the write's bounded retry budget
+		// exhausted, or the observation consult faulted typed-
+		// degraded). A failure projection, never a verdict: the row
+		// is untouched and re-decided next sweep with evidence
+		// re-consulted. The pre-fix shape dropped the same fault
+		// behind a bare log line (the silent drop).
+		topic = eventbus.LeaseDeferredTopic(ev.TaskID)
+		payload = eventbus.LeaseDeferredPayload(ev.TaskID, ev.TaskShortID, ev.Assignee, ev.Reason, ev.Source)
 	default:
 		return // the vocabulary is a convention — unknown kinds are not published
 	}

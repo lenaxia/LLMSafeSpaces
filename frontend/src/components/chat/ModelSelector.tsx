@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { workspacesApi } from "../../api/workspaces";
 import type { ModelInfo } from "../../api/workspaces";
 import { useUserSetting } from "../../hooks/useUserSettings";
+import { useWorkspaceReadiness } from "../../hooks/useWorkspaceReadiness";
+import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { ChevronDown } from "lucide-react";
 import { useMenuPosition } from "../ui/menuPosition";
 
@@ -18,6 +20,15 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
   const [optimisticModel, setOptimisticModel] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const preferredModel = useUserSetting<string>("preferredModel", "");
+
+  // #2446 — the readiness source: the API's own phase vocabulary rendered
+  // where the selection happens, pre-emptively. The store-and-apply arm
+  // rides the optimistic model: a set that fails while the workspace is
+  // not ready is KEPT (never silently reverted) and re-applied once when
+  // the workspace becomes ready — the user's intent survives the
+  // boot/refresh window.
+  const { phase, ready } = useWorkspaceReadiness(workspaceId);
+  const pendingModelRef = useRef<string | null>(null);
 
   // Viewport-aware positioning: the selector sits in the composer options
   // drawer at the bottom of the screen, so the dropdown (and the transient
@@ -45,16 +56,40 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
     mutationFn: (model: string) => workspacesApi.setModel(workspaceId, model),
     onSuccess: (data) => {
       setOptimisticModel(null);
+      pendingModelRef.current = null;
       queryClient.invalidateQueries({ queryKey: ["models", workspaceId] });
       if (data && !data.applied) {
         setToast("Model saved — takes effect on your next message.");
       }
     },
-    onError: () => {
+    onError: (_err, model) => {
+      // #2446: while the workspace is not ready the selection is STORED,
+      // not lost — the optimistic model stays visible, the phase is
+      // rendered beside it, and the apply re-fires when the workspace
+      // becomes ready. A failure on a READY workspace keeps the honest
+      // revert (the user must see a real failure as a failure).
+      if (!ready) {
+        pendingModelRef.current = model;
+        setToast(`Workspace is ${phase ?? "not ready"} — your model choice stays selected and applies when the workspace is ready.`);
+        return;
+      }
       setOptimisticModel(null);
+      pendingModelRef.current = null;
       setToast("Failed to set model. Please try again.");
     },
   });
+
+  // #2446 apply-on-ready: when the workspace flips to ready with a
+  // stored selection, apply it once (a bounded re-drive of the user's
+  // stored intent — not a retry loop; a second failure falls back to
+  // the honest revert).
+  useEffect(() => {
+    const pending = pendingModelRef.current;
+    if (!ready || !pending) return;
+    pendingModelRef.current = null;
+    setModelMutation.mutate(pending);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   const handleSelectModel = (modelId: string) => {
     setOptimisticModel(modelId);
@@ -84,6 +119,18 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
     return () => clearTimeout(id);
   }, [toast]);
 
+  // #2446: the stored selection applies when the workspace becomes
+  // ready — ONE bounded re-apply; a failure on a now-ready workspace
+  // takes the honest revert in the mutation's error arm.
+  useEffect(() => {
+    if (!ready) return;
+    const pending = pendingModelRef.current;
+    if (!pending) return;
+    pendingModelRef.current = null;
+    setOptimisticModel(pending);
+    setModelMutation.mutate(pending);
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Show spinner only on the very first load (no prior data in cache).
   if (isLoading && models.length === 0) {
     return (
@@ -107,7 +154,7 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
   }
 
   return (
-    <div className="relative">
+    <div className="relative flex items-center gap-1.5">
       <button
         ref={triggerRef}
         type="button"
@@ -118,6 +165,10 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
         <span className="max-w-[160px] truncate">{currentDisplay}</span>
         <ChevronDown className="h-3 w-3 shrink-0" />
       </button>
+      {/* #2446: the readiness indicator lives where the selection
+          happens — visible during the boot/refresh window, before any
+          attempt, in the API's own phase vocabulary. */}
+      <WorkspaceReadinessIndicator phase={phase} />
 
       {open &&
         createPortal(

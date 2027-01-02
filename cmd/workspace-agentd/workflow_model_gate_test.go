@@ -36,7 +36,7 @@ import (
 // with an explicit model gate (the Forward variant — the production
 // wiring carries the gate; the bare workflowExecuteHandler is the
 // inert/legacy shape).
-func dispatchSpecThroughGate(t *testing.T, gate func(ctx context.Context) (string, string), nodeID, spec string) *httptest.ResponseRecorder {
+func dispatchSpecThroughGate(t *testing.T, gate func(ctx context.Context, stampedModel string) (string, string), nodeID, spec string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := fmt.Sprintf(`{"nodeId":%q,"nodeType":"agent","spec":%s,"input":{},"workflowId":"wf-gate","runId":"run-gate"}`,
 		nodeID, spec)
@@ -55,7 +55,7 @@ func TestAgentNode_ModelPreflight_RefusesUnroutedModelLeg(t *testing.T) {
 	pointAgentAddrAt(t, h.srv.URL)
 
 	refused := 0
-	gate := func(ctx context.Context) (string, string) {
+	gate := func(ctx context.Context, stampedModel string) (string, string) {
 		refused++
 		return agentd.ErrorCodeModelUnresolved,
 			`model source "opencode-relay/big-pickle" does not resolve against the rendered provider set`
@@ -82,7 +82,7 @@ func TestAgentNode_ModelPreflight_RoutedLegDispatches(t *testing.T) {
 	h := newDedupeHarness(t)
 	pointAgentAddrAt(t, h.srv.URL)
 
-	gate := func(ctx context.Context) (string, string) { return "", "" }
+	gate := func(ctx context.Context, stampedModel string) (string, string) { return "", "" }
 	w := dispatchSpecThroughGate(t, gate, "board-worker",
 		`{"agent":"build","prompt":"work the charter","session":"new"}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -131,7 +131,7 @@ func TestModelPreflightGate_Inputs(t *testing.T) {
 		w := opencode.NewConfigWriter(path)
 		deps := serverDeps{agentConfigWriter: w}
 
-		code, detail := modelPreflightGate(deps)(context.Background())
+		code, detail := modelPreflightGate(deps)(context.Background(), "")
 		require.Equal(t, agentd.ErrorCodeModelUnresolved, code)
 		require.Contains(t, detail, "acme/rotated-away")
 	})
@@ -145,7 +145,7 @@ func TestModelPreflightGate_Inputs(t *testing.T) {
 			filepath.Join(dir, filepath.Base(agentd.ModelResolutionWarningPath)),
 			[]byte(`{"defaultModel":"opencode-relay/big-pickle"}`), 0o640))
 
-		code, detail := modelPreflightGate(serverDeps{})(context.Background())
+		code, detail := modelPreflightGate(serverDeps{})(context.Background(), "")
 		require.Equal(t, agentd.ErrorCodeModelUnresolved, code)
 		require.Contains(t, detail, "opencode-relay/big-pickle")
 	})
@@ -155,13 +155,13 @@ func TestModelPreflightGate_Inputs(t *testing.T) {
 		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", filepath.Join(dir, "agent-config.json"))
 		t.Setenv(agentd.EnvAgentdHarness, "opencode")
 
-		code, _ := modelPreflightGate(serverDeps{})(context.Background())
+		code, _ := modelPreflightGate(serverDeps{})(context.Background(), "")
 		require.Empty(t, code)
 	})
 
 	t.Run("unknown harness consults no marker (fail-closed parity)", func(t *testing.T) {
 		t.Setenv(agentd.EnvAgentdHarness, "definitely-not-a-harness")
-		code, _ := modelPreflightGate(serverDeps{})(context.Background())
+		code, _ := modelPreflightGate(serverDeps{})(context.Background(), "")
 		require.Empty(t, code)
 	})
 }
@@ -177,7 +177,7 @@ func TestModelPreflightGate_PiAgentDirMarker(t *testing.T) {
 		filepath.Join(dir, filepath.Base(agentd.ModelResolutionWarningPath)),
 		[]byte(`{"defaultModel":"acme/rotated-away"}`), 0o640))
 
-	code, detail := modelPreflightGate(serverDeps{})(context.Background())
+	code, detail := modelPreflightGate(serverDeps{})(context.Background(), "")
 	require.Equal(t, agentd.ErrorCodeModelUnresolved, code)
 	require.Contains(t, detail, "acme/rotated-away")
 }
@@ -211,7 +211,7 @@ func TestModelPreflightGate_PostBootStampSequence(t *testing.T) {
 
 	// The boot chain's own gate (mid-materialize) refuses on the marker.
 	{
-		code, detail := modelPreflightGate(serverDeps{})(context.Background())
+		code, detail := modelPreflightGate(serverDeps{})(context.Background(), "")
 		require.Equal(t, agentd.ErrorCodeModelUnresolved, code)
 		require.Contains(t, detail, "ghost-provider/ghost-model")
 	}
@@ -226,7 +226,7 @@ func TestModelPreflightGate_PostBootStampSequence(t *testing.T) {
 	require.NoError(t, readErr, "the boot stamp must not erase the failed-claim marker")
 	require.Contains(t, string(data), "ghost-provider/ghost-model")
 	gate := modelPreflightGate(serverDeps{agentConfigWriter: w2})
-	code, detail := gate(context.Background())
+	code, detail := gate(context.Background(), "")
 	require.Equal(t, agentd.ErrorCodeModelUnresolved, code)
 	require.Contains(t, detail, "ghost-provider/ghost-model")
 
@@ -302,7 +302,7 @@ func routedWriter(t *testing.T) *opencode.ConfigWriter {
 
 // gateEnv pins the harness-keyed inputs (opencode + a marker-free warn
 // path) and returns the wired gate for the given writer + password.
-func gateEnv(t *testing.T, writer agent.AgentConfigWriter, password string) func(context.Context) (string, string) {
+func gateEnv(t *testing.T, writer agent.AgentConfigWriter, password string) func(context.Context, string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", filepath.Join(dir, "agent-config.json"))
@@ -325,7 +325,7 @@ func TestModelPreflightGate_ImageCatalogDroppedModel(t *testing.T) {
 		pointAgentAddrAt(t, st.srv.URL)
 		gate := gateEnv(t, routedWriter(t), "pw-image-drop")
 
-		code, detail := gate(context.Background())
+		code, detail := gate(context.Background(), "")
 		require.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, code)
 		require.Contains(t, detail, "acme/acme-large")
 		require.Contains(t, detail, "resolves against the rendered provider config")
@@ -339,7 +339,7 @@ func TestModelPreflightGate_ImageCatalogDroppedModel(t *testing.T) {
 		pointAgentAddrAt(t, st.srv.URL)
 		gate := gateEnv(t, routedWriter(t), "pw-image-bump")
 
-		code, detail := gate(context.Background())
+		code, detail := gate(context.Background(), "")
 		require.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, code)
 		require.Contains(t, detail, `provider "acme" is not in the image catalog either`,
 			"an image bump that drops the provider is named as such")
@@ -356,7 +356,7 @@ func TestModelPreflightGate_ImageCatalogAgrees(t *testing.T) {
 	writer := routedWriter(t)
 	gate := gateEnv(t, writer, "pw-agrees")
 
-	code, detail := gate(context.Background())
+	code, detail := gate(context.Background(), "")
 	require.Empty(t, code, "the render and the image agree — the spawn may proceed: %s", detail)
 
 	h := newDedupeHarness(t)
@@ -390,7 +390,7 @@ func TestModelPreflightGate_ImageDisagreementSurfacedOnStaleRender(t *testing.T)
 	t.Setenv(agentd.EnvAgentdHarness, "opencode")
 	invalidateModelCatalogCache()
 
-	code, detail := modelPreflightGate(serverDeps{agentConfigWriter: opencode.NewConfigWriter(path), password: "pw-stale"})(context.Background())
+	code, detail := modelPreflightGate(serverDeps{agentConfigWriter: opencode.NewConfigWriter(path), password: "pw-stale"})(context.Background(), "")
 	require.Equal(t, agentd.ErrorCodeModelUnresolved, code,
 		"the config refusal stands — the pod's config does not route the model")
 	require.Contains(t, detail, "DISAGREEMENT: the harness image's catalog DOES serve this id")
@@ -408,7 +408,7 @@ func TestModelPreflightGate_CatalogProbeFailureFailsLoud(t *testing.T) {
 	pointAgentAddrAt(t, st.srv.URL)
 	gate := gateEnv(t, routedWriter(t), "pw-probe-fail")
 
-	code, detail := gate(context.Background())
+	code, detail := gate(context.Background(), "")
 	require.Equal(t, "model_catalog_failed", code)
 	require.Contains(t, detail, "could not be probed")
 }
@@ -423,12 +423,116 @@ func TestModelPreflightGate_CatalogProbeCachedAndInvalidated(t *testing.T) {
 	pointAgentAddrAt(t, st.srv.URL)
 	gate := gateEnv(t, routedWriter(t), "pw-cache")
 
-	_, _ = gate(context.Background())
+	_, _ = gate(context.Background(), "")
 	require.Equal(t, 1, st.probeCount)
-	_, _ = gate(context.Background())
+	_, _ = gate(context.Background(), "")
 	require.Equal(t, 1, st.probeCount, "the TTL cache serves the second dispatch")
 
 	invalidateModelCatalogCache()
-	_, _ = gate(context.Background())
+	_, _ = gate(context.Background(), "")
 	require.Equal(t, 2, st.probeCount, "the resync/relay invalidation re-probes immediately")
+}
+
+// TestPin_MS_ImageCatalogLeg_StampExtension — design 0080 §3.5's
+// second class-5 pin (the #2420 lane): leg (c) validating only the
+// CONFIG-carried ref is the gap — the pin extends the image-catalog
+// validation to the STAMPED ref (the dispatch's own spec["model"], the
+// board's tier-applied stamp, design 0077 §5.1 step 2), so a
+// project-tier override the image cannot serve FAILS THE SPAWN LOUDLY
+// before a session is created (the #2348 neighborhood's permanent
+// guard). Born-red pre-extension: the stamped ref was never consulted
+// (the gate's inputs were the writer's report and the marker only), so
+// every stamped-ref arm here had nothing to pass on.
+func TestPin_MS_ImageCatalogLeg_StampExtension(t *testing.T) {
+	const stamped = "thekaocloud/glm-5.3" // the non-flash stamp the live leg validates
+
+	t.Run("the stamped ref served → the spawn proceeds", func(t *testing.T) {
+		st := newCatalogStub(t, `{"connected":["thekaocloud"],"all":[{"id":"thekaocloud","models":{"glm-5.3":{"id":"glm-5.3","name":"GLM 5.3"},"glm-5.3-flash":{"id":"glm-5.3-flash","name":"GLM 5.3 Flash"}}}]}`)
+		pointAgentAddrAt(t, st.srv.URL)
+		gate := gateEnv(t, nil, "pw-stamp-served")
+
+		code, detail := gate(context.Background(), stamped)
+		require.Empty(t, code, "the image serves the stamped ref — the spawn may proceed: %s", detail)
+	})
+
+	t.Run("the stamped ref dropped from the image → the refusal names the STAMP", func(t *testing.T) {
+		// The config-carried ref is NOT in play (nil writer) — the gap
+		// this pin closes: validating only the config leg would PASS
+		// this dispatch, and the apply would 200 into a harness that
+		// cannot serve the story's tier-applied model.
+		st := newCatalogStub(t, `{"connected":["thekaocloud"],"all":[{"id":"thekaocloud","models":{"glm-5.3-flash":{"id":"glm-5.3-flash","name":"GLM 5.3 Flash"}}}]}`)
+		pointAgentAddrAt(t, st.srv.URL)
+		gate := gateEnv(t, nil, "pw-stamp-dropped")
+
+		code, detail := gate(context.Background(), stamped)
+		require.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, code,
+			"a project-tier override the image cannot serve fails the spawn loudly: %s", detail)
+		require.Contains(t, detail, stamped, "the refusal names the stamped ref")
+		require.Contains(t, detail, "tier-applied stamp", "the refusal names the stamp as the spawn's contract")
+		require.Contains(t, detail, `provider "thekaocloud" is served but does not list the model`,
+			"the disagreement names which side serves what")
+	})
+
+	t.Run("the stamped ref's provider dropped — the image-bump signature", func(t *testing.T) {
+		st := newCatalogStub(t, `{"connected":["zen"],"all":[{"id":"zen","models":{"zen-free":{"id":"zen-free","name":"Zen Free"}}}]}`)
+		pointAgentAddrAt(t, st.srv.URL)
+		gate := gateEnv(t, nil, "pw-stamp-bump")
+
+		code, detail := gate(context.Background(), stamped)
+		require.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, code)
+		require.Contains(t, detail, `provider "thekaocloud" is not in the image catalog either`)
+	})
+
+	t.Run("the catalog probe fails on a stamped dispatch → fail-loud", func(t *testing.T) {
+		st := newCatalogStub(t, `{}`)
+		st.fail = true
+		pointAgentAddrAt(t, st.srv.URL)
+		gate := gateEnv(t, nil, "pw-stamp-probe-fail")
+
+		code, detail := gate(context.Background(), stamped)
+		require.Equal(t, "model_catalog_failed", code,
+			"an unvalidatable dispatch is not a validatable-in-practice one")
+		require.Contains(t, detail, stamped, "the failure names the dispatched model it could not validate")
+	})
+
+	t.Run("DISPATCH-level: the doomed spawn is refused before ANY session exists", func(t *testing.T) {
+		// The full handler with the PRODUCTION gate shape: the stamped
+		// ref the image cannot serve → the 200 envelope's typed refusal
+		// BEFORE the session create (no born-doomed session, no charter,
+		// the board spawner's branch point — the wait_reason surface).
+		// The dedupe harness IS the harness image here: it serves the
+		// live catalog (/provider — providerCatalog) AND the session
+		// surface, one agent addr, exactly the production topology.
+		h := newDedupeHarness(t)
+		h.providerCatalog = `{"connected":["thekaocloud"],"all":[{"id":"thekaocloud","models":{"glm-5.3-flash":{"id":"glm-5.3-flash","name":"GLM 5.3 Flash"}}}]}`
+		pointAgentAddrAt(t, h.srv.URL)
+		gate := gateEnv(t, nil, "pw-stamp-dispatch")
+
+		w := dispatchSpecThroughGate(t, gate, "board-worker",
+			`{"prompt":"work the charter","model":"thekaocloud/glm-5.3","session":"new"}`)
+		require.Equal(t, http.StatusOK, w.Code)
+		out := decodeA8Envelope(t, w)
+		require.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, out.ErrorCode, "%s", out.Detail)
+		require.Contains(t, out.Detail, "thekaocloud/glm-5.3")
+		require.Empty(t, out.SessionID, "the gate fires before the session create — no born-doomed session")
+		require.Equal(t, 0, h.created(), "no session may be created for a refused stamped ref")
+		require.Empty(t, h.messages, "no charter message may be dispatched for a refused stamped ref")
+	})
+
+	t.Run("pi leg: the fixture catalog's verdict on the stamped ref", func(t *testing.T) {
+		// The pi arm's image catalog is get_available_models — the fake
+		// answers a catalog that serves the stamped ref (the pass arm;
+		// the refusal arms are dialect-identical and pinned above). The
+		// gate rides the fixture's bridge password (piSeamFixture wires
+		// the bridge behind Basic auth on "seam-pin-pw" — an empty
+		// deps password answers unauthorized, never a verdict).
+		_, _ = piSeamFixture(t, `PI_FAKE_MODELS_JSON={"models":[{"provider":"thekaocloud","id":"glm-5.3","contextWindow":1000}]}`)
+		dir := t.TempDir()
+		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", filepath.Join(dir, "agent-config.json"))
+		invalidateModelCatalogCache()
+		gate := modelPreflightGate(serverDeps{password: "seam-pin-pw"})
+
+		code, detail := gate(context.Background(), stamped)
+		require.Empty(t, code, "the pi image serves the stamped ref — the spawn may proceed: %s", detail)
+	})
 }

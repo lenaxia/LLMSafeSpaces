@@ -1,19 +1,30 @@
 import { useState, useCallback } from "react";
 import { inputApi } from "../../api/input";
 import type { InputRequest } from "../../api/types";
+import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { AgentPrompt } from "./AgentPrompt";
 
 interface QuestionPromptProps {
   workspaceId: string;
   request: InputRequest & { whileAway?: boolean };
   onResolved: () => void;
+  /**
+   * #2446 — the workspace phase in the API's own vocabulary, supplied by
+   * the parent (ChatPage's status query). While the workspace is not
+   * ready the reply is NOT allowed (the owner's gating arm): the submit
+   * is gated with the reason visible and the selections stay stored —
+   * the answer applies when the workspace is ready. Undefined keeps the
+   * legacy ungated behavior for any caller that does not track phase.
+   */
+  workspacePhase?: string;
 }
 
-export function QuestionPrompt({ workspaceId, request, onResolved }: QuestionPromptProps) {
+export function QuestionPrompt({ workspaceId, request, onResolved, workspacePhase }: QuestionPromptProps) {
   const [answers, setAnswers] = useState<string[][]>([[]]);
   const [customInputs, setCustomInputs] = useState<string[]>([""]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gated = !!workspacePhase && workspacePhase !== "Active";
 
   const toggleOption = useCallback((qIdx: number, label: string, multiple: boolean) => {
     setAnswers((prev) => {
@@ -35,6 +46,7 @@ export function QuestionPrompt({ workspaceId, request, onResolved }: QuestionPro
   const allAnswered = answers.every((a, i) => a.length > 0 || (customInputs[i] ?? "").trim().length > 0);
 
   const handleSubmit = async () => {
+    if (gated) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -116,11 +128,23 @@ export function QuestionPrompt({ workspaceId, request, onResolved }: QuestionPro
 
       {error && <div className="text-red-600 text-sm mb-2">{error}</div>}
 
+      {/* #2446: the readiness gate's reason visible — the phase renders
+          pre-emptively (before any attempt), the selections stay stored,
+          and the submit unlocks when the workspace is ready. */}
+      {gated && (
+        <div className="mb-2">
+          <WorkspaceReadinessIndicator phase={workspacePhase} />
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Your answers stay selected — submit unlocks when the workspace is ready.
+          </p>
+        </div>
+      )}
+
       <div className="flex justify-end gap-2">
         <button onClick={handleDismiss} disabled={submitting} className="px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800">
           Dismiss
         </button>
-        <button onClick={handleSubmit} disabled={!allAnswered || submitting} className="px-3 py-1.5 text-sm rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
+        <button onClick={handleSubmit} disabled={!allAnswered || submitting || gated} className="px-3 py-1.5 text-sm rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
           {submitting ? "Submitting..." : "Submit answers"}
         </button>
       </div>

@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { settingsApi } from "../api/settings";
-import { _updateSettingsCache } from "../hooks/useUserSettings";
+import { setUserSetting, useUserSetting } from "../hooks/useUserSettings";
 
 type Theme = "light" | "dark" | "system";
 
@@ -13,51 +12,43 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
+const THEME_KEY = "lsp-theme";
+const FONT_SIZE_MIN = 10;
+const FONT_SIZE_MAX = 24;
+
 function getSystemTheme(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function isTheme(v: unknown): v is Theme {
+  return v === "light" || v === "dark" || v === "system";
+}
+
+/** Applies the appearance preferences held in the shared user-settings store
+ * (theme, fontSize, compactMode) to the document. The store is filled from
+ * localStorage at boot and from the server by UserSettingsSync once the user
+ * is authenticated, so a stored preference applies at app load on any
+ * device — not only after /settings is visited. */
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(
-    () => (localStorage.getItem("lsp-theme") as Theme) || "system",
-  );
+  const storedTheme = useUserSetting<unknown>("theme", undefined);
+  const fontSize = useUserSetting<unknown>("fontSize", undefined);
+  const compactMode = useUserSetting<unknown>("compactMode", undefined);
+
+  const [localTheme] = useState<Theme>(() => {
+    const v = localStorage.getItem(THEME_KEY);
+    return isTheme(v) ? v : "system";
+  });
+  const theme: Theme = isTheme(storedTheme) ? storedTheme : localTheme;
   const [resolved, setResolved] = useState<"light" | "dark">(
     theme === "system" ? getSystemTheme() : theme,
   );
 
-  // Sync from API on mount — only if authenticated (cookie present)
-  useEffect(() => {
-    const hasSession = document.cookie.includes("lsp_session");
-    if (!hasSession) return;
-    settingsApi.getUserSettings()
-      .then((res) => {
-        // Push all settings into the shared reactive store so other
-        // consumers (Composer, MessagePart) have fresh values immediately.
-        _updateSettingsCache(res.settings);
-
-        const apiTheme = res.settings.theme as Theme | undefined;
-        if (apiTheme && apiTheme !== theme) {
-          localStorage.setItem("lsp-theme", apiTheme);
-          setThemeState(apiTheme);
-        }
-        const size = res.settings.fontSize as number | undefined;
-        if (size && size >= 10 && size <= 24) {
-          document.documentElement.style.fontSize = `${size}px`;
-        }
-        const compact = res.settings.compactMode as boolean | undefined;
-        document.documentElement.setAttribute("data-compact", String(!!compact));
-      })
-      .catch(() => {}); // Use localStorage value on failure
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   const setTheme = useCallback((t: Theme) => {
-    localStorage.setItem("lsp-theme", t);
-    setThemeState(t);
-    // Persist to API (fire-and-forget)
-    settingsApi.setUserSetting("theme", t).catch(() => {});
+    setUserSetting("theme", t).catch(() => {});
   }, []);
 
   useEffect(() => {
+    localStorage.setItem(THEME_KEY, theme);
     const r = theme === "system" ? getSystemTheme() : theme;
     setResolved(r);
     document.documentElement.classList.toggle("dark", r === "dark");
@@ -74,6 +65,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof fontSize === "number" && fontSize >= FONT_SIZE_MIN && fontSize <= FONT_SIZE_MAX) {
+      document.documentElement.style.fontSize = `${fontSize}px`;
+    }
+  }, [fontSize]);
+
+  useEffect(() => {
+    if (compactMode === undefined) return;
+    document.documentElement.setAttribute("data-compact", String(!!compactMode));
+  }, [compactMode]);
 
   return (
     <ThemeContext.Provider value={{ theme, resolved, setTheme }}>

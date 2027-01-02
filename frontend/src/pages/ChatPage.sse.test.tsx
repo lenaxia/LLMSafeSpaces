@@ -625,9 +625,17 @@ describe("ChatPage event dispatch (contract stream + platform stream)", () => {
   describe("SESSION_UPDATED contract events", () => {
     it("updates the sidebar title cache for any session", async () => {
       const qc = makeQueryClient();
-      qc.setQueryData(["sessions", "ws-1"], [
-        { id: "sess-2", title: "old" },
-      ]);
+      // The seed carries LIVE recovery state: the regression pin for
+      // the cache-shape class — the updater must map the BODY and
+      // preserve the meta. Born-RED against old.map on the entry
+      // (TypeError: old.map is not a function) and against a
+      // meta-dropping updater (recovering resets to false — the
+      // storm's silence class through the cache seam).
+      qc.setQueryData(["sessions", "ws-1"], {
+        sessions: [{ id: "sess-2", title: "old" }],
+        recovering: true,
+        unknownFresh: 7,
+      });
       await renderReady(qc);
       sendContractEvent(abiEvent({
         type: 2,
@@ -635,9 +643,38 @@ describe("ChatPage event dispatch (contract stream + platform stream)", () => {
         session: create(SessionSchema, { id: "sess-2", title: "fresh title" }),
       }));
       await waitFor(() => {
-        expect(qc.getQueryData(["sessions", "ws-1"])).toEqual([
-          { id: "sess-2", title: "fresh title" },
-        ]);
+        expect(qc.getQueryData(["sessions", "ws-1"])).toEqual({
+          sessions: [{ id: "sess-2", title: "fresh title" }],
+          recovering: true,
+          unknownFresh: 7,
+        });
+      });
+    });
+
+    it("updates the VIEWED session's own cache entry (the :1055 branch) and preserves the meta", async () => {
+      // The viewed session's own SESSION_UPDATED rides the switch's
+      // SESSION_UPDATED case (the other-session branch above never
+      // reaches it). The same regression pin applies: map the BODY,
+      // preserve the meta. Born-RED against old.map on the meta entry
+      // AND against a meta-dropping updater.
+      const qc = makeQueryClient();
+      qc.setQueryData(["sessions", "ws-1"], {
+        sessions: [{ id: "sess-1", title: "old" }],
+        recovering: true,
+        unknownFresh: 3,
+      });
+      await renderReady(qc);
+      sendContractEvent(abiEvent({
+        type: 2,
+        sessionId: "sess-1",
+        session: create(SessionSchema, { id: "sess-1", title: "own fresh title" }),
+      }));
+      await waitFor(() => {
+        expect(qc.getQueryData(["sessions", "ws-1"])).toEqual({
+          sessions: [{ id: "sess-1", title: "own fresh title" }],
+          recovering: true,
+          unknownFresh: 3,
+        });
       });
     });
   });

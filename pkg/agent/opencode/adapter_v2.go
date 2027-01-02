@@ -93,14 +93,21 @@ const sessionListPageCeiling = 40
 //     the field that means "last turn finished").
 //   - Cost: display-only (the contract's own rule) — the row's cost +
 //     input/output tokens when the row carries them.
-//   - Model: absent on 2.x rows — the newest assistant message's
-//     attribution is the truthful read (SessionModelRef's discipline);
-//     a LIST/row read must not fabricate one, so it stays nil here.
+//   - Model: the row may carry one (SessionInfoV2.Model — the apply
+//     POST's own landing place, present on every session an apply
+//     landed on, absent only on the fresh row no apply ever reached) —
+//     but this mapping deliberately leaves Session.Model nil on EVERY
+//     shape: the model surface belongs to the dedicated read
+//     (Client.SessionModelRef's row-first fold — design 0077 §2.3);
+//     a LIST/row mapping read never fabricates or echoes it (pinned by
+//     TestAdapterSessionModelRef_RowReadStaysNil on the model-bearing
+//     row).
 func sessionFromInfoV2(info *SessionInfoV2, workspaceID string) *session.Session {
 	out := &session.Session{
 		ID:          info.ID,
 		WorkspaceID: workspaceID,
 		Title:       info.Title,
+		ParentID:    info.ParentID,
 	}
 	if info.Time.Busy > info.Time.Idle {
 		out.Status = session.StatusBusy
@@ -148,7 +155,117 @@ func (a *Adapter) getSessionV2(ctx context.Context, c *Client, workspaceID, sess
 	if err != nil {
 		return nil, err
 	}
-	return sessionFromInfoV2(info, workspaceID), nil
+	out := sessionFromInfoV2(info, workspaceID)
+	settleDeadBusyV2(ctx, c, out)
+	return out, nil
+}
+
+// settleDeadBusyV2 is the #2596 busy repair for the 2.x row mapping. The
+// row's busy verdict (time.busy > time.idle, sessionFromInfoV2) is a
+// DURABLE stamp: the harness writes time.busy when a turn starts and
+// time.idle when it ends. A process killed mid-turn (an OOM kill of the
+// workspace container, a crash, a SIGKILL) never writes time.idle, and
+// the revived harness does not repair the row (live-probed on 2.5.1:
+// after a SIGKILL and respawn the row keeps busy > idle, POST
+// /interrupt answers {"interrupted":false}, GET /api/session/active is
+// empty). The row then reads busy forever for a turn no process runs.
+// The live registry is the truth: a busy row whose session the registry
+// does not list is served idle.
+//
+// Strict, as repairOrphanedRunningTools is: a registry read that fails
+// leaves every row as the record says, because a transport failure must
+// never read as "idle". Only rows that read busy cost the registry call
+// (one call for the whole set).
+func settleDeadBusyV2(ctx context.Context, c *Client, rows ...*session.Session) {
+	anyBusy := false
+	for _, r := range rows {
+		if r != nil && r.Status == session.StatusBusy {
+			anyBusy = true
+			break
+		}
+	}
+	if !anyBusy {
+		return
+	}
+	active, err := c.SessionActiveV2(ctx)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if r != nil && r.Status == session.StatusBusy && !activeV2Live(active, r.ID) {
+			r.Status = session.StatusIdle
+		}
+	}
+}
+
+// activeV2Live reports whether the 2.x registry lists the session as
+// running. Presence is the live verdict (absence = idle, the route's
+// contract); a present entry whose type word is "idle" is not live.
+// Any other type word, including one this code does not know, is live,
+// so wire drift can never manufacture an idle.
+func activeV2Live(active map[string]ActiveSessionV2, sessionID string) bool {
+	entry, ok := active[sessionID]
+	return ok && entry.Type != "idle"
+}
+
+// interruptedTurnV2 reports whether the session's OPEN turn (the
+// transcript tail after the newest idle record, v2OpenTurn) was cut by
+// the death of the process running it (#2596). The reads are
+// BRACKETED: the row, the registry, the row again. The verdict is
+// "interrupted" only when both row reads carry the SAME busy stamp
+// (time.busy > time.idle: that turn's end stamp never landed) and the
+// registry does not list the session between them. Every read must
+// succeed; any failure answers false, so a transport error never marks
+// a live turn interrupted.
+//
+// The bracket rests on two orderings of the pinned 2.x harness, read in
+// the 2.5.1 bundle's run coordinator and probed on the real binary
+// (tests/harness/ssereconnect TestNormalCompletion_NeverMarkedAbortedSystem_2596):
+//
+//   - start: the session enters the registry BEFORE the Started
+//     projection writes time.busy;
+//   - end: the Succeeded/Failed/Interrupted projection writes time.idle
+//     BEFORE the session leaves the registry.
+//
+// So a busy stamp B seen in the first row read belongs to a turn that
+// was listed when B was written. If the registry then omits the
+// session, that turn either ended normally (time.idle already written,
+// and the second row read sees it) or its process died. A turn that
+// starts between the reads re-stamps time.busy, so the second read's
+// stamp differs. Only the dead turn passes both checks. The earlier
+// registry-then-row pair was not safe: a turn starting between its two
+// reads looked dead (the probe observed it on 2.5.1).
+func interruptedTurnV2(ctx context.Context, c *Client, sessionID string) bool {
+	before, err := c.SessionGetV2(ctx, sessionID)
+	if err != nil || before == nil || before.Time.Busy <= before.Time.Idle {
+		return false
+	}
+	active, err := c.SessionActiveV2(ctx)
+	if err != nil || activeV2Live(active, sessionID) {
+		return false
+	}
+	after, err := c.SessionGetV2(ctx, sessionID)
+	if err != nil || after == nil {
+		return false
+	}
+	return after.Time.Busy == before.Time.Busy && after.Time.Busy > after.Time.Idle
+}
+
+// v2OpenTurn reports whether the newest records of a 2.x transcript
+// (newestFirst: the store walk's own order) form an OPEN turn: a user,
+// synthetic or assistant record newer than the newest idle record. The
+// harness writes exactly one idle record when a turn ends (outcome
+// succeeded | failed | interrupted), so every finished turn is closed.
+func v2OpenTurn(newestFirst []V2Message) bool {
+	for _, m := range newestFirst {
+		switch m.Type {
+		case "idle":
+			return false
+		case "user", "synthetic", "assistant":
+			return true
+		}
+	}
+	return false
 }
 
 // listSessionsV2 is ListSessions's 2.x arm: the cursored GET
@@ -169,6 +286,11 @@ func (a *Adapter) listSessionsV2(ctx context.Context, c *Client, workspaceID str
 			out = append(out, *sessionFromInfoV2(&p.Sessions[i], workspaceID))
 		}
 		if p.Cursor.Next == "" {
+			rows := make([]*session.Session, len(out))
+			for i := range out {
+				rows[i] = &out[i]
+			}
+			settleDeadBusyV2(ctx, c, rows...)
 			return out, nil
 		}
 		cursor = p.Cursor.Next
@@ -225,7 +347,7 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 		// message — the partial content is PRESERVED alongside the
 		// failure marker (never a silent truncation). "interrupted" is
 		// the user-interrupt analog — never marked.
-		msg := applyV2IdleOutcome(translateV2Message(*res.final), res.idleOutcome)
+		msg := applyV2IdleOutcome(translateV2Message(*res.final), res.idleOutcome, res.idleError)
 		return &msg, nil
 	}
 	// The provider-429 first line of defense (2026-12-13 incident):
@@ -821,6 +943,45 @@ func translateSSEEventV2(data []byte) (session.Event, bool) {
 		evt.Status = session.StatusError
 	}
 
+	// #2495: the session-record family's TITLE — the 2.x shapes' title
+	// extraction (the pi's EventSessionUpdated{Title} pattern mirrored
+	// on the opencode leg). session.updated carries the record itself
+	// (flat — {sessionID, title, …}, the 2.4.5 capture's shape) or an
+	// info wrapper, and session.renamed carries the minimal
+	// {sessionID, title}. The title rides the contract event's Session
+	// so the platform records sync live (the UX's session name — no
+	// reload, the #2469 repaired plane).
+	if evt.Type == session.EventSessionUpdated &&
+		(raw.Type == "session.updated" || raw.Type == "session.renamed") {
+		var rec struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			ParentID string `json:"parentID"`
+			Info     *struct {
+				ID       string `json:"id"`
+				Title    string `json:"title"`
+				ParentID string `json:"parentID"`
+			} `json:"info"`
+		}
+		if json.Unmarshal(raw.Data, &rec) == nil {
+			id, title, parentID := rec.ID, rec.Title, rec.ParentID
+			if rec.Info != nil {
+				id, title, parentID = rec.Info.ID, rec.Info.Title, rec.Info.ParentID
+			}
+			if title != "" {
+				if id == "" {
+					id = props.SessionID
+				}
+				if id != "" {
+					evt.Session = &session.Session{ID: id, Title: title, ParentID: parentID}
+					if evt.SessionID == "" {
+						evt.SessionID = id
+					}
+				}
+			}
+		}
+	}
+
 	// The compaction pair: the 2.x frames ride the compaction record's
 	// OWN id (started's inputID — live-probed 2026-12-18 on 2.4.5: the
 	// same id the compact route's inbox item, the walked record, and
@@ -917,7 +1078,12 @@ func translateEventTypeV2(t string) session.EventType {
 	switch t {
 	case "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
 		return session.EventSessionStatus
-	case "session.usage.updated", "session.updated":
+	case "session.usage.updated", "session.updated",
+		// #2495: 2.x fires a title change as session.renamed ({sessionID,
+		// title} — the 2.4.5 spec's bus taxonomy), never session.updated;
+		// the title-bearing event must ride the same contract output or
+		// the session names go stale on the 2.x fleet.
+		"session.renamed":
 		return session.EventSessionUpdated
 	case "session.text.delta", "message.part.delta":
 		return session.EventPartDelta

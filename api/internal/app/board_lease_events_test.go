@@ -81,7 +81,7 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 	bus, mr := leaseTestBus(t)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "user-1", "ws-1", nil }
-	nudger := newBoardNudger(scope, sender, bus)
+	nudger := newBoardNudger(scope, sender, bus, nil)
 
 	p := board.NudgePayload{NudgeID: "n-1", TaskID: "task-9", TaskShortID: "tsk-x"}
 	require.NoError(t, nudger(context.Background(), "ses_worker", p))
@@ -98,7 +98,7 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 			got[k] = v
 		}
 	}
-	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker"), got,
+	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker", ""), got,
 		"the payload is the shared builder's contract verbatim")
 	assert.Zero(t, sender.count(), "bus-delivered nudges take NO v1 direct send")
 
@@ -133,7 +133,7 @@ func TestBoardLeaseNudger_ScopeErrorIsStillTheSeamError(t *testing.T) {
 	bus, _ := leaseTestBus(t)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "", "", context.DeadlineExceeded }
-	nudger := newBoardNudger(scope, sender, bus)
+	nudger := newBoardNudger(scope, sender, bus, nil)
 	err := nudger(context.Background(), "ses_worker", board.NudgePayload{NudgeID: "n", TaskID: "t"})
 	require.Error(t, err, "the scope answer precedes any delivery path — bus or v1")
 	assert.Zero(t, sender.count())
@@ -157,11 +157,17 @@ func TestBoardLeaseEventbus_SinkProjectsEveryKind(t *testing.T) {
 		Kind: board.LeaseEventReclaimed, TaskID: "t3", TaskShortID: "tsk-3", ProjectID: "p",
 		Assignee: "", Reason: board.ReclaimReasonDeliveryFailed, FailureCount: 4,
 	})
+	// #2420 class 2: the HELD decision — the transport-plane failure
+	// projection (a failure, never a verdict).
+	bus.LeaseEventSink(ctx, board.LeaseEvent{
+		Kind: board.LeaseEventDeferred, TaskID: "t5", TaskShortID: "tsk-5", ProjectID: "p",
+		Assignee: "ses_w", Reason: board.LeaseReasonRenewalExhausted, Source: board.RenewSourceBusy,
+	})
 	// Unknown kinds are not published (the vocabulary is a convention).
 	bus.LeaseEventSink(ctx, board.LeaseEvent{Kind: "somenewkind", TaskID: "t4"})
 
 	entries := streamEntries(t, mr.Addr(), "ws-1")
-	require.Len(t, entries, 3)
+	require.Len(t, entries, 4)
 	assert.Equal(t, eventbus.LeaseRenewedTopic("t1"), entries[0]["topic"])
 	assert.Equal(t, "busy_gate", entries[0]["source"], "the renewal carries WHICH rung answered alive")
 	assert.Equal(t, eventbus.LeaseWedgeTopic("t2"), entries[1]["topic"])
@@ -170,6 +176,11 @@ func TestBoardLeaseEventbus_SinkProjectsEveryKind(t *testing.T) {
 	assert.Equal(t, eventbus.LeaseReclaimedTopic("t3"), entries[2]["topic"])
 	assert.Equal(t, "nudge_delivery_failed", entries[2]["reason"])
 	assert.Equal(t, "4", entries[2]["failure_count"])
+	assert.Equal(t, eventbus.LeaseDeferredTopic("t5"), entries[3]["topic"])
+	assert.Equal(t, "renewal_write_exhausted", entries[3]["reason"],
+		"the defer carries WHY the decision was held (the transport plane's failure)")
+	assert.Equal(t, "busy_gate", entries[3]["source"],
+		"the defer carries the rung that DECIDED the renewal — the decision was sound, the plane was not")
 }
 
 func TestBoardLeaseEventbus_SinkDropsAreFailOpen(t *testing.T) {
@@ -193,7 +204,7 @@ func TestBoardLeaseEventbus_BreakerPausesOneWindow(t *testing.T) {
 	bus, mr := leaseTestBus(t)
 	ctx := context.Background()
 
-	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a")))
+	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a", "")))
 	publishedBefore := boardLeaseEventsPublished.Value()
 
 	// The transport dies: the in-flight publish fails and trips the

@@ -224,6 +224,86 @@ describe("Sidebar — first-session harness picker (bind-once)", () => {
     expect(await screen.findByText("Creating")).toBeInTheDocument();
     expect(screen.queryByTestId("bind-blocked-hint")).not.toBeInTheDocument();
   });
+
+  // #2446 born-red pins per #2416 — the bind-once picker's readiness
+  // shapes. The fixture above already opens the picker while the
+  // workspace's phase is Creating: the bind-once story's parked-unbound
+  // workspace has NO pod until the bind lands, so the picker's submit
+  // is the one thing that moves it to ready.
+
+  // Missing-indicator pin: the phase renders at the picker BEFORE the
+  // submit — the workspace's own state, not only a post-failure error.
+  // Pre-fix the dialog showed no phase anywhere (born-red).
+  it("picker renders the workspace's phase pre-emptively on a Creating workspace", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Creating", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+
+    const phase = await screen.findByTestId("harness-picker-phase");
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    expect(phase).toHaveTextContent("Creating");
+    // The store-and-apply promise is stated where the choice happens:
+    // the choice binds now and applies when the workspace is ready.
+    expect(phase).toHaveTextContent(/binds now/i);
+  });
+
+  // A ready workspace's picker carries no readiness indicator — the
+  // vocabulary is the not-ready wait's, not chrome.
+  it("picker renders no phase indicator on an Active workspace", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Active", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
+  });
+
+  // Lost-choice pin, UI arm: during the submit's pending window (the
+  // API binds the harness and waits for the pod — store-and-apply), the
+  // dialog stays open with the bind-wait vocabulary and the chosen
+  // option intact — the choice is in flight, never silently dropped.
+  // Pre-fix the pending window rendered no readiness vocabulary at all
+  // (born-red: no phase element anywhere in the dialog).
+  it("picker's pending window keeps the choice in flight with the bind-wait vocabulary", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Creating", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+    // The server binds, then waits for the workspace to reach Active —
+    // a window long enough to observe: never resolves here.
+    (workspacesApi.ensureSession as ListMock).mockImplementation(
+      () => new Promise(() => {}),
+    );
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await user.click(screen.getByRole("radio", { name: /pi/i }));
+    await user.click(screen.getByTestId("harness-picker-submit"));
+
+    const phase = await screen.findByTestId("harness-picker-phase");
+    expect(phase).toHaveTextContent(/waiting for the workspace/i);
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    // The dialog survives the window and the choice is intact for the
+    // apply — never a silent dismissal that loses the in-flight bind.
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /pi/i })).toHaveAttribute("aria-checked", "true");
+  });
 });
 
 describe("Sidebar — bind-failure error-class fidelity (D3)", () => {
@@ -440,5 +520,91 @@ describe("Sidebar — empty-state first-session CTA (D5)", () => {
 
     await screen.findByText(/no sessions yet/i);
     expect(screen.queryByTestId("empty-state-new-session")).not.toBeInTheDocument();
+  });
+});
+
+describe("Sidebar — kebab version badge reads the workspace's harness (#2501)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  });
+
+  async function openWorkspaceKebab(): Promise<void> {
+    const user = userEvent.setup();
+    const kebabButtons = await screen.findAllByLabelText("Actions");
+    await user.click(kebabButtons[0]!);
+  }
+
+  // Born-red pin per #2416 — the wrong-harness shape. The kebab badge
+  // hardcoded the name (`opencode v${workspace.agentVersion}`), so a pi
+  // workspace read "opencode v0.44.50". The badge must read the
+  // workspace's OWN harness — the same field the HarnessBadge consumes
+  // one row below — and never a hardcoded name. Pre-fix this test
+  // reddens on BOTH assertions: "pi v…" absent, the hardcoded
+  // "opencode v…" present.
+  it("a pi workspace's kebab badge reads 'pi v{agentdVersion}' — never the hardcoded name", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Pi Workspace", harness: "pi", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    // The badge reads the workspace's actual harness.
+    expect(await screen.findByText("pi v0.44.50")).toBeInTheDocument();
+    // …and NEVER the hardcoded name — this is the shape that reddens.
+    expect(screen.queryByText("opencode v0.44.50")).not.toBeInTheDocument();
+  });
+
+  // The pin's companion: the agentd version's PRESENCE — the badge's
+  // version renders at all (the RCA chain's terminal leg:
+  // mirrorAgentdVersion → status.agentdVersion → workspace.agentVersion).
+  // Harness-agnostic on purpose: the identity pin above owns the name;
+  // this one owns the version not silently dropping out of the footer.
+  it("the badge renders the agentd version's presence in the kebab footer", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Pi Workspace", harness: "pi", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText(/v0\.44\.50/)).toBeInTheDocument();
+  });
+
+  // Contrast: an opencode workspace is unchanged — the badge reads
+  // "opencode v…" because the workspace IS opencode, not because the
+  // string was hardcoded.
+  it("an opencode workspace's kebab badge reads 'opencode v{agentdVersion}'", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "OC Workspace", harness: "opencode", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
+  });
+
+  // The degrade arm: a workspace whose listing predates the harness
+  // field (harness unset — the bind-once story's legacy cluster)
+  // degrades to the PLATFORM DEFAULT constant, not a hardcoded string.
+  it("a workspace whose listing predates the harness field degrades to the platform default", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Legacy Workspace", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
   });
 });

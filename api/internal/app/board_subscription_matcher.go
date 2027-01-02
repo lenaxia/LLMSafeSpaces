@@ -397,7 +397,7 @@ const (
 	wakeNone         wakeClassKind = ""
 	wakeException    wakeClassKind = "exception"    // failed, question, gaps, generation_unhealthy, session_hung
 	wakeTerminal     wakeClassKind = "terminal"     // done, completed
-	wakeInterference wakeClassKind = "interference" // paused/resumed/archived/unarchived
+	wakeInterference wakeClassKind = "interference" // paused/resumed/archived/unarchived; backpressure_started/cleared (project-local advisories)
 )
 
 // boardWakeClass is one committed row's matcher classification.
@@ -483,6 +483,8 @@ var boardSubCanonicalFrom = map[string]string{
 // Interference (rare): pause/resume/archive performed by another
 // session — the entity's own lifecycle events at the entity's own
 // edge (self-suppression keeps your own lifecycle writes silent).
+// The project's backpressure_started / backpressure_cleared advisories
+// (2026-12-27) ride the same local, filterable delivery.
 //
 // Excluded by design (progress — the recorded rationale): stage_changed
 // generally, in_review entries (the auto-reviewer owns them; the worker
@@ -745,6 +747,47 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		// persistent exhaustion is a failure wherever it happens — the
 		// wake propagates to every containing entity, filter-immune.
 		cls.class = wakeException
+		return cls
+	case board.ActionBackpressureStarted, board.ActionBackpressureCleared:
+		if evt.ItemKind != "project" {
+			return boardWakeClass{}
+		}
+		// The board backpressure state's debounced transitions
+		// (pressure_state.go, 2026-12-27): one row per project targeting
+		// the pressured workspace, written by the engine (system actor —
+		// never self-suppressed). LOCAL to the project's own watchers
+		// and filterable (the interference class's delivery shape): an
+		// advisory about the scheduler, not a story exception — it must
+		// not storm every epic/story watcher, and a done-only watch may
+		// narrow it away. The detail line carries the numbers.
+		// The wake renders the bare event ("project prj-… backpressure_
+		// started") — a state announcement, not a stage transition.
+		if evt.Action == board.ActionBackpressureStarted {
+			cls.event = board.SubEventBackpressureStarted
+		} else {
+			cls.event = board.SubEventBackpressureCleared
+		}
+		cls.to = cls.event
+		cls.class = wakeInterference
+		return cls
+	case board.ActionUserWaitRewake:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The standing user-wait's re-delivery (the 2026-12-20 freeze
+		// class: a worker-declared waitOn='user' emits ONE question wake
+		// at entry and then silence for as long as the human is absent —
+		// five days live-observed, zero events reaching the manager
+		// lane). The re-wake re-delivers the SAME standing question per
+		// window bucket: the vocabulary stays the question exception,
+		// propagating, NOT terminal (the wait's exit stays the human's —
+		// the timeout bound is another story's scope), and a persistent
+		// freeze re-wakes next window. The story identity rides the mint
+		// (short_id); the declaring session, the wait's age, and the ask
+		// ride the payload's rendered detail line.
+		cls.event = board.SubEventQuestion
+		cls.class = wakeException
+		cls.to = "question"
 		return cls
 	case board.ActionSessionHung:
 		if evt.ItemKind != "task" {

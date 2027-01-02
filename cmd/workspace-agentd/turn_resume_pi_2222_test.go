@@ -89,6 +89,7 @@ func piTurnResumeRig(t *testing.T, sessionID, script string) (*piTurnResumeSuper
 	require.NotNil(t, seam)
 
 	resumer := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
+	resumer.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	base := piAuthServe(t, authority, nil)
 	return resumer, authority, base, fixture
 }
@@ -292,6 +293,17 @@ func TestPiTurnStaleTailNotResumed(t *testing.T) {
 // runs without waiting a cadence — a restarted pod's interrupted
 // turns resume within the boot, not 30s later.
 func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
+	// startPiTurnResumeSupervisor constructs its OWN internal
+	// piTurnResumeSupervisor (not the rig's resumer below, which this
+	// test never uses for resume firing) -- there is no seam to inject
+	// a fake credResolver into that internal instance from here, so the
+	// real default resolver would retry the full
+	// runtimeCredentialReadinessBudget (8s) with no AWS credentials in
+	// this sandbox/CI. The gate's own documented kill-switch is the
+	// right tool: this test is pinning the SCAN TIMING, not the
+	// credential gate, so disabling the gate entirely is the correct
+	// scope (PR #2533 review round 1 finding).
+	t.Setenv("AGENTD_CREDENTIAL_READINESS_GATE", "0")
 	sid := "pinboot1"
 	script := `{"type":"agent_start"}` + "\n" + `{"type":"agent_settled"}` + "\n"
 	// Hand-build the rig pieces the starter needs (the seam, not the
@@ -304,7 +316,7 @@ func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
 	var wg sync.WaitGroup
 	// The production starter over the SAME seam the rig's supervisor
 	// holds: prove the boot leg fires on its own.
-	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()
@@ -329,7 +341,7 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 	require.NoError(t, err)
 	src := string(sidecarSrc)
 
-	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)",
+	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)",
 		"the sidecar's pi branch must arm the pi turn-resume supervisor (delete the edge and the pod-restart turn is lost with no red)")
 	require.Contains(t, src, "sidecarAuthority, piSeam = wirePiSidecarAuthority(",
 		"the pi branch must capture the seam the supervisor consumes")
@@ -340,12 +352,26 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 
 	// The parity pin: BOTH opencode legs keep their #1732 supervisor
 	// wiring byte-for-byte.
-	require.Contains(t, src, "deps.sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe",
+	require.Contains(t, src, "sup := newTurnResumeSupervisor(client)",
+		"the opencode SIDECAR turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
+	require.Contains(t, src, "deps.sseTracker.onTurnEvent = sup.Observe",
 		"the opencode SIDECAR turn-resume leg must stay wired (parity: unchanged behavior)")
+	// TurnLifecycle.tla A1 (#2560 G1): both opencode legs skip a turn
+	// awaiting the user's input (delete the edge and the turn is resumed twice).
+	require.Contains(t, src, "sup.awaitingInput = sidecarAuthority.HasDurableAsk",
+		"the SIDECAR leg must wire the awaiting-input skip (A1)")
 	mainSrc, err := os.ReadFile("main.go")
 	require.NoError(t, err)
-	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe",
+	// #2420 item 6: the single-container leg's supervisor is HELD in a
+	// variable so the boot-time sweep shares the SAME instance (one
+	// budget ledger, one kill-switch) — the wiring is the same seam at
+	// the same call-site shape, only the construction is hoisted.
+	require.Contains(t, string(mainSrc), "turnResumeSup := newTurnResumeSupervisor(client)",
+		"the opencode SINGLE-CONTAINER turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
+	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = turnResumeSup.Observe",
 		"the opencode SINGLE-CONTAINER turn-resume leg must stay wired (parity: unchanged behavior)")
+	require.Contains(t, string(mainSrc), "turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk",
+		"the SINGLE-CONTAINER leg must wire the awaiting-input skip (A1)")
 }
 
 // TestPiTurnResumeLiveTurnNeverDoublePrompts pins the live-busy gate:
@@ -403,6 +429,8 @@ type piTurnResumeStub struct {
 	rpcHits   int
 	sessionID string
 	fileBody  string
+	// modifiedAt pins the listed file mtime (zero = now, every list).
+	modifiedAt time.Time
 }
 
 func (s *piTurnResumeStub) handler() http.HandlerFunc {
@@ -417,10 +445,16 @@ func (s *piTurnResumeStub) handler() http.HandlerFunc {
 				http.Error(w, `{"error":"stub outage"}`, http.StatusBadGateway)
 				return
 			}
+			mtime := time.Now()
+			s.mu.Lock()
+			if !s.modifiedAt.IsZero() {
+				mtime = s.modifiedAt
+			}
+			s.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w,
 				`{"sessions":[{"id":%q,"name":"stub.jsonl","modifiedAt":%q,"sizeBytes":1024}]}`,
-				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))
+				s.sessionID, mtime.UTC().Format(time.RFC3339Nano))
 		case strings.HasSuffix(path, "/file") && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(s.fileBody))
@@ -483,6 +517,7 @@ func piTurnResumeStubRig(t *testing.T, stub *piTurnResumeStub, clockStart time.T
 	seam := newPiAuthoritySeam("pi-resume-pw", nil, platformDirFromEnv())
 	clock := &fakeTurnClock{t: clockStart}
 	sup := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
+	sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	sup.now = clock.Now
 	return sup, clock
 }
@@ -602,6 +637,12 @@ func TestPiTurnResumeScanStoreFailureDedupsWarn(t *testing.T) {
 // the moment it comes back. The pre-pin risk: the deadline arm
 // redden nothing if the hand-off regressed into a stuck boot loop.
 func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
+	// Same seam gap as TestPiTurnResumeBootLegScansWhenBridgeAnswers:
+	// startPiTurnResumeSupervisor's internal supervisor has no
+	// resolver-injection seam reachable from here, and this test pins
+	// the boot-deadline/cadence hand-off timing, not the credential
+	// gate (PR #2533 review round 1 finding).
+	t.Setenv("AGENTD_CREDENTIAL_READINESS_GATE", "0")
 	logs := withObservedGlobalLog(t)
 	sid := "pinbootdl1"
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -634,7 +675,7 @@ func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()

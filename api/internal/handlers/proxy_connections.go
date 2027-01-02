@@ -14,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
@@ -153,6 +154,10 @@ func (h *ProxyHandler) connectionCount(workspaceID string) int {
 // connection-tracking accounting for live requests.
 func (h *ProxyHandler) invalidateCaches(ctx context.Context, workspaceID string) {
 	h.state().InvalidateAll(ctx, workspaceID)
+	// InvalidateAll dropped the reconcile rotation state; withdraw the
+	// S3 backlog gauges with it. Every replica sees the phase change, so
+	// a suspended or deleted workspace leaves no series on any replica.
+	sessionindex.ReconcileBacklog(workspaceID, 0, 0)
 
 	// The adapter transports memoize resolved passwords in-process
 	// (pkg/agent/pi PodTransport.pwMemo — the b7e9c337 walk-N+1 fix).
@@ -394,6 +399,16 @@ func (h *ProxyHandler) host() *ResolverHost {
 // state returns the per-workspace state store (via the resolver host).
 func (h *ProxyHandler) state() wsstate.Store {
 	return h.host().State()
+}
+
+// StateStore is the exported accessor for the live-vs-restored truth
+// legs' active-set consult (app wiring — the board live source reads
+// the wsstate ACTIVE set per workspace; one SMEMBERS per distinct
+// workspace per read). Returns the nil-safe unconfigured shape (the
+// in-memory store is installed unconditionally by the boot; a nil
+// store reads as an empty set — honest absence).
+func (h *ProxyHandler) StateStore() wsstate.Store {
+	return h.state()
 }
 
 // --- Adapter resolver bridges (US-65.4 infrastructure) ---

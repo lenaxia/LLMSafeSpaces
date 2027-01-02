@@ -84,6 +84,10 @@ type controlStatus struct {
 	CrashRestarts   int       `json:"-"`
 	LastCrashReason string    `json:"-"`
 	LastCrashAt     time.Time `json:"-"`
+	// SupervisorBootID is the supervisor process's per-boot identity
+	// (#2596): it changes when the workspace container restarts. Empty
+	// from a supervisor that predates it.
+	SupervisorBootID string `json:"-"`
 }
 
 type controlRestartResult struct {
@@ -202,6 +206,7 @@ func decodeControlStatus(res map[string]any) (*controlStatus, error) {
 		CrashRestarts       int                          `json:"crash_restarts"`
 		LastCrashReason     string                       `json:"last_crash_reason"`
 		LastCrashAt         string                       `json:"last_crash_at"`
+		SupervisorBootID    string                       `json:"supervisor_boot_id"`
 	}{}
 	if err := json.Unmarshal(mustMarshal(res), &raw); err != nil {
 		return nil, fmt.Errorf("control socket: status decode: %w", err)
@@ -219,6 +224,7 @@ func decodeControlStatus(res map[string]any) (*controlStatus, error) {
 		ConfigLinkConflicts: raw.ConfigLinkConflicts,
 		CrashRestarts:       raw.CrashRestarts,
 		LastCrashReason:     raw.LastCrashReason,
+		SupervisorBootID:    raw.SupervisorBootID,
 	}
 	if raw.LastRestartAt != "" {
 		t, err := time.Parse(time.RFC3339, raw.LastRestartAt)

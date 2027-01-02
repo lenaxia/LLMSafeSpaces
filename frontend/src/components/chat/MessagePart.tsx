@@ -323,6 +323,36 @@ const EMPTY_TOOL_ERROR: ToolErrorDisplay = { message: "", raw: undefined };
  * `raw` carries the untouched output payload whenever it holds anything
  * beyond the extracted message (for the expand control).
  */
+// questionsInputOf recognizes the ask payload in a tool part's input —
+// the #2469 question-render shape's discriminator. All three observed
+// shapes count: the bare array [{question, header?, options?}], the
+// wrapper {questions: [...]}, and the single bare question object
+// {question, header?, options?}. A payload missing a question text is
+// NOT the ask shape (null — the generic tool rendering stands; never a
+// misrendered guess).
+function questionsInputOf(input: unknown): Array<{ header?: string; question: string; options: string[] }> | null {
+  if (!input || typeof input !== "object") return null;
+  const raw: unknown = Array.isArray(input)
+    ? input
+    : Array.isArray((input as Record<string, unknown>).questions)
+      ? (input as Record<string, unknown>).questions
+      : typeof (input as Record<string, unknown>).question === "string"
+        ? [input]
+        : null;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: Array<{ header?: string; question: string; options: string[] }> = [];
+  for (const q of raw) {
+    if (!q || typeof q !== "object") return null;
+    const qq = q as Record<string, unknown>;
+    const question = typeof qq.question === "string" ? qq.question : "";
+    if (!question) return null;
+    const options = Array.isArray(qq.options) ? qq.options.filter((o): o is string => typeof o === "string") : [];
+    const header = typeof qq.header === "string" && qq.header ? qq.header : undefined;
+    out.push({ header, question, options });
+  }
+  return out;
+}
+
 export function extractToolError(toolError: string | undefined, toolOutput: string | undefined): ToolErrorDisplay {
   const stateError = toolError?.trim();
   const raw = toolOutput && toolOutput.trim() ? toolOutput : undefined;
@@ -655,6 +685,53 @@ export function MessagePart({ part, isUser, isStreaming }: Props) {
     const textColor = part.toolState === "error" ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400";
 
     const input = part.input as Record<string, unknown> | undefined;
+    // #2469 (the question's raw-JSON render shape): an ask-tool part whose
+    // input carries the questions payload — the header/question/options
+    // structure, both the bare-array and the {questions: [...]} wrapper —
+    // renders the STRUCTURED question card (the QuestionPrompt's own
+    // presentation vocabulary: the header, the question, the options as
+    // chips), never the ✗ + raw-JSON dump. The ask's terminal state (the
+    // error arm the dead-ask/deny shapes produce) still renders as the
+    // sibling error block; the answerable LIVE ask rides the fold's
+    // pendingInputs (QuestionPrompt) — this card is the transcript's
+    // record of the ask with the shape preserved. Shape-keyed, not
+    // name-keyed: harness/tool-name drift cannot re-break the render.
+    const questionsPayload = questionsInputOf(input);
+    if (questionsPayload) {
+      return (
+        <>
+          <div data-testid="question-tool-card" className="my-1.5 rounded-md border border-blue-500/20 bg-blue-500/5 overflow-hidden">
+            <div className={cn("flex items-center gap-2 px-3 py-2 text-xs font-medium", textColor)}>
+              <span className="truncate">
+                {questionsPayload.length > 1 ? `${questionsPayload.length} questions` : "Question"}
+              </span>
+            </div>
+            <div className="border-t border-blue-500/10 px-3 py-2 space-y-2">
+              {questionsPayload.map((q, i) => (
+                <div key={i} data-testid="question-tool-card-item">
+                  {q.header && <div className="text-xs font-semibold text-foreground">{q.header}</div>}
+                  <div className="text-sm text-foreground whitespace-pre-wrap">{q.question}</div>
+                  {q.options.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {q.options.map((o) => (
+                        <span
+                          key={o}
+                          data-testid="question-tool-card-option"
+                          className="rounded-full border border-muted-foreground/30 px-2 py-0.5 text-xs text-muted-foreground"
+                        >
+                          {o}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+          {errorBlock}
+        </>
+      );
+    }
     const isFileEdit = input && typeof input === "object" && (
       ("oldString" in input && "newString" in input) || ("oldStr" in input && "newStr" in input)
     );

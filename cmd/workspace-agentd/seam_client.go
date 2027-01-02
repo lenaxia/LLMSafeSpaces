@@ -185,6 +185,13 @@ func (f *failClosedSeamClient) SessionSetModel(context.Context, string, agent.Mo
 	return f.err
 }
 
+// SessionModelStamp refuses typed like every other method — the
+// fail-closed arm never fakes a read (an unverified stamp is exactly
+// what the spawn path's verification refuses).
+func (f *failClosedSeamClient) SessionModelStamp(context.Context, string) (*agent.SessionModelRef, error) {
+	return nil, f.err
+}
+
 // seamPiBusyStatusesMu + seamPiBusyStatusesFn carry the injected busy
 // truth for the pi arm: the sidecar's supervise-pi harness-status
 // snapshot (the design-0055 busy authority, polled over the control

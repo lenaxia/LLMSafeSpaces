@@ -108,6 +108,11 @@ The CLI automatically selects the correct HKDF purpose string for each table:
 - **"decrypt: decryption failed"** — the old master key file doesn't match the
   key used to encrypt the row. Verify the old key file is the one currently
   mounted in the API pod.
+- **"update row: row changed concurrently since it was listed"** — the API
+  updated that credential while the CLI was re-wrapping it. The CLI does not
+  overwrite the newer value (each re-wrap is a compare-and-swap on the
+  ciphertext it read); the row stays below the target version. Re-run the
+  CLI (no `--resume-from` needed) to rotate it.
 - **Rows stuck at version 1 after rotation** — the CLI was interrupted. Re-run
   with `--resume-from <last-row-id>`.
 - **API fails to decrypt after removing the old key** — some rows weren't

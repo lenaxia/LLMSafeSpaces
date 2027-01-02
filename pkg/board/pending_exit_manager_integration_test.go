@@ -48,13 +48,20 @@ func (s *BoardSuite) TestPendingExit_WorkerStillDenied_OrchestratorGradeAllowed(
 	_, err := s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StagePendingInput, "", "")
 	s.Require().NoError(err)
 
-	// The ordinary worker (SurfaceAgent, live token) stays DENIED —
-	// the human-only rule for workers is unchanged.
-	_, err = s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInProgress, "", "")
+	// The ordinary worker (SurfaceAgent, live token) stays DENIED on the
+	// human exits — the re-queue especially (a human judgment; the
+	// tsk-smooth-myriad-remembers usability fix moved the worker's
+	// same-stage leg to the setter's RETRACTION, pinned in
+	// pending_input_self_freeze_integration_test.go — this pin holds the
+	// denial on the RE-QUEUE pair, the shape that survives). The
+	// refusal names the clear paths (the frozen state is discoverable).
+	_, err = s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageBacklog, "", "")
 	require.Error(s.T(), err)
 	var guard *board.GuardError
 	require.ErrorAs(s.T(), err, &guard)
 	require.Equal(s.T(), board.GuardManagerSurface, guard.Code)
+	require.Contains(s.T(), guard.Detail, "board_move_stage", "the frozen state's refusal names the clear paths (the usability fix)")
+	require.Contains(s.T(), guard.Detail, "retraction", "...and the setter's own in-place clear")
 
 	// The manager-grade surface (any in-workspace session) exits.
 	out, err := s.svc.MoveStage(context.Background(), s.agentManager(ws, "orchestrator-session-1"), "", c.ShortID, board.StageInProgress, "", "")

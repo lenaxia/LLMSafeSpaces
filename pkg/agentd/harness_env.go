@@ -19,4 +19,12 @@ const (
 	// ConfigWriter renders into it, the supervisor's children consume
 	// it (PI_CODING_AGENT_DIR is derived from this coordinate).
 	EnvPiAgentDir = "LLMSAFESPACES_PI_AGENT_DIR"
+
+	// EnvPiAgentStateDir names the PVC-backed directory the pi agent
+	// dir's bulky, reproducible entries (pi's npm package root) live
+	// in. The uid-1000 supervisor links <agent dir>/npm into it at
+	// boot: the agent dir is a small memory-medium emptyDir, and pi's
+	// first-use package installs filled it to ENOSPC
+	// (tsk-gilded-harvest-notices). Absent = no relocation.
+	EnvPiAgentStateDir = "LLMSAFESPACES_PI_AGENT_STATE_DIR"
 )

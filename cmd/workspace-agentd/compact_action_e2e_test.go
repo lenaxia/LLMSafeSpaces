@@ -332,6 +332,22 @@ func (f *fakeAgent245) handler(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		// The /api/event arm MUST NOT take the fake's mutex: the SSE
+		// stream holds for the watch's lifetime, and a mutex held across
+		// it deadlocks every other request (the await's polls, the
+		// compact POST) — the CI full-suite 24m hang on
+		// TestCompactSession_V2Generation_DefaultModelCompacts (the PR
+		// #2515 review-r1 follow-up's recorded class). The stream serves
+		// headers + silence: the watch connects, never fires, the
+		// await's verdict stands.
+		if r.Method == http.MethodGet && r.URL.Path == "/api/event" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		path := r.URL.Path

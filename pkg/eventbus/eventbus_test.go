@@ -156,11 +156,17 @@ func TestTopicVocabulary(t *testing.T) {
 	if got := LeaseReclaimedTopic("tsk-1"); got != "lease.tsk-1.reclaimed" {
 		t.Fatalf("reclaimed topic = %q", got)
 	}
+	if got := LeaseDeferredTopic("tsk-1"); got != "lease.tsk-1.deferred" {
+		t.Fatalf("deferred topic = %q", got)
+	}
 	if task, arm, ok := ParseLease("lease.tsk-3.renewed"); !ok || task != "tsk-3" || arm != "renewed" {
 		t.Fatalf("ParseLease(renewed) = %q %q %v", task, arm, ok)
 	}
 	if task, arm, ok := ParseLease("lease.tsk-3.reclaimed"); !ok || task != "tsk-3" || arm != "reclaimed" {
 		t.Fatalf("ParseLease(reclaimed) = %q %q %v", task, arm, ok)
+	}
+	if task, arm, ok := ParseLease("lease.tsk-3.deferred"); !ok || task != "tsk-3" || arm != "deferred" {
+		t.Fatalf("ParseLease(deferred) = %q %q %v", task, arm, ok)
 	}
 	if got := StreamKey("ws-1"); got != "workspace:ws-1:events" {
 		t.Fatalf("stream key = %q", got)
@@ -185,8 +191,8 @@ func TestTopicVocabulary(t *testing.T) {
 // task_short_id, nudge_id, source, reason, failure_count).
 func TestLeasePayloadBuilders(t *testing.T) {
 	assert.Equal(t, map[string]string{
-		"task": "t1", "task_short_id": "tsk-x", "nudge_id": "ndg-1", "assignee": "ses_w",
-	}, LeaseNudgePayload("t1", "tsk-x", "ndg-1", "ses_w"))
+		"task": "t1", "task_short_id": "tsk-x", "nudge_id": "ndg-1", "assignee": "ses_w", "reason": QuietWakeReason,
+	}, LeaseNudgePayload("t1", "tsk-x", "ndg-1", "ses_w", QuietWakeReason))
 	assert.Equal(t, map[string]string{
 		"task": "t1", "task_short_id": "tsk-x", "assignee": "ses_w", "source": "movement",
 	}, LeaseRenewPayload("t1", "tsk-x", "ses_w", "movement"))
@@ -198,10 +204,16 @@ func TestLeasePayloadBuilders(t *testing.T) {
 		"task": "t1", "task_short_id": "tsk-x", "assignee": "",
 		"reason": "lease_lapse", "failure_count": "2",
 	}, LeaseReclaimPayload("t1", "tsk-x", "", "lease_lapse", 2))
+	assert.Equal(t, map[string]string{
+		"task": "t1", "task_short_id": "tsk-x", "assignee": "ses_w",
+		"reason": "renewal_write_exhausted", "source": "movement",
+	}, LeaseDeferredPayload("t1", "tsk-x", "ses_w", "renewal_write_exhausted", "movement"),
+		"#2420 class 2: reason = WHY the decision was held (the transport plane's failure, never a verdict), source = the rung that decided it")
 	// No builder output may collide with the reserved field names.
 	for _, m := range []map[string]string{
-		LeaseNudgePayload("t", "s", "n", "a"), LeaseRenewPayload("t", "s", "a", "movement"),
+		LeaseNudgePayload("t", "s", "n", "a", ""), LeaseRenewPayload("t", "s", "a", "movement"),
 		LeaseWedgePayload("t", "s", "a", "n", "e"), LeaseReclaimPayload("t", "s", "a", "r", 1),
+		LeaseDeferredPayload("t", "s", "a", "r", "movement"),
 	} {
 		for k := range m {
 			if k == FieldTopic || k == FieldAt {
@@ -1042,7 +1054,7 @@ func TestBoardEventBusRoundTrip(t *testing.T) {
 	_, err := bus.Publish(ctx, Event{Topic: BoardEventTopic("prj-1"),
 		Payload: BoardEventPayload("evt-1", "task", "t1", "move_stage", "{}", "{}", "at", "u1", "ws-1", "tsk-x")})
 	require.NoError(t, err)
-	_, err = bus.Publish(ctx, Event{Topic: LeaseNudgeTopic("t1"), Payload: LeaseNudgePayload("t1", "s", "n", "a")})
+	_, err = bus.Publish(ctx, Event{Topic: LeaseNudgeTopic("t1"), Payload: LeaseNudgePayload("t1", "s", "n", "a", "")})
 	require.NoError(t, err)
 
 	got := make(chan Message, 4)

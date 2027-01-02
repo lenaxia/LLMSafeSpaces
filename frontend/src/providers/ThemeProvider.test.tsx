@@ -2,6 +2,16 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { screen, act, waitFor } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { ThemeProvider, useTheme } from "./ThemeProvider";
+import { _resetStoreFromStorage } from "../hooks/useUserSettings";
+
+const mockSetUserSetting = vi.fn();
+vi.mock("../api/settings", () => ({
+  settingsApi: {
+    setUserSetting: (k: string, v: unknown) => mockSetUserSetting(k, v),
+    getUserSettings: vi.fn(),
+    getUserSchema: vi.fn(),
+  },
+}));
 
 function TestConsumer() {
   const { theme, resolved, setTheme } = useTheme();
@@ -19,7 +29,11 @@ function TestConsumer() {
 describe("ThemeProvider", () => {
   beforeEach(() => {
     localStorage.clear();
+    _resetStoreFromStorage();
+    mockSetUserSetting.mockReset();
+    mockSetUserSetting.mockResolvedValue({});
     document.documentElement.classList.remove("dark");
+    document.documentElement.removeAttribute("data-compact");
   });
 
   it("defaults to system theme", () => {
@@ -65,46 +79,21 @@ describe("ThemeProvider", () => {
     expect(() => render(<TestConsumer />)).toThrow("useTheme must be used within ThemeProvider");
   });
 
-  describe("compactMode", () => {
-    beforeEach(() => {
-      document.documentElement.removeAttribute("data-compact");
-    });
+  it("setTheme persists through exactly one PUT", async () => {
+    render(<ThemeProvider><TestConsumer /></ThemeProvider>);
+    act(() => { screen.getByText("dark").click(); });
+    await waitFor(() => expect(mockSetUserSetting).toHaveBeenCalledTimes(1));
+    expect(mockSetUserSetting).toHaveBeenCalledWith("theme", "dark");
+  });
 
-    it("sets data-compact=true when API returns compactMode true", async () => {
-      // Simulate authenticated session
-      Object.defineProperty(document, "cookie", { value: "lsp_session=abc", writable: true });
-      const { settingsApi } = await import("../api/settings");
-      vi.spyOn(settingsApi, "getUserSettings").mockResolvedValueOnce({
-        settings: { theme: "system", compactMode: true },
-        schemaVersion: 1,
-      });
-
-      render(<ThemeProvider><TestConsumer /></ThemeProvider>);
-
-      await waitFor(() => {
-        expect(document.documentElement.getAttribute("data-compact")).toBe("true");
-      });
-
-      vi.restoreAllMocks();
-      Object.defineProperty(document, "cookie", { value: "", writable: true });
-    });
-
-    it("sets data-compact=false when API returns compactMode false", async () => {
-      Object.defineProperty(document, "cookie", { value: "lsp_session=abc", writable: true });
-      const { settingsApi } = await import("../api/settings");
-      vi.spyOn(settingsApi, "getUserSettings").mockResolvedValueOnce({
-        settings: { theme: "system", compactMode: false },
-        schemaVersion: 1,
-      });
-
-      render(<ThemeProvider><TestConsumer /></ThemeProvider>);
-
-      await waitFor(() => {
-        expect(document.documentElement.getAttribute("data-compact")).toBe("false");
-      });
-
-      vi.restoreAllMocks();
-      Object.defineProperty(document, "cookie", { value: "", writable: true });
-    });
+  it("applies compactMode and fontSize from the shared settings store", async () => {
+    const { _updateSettingsCache } = await import("../hooks/useUserSettings");
+    render(<ThemeProvider><TestConsumer /></ThemeProvider>);
+    act(() => { _updateSettingsCache({ compactMode: true, fontSize: 16 }); });
+    expect(document.documentElement.getAttribute("data-compact")).toBe("true");
+    expect(document.documentElement.style.fontSize).toBe("16px");
+    act(() => { _updateSettingsCache({ compactMode: false }); });
+    expect(document.documentElement.getAttribute("data-compact")).toBe("false");
+    document.documentElement.style.fontSize = "";
   });
 });

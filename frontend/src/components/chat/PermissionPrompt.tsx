@@ -1,12 +1,22 @@
 import { useState } from "react";
 import { inputApi } from "../../api/input";
 import type { InputRequest } from "../../api/types";
+import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { AgentPrompt } from "./AgentPrompt";
 
 interface PermissionPromptProps {
   workspaceId: string;
   request: InputRequest & { whileAway?: boolean };
   onResolved: () => void;
+  /**
+   * #2446 — the workspace phase in the API's own vocabulary, supplied by
+   * the parent (ChatPage's status query). While the workspace is not
+   * ready the replies are NOT allowed (the owner's gating arm): the
+   * buttons are gated with the reason visible — never a doomed 503 with
+   * only a post-failure error. Undefined keeps the legacy ungated
+   * behavior for any caller that does not track phase.
+   */
+  workspacePhase?: string;
 }
 
 const PERMISSION_LABELS: Record<string, string> = {
@@ -20,13 +30,15 @@ function formatPermission(p: string): string {
   return PERMISSION_LABELS[p] ?? p.charAt(0).toUpperCase() + p.slice(1);
 }
 
-export function PermissionPrompt({ workspaceId, request, onResolved }: PermissionPromptProps) {
+export function PermissionPrompt({ workspaceId, request, onResolved, workspacePhase }: PermissionPromptProps) {
   const [submitting, setSubmitting] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const gated = !!workspacePhase && workspacePhase !== "Active";
 
   const handleReply = async (reply: "once" | "always" | "reject") => {
+    if (gated) return;
     if (reply === "reject" && !showFeedback) {
       setShowFeedback(true);
       return;
@@ -73,6 +85,17 @@ export function PermissionPrompt({ workspaceId, request, onResolved }: Permissio
 
       {error && <div className="text-red-600 text-sm mb-2">{error}</div>}
 
+      {/* #2446: the readiness gate's reason visible — the phase renders
+          pre-emptively (before any attempt), never only after a failure. */}
+      {gated && (
+        <div className="mb-2">
+          <WorkspaceReadinessIndicator phase={workspacePhase} />
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Permission replies unlock when the workspace is ready.
+          </p>
+        </div>
+      )}
+
       {showFeedback && (
         <input
           type="text"
@@ -87,13 +110,13 @@ export function PermissionPrompt({ workspaceId, request, onResolved }: Permissio
       )}
 
       <div className="flex gap-2">
-        <button onClick={() => handleReply("once")} disabled={submitting} className="px-3 py-1.5 text-sm rounded border border-green-500 text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-950">
+        <button onClick={() => handleReply("once")} disabled={submitting || gated} className="px-3 py-1.5 text-sm rounded border border-green-500 text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-950">
           Allow once
         </button>
-        <button onClick={() => handleReply("always")} disabled={submitting} className="px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-700">
+        <button onClick={() => handleReply("always")} disabled={submitting || gated} className="px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-700">
           Allow always
         </button>
-        <button onClick={() => handleReply("reject")} disabled={submitting} className="px-3 py-1.5 text-sm rounded border border-red-500 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950">
+        <button onClick={() => handleReply("reject")} disabled={submitting || gated} className="px-3 py-1.5 text-sm rounded border border-red-500 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950">
           {showFeedback ? "Confirm deny" : "Deny"}
         </button>
       </div>

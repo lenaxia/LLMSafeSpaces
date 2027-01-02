@@ -40,6 +40,12 @@ func (s *pushPathSessionStore) GetWorkspaceCredentials(_ context.Context, _ stri
 func (s *pushPathSessionStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error {
 	return nil
 }
+func (s *pushPathSessionStore) UpsertBedrockCredential(_ context.Context, _ []byte) error {
+	return nil
+}
+func (s *pushPathSessionStore) RemoveBedrockCredential(_ context.Context) error {
+	return nil
+}
 func (s *pushPathSessionStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil
 }

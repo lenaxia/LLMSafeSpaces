@@ -11,10 +11,13 @@
  *     fold's snapshot CARRIES the pendingInput → the prompt renders and
  *     stays answerable, and the "Session was interrupted" banner must NOT
  *     appear.
- *  2. Reconnect into a genuinely stuck session (opencode restarted and
- *     lost the question): the fold says BUSY with a running question tool
- *     in history while snapshots NEVER carry pendingInputs → after the
- *     1.5s dwell the auto-abort fires and the banner appears.
+ *  2. A session that LOOKS stuck (the fold says BUSY with a running
+ *     question tool in history while snapshots never carry
+ *     pendingInputs) is NOT aborted by the client (design 0081 §3A): the
+ *     same shape is what a just-answered question looks like, and the
+ *     former client auto-abort killed live turns on it (2026-12-27
+ *     incident). Lost-input recovery is agentd's, behind a revision-
+ *     guarded server check.
  */
 import { test, expect } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
@@ -234,12 +237,11 @@ test.describe("Stuck-session auto-abort gating (PR #852, mocked backend)", () =>
     await expect(page.getByText("GitHub auth required — approve?")).not.toBeVisible({ timeout: 10_000 });
   });
 
-  test("genuinely stuck session (fold busy, snapshots never carry pendingInputs) is still auto-aborted with banner", async ({ page }) => {
+  test("stuck-looking session (fold busy, snapshots never carry pendingInputs) is NOT aborted by the client and shows no interrupted banner", async ({ page }) => {
     await setupAPIMocks(page);
-    // opencode restarted and lost the question: the fold stays BUSY with a
+    // The former auto-abort's full evidence: the fold stays BUSY with a
     // running question tool in history while NO snapshot ever carries a
-    // pendingInput — the fold evidence holds through the 1.5s dwell and the
-    // auto-abort fires.
+    // pendingInput. The client must not decide the session is stuck.
     let contractHits = 0;
     await page.route(`${API_PREFIX}/workspaces/${WORKSPACE_ID}/contract-events`, async (route: Route) => {
       contractHits++;
@@ -263,9 +265,11 @@ test.describe("Stuck-session auto-abort gating (PR #852, mocked backend)", () =>
 
     await page.goto(`/chat/${WORKSPACE_ID}/${SESSION_ID}`);
 
-    // Abort must fire after the dwell (+ history load + polling margin),
-    // and the banner must appear.
-    await expect(page.getByText(/Session was interrupted/i)).toBeVisible({ timeout: 10_000 });
-    expect(abortCalled).toBe(true);
+    // Well past the former 1.5s dwell (+ history load + polling margin):
+    // no abort, no banner, and the running question stays in the transcript.
+    await expect(page.getByText(/push to github/i)).toBeVisible({ timeout: 10_000 });
+    await page.waitForTimeout(4_000);
+    await expect(page.getByText(/Session was interrupted/i)).not.toBeVisible();
+    expect(abortCalled).toBe(false);
   });
 });

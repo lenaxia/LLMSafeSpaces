@@ -98,13 +98,22 @@ type BoardTask struct {
 	// stage (never a stored stage; BoardStageFailed is the terminus);
 	// PendingOrigin carries the flag's provenance (also set on
 	// failed/escalated rows: the re-arm queue's marker).
-	PendingInput       bool                       `json:"pending_input"`
-	NudgeID            string                     `json:"nudge_id,omitempty"`
-	NudgedAt           string                     `json:"nudged_at,omitempty"`
-	PendingOrigin      string                     `json:"pending_origin,omitempty"`
-	Paused             bool                       `json:"paused"`
-	WaitingOn          string                     `json:"waiting_on,omitempty"`
-	Backpressure       string                     `json:"backpressure,omitempty"`
+	PendingInput  bool   `json:"pending_input"`
+	NudgeID       string `json:"nudge_id,omitempty"`
+	NudgedAt      string `json:"nudged_at,omitempty"`
+	PendingOrigin string `json:"pending_origin,omitempty"`
+	Paused        bool   `json:"paused"`
+	WaitingOn     string `json:"waiting_on,omitempty"`
+	WaitingDetail string `json:"waiting_detail,omitempty"`
+	Backpressure  string `json:"backpressure,omitempty"`
+	// PendingInputExit (derived, informational — the pending-input
+	// self-freeze usability fix, tsk-smooth-myriad-remembers): when the
+	// pending_input flag is set, the read edge names the clear paths
+	// here — the worker-setter's in-place retraction and the
+	// manager-grade claim-token-less moves — so a frozen state is
+	// self-describing (the 2026-12-16 freeze cost multiple discovery
+	// turns because nothing named them). Empty when unflagged.
+	PendingInputExit   string                     `json:"pendingInputExit,omitempty"`
 	Tags               []string                   `json:"tags"`
 	AcceptanceCriteria []BoardAcceptanceCriterion `json:"acceptance_criteria"`
 	IsBlocked          bool                       `json:"is_blocked"`
@@ -489,10 +498,26 @@ func (s *BoardService) PauseTask(ctx context.Context, id string) (*BoardTask, er
 	return &t, nil
 }
 
-// ResumeTask clears the pause and delivers the RESUME directive.
+// ResumeTask clears the pause and delivers the RESUME directive. A story
+// whose recorded PR is already merged refuses 409 already_merged (409
+// merge_state_unknown when its merge state cannot be read) and stays
+// paused; ResumeTaskRerun is the explicit re-run.
 func (s *BoardService) ResumeTask(ctx context.Context, id string) (*BoardTask, error) {
+	return s.resumeTask(ctx, id, false)
+}
+
+// ResumeTaskRerun resumes with the explicit re-run lever: the story is
+// dispatched even when its recorded PR is already merged.
+func (s *BoardService) ResumeTaskRerun(ctx context.Context, id string) (*BoardTask, error) {
+	return s.resumeTask(ctx, id, true)
+}
+
+func (s *BoardService) resumeTask(ctx context.Context, id string, rerun bool) (*BoardTask, error) {
+	body := struct {
+		Rerun bool `json:"rerun,omitempty"`
+	}{Rerun: rerun}
 	var t BoardTask
-	if err := s.c.do(ctx, http.MethodPost, fmt.Sprintf("/me/tasks/%s/resume", id), struct{}{}, &t); err != nil {
+	if err := s.c.do(ctx, http.MethodPost, fmt.Sprintf("/me/tasks/%s/resume", id), body, &t); err != nil {
 		return nil, err
 	}
 	return &t, nil

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // RestartReasonMarkerPath is the PVC-backed path where agentd writes a
@@ -98,6 +99,16 @@ const (
 	// the same family (the PVC twin under the platform dir survives
 	// the recreation; see writeAgentRefreshRestartMarkers).
 	RestartReasonAgentRefresh = "agent_refresh"
+
+	// RestartReasonContainerRestart (#2596) is recorded by the SIDECAR
+	// when the supervisor's boot id changes: kubelet restarted the
+	// workspace container (an OOM kill under memory.oom.group, or the
+	// supervisor itself died) and the supervisor's in-process restart
+	// counters died with it. It is a restart-log reason only — never a
+	// member of the control socket's restart enum (nothing requests it).
+	// The controller refines it to "oom" when the container's
+	// lastState.terminated.reason is OOMKilled.
+	RestartReasonContainerRestart = "container_restart"
 )
 
 // restartReason is the on-disk JSON shape of the restart-reason marker.
@@ -106,12 +117,40 @@ const (
 // (tsk-rugged-porcupine-seizes) is the refresh_workspace tool's
 // agent-supplied free text — present only on agent_refresh markers,
 // omitted everywhere else, so the legacy shape is byte-identical for
-// every other writer.
+// every other writer. PendingTurn (#2420 item 6, design 0080 §6.2 step
+// 1) is the refresh-cut's pending-turn hint — present only on
+// agent_refresh markers that captured one, omitted everywhere else
+// (the legacy shape stays byte-identical for every writer that does
+// not capture one).
 type restartReason struct {
-	Reason      string   `json:"reason"`
-	Timestamp   string   `json:"timestamp"`
-	SecretNames []string `json:"secretNames,omitempty"`
-	AgentReason string   `json:"agentReason,omitempty"`
+	Reason      string           `json:"reason"`
+	Timestamp   string           `json:"timestamp"`
+	SecretNames []string         `json:"secretNames,omitempty"`
+	AgentReason string           `json:"agentReason,omitempty"`
+	PendingTurn *PendingTurnHint `json:"pendingTurn,omitempty"`
+}
+
+// PendingTurnHint is the refresh marker's pending-turn record (design
+// 0080 §6.2 step 1): the calling session's id plus the in-flight
+// instruction's identity at DECISION time — the boot-time
+// resume-replay's anchor. "A marker written at completion time is lost
+// exactly when it is needed most" (the M3 ruling): the hint rides the
+// same DECISION-time atomic arm cycle the typed reason rides, because
+// the pod the completion would have lived on is the pod the cut kills.
+// The instruction's identity is the transcript's newest user message
+// id at decision time — the transcript is PVC-persisted truth, so the
+// id survives the pod death and the boot sweep can anchor both the
+// replay's idempotency id (msg_resume_<id>) and the user-takeover
+// check (a user message NEWER than this one means the human took
+// over — never replayed) on it.
+type PendingTurnHint struct {
+	SessionID string `json:"sessionID"`
+	// InstructionID is the in-flight instruction's transcript identity
+	// (the newest user message id at decision time). Empty when the
+	// capture could not prove one (degraded store, no identity) — the
+	// hint then anchors the session alone and the boot sweep's tail
+	// predicate carries the identification.
+	InstructionID string `json:"instructionID,omitempty"`
 }
 
 // writeRestartReasonMarker writes a JSON marker file recording the reason
@@ -178,6 +217,38 @@ func writeRestartReasonMarkerValue(path string, m restartReason) error {
 		}
 	}
 	return nil
+}
+
+// writePlatformRestartReason writes the PVC copy of the marker
+// (platform/last-restart-reason.json) under the pkg/agentd/sharedmode
+// rule: born 0660 (umask-proof), replaced by temp+rename so the writer
+// needs only platform/'s group-write bit — never ownership of the file
+// the OTHER mode's uid left behind on a flipped PVC. The pod-local tmpfs
+// marker keeps writeRestartReasonMarkerValue's per-uid fallback
+// discipline (a sticky dir, where rename cannot replace a foreign file).
+func writePlatformRestartReason(path string, m restartReason) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal restart-reason marker: %w", err)
+	}
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("create marker dir: %w", err)
+	}
+	tmp := path + ".tmp"
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // restartMarkerCandidates returns every marker file that could hold the

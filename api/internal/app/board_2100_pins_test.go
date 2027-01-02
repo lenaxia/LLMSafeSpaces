@@ -209,7 +209,7 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 	// send-mark), wrapped only to count — the ordinal question needs
 	// the mark the real sender records.
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {

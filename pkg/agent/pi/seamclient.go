@@ -272,6 +272,26 @@ func (t *loopbackTransport) Release(ctx context.Context, userID, workspaceID, se
 	return t.tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/release", nil, nil)
 }
 
+// KillSession routes to the bridge's kill endpoint (the stop
+// escalation, abort_escalate.go): the live child is killed at once and
+// the persisted file kept.
+func (t *loopbackTransport) KillSession(ctx context.Context, userID, workspaceID, sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	return t.tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/kill", nil, nil)
+}
+
+var _ ChildKiller = (*loopbackTransport)(nil)
+
+// SessionBusy is the bridge aggregator's busy verdict for the session
+// (the stop escalation's idle check — no child RPC).
+func (t *loopbackTransport) SessionBusy(ctx context.Context, _, _, sessionID string) (bool, error) {
+	return sessionBusyFromStatus(ctx, t.tgt, t.client, sessionID)
+}
+
+var _ SessionBusyReader = (*loopbackTransport)(nil)
+
 // --- SeamClient: session lifecycle ---------------------------------------
 
 // SessionCreate spawns a pinned child with a platform-minted id and
@@ -577,6 +597,23 @@ func (c *SeamBridgeClient) SessionSetModel(ctx context.Context, sessionID string
 		return fmt.Errorf("pi requires provider/model: set_model carries both halves (model ref %q has no provider)", ref.ID)
 	}
 	return c.a.SetSessionModel(ctx, "", "", sessionID, &session.ModelRef{ID: ref.ID, Provider: ref.Provider})
+}
+
+// SessionModelStamp is the seam's stamp read-back (design 0080 class
+// 5): the adapter's DEDICATED model read — the LIVE get_state fold
+// (what the child actually boots with; never the file-scan listing
+// fold) — rendered in the seam's SessionModelRef wire shape. A pi-down
+// read is an error and a session pi reports gone fails typed
+// (agent.ErrSessionNotFound): the caller's stamp verification refuses
+// both (an unvalidatable read is never a pass). A state carrying no
+// model answers (nil, nil) — the caller refuses it (the
+// born-model-blind shape is a verdict, never a pass).
+func (c *SeamBridgeClient) SessionModelStamp(ctx context.Context, sessionID string) (*agent.SessionModelRef, error) {
+	m, err := c.a.SessionModelRef(ctx, "", "", sessionID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return &agent.SessionModelRef{ID: m.ID, ProviderID: m.Provider}, nil
 }
 
 // SessionSendAgent delivers one workflow agent-node turn on pi wiring

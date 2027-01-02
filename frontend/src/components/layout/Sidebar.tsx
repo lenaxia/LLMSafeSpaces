@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { workspacesApi } from "../../api/workspaces";
+import { isOrchestratorSession, ORCHESTRATOR_NEEDS_DECISION } from "../../lib/orchestrator";
+import type { OrchestratorDecision } from "../../api/workspaces";
+import { OrchestratorRemovalDialog } from "./OrchestratorRemovalDialog";
 import { workspaceWorkflowApi } from "../../api/workflows";
 import { useConfirmDialog } from "../../hooks/useConfirmDialog";
 import { orgsApi } from "../../api/orgs";
@@ -14,8 +17,10 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
-import { FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
+import { BackpressureIndicator, useWorkspaceBackpressure } from "../board/Backpressure";
+import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
+import { SessionQuotaStrip } from "../session/SessionQuotaStrip";
 import { KebabMenu } from "../ui/KebabMenu";
 import type { KebabMenuItem } from "../ui/KebabMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -38,6 +43,7 @@ import {
   Archive,
   KanbanSquare,
   Bot,
+  Ghost,
 } from "lucide-react";
 import { Spinner } from "../ui/Spinner";
 import { BusyIndicator } from "../ui/BusyIndicator";
@@ -45,11 +51,23 @@ import type { SessionListItem, WorkspaceListItem } from "../../api/types";
 import { sessionDisplayTitle } from "../../lib/names";
 import { formatRelativeTime } from "../../lib/time";
 import { useNow } from "../../hooks/useNow";
+import { useIsMobile } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { buildSessionTree, ancestorChain } from "../../lib/sessionTree";
 import type { SessionTreeNode } from "../../lib/sessionTree";
 import { isWorkerSession, sortByRecentActivity } from "../../lib/sessionWorker";
 import { useUserSetting } from "../../hooks/useUserSettings";
+
+// Workspace lifecycle kebab actions (suspend/resume/refresh compute/delete) alert on
+// failure — the same feedback contract as the session kebab siblings —
+// carrying the API's reason (e.g. a 403 workspace-access denial) so a
+// refused action never looks like a silent no-op.
+function alertWorkspaceActionFailed(action: "suspend" | "resume" | "refresh compute for" | "delete") {
+  return (err: unknown) => {
+    const reason = err instanceof ApiClientError && err.body?.error ? `: ${err.body.error}` : ".";
+    try { window.alert(`Failed to ${action} workspace${reason}`); } catch { /* blocked */ }
+  };
+}
 
 interface Props {
   onNavigate?: () => void;
@@ -57,6 +75,7 @@ interface Props {
 
 export function Sidebar({ onNavigate }: Props) {
   const { logout, user } = useAuth();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -67,6 +86,9 @@ export function Sidebar({ onNavigate }: Props) {
   );
   const [renamingWs, setRenamingWs] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<{ wsId: string; sessionId: string; title: string } | null>(null);
+  // The API's 409 orchestrator_delete_needs_decision, as a dialog: the
+  // workspace orchestrator is removed only with a successor or a fresh one.
+  const [orchRemoval, setOrchRemoval] = useState<{ wsId: string; sessionId: string; action: "delete" | "archive" } | null>(null);
 
   const { data: workspaces } = useQuery({
     queryKey: ["workspaces"],
@@ -99,6 +121,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
       queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
     },
+    onError: alertWorkspaceActionFailed("resume"),
   });
 
   const suspendMutation = useMutation({
@@ -107,6 +130,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("suspend"),
   });
 
   const refreshComputeMutation = useMutation({
@@ -115,6 +139,7 @@ export function Sidebar({ onNavigate }: Props) {
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["workspace-status"] });
     },
+    onError: alertWorkspaceActionFailed("refresh compute for"),
   });
 
   // First-session picker wiring (bind-once, 2026-11-16): the optional
@@ -173,6 +198,7 @@ export function Sidebar({ onNavigate }: Props) {
         navigate("/chat");
       }
     },
+    onError: alertWorkspaceActionFailed("delete"),
   });
 
   const renameSessionMutation = useMutation({
@@ -195,7 +221,11 @@ export function Sidebar({ onNavigate }: Props) {
     },
     // Same feedback contract as the adjacent kebab siblings (force stop,
     // delete): a failed call alerts instead of closing the menu silently.
-    onError: () => {
+    onError: (err: unknown, vars) => {
+      if (needsOrchestratorDecision(err)) {
+        setOrchRemoval({ wsId: vars.wsId, sessionId: vars.sessionId, action: "archive" });
+        return;
+      }
       try { window.alert("Failed to change archive state."); } catch { /* blocked */ }
     },
   });
@@ -220,7 +250,17 @@ export function Sidebar({ onNavigate }: Props) {
   };
 
   return (
-    <aside className="flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96" style={{ width: "16rem" }} aria-label="Navigation">
+    // Mobile: fill the 90vw SidebarDrawer (no desktop resize handle or
+    // 16rem/max-w-96 clamp). Desktop: unchanged resizable 16rem column.
+    <aside
+      className={
+        isMobile
+          ? "flex h-full w-full flex-col border-r border-border bg-card overflow-auto"
+          : "flex h-full flex-col border-r border-border bg-card resize-x overflow-auto min-w-48 max-w-96"
+      }
+      style={isMobile ? undefined : { width: "16rem" }}
+      aria-label="Navigation"
+    >
       <div className="flex items-center justify-between border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
         <h1 className="text-sm font-semibold">Safe Space</h1>
         <NewWorkspaceSplitButton
@@ -307,7 +347,7 @@ export function Sidebar({ onNavigate }: Props) {
               }
               onRenameSession={(sessionId, title) => setRenamingSession({ wsId: ws.id, sessionId, title })}
               onAbortSession={(sid) => {
-                workspacesApi.abortSession(ws.id, sid)
+                workspacesApi.abortSession(ws.id, sid, { force: true })
                   .catch(() => {
                     try { window.alert("Failed to force stop session."); } catch { /* blocked */ }
                   });
@@ -322,9 +362,14 @@ export function Sidebar({ onNavigate }: Props) {
                     workspacesApi.deleteSession(ws.id, sid)
                       .catch((err: unknown) => {
                         if (err instanceof ApiClientError && err.status === 404) return;
+                        if (needsOrchestratorDecision(err)) {
+                          setOrchRemoval({ wsId: ws.id, sessionId: sid, action: "delete" });
+                          return "needs-decision" as const;
+                        }
                         throw err;
                       })
-                      .then(() => {
+                      .then((outcome) => {
+                        if (outcome === "needs-decision") return;
                         queryClient.invalidateQueries({ queryKey: ["sessions", ws.id] });
                         if (sid === sessionId) {
                           navigate(`/chat/${ws.id}`);
@@ -375,6 +420,31 @@ export function Sidebar({ onNavigate }: Props) {
         </div>
       </div>
       {confirmDialog}
+      {orchRemoval && (
+        <OrchestratorRemovalDialog
+          open
+          onOpenChange={(o) => { if (!o) setOrchRemoval(null); }}
+          action={orchRemoval.action}
+          sessionId={orchRemoval.sessionId}
+          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", orchRemoval.wsId])?.sessions ?? []}
+          onDecide={(decision: OrchestratorDecision) => {
+            const { wsId, sessionId: sid, action } = orchRemoval;
+            setOrchRemoval(null);
+            const call = action === "delete"
+              ? workspacesApi.deleteSession(wsId, sid, decision)
+              : workspacesApi.setSessionArchived(wsId, sid, true, decision);
+            call
+              .then(() => {
+                queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
+                queryClient.invalidateQueries({ queryKey: ["orchestrator", wsId] });
+                if (action === "delete" && sid === sessionId) navigate(`/chat/${wsId}`);
+              })
+              .catch(() => {
+                try { window.alert(`Failed to ${action} the orchestrator session.`); } catch { /* blocked */ }
+              });
+          }}
+        />
+      )}
     </aside>
   );
 }
@@ -452,6 +522,9 @@ function WorkspaceGroup({
   const isActive = workspace.phase === "Active";
   const busyCount = useWorkspaceBusyCount(workspace.id);
   const hung = useWorkspaceHung(workspace.id);
+  // 2026-12-27: the board backpressure state per target workspace (one
+  // shared react-query cache — the board page's projects key).
+  const backpressure = useWorkspaceBackpressure();
 
   // Bind-once harness state (owner ruling 2026-11-16): an unbound
   // workspace has never had a session (the API binds BEFORE creating
@@ -514,7 +587,13 @@ function WorkspaceGroup({
   };
 
   const versionFooter: string[] = [
-    ...(workspace.agentVersion ? [`opencode v${workspace.agentVersion}`] : []),
+    // #2501: the badge reads the workspace's actual harness (the same
+    // field the HarnessBadge consumes) — never a hardcoded name. The
+    // default matches the platform default harness, not a hardcoded
+    // string (a pi workspace must read "pi v…", not "opencode v…").
+    ...(workspace.agentVersion
+      ? [`${workspace.harness ?? DEFAULT_HARNESS} v${workspace.agentVersion}`]
+      : []),
     ...(workspace.imageTag ? [`image: ${workspace.imageTag}`] : []),
   ];
 
@@ -574,6 +653,10 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
+            {/* 2026-12-27: the workspace-level backpressure marker —
+             * visible outside the board (the board projects' debounced
+             * pressure state, folded per target workspace). */}
+            <BackpressureIndicator pressure={backpressure.get(workspace.id)} className="ml-1" />
             {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (
@@ -589,7 +672,7 @@ function WorkspaceGroup({
                   blocked on cluster CRD — operator action required
                 </span>
               ) : (
-                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+                <span className="text-xs text-muted-foreground" data-testid="workspace-readiness-indicator" data-phase={workspace.phase}>{workspace.phase}</span>
               )
             )}
             {!expanded && busyCount > 0 && !hung && (
@@ -673,6 +756,9 @@ function WorkspaceGroup({
           if (!open) onConsumeCreateError?.();
         }}
         workspaceName={workspace.name}
+        // #2446: the phase rides to the picker — the workspace's state
+        // renders where the choice happens, before the submit.
+        phase={workspace.phase}
         options={harnessOptions}
         submitting={creatingSession}
         error={wsCreateError}
@@ -744,9 +830,16 @@ function WorkspaceSessionList({
   // ChatPage mounted first, worker origins never merged and the
   // Workers folder miscounted. The origins now ride their own cache
   // and merge at this consumer — deterministic by construction.
-  const { data: sessions, isLoading } = useQuery({
+  //
+  // The query rides getSessionsWithTruthState (the meta shape): the
+  // SAME fetch also carries the truth-plane recovery headers (the
+  // 2026-12-20 storm's owner directive — the workspace's recovering
+  // state must be visible, never a silent drain). The sessions array
+  // is data.data (the meta's body); the recovering flag + the count
+  // render the recovery strip.
+  const { data: truth, isLoading } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId, { includeArchived: true }),
     enabled: !!workspaceId,
     // #1646: reconciliation floor for the session LIST (and its unread
     // reconcile, which runs on every cache update). SSE events converge
@@ -760,6 +853,7 @@ function WorkspaceSessionList({
     refetchInterval: 60_000,
     refetchOnWindowFocus: true,
   });
+  const sessions = truth?.sessions;
 
   // #1915/#1966 origin marks on their own cache; the sidebar merges
   // them into the (shared) session rows at the consumer seam.
@@ -772,16 +866,34 @@ function WorkspaceSessionList({
     refetchOnWindowFocus: true,
   });
 
+  // Session anti-entropy S5: the orphaned rows (history-bearing rows the
+  // reconcile pass confirmed gone at the harness — out of the quota,
+  // purgeable). Own cache key, NOT under ["sessions", wsId] (the
+  // SessionQuotaStrip rationale: consumers read every ["sessions", *]
+  // entry as the session-list shape). They leave the main list and the
+  // Archived group for the "Orphaned (n)" group below.
+  const { data: orphaned } = useQuery({
+    queryKey: ["session-orphans", workspaceId],
+    queryFn: () => workspacesApi.getOrphanedSessions(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+  const orphanedSessions = useMemo(() => orphaned?.sessions ?? [], [orphaned]);
+
   const mergedSessions = useMemo(() => {
-    if (!sessions || !sessionOrigins || sessionOrigins.length === 0) {
-      return sessions;
+    const orphanIds = new Set(orphanedSessions.map((s) => s.id));
+    const listed = orphanIds.size > 0 ? sessions?.filter((s) => !orphanIds.has(s.id)) : sessions;
+    if (!listed || !sessionOrigins || sessionOrigins.length === 0) {
+      return listed;
     }
     const originMap = new Map(sessionOrigins.map((o) => [o.sessionId, o.origin]));
-    return sessions.map((s) => ({
+    return listed.map((s) => ({
       ...s,
       origin: originMap.get(s.id) || s.origin,
     }));
-  }, [sessions, sessionOrigins]);
+  }, [sessions, sessionOrigins, orphanedSessions]);
 
   // S36.5: Subscribe to workspace status cache (populated by ChatPage poller)
   // to show per-session context usage indicators. staleTime:Infinity + enabled:false
@@ -961,6 +1073,8 @@ function WorkspaceSessionList({
   // deliberate friction. Expanding requires a human click; nothing
   // auto-expands it (not even selecting an archived session).
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+  // S5: the Orphaned group is collapsed by default, like Archived.
+  const [orphanedExpanded, setOrphanedExpanded] = useState(false);
 
   // #1966/rulings 6+7: the Workers group is collapsed by default
   // (the group IS the decluttering), but — unlike Archived — a live
@@ -1009,6 +1123,10 @@ function WorkspaceSessionList({
       {isLoading && (
         <div className="px-2 py-1 text-xs text-muted-foreground">Loading...</div>
       )}
+
+      {/* S8: the session caps + live counts (the owner's "CLEARLY
+       * DISPLAYED" ruling — GET /session-quota). */}
+      {!isLoading && <SessionQuotaStrip workspaceId={workspaceId} sessionCount={liveSessions.length} />}
 
       {!isLoading && (!mergedSessions || mergedSessions.length === 0) && (
         <div className="px-2 py-1">
@@ -1106,6 +1224,15 @@ function WorkspaceSessionList({
           )}
         </div>
       )}
+
+      {orphanedSessions.length > 0 && (
+        <OrphanedGroup
+          workspaceId={workspaceId}
+          sessions={orphanedSessions}
+          expanded={orphanedExpanded}
+          onToggleExpand={() => setOrphanedExpanded((v) => !v)}
+        />
+      )}
     </div>
   );
 }
@@ -1176,6 +1303,14 @@ function SessionTreeRow({
   // A group root (rootLevel) is top-level in the indicator sense even
   // though it renders indented at depth 1 — see SessionTreeRowProps.
   const isTopLevel = depth === 0 || rootLevel;
+  const queryClient = useQueryClient();
+  const { data: orchestrator } = useQuery({
+    queryKey: ["orchestrator", workspaceId],
+    queryFn: () => workspacesApi.getOrchestrator(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 60_000,
+  });
+  const isOrchestrator = isOrchestratorSession(orchestrator, s.id);
   const rowStatus: SessionDisplayStatus =
     isTopLevel && pendingIndicatorIds.has(s.id) ? "pending_input"
     : status === "pending_input" ? "busy"
@@ -1196,6 +1331,18 @@ function SessionTreeRow({
   }
 
   const kebabItems: KebabMenuItem[] = [
+    ...(isTopLevel && !s.archived && !isOrchestrator && (!s.origin || s.origin === "manual" || s.origin === "api")
+      ? [{
+          label: "Make workspace orchestrator",
+          onClick: () => {
+            workspacesApi.setOrchestrator(workspaceId, s.id)
+              .then(() => queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] }))
+              .catch(() => {
+                try { window.alert("Failed to move the orchestrator role."); } catch { /* blocked */ }
+              });
+          },
+        }]
+      : []),
     {
       label: "Copy link",
       onClick: () => navigator.clipboard.writeText(`${window.location.origin}/chat/${workspaceId}/${s.id}`),
@@ -1282,6 +1429,15 @@ function SessionTreeRow({
           >
             {title}
           </span>
+          {isOrchestrator && (
+            <span
+              className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase text-emerald-600 bg-emerald-600/10"
+              title="Workspace orchestrator: role:orchestrator messages land here; deleting or archiving it asks who takes over"
+              data-testid="orchestrator-badge"
+            >
+              orchestrator
+            </span>
+          )}
           {s.origin && s.origin !== "manual" && (
             <span
               className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase"
@@ -1424,6 +1580,83 @@ function ArchivedGroup({
   );
 }
 
+interface OrphanedGroupProps {
+  workspaceId: string;
+  /** The orphaned rows (GET /sessions/orphaned), oldest confirmation first. */
+  sessions: SessionListItem[];
+  expanded: boolean;
+  onToggleExpand: () => void;
+}
+
+/**
+ * Session anti-entropy S5: "Orphaned (n)" — history-bearing sessions the
+ * agent no longer has (the reconcile pass confirmed each one gone by ID
+ * on several passes). They no longer count toward the session limit.
+ * The rows are informational (there is nothing left to open); the
+ * group's one-click Purge removes them all. The server re-probes every
+ * row before it deletes it, so a session that came back is skipped.
+ */
+function OrphanedGroup({ workspaceId, sessions, expanded, onToggleExpand }: OrphanedGroupProps) {
+  const queryClient = useQueryClient();
+  const purge = useMutation({
+    mutationFn: () => workspacesApi.purgeOrphanedSessions(workspaceId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["session-orphans", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["session-quota", workspaceId] });
+    },
+  });
+  return (
+    <div className="mt-0.5" data-testid="orphaned-group">
+      <div className="group flex items-center rounded-md transition-colors hover:bg-accent/50">
+        <button
+          onClick={onToggleExpand}
+          className="flex flex-1 items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground"
+          aria-label={expanded ? "Collapse orphaned sessions" : "Expand orphaned sessions"}
+          aria-expanded={expanded}
+          title="Sessions the agent no longer has. They keep their history entry until purged and do not count toward the session limit."
+        >
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 flex-shrink-0" />
+          ) : (
+            <ChevronRight className="h-3 w-3 flex-shrink-0" />
+          )}
+          <Ghost className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate text-muted-foreground/80">Orphaned ({sessions.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => purge.mutate()}
+          disabled={purge.isPending}
+          className="mr-1 flex-shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          data-testid="orphaned-purge"
+          aria-label="Purge orphaned sessions"
+        >
+          {purge.isPending ? "Purging…" : "Purge"}
+        </button>
+      </div>
+      {purge.isError && (
+        <div className="px-2 py-0.5 text-xs text-destructive" data-testid="orphaned-purge-error">
+          Purge failed — try again.
+        </div>
+      )}
+      {expanded &&
+        sessions.map((session) => (
+          <div
+            key={session.id}
+            className="flex items-center gap-1 px-2 py-1 pl-6 text-sm text-muted-foreground/70"
+            data-testid="orphaned-session"
+            title={session.title || session.id}
+          >
+            <MessageSquareText className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">{sessionDisplayTitle(session.title, session.lastMessageAt)}</span>
+            <span className="flex-shrink-0 text-xs text-muted-foreground/50">{session.messageCount}</span>
+          </div>
+        ))}
+    </div>
+  );
+}
+
 interface WorkersGroupProps {
   /** Worker-provenance root nodes, activity-sorted (their subagent subtrees attached). */
   nodes: SessionTreeNode[];
@@ -1537,4 +1770,9 @@ function WorkersGroup({
         ))}
     </>
   );
+}
+
+/** The API refused to remove the workspace orchestrator without a decision. */
+function needsOrchestratorDecision(err: unknown): boolean {
+  return err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION;
 }

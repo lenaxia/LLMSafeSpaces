@@ -1791,9 +1791,15 @@ type Event struct {
 	// #2061/#2064: present only on EVENT_TYPE_BOARD_TURN_END. The raw
 	// session id rides session_id/internal_session_id exactly as every
 	// other event (one identity space); the board facts ride here.
-	BoardTurnEnd  *BoardTurnEnd `protobuf:"bytes,14,opt,name=board_turn_end,json=boardTurnEnd,proto3" json:"board_turn_end,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	BoardTurnEnd *BoardTurnEnd `protobuf:"bytes,14,opt,name=board_turn_end,json=boardTurnEnd,proto3" json:"board_turn_end,omitempty"`
+	// Design 0081 §3A: on EMISSION the authority stamps the session's turn
+	// ordinal AFTER this event folded (SessionSnapshot.turn_seq's live
+	// twin), so a consumer's fold always holds the turn it last saw — the
+	// view an InterruptAction.if_turn_seq precondition carries. The
+	// session revision needs no stamp: it IS the frame's seq.
+	SessionTurnSeq int64 `protobuf:"varint,15,opt,name=session_turn_seq,json=sessionTurnSeq,proto3" json:"session_turn_seq,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Event) Reset() {
@@ -1922,6 +1928,13 @@ func (x *Event) GetBoardTurnEnd() *BoardTurnEnd {
 		return x.BoardTurnEnd
 	}
 	return nil
+}
+
+func (x *Event) GetSessionTurnSeq() int64 {
+	if x != nil {
+		return x.SessionTurnSeq
+	}
+	return 0
 }
 
 // BoardTurnEnd is the #2061/#2064 turn-end publication's payload: the
@@ -2148,7 +2161,7 @@ const file_llmsafespaces_abi_v1_contract_proto_rawDesc = "" +
 	"\x04tool\x18\x0e \x01(\v2\x1d.llmsafespaces.abi.v1.ToolRefR\x04tool\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xa9\x05\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xd3\x05\n" +
 	"\x05Event\x123\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x1f.llmsafespaces.abi.v1.EventTypeR\x04type\x128\n" +
 	"\ttimestamp\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1d\n" +
@@ -2166,7 +2179,8 @@ const file_llmsafespaces_abi_v1_contract_proto_rawDesc = "" +
 	"\x05input\x18\v \x01(\v2\".llmsafespaces.abi.v1.InputRequestR\x05input\x121\n" +
 	"\x05error\x18\f \x01(\v2\x1b.llmsafespaces.abi.v1.ErrorR\x05error\x12.\n" +
 	"\x13internal_session_id\x18\r \x01(\tR\x11internalSessionId\x12H\n" +
-	"\x0eboard_turn_end\x18\x0e \x01(\v2\".llmsafespaces.abi.v1.BoardTurnEndR\fboardTurnEnd\"\xa0\x01\n" +
+	"\x0eboard_turn_end\x18\x0e \x01(\v2\".llmsafespaces.abi.v1.BoardTurnEndR\fboardTurnEnd\x12(\n" +
+	"\x10session_turn_seq\x18\x0f \x01(\x03R\x0esessionTurnSeq\"\xa0\x01\n" +
 	"\fBoardTurnEnd\x12\x1a\n" +
 	"\badvanced\x18\x01 \x01(\bR\badvanced\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12(\n" +

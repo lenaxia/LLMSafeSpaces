@@ -91,7 +91,18 @@ describe("Workspace activate flow — state machine", () => {
   it("resuming state shows spinner with transitioning message", async () => {
     (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ phase: "Resuming" });
     renderChat("/chat/ws-1");
-    await waitFor(() => expect(screen.getByText(/resuming/i)).toBeInTheDocument());
+    // #2446: the readiness panel now ALSO renders the phase as the
+    // first-class indicator (the API's own vocabulary) — scope the
+    // headline assertion to the panel's headline element.
+    await waitFor(() =>
+      expect(screen.getByText(/workspace is resuming/i)).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("workspace-readiness-indicator")).toHaveAttribute(
+        "data-phase",
+        "Resuming",
+      ),
+    );
   });
 
   it("active workspace with session enables composer", async () => {

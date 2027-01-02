@@ -6,6 +6,7 @@ package settings
 import (
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // Validate checks that value is valid for the given setting definition.
@@ -74,23 +75,58 @@ func Validate(def SettingDef, value any) error {
 			return fmt.Errorf("key %q: value %q not in allowed values %v", def.Key, s, def.Enum)
 		}
 	case TypeStrings:
+		var items []string
 		switch v := value.(type) {
 		case []string:
-			// valid
-			_ = v
+			items = v
 		case []any:
 			for i, item := range v {
-				if _, ok := item.(string); !ok {
+				s, ok := item.(string)
+				if !ok {
 					return fmt.Errorf("key %q: element %d is %T, expected string", def.Key, i, item)
 				}
+				items = append(items, s)
 			}
 		default:
 			return fmt.Errorf("key %q: expected []string, got %T", def.Key, value)
+		}
+		if err := validateStringsVocabulary(def, items); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("key %q: unknown type %q", def.Key, def.Type)
 	}
 	return nil
+}
+
+// validateStringsVocabulary rejects TypeStrings elements outside a
+// non-empty def.Enum. The error is self-teaching: it names every
+// rejected value AND the full valid vocabulary, so the caller (the
+// admin UI toast, an MCP tool, a curl) can correct the write without
+// reading source. Free-form lists (empty Enum) are unaffected.
+func validateStringsVocabulary(def SettingDef, items []string) error {
+	if len(def.Enum) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(def.Enum))
+	for _, e := range def.Enum {
+		allowed[e] = true
+	}
+	var unknown []string
+	for _, it := range items {
+		if !allowed[it] {
+			unknown = append(unknown, fmt.Sprintf("%q", it))
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("key %q: unknown value(s) %s; valid values: %s",
+		def.Key, strings.Join(unknown, ", "), strings.Join(def.Enum, ", "))
+	if len(def.Locked) > 0 {
+		msg += fmt.Sprintf(" (%s always included)", strings.Join(def.Locked, ", "))
+	}
+	return fmt.Errorf("%s", msg)
 }
 
 // toInt converts a value to int, handling float64 (from JSON) and int.

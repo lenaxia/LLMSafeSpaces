@@ -304,6 +304,8 @@ func (s *compositionStore) GetWorkspaceCredentials(context.Context, string) ([]s
 	return nil, nil
 }
 func (s *compositionStore) UpsertFreeTierCredential(context.Context, []byte) error { return nil }
+func (s *compositionStore) UpsertBedrockCredential(context.Context, []byte) error  { return nil }
+func (s *compositionStore) RemoveBedrockCredential(context.Context) error          { return nil }
 func (s *compositionStore) SeedWorkspaceCredentials(context.Context, string, string, *string) error {
 	return nil
 }

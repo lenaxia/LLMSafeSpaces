@@ -66,6 +66,7 @@ type WebhookReceiverHandler struct {
 	rateChecker     RateChecker
 	webhookRateRate float64
 	webhookBurst    int
+	rateSettings    webhookRateSettings
 	maxBody         int64
 }
 
@@ -77,15 +78,31 @@ func NewWebhookReceiverHandler(store webhookReceiverStore, decrypt webhookDecryp
 	return &WebhookReceiverHandler{store: store, decrypt: decrypt, maxBody: maxBody, webhookRateRate: 10, webhookBurst: 20}
 }
 
-// SetRateChecker wires the rate limiter. If nil, rate limiting is skipped (used in tests).
-func (h *WebhookReceiverHandler) SetRateChecker(rc RateChecker, ratePerSec float64, burst int) {
+// webhookRateSettings is the live instance-settings seam for the
+// per-webhook bucket (*settings.InstanceService satisfies it).
+type webhookRateSettings interface {
+	GetInt(ctx context.Context, key string) (int, error)
+}
+
+const settingTriggersWebhookRate = "triggers.webhookRateLimitPerSec"
+
+// SetRateChecker wires the rate limiter and the settings source for
+// triggers.webhookRateLimitPerSec (read per delivery; burst = 2× rate).
+// A nil rc skips rate limiting (tests); a nil or failing settings source
+// keeps the constructor defaults (10/s, burst 20 — the schema default).
+func (h *WebhookReceiverHandler) SetRateChecker(rc RateChecker, rateSettings webhookRateSettings) {
 	h.rateChecker = rc
-	if ratePerSec > 0 {
-		h.webhookRateRate = ratePerSec
+	h.rateSettings = rateSettings
+}
+
+// webhookRate resolves the per-webhook bucket for this delivery.
+func (h *WebhookReceiverHandler) webhookRate(ctx context.Context) (float64, int) {
+	if h.rateSettings != nil {
+		if v, err := h.rateSettings.GetInt(ctx, settingTriggersWebhookRate); err == nil && v > 0 {
+			return float64(v), 2 * v
+		}
 	}
-	if burst > 0 {
-		h.webhookBurst = burst
-	}
+	return h.webhookRateRate, h.webhookBurst
 }
 
 const (
@@ -117,7 +134,10 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 	// row id is a fresh uuid.New() at create (triggers.go), never exposed.
 	hook, err := h.store.GetWebhookByTriggerID(c.Request.Context(), webhookID)
 	if err != nil {
-		if errors.Is(err, wf.ErrNotFound) {
+		// A malformed id (trigger_id is a uuid column → 22P02) is an
+		// unknown webhook, not a server fault: this PUBLIC endpoint
+		// answered 500 "failed to fetch webhook" for garbage ids (#2597).
+		if errors.Is(malformedIDAsNotFound(err), wf.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "webhook not found"})
 			return
 		}
@@ -127,7 +147,8 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 
 	// 0. Rate limit check (per-webhook token bucket).
 	if h.rateChecker != nil {
-		if !h.rateChecker.Allow("webhook:"+webhookID, h.webhookRateRate, h.webhookBurst) {
+		rate, burst := h.webhookRate(c.Request.Context())
+		if !h.rateChecker.Allow("webhook:"+webhookID, rate, burst) {
 			c.Header("Retry-After", webhookRetryAfter)
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate_limited"})
 			return

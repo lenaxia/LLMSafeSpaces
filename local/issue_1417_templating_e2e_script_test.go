@@ -70,12 +70,14 @@ func TestIssue1417E2EWorkflowRegistered(t *testing.T) {
 // TestIssue1417E2EScript_ExecuteSmoke — same class as the 1410 smoke
 // (#1474 r4-r6): the script must traverse to its verdict gate under
 // shims (harness_start's login/me/postgres surfaces answered, phase
-// polls satisfied with Ready).
+// polls satisfied with Active — the Workspace's serving phase; there is
+// no "Ready" phase, and the pre-#2597 shim answered the script's own
+// wrong expectation back to it).
 func TestIssue1417E2EScript_ExecuteSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("execution smoke spawns ~hundreds of shim processes")
 	}
-	combined, exitVal := runScriptUnderShims(t, "issue-1417-templating-e2e.sh", "Ready", nil)
+	combined, exitVal := runScriptUnderShims(t, "issue-1417-templating-e2e.sh", "Active", nil)
 	assertSmokeTraversal(t, "issue-1417-templating-e2e.sh", combined, exitVal,
 		"templating e2e row(s) failed", "issue-1417 templating e2e: all rows green")
 }

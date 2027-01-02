@@ -1,0 +1,71 @@
+# spec/tla/negatives.tsv — counterexample regressions (expected-violation configs).
+# Machine-enforced by spec/tla/run-tlc-lane.sh, failure mode 7.
+#
+# Each NEG_*.cfg removes ONE defense of a model and must keep FAILING with the
+# property named here: TLC exits 12/13 and reports exactly one violation, of this
+# property. The lane is RED if a NEG config passes (the defense is no longer
+# load-bearing in the model — or the model drifted under it), fails on another
+# property, or errors out. The set is closed: every NEG_*.cfg needs a row, every
+# row a live cfg + module, and the cfg must itself check the pinned property.
+#
+# Columns (whitespace-separated): config  module  violated_property
+#
+# config                  module               violated_property
+NEG_NoVerifyGate          ImageBuildLifecycle  PublishedIsMultiArch
+NEG_Unguarded             ImageBuildLifecycle  TerminalAbsorbing
+NEG_UnguardedPublish      ImageBuildLifecycle  PublishOnlyOnSuccess
+NEG_PushNoDeadline        ImageBuildLifecycle  EveryBuildTerminates
+NEG_ListOnlyReap              SessionIndexReconcile  NoLiveReap
+NEG_ProbeIndeterminateForever SessionIndexReconcile  EventuallyConverges
+NEG_SidebarOnlyTrigger        SessionIndexReconcile  EventuallyConverges
+NEG_DeleteWithoutTombstone    SessionIndexReconcile  DeleteTombstones
+NEG_OrphanWithoutProbe        SessionIndexReconcile  NoLiveOrphaned
+NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
+NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
+NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_NestedAcquire         BoardSweepConcurrency  EverySweepCompletes
+NEG_NoAcquireTimeout      BoardSweepConcurrency  ApiRouteServed
+NEG_BusyBeltInSweepTx     BoardSweepConcurrency  SweepTerminates
+NEG_DestroyBeforeRewrap   KeyRotation          EveryDEKDecryptable
+NEG_BlindWriteRewrap      KeyRotation          CASNoLostUpdate
+NEG_BlindRotateWrite      KeyRotation          NoLostUpdate
+NEG_RequeueNeverRepicked  SprintBoard          RequeuedEventuallyRepicked
+NEG_NoRecoveryCap             WorkspaceLifecycle   RecoveryBounded
+NEG_RefusedPodRetriesForever  WorkspaceLifecycle   CreateResolves
+NEG_SuspendDeletesPVC         WorkspaceLifecycle   SuspendPreservesPVC
+NEG_StaleGenerationActive     WorkspaceLifecycle   ActiveImpliesRunningPod
+NEG_CreatingIgnoresCrashloop  WorkspaceLifecycle   CreateResolves
+NEG_RefusedVerdictStrike  SprintBoard          RefusedVerdictNeverCostsAStrike
+NEG_ReviewerEventWaitReaped SprintBoard        NoEscalationWhileWaitingOnEvent
+NEG_PhantomReapStrikesEventWaiter  SprintBoard  NoStrikeForReapWhileWaitingOnEvent
+NEG_ReviewerReapStrikesEventWaiter SprintBoard  NoStrikeForReapWhileWaitingOnEvent
+NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
+NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
+NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_BlindSourceAdmits     SprintBoard          NoMintWhileMemoryBlind
+NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
+NEG_DecidedReprobed           SessionIndexReconcile  EventuallyConverges
+NEG_ConfigPartialManifestRemoves AE_ConfigDelivery   NoDesiredRemoved
+NEG_ConfigRestartRequiredDropped AE_ConfigDelivery   RemovedNeverLive
+NEG_ConfigAddOnlyApply        AE_ConfigDelivery      RemovedEntryEventuallyGone
+NEG_ConfigNoRotation          AE_ConfigDelivery      RemovedEntryEventuallyGone
+NEG_ConfigNotifyOnly          AE_ConfigDelivery      DesiredEventuallyLoaded
+NEG_LifecycleCacheMissReaps   AE_WorkspaceLifecycle  NoLiveWorkspaceReaped
+NEG_SuspendIgnoresPodDelete   AE_WorkspaceLifecycle  NoOrphanPod
+NEG_LifecycleNoRotation       AE_WorkspaceLifecycle  NoOrphanPod
+NEG_FireAndForgetSoftDelete   AE_WorkspaceLifecycle  DBRowMatchesCR
+NEG_RuntimeListOnlyReap       AE_SessionRuntime      NoLiveClaimReaped
+NEG_RuntimeDeathUnprovable    AE_SessionRuntime      NoClaimOnDeadSession
+NEG_RuntimeSnapshotUnion      AE_SessionRuntime      NoZombieAsk
+NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
+NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
+NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError
+NEG_DeleteWithoutSuccessor    WorkspaceOrchestrator  OrchestratorPresent
+NEG_JanitorDeletesOrch        WorkspaceOrchestrator  NoSilentCleanup
+NEG_HealOnIndeterminate       WorkspaceOrchestrator  NoHealOnIndeterminate
+NEG_DesignateBoardSession     WorkspaceOrchestrator  PtrEligible
+NEG_FreshDeletesFirst         WorkspaceOrchestrator  OrchestratorPresent
+NEG_NoProvisionRetry          WorkspaceOrchestrator  EventuallyLive
+NEG_ReapAfterHeartbeat        StaleLeaseReap   NoReapOfFreshHeartbeat
+NEG_ResumeNoMergedCheck       ResumeDispatch   HoldSound
+NEG_ResumeNoHostFailOpen      ResumeDispatch   HoldSound

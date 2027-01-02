@@ -250,6 +250,87 @@ type RefreshWorkspaceResult struct {
 	RestartGeneration int64 `json:"restartGeneration"`
 }
 
+// WorkspaceResourceValues is the four-value resource model of a workspace
+// (explicit workspace limits, design NNNN_2026-12-27): the GUARANTEED
+// values (Kubernetes requests — what the scheduler packs by) and the
+// MAXIMUM values (Kubernetes limits — what the workspace can use).
+type WorkspaceResourceValues struct {
+	CPU         string `json:"cpu"`
+	CPULimit    string `json:"cpuLimit"`
+	Memory      string `json:"memory"`
+	MemoryLimit string `json:"memoryLimit"`
+}
+
+// WorkspaceResourcesResult is returned by GET and PATCH
+// /workspaces/:id/resources.
+type WorkspaceResourcesResult struct {
+	// Resources is what the workspace CR states now. The running pod
+	// adopts it on its next restart (resizes never restart the pod).
+	Resources WorkspaceResourceValues `json:"resources"`
+	// Defaults are the instance defaults new workspaces get.
+	Defaults WorkspaceResourceValues `json:"defaults"`
+	// Custom is true when the resources were set per-workspace; Refresh
+	// compute then keeps them instead of re-applying the defaults.
+	Custom bool `json:"custom"`
+	// MaxCPUMillicores / MaxMemoryMi are the cluster caps a resize is
+	// bounded by (Helm webhooks.maxWorkspace*; 0 = uncapped).
+	MaxCPUMillicores int64 `json:"maxCPUMillicores"`
+	MaxMemoryMi      int64 `json:"maxMemoryMi"`
+	// AppliesOnRestart is always true: a resize is applied when the
+	// workspace's pod is next rebuilt (restart, refresh, or resume).
+	AppliesOnRestart bool `json:"appliesOnRestart"`
+}
+
+// UpdateWorkspaceResourcesRequest is the body for PATCH
+// /workspaces/:id/resources. Omitted fields keep their current value.
+// ResetToDefaults replaces all four with the instance defaults and clears
+// the per-workspace marker (the other fields must then be omitted).
+type UpdateWorkspaceResourcesRequest struct {
+	CPU             *string `json:"cpu,omitempty"`
+	CPULimit        *string `json:"cpuLimit,omitempty"`
+	Memory          *string `json:"memory,omitempty"`
+	MemoryLimit     *string `json:"memoryLimit,omitempty"`
+	ResetToDefaults bool    `json:"resetToDefaults,omitempty"`
+}
+
+// ApplyWorkspaceDefaultsResult is the response of the admin
+// POST /api/v1/admin/workspaces/apply-defaults (settings audit S2 / F3):
+// the current instance defaults for auto-suspend, TTL and CPU/memory
+// (guaranteed + maximum) were re-stamped onto every non-terminal workspace.
+type ApplyWorkspaceDefaultsResult struct {
+	// Updated counts workspaces whose spec changed.
+	Updated int `json:"updated"`
+	// Unchanged counts workspaces already at the current defaults (no write).
+	Unchanged int `json:"unchanged"`
+	// Skipped counts terminal workspaces (Terminating/Terminated/deleting).
+	Skipped int `json:"skipped"`
+	// Failed lists per-workspace write failures; the rest still applied.
+	Failed []ApplyWorkspaceDefaultsFailure `json:"failed"`
+	// ResourcesKept counts workspaces an owner/admin resized
+	// (llmsafespaces.dev/custom-resources): their CPU/memory were kept and
+	// only auto-suspend/TTL were re-stamped (the Refresh compute rule).
+	ResourcesKept int `json:"resourcesKept"`
+	// Applied echoes the defaults that were stamped.
+	Applied AppliedWorkspaceDefaults `json:"applied"`
+}
+
+// ApplyWorkspaceDefaultsFailure names one workspace the re-stamp could not write.
+type ApplyWorkspaceDefaultsFailure struct {
+	WorkspaceID string `json:"workspaceId"`
+	Error       string `json:"error"`
+}
+
+// AppliedWorkspaceDefaults is the settings snapshot an apply-defaults run stamped.
+type AppliedWorkspaceDefaults struct {
+	AutoSuspendEnabled       bool   `json:"autoSuspendEnabled"`
+	IdleTimeoutSeconds       int64  `json:"idleTimeoutSeconds"`
+	TTLSecondsAfterSuspended int64  `json:"ttlSecondsAfterSuspended"`
+	CPU                      string `json:"cpu"`
+	CPULimit                 string `json:"cpuLimit"`
+	Memory                   string `json:"memory"`
+	MemoryLimit              string `json:"memoryLimit"`
+}
+
 // BindHarnessRequest is the body for PUT /workspaces/:id/harness — the
 // explicit bind of an UNBOUND workspace's harness (owner ruling
 // 2026-11-16: bind-once). On an already-bound workspace the same value
@@ -271,4 +352,50 @@ type BindHarnessResult struct {
 	AlreadyBound bool `json:"alreadyBound,omitempty"`
 	// HarnessOptions echoes the instance's enabled set (picker context).
 	HarnessOptions []string `json:"harnessOptions,omitempty"`
+}
+
+// HarnessCatalogEntry is one registry harness in the instance's
+// harness catalog (GET /api/v1/harnesses, the harness_list MCP tools,
+// the platform-admin Harnesses control).
+type HarnessCatalogEntry struct {
+	// ID is the harness identity (the spec.harness value).
+	ID string `json:"id"`
+	// Description is the registry's one-line summary.
+	Description string `json:"description"`
+	// Enabled reports whether the harness is offered for NEW binds
+	// (new workspaces and not-yet-bound ones).
+	Enabled bool `json:"enabled"`
+	// Locked reports the harness is always enabled and cannot be
+	// removed (opencode, the platform default harness).
+	Locked bool `json:"locked"`
+	// Buildable is false when the platform's controller reports it
+	// cannot build this harness's pod (2026-12-27 57d76dfa); such a
+	// harness is never offered and cannot be enabled or bound.
+	// UnbuildableReason names the missing prerequisite.
+	Buildable         bool   `json:"buildable"`
+	UnbuildableReason string `json:"unbuildableReason,omitempty"`
+	// Withheld is true when harness.enabled lists this harness (stored
+	// or the unset default) but it is not offered because Buildable is
+	// false. The first-session picker names a withheld harness with
+	// UnbuildableReason (tsk-crimson-tanker-endures), so the omission is
+	// visible; an unbuildable harness the operator did not list is not
+	// withheld and the picker says nothing about it.
+	Withheld bool `json:"withheld,omitempty"`
+}
+
+// HarnessCatalog is the instance's harness catalog: every registry
+// harness with its flags, plus the effective enabled list. Workspaces
+// that are already bound keep their harness regardless of this set
+// (bind-once, owner ruling 2026-11-16).
+type HarnessCatalog struct {
+	Harnesses []HarnessCatalogEntry `json:"harnesses"`
+	// Enabled is the effective offer list in registry order — the
+	// same value workspace reads carry as harnessOptions.
+	Enabled []string `json:"enabled"`
+	// Fallback is true when the harness.enabled setting could not be
+	// read and Enabled is the opencode-only degrade (NOT the
+	// configured set — a configured pi is hidden until the read
+	// recovers). FallbackReason carries the read error.
+	Fallback       bool   `json:"fallback,omitempty"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
 }

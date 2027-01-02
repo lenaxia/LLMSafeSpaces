@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -15,6 +14,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/controller/internal/freemodels"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/workspaceresources"
 )
 
 func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Workspace) (*corev1.Pod, error) {
@@ -76,6 +76,13 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		LabelWorkspace: workspace.Name,
 		LabelRuntime:   sanitizeLabelValue(workspace.Spec.Runtime),
 		LabelTenant:    sanitizeLabelValue(tenantID(workspace.Spec.Owner)),
+	}
+	// The label map is a CLOSED literal: nothing from the Workspace's
+	// metadata.labels/annotations (where the API's user-supplied
+	// CreateWorkspaceRequest.Labels land) is ever copied onto the pod.
+	// LabelOwnerUser is the k8s MCP grant selector — spec.owner only.
+	if owner := ownerUserLabelValue(workspace.Spec.Owner); owner != "" {
+		labels[LabelOwnerUser] = owner
 	}
 
 	annotations := map[string]string{
@@ -250,13 +257,6 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 			// EROFS). Mounted in BOTH modes — the payload contract is
 			// mode-uniform. Holds ONLY short-lived payload files.
 			{Name: "workspace", MountPath: agentd.ExchangePath, SubPath: "exchange"},
-			// #1758: the regenerable Go cache economy. Disk-backed
-			// emptyDir (see the volume below) — GOCACHE/GOTMPDIR point
-			// here via platformBaseEnv. SubPath mounts so both dirs
-			// EXIST at container start: the go tool MkdirTemps INSIDE
-			// GOTMPDIR (parent must exist) and never creates it.
-			{Name: "build-cache", MountPath: "/sandbox-cache/go-build", SubPath: "go-build"},
-			{Name: "build-cache", MountPath: "/sandbox-cache/gotmp", SubPath: "gotmp"},
 		},
 		Resources: requirements,
 	}
@@ -286,18 +286,16 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 			Medium:    corev1.StorageMediumMemory,
 			SizeLimit: ptrQuantity("96Mi"),
 		}}},
-		// #1758 (the #1744 maintainer addendum): the regenerable Go
-		// cache economy. DISK-backed (no Medium) on purpose — build
-		// caches need capacity, not RAM; the credential tmpfs volumes
-		// above are the opposite trade. 8Gi SizeLimit bounds it per
-		// pod; exceeding it evicts the pod, which is the correct
-		// failure mode for a cache that dies with the pod anyway
-		// (GOCACHE=/sandbox-cache/go-build, GOTMPDIR=/sandbox-cache/
-		// gotmp via platformBaseEnv). This is what stops the
-		// 55%→93%-in-minutes PVC fill under concurrent Go lanes.
-		{Name: "build-cache", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
-			SizeLimit: ptrQuantity("8Gi"),
-		}}},
+		// No build-cache volume: GOCACHE/GOTMPDIR live on the workspace
+		// PVC (platformBaseEnv — $HOME/.cache/go-build and /tmp, both
+		// subPaths of the "workspace" volume above). The #1758 disk
+		// emptyDir was killed by kubelet ephemeral-storage eviction
+		// (#2420); the #2420 Memory emptyDir charged the pod's memory
+		// cgroup with never-reclaimed tmpfs pages (pinning the pod above
+		// its request — the preferred node-pressure eviction victim) and
+		// ENOSPC'd builds at limit/4. The PVC is neither ephemeral
+		// storage nor memory; the size bound #1758 needed is agentd's
+		// in-pod GOCACHE trimmer (pkg/gocachetrim). docs/operator/storage.md.
 	}
 
 	var initContainers []corev1.Container
@@ -333,13 +331,30 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		exchangeFlag = "skip"
 	}
 	initContainers = append(initContainers, r.buildPlatformInit(relayBaseURL != "", platformFlag, exchangeFlag))
-	if r.AgentdSidecarEnabled {
-		initContainers = append(initContainers, r.buildPlatformDirsInit())
-	}
+	// platform-dirs (uid 2000) runs in BOTH modes, right after
+	// platform-init: in sidecar mode it creates platform/ + exchange/;
+	// in either mode it re-modes the agentd state entries uid 2000 owns
+	// (pkg/agentd/sharedmode). Its single-container presence is the
+	// rollback leg — a PVC the sidecar wrote must stay writable to the
+	// uid-1000 agentd after the flag flips back off (D6.1), exactly as
+	// platform-init's uid-1000 pass makes a legacy PVC writable to the
+	// sidecar. Same args both modes: after platform-init's create, the
+	// mkdir and the exchange mode check are no-ops.
+	initContainers = append(initContainers, r.buildPlatformDirsInit())
 
 	if relayBaseURL != "" {
 		mainContainer.Env = append(mainContainer.Env,
 			corev1.EnvVar{Name: "INFERENCE_RELAY_BASEURL", Value: relayBaseURL},
+		)
+	}
+
+	// Bedrock-via-IRSA: AWS_REGION is a plain pod env var, not routed
+	// through either harness's config/auth files (see BedrockRegion's
+	// doc comment on WorkspaceReconciler for why). Both opencode's and
+	// pi's native Bedrock providers read it from the process environment.
+	if r.BedrockRegion != "" {
+		mainContainer.Env = append(mainContainer.Env,
+			corev1.EnvVar{Name: "AWS_REGION", Value: r.BedrockRegion},
 		)
 	}
 
@@ -382,6 +397,9 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 	// container instead. Credentialess address + secretKeyRef password;
 	// nil (no env) when unconfigured.
 	mainContainer.Env = append(mainContainer.Env, r.eventbusEnv()...)
+	// S8: the board.presenceV2 kill-switch for the main container's
+	// agentd process (single-container mode). See boardPresenceEnv.
+	mainContainer.Env = append(mainContainer.Env, r.boardPresenceEnv()...)
 
 	// Workspace setup init (packages + initScript).
 	if len(workspace.Spec.Packages) > 0 || workspace.Spec.InitScript != "" {
@@ -573,30 +591,32 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 // the controller never applied the operator-supplied resource limits,
 // so workspace pods ran without quota and could DoS the node.
 //
-// Behavior:
-//   - If spec.resources is nil, fall back to a sane default (matches
-//     the kubebuilder defaults documented on `WorkspaceSpec`):
-//     500m CPU, 512Mi memory. This guarantees every workspace carries
-//     at least basic limits even when the operator submits a minimal
-//     YAML.
+// Behavior (explicit workspace limits, design
+// NNNN_2026-12-27_explicit-workspace-limits — there is NO derived limit):
+//   - requests = spec.resources.{cpu,memory} (the GUARANTEED values).
+//     Missing/unparseable falls back to the CRD's kubebuilder defaults
+//     (500m CPU, 512Mi memory) so a minimal kubectl CR still schedules.
+//   - limits = spec.resources.{cpuLimit,memoryLimit} (the MAXIMUM
+//     values). The API writes both into every Workspace CR it creates;
+//     pre-existing CRs were backfilled once by the legacy-limits
+//     migration (limits_backfill.go) to the limit they ran with before.
+//     A CR that still has no (or an unparseable) limit — a hand-made
+//     kubectl CR — gets limit == request (Guaranteed QoS): the safe
+//     reading of "no maximum was stated" is "no burst above the
+//     guarantee", never a hidden multiple.
+//   - a limit below its request (only reachable when the webhook's
+//     limit>=request check is bypassed) clamps the request down to the
+//     limit — the kubelet would otherwise reject the pod outright.
 //   - ephemeral-storage is intentionally NOT set on the pod. The
 //     workspace's writable surfaces (PVC subPaths for /workspace,
-//     /home, /tmp; Memory-backed emptyDir for /sandbox-cfg) do not
-//     count toward node ephemeral storage. The node-disk consumers
-//     are kubelet's container log files (kubelet already rotates
-//     them, ~50 MiB per pod) and — since #1758 — the build-cache
-//     emptyDir, which carries its OWN per-volume 8Gi SizeLimit with
-//     eviction-based enforcement: bounding exactly that surface where
-//     the concern lives. A per-pod ephemeral limit would sweep logs
-//     and the bounded cache into one spurious-eviction trigger while
-//     adding no bound the SizeLimit doesn't already provide. The
-//     decision record (including the #1758 amendment) lives in
-//     docs/operator/storage.md "Why ephemeral-storage limits are not
-//     set".
-//   - Quantity parsing failures fall back to the default rather than
-//     panicking. The CRD pattern + (future) webhook caps protect
-//     against bad input; if both are bypassed (e.g. CRD validation
-//     disabled cluster-wide), we degrade gracefully.
+//     /home, /tmp — which also hold the Go build cache and build temp
+//     dir; small fixed-size Memory-backed emptyDirs for /sandbox-cfg
+//     and /sandbox-runtime) do not count toward node ephemeral storage.
+//     The only node-disk consumer is kubelet's container log files
+//     (kubelet already rotates them, ~50 MiB per pod). The decision
+//     record (including the #1758, #2420 and build-cache-on-PVC
+//     amendments) lives in docs/operator/storage.md "Why
+//     ephemeral-storage limits are not set".
 
 // toolParallelismEnv caps the parallelism of the build tools the agent
 // spawns inside the workspace (design 0050 D7, #892). During the
@@ -636,76 +656,8 @@ func toolParallelismEnv(reqs corev1.ResourceRequirements) []corev1.EnvVar {
 }
 
 func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirements {
-	const (
-		defaultCPU    = "500m"
-		defaultMemory = "512Mi"
-		burstFactor   = 4
-	)
-	cpu := defaultCPU
-	memory := defaultMemory
-	cpuLimit := ""
-	memoryLimit := ""
-	if r := workspace.Spec.Resources; r != nil {
-		if r.CPU != "" {
-			cpu = r.CPU
-		}
-		if r.Memory != "" {
-			memory = r.Memory
-		}
-		cpuLimit = r.CPULimit
-		memoryLimit = r.MemoryLimit
-	}
-	parseOrDefault := func(s, fallback string) resource.Quantity {
-		if q, err := resource.ParseQuantity(s); err == nil {
-			return q
-		}
-		return resource.MustParse(fallback)
-	}
-
-	cpuReq := parseOrDefault(cpu, defaultCPU)
-	memReq := parseOrDefault(memory, defaultMemory)
-
-	// CPU limit: explicit > 4× request
-	var cpuLim resource.Quantity
-	if cpuLimit != "" {
-		if q, err := resource.ParseQuantity(cpuLimit); err == nil {
-			cpuLim = q
-		} else {
-			cpuLim = multiplyQuantity(cpuReq, burstFactor)
-		}
-	} else {
-		cpuLim = multiplyQuantity(cpuReq, burstFactor)
-	}
-
-	// Memory limit: explicit > 4× request
-	var memLim resource.Quantity
-	if memoryLimit != "" {
-		if q, err := resource.ParseQuantity(memoryLimit); err == nil {
-			memLim = q
-		} else {
-			memLim = multiplyQuantity(memReq, burstFactor)
-		}
-	} else {
-		memLim = multiplyQuantity(memReq, burstFactor)
-	}
-
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuReq,
-			corev1.ResourceMemory: memReq,
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuLim,
-			corev1.ResourceMemory: memLim,
-		},
-	}
-}
-
-func multiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {
-	if q.Format == resource.DecimalSI {
-		return *resource.NewMilliQuantity(q.MilliValue()*factor, resource.DecimalSI)
-	}
-	return *resource.NewQuantity(q.Value()*factor, q.Format)
+	// The ONE computation, shared with the API's LimitRange pre-check.
+	return workspaceresources.Compute(workspace.Spec.Resources)
 }
 
 func buildPodSecurityContext(workspace *v1.Workspace) *corev1.PodSecurityContext {
@@ -819,12 +771,13 @@ func buildWorkspaceSetupInit(workspace *v1.Workspace, runtimeImage string) corev
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "workspace", MountPath: "/workspace", SubPath: "workspace"},
 			{Name: "workspace", MountPath: "/tmp", SubPath: "tmp"},
-			// #1758: the init's package installs (go install et al)
-			// hit GOCACHE too, and this container's root filesystem is
-			// READ-ONLY — without the mount the tool cannot create the
-			// cache dir and every Go package install fails.
-			{Name: "build-cache", MountPath: "/sandbox-cache/go-build", SubPath: "go-build"},
-			{Name: "build-cache", MountPath: "/sandbox-cache/gotmp", SubPath: "gotmp"},
+			// The init's package installs (go install et al) hit
+			// GOCACHE=/home/sandbox/.cache/go-build (platformBaseEnv)
+			// and this container's root filesystem is READ-ONLY —
+			// without the home subPath the tool cannot create the
+			// cache dir and every Go package install fails. The same
+			// PVC subtree the main container mounts at $HOME.
+			{Name: "workspace", MountPath: "/home/sandbox", SubPath: "home"},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			ReadOnlyRootFilesystem:   &trueVal,

@@ -607,6 +607,9 @@ func cloneSessionSnapshot(s *abiv1.SessionSnapshot) *abiv1.SessionSnapshot {
 		// "never dropped" contract is broken and the consumer can't
 		// key its derived baseline by the harness id.
 		InternalSessionId: s.GetInternalSessionId(),
+		// Design 0081 §3A: the stop precondition's view (TS twin parity).
+		Revision: s.GetRevision(),
+		TurnSeq:  s.GetTurnSeq(),
 	}
 	return out
 }
