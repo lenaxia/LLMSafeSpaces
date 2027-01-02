@@ -94,7 +94,7 @@ func (f *fakeSessionLiveSource) failWith(err error) {
 // seam (the dispatch drive live), the freeze seam, and the chain arm's
 // test-scale grace. grace <= 0 leaves the config's zero — the DISABLED
 // posture (the born-red control).
-func (s *BoardSuite) resumeRecon(src *fakeSuspendSource, live *fakeSessionLiveSource, grace time.Duration) *board.Reconciler {
+func (s *BoardSuite) resumeRecon(src *fakeSuspendSource, live board.SessionLiveSource, grace time.Duration) *board.Reconciler {
 	cfg := s.cfg
 	cfg.ResumeReconcileGrace = grace
 	cfg.LeaseDuration = 10 * time.Second // the 24h-TTL analog: a lease that will not lapse inside the test

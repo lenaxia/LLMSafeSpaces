@@ -24,7 +24,8 @@ package sessionstate
 // Provenance rule (what deletes a durable ask): a HARNESS-attested
 // resolution (an INPUT_RESOLVED folded at the harness boundary — the
 // harness replied, canceled or expired it), agentd's own completed
-// answer path, a user stop, or agentd's own evidence at a reseed. A
+// answer path, a user stop, agentd's own evidence at a reseed, or the
+// recovered-ask TTL below. A
 // SYNTHETIC absence-resolve (the lease diff, resolveByAbsence) never
 // deletes it: "absent from the live registry" is exactly what a restart
 // looks like. At the next reseed, an ask the registry no longer holds is
@@ -37,6 +38,18 @@ package sessionstate
 // canceled because the location shut down", or stays running) — so a
 // restart never forgets the durable ask, and neither shape reads as
 // answered. Re-check on each opencode bump.
+//
+// Bounded lifetime (tsk-granite-diagram-loses): a durable ask the harness
+// no longer holds is re-surfaced for at most recoveredAskTTL after it was
+// first asked. Past that it is retired — forgotten, never re-surfaced at a
+// reseed, a restart or by the lost-input reaper, and a card already on
+// screen is resolved. It is the backstop for every path that answers a
+// recovered ask without reaching agentd (the API's inbox late answer
+// before this fix; the inbox key itself expires, so the API's answered
+// mark cannot be the only guard). A live ask never expires: the TTL
+// applies only once the harness has lost it. An answered row whose
+// resume is not yet admitted (AnswerText) never expires either — that is
+// the user's committed answer (A2).
 
 import (
 	"context"
@@ -82,6 +95,22 @@ const (
 )
 
 const durableAsksFile = "pending-asks.json"
+
+// recoveredAskTTL is the fixed lifetime of a recovered ask, counted from
+// when it was first asked (durableAsk.AskedAt). 24h matches the API
+// inbox's record TTL (api/internal/services/inbox.TTL): a question older
+// than the inbox's own memory of it is a day-old turn, and answering it
+// would resume stale work. Deliberately not configurable.
+const recoveredAskTTL = 24 * time.Hour
+
+// askNow is the clock seam for the recovered-ask TTL (tests move it).
+var askNow = time.Now
+
+// expired reports whether a recovered ask is past recoveredAskTTL. An
+// answered row (resume owed) never expires.
+func (d durableAsk) expired(now time.Time) bool {
+	return d.AnswerText == "" && !d.AskedAt.IsZero() && now.Sub(d.AskedAt) >= recoveredAskTTL
+}
 
 type durableAsk struct {
 	SessionID string          `json:"sessionId"`
@@ -173,7 +202,7 @@ func (s *askStore) put(sid string, in *abiv1.InputRequest) error {
 	if err != nil {
 		return err
 	}
-	s.asks[in.GetId()] = durableAsk{SessionID: sid, Input: b, AskedAt: time.Now().UTC()}
+	s.asks[in.GetId()] = durableAsk{SessionID: sid, Input: b, AskedAt: askNow().UTC()}
 	return s.persist()
 }
 
@@ -251,6 +280,7 @@ func (a *Authority) forgetAskLocked(id string) {
 // resolution event was missed) and is forgotten, never resurrected. The
 // evidence read runs OUTSIDE a.mu (M3.1). A failed evidence read keeps
 // the ask (fail toward re-showing a question, never toward losing one).
+// An ask past recoveredAskTTL is retired (returned in answered).
 func (a *Authority) recoveryCandidates(ctx context.Context, seeds map[string]SessionSeed) (keep map[string]*abiv1.InputRequest, answered []string) {
 	a.mu.Lock()
 	if a.asks == nil {
@@ -262,6 +292,8 @@ func (a *Authority) recoveryCandidates(ctx context.Context, seeds map[string]Ses
 		in  *abiv1.InputRequest
 	}
 	var cands []cand
+	var expired []string
+	now := askNow()
 	for _, id := range a.asks.ids() {
 		d, in, ok := a.asks.get(id)
 		if !ok {
@@ -277,11 +309,18 @@ func (a *Authority) recoveryCandidates(ctx context.Context, seeds map[string]Ses
 				break
 			}
 		}
-		if !live {
-			cands = append(cands, cand{d.SessionID, in})
+		if live {
+			continue
 		}
+		if d.expired(now) {
+			expired = append(expired, id) // past recoveredAskTTL: retired, never re-surfaced
+			continue
+		}
+		cands = append(cands, cand{d.SessionID, in})
 	}
+	a.asksExpired += int64(len(expired))
 	a.mu.Unlock()
+	answered = append(answered, expired...)
 	keep = map[string]*abiv1.InputRequest{}
 	for _, c := range cands {
 		if _, sessionKnown := seeds[c.sid]; !sessionKnown {
@@ -572,6 +611,7 @@ func (a *Authority) lostAskBounds() (int, time.Duration, time.Duration) {
 func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.InputRequest) {
 	n, span, grace := a.lostAskBounds()
 	now := time.Now()
+	ttlNow := askNow()
 	type cand struct {
 		sid   string
 		in    *abiv1.InputRequest
@@ -597,6 +637,13 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 		}
 		seen[id] = true
 		rec := a.sessions[d.SessionID]
+		if rec != nil && rec.recovered[id] && d.expired(ttlNow) {
+			// A recovered card still on screen past recoveredAskTTL is
+			// retired without waiting for the next reseed.
+			a.retireExpiredAskLocked(d.SessionID, id)
+			delete(a.askAbsence, id)
+			continue
+		}
 		if rec == nil || rec.recovered[id] {
 			delete(a.askAbsence, id)
 			continue
@@ -670,15 +717,40 @@ func (a *Authority) reapLostAsks(ctx context.Context, live map[string][]*abiv1.I
 		// meanwhile and no new turn started (the restart-in-window trace:
 		// a reconcile re-presents it, the user answers, the answer-resume
 		// starts — a late re-present would bring back an answered ask).
+		retired := false
 		if a.reapStillValidLocked(c.sid, c.in.GetId(), c.turn, c.epoch) {
 			delete(a.askAbsence, c.in.GetId())
-			a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil, RecoveredDetailLostInput)
-			a.asksReaped++
+			if d, _, ok := a.asks.get(c.in.GetId()); ok && d.expired(askNow()) {
+				// Past recoveredAskTTL: the stuck turn is stopped above,
+				// but the ask is retired, never re-surfaced.
+				a.retireExpiredAskLocked(c.sid, c.in.GetId())
+				retired = true
+			} else {
+				a.resurfaceRecoveredLocked(map[string]*abiv1.InputRequest{c.in.GetId(): c.in}, nil, RecoveredDetailLostInput)
+				a.asksReaped++
+			}
 		}
 		a.mu.Unlock()
 		lock.Unlock()
+		if retired {
+			a.logger.Info("sessionstate: lost-input reaper retired an ask past its recovery TTL", zap.String("session", c.sid), zap.String("input", c.in.GetId()))
+			continue
+		}
 		a.logger.Info("sessionstate: lost-input reaper re-surfaced an ask the harness dropped", zap.String("session", c.sid), zap.String("input", c.in.GetId()))
 	}
+}
+
+// retireExpiredAskLocked retires a recovered ask past recoveredAskTTL: a
+// projected card is resolved (a seq-assigned INPUT_RESOLVED clears every
+// client) and the durable row is forgotten. a.mu must be held.
+func (a *Authority) retireExpiredAskLocked(sid, id string) {
+	if rec := a.sessions[sid]; rec != nil {
+		if _, projected := rec.pending[id]; projected {
+			a.applyLocked(&abiv1.Event{SessionId: sid, Type: abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED, Input: &abiv1.InputRequest{Id: id}})
+		}
+	}
+	a.forgetAskLocked(id)
+	a.asksExpired++
 }
 
 // reapStillValid re-checks a reaper candidate under a.mu (W1).

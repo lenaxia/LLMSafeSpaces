@@ -49,6 +49,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,22 @@ type piAuthoritySeam struct {
 	notice429 func(sessionID string, p *abiv1.Part)
 }
 
+// envPiStopEscalate configures the stop escalation's bound in seconds
+// (unset, malformed or non-positive: pi.DefaultStopEscalateAfter).
+const envPiStopEscalate = "LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS"
+
+func piStopEscalateAfter() time.Duration {
+	v := strings.TrimSpace(os.Getenv(envPiStopEscalate))
+	if v == "" {
+		return pi.DefaultStopEscalateAfter
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return pi.DefaultStopEscalateAfter
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // newPiAuthoritySeam builds the seam against the pod's bridge
 // (getAgentAddr() — :4096, the supervise-pi process) with the §D1
 // workspace password. busy may be nil (no live-busy evidence — the
@@ -137,7 +154,11 @@ func newPiAuthoritySeam(password string, busy func(ctx context.Context) map[stri
 					Type:    abiv1.PartType_PART_TYPE_TEXT,
 					Payload: &abiv1.Part_Text{Text: p.Text},
 				})
-			})),
+			}),
+			// The stop escalation's bound (tsk-ember-pelican-supports):
+			// a child that has not completed the abort by then is
+			// killed.
+			pi.WithStopEscalation(piStopEscalateAfter())),
 		busy:       busy,
 		health:     &piStoreHealth{},
 		log:        log,
@@ -834,11 +855,20 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	switch act := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
 		// I7 non-destructive: the abort dance mutates turn state only;
-		// ledger/entry state is never touched here.
-		if err := o.seam.adapter.Abort(ctx, "", "", sessionID); err != nil {
+		// ledger/entry state is never touched here. A child that does
+		// not complete the abort within the stop bound — or any child,
+		// on a forced stop — is killed (pi.AbortEscalating; the
+		// transcript file survives and the next send starts a fresh
+		// child). Every interrupt rides this arm: the user's Stop and
+		// Force Stop, a latched stop, the admin force-abort, and the
+		// in-flight stall watchdog's ladder (one kill escalation).
+		outcome, err := o.seam.adapter.AbortEscalating(ctx, "", "", sessionID, act.Interrupt.GetForce())
+		if err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: piInterruptOutcome(outcome),
+		}}}, nil
 	case *abiv1.ActionRequest_SwitchModel:
 		if err := o.seam.adapter.SetSessionModel(ctx, "", "", sessionID, modelRefFromABI(act.SwitchModel.GetModel())); err != nil {
 			return nil, err
@@ -916,6 +946,14 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	default:
 		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
 	}
+}
+
+// piInterruptOutcome maps the adapter's abort outcome onto the ABI.
+func piInterruptOutcome(o pi.AbortOutcome) abiv1.InterruptOutcome {
+	if o == pi.AbortOutcomeKilled {
+		return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_KILLED
+	}
+	return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED
 }
 
 // errPiActionUnsupported renders the typed verdict for the frozen-union
