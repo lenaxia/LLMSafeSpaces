@@ -122,6 +122,7 @@ data:
       maxCPUMillicores: {{ if hasKey .Values.webhooks "maxWorkspaceCPUMillicores" }}{{ .Values.webhooks.maxWorkspaceCPUMillicores | int64 }}{{ else }}16000{{ end }}
       maxMemoryMi: {{ if hasKey .Values.webhooks "maxWorkspaceMemoryMi" }}{{ .Values.webhooks.maxWorkspaceMemoryMi | int64 }}{{ else }}65536{{ end }}
     {{- if .Values.imageFactory }}
+    {{- include "llmsafespaces.imageFactory.validate" . }}
     imageFactory:
       {{- with .Values.imageFactory.provider }}
       provider: {{ . | quote }}

@@ -26,6 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
   - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
   - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+- **The `codebuild-ecr` image-factory provider's two required settings are
+  now documented and enforced by the chart** (tsk-fragrant-radar-drills,
+  thread 149). Prod turned the provider on without either. With
+  `imageFactory.provider=codebuild-ecr`, the chart now appends the ECR
+  repository's parent path (e.g.
+  `<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/`) to
+  `webhooks.allowedImageRegistries`, skipping it if it is already listed.
+  Before this, the workspace webhook refused every built image. The render
+  now fails if the chart-created API ServiceAccount has no
+  `eks.amazonaws.com/role-arn` annotation, because without it every AWS call
+  fails. It also fails on a missing or non-ECR `repository`. Other providers
+  render unchanged. Both settings are documented in the provider README, the
+  chart values and `docs/operator/image-factory.md`.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added

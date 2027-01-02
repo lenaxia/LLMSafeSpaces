@@ -148,6 +148,15 @@ imageFactory:
 	}
 }
 
+// testIRSAValues is the API ServiceAccount's IRSA annotation: the chart
+// refuses to render codebuild-ecr without it (thread 149).
+const testIRSAValues = `
+serviceAccount:
+  api:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/llmsafespaces-imagefactory-api
+`
+
 // The S9 HelmRelease shape (design §5.10) renders through the chart and
 // Viper (lower-cased keys, a YAML integer maxInFlight) and selects
 // codebuild-ecr with no secret and no network I/O at boot.
@@ -163,7 +172,7 @@ imageFactory:
       contextBucket: llmsafespaces-imagefactory-contexts
       logGroup: /llmsafespaces/imagefactory
       maxInFlight: 10
-`)
+`+testIRSAValues)
 	log, _ := logger.NewObserved()
 	sel, err := selectImageFactoryProvider(cfg, log)
 	if err != nil {
@@ -196,7 +205,7 @@ imageFactory:
       baseMirror:
         - upstream: ghcr.io/lenaxia/llmsafespaces/base
           mirror: ` + mirror + `
-`
+` + testIRSAValues
 	}
 	log, _ := logger.NewObserved()
 	sel, err := selectImageFactoryProvider(loadRendered(t, values("123456789012.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/base")), log)

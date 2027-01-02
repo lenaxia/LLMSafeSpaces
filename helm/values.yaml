@@ -1382,6 +1382,9 @@ workspaceDNS:
 serviceAccount:
   api:
     create: true
+    # IRSA: eks.amazonaws.com/role-arn is REQUIRED with
+    # imageFactory.provider=codebuild-ecr (the render fails without it
+    # while create is true) and with email.provider=ses.
     annotations: {}
     name: ""
   controller:
@@ -1477,6 +1480,9 @@ webhooks:
   # explicit container image reference) must match at least one
   # prefix here. Empty list means ONLY RuntimeEnvironment-name
   # references are allowed (e.g. `runtime: python-3.11`).
+  # With imageFactory.provider=codebuild-ecr the chart appends the ECR
+  # repository's parent path (see imageFactory below) unless it is
+  # already listed, so built images are admitted.
   allowedImageRegistries:
     - "ghcr.io/lenaxia/"
   #
@@ -1598,6 +1604,32 @@ runtimeEnvironments:
 #          ref: main                     # default main
 #          imageRepo: ghcr.io/lenaxia/llmsafespaces-images/ws   # default; must equal the workflow's IMAGE_NAME
 #          callbackURL: ""               # optional override of callbackURL below
+#
+#    codebuild-ecr (AWS CodeBuild + ECR; its README is
+#    api/internal/imagefactory/provider/codebuildecr/README.md) needs two
+#    settings outside this block:
+#      - IRSA on the API ServiceAccount. Every AWS call is signed with the
+#        API pod's web identity; without the annotation every call fails.
+#        The render FAILS if serviceAccount.api.create is true and the
+#        annotation is missing:
+#          serviceAccount:
+#            api:
+#              annotations:
+#                eks.amazonaws.com/role-arn: "${IMAGE_FACTORY_API_ROLE_ARN}"
+#      - A webhooks.allowedImageRegistries entry for the ECR repository,
+#        or the workspace webhook refuses every built image. The chart
+#        ADDS it: the repository's parent path (for
+#        <acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/ws it is
+#        <acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/), merged
+#        into the list below with no duplicates.
+#
+#      provider: codebuild-ecr
+#      providers:
+#        codebuild-ecr:
+#          region: "${AWS_REGION}"                              # required
+#          projectName: "${IMAGE_FACTORY_PROJECT_NAME}"         # required
+#          repository: "${IMAGE_FACTORY_ECR_REPO_URI}"          # required; drives the allowlist entry
+#          contextBucket: "${IMAGE_FACTORY_CONTEXT_BUCKET}"     # required
 #
 # 2. Legacy (provider unset — today's keys, unchanged behavior):
 #    imageRepo, callbackURL and ghDispatcher configure github-runner. Image
