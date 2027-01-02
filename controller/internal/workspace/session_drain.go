@@ -108,6 +108,16 @@ func snapshotFromStatusz(status *agentd.StatuszResponse) drainSnapshot {
 	if status == nil {
 		return s
 	}
+	// A pi pod with zero live children has no process that could be
+	// running a turn: any "busy" row is a stale mark (the 9e2704ef
+	// rollout, tsk-outland-porcupine-orders: 16 of 35 busy, 0 live
+	// children, the drain forced). Agentd folds a child's exit to idle
+	// at the source; this covers the pods a rollout drains, which run
+	// the agentd being replaced. Nil PiChildren = no fleet evidence
+	// (opencode pods, pre-first-poll) — the rows stand.
+	if status.PiChildren != nil && status.PiChildren.Live == 0 {
+		return s
+	}
 	for _, sess := range status.Sessions {
 		if sess.Status == "busy" {
 			s.busy[sess.ID] = sess.ContextUsed

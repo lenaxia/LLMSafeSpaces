@@ -106,6 +106,7 @@ func (s *supervisedPiChild) kill(termGrace time.Duration) {
 		return
 	}
 	s.stopRequested = true
+	s.killRequested = true
 	child := s.child
 	s.mu.Unlock()
 	if child != nil {

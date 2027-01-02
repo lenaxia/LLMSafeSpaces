@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The restart drain no longer counts idle pi sessions as busy**
+  (tsk-outland-porcupine-orders). On the v0.44.84 rollout on 9e2704ef the
+  drain saw 16 of 35 pi sessions as busy while the pod had 0 live pi
+  children, so it never finished and the restart needed a force-recycle.
+  Cause: when a pi child ended without a folded `agent_settled` (released,
+  evicted or stopped mid-turn), its session stayed busy in the supervisor's
+  state. Only a respawn cleared it, and the `get_state` poll that fixes a
+  missed settle needs a live child. Now the child's exit clears the busy
+  state itself, so statusz shows the session idle. The clear is silent: it
+  is not a turn end, so the board's turn-end hook does not fire. A kill
+  still ends with its own aborted settle. The controller also counts no
+  session busy when a pi pod reports `piChildren.live == 0`, because the
+  drain runs against the old agentd during a rollout. Neither #2744 (drain
+  no-progress window) nor #2758 (one busy source) fixes this: both are
+  still open, and neither clears the stale busy state (#2744 cuts the
+  drain after a window of no progress; #2758 changes the status words).
+  Tests replay the 9e2704ef case at both layers and fail without the fix.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added
