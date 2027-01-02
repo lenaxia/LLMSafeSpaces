@@ -979,6 +979,13 @@ func (f *failingDeleteSessionIndex) TombstoneSession(ctx context.Context, worksp
 func (f *failingDeleteSessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
 	return 0, nil
 }
+func (f *failingDeleteSessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (f *failingDeleteSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (f *failingDeleteSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return f.DeleteSession(ctx, workspaceID, sessionID)
+}
 func (f *failingDeleteSessionIndex) DeleteSession(_ context.Context, _, _ string) error {
 	return fmt.Errorf("db connection lost")
 }
@@ -1502,6 +1509,15 @@ func (r *recordingActivitySessionIndex) Register(_ context.Context, _, _, _ stri
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingActivitySessionIndex) ResolveShortID(_ string, _ string) string { return "" }
 
+// Create / Observe / Reap: the ID1 registry seams — stubs for this fixture.
+func (r *recordingActivitySessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingActivitySessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingActivitySessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+
 // Register: design 0066 registration seam — no-op stub for this fixture.
 func (r *recordingDeleteSessionIndex) Register(_ context.Context, _, _, _ string) string {
 	return ""
@@ -1509,6 +1525,15 @@ func (r *recordingDeleteSessionIndex) Register(_ context.Context, _, _, _ string
 
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingDeleteSessionIndex) ResolveShortID(_ string, _ string) string { return "" }
+
+// Create / Observe / Reap: the ID1 registry seams — stubs for this fixture.
+func (r *recordingDeleteSessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingDeleteSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingDeleteSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
 
 // Register: design 0066 registration seam — no-op stub for this fixture.
 func (f *failingDeleteSessionIndex) Register(_ context.Context, _, _, _ string) string {

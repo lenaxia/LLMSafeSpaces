@@ -45,12 +45,14 @@ func newS4Handler(t *testing.T, db *mocks.MockDatabaseService) (*ProxyHandler, *
 func TestS4_PropagateSessionDeleted_EvictsLRUAndKeepsPhraseKeyedClear(t *testing.T) {
 	const harnessID, phrase = "ses_s4_lru", "quiet-heron-sings"
 	db := &mocks.MockDatabaseService{}
-	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", harnessID, "opencode").Return(phrase, nil).Once()
+	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", harnessID, mock.Anything).Return(phrase, nil).Once()
 	db.On("ListSessionIndex", mock.Anything, "ws-1").Return([]types.SessionListItem{{InternalID: harnessID, ID: phrase, ShortID: phrase}}, nil)
 	db.On("TombstoneSessionTree", mock.Anything, "ws-1", harnessID).Return([]string{harnessID}, nil)
 	h, idx, sub := newS4Handler(t, db)
 
-	require.Equal(t, phrase, idx.Register(context.Background(), "ws-1", harnessID, "opencode"))
+	created, err := idx.Create(context.Background(), "ws-1", harnessID, types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode"})
+	require.NoError(t, err)
+	require.Equal(t, phrase, created)
 	require.Equal(t, phrase, idx.ResolveShortID("ws-1", harnessID), "pre-state: the LRU holds the phrase")
 
 	require.NoError(t, h.PropagateSessionDeleted(context.Background(), "ws-1", harnessID))
@@ -64,10 +66,12 @@ func TestS4_PropagateSessionDeleted_EvictsLRUAndKeepsPhraseKeyedClear(t *testing
 	}
 
 	assert.Empty(t, idx.ResolveShortID("ws-1", harnessID), "the register LRU was evicted on delete")
-	// The next Register reaches the DB, where the durable tombstone
+	// The next Create reaches the DB, where the durable tombstone
 	// refuses it: no phrase, no false success.
-	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", harnessID, "opencode").Return("", types.ErrSessionTombstoned).Once()
-	assert.Empty(t, idx.Register(context.Background(), "ws-1", harnessID, "opencode"))
+	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", harnessID, mock.Anything).Return("", types.ErrSessionTombstoned).Once()
+	again, err := idx.Create(context.Background(), "ws-1", harnessID, types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode"})
+	assert.ErrorIs(t, err, types.ErrSessionTombstoned)
+	assert.Empty(t, again)
 	db.AssertNumberOfCalls(t, "EnsureSessionRegistered", 2)
 }
 

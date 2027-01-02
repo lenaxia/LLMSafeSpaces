@@ -159,6 +159,13 @@ type sessionRecord struct {
 	// LiveBusy) — the boot re-derivation's "a live process still owns
 	// the turn" input alongside the seed status.
 	seedLiveBusy bool
+	// storeTurnStart is the boot re-derivation's store-attested start of
+	// the session's OPEN turn (the tail's newest user prompt — the
+	// interrupted turn's own clock), kept for the presence row's
+	// turnStartedAt when the fold itself never saw the turn start (a
+	// reseeded ask has no busy-mark, so busySince is zero). Cleared when
+	// the presence settles idle/dead.
+	storeTurnStart time.Time
 	// turnID is the per-session TURN IDENTITY (TurnLifecycle.tla W2,
 	// #2572): bumped at every turn ADMISSION the fold observes — a user
 	// message starting, or busy rising — never at idle. opencode 2.x

@@ -67,33 +67,35 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
-  # actions:write lets the numbering pass dispatch the numbering-gate
-  # sweep after pushing (r1 review): this commit carries [skip ci], so
-  # the sweep's push trigger skips it — in the degraded mode (gh
-  # discovery unavailable here) the numbering above may have minted a
-  # number an open sibling PR holds, and the dispatched sweep is what
-  # detects that within minutes instead of at the 6h cron.
-  actions: write
+  contents: read
 
 jobs:
   renumber:
     name: Assign worklog numbers
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      # actions:write lets the numbering pass dispatch the numbering-gate
+      # sweep after pushing (r1 review): this commit carries [skip ci], so
+      # the sweep's push trigger skips it — in the degraded mode (gh
+      # discovery unavailable here) the numbering above may have minted a
+      # number an open sibling PR holds, and the dispatched sweep is what
+      # detects that within minutes instead of at the 6h cron.
+      actions: write
 
     steps:
       # ref: main (#1838): number the CURRENT tip, not the triggering
       # SHA. A queued run (see the concurrency group) must see the
       # previous run's numbering commit — checking out a stale merge
       # SHA here is exactly how two runs minted 1164 twice.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true

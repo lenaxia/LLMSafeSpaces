@@ -22,6 +22,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/inbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/usagestream"
@@ -91,6 +92,10 @@ type ProxyHandler struct {
 		GetAllKnownPhases() map[string]string
 	}
 	sessionIndex interfaces.SessionIndexService
+	// orch is the workspace orchestrator pointer (tsk-junior-henna-wounds):
+	// the guarded delete/archive, the cleanup guard and the converge pass.
+	// Nil: no guard (tests that don't wire it).
+	orch *orchestrator.Service
 	// reconcileProbeTuning overrides the reconcile pass's probe
 	// scheduler limits (session anti-entropy S3). Zero fields take the
 	// production defaults; only tests set it.

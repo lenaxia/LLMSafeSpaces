@@ -459,6 +459,34 @@ func (t *PodTransport) Release(ctx context.Context, userID, workspaceID, session
 	return tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/release", nil, nil)
 }
 
+// KillSession kills the session's live child at once and keeps the
+// persisted file: POST /v1/pi/sessions/{id}/kill on the pi bridge (the
+// stop escalation, abort_escalate.go). Idempotent bridge-side.
+func (t *PodTransport) KillSession(ctx context.Context, userID, workspaceID, sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	tgt, err := t.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	return tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/kill", nil, nil)
+}
+
+var _ ChildKiller = (*PodTransport)(nil)
+
+// SessionBusy is the bridge aggregator's busy verdict for the session
+// (the stop escalation's idle check — no child RPC).
+func (t *PodTransport) SessionBusy(ctx context.Context, userID, workspaceID, sessionID string) (bool, error) {
+	tgt, err := t.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return false, err
+	}
+	return sessionBusyFromStatus(ctx, tgt, t.client, sessionID)
+}
+
+var _ SessionBusyReader = (*PodTransport)(nil)
+
 // --- SessionClient ---------------------------------------------------------
 
 // bridgeSessionClient is the bridge RPC client over one resolved
