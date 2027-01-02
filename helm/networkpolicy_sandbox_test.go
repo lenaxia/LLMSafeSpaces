@@ -498,9 +498,11 @@ func TestSandbox_WorkspaceDNS_RefusesRebindNames(t *testing.T) {
 	// list, and the default list is pinned just above.
 	zones := []string{"rebind.invalid", "rbndr.invalid"}
 	synth := findWorkspaceDNSConfigMap(t, helmTemplate(t, "workspaceDNS:\n  rebindZones: [rebind.invalid, rbndr.invalid]\n"))
-	decimal = regexp.MustCompile(synth["rebind-decimal.regex"].(string))
-	hex = regexp.MustCompile(synth["rebind-hex.regex"].(string))
-	v6 = regexp.MustCompile(synth["rebind-v6.regex"].(string))
+	// The address patterns do not depend on the zone list: the synthetic
+	// render's patterns are the shipped ones.
+	assert.Equal(t, decimal.String(), synth["rebind-decimal.regex"].(string))
+	assert.Equal(t, hex.String(), synth["rebind-hex.regex"].(string))
+	assert.Equal(t, v6.String(), synth["rebind-v6.regex"].(string))
 	assert.Contains(t, synth["Corefile"].(string), "template ANY ANY "+strings.Join(zones, " ")+" {")
 
 	for _, name := range []string{
