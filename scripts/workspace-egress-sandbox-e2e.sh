@@ -396,8 +396,12 @@ got_q="" got_r=""
 for _ in $(seq 1 30); do
   dns_status "$NONCE.example.com" >/dev/null
   dns_status "$REBIND_SYNTH" >/dev/null
-  got_q="$(export_grep "$NONCE" | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | head -n 1)"
-  got_r="$(export_grep "$REBIND_SYNTH" | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | grep -E '"rcode": ?5' | head -n 1)"
+  # Read each export once, then filter in-process: piping into head/grep
+  # -m1 can SIGPIPE the upstream grep, a failure under pipefail.
+  lines_q="$(export_grep "$NONCE.example.com")"
+  lines_r="$(export_grep "$REBIND_SYNTH")"
+  got_q="$(grep -F 'k8s:llmsafespaces.dev/workspace=ws' <<<"$lines_q" || true)"
+  got_r="$(grep -F 'k8s:llmsafespaces.dev/workspace=ws' <<<"$lines_r" | grep -E '"rcode": ?5' || true)"
   [[ -n "$got_q" && -n "$got_r" ]] && break
   sleep 2
 done
