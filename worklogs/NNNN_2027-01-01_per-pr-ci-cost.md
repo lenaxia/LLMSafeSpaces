@@ -72,6 +72,25 @@ workflows: 38.5 → 28.1 jobs and 181 → 119 job-minutes. A docs-only PR
 goes 9 → 13 jobs, because of #2770's five aggregators and the TLA
 `changes` job.
 
+## Cluster-side guarantees (rebase onto main, 2027-01-02)
+
+- The race suite runs on every push to main and nightly: ci.yml gains a
+  daily `schedule` (its own concurrency group; the run sets `images` and
+  `frontend` to false, so it never builds or publishes). `track-red`
+  files / updates / closes the `ci-race-red` issue after every main push
+  and nightly run (hack/nightly-red-tracker.sh). Pinned by
+  `tests/ghaworkflows/race_suite_main_test.go`.
+- Required checks report on every PR: beyond the hand-picked shapes, a
+  PR per positive filter pattern (and per Go / CI input class) must run
+  every aggregator with its needs resolved to success or skipped, and
+  each aggregator runs on a hosted literal label with a literal name.
+- The Go suite cannot be filtered off a Go change: `code` re-includes
+  `**/*.go`, `**/go.mod`, `**/go.sum` last (a Go file under `docs/` used
+  to skip it). `TestCIFilters_GoSuiteRunsForGoAndCIInputs` feeds `**/*.go`,
+  go.mod/go.sum, `.github/workflows/**`, `.github/ci-filters.txt`,
+  `hack/**` and `scripts/**` through hack/ci-filters.sh and the scheduler
+  simulation.
+
 ## Tests Run
 
 - `go test ./tests/ghaworkflows/ ./spec/tla/ ./scripts/ ./local/`
@@ -88,5 +107,5 @@ goes 9 → 13 jobs, because of #2770's five aggregators and the TLA
 - `docs/ci/workflow-costs.md`, `docs/ci/required-checks.md`,
   `docs/ci/merge-queue-ruleset.json`
 - `tests/ghaworkflows/ci_filters_test.go`, `required_checks_test.go`,
-  `self_hosted_runners_test.go`; `local/posture_gate_workflow_test.go`;
+  `self_hosted_runners_test.go`, `race_suite_main_test.go`; `local/posture_gate_workflow_test.go`;
   `scripts/pin_bump_gate_test.go`; `spec/tla/lane_script_test.go`

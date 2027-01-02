@@ -262,6 +262,8 @@ func (p *simExprParser) context(path string) any {
 	switch {
 	case path == "github.event_name":
 		return p.ctx.event
+	case path == "github.ref":
+		return simRef(p.ctx.event)
 	case parts[0] == "needs" && len(parts) >= 3:
 		n, ok := p.ctx.needs[parts[1]]
 		if !ok {
@@ -277,6 +279,19 @@ func (p *simExprParser) context(path string) any {
 	}
 	p.err = fmt.Errorf("unsupported context %q", path)
 	return nil
+}
+
+// simRef is github.ref for a simulated event: main for the events that
+// run on main, a PR merge ref for pull_request, the queue's ref for
+// merge_group.
+func simRef(event string) string {
+	switch event {
+	case "pull_request":
+		return "refs/pull/1/merge"
+	case "merge_group":
+		return "refs/heads/gh-readonly-queue/main/pr-1-0000000"
+	}
+	return "refs/heads/main"
 }
 
 var statusFunc = regexp.MustCompile(`\b(always|` + ghCanceledResult + `|failure|success)\(\)`)
@@ -577,7 +592,7 @@ var prShapes = []prShape{
 }
 
 // offPRJobs are the ci.yml jobs that never run on a pull_request event.
-var offPRJobs = []string{"test", "merge-api", "merge-controller", "merge-relay-router", "merge-relay-proxy", "merge-agentd", "merge-opencode", "merge-pi", "merge-frontend"}
+var offPRJobs = []string{"test", "track-red", "merge-api", "merge-controller", "merge-relay-router", "merge-relay-proxy", "merge-agentd", "merge-opencode", "merge-pi", "merge-frontend"}
 
 func requiredWorkflowFiles(t *testing.T) []string {
 	var out []string
@@ -1013,6 +1028,128 @@ func TestCIFilters_DocsReadByGoTestsAreNotFastLane(t *testing.T) {
 		out, code := runHack(t, doc, nil, ciFiltersHack)
 		if code != 0 || !strings.Contains(out, "code=true") {
 			t.Errorf("%s is read by a Go test but takes the docs fast lane (code filter: %q)", doc, out)
+		}
+	}
+}
+
+// goSuiteInputs: one PR per path class that the Go suites must never be
+// filtered off for, with files placed where the fast lanes are: a Go file
+// or module file under docs/, design/, worklogs/ or reports/ is still Go,
+// and a README under hack/ or scripts/ is still a change to code the Go
+// tests execute.
+var goSuiteInputs = []struct {
+	class string
+	files []string
+}{
+	{"**/*.go", []string{"main.go", "pkg/board/engine.go", "api/internal/handlers/x_test.go", "cmd/workspace-agentd/main.go", "sdks/go/client.go", "docs/examples/snippet.go", "design/poc/x.go", "worklogs/tools/x.go", "reports/gen/x.go", "frontend/tools/gen.go", "pkg/x/testdata/fixture.go"}},
+	{"go.mod / go.sum", []string{"go.mod", "go.sum", "sdks/canary/go/go.mod", "sdks/go/go.sum", "docs/examples/go.mod", "design/poc/go.sum"}},
+	{".github/workflows/**", []string{".github/workflows/ci.yml", ".github/workflows/e2e-pr.yml", ".github/workflows/new-lane.yml", ".github/workflows/README.md"}},
+	{".github/ci-filters.txt", []string{".github/ci-filters.txt"}},
+	{"hack/**", []string{"hack/ci-filters.sh", "hack/ci-required-gate.sh", "hack/README.md", "hack/sub/tool.py"}},
+	{"scripts/**", []string{"scripts/pin-bump-gate.sh", "scripts/README.md", "scripts/sub/x.txt"}},
+}
+
+// No PR that touches a Go file, a module file, a workflow, the filter
+// machinery, hack/ or scripts/ can skip the Go suite. Each file goes alone
+// (and next to docs, which must not dilute it) through ci.yml's real
+// detect step, so through hack/ci-filters.sh and .github/ci-filters.txt,
+// and the scheduler simulation must run test-full (the one Go suite of a
+// PR) and the required aggregator.
+func TestCIFilters_GoSuiteRunsForGoAndCIInputs(t *testing.T) {
+	wf := loadSimWorkflow(t, ".github/workflows/ci.yml")
+	filters := readFile(t, filepath.Join(repoRoot(t), ciFiltersFile))
+	for _, in := range goSuiteInputs {
+		for _, f := range in.files {
+			t.Run(f, func(t *testing.T) {
+				t.Parallel()
+				for _, files := range [][]string{{f}, {"docs/guide/install.md", f, "worklogs/NNNN_x.md"}} {
+					got, _, rc := runFilters(t, filters, files)
+					if rc != 0 || got["code"] != "true" {
+						t.Errorf("%s: hack/ci-filters.sh on %q gives code=%q (rc %d), want true", in.class, files, got["code"], rc)
+					}
+					sim := simulate(t, wf, "pull_request", files)
+					if sim["test-full"].result != "success" {
+						t.Errorf("%s: a PR changing %q skips the Go suite (test-full %s)", in.class, files, sim["test-full"].result)
+					}
+					if sim["required"].result != "success" {
+						t.Errorf("%s: a PR changing %q does not run the required aggregator", in.class, files)
+					}
+				}
+			})
+		}
+	}
+}
+
+// synthPath returns a file path that the (positive) filter pattern
+// matches: each `**/` becomes a directory, `**` a two-level path, `*` and
+// `?` a letter.
+func synthPath(pattern string) string {
+	p := strings.ReplaceAll(pattern, "**/", "syn/")
+	p = strings.ReplaceAll(p, "**", "syn/file.go")
+	p = strings.ReplaceAll(p, "*", "x")
+	return strings.ReplaceAll(p, "?", "x")
+}
+
+// Required checks report on PRs beyond the hand-picked shapes: for every
+// positive pattern of every filter, a PR touching one file it matches
+// (and, separately, the Go and CI inputs above) must run each required
+// aggregator, with every job it needs resolved to success or skipped.
+func TestCIFilters_RequiredChecksReportForEveryFilterPattern(t *testing.T) {
+	root := repoRoot(t)
+	var shapes [][]string
+	for _, l := range parseFilterLines(t, readFile(t, filepath.Join(root, ciFiltersFile)), ciFiltersFile) {
+		if !strings.HasPrefix(l.pattern, "!") {
+			shapes = append(shapes, []string{synthPath(l.pattern)})
+		}
+	}
+	for _, in := range goSuiteInputs {
+		shapes = append(shapes, in.files)
+	}
+	for _, rel := range requiredWorkflowFiles(t) {
+		wf := loadSimWorkflow(t, rel)
+		for _, files := range shapes {
+			t.Run(rel+"/"+files[0], func(t *testing.T) {
+				t.Parallel()
+				sim := simulate(t, wf, "pull_request", files)
+				if sim["required"].result != "success" {
+					t.Fatalf("%s: %q: the required aggregator does not run", rel, files)
+				}
+				for _, n := range wf.jobs["required"].needList(t) {
+					if r := sim[n].result; r != "success" && r != "skipped" {
+						t.Errorf("%s: %q: required needs %s, which resolved to %q", rel, files, n, r)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A required aggregator can only report if it gets a runner and its
+// check name is the ruleset's literal context: it runs on a GitHub-hosted
+// literal label (a self-hosted pool that is down or a mistyped variable
+// would leave the check pending forever), its name carries no expression,
+// and it has no job-level concurrency that could cancel it.
+func TestCIFilters_RequiredAggregatorsAlwaysGetARunner(t *testing.T) {
+	for _, rel := range requiredWorkflowFiles(t) {
+		var raw struct {
+			Jobs map[string]struct {
+				Name        string    `yaml:"name"`
+				RunsOn      string    `yaml:"runs-on"`
+				Concurrency yaml.Node `yaml:"concurrency"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal([]byte(readFile(t, filepath.Join(repoRoot(t), rel))), &raw); err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		req := raw.Jobs["required"]
+		if !hostedLabels[req.RunsOn] {
+			t.Errorf("%s: required runs-on %q, want a GitHub-hosted literal label", rel, req.RunsOn)
+		}
+		if strings.Contains(req.Name, "${{") {
+			t.Errorf("%s: required name %q carries an expression; the ruleset context is a literal", rel, req.Name)
+		}
+		if req.Concurrency.Kind != 0 {
+			t.Errorf("%s: required has job-level concurrency; an aggregator that is canceled never reports", rel)
 		}
 	}
 }

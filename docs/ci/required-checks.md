@@ -45,7 +45,7 @@ checks the following:
 <!-- required-checks:begin -->
 | Workflow | File | Required check | Advisory jobs (not gated) |
 |---|---|---|---|
-| CI | `.github/workflows/ci.yml` | `Required: CI` | `coverage-delta`, `sdk-canary` |
+| CI | `.github/workflows/ci.yml` | `Required: CI` | `coverage-delta`, `sdk-canary`, `track-red` |
 | Security scan | `.github/workflows/security-scan.yml` | `Required: Security scan` | |
 | Secrets Integration | `.github/workflows/secrets-integration.yml` | `Required: Secrets Integration` | |
 | E2E (PR) | `.github/workflows/e2e-pr.yml` | `Required: E2E (PR)` | |

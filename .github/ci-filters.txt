@@ -4,7 +4,9 @@
 # `changes` job of each workflow). For each changed file the LAST matching
 # pattern of a filter decides; `!` excludes. A filter is true when any
 # changed file matches it. Non-PR events (push to main, merge_group,
-# schedule, dispatch) set every filter to true, so they run the full set.
+# schedule, dispatch) set every filter to true, so they run the full set
+# (CI's nightly schedule run alone sets images and frontend to false: it
+# runs the race suite and never publishes).
 #
 # docs/ci/workflow-costs.md carries the same list (between its
 # ci-filters:begin/end markers) with the reason for each pattern;
@@ -21,7 +23,9 @@
 # design notes, worklogs, reports or top-level *.md runs Lint (repolint
 # checks worklog numbering and the doc ledgers) plus the aggregators.
 # Re-included: the docs that Go tests read, so editing one still runs the
-# test that pins it.
+# test that pins it. Go sources and module files are re-included last,
+# wherever they live: no PR that changes Go code skips the Go suites
+# (pinned by TestCIFilters_GoSuiteRunsForGoAndCIInputs).
 code **
 code !docs/**
 code !design/**
@@ -33,6 +37,9 @@ code docs/automation/**
 code docs/api/mcp.md
 code docs/harness-behavior-*
 code CHANGELOG.md
+code **/*.go
+code **/go.mod
+code **/go.sum
 
 # images: the inputs of the Go-built images (api, controller, relay
 # router/proxy, runtime base, agentd, opencode, pi). The Dockerfiles COPY

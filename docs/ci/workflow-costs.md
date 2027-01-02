@@ -33,7 +33,15 @@ share of the 161 CI runs in the same 24 h that also started the workflow.
 - **Only `pull_request` events are filtered.** Push to main,
   `merge_group`, schedule and dispatch runs get every filter set to true
   (`--all`) and run the full set. Main is the safety net for a filter
-  that misses an input.
+  that misses an input. One exception: CI's nightly schedule run sets
+  `images` and `frontend` to false, so it runs the Go suites but never
+  builds or publishes an image.
+- **Go changes always run the Go suite.** `code` re-includes
+  `**/*.go`, `**/go.mod` and `**/go.sum` last, so a Go or module file
+  anywhere (even under `docs/`) runs `test-full`, as does any change to
+  `.github/workflows/**`, `.github/ci-filters.txt`, `hack/**` or
+  `scripts/**`. `TestCIFilters_GoSuiteRunsForGoAndCIInputs` feeds each
+  class through `hack/ci-filters.sh` and the job scheduler simulation.
 - **It fails safe.** An empty diff runs everything. A diff that can't be
   computed fails the detect job, which is visible and can be re-run;
   it never skips silently.
@@ -70,6 +78,9 @@ code docs/automation/**
 code docs/api/mcp.md
 code docs/harness-behavior-*
 code CHANGELOG.md
+code **/*.go
+code **/go.mod
+code **/go.sum
 images api/**
 images cmd/**
 images controller/**
@@ -258,9 +269,16 @@ is pinned by `secrets_integration_paths_test.go`. It ran on 3 of the last
   enforces the 50% floor, and uploads `coverage-profile`. `Coverage
   delta` reads that profile, and its merge-base run drops `-short` to
   match. The `-short` coverage suite (`test`) runs on pushes to main,
-  merge groups and dispatches. CI has no schedule trigger (a scheduled
-  run would publish images), so "nightly" means the main pushes, which
-  happen many times a day.
+  merge groups and dispatches.
+- **The race suite on main.** `test-full` runs on every push to main and
+  on CI's nightly schedule (05:23 UTC). The scheduled run sets the
+  `images` and `frontend` filters to false, so it builds and publishes
+  nothing, and it has its own concurrency group so it never replaces a
+  pending push run. After either run, `track-red` feeds
+  `hack/nightly-red-tracker.sh`: a red race suite (or a failed `changes`
+  job, which would skip it) opens or comments on the `ci-race-red`
+  issue, and the next green closes it. Pinned by
+  `tests/ghaworkflows/race_suite_main_test.go`.
 - **Single-arch builds.** On a PR, `changes` emits
   `build_matrix=[linux/amd64]`. It adds linux/arm64 only when the `arm64`
   filter hits (Dockerfiles, `runtimes/**`, arch-specific Go, go.mod).

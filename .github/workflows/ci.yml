@@ -28,6 +28,14 @@ on:
   # which means an out-of-cluster operator cannot pull the PR's image
   # for a helm-upgrade dry run.
   workflow_dispatch:
+  # Nightly race suite (docs/ci/workflow-costs.md): `test-full` runs on
+  # every push to main and once a night on main, and the track-red job
+  # below files a tracking issue when either goes red. A scheduled run
+  # builds no image: `changes` sets the images and frontend filters to
+  # false on a schedule, so every build, manifest merge and publish step
+  # is skipped. Pinned by tests/ghaworkflows/race_suite_main_test.go.
+  schedule:
+    - cron: "23 5 * * *"
 
 permissions:
   contents: read
@@ -44,8 +52,11 @@ permissions:
 #     images — pin rollbacks by the surviving ts-<unix>/dev tags.
 # merge_group runs key on their own gh-readonly-queue/main/pr-<n>-<sha>
 # ref, so each queue entry gets its own group and never cancels another.
+# The nightly schedule run has its own group: sharing main's, a pending
+# nightly run would replace a pending push run, and that push would
+# never publish its images.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -67,7 +78,8 @@ jobs:
   # "skipped", and "Required: CI" counts skipped as passing, so the check
   # reports on every PR. Only pull_request events are filtered: push,
   # merge_group and dispatch runs set every filter to true and run the
-  # full set (main is the safety net for any misdetection). An empty or
+  # full set (main is the safety net for any misdetection); the nightly
+  # schedule run sets every filter but images and frontend to true. An empty or
   # unresolvable diff also runs everything; a detection failure fails
   # this job, visibly.
   #
@@ -114,6 +126,13 @@ jobs:
             else
               echo "build_matrix=[${amd64}]" >> "$RUNNER_TEMP/filters"
             fi
+          elif [ "$EVENT_NAME" = schedule ]; then
+            # Nightly race run: the Go suites and checks, no image builds
+            # (a scheduled run must never publish).
+            bash hack/ci-filters.sh --all |
+              sed -E 's/^(images|frontend)=true$/\1=false/' > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=true" >> "$RUNNER_TEMP/filters"
+            echo "build_matrix=[${amd64}]" >> "$RUNNER_TEMP/filters"
           else
             bash hack/ci-filters.sh --all > "$RUNNER_TEMP/filters"
             echo "coverage_suite=true" >> "$RUNNER_TEMP/filters"
@@ -2907,6 +2926,33 @@ jobs:
   # needed here nor listed as advisory in the doc. Advisory (not needed):
   # coverage-delta (informational PR comment) and sdk-canary
   # (continue-on-error until its workspace scenarios are fixed).
+  # A red race suite on main must never be silent: after every push to
+  # main and every nightly run, this job opens (or comments on) the
+  # ci-race-red tracking issue when `test-full` failed, or when `changes`
+  # failed and so skipped it, and closes the issue on the next green
+  # (hack/nightly-red-tracker.sh). Advisory: not needed by `required`.
+  track-red:
+    name: Race suite red tracker (main)
+    needs: [changes, test-full]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: hack/nightly-red-tracker.sh
+          sparse-checkout-cone-mode: false
+      - name: File / update / close the race suite's tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRACKER_LANE: "CI race suite on main (push + nightly)"
+          TRACKER_LABEL: ci-race-red
+        run: bash hack/nightly-red-tracker.sh "${{ needs.changes.result == 'failure' && 'failure' || needs.test-full.result }}"
+
   required:
     name: "Required: CI"
     if: always()

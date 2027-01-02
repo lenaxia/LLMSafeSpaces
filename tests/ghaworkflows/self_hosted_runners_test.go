@@ -160,7 +160,7 @@ var allowedJobWrites = map[string][]string{
 	"ai-comment.yml":             {"contents", "id-token", "issues", "pull-requests"},
 	"base-image.yml":             {"id-token", "packages"},
 	"ci-runner-image.yml":        {"packages"},
-	"ci.yml":                     {"packages", "pull-requests"},
+	"ci.yml":                     {"issues", "packages", "pull-requests"},
 	"docs.yml":                   {"contents"},
 	"e2e-nightly.yml":            {"issues"},
 	"flake-nightly.yml":          {"issues"},
