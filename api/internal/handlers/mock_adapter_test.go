@@ -5,7 +5,6 @@ package handlers
 
 import (
 	"context"
-	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -102,9 +101,6 @@ func (m *mockAdapter) SetSessionModel(ctx context.Context, userID, workspaceID, 
 
 func (m *mockAdapter) SessionModelRef(_ context.Context, _, _, _ string) (*session.ModelRef, error) {
 	return nil, nil
-}
-func (m *mockAdapter) VerifyDelivery(_ context.Context, _, _, _, _ string, _ time.Time) (bool, bool, error) {
-	return false, false, nil // inconclusive: test fake without transcript verification
 }
 
 func (m *mockAdapter) Abort(ctx context.Context, uid, wid, sid string) error {

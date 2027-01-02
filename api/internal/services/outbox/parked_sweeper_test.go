@@ -1097,54 +1097,11 @@ func TestRun_LoopLivenessStampsInAdapterMode(t *testing.T) {
 		"adapter mode stamps too — loop liveness is regime-independent")
 }
 
-// TestVerifyOne_CompleteFiresExactlyOnceUnderLockLoss (r1): the
-// verifyOne park-guard site must not double-fire when a peer completes
-// the entry during our verifier/probe window (the lock-loss two-replica
-// interleaving) — only the LRem winner fires.
-func TestVerifyOne_CompleteFiresExactlyOnceUnderLockLoss(t *testing.T) {
-	s, _ := newTestService(t)
-	// Attempts is 0 — the guard probes e1|0/e1|1, NOT e1|5 (r2: the
-	// e1|5 key made this test vacuous; the one-character fix makes it
-	// the real red->green pin).
-	probe, _ := probeFunc(t, map[string]string{"e1|0": LedgerStateAdmitted})
-	s.SetLedgerProbe(probe)
-
-	var fired atomic.Int32
-	s.SetOnDelivered(func(ws, ses string, e Entry) { fired.Add(1) })
-	e := Entry{ID: "e1", ClientMessageID: "cmid-e1", UserID: "u1", Text: "hi",
-		AcceptedAt: time.Now().UTC(), Status: StatusVerifying, VerifyAttempts: MaxVerifyAttempts - 1}
-	raw, err := json.Marshal(e)
-	require.NoError(t, err)
-	require.NoError(t, s.client.RPush(context.Background(), qKey("ws-1", "ses-1"), string(raw)).Err())
-
-	// The inconclusive verifier is where the interleaving lives: on each
-	// call (the probe window), a "peer" removes the entry — the shape of
-	// replica B completing while replica A's verifyOne sits between its
-	// snapshot and its completion write.
-	s.SetVerifier(func(ctx context.Context, ws, ses string, e Entry) Verdict {
-		s.client.LRem(ctx, qKey("ws-1", "ses-1"), 1, mustMarshal(e))
-		return VerdictInconclusive
-	})
-	require.True(t, s.DeliverOnce(context.Background(), "ws-1", "ses-1",
-		func(ctx context.Context, ws, ses string, e Entry) error { return nil }))
-	assert.Empty(t, readQueueEntries(t, s, "ws-1", "ses-1"))
-	assert.Equal(t, int32(0), fired.Load(),
-		"the peer's completion owns the hook — our no-op LRem must not fire it")
-}
-
 // TestCompleteSites_LoserSuppression (r2 missing test 2): every
 // completion site fires the hook exactly once when a peer (simulated by
 // a pre-removal) beats us to the entry — delete any site's n>0 gate and
 // one of these rows fails.
 func TestCompleteSites_LoserSuppression(t *testing.T) {
-	preRemove := func(t *testing.T, s *Service) {
-		t.Helper()
-		vals, err := s.client.LRange(context.Background(), qKey("ws-1", "ses-1"), 0, -1).Result()
-		require.NoError(t, err)
-		for _, v := range vals {
-			s.client.LRem(context.Background(), qKey("ws-1", "ses-1"), 1, v)
-		}
-	}
 	t.Run("deliverOne inline success", func(t *testing.T) {
 		s, _ := newTestService(t)
 		var fired atomic.Int32
@@ -1218,19 +1175,6 @@ func TestCompleteSites_LoserSuppression(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, staged, "staging drained (by the peer)")
 	})
-	t.Run("verifyOne delivered arm", func(t *testing.T) {
-		s, _ := newTestService(t)
-		var fired atomic.Int32
-		s.SetOnDelivered(func(ws, ses string, e Entry) { fired.Add(1) })
-		seedQueueEntry(t, s, "ws-1", "ses-1", "e1", StatusVerifying)
-		s.SetVerifier(func(ctx context.Context, ws, ses string, e Entry) Verdict {
-			preRemove(t, s)
-			return VerdictDelivered
-		})
-		require.True(t, s.DeliverOnce(context.Background(), "ws-1", "ses-1",
-			func(ctx context.Context, ws, ses string, e Entry) error { return nil }))
-		assert.Equal(t, int32(0), fired.Load())
-	})
 }
 
 // TestCompleteSites_BothCopiesWindow (the storm's rare interleaving,
@@ -1243,14 +1187,13 @@ func TestCompleteSites_BothCopiesWindow(t *testing.T) {
 	var fired atomic.Int32
 	s.SetOnDelivered(func(ws, ses string, e Entry) { fired.Add(1) })
 	e := Entry{ID: "e1", ClientMessageID: "cmid-e1", UserID: "u1", Text: "hi",
-		AcceptedAt: time.Now().UTC(), Status: StatusVerifying}
+		AcceptedAt: time.Now().UTC(), Status: StatusPending}
 	raw := string(mustMarshal(e))
 	require.NoError(t, s.client.RPush(context.Background(), qKey("ws-1", "ses-1"), raw).Err())
 	// The crash window: the copy ALSO sits in staging.
 	require.NoError(t, s.client.RPush(context.Background(), dKey("ws-1", "ses-1"), raw).Err())
 
-	// Completer A (verify path) claims atomically across both lists.
-	s.SetVerifier(func(ctx context.Context, ws, ses string, e Entry) Verdict { return VerdictDelivered })
+	// Completer A (the delivered path) claims atomically across both lists.
 	require.True(t, s.DeliverOnce(context.Background(), "ws-1", "ses-1",
 		func(ctx context.Context, ws, ses string, e Entry) error { return nil }))
 	assert.Equal(t, int32(1), fired.Load(), "the winner fires once — both copies claimed atomically")

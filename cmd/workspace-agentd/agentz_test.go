@@ -272,10 +272,14 @@ func refreshWith(t *testing.T, prev *healthzCache, healthy bool, errHappens bool
 		switch {
 		case errHappens:
 			time.Sleep(300 * time.Millisecond) // exceed the shrunk timeout
+		case r.URL.Path != "/api/info":
+			w.WriteHeader(http.StatusNotFound)
 		case healthy:
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "v"})
+			// 2.x health verdict: GET /api/info answering a version.
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v"})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": false, "version": "v"})
+			// 2.x answered-unhealthy: a decodable ServerInfo with no version.
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": ""})
 		}
 	}))
 	t.Cleanup(srv.Close)

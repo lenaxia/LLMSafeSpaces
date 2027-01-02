@@ -143,7 +143,6 @@ func TestE2EBridge2480RealBrowserServe(t *testing.T) {
 	t.Logf("real binary: version=%s base=%s (localspawn)", spawn.Version, spawn.BaseURL)
 	setAgentAddr(spawn.BaseURL)
 	client := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 10 * time.Second}}
-	client = client.withServerGeneration(true)
 
 	harnessID := livestreamSession(t, spawn)
 

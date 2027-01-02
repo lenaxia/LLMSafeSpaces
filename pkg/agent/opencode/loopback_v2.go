@@ -34,15 +34,12 @@ import (
 // PRESERVED by awaiting the turn's terminal message over the message
 // store (poll, ctx-bounded), anchored on the inbox item's id.
 
-// isV2Server is the seam dispatch's generation verdict: the
-// CONSTRUCTION-TIME pin (withServerGeneration — the supervisor's
-// binary-pin truth), never a wire probe on the seam path. Unknown
-// generation = V1 (LEG 3: the V1 wire path stays byte-identical, zero
-// probe traffic — the single-wire-call seam tests pin that contract).
-// Runtime discovery lives in Capabilities() for callers that cannot
-// know (tests, ad-hoc diagnostics).
-func (c *Client) isV2Server(ctx context.Context) bool {
-	return c.v2ServerKnown.Load() && c.v2Server.Load()
+// isV2Server is the seam dispatch's generation verdict: a constant.
+// opencode 1.x is unsupported (owner decision 2026-12-31) — a 1.x
+// binary is refused at startup (agentd) and at resolve (the API's
+// /api/info read), so every client speaks the 2.x HttpApi.
+func (c *Client) isV2Server(context.Context) bool {
+	return true
 }
 
 // v2TurnResult is the awaited terminal state of one 2.x turn.
@@ -280,7 +277,12 @@ func (c *Client) sessionSendAgentV2(ctx context.Context, sessionID, text, agentN
 }
 
 // promptRawV2 POSTs a pre-marshaled 2.x prompt body and returns the
-// inbox item (shared by send/sendAgent/summarize arms).
+// inbox item (shared by send/sendAgent/summarize arms). The verdicts
+// keep the SeamClient.SessionSendAgent contract (the V1 arm's): a 404
+// wraps agent.ErrSessionNotFound, any other status verdict is the
+// typed agent.HTTPStatusError (the executor renders its frozen
+// "opencode returned %d" retry lexicon from the number), and a 200
+// the arm cannot strictly decode wraps agent.ErrTurnUnparseable.
 func (c *Client) promptRawV2(ctx context.Context, sessionID string, body []byte) (*InboxItemV2, error) {
 	op := "POST /api/session/" + sessionID + "/prompt (2.x)"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/session/"+sessionID+"/prompt", strings.NewReader(string(body)))
@@ -302,16 +304,16 @@ func (c *Client) promptRawV2(ctx context.Context, sessionID string, body []byte)
 	}
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%s returned %d: %s", op, resp.StatusCode, string(errBody))
+		return nil, &agent.HTTPStatusError{Op: op, Status: resp.StatusCode, Body: strings.TrimSpace(string(errBody))}
 	}
 	var envelope struct {
 		Data InboxItemV2 `json:"data"`
 	}
 	if err := decodeStrict(io.LimitReader(resp.Body, 64<<10), &envelope); err != nil {
-		return nil, fmt.Errorf("decode %s response: %w", op, err)
+		return nil, fmt.Errorf("decode %s response: %w: %w", op, err, agent.ErrTurnUnparseable)
 	}
 	if envelope.Data.ID == "" {
-		return nil, fmt.Errorf("%s: response carried no inbox id", op)
+		return nil, fmt.Errorf("%s: response carried no inbox id: %w", op, agent.ErrTurnUnparseable)
 	}
 	return &envelope.Data, nil
 }
@@ -645,7 +647,8 @@ func (c *Client) agentNamesV2(ctx context.Context) (map[string]struct{}, error) 
 // modelCatalogV2: GET /api/model → the per-provider model capability
 // map (the /config/providers replacement — the 1.19.5 breakage's
 // resolution). ImageInput OR-merges the capabilities.input modalities
-// ("image") and stays Known only when capabilities were present.
+// ("image") and stays Known only when the input modality list was
+// present.
 func (c *Client) modelCatalogV2(ctx context.Context) (map[string]map[string]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/model", nil)
 	if err != nil {
@@ -686,7 +689,12 @@ func (c *Client) modelCatalogV2(ctx context.Context) (map[string]map[string]Mode
 		if provider == "" || model == "" {
 			continue
 		}
-		info := ModelInfo{ImageInputKnown: m.Capabilities != nil}
+		// Known only when the input modality list is PRESENT: a
+		// partial capabilities block (no input list) is UNKNOWN, never
+		// flattened to text-only (#1307 fail-safe — the r1 finding-1
+		// class: a flattened partial block stripped images from
+		// possibly-vision models).
+		info := ModelInfo{ImageInputKnown: m.Capabilities != nil && m.Capabilities.Input != nil}
 		if m.Limit != nil {
 			info.ContextLimit = m.Limit.Context
 		}

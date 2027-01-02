@@ -2,8 +2,7 @@
 # Epic 71 / s1-sessions (#1372) — the sessions-cluster write routes
 # through agentd Act, cluster-bound rows.
 #
-# The pool arms AGENTD_STATE_AUTHORITY (us-70-delivery-pool.yml api.env),
-# so every platform route below IS the Act path in the authority regime:
+# Every platform route below IS the Act path:
 #
 #   S1a — happy sync send: POST /sessions/{sid}/message → 200 with a
 #         contract assistant message (the Act send round trip).

@@ -346,8 +346,8 @@ func TestOpencodeStoreReader_SessionStates_ItemDriftErrors(t *testing.T) {
 func TestOpencodeStoreReader_SessionStates_404IsAuthoritativeEmpty(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/session":
-			_, _ = w.Write([]byte(`[{"id":"ses_1","title":"t","status":"idle"}]`))
+		case "/api/session":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_1","title":"t"}],"cursor":{"previous":null,"next":null}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"not found"}`))
@@ -358,7 +358,8 @@ func TestOpencodeStoreReader_SessionStates_404IsAuthoritativeEmpty(t *testing.T)
 	t.Cleanup(func() { agentAddrAtomic.Store(orig) })
 	agentAddrAtomic.Store(srv.URL)
 
-	r := opencodeStoreReader{client: &OpenCodeClient{password: "pw", client: srv.Client()}}
+	client := &OpenCodeClient{password: "pw", client: srv.Client()}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err, "404 = endpoint absent = authoritative empty (documented boot contract)")
 	require.Len(t, seeds, 1)

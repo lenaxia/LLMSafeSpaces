@@ -433,6 +433,10 @@ func TestPin_RR_CompletedInGrace_NeverReplayed(t *testing.T) {
 // boot arm back with the runtime arm (ONE switch, the #1732 posture).
 func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
 	harness := newReplayFakeHarness()
+	// The started sweep outlives the assertion: cancel it at test end so
+	// it never reads the package logger a later test swaps.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	srv := harness.serve(t)
 	client := v2TestClient(srv)
 	setAgentAddr(srv.URL)
@@ -447,7 +451,7 @@ func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
 
 	// startBootTurnReplay with the switch on starts NOTHING: the check
 	// precedes the goroutine, so the zero-fire assert is deterministic.
-	startBootTurnReplay(context.Background(), client,
+	startBootTurnReplay(ctx, client,
 		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, func() *turnResumeSupervisor {
 			sup := newTurnResumeSupervisor(client)
 			sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
@@ -459,7 +463,7 @@ func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
 	// The switch released: the SAME wiring edge starts the sweep (the
 	// gate is the switch, not the wiring).
 	bootReplayKillSwitchEnvValue = func(string) string { return "" }
-	startBootTurnReplay(context.Background(), client,
+	startBootTurnReplay(ctx, client,
 		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, func() *turnResumeSupervisor {
 			sup := newTurnResumeSupervisor(client)
 			sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
@@ -590,5 +594,5 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 // #2238 construction-time pin — the boot reader and the resume arm
 // dispatch on it, never a per-call probe).
 func v2TestClient(srv *httptest.Server) *OpenCodeClient {
-	return (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	return &OpenCodeClient{password: "pw", client: srv.Client()}
 }

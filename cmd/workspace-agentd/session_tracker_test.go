@@ -140,30 +140,6 @@ func pinAgentAddr(t *testing.T, srv *httptest.Server) {
 	setAgentAddr(srv.URL)
 }
 
-// TestTrackerSubscribe_V1WireStaysByteIdentical is criterion 2's V1
-// parity pin on the SUBSCRIPTION: an unpinned (V1) client's connectAndRead
-// hits the pre-port route GET /event with the pre-port wire — method,
-// Accept, Cache-Control, basic-auth username — and classifies a V1
-// frame exactly as before (LEG 3: byte-identical V1 path).
-func TestTrackerSubscribe_V1WireStaysByteIdentical(t *testing.T) {
-	var rec trackerWireRecorder
-	srv := serveSSE(t, &rec,
-		"data: {\"type\":\"session.status\",\"properties\":{\"sessionID\":\"ses_v1\",\"status\":{\"type\":\"busy\"}}}\n\n")
-	defer srv.Close()
-	pinAgentAddr(t, srv)
-
-	client := &OpenCodeClient{password: "pw", client: srv.Client()}
-	tracker := newSessionStatusTracker()
-	require.NoError(t, tracker.connectAndRead(context.Background(), client))
-
-	assert.Equal(t, "/event", rec.path, "the V1 pin subscribes the pre-port route")
-	assert.Equal(t, "GET", rec.method)
-	assert.Equal(t, "text/event-stream", rec.accept)
-	assert.Equal(t, "no-cache", rec.cache)
-	assert.Equal(t, agentd.AuthUsername, rec.authUser)
-	assert.Equal(t, "busy", tracker.get("ses_v1"), "the V1 frame classifies as pre-port")
-}
-
 // TestTrackerSubscribe_V2RouteAndFrames pins the V2 arm: a
 // construction-pinned 2.x client subscribes GET /api/event and the
 // tracker consumes 2.x frames — data-payload envelopes, heartbeat
@@ -180,32 +156,28 @@ func TestTrackerSubscribe_V2RouteAndFrames(t *testing.T) {
 	defer srv.Close()
 	pinAgentAddr(t, srv)
 
-	client := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	client := &OpenCodeClient{password: "pw", client: srv.Client()}
 	tracker := newSessionStatusTracker()
 	require.NoError(t, tracker.connectAndRead(context.Background(), client))
 
 	assert.Equal(t, "/api/event", rec.path, "the 2.x pin subscribes the V2 event route (spike §2)")
+	assert.Equal(t, "GET", rec.method)
 	assert.Equal(t, "text/event-stream", rec.accept)
+	assert.Equal(t, "no-cache", rec.cache)
 	assert.Equal(t, agentd.AuthUsername, rec.authUser)
 	assert.Equal(t, "idle", tracker.get("ses_v2"),
 		"the execution lifecycle marked busy then idle across the 2.x frames")
 	assert.Equal(t, int64(57), tracker.getPromptTokens("ses_v2"), "the 2.x step usage stamped occupancy")
 }
 
-// TestFetchLiveTurnRegistry_GenerationDispatch pins the status bridge
-// (criterion 1's second half): the fetch dispatches on the client's
-// construction-time generation pin — V1 wire GET /session/status
-// byte-identically; the 2.x pin GET /api/session/active, presence
-// rendered as the lane-6 live-turn word so sessionStatusSaysBusy (the
-// #1672 floor's judge) keeps one vocabulary, and ABSENCE stays absence
-// (idle sessions are simply not in the registry).
-func TestFetchLiveTurnRegistry_GenerationDispatch(t *testing.T) {
+// TestFetchLiveTurnRegistry_ActiveMap pins the status bridge: the fetch
+// reads GET /api/session/active, presence rendered as the lane-6
+// live-turn word so sessionStatusSaysBusy (the #1672 floor's judge)
+// keeps one vocabulary, and ABSENCE stays absence (idle sessions are
+// simply not in the registry).
+func TestFetchLiveTurnRegistry_ActiveMap(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/session/status":
-			_ = json.NewEncoder(w).Encode(map[string]struct {
-				Type string `json:"type"`
-			}{"ses_a": {Type: "busy"}, "ses_b": {Type: "idle"}})
 		case "/api/session/active":
 			_, _ = fmt.Fprint(w, `{"data":{"ses_a":{"type":"running"}}}`)
 		default:
@@ -215,15 +187,8 @@ func TestFetchLiveTurnRegistry_GenerationDispatch(t *testing.T) {
 	defer srv.Close()
 	pinAgentAddr(t, srv)
 
-	// V1 arm: the five-value registry, byte-identical.
-	v1 := &OpenCodeClient{password: "pw", client: srv.Client()}
-	reg, err := fetchLiveTurnRegistry(context.Background(), v1)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"ses_a": "busy", "ses_b": "idle"}, reg)
-
-	// V2 arm: the active map — presence → "busy", absence = not in the map.
-	v2 := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
-	reg, err = fetchLiveTurnRegistry(context.Background(), v2)
+	client := &OpenCodeClient{password: "pw", client: srv.Client()}
+	reg, err := fetchLiveTurnRegistry(context.Background(), client)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"ses_a": "busy"}, reg,
 		"the active map renders presence as the lane-6 live-turn word; ses_b (idle) is absent")
@@ -245,7 +210,7 @@ func TestOpenCodeClient_GetSessionActiveMap_HTMLShellIsAnError(t *testing.T) {
 	defer srv.Close()
 	pinAgentAddr(t, srv)
 
-	client := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	client := &OpenCodeClient{password: "pw", client: srv.Client()}
 	_, err := client.GetSessionActiveMap(context.Background())
 	require.Error(t, err, "the HTML shell must decode-fail loudly, not silently empty")
 }

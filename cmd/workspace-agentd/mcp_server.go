@@ -1692,7 +1692,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 // surviving entries are re-served byte-exact, never rewritten).
 func mcpSessionList(ctx context.Context, password string, includeArchived bool) (string, error) {
 	client := seamClientWithPassword(password)
-	body, err := client.SessionListRaw(ctx)
+	raw, err := client.SessionListRaw(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to list sessions: %w", err)
 	}
@@ -1700,6 +1700,10 @@ func mcpSessionList(ctx context.Context, password string, includeArchived bool) 
 	// same answer session_metadata and statusz give. The raw 2.x
 	// time.busy/time.idle stamps stay in the row but are not a busy
 	// signal: an interrupted turn leaves busy > idle forever (#2596).
+	// The 2.x raw list is the {data, cursor} page: the row transforms
+	// (the busy verdict included) operate on the data array, spliced
+	// back byte-exact.
+	body, rewrap := sessionListRows(raw)
 	registry, regErr := client.GetSessionStatuses(ctx)
 	body = annotateSessionListBusy(body, registry, liveBusyTruth(), regErr == nil)
 	// #1735: archived sessions are opt-in — the DEFAULT drops
@@ -1729,7 +1733,37 @@ func mcpSessionList(ctx context.Context, password string, includeArchived bool) 
 	// per-row deprecation marker so callers can re-list later; the
 	// raw bytes pass through UNCHANGED only when the replica is empty
 	// (whole-list degraded window).
-	return emitShortOnlySessionList([]byte(filtered)), nil
+	return rewrap(emitShortOnlySessionList([]byte(filtered))), nil
+}
+
+// sessionListRows returns the row array of a raw session listing and
+// the inverse splice: a bare array is its own rows; an object (the 2.x
+// {data, cursor} page) yields its data value, and the splice replaces
+// exactly those bytes — every other byte of the page is preserved.
+func sessionListRows(raw []byte) ([]byte, func(string) string) {
+	identity := func(rows string) string { return rows }
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return raw, identity
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return raw, identity
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return raw, identity
+		}
+		if k, _ := key.(string); k == "data" {
+			end := int(dec.InputOffset())
+			start := end - len(val)
+			return val, func(rows string) string {
+				return string(raw[:start]) + rows + string(raw[end:])
+			}
+		}
+	}
+	return raw, identity
 }
 
 // emitShortOnlySessionList rewrites each row's id value to the

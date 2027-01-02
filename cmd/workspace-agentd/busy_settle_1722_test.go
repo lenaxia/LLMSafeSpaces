@@ -32,44 +32,38 @@ import (
 )
 
 // newSettleTestClient serves the session list plus a scriptable
-// /session/status live-turn registry (the #1672 busy floor input). A nil
-// registry serves the route as 404 — unreadable, so neither the floor
-// nor the ceiling (busy_source.go) takes part and the authority settle
-// is pinned on its own.
+// live-turn registry (the #1672 busy floor input) on the 2.x wire:
+// GET /api/session/active is presence-only — a present session is a
+// live turn, whatever its entry's type word. A nil registry serves the
+// route as 404 — unreadable, so neither the floor nor the ceiling
+// (busy_source.go) takes part and the authority settle is pinned on
+// its own.
 func newSettleTestClient(t *testing.T, registry map[string]string, ids ...string) *OpenCodeClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/provider":
-			_ = json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{"providers": []map[string]any{{}}})
-		case "/session/status":
+		case "/api/provider":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "opencode"}}})
+		case "/api/model":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
+		case "/api/session/active":
 			if registry == nil {
 				http.NotFound(w, r)
 				return
 			}
-			out := map[string]struct {
-				Type string `json:"type"`
-			}{}
-			for id, v := range registry {
-				out[id] = struct {
-					Type string `json:"type"`
-				}{Type: v}
+			active := map[string]map[string]string{}
+			for id := range registry {
+				active[id] = map[string]string{"type": "running"}
 			}
-			_ = json.NewEncoder(w).Encode(out)
-		case "/session":
-			resp := make([]struct {
-				ID string `json:"id"`
-			}, 0, len(ids))
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": active})
+		case "/api/session":
+			rows := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
-				resp = append(resp, struct {
-					ID string `json:"id"`
-				}{ID: id})
+				rows = append(rows, map[string]string{"id": id})
 			}
-			_ = json.NewEncoder(w).Encode(resp)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -124,7 +118,7 @@ func TestCachedState_SettlesTrackerFromAuthorityIdleTruth(t *testing.T) {
 // authority currently derives not-busy (conservative: the floor is live
 // truth, the projection may be behind).
 func TestCachedState_NoSettleUnderRegistryFloor(t *testing.T) {
-	client := newSettleTestClient(t, map[string]string{"s1": "busy"}, "s1") // served as {"type":"busy"} below
+	client := newSettleTestClient(t, map[string]string{"s1": "busy"}, "s1") // present in the active map = a live turn
 	tracker := newSessionStatusTracker()
 	tracker.set("s1", "busy")
 
@@ -166,30 +160,28 @@ func TestCachedState_SessionsOKSignal(t *testing.T) {
 	failSessions := int32(0) // 0 = ok, 1 = 500, 2 = 200-with-error-body (the status-blind path)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/provider":
-			_ = json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			_ = json.NewEncoder(w).Encode(map[string]any{"providers": []map[string]any{{}}})
-		case "/session":
+		case "/api/provider":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "opencode"}}})
+		case "/api/model":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
+		case "/api/session/active":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+		case "/api/session":
 			if failSessions == 1 {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			if failSessions == 2 {
 				// #1848 r1 robustness: a non-2xx whose body decodes as an
-				// empty array — the pre-fix ListSessions ignored the status
-				// and returned an authoritative-looking empty list.
+				// empty page — a status-blind ListSessions would return an
+				// authoritative-looking empty list.
 				w.WriteHeader(http.StatusBadGateway)
-				_ = json.NewEncoder(w).Encode([]struct {
-					ID string `json:"id"`
-				}{})
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{}})
 				return
 			}
-			_ = json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{{ID: "s1"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "s1"}}})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -203,7 +195,7 @@ func TestCachedState_SessionsOKSignal(t *testing.T) {
 	atomic.StoreInt32(&failSessions, 2)
 	cache2 := &providerCache{}
 	_, _, _, ok2 := cachedState(context.Background(), client, cache2, newSessionStatusTracker(), nil)
-	assert.False(t, ok2, "a non-2xx ListSessions must read sessionsOK=false even when the body decodes as an empty array")
+	assert.False(t, ok2, "a non-2xx ListSessions must read sessionsOK=false even when the body decodes as an empty page")
 
 	atomic.StoreInt32(&failSessions, 1)
 	_, _, sessions, ok := cachedState(context.Background(), client, cache, newSessionStatusTracker(), nil)

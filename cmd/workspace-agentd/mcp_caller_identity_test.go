@@ -141,8 +141,8 @@ func TestInjectCallerSession_UnknownOrMalformedNeverStamps(t *testing.T) {
 	probes := 0
 	inner := f.handler(t)
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/") &&
-			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/session/"), "/") {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") &&
+			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/") {
 			probes++
 		}
 		inner(w, r)
@@ -205,8 +205,8 @@ func TestInjectCallerSession_DerivationCacheTTL(t *testing.T) {
 	probes := 0
 	inner := f.handler(t)
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/") &&
-			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/session/"), "/") {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") &&
+			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/") {
 			probes++
 		}
 		inner(w, r)

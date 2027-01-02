@@ -39,14 +39,14 @@ var agreeExpected = map[string]bool{
 	agreeAsking:      false,
 }
 
-// newAgreementHarness serves one generation's wire for the four
+// newAgreementHarness serves the 2.x wire for the four
 // sessions. The harness facts:
 //   - idle: the last turn closed (2.x: idle >= busy), not in the registry;
 //   - busy: a turn running (2.x: busy > idle), live in the registry;
 //   - interrupted: the process died mid-turn — the 2.x row keeps
 //     busy > idle forever (#2596), but the registry no longer lists it;
 //   - asking: live in the registry, blocked on a user ask.
-func newAgreementHarness(t *testing.T, v2 bool) *httptest.Server {
+func newAgreementHarness(t *testing.T) *httptest.Server {
 	t.Helper()
 	type row struct {
 		id         string
@@ -60,11 +60,7 @@ func newAgreementHarness(t *testing.T, v2 bool) *httptest.Server {
 	}
 	var parts []string
 	for _, r := range rows {
-		if v2 {
-			parts = append(parts, fmt.Sprintf(`{"id":%q,"title":%q,"cost":0,"time":{"created":500,"updated":3000,"busy":%d,"idle":%d}}`, r.id, r.id, r.busy, r.idle))
-		} else {
-			parts = append(parts, fmt.Sprintf(`{"id":%q,"title":%q,"time":{"created":500,"updated":3000}}`, r.id, r.id))
-		}
+		parts = append(parts, fmt.Sprintf(`{"id":%q,"title":%q,"cost":0,"time":{"created":500,"updated":3000,"busy":%d,"idle":%d}}`, r.id, r.id, r.busy, r.idle))
 	}
 	list := "[" + strings.Join(parts, ",") + "]"
 	write := func(w http.ResponseWriter, body string) {
@@ -72,31 +68,19 @@ func newAgreementHarness(t *testing.T, v2 bool) *httptest.Server {
 		_, _ = fmt.Fprint(w, body)
 	}
 	mux := http.NewServeMux()
-	if v2 {
-		mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) { write(w, `{"version":"2.5.1","pid":1}`) })
-		mux.HandleFunc("/api/provider", func(w http.ResponseWriter, r *http.Request) {
-			write(w, `{"location":{"directory":"/w"},"data":[{"id":"anthropic"}]}`)
-		})
-		mux.HandleFunc("/api/model", func(w http.ResponseWriter, r *http.Request) {
-			write(w, `{"location":{"directory":"/w"},"data":[]}`)
-		})
-		mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
-			write(w, `{"data":`+list+`,"cursor":{"previous":null,"next":null}}`)
-		})
-		mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, r *http.Request) {
-			write(w, fmt.Sprintf(`{"data":{%q:{"type":"running"},%q:{"type":"running"}}}`, agreeBusy, agreeAsking))
-		})
-	} else {
-		mux.HandleFunc("/global/health", func(w http.ResponseWriter, r *http.Request) { write(w, `{"healthy":true,"version":"1.18.35"}`) })
-		mux.HandleFunc("/provider", func(w http.ResponseWriter, r *http.Request) { write(w, `{"connected":["anthropic"]}`) })
-		mux.HandleFunc("/config/providers", func(w http.ResponseWriter, r *http.Request) {
-			write(w, `{"providers":[{"id":"anthropic","models":{}}]}`)
-		})
-		mux.HandleFunc("/session", func(w http.ResponseWriter, r *http.Request) { write(w, list) })
-		mux.HandleFunc("/session/status", func(w http.ResponseWriter, r *http.Request) {
-			write(w, fmt.Sprintf(`{%q:{"type":"busy"},%q:{"type":"busy"},%q:{"type":"idle"}}`, agreeBusy, agreeAsking, agreeIdle))
-		})
-	}
+	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) { write(w, `{"version":"2.5.1","pid":1}`) })
+	mux.HandleFunc("/api/provider", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"location":{"directory":"/w"},"data":[{"id":"anthropic"}]}`)
+	})
+	mux.HandleFunc("/api/model", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"location":{"directory":"/w"},"data":[]}`)
+	})
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"data":`+list+`,"cursor":{"previous":null,"next":null}}`)
+	})
+	mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, r *http.Request) {
+		write(w, fmt.Sprintf(`{"data":{%q:{"type":"running"},%q:{"type":"running"}}}`, agreeBusy, agreeAsking))
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -162,9 +146,9 @@ func sessionMetadataBusy(t *testing.T) map[string]bool {
 // the way the controller does (agentd.SessionStatusIsBusy — the drain
 // snapshot and the idle-suspend busy count). It also returns the
 // response's SessionsActive and the controller-style count.
-func statuszBusy(t *testing.T, v2 bool, tracker *sessionStatusTracker) (map[string]bool, int, int) {
+func statuszBusy(t *testing.T, tracker *sessionStatusTracker) (map[string]bool, int, int) {
 	t.Helper()
-	client := (&OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}).withServerGeneration(v2)
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
 	handler := buildStatuszHandler(client, &providerCache{}, tracker, agreementTruth, newMemoryPressureMonitor(),
 		time.Now(), "", sysMetricsSource{}, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
@@ -184,42 +168,32 @@ func statuszBusy(t *testing.T, v2 bool, tracker *sessionStatusTracker) (map[stri
 }
 
 func TestBusySource_SessionListMetadataStatuszAgree(t *testing.T) {
-	for _, gen := range []struct {
-		name string
-		v2   bool
-	}{{"v1", false}, {"v2", true}} {
-		t.Run(gen.name, func(t *testing.T) {
-			srv := newAgreementHarness(t, gen.v2)
-			pinAgentAddr(t, srv)
-			prevGen := agentdServerGeneration.Load()
-			agentdServerGeneration.Store(gen.v2)
-			t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
-			setLiveBusyTruth(agreementTruth)
-			t.Cleanup(func() { setLiveBusyTruth(nil) })
-			t.Setenv("WORKSPACE_ID", "ws-agree")
+	srv := newAgreementHarness(t)
+	pinAgentAddr(t, srv)
+	setLiveBusyTruth(agreementTruth)
+	t.Cleanup(func() { setLiveBusyTruth(nil) })
+	t.Setenv("WORKSPACE_ID", "ws-agree")
 
-			// The tracker carries the pre-restart marks: the busy turn
-			// AND the interrupted one (its end event never came).
-			tracker := newSessionStatusTracker()
-			tracker.set(agreeBusy, "busy")
-			tracker.set(agreeInterrupted, "busy")
-			time.Sleep(2 * time.Millisecond) // the marks predate the registry read
+	// The tracker carries the pre-restart marks: the busy turn
+	// AND the interrupted one (its end event never came).
+	tracker := newSessionStatusTracker()
+	tracker.set(agreeBusy, "busy")
+	tracker.set(agreeInterrupted, "busy")
+	time.Sleep(2 * time.Millisecond) // the marks predate the registry read
 
-			list := sessionListBusy(t)
-			meta := sessionMetadataBusy(t)
-			statusz, active, controllerCount := statuszBusy(t, gen.v2, tracker)
+	list := sessionListBusy(t)
+	meta := sessionMetadataBusy(t)
+	statusz, active, controllerCount := statuszBusy(t, tracker)
 
-			for id, want := range agreeExpected {
-				assert.Equal(t, want, list[id], "session_list busy for %s", id)
-				assert.Equal(t, want, meta[id], "session_metadata busy for %s", id)
-				assert.Equal(t, want, statusz[id], "statusz (controller) busy for %s", id)
-			}
-			assert.Equal(t, 1, active, "statusz SessionsActive counts the one live turn")
-			assert.Equal(t, 1, controllerCount, "the controller's busy count is the one live turn")
-			assert.Equal(t, "idle", tracker.get(agreeInterrupted),
-				"the interrupted session's stale tracker mark is settled by the registry")
-		})
+	for id, want := range agreeExpected {
+		assert.Equal(t, want, list[id], "session_list busy for %s", id)
+		assert.Equal(t, want, meta[id], "session_metadata busy for %s", id)
+		assert.Equal(t, want, statusz[id], "statusz (controller) busy for %s", id)
 	}
+	assert.Equal(t, 1, active, "statusz SessionsActive counts the one live turn")
+	assert.Equal(t, 1, controllerCount, "the controller's busy count is the one live turn")
+	assert.Equal(t, "idle", tracker.get(agreeInterrupted),
+		"the interrupted session's stale tracker mark is settled by the registry")
 }
 
 // TestBusySource_CeilingKeepsATurnNewerThanTheRegistryRead: the cached

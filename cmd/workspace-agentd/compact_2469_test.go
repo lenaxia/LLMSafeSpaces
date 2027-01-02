@@ -96,8 +96,9 @@ func (s failingSummarizeSeam) SessionSummarize(ctx context.Context, sessionID, p
 // (compact-start marks the happening, compact-failure carries the
 // verbatim error), and the WARN stays as the audit trail.
 func TestPin_2469_CompactBusyFireFailure_SurfacesTypedNotice(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("busy-fail")
+	f := newFakeAgent245()
+	s1 := "ses_busy_fail"
+	f.addSession(s1)
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
 	seam := failingSummarizeSeam{
@@ -137,8 +138,9 @@ func TestPin_2469_CompactBusyFireFailure_SurfacesTypedNotice(t *testing.T) {
 // success path's typed lifecycle: start → done, no failure. The
 // frontend indicator's presence/clearance channel.
 func TestPin_2469_CompactBusyFireSuccess_PublishesLifecycle(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("busy-ok")
+	f := newFakeAgent245()
+	s1 := "ses_busy_ok"
+	f.addSession(s1)
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
 	seam := opencode.NewLoopbackClient(getAgentAddr(), mcpTestPassword)
@@ -166,8 +168,9 @@ func TestPin_2469_CompactBusyFireSuccess_PublishesLifecycle(t *testing.T) {
 // watcher of the session — the other tabs, the MCP operator — sees the
 // typed fact too; the caller alone was the pre-fix reach).
 func TestPin_2469_CompactIdleFailure_SurfacesTypedNotice(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("idle-fail")
+	f := newFakeAgent245()
+	s1 := "ses_idle_fail"
+	f.addSession(s1)
 	withAgentServer(t, f.handler(t))
 	seam := failingSummarizeSeam{
 		Client: opencode.NewLoopbackClient(getAgentAddr(), mcpTestPassword),

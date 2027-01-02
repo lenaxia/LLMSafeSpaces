@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 )
 
@@ -94,42 +93,6 @@ func TestScanSessionFile_CRLFTolerantAndDefensive(t *testing.T) {
 	msgs := sum.transcriptMessages()
 	if len(msgs) != 1 || msgs[0].Text != "hi" {
 		t.Fatalf("transcript: %+v", msgs)
-	}
-}
-
-func TestVerifyScan_FloorsAndMultiBlockText(t *testing.T) {
-	at := time.UnixMilli(1794554401000).UTC()
-	iso := at.Format("2006-01-02T15:04:05.000Z")
-	file := "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"" + iso + "\",\"cwd\":\"/\"}\n" +
-		"{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"" + iso + "\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello \"},{\"type\":\"text\",\"text\":\"world\"}],\"timestamp\":" +
-		int64String(at.UnixMilli()) + "}}\n"
-
-	// Multi-block text concatenates: "hello world".
-	delivered, definitive, err := verifyScan(strings.NewReader(file), "hello world", at.Add(-time.Minute))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("multi-block match: (%v,%v,%v)", delivered, definitive, err)
-	}
-	// Wrong text: definitive absence.
-	delivered, definitive, err = verifyScan(strings.NewReader(file), "hello", at.Add(-time.Minute))
-	if err != nil || delivered || !definitive {
-		t.Fatalf("partial text must not match: (%v,%v,%v)", delivered, definitive, err)
-	}
-	// Floor after the message: excluded, definitive absence.
-	delivered, definitive, err = verifyScan(strings.NewReader(file), "hello world", at.Add(time.Hour))
-	if err != nil || delivered || !definitive {
-		t.Fatalf("future floor: (%v,%v,%v)", delivered, definitive, err)
-	}
-	// Clock-skew window: the ADAPTER widens the caller floor by
-	// verifyClockSkew (entryTimestampFloor); at the raw scan level a
-	// floor 30s after the message still matches once widened.
-	delivered, definitive, err = verifyScan(strings.NewReader(file), "hello world", at.Add(30*time.Second-verifyClockSkew))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("skew floor: (%v,%v,%v)", delivered, definitive, err)
-	}
-	// A truncated read is INCONCLUSIVE (absence not proven).
-	delivered, definitive, err = verifyScan(iotest.ErrReader(os.ErrClosed), "hello world", at.Add(-time.Minute))
-	if err == nil || delivered || definitive {
-		t.Fatalf("failed read must be inconclusive: (%v,%v,%v)", delivered, definitive, err)
 	}
 }
 

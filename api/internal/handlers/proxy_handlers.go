@@ -37,27 +37,15 @@ func (h *ProxyHandler) CreateSession(c *gin.Context) {
 	}
 	defer h.releaseConnection(wid)
 
-	// #1372 (S1): writes go through agentd Act in the authority regime;
-	// the typed adapter method survives flag-off. The handler stamps the
+	// #1372 (S1): writes go through agentd Act. The handler stamps the
 	// workspace id — agentd cannot know it.
-	var s *session.Session
-	var err error
-	if h.agentdTerminus.Load() {
-		s, err = h.actCreateSession(c.Request.Context(), wid, "")
-		if err != nil {
-			h.logger.Error("CreateSession: Act failed", err, "workspaceID", wid)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to create session"})
-			return
-		}
-		s.WorkspaceID = wid
-	} else {
-		s, err = h.adapter.CreateSession(c.Request.Context(), "", wid, "")
-		if err != nil {
-			h.logger.Error("CreateSession: adapter failed", err, "workspaceID", wid)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to create session"})
-			return
-		}
+	s, err := h.actCreateSession(c.Request.Context(), wid, "")
+	if err != nil {
+		h.logger.Error("CreateSession: Act failed", err, "workspaceID", wid)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to create session"})
+		return
 	}
+	s.WorkspaceID = wid
 	// Index at creation (design 0054 R5): the session index is
 	// otherwise event-fed, and V2-mode sessions don't emit the V1
 	// session lifecycle events the indexer consumes — new sessions
@@ -156,26 +144,15 @@ func (h *ProxyHandler) SendMessage(c *gin.Context) {
 		return
 	}
 
-	// #1372 (S1): the write goes through agentd Act in the authority
-	// regime (serializing against outbox deliveries pod-side via the
-	// session single-flight); flag-off keeps the adapter call.
-	var msg *session.Message
-	var sendErr error
-	sendLog := "SendMessage: adapter failed"
-	if h.agentdTerminus.Load() {
-		sendLog = "SendMessage: Act failed"
-		msg, sendErr = h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
-	} else {
-		msg, sendErr = h.adapter.Send(c.Request.Context(), "", wid, sid, text, session.SendOpts{
-			Model: modelOverride,
-		})
-	}
+	// #1372 (S1): the write goes through agentd Act (serializing
+	// against outbox deliveries pod-side via the session single-flight).
+	msg, sendErr := h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
 	if sendErr != nil {
 		// #817: log the underlying error — without this the
 		// 502 body says only "failed to send message" and the root
 		// cause (context deadline, connection reset, decode failure)
 		// is invisible in production.
-		h.logger.Error(sendLog, sendErr,
+		h.logger.Error("SendMessage: Act failed", sendErr,
 			"workspaceID", wid, "sessionID", sid)
 		if sid != "" {
 			h.removeActiveSession(c.Request.Context(), wid, sid)
@@ -337,10 +314,10 @@ func (h *ProxyHandler) SendPromptAsync(c *gin.Context) {
 	h.syncSend(c, wid, sid, text, extractPromptModel(bodyBytes))
 }
 
-// isTextOnlyWedgeSendErr classifies the #1307 wedge across BOTH regimes:
-// flag-off the adapter wraps agent.ErrImageInTextOnlyHistory; authority
-// the Act path surfaces the harness 400 inside a connect error message
-// (agentd's actor embeds the body verbatim) — the same marker either way.
+// isTextOnlyWedgeSendErr classifies the #1307 wedge: the adapter wraps
+// agent.ErrImageInTextOnlyHistory; the Act path surfaces the harness 400
+// inside a connect error message (agentd's actor embeds the body
+// verbatim) — the same marker either way.
 func isTextOnlyWedgeSendErr(err error) bool {
 	if errors.Is(err, agent.ErrImageInTextOnlyHistory) {
 		return true
@@ -726,9 +703,7 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 	// which was removed in 1.18.10. (A former "clear pending tracking"
 	// step died with the V2 path; stranded-input recovery is the
 	// outbox ledger's concern.)
-	// #1372 (S1): the write rides Act's interrupt verb in the authority
-	// regime (the actor posts the SAME V1 abort route); flag-off keeps
-	// the adapter call.
+	// #1372 (S1): the write rides Act's interrupt verb.
 	// Design 0081 §3A: an optional body carries the client's view of the
 	// turn this stop targets; agentd refuses a stale one (409) instead of
 	// killing whatever turn is in flight now. An empty body is the legacy
@@ -747,17 +722,7 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 			}
 		}
 	}
-	var err error
-	var ir *abi.InterruptResult
-	abortLog := "AbortSession: adapter abort failed"
-	if h.agentdTerminus.Load() {
-		abortLog = "AbortSession: Act abort failed"
-		ir, err = h.actAbort(c.Request.Context(), wid, sid, pre)
-	} else {
-		// The legacy adapter path cannot check a precondition; it keeps
-		// the unconditional stop (flag-off rollback posture only).
-		err = h.adapter.Abort(c.Request.Context(), "", wid, sid)
-	}
+	ir, err := h.actAbort(c.Request.Context(), wid, sid, pre)
 	if err != nil {
 		var cce *connectCodeError
 		if errors.As(err, &cce) && cce.code == "failed_precondition" {
@@ -766,7 +731,7 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "the turn this stop targeted is no longer in flight", "code": "stale_turn", "detail": cce.msg})
 			return
 		}
-		h.logger.Error(abortLog, err, "workspaceID", wid, "sessionID", sid)
+		h.logger.Error("AbortSession: Act abort failed", err, "workspaceID", wid, "sessionID", sid)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to abort session"})
 		return
 	}
@@ -816,20 +781,11 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 		return
 	}
 
-	// Delegate the write (Act in the authority regime, #1372 S1; the
-	// adapter flag-off), then run the post-delete side effects
+	// Delegate the write (Act, #1372 S1), then run the post-delete side effects
 	// (tombstone, session index cleanup, SSE tombstone publish).
 	if err := h.HardDeleteSession(c.Request.Context(), workspaceID, sid); err != nil {
-		// #817: same observability gap — log the underlying error. The
-		// messages stay byte-identical to the pre-extraction handler:
-		// they are the #817 contract (pinned by
-		// TestDeleteSession_AdapterErrorLogged) and ops tooling keys on
-		// the regime discriminator.
-		delLog := "DeleteSession: adapter failed"
-		if h.agentdTerminus.Load() {
-			delLog = "DeleteSession: Act failed"
-		}
-		h.logger.Error(delLog, err,
+		// #817: same observability gap — log the underlying error.
+		h.logger.Error("DeleteSession: Act failed", err,
 			"workspaceID", workspaceID, "sessionID", sid)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to delete session"})
 		return
@@ -840,7 +796,7 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 // HardDeleteSession is the single authoritative hard-delete flow for
 // one session (#1627: the REST DELETE and the pod-identity internal
 // delete ride the same path). BOTH sides die: the agent-side session
-// (adapter delete, or Act in the authority regime) and the platform
+// (Act delete) and the platform
 // session-index row, plus the tombstone and the SSE deleted event on
 // both streams. Callers own workspace resolution/authorization and
 // error mapping.
@@ -853,13 +809,7 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 // agent answer (timeout, 5xx, harness down) always fails the delete and
 // tombstones nothing.
 func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessionID string) error {
-	var err error
-	if h.agentdTerminus.Load() {
-		err = h.actDeleteSession(ctx, workspaceID, sessionID)
-	} else {
-		err = h.adapter.DeleteSession(ctx, "", workspaceID, sessionID)
-	}
-	if err != nil {
+	if err := h.actDeleteSession(ctx, workspaceID, sessionID); err != nil {
 		if !sessionDeleteAbsent(err) || !h.sessionIndexed(ctx, workspaceID, sessionID) {
 			return err
 		}
@@ -1057,12 +1007,8 @@ func (h *ProxyHandler) RenameSessionInAgent(ctx context.Context, workspaceID, se
 		return fmt.Errorf("invalid sessionId: %w", err)
 	}
 
-	// #1372 (S1): the write rides Act in the authority regime; flag-off
-	// keeps the typed adapter method.
-	if h.agentdTerminus.Load() {
-		return h.actRenameSession(ctx, workspaceID, sessionID, title)
-	}
-	return h.adapter.RenameSession(ctx, "", workspaceID, sessionID, title)
+	// #1372 (S1): the write rides Act.
+	return h.actRenameSession(ctx, workspaceID, sessionID, title)
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -1236,20 +1182,10 @@ func (h *ProxyHandler) syncSend(c *gin.Context, wid, sid, text string, modelOver
 	}
 
 	// #1372 (S1): no carve-outs for the fallback — the sync send rides
-	// Act in the authority regime too.
-	var msg *session.Message
-	var err error
-	syncLog := "syncSend: adapter failed"
-	if h.agentdTerminus.Load() {
-		syncLog = "syncSend: Act failed"
-		msg, err = h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
-	} else {
-		msg, err = h.adapter.Send(c.Request.Context(), "", wid, sid, text, session.SendOpts{
-			Model: modelOverride,
-		})
-	}
+	// Act too.
+	msg, err := h.actSend(c.Request.Context(), wid, sid, text, modelOverride)
 	if err != nil {
-		h.logger.Error(syncLog, err,
+		h.logger.Error("syncSend: Act failed", err,
 			"workspaceID", wid, "sessionID", sid)
 		if sid != "" {
 			h.removeActiveSession(c.Request.Context(), wid, sid)

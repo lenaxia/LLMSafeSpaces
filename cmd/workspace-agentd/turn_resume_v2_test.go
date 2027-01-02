@@ -373,7 +373,7 @@ func TestResumeTurnV2_InboxPromptWire(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{"id":"msg_resume_7","sessionID":"ses_a","type":"user"}}`))
 	}))
 	pinAgentAddr(t, srv)
-	c := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	c := &OpenCodeClient{password: "pw", client: srv.Client()}
 
 	err := c.ResumeTurn(context.Background(), "ses_a", "msg_resume_7", TurnResumeText)
 	require.NoError(t, err)
@@ -395,7 +395,7 @@ func TestResumeTurnV2_NoIDOmitsTheField(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{"id":"msg_x","sessionID":"ses_a","type":"user"}}`))
 	}))
 	pinAgentAddr(t, srv)
-	c := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	c := &OpenCodeClient{password: "pw", client: srv.Client()}
 
 	// A V1-shaped call (no message identity): the id is omitted, the
 	// server assigns one — the in-memory budget still bounds fires.
@@ -412,34 +412,12 @@ func TestResumeTurnV2_RefusalSurfacesTypedError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"type":"ConflictError","message":"id belongs to another session"}}`))
 	}))
 	pinAgentAddr(t, srv)
-	c := (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+	c := &OpenCodeClient{password: "pw", client: srv.Client()}
 
 	err := c.ResumeTurn(context.Background(), "ses_a", "msg_resume_7", TurnResumeText)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "/api/session/ses_a/prompt")
 	assert.Contains(t, err.Error(), "409")
-}
-
-func TestResumeTurnV1_ArmUnchangedOnUnpinnedClient(t *testing.T) {
-	// Dual-stack parity, the wire leg: the zero-value pin (unknown
-	// generation — the mixed-fleet rollback posture) drives the V1
-	// route byte-identically: POST /session/:id/message with the parts
-	// body, resumeID IGNORED.
-	var gotPath, gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	pinAgentAddr(t, srv)
-	c := &OpenCodeClient{password: "pw", client: srv.Client()}
-
-	err := c.ResumeTurn(context.Background(), "ses_a", "msg_resume_7", TurnResumeText)
-	require.NoError(t, err)
-	assert.Equal(t, "/session/ses_a/message", gotPath, "the V1 route, unchanged")
-	require.JSONEq(t, `{"parts":[{"type":"text","text":"`+TurnResumeText+`"}]}`, gotBody,
-		"the V1 body, unchanged — the resume id never reaches the V1 wire")
 }
 
 // policyRefusalFrames loads the sanitized aacdc929 frames (2026-12-27:

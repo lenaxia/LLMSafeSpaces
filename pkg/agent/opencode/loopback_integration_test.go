@@ -59,6 +59,14 @@ func (m *mockProvider) handler(t *testing.T) http.HandlerFunc {
 			Stream bool `json:"stream"`
 		}
 		_ = json.Unmarshal(body, &req)
+		reply := "MOCK-REPLY"
+		if strings.Contains(string(body), "<template>") && strings.Contains(string(body), "## Objective") {
+			// The 2.x compaction turn validates its summary against
+			// the harness's section template (a canned reply fails it
+			// as "Compaction summary did not match the required
+			// template"): answer a template-shaped summary.
+			reply = mockCompactionSummary
+		}
 		if req.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
@@ -67,7 +75,7 @@ func (m *mockProvider) handler(t *testing.T) http.HandlerFunc {
 				"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 1, "model": "mockmodel",
 				"choices": []map[string]any{{
 					"index": 0, "finish_reason": nil,
-					"delta": map[string]any{"role": "assistant", "content": "MOCK-REPLY"},
+					"delta": map[string]any{"role": "assistant", "content": reply},
 				}},
 			}
 			b, _ := json.Marshal(chunk)
@@ -92,7 +100,7 @@ func (m *mockProvider) handler(t *testing.T) http.HandlerFunc {
 			"id": "chatcmpl-mock", "object": "chat.completion", "created": 1, "model": "mockmodel",
 			"choices": []map[string]any{{
 				"index": 0, "finish_reason": "stop",
-				"message": map[string]any{"role": "assistant", "content": "MOCK-REPLY"},
+				"message": map[string]any{"role": "assistant", "content": reply},
 			}},
 			"usage": map[string]int{"prompt_tokens": 42, "completion_tokens": 3, "total_tokens": 45},
 		})
@@ -101,6 +109,12 @@ func (m *mockProvider) handler(t *testing.T) http.HandlerFunc {
 		_, _ = w.Write(out)
 	}
 }
+
+// mockCompactionSummary is a summary in the 2.x compaction template's
+// shape (the section headings the harness requires).
+const mockCompactionSummary = "## Objective\n- mock objective\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n" +
+	"## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n" +
+	"## Next Move\n1. (none)\n\n## Relevant Files\n(none)\n\n## Important Context\n- (none)"
 
 func (m *mockProvider) bodies() []string {
 	m.mu.Lock()
@@ -199,7 +213,6 @@ func TestLoopbackL2_SessionLifecycle(t *testing.T) {
 	}
 	require.NotNil(t, found, "created session must appear in the list")
 	assert.Equal(t, "lifecycle-title", found.Title)
-	assert.NotEmpty(t, found.Version)
 	// A never-used session carries no model yet (the live 1.18.15 list
 	// populates it after the first turn); the send tests pin the echo.
 	if found.Model != nil {
@@ -303,13 +316,13 @@ func TestLoopbackL2_StatusesBusyFlip(t *testing.T) {
 	// The turn is running: the status map must report busy.
 	require.Eventually(t, func() bool {
 		busy, err := client.GetSessionStatuses(ctx)
-		return err == nil && busy[id] == "busy"
+		return err == nil && liveTurnStatus(busy[id])
 	}, 10*time.Second, 200*time.Millisecond, "status must flip busy while the turn runs")
 
 	require.NoError(t, <-done)
 	require.Eventually(t, func() bool {
 		busy, err := client.GetSessionStatuses(ctx)
-		return err == nil && busy[id] != "busy"
+		return err == nil && !liveTurnStatus(busy[id])
 	}, 10*time.Second, 200*time.Millisecond, "status must leave busy after the turn")
 }
 
@@ -379,8 +392,15 @@ func TestLoopbackL2_ModelInfoCatalog(t *testing.T) {
 	ctx, timeout := context.WithTimeout(context.Background(), 60*time.Second)
 	defer timeout()
 
-	info, err := client.ModelInfo(ctx, "mock", "mockmodel")
-	require.NoError(t, err)
+	// The 2.x model catalog (GET /api/model) warms asynchronously after
+	// boot — the first reads answer an empty list — so poll until the
+	// config-declared model lands.
+	var info *ModelInfo
+	require.Eventually(t, func() bool {
+		var err error
+		info, err = client.ModelInfo(ctx, "mock", "mockmodel")
+		return err == nil
+	}, 30*time.Second, 250*time.Millisecond, "the config-declared model must appear in the catalog")
 	assert.Equal(t, int64(100000), info.ContextLimit)
 }
 
@@ -410,7 +430,7 @@ func TestLoopbackL2_BusyMessageDeliversAtBoundary(t *testing.T) {
 	}()
 	require.Eventually(t, func() bool {
 		busy, err := client.GetSessionStatuses(ctx)
-		return err == nil && busy[id] == "busy"
+		return err == nil && liveTurnStatus(busy[id])
 	}, 15*time.Second, 200*time.Millisecond, "turn one must be running")
 
 	// The message POST lands while the session is busy. Budget covers
@@ -442,15 +462,16 @@ func TestLoopbackL2_BusyMessageDeliversAtBoundary(t *testing.T) {
 	// assertion: 2 user turns, 2 completed assistant turns).
 	body, _, err := client.SessionMessagesRaw(ctx, id, 10, "")
 	require.NoError(t, err)
-	var msgs []struct {
-		Info struct {
-			Role string `json:"role"`
-		} `json:"info"`
+	// The 2.x store page: {data: [{type, …}], cursor}.
+	var page struct {
+		Data []struct {
+			Type string `json:"type"`
+		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal(body, &msgs))
+	require.NoError(t, json.Unmarshal(body, &page))
 	userTurns, assistantTurns := 0, 0
-	for _, m := range msgs {
-		switch m.Info.Role {
+	for _, m := range page.Data {
+		switch m.Type {
 		case "user":
 			userTurns++
 		case "assistant":
@@ -490,7 +511,7 @@ func TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts(t *testing.T) {
 	}()
 	require.Eventually(t, func() bool {
 		busy, err := client.GetSessionStatuses(ctx)
-		return err == nil && busy[id] == "busy"
+		return err == nil && liveTurnStatus(busy[id])
 	}, 15*time.Second, 200*time.Millisecond, "turn one must be running")
 
 	// The directive text — the byte shape board_worker_comms composes
@@ -521,15 +542,16 @@ func TestLoopbackL2_DirectiveDeliversAtBoundaryWithParts(t *testing.T) {
 
 	body, _, err := client.SessionMessagesRaw(ctx, id, 10, "")
 	require.NoError(t, err)
-	var msgs []struct {
-		Info struct {
-			Role string `json:"role"`
-		} `json:"info"`
+	// The 2.x store page: {data: [{type, …}], cursor}.
+	var page struct {
+		Data []struct {
+			Type string `json:"type"`
+		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal(body, &msgs))
+	require.NoError(t, json.Unmarshal(body, &page))
 	userTurns, assistantTurns := 0, 0
-	for _, m := range msgs {
-		switch m.Info.Role {
+	for _, m := range page.Data {
+		switch m.Type {
 		case "user":
 			userTurns++
 		case "assistant":

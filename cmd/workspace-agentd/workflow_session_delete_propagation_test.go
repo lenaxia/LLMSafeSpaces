@@ -27,24 +27,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stubHarnessForEphemeral stands up an opencode-shaped backend: create
-// → ses_fix1, message → "ok", delete → 204. The delete leg records.
+// stubHarnessForEphemeral stands up an opencode 2.x-shaped backend:
+// create → ses_fix1, prompt → "ok", delete → 204. The delete leg records.
 func stubHarnessForEphemeral(t *testing.T) (sessionID string, deleted *[]string) {
 	t.Helper()
 	const fixed = "ses_fix1"
 	var mu sync.Mutex
 	var hits []string
+	turns := newV2TurnStub(fixed, "ok")
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodDelete:
+		if r.Method == http.MethodDelete {
 			mu.Lock()
-			hits = append(hits, strings.TrimPrefix(r.URL.Path, "/session/"))
+			hits = append(hits, strings.TrimPrefix(r.URL.Path, "/api/session/"))
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		case strings.HasSuffix(r.URL.Path, "/message"):
-			_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"m1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
-		default:
-			_, _ = w.Write([]byte(`{"id":"` + fixed + `"}`))
+			return
+		}
+		if !turns.serve(w, r) {
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(stub.Close)
@@ -97,10 +97,12 @@ func TestExecAgentNode_FailurePathTeardown_EnvelopeReportsDeletedSessionID(t *te
 		switch {
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
-		case strings.HasSuffix(r.URL.Path, "/message"):
+		case strings.HasSuffix(r.URL.Path, "/prompt"):
 			http.Error(w, "boom", http.StatusInternalServerError)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_fix2","title":"","time":{"created":1}}}`))
 		default:
-			_, _ = w.Write([]byte(`{"id":"ses_fix2"}`))
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(stub.Close)

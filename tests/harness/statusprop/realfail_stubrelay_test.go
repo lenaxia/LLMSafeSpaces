@@ -199,11 +199,10 @@ func TestHarnessStatusPropagationEdges_RealWedgeStubRelay(t *testing.T) {
 
 	// B1b at the real wedge: the transcript holds the prompt EXACTLY
 	// ONCE — the wedge never re-drove the delivery.
-	delivered, definitive, derr := ad.VerifyDelivery(ctx, userID, wsID, sid,
-		fmt.Sprintf("Reply with exactly one line. marker=%s", wedgeGate), time.Now().Add(-10*time.Minute))
-	require.NoError(t, derr, "the delivery oracle must answer")
-	assert.True(t, delivered && definitive,
-		"the prompt must ride the transcript EXACTLY ONCE through the wedge (delivered=%v definitive=%v — B1b, the #2257 class)", delivered, definitive)
+	n, derr := localspawn.PromptCount(ctx, ad, userID, wsID, sid, fmt.Sprintf("Reply with exactly one line. marker=%s", wedgeGate))
+	require.NoError(t, derr)
+	assert.Equal(t, 1, n,
+		"the prompt must ride the transcript EXACTLY ONCE through the wedge (count=%d — B1b, the #2257 class)", n)
 
 	// The wedge's provider-call pattern: ONE stream call, held open —
 	// the harness never re-called (the wedge is a hold, not a retry

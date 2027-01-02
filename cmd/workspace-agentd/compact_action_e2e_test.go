@@ -26,66 +26,48 @@ import (
 // compact_action_e2e_test.go — #2145's full-chain pin. The unimplemented
 // symptom lived at the AUTHORITY gate: the boot capability report (built
 // by opencodeActionSurface from the route probe) did not declare
-// action.compact because the probe measured the absent V2
-// /api/session/:id/compact endpoint, so Authority.Act answered
-// notSupported (connect.CodeUnimplemented → the API's 501) BEFORE the
-// actor ever ran — while the MCP tool compacted the same sessions over
-// the V1 summarize route.
+// action.compact, so Authority.Act answered notSupported
+// (connect.CodeUnimplemented → the API's 501) BEFORE the actor ever ran.
 //
 // This file exercises the whole agentd chain with production wiring:
 //
 //	newStateAuthority (real opencodeActionSurface probe + capability
 //	  report + actor) → Authority.Act (the gate that 501'd) →
-//	  opencodeActor → compactSession → POST /session/:id/summarize
+//	  opencodeActor → compactSession → POST /api/session/:id/compact
 //
-// against the fakeAgent harness, which serves ONLY the V1 routes — the
-// pinned 1.18.15 shape (no /api/session/:id/compact). The legs on either
-// side are pinned by their own tests: the frontend's POST {"compact":{}}
-// (slashCommands.wiring.test.ts), the API's verbatim union forward
-// (proxy_actions_test.go), and the MCP tool's identical mechanism
-// (mcp_tools_test.go TestMCPCompact_*).
+// against the 2.x-shaped fakeAgent245 harness (below). The legs on
+// either side are pinned by their own tests: the frontend's POST
+// {"compact":{}} (slashCommands.wiring.test.ts), the API's verbatim
+// union forward (proxy_actions_test.go), and the MCP tool's identical
+// mechanism (mcp_tools_test.go TestMCPCompact_*).
 //
-// The 2.4.5 port's dual-generation case lives at the file's tail: the
-// SAME compactSession consumer against a 2.x-shaped harness with the
-// seam client pinned to the 2.x generation at construction.
-// with2145Harness wraps the fakeAgent with the boot legs the production
-// wiring performs before any action: the harness health probe, the
-// switchAgent V2 route probe, and the authority's ask-generation probe
-// (GET /api/info — the pinned 1.18.15 answers the web-app HTML shell
-// there, the spike-verified 1.x shape; a 2.x binary answers 200-JSON
-// with a version string). The V2 namespace answers 204 (catch-all —
-// route absent), encoding the pinned 1.18.15 shape the #2145 symptom
-// lived in: no /api/session/:id/compact, so the old probe left
-// action.compact undeclared and the typed action 501'd.
-func with2145Harness(t *testing.T, f *fakeAgent) {
+// withAuthorityHarness245 wraps fakeAgent245 with the boot legs the
+// production wiring performs before any action (the authority's
+// generation/health probe on GET /api/info answers the 2.x ServerInfo;
+// every other boot probe route is absent — 404, the graceful
+// not-yet-up posture) and delegates the compact flow's routes to the
+// fake.
+func withAuthorityHarness245(t *testing.T, f *fakeAgent245) {
 	t.Helper()
 	base := f.handler(t)
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/global/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "1.18.15"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
-			// The pinned 1.x generation answer: the HTML catch-all (a
-			// 2.x server answers 200-JSON {version} here).
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><body>app</body></html>"))
-		case strings.HasPrefix(r.URL.Path, "/api/session/"):
-			// The V2 namespace is absent on the pinned harness.
-			w.WriteHeader(http.StatusNoContent)
-		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.5"})
+		case f.serves(r):
 			base(w, r)
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 }
 
 func TestAuthorityAct_Compact_EndToEnd(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("one")
-	with2145Harness(t, f)
+	f := newFakeAgent245()
+	s1 := "ses_act_one"
+	f.addSession(s1)
+	withAuthorityHarness245(t, f)
 
-	// Production wiring: the real boot probe runs against the fake
-	// harness — switchAgent's V2 route is absent here, and (the fix)
-	// compact no longer depends on any V2 route.
 	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", t.TempDir())
 	const password = mcpTestPassword
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
@@ -105,24 +87,24 @@ func TestAuthorityAct_Compact_EndToEnd(t *testing.T) {
 	require.NoError(t, err, "the compact action must not surface unimplemented (#2145)")
 	require.NotNil(t, res.Msg.GetCompact())
 
-	// The compaction is observable on the harness wire: the summarize
-	// write landed with the session's current model — the SAME
-	// mechanism the MCP tool rides.
-	summary := f.lastSummary(s1)
-	require.NotNil(t, summary, "compaction must land (POST /session/:id/summarize)")
-	assert.Equal(t, "p", summary["providerID"])
-	assert.Equal(t, "text", summary["modelID"])
+	// The compaction is observable on the harness wire: the compact
+	// request landed — the SAME mechanism the MCP tool rides — with the
+	// session's own model (no model-route write on the default).
+	require.Equal(t, 1, f.compactCount(s1), "compaction must land (POST /api/session/:id/compact)")
+	models, _, _ := f.state()
+	assert.Empty(t, models, "the default compaction summarizes with the session's model")
 }
 
 // TestAuthorityAct_Compact_BusySchedules: a busy session's compaction
 // runs at the turn boundary — Authority.Act returns immediately (the
-// single-flight lock is held only briefly; the summarize is fired
+// single-flight lock is held only briefly; the compaction is fired
 // detached by compactSession), exactly the MCP tool's semantics.
 func TestAuthorityAct_Compact_BusySchedules(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("mine")
+	f := newFakeAgent245()
+	s1 := "ses_act_mine"
+	f.addSession(s1)
 	f.busySet[s1] = true
-	with2145Harness(t, f)
+	withAuthorityHarness245(t, f)
 
 	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", t.TempDir())
 	const password = mcpTestPassword
@@ -140,7 +122,7 @@ func TestAuthorityAct_Compact_BusySchedules(t *testing.T) {
 	require.NotNil(t, res.Msg.GetCompact())
 	assert.Less(t, time.Since(start), time.Second, "a busy target schedules at the turn boundary — Act must not block")
 
-	require.Eventually(t, func() bool { return f.lastSummary(s1) != nil },
+	require.Eventually(t, func() bool { return f.compactCount(s1) >= 1 },
 		5*time.Second, 50*time.Millisecond, "the detached compaction must fire")
 }
 
@@ -186,13 +168,13 @@ func TestCompactSession_IncapableArm_RefusesEvenWhenBusy(t *testing.T) {
 // TestCompactSession_ModelLookupResolvesPhrase pins the id-space half
 // of the same finding: busy-resolution emits PHRASES (the #1816
 // emission closure) while the arm's SessionList speaks harness ids —
-// the model fallback answered "has no current model" for a session
-// whose model the list DID carry, under the other key space. The
-// fallback must translate the phrase through the short-id replica
-// before giving up.
+// the model fallback answered "has no current model" for a session the
+// list DID carry, under the other key space. The fallback must
+// translate the phrase through the short-id replica before giving up.
 func TestCompactSession_ModelLookupResolvesPhrase(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("one")
+	f := newFakeAgent245()
+	s1 := "ses_phrase_one"
+	f.addSession(s1)
 	withAgentServer(t, f.handler(t))
 
 	old := sessionShortIDsAtomic.Swap(&sessionShortIDStore{byShort: map[string]string{"silver-fox-leaps": s1}, bySession: map[string]string{s1: "silver-fox-leaps"}})
@@ -201,27 +183,25 @@ func TestCompactSession_ModelLookupResolvesPhrase(t *testing.T) {
 	status, err := compactSession(context.Background(), seamClientWithPassword(mcpTestPassword), "silver-fox-leaps", "")
 	require.NoError(t, err, "the phrase-resolved model fallback must find the harness-keyed row: %v", err)
 	require.Equal(t, "compacted", status)
-	// The summarize must land under the RESOLVED harness id — the wire
-	// speaks harness ids only (POST /session/{id}/summarize 404s on
+	// The compaction must land under the RESOLVED harness id — the wire
+	// speaks harness ids only (POST /api/session/{id}/compact 404s on
 	// phrases on the real harness); the phrase is caller-facing text.
-	summary := f.lastSummary(s1)
-	require.NotNil(t, summary, "the summarize fired under the resolved harness id")
-	assert.Equal(t, "p", summary["providerID"], "the model resolved through the phrase→harness translation")
-	assert.Equal(t, "text", summary["modelID"])
-	assert.Nil(t, f.lastSummary("silver-fox-leaps"), "no phrase-keyed summarize may hit the wire")
+	assert.Equal(t, 1, f.compactCount(s1), "the compaction fired under the resolved harness id")
+	assert.Zero(t, f.compactCount("silver-fox-leaps"), "no phrase-keyed compaction may hit the wire")
 }
 
 // TestCompactSession_BusyPhraseResolvesToHarnessID pins the r1 review's
 // finding: the Act /compact route delivers the platform PHRASE
-// verbatim — the busy map is harness-id-keyed (GET /session/status),
+// verbatim — the busy map is harness-id-keyed (GET /api/session/active),
 // so a phrase-keyed lookup read a BUSY session as idle and the
-// synchronous POST /session/{phrase}/summarize would 404 on the real
+// synchronous compaction would run against the phrase on the real
 // harness. A phrase-addressed BUSY target must read busy (scheduled,
-// detached) and the detached summarize must land under the resolved
+// detached) and the detached compaction must land under the resolved
 // harness id.
 func TestCompactSession_BusyPhraseResolvesToHarnessID(t *testing.T) {
-	f := newFakeAgent()
-	s1 := f.newSession("one")
+	f := newFakeAgent245()
+	s1 := "ses_phrase_busy"
+	f.addSession(s1)
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
 
@@ -236,24 +216,18 @@ func TestCompactSession_BusyPhraseResolvesToHarnessID(t *testing.T) {
 
 	// The detached fire lands under the resolved harness id.
 	require.Eventually(t, func() bool {
-		return f.lastSummary(s1) != nil
-	}, 5*time.Second, 50*time.Millisecond, "the detached summarize must land under the resolved harness id")
-	assert.Equal(t, "p", f.lastSummary(s1)["providerID"])
-	assert.Nil(t, f.lastSummary("amber-vulture-rises"), "no phrase-keyed summarize may hit the wire")
+		return f.compactCount(s1) >= 1
+	}, 5*time.Second, 50*time.Millisecond, "the detached compaction must land under the resolved harness id")
+	models, _, _ := f.state()
+	require.NotEmpty(t, models, "the explicit model rides the session model route first")
+	assert.JSONEq(t, `{"model":{"id":"vision","providerID":"p"}}`, models[0])
+	assert.Zero(t, f.compactCount("amber-vulture-rises"), "no phrase-keyed compaction may hit the wire")
 }
 
-// --- The dual-generation case (the 2.4.5 port, #2238) --------------------
+// --- The 2.x compact flow (the 2.4.5 port, #2238) ----------------------
 //
-// The V1 dialect of the SAME consumer code is pinned by every test
-// above (the fakeAgent harness, the unpinned seam client — unknown
-// generation = the 1.x route set, byte-identical; the discrimination
-// itself is the seam's contract, pinned in the opencode package). Here
-// the 2.x dialect: a 2.x-shaped harness, the seam client pinned to the
-// 2.x generation at CONSTRUCTION (opencode.WithServerGeneration — the
-// pin the supervisor's binary verification threads through the seam's
-// construction point), and compactSession UNCHANGED: the consumer holds
-// no route knowledge of its own, the seam's dispatch carries the
-// generation.
+// compactSession holds no route knowledge of its own — the seam's
+// dispatch carries the dialect.
 //
 // fakeAgent245 is the 2.x-shaped harness for exactly the routes the
 // compact flow's seam legs touch, in the 2.4.5 wire shapes (spike
@@ -268,17 +242,10 @@ func TestCompactSession_BusyPhraseResolvesToHarnessID(t *testing.T) {
 //   - GET /api/session/{id}/message → the terminal page once the
 //     compaction landed ([idle, compaction-item] — the anchor walk the
 //     seam's V2 arm's turn-await runs),
-//   - the busy registry, served on BOTH routes the seam's
-//     GetSessionStatuses may read: GET /api/session/active → the 2.x
-//     busy truth (presence-only {data: {sesID: {type: "running"}}},
-//     spike-verbatim) — the seam method's 2.x wire arm (the
-//     busy-vocabulary leg's port, spike §9.4 — the compact gate is that
-//     leg's named consumer); GET /session/status → the registry map in
-//     the method's committed shape (the five-value word "busy"). The
-//     dual serving keeps this CONSUMER pin stable across that leg's
-//     landing: whichever route the seam's arm reads, the registry map
-//     is the method's generation-stable contract, and the compact gate
-//     classifies it through the ONE lane-6 table.
+//   - the busy registry: GET /api/session/active → the 2.x busy truth
+//     (presence-only {data: {sesID: {type: "running"}}}, spike-verbatim)
+//     — the seam's GetSessionStatuses renders it verbatim and the
+//     compact gate classifies the word through the ONE lane-6 table.
 //
 // The loud default arm (unexpected route → t.Errorf) is also the
 // no-probe pin: the compact consumer must never wire-probe the
@@ -376,19 +343,6 @@ func (f *fakeAgent245) handler(t *testing.T) http.HandlerFunc {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
-		case r.Method == http.MethodGet && path == "/session/status":
-			// The registry map in the seam method's committed shape —
-			// the five-value word the lane-6 table classifies. Served
-			// alongside the 2.x route above (see the fake's doc): the
-			// busy arm's route is the busy-vocabulary leg's, this test
-			// pins the compact consumer against the METHOD contract.
-			out := map[string]map[string]string{}
-			for id, busy := range f.busySet {
-				if busy {
-					out[id] = map[string]string{"type": "busy"}
-				}
-			}
-			_ = json.NewEncoder(w).Encode(out)
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/model"):
 			var body json.RawMessage
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -427,11 +381,27 @@ func (f *fakeAgent245) handler(t *testing.T) http.HandlerFunc {
 	}
 }
 
+// serves reports whether the request is one of the compact flow's
+// routes (the authority harness wrapper 404s everything else).
+func (f *fakeAgent245) serves(r *http.Request) bool {
+	path := r.URL.Path
+	switch {
+	case r.Method == http.MethodGet && (path == "/api/event" || path == "/api/session" || path == "/api/session/active"):
+		return true
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/session/") &&
+		(strings.HasSuffix(path, "/model") || strings.HasSuffix(path, "/compact")):
+		return true
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/session/") && strings.HasSuffix(path, "/message"):
+		return true
+	}
+	return false
+}
+
 // pinnedV2Seam constructs the seam client pinned to the 2.x generation
 // — the construction-time dispatch this port rides. The consumer under
 // test is the UNCHANGED compactSession.
 func pinnedV2Seam() *opencode.Client {
-	return opencode.NewClient(getAgentAddr(), mcpTestPassword, nil, opencode.WithServerGeneration(true))
+	return opencode.NewClient(getAgentAddr(), mcpTestPassword, nil)
 }
 
 // TestCompactSession_V2Generation_DefaultModelCompacts: the natural

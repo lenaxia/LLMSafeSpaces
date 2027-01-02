@@ -60,9 +60,8 @@ func ledgerStateCompletes(state string) bool {
 //   - (state, nil): the row's current state
 //   - (_, err): the probe failed (pod unreachable) — indeterminate
 //
-// Read-only and idempotent; wired iff the agentd terminus deliverer is
-// the delivery regime (adapter mode leaves it nil and the sweeper is a
-// no-op, preserving legacy behavior).
+// Read-only and idempotent; the proxy wires it at Start (nil — dev/test
+// without the proxy — leaves the sweeper a no-op).
 type LedgerProbe func(ctx context.Context, workspaceID, sessionID, entryID string, attempt uint32) (state string, err error)
 
 // Sweep cadence and guard tunables (vars for tests).
