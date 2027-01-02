@@ -6,7 +6,10 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/controller/internal/metrics"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -37,7 +40,11 @@ func (r *WorkspaceReconciler) suspendFromPreActive(ctx context.Context, workspac
 	// trusting Status.PodName, which may not be set yet or may be stale
 	// (same convention as handleSuspending).
 	name := podName(workspace.Name, string(workspace.UID))
-	r.deletePodByName(ctx, name, workspace.Namespace)
+	// LC1 (B-G4): a failed delete requeues; the phase must not advance to
+	// Suspended over a pod that may still be running.
+	if err := r.deletePodByNameErr(ctx, name, workspace.Namespace); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// RC-A review r2: the skew gauge series dies with the pod — same
 	// rule as handleSuspending. This path usually runs before any pod
@@ -109,7 +116,14 @@ func (r *WorkspaceReconciler) handleSuspending(ctx context.Context, workspace *v
 	// grace window, and they do. Waiting provided no value and unbounded
 	// the latency.
 
-	r.deletePodByName(ctx, name, workspace.Namespace)
+	// LC1 (B-G4): propagate the delete error so controller-runtime
+	// requeues with backoff and the phase stays Suspending. Ignoring it
+	// committed Suspended over a still-running pod (an invisible agent
+	// holding the RWO PVC), and nothing ever looked again.
+	if err := r.deletePodByNameErr(ctx, name, workspace.Namespace); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to delete pod while suspending; requeueing", "pod", name)
+		return ctrl.Result{}, err
+	}
 
 	// RC-A review r1: the skew gauge series dies with the pod — a
 	// suspended workspace rebuilds with the CURRENT agentd digest at
@@ -154,6 +168,20 @@ func (r *WorkspaceReconciler) handleSuspending(ctx context.Context, workspace *v
 }
 
 func (r *WorkspaceReconciler) handleSuspended(ctx context.Context, workspace *v1.Workspace) (ctrl.Result, error) {
+	// LC1 (B-G4, NoOrphanPod): Suspended means no pod. Re-check on every
+	// Suspended reconcile and delete any pod still present — one that
+	// survived a lost delete, or was recreated out-of-band. This runs
+	// before the resume branch so a resume never adopts a stale pod.
+	if err := r.deleteOrphanPodUnderSuspended(ctx, workspace); err != nil {
+		return ctrl.Result{}, err
+	}
+	// LC1 (B-G10): keep the SA converged while suspended, so the resumed
+	// pod is admitted with the current IRSA annotation. Non-fatal here;
+	// handleCreating re-ensures it (fatally) before building the pod.
+	if err := r.ensureWorkspaceServiceAccount(ctx, workspace); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to converge workspace ServiceAccount while suspended (continuing)")
+	}
+
 	// US-23.3: if the API explicitly set Spec.Suspend=false (pointer
 	// non-nil, value false), transition to Resuming and clear the request.
 	// The controller MUST clear Spec.Suspend after consuming it, otherwise
@@ -242,4 +270,24 @@ func (r *WorkspaceReconciler) handleResuming(ctx context.Context, workspace *v1.
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// deleteOrphanPodUnderSuspended deletes the workspace's pod if one exists
+// while the CR is Suspended. A pod already terminating is left to finish.
+// The read goes through the cached client (pods are owned, so the cache
+// watches them); a stale-cache miss is healed on the pod's own event.
+func (r *WorkspaceReconciler) deleteOrphanPodUnderSuspended(ctx context.Context, workspace *v1.Workspace) error {
+	name := podName(workspace.Name, string(workspace.UID))
+	pod := &corev1.Pod{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if !pod.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	log.FromContext(ctx).Info("Deleting orphan pod under a Suspended workspace", "pod", name)
+	return r.deletePodByNameErr(ctx, name, workspace.Namespace)
 }

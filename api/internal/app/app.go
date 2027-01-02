@@ -43,6 +43,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/keyrewrap"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metering"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/passkey"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/policy"
@@ -304,6 +305,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	}
 	proxyHandler.SetSessionIndex(sessionIndexSvc)
 	proxyHandler.SetSessionRefs(svc.Database)
+	// Session anti-entropy ID1: observations never mint a row; an
+	// observed id with no row is adopted only after this by-id harness
+	// probe answers live (then Created with the harness's parent).
+	sessionIndexSvc.SetAdopter(sessionindex.AdoptProbe(proxyHandler.SessionProbe()))
 
 	// D6 (#998) finding 4: persist hung-session escalations so alerts
 	// survive SSE disconnects and remain queryable (GET /workspaces/:id/alerts).
@@ -392,6 +397,17 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 
 	// Initialize settings services (backed by the same DB service).
 	dbSvc := svc.Database.(*database.Service)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer. The
+	// proxy wires its harness provisioner and prober; every automatic
+	// delete (DeleteSessionAuthorized) and the board archiver consult the
+	// guard. IsOrchestrator fails closed (an unreadable pointer skips).
+	if dbSvc.DB != nil {
+		orchestratorSvc := orchestrator.New(&orchestrator.Store{DB: dbSvc.DB}, nil, nil)
+		proxyHandler.SetOrchestrator(orchestratorSvc)
+		apiwf.SetProtectedSessionGuard(orchestratorSvc.IsOrchestrator)
+	}
+
 	instanceSettings := settings.NewInstanceService(dbSvc, log)
 	userSettings := settings.NewUserService(dbSvc, log)
 
@@ -2678,9 +2694,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// (create_session). Same pod-identity contract; the database
 		// service is the single mint owner.
 		podSessionRegistryHandler = handlers.NewPodSessionRegistryHandlerFromClientset(
-			k8sClient.Clientset(), dbSvc, dbSvc, dbSvc, cfg.Kubernetes.Namespace,
+			k8sClient.Clientset(), dbSvc, sessionIndexSvc, dbSvc, cfg.Kubernetes.Namespace,
 		)
 		podSessionRegistryHandler.SetLogger(log)
+		podSessionRegistryHandler.SetSessionProbe(proxyHandler.SessionProbe())
 	} else {
 		log.Error("session-archive wiring: workspace service is not the concrete type; the pod session routes are NOT installed",
 			errors.New("svc.Workspace type assertion failed"))

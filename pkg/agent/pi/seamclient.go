@@ -272,6 +272,26 @@ func (t *loopbackTransport) Release(ctx context.Context, userID, workspaceID, se
 	return t.tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/release", nil, nil)
 }
 
+// KillSession routes to the bridge's kill endpoint (the stop
+// escalation, abort_escalate.go): the live child is killed at once and
+// the persisted file kept.
+func (t *loopbackTransport) KillSession(ctx context.Context, userID, workspaceID, sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	return t.tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/kill", nil, nil)
+}
+
+var _ ChildKiller = (*loopbackTransport)(nil)
+
+// SessionBusy is the bridge aggregator's busy verdict for the session
+// (the stop escalation's idle check — no child RPC).
+func (t *loopbackTransport) SessionBusy(ctx context.Context, _, _, sessionID string) (bool, error) {
+	return sessionBusyFromStatus(ctx, t.tgt, t.client, sessionID)
+}
+
+var _ SessionBusyReader = (*loopbackTransport)(nil)
+
 // --- SeamClient: session lifecycle ---------------------------------------
 
 // SessionCreate spawns a pinned child with a platform-minted id and

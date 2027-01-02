@@ -43,11 +43,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
-  # gh workflow run ci.yml (below): a GITHUB_TOKEN-opened PR triggers no
-  # pull_request run, so the bump dispatches CI on its branch itself.
-  actions: write
+  contents: read
 
 env:
   REPO: earendil-works/pi
@@ -56,8 +52,14 @@ jobs:
   bump:
     name: Open pi bump PR
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      # gh workflow run ci.yml (below): a GITHUB_TOKEN-opened PR triggers no
+      # pull_request run, so the bump dispatches CI on its branch itself.
+      actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Compute pinned and target versions
         id: versions

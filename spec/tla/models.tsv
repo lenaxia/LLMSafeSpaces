@@ -34,8 +34,14 @@ MC_ImageBuildLifecycle_Poll      136440    180000        100   ImageBuildLifecyc
 MC_ImageBuildLifecycle_Push      1088218   1420000       100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Poll  1264      1700          100   ImageBuildLifecycle
 MC_ImageBuildLifecycleLive_Push  5944      7800          100   ImageBuildLifecycle
+MC_KeyRotation              2318      3000          100
+MC_SessionIndexReconcile    357732    480000        100
 MC_WorkspaceLifecycle       2021      2700          100
-MC_SessionIndexReconcile    369044    480000        100
 MC_HarnessOffer            241       320           100
+MC_AE_ConfigDelivery        55094     72000         100
+MC_AE_WorkspaceLifecycle    15730     21000         100
+MC_AE_SessionRuntime        10938     14500         100
 MC_PresenceOrdinal         1934      2600          100
 MC_RequeueFairness          448       600           100
+MC_WorkspaceOrchestrator   4874      6400          100
+MC_StaleLeaseReap          311       410           100

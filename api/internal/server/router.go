@@ -641,6 +641,8 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 				MaxActive: getMaxActiveSessions(c.Request.Context(), cfg.InstanceSettings),
 			})
 		})
+
+		registerOrphanedSessionRoutes(idGroup, services, proxyHandler)
 	}
 
 	// Authenticated workspace CRUD routes (Create, List, Get, Delete, Status).
@@ -1378,6 +1380,8 @@ func registerInternalPodRoutes(router *gin.Engine, cfg RouterConfig) {
 		router.POST("/internal/v1/session-archive", cfg.PodSessionArchiveHandler.Archive)
 		router.POST("/internal/v1/session-delete", cfg.PodSessionArchiveHandler.Delete)
 		router.GET("/internal/v1/session-archived", cfg.PodSessionArchiveHandler.ArchivedSet)
+		router.GET("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.GetOrchestrator)
+		router.POST("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.SetOrchestrator)
 	}
 
 	// Pod-identity harness catalog + enabled-set write (agentd
@@ -2096,6 +2100,18 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		}
 		wsID := c.Param("id")
 		sID := c.Param("sessionId")
+		// tsk-junior-henna-wounds: archiving makes a session
+		// janitor-eligible, so archiving the workspace orchestrator needs
+		// the same decision as deleting it (successor= / replace=fresh).
+		if *body.Archived && proxyHandler != nil {
+			decision, ok := handlers.RemovalDecision(c)
+			if !ok {
+				return
+			}
+			if !proxyHandler.GuardOrchestratorRemoval(c, wsID, sID, decision) {
+				return
+			}
+		}
 		if err := wsSvc.SetSessionArchived(c.Request.Context(), userID, wsID, sID, *body.Archived); err != nil {
 			// Design 0066 §4.6: the update-only 404 (unindexed or
 			// unknown session) carries the did-you-mean payload —
@@ -2122,6 +2138,11 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	if cfg.PromptHandler != nil {
 		idGroup.GET("/prompt", cfg.PromptHandler.GetWorkspacePrompt)
 		idGroup.PUT("/prompt", cfg.PromptHandler.SetWorkspacePrompt)
+	}
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer.
+	if proxyHandler != nil {
+		idGroup.GET("/orchestrator", proxyHandler.GetWorkspaceOrchestrator)
+		idGroup.PUT("/orchestrator", proxyHandler.SetWorkspaceOrchestrator)
 	}
 	if cfg.AgentRoleHandler != nil {
 		idGroup.GET("/agent-role", cfg.AgentRoleHandler.GetWorkspaceRole)
@@ -2829,4 +2850,25 @@ func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConf
 	if cfg.FsAuditHandler != nil {
 		idGroup.POST("/fs-audit", cfg.FsAuditHandler.Audit)
 	}
+}
+
+// registerOrphanedSessionRoutes is session anti-entropy S5: the
+// kept-for-operator rows the reconcile pass confirmed gone at the
+// harness (history-bearing, probe-confirmed on N passes) — the sidebar's
+// "Orphaned (n)" group — and their purge (no body: every orphaned row).
+func registerOrphanedSessionRoutes(idGroup *gin.RouterGroup, services interfaces.Services, proxyHandler *handlers.ProxyHandler) {
+	idGroup.GET("/sessions/orphaned", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.OrphanedSessionsHandler(c, c.Param("id"))
+	})
+	idGroup.POST("/sessions/orphaned/purge", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.PurgeOrphanedSessionsHandler(c, c.Param("id"))
+	})
 }
