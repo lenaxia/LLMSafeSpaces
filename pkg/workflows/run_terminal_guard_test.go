@@ -87,3 +87,31 @@ func (s *StoreIntegrationSuite) TestRunStatus_UnknownRunIsNotFound() {
 	err := s.store.UpdateWorkflowRunStatus(context.Background(), uuid.New().String(), "succeeded", nil, nil, nil)
 	assert.ErrorIs(s.T(), err, ErrNotFound)
 }
+
+// The guard must also absorb failed and timed_out. failed is load-bearing for
+// the L4 orphan sweep: it fails a running row while the old replica may still
+// be driving the run, and that replica's late outcome must be refused by the
+// SQL guard, not just by the engine's mock.
+func (s *StoreIntegrationSuite) TestRunStatus_SweepFailedRow_RefusesLateSuccess() {
+	for _, current := range []string{"failed", "timed_out"} {
+		s.Run(current, func() {
+			ctx := context.Background()
+			run := s.newRunningRun()
+			ec := "api_restart"
+			require.NoError(s.T(), s.store.UpdateWorkflowRunStatus(ctx, run.ID, current, &ec, json.RawMessage(`{"error":"swept"}`), nil))
+
+			errSucceeded := s.store.UpdateWorkflowRunStatus(ctx, run.ID, "succeeded", nil, nil, json.RawMessage(`{"result":"late"}`))
+			cancelEC := "canceled"
+			errCanceled := s.store.UpdateWorkflowRunStatus(ctx, run.ID, "canceled", &cancelEC, nil, nil)
+
+			got, gerr := s.store.GetWorkflowRun(ctx, run.ID)
+			require.NoError(s.T(), gerr)
+			assert.Equal(s.T(), current, got.Status, "a %s run must stay %s — terminal statuses are absorbing", current, current)
+			assert.Nil(s.T(), got.Output, "the late success must not write its output onto the %s run", current)
+			require.NotNil(s.T(), got.ErrorCode)
+			assert.Equal(s.T(), ec, *got.ErrorCode)
+			assert.ErrorIs(s.T(), errSucceeded, ErrRunTerminal)
+			assert.ErrorIs(s.T(), errCanceled, ErrRunTerminal)
+		})
+	}
+}
