@@ -16,7 +16,7 @@ package database_test
 // late writer and a resurrected row is the S4 durable tombstone.
 //
 // The writers are driven through their production seams: the
-// RecordMessage drain, Register (same replica — the LRU held the phrase
+// RecordMessage drain, the registry Create and Observe (same replica — the LRU held the phrase
 // before the delete — and a cold replica), PUT /sessions/:id/seen and
 // PUT /title through workspace.Service, the usagestream context-used
 // upsert, the count rebuild, and the parent bridge. The board gap sweep
@@ -50,6 +50,9 @@ import (
 // wsstateExpired is the drain's tombstone consult after the 30-minute
 // Redis TTL: it no longer knows the session was deleted.
 func wsstateExpired(context.Context, string, string) bool { return false }
+
+// s4Born is a creator's birth (the harness create response in hand).
+var s4Born = types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode"}
 
 func s4RowCount(t *testing.T, h *testharness.Harness, ws string) int {
 	t.Helper()
@@ -89,11 +92,15 @@ func TestIntegration_S4_LateWritersNeverRecreateADeletedSession(t *testing.T) {
 
 	// The session lived: registered (this replica's LRU now holds its
 	// phrase), messaged, with a subagent child linked to it.
-	phrase := idx.Register(ctx, ws, parent, "opencode")
+	phrase, err := idx.Create(ctx, ws, parent, s4Born)
+	require.NoError(t, err)
 	require.NotEmpty(t, phrase)
 	require.NoError(t, db.UpsertSessionMessage(ctx, ws, parent, time.Now().UTC()))
-	require.NoError(t, idx.UpsertParent(ctx, ws, child, parent))
-	require.NotEmpty(t, idx.Register(ctx, ws, live, "opencode"))
+	_, err = idx.Create(ctx, ws, child, types.SessionBirth{Evidence: types.SessionEvidenceProbed, Parent: parent})
+	require.NoError(t, err)
+	livePhrase, err := idx.Create(ctx, ws, live, s4Born)
+	require.NoError(t, err)
+	require.NotEmpty(t, livePhrase)
 	require.Equal(t, 3, s4RowCount(t, h, ws))
 
 	// The delete's effects tail (PropagateSessionDeleted's index half).
@@ -101,16 +108,20 @@ func TestIntegration_S4_LateWritersNeverRecreateADeletedSession(t *testing.T) {
 	require.Equal(t, 1, s4RowCount(t, h, ws), "the tree's rows are gone; the live session stays")
 	s4AgeTombstones(t, h, ws)
 
-	// Register, same replica: the LRU was evicted on delete, so the seam
+	// Create, same replica: the LRU was evicted on delete, so the seam
 	// reaches the DB and the tombstone refuses — no phrase, no row.
-	assert.Empty(t, idx.Register(ctx, ws, parent, "opencode"), "same-replica Register after delete")
-	// Register, another replica (cold LRU).
+	_, err = idx.Create(ctx, ws, parent, s4Born)
+	assert.ErrorIs(t, err, types.ErrSessionTombstoned, "same-replica Create after delete")
+	assert.Empty(t, idx.Observe(ctx, ws, parent), "same-replica Observe after delete")
+	// Create, another replica (cold LRU).
 	other := sessionindex.New(db, nil)
-	assert.Empty(t, other.Register(ctx, ws, parent, "opencode"), "cold-replica Register after delete")
-	assert.Empty(t, other.Register(ctx, ws, child, "opencode"), "a deleted descendant is refused too")
+	_, err = other.Create(ctx, ws, parent, s4Born)
+	assert.ErrorIs(t, err, types.ErrSessionTombstoned, "cold-replica Create after delete")
+	_, err = other.Create(ctx, ws, child, s4Born)
+	assert.ErrorIs(t, err, types.ErrSessionTombstoned, "a deleted descendant is refused too")
 
-	// PUT /sessions/:id/seen and PUT /title (workspace.Service: Register
-	// then the row-creating upsert) answer 404 and mint nothing.
+	// PUT /sessions/:id/seen and PUT /title (workspace.Service: the
+	// update-only observations) answer 404 and mint nothing.
 	wsSvc := &workspace.Service{}
 	wsSvc.SetSessionIndex(idx)
 	authed := context.WithValue(ctx, types.ContextKeyWorkspaceMeta, &types.WorkspaceMetadata{ID: ws, UserID: "user-s4"})
@@ -192,7 +203,7 @@ func TestIntegration_S4_PassHardCleansTombstonedRows(t *testing.T) {
 	assert.Equal(t, int64(2), cleaned, "both rows hard-cleaned, history notwithstanding")
 	assert.Equal(t, 1, s4RowCount(t, h, ws))
 
-	_, err = db.EnsureSessionRegistered(ctx, ws, "ses_legacy_marked", "opencode")
+	_, err = db.EnsureSessionRegistered(ctx, ws, "ses_legacy_marked", types.SessionBirth{Harness: "opencode"})
 	assert.ErrorIs(t, err, types.ErrSessionTombstoned, "the adopted legacy death mark refuses re-registration")
 	assert.Equal(t, 1, s4RowCount(t, h, ws))
 }

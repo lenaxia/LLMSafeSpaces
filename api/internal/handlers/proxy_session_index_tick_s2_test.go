@@ -79,6 +79,12 @@ func (x *tickIndex) DeleteSession(_ context.Context, workspaceID, id string) err
 	return nil
 }
 
+// Reap is the ID1 reconciler reap (the tombstone plus the row removal):
+// here, the same row removal as DeleteSession.
+func (x *tickIndex) Reap(ctx context.Context, workspaceID, id string) error {
+	return x.DeleteSession(ctx, workspaceID, id)
+}
+
 func (x *tickIndex) isDeleted(workspaceID, id string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()

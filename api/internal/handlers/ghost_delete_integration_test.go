@@ -25,6 +25,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/testharness"
 	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 func ghostDeleteFixture(t *testing.T) (*testharness.Harness, context.Context, string, *sessionindex.Service) {
@@ -70,7 +71,9 @@ func TestIntegrationGhostDelete_TombstonesAndNeverReMints(t *testing.T) {
 	require.True(t, pgHasRow(t, th, ctx, "session_index", ws, "ses_live"), "the live row is untouched")
 
 	// Late writers and the next passes never bring it back.
-	idx.Register(ctx, ws, ghostID, "opencode")
+	_, err := idx.Create(ctx, ws, ghostID, types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode"})
+	require.ErrorIs(t, err, types.ErrSessionTombstoned, "a late Create is refused")
+	require.Empty(t, idx.Observe(ctx, ws, ghostID), "a late Observe mints nothing")
 	_ = idx.UpsertTitle(ctx, ws, ghostID, "late title")
 	runReconcile(t, h, ws)
 	runReconcile(t, h, ws)

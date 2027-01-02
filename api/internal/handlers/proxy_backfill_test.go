@@ -49,6 +49,21 @@ func (r *recordingSessionIndex) CleanTombstoned(_ context.Context, _ string) (in
 	return 0, nil
 }
 func (r *recordingSessionIndex) DeleteSession(_ context.Context, _, _ string) error { return nil }
+
+// Create records the birth's parent link like UpsertParent (ID1: the
+// parent backfill births or links through the registry's Create).
+func (r *recordingSessionIndex) Create(_ context.Context, _, sessionID string, birth types.SessionBirth) (string, error) {
+	if birth.Parent != "" {
+		r.mu.Lock()
+		r.parents[sessionID] = birth.Parent
+		r.mu.Unlock()
+	}
+	return "", nil
+}
+func (r *recordingSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
 func (r *recordingSessionIndex) UpsertTitle(_ context.Context, _, sessionID, title string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

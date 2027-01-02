@@ -266,6 +266,18 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	from := cur.Stage
 	res := moveStageResult{TaskID: taskID, FromStage: from, RequestedTo: toStage}
 
+	// A token the row no longer holds that a platform reap took
+	// (claim_reaped.go): the worker gets the typed answer — when, why,
+	// what next — never the machine's "not enumerated" for whatever
+	// stage the re-queue left the row in.
+	if actor.ClaimToken != "" && actor.ClaimToken != cur.ClaimToken {
+		if g, gerr := claimReapedGuard(ctx, txQ{tx}, cur.ID, cur.ShortID, actor.ClaimToken); gerr != nil {
+			return res, nudge{}, gerr
+		} else if g != nil {
+			return res, nudge{}, g
+		}
+	}
+
 	// The pending_input (flag) exits are manager-surface-only for WORKERS
 	// (a delegated worker is not the human the exit exists for; its token
 	// does not unlock self-exit). #1832 WS2: the pod seam's
@@ -321,7 +333,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	}
 
 	// Enumerated-transition check FIRST (an illegal drag reports its own
-	// class regardless of the token), then the claim-token guard for the
+	// class regardless of the token — except a REAPED token, answered
+	// claim_reaped above, which wins the class), then the claim-token guard for the
 	// legal in-flight writes (§4.2): manager surfaces hold no token — an
 	// optimistic drag on a claimed row snaps back. 000050: pending_input
 	// is a flag-op alias, not a stored stage — a FLAGGED row (real stage
@@ -1240,6 +1253,13 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// lease itself.
 	claimStage := (t.Stage == StageInProgress || (t.Stage == StageInReview && t.ClaimToken != "")) && !t.PendingInput
 	if !claimStage || actor.ClaimToken == "" || actor.ClaimToken != t.ClaimToken {
+		if actor.ClaimToken != t.ClaimToken {
+			if g, gerr := claimReapedGuard(ctx, s.q(), t.ID, t.ShortID, actor.ClaimToken); gerr != nil {
+				return HeartbeatResult{}, gerr
+			} else if g != nil {
+				return HeartbeatResult{}, g
+			}
+		}
 		return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "heartbeat requires a live claim (stage + token)"}
 	}
 	// RC-B S1 back-fill: a heartbeat is SUBSEQUENT EVIDENCE OF THE
@@ -1406,6 +1426,11 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			return HeartbeatResult{}, terr
 		}
 		if tag.RowsAffected() == 0 {
+			if g, gerr := claimReapedGuard(ctx, s.q(), t.ID, t.ShortID, actor.ClaimToken); gerr != nil {
+				return HeartbeatResult{}, gerr
+			} else if g != nil {
+				return HeartbeatResult{}, g
+			}
 			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved or its lease lapsed during the heartbeat — re-read the task (the token no longer arbitrates a live lease)"}
 		}
 	default:

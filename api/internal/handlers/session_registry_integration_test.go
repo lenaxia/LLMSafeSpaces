@@ -44,7 +44,7 @@ func TestIntegrationSessionRegistry_RegisterThenListRoundTrip(t *testing.T) {
 		username: "system:serviceaccount:" + testRenameNamespace + ":workspace-" + workspace,
 	}
 	lookup := &fakeBootstrapLookup{ws: &types.WorkspaceMetadata{ID: workspace, UserID: owner}}
-	handler := NewPodSessionRegistryHandler(reviewer, lookup, db, db, testRenameNamespace)
+	handler := NewPodSessionRegistryHandler(reviewer, lookup, session, db, testRenameNamespace)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -120,7 +120,7 @@ func TestIntegrationSessionRegistry_PostSpawnWriteStormKeepsCreationPhrase(t *te
 		username: "system:serviceaccount:" + testRenameNamespace + ":workspace-" + workspace,
 	}
 	lookup := &fakeBootstrapLookup{ws: &types.WorkspaceMetadata{ID: workspace, UserID: owner}}
-	handler := NewPodSessionRegistryHandler(reviewer, lookup, db, db, testRenameNamespace)
+	handler := NewPodSessionRegistryHandler(reviewer, lookup, session, db, testRenameNamespace)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

@@ -795,6 +795,7 @@ const (
 	GuardStage            = "stage_transition"     // not an enumerated transition
 	GuardDone             = "done_guard"           // criteria unmet or evidence missing
 	GuardClaimToken       = "claim_token"          // missing/mismatched token on an in-flight write
+	GuardClaimReaped      = "claim_reaped"         // the caller's token was reaped by the platform (claim_reaped.go)
 	GuardManagerSurface   = "manager_surface_only" // pending_input exits are human exits
 	GuardWorkspaceBinding = "workspace_binding"    // caller-workspace != project target (403)
 	GuardEpicState        = "epic_state"           // epic lifecycle refuses the action
@@ -814,6 +815,13 @@ const (
 	// Claim-wait lifecycle (typed waits): the story already carries an
 	// active event-wait — ONE per story (migration 000060 / board_wait).
 	GuardWaitDeclared = "wait_already_declared"
+	// Resume-time merged-PR hold (resume_merged.go): the story's
+	// recorded PR is merged — the resume refuses, the story stays
+	// paused (ResumeOptions.Rerun overrides).
+	GuardAlreadyMerged = "already_merged"
+	// The hold's fail-closed arm: a PR is recorded but its merge state
+	// cannot be read (no PR host installed, or the host errored).
+	GuardMergeStateUnknown = "merge_state_unknown"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )
