@@ -1054,6 +1054,19 @@ networkPolicy:
   workspaceEgress:
     enabled: true
 
+    # Replacement egress policies, REQUIRED when enabled=false unless
+    # networkPolicy.cilium.enabled is true (the render fails otherwise —
+    # the 2026-12 prod incident: this NP was disabled in favor of a
+    # CNP that no longer existed, so workspaces had no egress policy at
+    # all). Each entry names a policy in the workspace namespace:
+    #   - kind: CiliumNetworkPolicy   # or NetworkPolicy
+    #     name: workspace-egress-allowlist
+    # The controller checks every required sandbox policy (these, the
+    # chart's own, the Cilium deny) exists before it creates a workspace
+    # pod, and holds the workspace in Creating with a PodBuildFailed
+    # condition naming the missing one otherwise.
+    externalPolicies: []
+
     # Egress posture (#821, Epic 67 — staged rollout).
     #
     #   public (default)
@@ -1219,6 +1232,126 @@ networkPolicy:
     - 100.64.0.0/10     # CGNAT — used by managed Kubernetes pod CIDRs (AKS, some EKS, k3s default)
     - 127.0.0.0/8       # loopback
     - 224.0.0.0/4       # multicast
+    - 0.0.0.0/8         # "this network" (0.0.0.0 reaches local listeners on Linux)
+
+  # Workspace network sandbox (tsk-mild-uniform-reviews, GuardDuty P0
+  # 2027-01). See docs/operator/networking.md "Workspace network sandbox".
+  #
+  # IPv6 ranges a workspace must never reach. Rendered as the except:
+  # list of the ::/0 internet rule (the IPv4 list above is the except:
+  # list of 0.0.0.0/0) and as the Cilium deny. fc00::/7 includes the AWS
+  # IPv6 instance-metadata endpoint fd00:ec2::254.
+  blockedEgressCIDRsV6:
+    - fc00::/7          # ULA — includes AWS IMDS fd00:ec2::254
+    - fe80::/10         # link-local
+    - ::1/128           # loopback
+    - ff00::/8          # multicast
+
+  # Deployment profile. "production" makes every clusterCIDRs list below
+  # REQUIRED (the render fails on an empty one) and requires
+  # networkPolicy.enabled. "" (the default) renders with the safe
+  # defaults above (RFC1918 + CGNAT + link-local cover the usual cluster
+  # ranges), so a dev/kind install needs no cluster-specific values.
+  profile: ""
+
+  # The cluster's own address ranges, subtracted from the internet rules
+  # (IPv4 and IPv6 entries may be mixed; each lands in the matching
+  # family's rule) and denied by the Cilium deny policy. Usually inside
+  # RFC1918 already; they matter when a range is NOT (a public-IP VPC,
+  # a re-used public block for pods/services), and they document the
+  # sandbox boundary for the cluster.
+  clusterCIDRs:
+    # VPC (or node network) CIDR(s). On EKS with Cilium ENI IPAM the pod
+    # IPs are VPC IPs, so pod == vpc there.
+    vpc: []
+    # Node addresses.
+    node: []
+    # Pod CIDR(s).
+    pod: []
+    # Service (ClusterIP) CIDR(s).
+    service: []
+    # Extra kube-apiserver addresses (e.g. the EKS control-plane ENIs'
+    # subnet). The in-cluster endpoints of default/kubernetes are inside
+    # vpc on EKS, and Cilium's kube-apiserver entity covers them too.
+    kubeAPIServer: []
+
+  # Cilium (the CNI in production). When enabled the chart ALWAYS
+  # renders the CiliumNetworkPolicy <release>-workspace-internal-deny:
+  # egressDeny rules (which win over every allow, from any policy) for
+  # the host, remote nodes, the kube-apiserver, health/unmanaged
+  # endpoints, every non-platform pod, the internal CIDRs above and
+  # DNS (53/853) to anything outside the cluster. enableDefaultDeny is
+  # off, so the policy only subtracts and never blocks the internet on
+  # its own. It renders whether or not workspaceEgress.enabled is set,
+  # so the internal deny holds even with the chart NetworkPolicy
+  # switched off in favor of a CNP.
+  cilium:
+    enabled: false
+    internalDeny:
+      # Namespaces whose pods workspaces may reach when an ALLOW policy
+      # grants it (e.g. kubernetes-mcp). Pods in other namespaces are
+      # denied outright, whatever an allow policy says.
+      allowedNamespaces: []
+      # app.kubernetes.io/component values of release-namespace pods
+      # that are not denied: the platform endpoints a workspace needs.
+      allowedReleaseComponents:
+        - api
+        - relay-router
+        - workspace-dns
+
+# ----------------------------------------------------------------------------
+# Workspace DNS resolver (tsk-mild-uniform-reviews)
+# ----------------------------------------------------------------------------
+# A dedicated CoreDNS that ONLY workspace pods use (the controller sets
+# dnsPolicy: None and points the pod at this Service). It refuses
+# DNS-rebind names — names that embed a private, link-local, loopback-
+# network or CGNAT address (169.254.169.254.nip.io, 10-0-0-1.sslip.io,
+# a9fea9fe.nip.io) — with REFUSED, before the query leaves the cluster,
+# and forwards everything else to the cluster DNS. The workspace egress
+# policies allow port 53 only to these pods. Residual risk: an arbitrary
+# domain whose A record points at an internal address still resolves;
+# the connection is then dropped by the egress deny (the primary
+# control). See docs/operator/networking.md.
+workspaceDNS:
+  enabled: true
+  replicas: 2
+  image:
+    repository: registry.k8s.io/coredns/coredns
+    tag: v1.14.6
+    # Multi-arch index digest for v1.14.6.
+    digest: sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea
+    pullPolicy: IfNotPresent
+  # Cluster DNS domain, for the workspace pods' search path.
+  clusterDomain: cluster.local
+  # Wildcard-IP DNS services (a name maps to the address written in it).
+  # Inside these zones the hex and IPv6 spellings are refused too. The
+  # decimal spelling (169.254.169.254 / 169-254-169-254) is refused in
+  # EVERY zone.
+  rebindZones:
+    - nip.io
+    - sslip.io
+    - xip.io
+    - traefik.me
+    - local.gd
+    - 1u.ms
+    - rbndr.us
+    - rebind.it
+    - rebind.network
+  # Zones refused outright (every name, every type).
+  extraBlockedZones: []
+  # Rollout lever: keep DNS to the cluster DNS (kube-dns) open for
+  # workspace pods. Pods created before workspaceDNS was enabled still
+  # point at kube-dns and lose DNS without it. Set true for one release,
+  # recycle the workspaces, then set false — while true a workspace can
+  # bypass the rebind refusal by querying kube-dns directly.
+  legacyClusterDNSEgress: false
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
 
 # ----------------------------------------------------------------------------
 # Service accounts

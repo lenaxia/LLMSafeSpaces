@@ -146,6 +146,21 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		} else if requeue {
 			return ctrl.Result{Requeue: true}, nil
 		}
+		// Workspace network sandbox gate (sandbox_network.go): no pod
+		// until the egress/ingress policies and the DNS resolver exist.
+		// Surfaced like a build failure, but retried — it self-heals
+		// once the policies are applied.
+		nameserver, gateErr := r.sandboxNetworkGate(ctx, workspace)
+		if gateErr != nil {
+			var notReady *sandboxNotReadyError
+			if !stderrors.As(gateErr, &notReady) {
+				return ctrl.Result{}, gateErr
+			}
+			if _, err := r.recordPodBuildFailed(ctx, workspace, gateErr, restartGenBumped); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: sandboxGateRequeue}, nil
+		}
 		// Pod doesn't exist — create it.
 		pod, buildErr := r.buildPod(ctx, workspace)
 		if buildErr != nil {
@@ -164,6 +179,7 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			logger.Error(buildErr, "Failed to build pod")
 			return r.enterRecovery(ctx, workspace, FailureClassConfiguration)
 		}
+		applyWorkspaceDNSConfig(&pod.Spec, nameserver, workspace.Namespace, r.SandboxNetwork.ClusterDomain)
 		if err := controllerutil.SetControllerReference(workspace, pod, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}
