@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,10 +210,7 @@ func requireBlindSample(t *testing.T, sample map[string]any, source string) {
 
 func TestMemorySource_FailLoud_SocketDown(t *testing.T) {
 	t.Setenv("WORKSPACE_ID", "")
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	require.NoError(t, ln.Close()) // nobody listens: the boot window / a dead supervisor
+	addr := refusedTCPAddr(t) // nobody listens: the boot window / a dead supervisor
 	r := controlSocketMemoryReading(context.Background(), newControlClient(addr).Metrics, meminfoUsage)()
 	require.False(t, r.available())
 	require.True(t, errors.Is(r.Err, errMemorySourceUnavailable))

@@ -563,9 +563,7 @@ func TestWorkflowExecuteHandler_AgentNodeSessionCreate5xx(t *testing.T) {
 // collapse. Not in the engine's retry class (consistent with the
 // message leg, where opencode transport errors are not retried).
 func TestWorkflowExecuteHandler_AgentNodeSessionCreateTransportError(t *testing.T) {
-	stub := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	stubURL := stub.URL
-	stub.Close() // dead port: every dial fails
+	stubURL := "http://" + refusedTCPAddr(t) // dead port: every dial fails
 	withStubAgentAddr(t, stubURL)
 
 	body := `{"nodeId":"a1","nodeType":"agent","spec":{"prompt":"hi"}}`
