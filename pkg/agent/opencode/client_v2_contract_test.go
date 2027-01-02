@@ -89,60 +89,6 @@ func TestCapabilityProbeModelRefShapes(t *testing.T) {
 	}
 }
 
-func TestPromptV2WireShapePerCapability(t *testing.T) {
-	cases := []struct {
-		name      string
-		modelBody string
-		wantModel string // exact JSON of the model field
-	}{
-		// The 1.18.15 golden: id-key object. This is the shape a live
-		// binary accepted with 204 on POST /api/session/:sid/model and the
-		// one per-prompt overrides MUST use on the pinned floor runtime.
-		{"id-key on 1.18.15", goldenProbeMissingKeyID, `{"id":"glm-5.3","providerID":"thekaocloud"}`},
-		{"modelID-key on legacy", goldenProbeMissingKeyModelID, `{"modelID":"glm-5.3","providerID":"thekaocloud"}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var gotBody string
-			c, _ := newContractClient(t, func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasSuffix(r.URL.Path, "/model"):
-					w.WriteHeader(http.StatusBadRequest)
-					_, _ = w.Write([]byte(tc.modelBody))
-				case strings.HasSuffix(r.URL.Path, "/prompt"):
-					b, _ := io.ReadAll(r.Body)
-					gotBody = string(b)
-					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`{"data":{"id":"msg_1","delivery":"queue"}}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			})
-			_, err := c.PromptV2WithModel(context.Background(), "ses_1", "hi", V2DeliveryQueue,
-				&V2ModelRef{ModelID: "glm-5.3", ProviderID: "thekaocloud"})
-			if err != nil {
-				t.Fatalf("PromptV2WithModel: %v", err)
-			}
-			var decoded struct {
-				Prompt struct {
-					Text  string          `json:"text"`
-					Model json.RawMessage `json:"model"`
-				} `json:"prompt"`
-				Delivery string `json:"delivery"`
-			}
-			if err := json.Unmarshal([]byte(gotBody), &decoded); err != nil {
-				t.Fatalf("request body not valid JSON: %v\n%s", err, gotBody)
-			}
-			if string(decoded.Prompt.Model) != tc.wantModel {
-				t.Fatalf("model ref wire shape = %s, want %s", decoded.Prompt.Model, tc.wantModel)
-			}
-			if decoded.Delivery != "queue" {
-				t.Fatalf("delivery = %s, want queue", decoded.Delivery)
-			}
-		})
-	}
-}
-
 func TestPromptV2NilModelOmitsField(t *testing.T) {
 	var gotBody string
 	c, _ := newContractClient(t, func(w http.ResponseWriter, r *http.Request) {

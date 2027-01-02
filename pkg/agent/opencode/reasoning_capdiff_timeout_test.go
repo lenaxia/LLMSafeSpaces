@@ -14,54 +14,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// TestReasoningPart_ReadsTextField verifies that reasoning content is
-// extracted from the "text" field on the 1.18.10 wire shape (#750).
-// The golden fixture shows reasoning parts carry content under "text",
-// not "reasoning".
-func TestReasoningPart_ReadsTextField_1_18_10(t *testing.T) {
-	body := loadFixture(t, "history_1_18_10_flat_tool.json")
-	msgs, _, _, err := ParseHistoryWire(body, "ws-1")
-	require.NoError(t, err)
-	require.NotEmpty(t, msgs)
-
-	var foundReasoning *session.Part
-	for i := range msgs {
-		for j := range msgs[i].Parts {
-			if msgs[i].Parts[j].Type == session.PartReasoning {
-				foundReasoning = &msgs[i].Parts[j]
-				break
-			}
-		}
-		if foundReasoning != nil {
-			break
-		}
-	}
-	require.NotNil(t, foundReasoning, "fixture must contain at least one reasoning part")
-	assert.NotEmpty(t, foundReasoning.Reasoning, "reasoning content must not be empty (was silently dropped before #750 fix)")
-	assert.Contains(t, foundReasoning.Reasoning, "clone", "reasoning content must come from the text field")
-}
-
-// TestReasoningPart_LegacyReasoningField verifies backward compat with
-// the 1.15.x wire shape where reasoning content uses the "reasoning" key.
-func TestReasoningPart_LegacyReasoningField(t *testing.T) {
-	raw := []byte(`[{"id":"msg_1","role":"assistant","info":{"role":"assistant"},"parts":[{"type":"reasoning","reasoning":"old style"}]}]`)
-	msgs, _, _, err := ParseHistoryWire(raw, "ws-1")
-	require.NoError(t, err)
-	require.NotEmpty(t, msgs)
-	require.NotEmpty(t, msgs[0].Parts)
-	assert.Equal(t, session.PartReasoning, msgs[0].Parts[0].Type)
-	assert.Equal(t, "old style", msgs[0].Parts[0].Reasoning)
-}
-
-// TestOcModelRef_UnmarshalJSON_BothProviderKeys is already in
-// model_agent_status_test.go but this directly tests the wire round-trip.
-func TestParseHistoryWire_ProviderKeyRoundTrip(t *testing.T) {
-	raw := []byte(`[{"id":"msg_1","role":"assistant","info":{"role":"assistant","model":{"id":"claude","provider":"anthropic"}},"parts":[{"type":"text","text":"hi"}]}]`)
-	msgs, _, _, err := ParseHistoryWire(raw, "ws-1")
-	require.NoError(t, err)
-	require.NotEmpty(t, msgs)
-}
-
 // TestCapabilities_NoDiffer_NoCapDiff verifies that CapDiff is NOT
 // advertised when the filediff producer is not wired (#745).
 func TestCapabilities_NoDiffer_NoCapDiff(t *testing.T) {

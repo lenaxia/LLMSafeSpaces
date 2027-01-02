@@ -4,22 +4,16 @@
 package opencode
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
-	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -118,7 +112,7 @@ func NewClient(baseURL, password string, logger *zap.Logger, opts ...Option) *Cl
 }
 
 // PushCredentials writes each provider's API key to opencode's auth store
-// via PUT /auth/:providerID (V1) or POST /api/credential (V2). This writes
+// via POST /api/credential. This writes
 // to the live auth store but does NOT trigger provider state refresh —
 // call DisposeInstance or (future) RefreshProviders afterward to pick up
 // the new credentials.
@@ -172,20 +166,9 @@ func (c *Client) PushCredentials(ctx context.Context, providers []secrets.LLMPro
 // credential for p.Slug — the fix for an already-damaged pod: a prior
 // (pre-fix) push may have already written a {"type":"key","key":""}
 // credential for an IRSA-backed provider, and simply skipping future
-// pushes does not remove what is already there. Only meaningful on the
-// 2.x credential-store arm (DeleteCredentialV2); the V1 auth store has
-// no separate delete verb — setAuth's PUT is the only V1 write shape,
-// and a V1 pod never reaches this skip with a pre-existing bad entry
-// from THIS code path (the old V1 setAuth also pushed APIKey
-// unconditionally, so a V1 pod could carry the same damage, but no V1
-// delete endpoint exists to clean it up; the PUT-based store has no
-// verb for "remove this key" — an empty-body PUT is not inspected
-// upstream and this package does not invent one here). A delete failure
-// is logged, never fatal to the caller's batch.
+// pushes does not remove what is already there (DeleteCredentialV2).
+// A delete failure is logged, never fatal to the caller's batch.
 func (c *Client) cleanupIRSACredential(ctx context.Context, p secrets.LLMProviderData) {
-	if !c.isV2Server(ctx) {
-		return
-	}
 	if err := c.DeleteCredentialV2(ctx, p.Slug); err != nil {
 		if c.logger != nil {
 			c.logger.Warn("PushCredentials: cleanup delete of a stale IRSA/empty-key credential failed",
@@ -202,83 +185,24 @@ func (c *Client) cleanupIRSACredential(ctx context.Context, p secrets.LLMProvide
 //
 // In-flight LLM calls are aborted. Sessions persist in SQLite.
 //
-// Dual-stack (#2269): on a 2.x pod the V1 route group is deleted (the
-// POST 405s); the 2.x arm rides the location reload
+// On 2.x this rides the location reload
 // (POST /api/location/reload — ReloadLocationV2, the port decision
-// documented on the portRoutes row). The V1 body below is the
-// rollback state's wire, byte-identical.
+// documented on the portRoutes row).
 func (c *Client) DisposeInstance(ctx context.Context) error {
-	if c.isV2Server(ctx) {
-		return c.ReloadLocationV2(ctx)
-	}
-	url := c.baseURL + "/instance/dispose"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("POST /instance/dispose: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("POST /instance/dispose: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("POST /instance/dispose returned %d", resp.StatusCode)
-	}
-	return nil
+	return c.ReloadLocationV2(ctx)
 }
 
-// Abort stops a session's current turn. V1 (1.18.10+): POST
-// /session/:id/abort — the only interrupt endpoint that generation
-// has (the 1.18-era "v2" group's interrupt was a no-op catch-all,
-// live-verified: a long V1 turn kept running after it; the V1
-// /abort path actually stops the in-flight turn). 2.x: POST
-// /api/session/:id/interrupt — the rewrite RESTORED the interrupt
-// surface as a real route (operationId session.interrupt, the pinned
-// openapi-2.4.5.json); the V1 route group is deleted (405). The ONE
-// abort method for every consumer (adapter/proxy interrupt path,
-// agentd tools); the sessionID is validated before URL interpolation
-// — this method is reachable with caller-supplied IDs from the API
-// proxy path.
+// Abort stops a session's current turn: POST
+// /api/session/:id/interrupt (operationId session.interrupt, the pinned
+// openapi-2.4.5.json). The ONE abort method for every consumer
+// (adapter/proxy interrupt path, agentd tools); the sessionID is
+// validated before URL interpolation — this method is reachable with
+// caller-supplied IDs from the API proxy path.
 func (c *Client) Abort(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
-	if c.isV2Server(ctx) {
-		return c.AbortV2(ctx, sessionID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/session/"+sessionID+"/abort", bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return fmt.Errorf("POST /session/%s/abort: build request: %w", sessionID, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("POST /session/%s/abort: %w", sessionID, err)
-	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		err := fmt.Errorf("POST /session/%s/abort returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(body)))
-		if resp.StatusCode == http.StatusNotFound {
-			// #2190: aborting an absent session is the typed not-found
-			// verdict (agentd's abort tool classifies it to append the
-			// #1663 near-miss clause). The carrier delegates Error(), so
-			// the caller-visible text stays byte-identical to the
-			// pre-typed shape.
-			return &agent.SessionNotFoundError{Err: err}
-		}
-		return err
-	}
-	return nil
+	return c.AbortV2(ctx, sessionID)
 }
 
 // StageCredentials writes provider credentials to opencode's auth.json
@@ -299,43 +223,10 @@ func (c *Client) StageCredentials(ctx context.Context, providers []secrets.LLMPr
 // table (cmd/workspace-agentd/session_status_vocab.go, issue #2151 lane
 // 6: everything but idle is live turn activity).
 //
-// Dual-stack (the 2.4.5 port, #2234): the method's generation is the
-// CONSTRUCTION-time pin (isV2Server — no wire probe on this path). The
-// 2.x arm (getSessionStatusesV2) reads GET /api/session/active —
-// presence-only, absence = idle, the portRoutes mapping for this route;
-// the V1 arm below is byte-identical to the pre-port wire (LEG 3).
+// Reads GET /api/session/active (getSessionStatusesV2) — presence-only,
+// absence = idle, the portRoutes mapping for this route.
 func (c *Client) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
-	if c.isV2Server(ctx) {
-		return c.getSessionStatusesV2(ctx)
-	}
-	url := c.baseURL + "/session/status"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build session/status request: %w", err)
-	}
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET /session/status: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("GET /session/status returned %d: %s", resp.StatusCode, string(errBody))
-	}
-
-	var raw map[string]struct {
-		Type string `json:"type"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 64*1024), &raw); err != nil {
-		return nil, fmt.Errorf("decode session/status: %w", err)
-	}
-	result := make(map[string]string, len(raw))
-	for id, info := range raw {
-		result[id] = info.Type
-	}
-	return result, nil
+	return c.getSessionStatusesV2(ctx)
 }
 
 // retryWithBackoff invokes fn up to maxAttempts times with exponential
@@ -363,173 +254,40 @@ func (c *Client) retryWithBackoff(ctx context.Context, maxAttempts int, initialD
 	return lastErr
 }
 
-// setAuth sends PUT /auth/:providerID with the credential payload.
-// :providerID in the URL is the credential's slug — that is the literal
-// key in agent-config.json's provider map and what opencode persists as
-// `providerID` on session records (Epic 55).
-//
-// Dual-stack (#2269): on a 2.x pod the V1 PUT answered the web-app
-// HTML catch-all 200 — the credential "landed" without landing (the
-// issue's exact risk: "credential reload reports success without
-// landing"). The 2.x arm rides the credential CRUD
-// (POST /api/credential, setAuthV2); the V1 body below is the
-// rollback state's wire, byte-identical.
+// setAuth writes one provider credential through the 2.x credential
+// CRUD (POST /api/credential, setAuthV2). The credential's slug is the
+// literal key in agent-config.json's provider map and what opencode
+// persists as `providerID` on session records (Epic 55).
 func (c *Client) setAuth(ctx context.Context, p secrets.LLMProviderData) error {
-	if c.isV2Server(ctx) {
-		return c.setAuthV2(ctx, p)
-	}
-	payload := authPayload{
-		Type: "api",
-		Key:  p.APIKey,
-	}
-	if p.BaseURL != "" {
-		payload.Metadata = map[string]string{"baseURL": p.BaseURL}
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal auth payload for %s: %w", p.Slug, err)
-	}
-
-	return c.retryWithBackoff(ctx, 3, 1*time.Second, func(attempt int) error {
-		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-
-		url := c.baseURL + "/auth/" + p.Slug
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, url, bytes.NewReader(body))
-		if err != nil {
-			return fmt.Errorf("create PUT request for %s: %w", p.Slug, err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			c.logger.Warn("PUT /auth failed, will retry",
-				zap.String("slug", p.Slug),
-				zap.String("kind", p.Kind),
-				zap.Int("attempt", attempt),
-				zap.Error(err),
-			)
-			return fmt.Errorf("PUT /auth/%s (attempt %d): %w", p.Slug, attempt, err)
-		}
-		defer resp.Body.Close() //nolint:errcheck
-		_, _ = io.Copy(io.Discard, resp.Body)
-
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return &nonRetryableError{
-				provider:   p.Slug,
-				statusCode: resp.StatusCode,
-				attempt:    attempt,
-			}
-		}
-		if resp.StatusCode >= 500 {
-			c.logger.Warn("PUT /auth server error, will retry",
-				zap.String("slug", p.Slug),
-				zap.String("kind", p.Kind),
-				zap.Int("attempt", attempt),
-				zap.Int("status", resp.StatusCode),
-			)
-			return fmt.Errorf("PUT /auth/%s (attempt %d): server error: HTTP %d", p.Slug, attempt, resp.StatusCode)
-		}
-		return nil
-	})
+	return c.setAuthV2(ctx, p)
 }
 
-// authPayload matches opencode's Auth.Info schema for type:"api".
-type authPayload struct {
-	Type     string            `json:"type"`
-	Key      string            `json:"key"`
-	Metadata map[string]string `json:"metadata,omitempty"`
-}
-
-// providerCatalogReadLimit bounds the /provider response read. opencode
-// returns every provider from models.dev (139+ providers × many models),
+// providerCatalogReadLimit bounds the model catalog response read
+// (GET /api/model, GET /api/provider). opencode returns every provider from models.dev (139+ providers × many models),
 // which is ~5 MB in practice. 32 MiB leaves headroom for growth without
 // allowing an unbounded read. Worklog 0372 (C2): the limit was regressed
 // to 1 MiB during the US-29.5 extraction and silently truncated the catalog.
 const providerCatalogReadLimit = 32 << 20
 
-// ListModels calls GET /provider on opencode and returns the raw JSON body.
-// The caller is responsible for parsing the response shape (it varies by
-// opencode version). The body is size-limited to providerCatalogReadLimit.
-func (c *Client) ListModels(ctx context.Context) ([]byte, error) {
-	url := c.baseURL + "/provider"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build GET /provider: %w", err)
-	}
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET /provider: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("GET /provider returned %d: %s", resp.StatusCode, string(errBody))
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, providerCatalogReadLimit))
-}
-
-// AvailableModels returns the parsed model catalog — GET /provider,
-// connected providers only — as the platform's session.ModelInfo
-// shape. This is the seam-level entry point for callers outside the
-// package (the workspace MCP tools): raw bytes stay here, parsed
-// models cross the boundary. An unparseable body is an error; an
-// EMPTY catalog is a valid answer (no connected providers).
-//
-// Dual-stack (#2269): on a 2.x pod the V1 GET /provider answered the
-// HTML catch-all and the catalog parse failed; the 2.x arm reads GET
-// /api/model (Model.Info entries) through the 2.x contract parser.
+// AvailableModels returns the parsed model catalog — GET /api/model
+// (Model.Info entries) through the 2.x contract parser — as the
+// platform's session.ModelInfo shape. This is the seam-level entry
+// point for callers outside the package (the workspace MCP tools): raw
+// bytes stay here, parsed models cross the boundary. An unparseable
+// body is an error; an EMPTY catalog is a valid answer (no connected
+// providers).
 func (c *Client) AvailableModels(ctx context.Context) ([]session.ModelInfo, error) {
-	if c.isV2Server(ctx) {
-		raw, err := c.ListModelsV2(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return parseModelCatalogContractV2(raw)
-	}
-	raw, err := c.ListModels(ctx)
+	raw, err := c.ListModelsV2(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return parseProviderCatalogForContract(raw)
+	return parseModelCatalogContractV2(raw)
 }
 
-// PatchConfig calls PATCH /global/config on opencode with the given config
-// map. Used by SetModel to change the active model.
-//
-// Dual-stack (#2269): on a 2.x pod the V1 PATCH answered the HTML
-// catch-all 200 — a silent never-landed config write. The 2.x arm
-// rides PATCH /api/experimental/config (PatchConfigV2 — the narrow
-// Config.Patch document with the model-key translation); the V1 body
-// below is the rollback state's wire, byte-identical.
+// PatchConfig applies the given config map via PATCH
+// /api/experimental/config (PatchConfigV2 — the narrow Config.Patch
+// document with the model-key translation). Used by SetModel to change
+// the active model.
 func (c *Client) PatchConfig(ctx context.Context, config map[string]any) error {
-	if c.isV2Server(ctx) {
-		return c.PatchConfigV2(ctx, config)
-	}
-	body, err := json.Marshal(config)
-	if err != nil {
-		return fmt.Errorf("marshal config patch: %w", err)
-	}
-	url := c.baseURL + "/global/config"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build PATCH /global/config: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("PATCH /global/config: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("PATCH /global/config returned %d", resp.StatusCode)
-	}
-	return nil
+	return c.PatchConfigV2(ctx, config)
 }

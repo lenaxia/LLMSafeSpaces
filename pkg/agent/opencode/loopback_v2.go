@@ -20,9 +20,10 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// The loopback seam's V2 arms (the 2.4.5 port, #2234). Every seam
-// method in loopback.go dispatches here when the server-generation
-// probe says 2.x; the V1 bodies are untouched (LEG 3). Wire shapes are
+// The loopback seam's 2.x bodies (the 2.4.5 port, #2234). Every seam
+// method in loopback.go delegates here — opencode 1.x is unsupported
+// (owner decision 2026-12-31): a 1.x binary is refused at startup
+// (agentd) and at resolve (the API's /api/info read). Wire shapes are
 // pinned by the spike fixtures and the spec — see
 // docs/migration/opencode-2.4.5-port-spike.md.
 //
@@ -33,14 +34,6 @@ import (
 // contract (a synchronous send returning the completed exchange) is
 // PRESERVED by awaiting the turn's terminal message over the message
 // store (poll, ctx-bounded), anchored on the inbox item's id.
-
-// isV2Server is the seam dispatch's generation verdict: a constant.
-// opencode 1.x is unsupported (owner decision 2026-12-31) — a 1.x
-// binary is refused at startup (agentd) and at resolve (the API's
-// /api/info read), so every client speaks the 2.x HttpApi.
-func (c *Client) isV2Server(context.Context) bool {
-	return true
-}
 
 // v2TurnResult is the awaited terminal state of one 2.x turn.
 type v2TurnResult struct {

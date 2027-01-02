@@ -305,8 +305,7 @@ func (w *piWatch) WalkAccounting() (int, int, bool) { return 0, 0, false }
 // ---------------------------------------------------------------------------
 
 // openCodeRealDriver is the opencode handle's real driver: the pod's
-// opencode loopback seam client (the generation-pinned construction)
-// plus the typed opencode Adapter for the server's records walk + the
+// opencode loopback seam client plus the typed opencode Adapter for the server's records walk + the
 // SSE event stream.
 type openCodeRealDriver struct {
 	seam    agent.SeamClient
@@ -317,24 +316,8 @@ var _ sessionDriver = (*openCodeRealDriver)(nil)
 
 func newOpenCodeDriver(ctx context.Context, env realLegEnv) (sessionDriver, error) {
 	logger := zap.NewNop()
-	// The generation pin rides the ONE /api/info body-read (the #2238
-	// production discipline — cmd/workspace-agentd/server_generation.go,
-	// the same read the pod wiring latches at boot): a zero-value pin
-	// rides the 2.x-deleted V1 route group — the live 2026-12-18 run's
-	// POST /session 405 spawn (opencode 2.4.5 answers /api/info with
-	// 200 JSON {"version":"2.4.5"}; 1.18.x answers the web-app HTML
-	// shell, the SAME body-read discriminator the production latch
-	// uses). The probe is read-only and mutates no session state; the
-	// verdict pins EVERY wire call the seam client makes (each verb
-	// dispatches on the pin — loopback.go's isV2Server arms).
-	probe := opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword)
-	caps, err := probe.Capabilities(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("the opencode generation probe failed against the seam at %s: %w", env.SeamURL, err)
-	}
-	if !caps.ServerGenerationV2 {
-		return nil, fmt.Errorf("the seam at %s answered as opencode 1.x — unsupported (pin a 2.x binary)", env.SeamURL)
-	}
+	// opencode 1.x is unsupported: the adapter's resolve refuses a seam
+	// whose /api/info does not answer as 2.x (ErrUnsupportedGeneration).
 	adapter := opencode.NewAdapter(
 		opencode.PasswordResolver(func(context.Context, string) (string, error) { return env.SeamPassword, nil }),
 		constantPodIP("127.0.0.1"),

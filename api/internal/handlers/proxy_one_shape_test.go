@@ -226,10 +226,10 @@ func TestOneShape_GenericRequestIDValidation(t *testing.T) {
 }
 
 func TestOneShape_DialectOwnsPrefixes(t *testing.T) {
-	// The que_/per_ literals are behind the seam: the dialect exposes
+	// The frm_/per_ literals are behind the seam: the dialect exposes
 	// the kind-by-prefix mapping; the handlers do not match prefixes.
-	d := &agentoc.Dialect{}
-	assert.Equal(t, "question", d.KindByPrefix("que_1"))
+	d := &agentoc.DialectV2{}
+	assert.Equal(t, "question", d.KindByPrefix("frm_1"))
 	assert.Equal(t, "permission", d.KindByPrefix("per_1"))
 	assert.Equal(t, "", d.KindByPrefix("req_other"))
 	// And the handlers no longer carry the literals.

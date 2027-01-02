@@ -176,11 +176,6 @@ func TestV2LifecycleIntegration(t *testing.T) {
 	c := NewClient(base, "test-password", nil)
 	ctx := context.Background()
 
-	// --- generation: this test is ONLY valid against a 2.x binary ---
-	caps, err := c.Capabilities(ctx)
-	require.NoError(t, err)
-	require.True(t, caps.ServerGenerationV2, "the LEG 4 lifecycle test requires a 2.x binary (got a 1.x or indeterminate probe)")
-
 	// --- SSE capture BEFORE the session exists (session.created too) ---
 	events := make(chan string, 256)
 	sseCtx, sseCancel := context.WithCancel(ctx)

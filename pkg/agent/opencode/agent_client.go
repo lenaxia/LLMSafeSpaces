@@ -192,33 +192,21 @@ func resolveWorkspaceClient(
 // agent.ErrModelCatalogUnparseable (the handler's degraded-parse
 // branch: the fetch answered, the schema did not).
 //
-// Dual-stack (#2269): on a 2.x pod the V1 GET /provider answered the
-// HTML catch-all — the catalog parse failed; the 2.x arm reads GET
-// /api/model (Model.Info entries) through the 2.x catalog parser. The
-// V1 body below is the rollback state's wire, byte-identical.
+// Reads GET /api/model (Model.Info entries) through the 2.x catalog
+// parser.
 func (w *WorkspaceClient) ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	c, err := w.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	if c.isV2Server(ctx) {
-		raw, err := c.ListModelsV2(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) == 0 {
-			return nil, nil
-		}
-		return parseModelCatalogV2(raw)
-	}
-	raw, err := c.ListModels(ctx)
+	raw, err := c.ListModelsV2(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	return ParseProviderCatalog(raw)
+	return parseModelCatalogV2(raw)
 }
 
 func (w *WorkspaceClient) PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error {

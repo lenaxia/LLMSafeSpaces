@@ -46,7 +46,7 @@ import (
 // sessionListPageCeiling bounds the V2 session-list cursor walk: 40
 // pages × the default 50 rows = 2000 sessions — far beyond any real
 // per-workspace session set, in the count walk's posture
-// (countWalkMaxPages). Exhaustion WITH a continuation cursor is a loud
+// (countMessagesV2). Exhaustion WITH a continuation cursor is a loud
 // error, never a silently truncated sidebar.
 const sessionListPageCeiling = 40
 

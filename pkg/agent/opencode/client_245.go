@@ -25,11 +25,10 @@ import (
 // wire shapes are pinned by the live spike capture
 // (docs/migration/opencode-2.4.5-port-spike.md; bodies under
 // /tmp/opencode/port-245-spike/capture on the spike pod) and by the spec
-// fixture testdata/openapi-2.4.5.json. Callers must gate on
-// Capabilities.ServerGenerationV2 — against a 1.18.x server every route
-// here degrades into the web-app HTML catch-all (200 text/html) or a 405,
-// never a clean 404 (spike §1), so the routes are generation-checked, not
-// status-code-checked.
+// fixture testdata/openapi-2.4.5.json. A 1.x server is refused before
+// any of these are reached (resolveWorkspaceClient, agentd's startup
+// check): against it every route here degrades into the web-app HTML
+// catch-all (200 text/html) or a 405, never a clean 404 (spike §1).
 
 // SessionInfoV2 is the 2.x Session.Info record. Unlike V1 there is no
 // `status` field: turn state is `outcome` (set after a turn:

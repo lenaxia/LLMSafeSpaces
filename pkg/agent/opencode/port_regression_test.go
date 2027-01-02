@@ -99,10 +99,6 @@ var portRoutes = []portRoute{
 		wireChanged: "{location, data:[Model.Info]} — per-model limit/capabilities/cost"},
 	{v1Method: "PATCH", v1Path: "/global/config", v2Method: "PATCH", v2Path: "/api/experimental/config",
 		wireChanged: "read side GET /api/config (normalized documents); the write route is experimental"},
-	{v1Method: "PUT", v1Path: "/auth/{providerID}", v2Method: "POST", v2Path: "/api/credential",
-		wireChanged: "credential CRUD (/api/credential, /{id}, /{id}/activate) replaces the per-provider PUT"},
-	{v1Method: "POST", v1Path: "/instance/dispose", v2Method: "POST", v2Path: "/api/location/reload",
-		wireChanged: "the #2269 port decision: instances became locations — the dispose (invalidate instance state so fresh auth is read) maps to the location reload (POST /api/location/reload, 'Reload configuration'); /api/experimental/space/reset is the harder reset"},
 	{v1Method: "GET", v1Path: "/global/health", v2Method: "GET", v2Path: "/api/info",
 		wireChanged: "{version, pid, urls, paths, capabilities} — doubles as the generation probe (1.18.x answers the HTML shell here)"},
 	{v1Method: "GET", v1Path: "/agent", v2Method: "GET", v2Path: "/api/agent",
@@ -114,8 +110,7 @@ var portRoutes = []portRoute{
 // with an opencode V1 root that is NOT in the table fails the leg.
 var v1RouteRoots = map[string]bool{
 	"session": true, "event": true, "question": true, "permission": true,
-	"provider": true, "config": true, "global": true, "auth": true,
-	"instance": true, "agent": true,
+	"provider": true, "config": true, "global": true, "agent": true,
 }
 
 // stringLiteralRe extracts every double-quoted Go string literal.
@@ -384,71 +379,11 @@ func TestPortEventParity(t *testing.T) {
 		t.Errorf("LEG 2 PARITY: step usage diverges: V1 %+v vs V2 %+v", v1u, v2u)
 	}
 
-	// Session-level cumulative usage: V1 session.updated vs V2
-	// session.usage.updated.
-	v1Sess := `{"id":"evt3","type":"session.updated","properties":{"info":{"id":"ses_parity","model":{"id":"m","providerID":"p"},"tokens":{"input":126,"output":12},"cost":0}}}`
-	v2Sess := []byte(`{"id":"evt4","type":"session.usage.updated","data":{"sessionID":"ses_parity","cost":0,"tokens":{"input":126,"output":12,"reasoning":0,"cache":{"read":0,"write":0}}}}`)
-	v1su, ok1, err := wire.ParseSessionUpdated("session.updated", v1Sess)
-	if err != nil || !ok1 {
-		t.Fatalf("LEG 2: V1 session usage decode failed: ok=%v err=%v", ok1, err)
-	}
-	v2su, ok2, err := wire.ParseSessionUsageV2("session.usage.updated", v2Sess)
-	if err != nil || !ok2 {
-		t.Fatalf("LEG 2: V2 session usage decode failed: ok=%v err=%v", ok2, err)
-	}
-	if v1su.SessionID != v2su.SessionID || v1su.InputTokens != v2su.InputTokens || v1su.OutputTokens != v2su.OutputTokens {
-		t.Errorf("LEG 2 PARITY: session usage diverges: V1 %+v vs V2 %+v", v1su, v2su)
-	}
-
 	// Busy/invariant: V1 session.status {busy} ↔ V2 execution.started +
 	// the active map's presence.
 	v2Exec, ok, err := wire.ParseExecutionV2("session.execution.started", []byte(`{"id":"evt5","type":"session.execution.started","data":{"sessionID":"ses_parity"}}`))
 	if err != nil || !ok || v2Exec.Outcome != "started" || v2Exec.SessionID != "ses_parity" {
 		t.Fatalf("LEG 2: V2 execution decode failed: %+v ok=%v err=%v", v2Exec, ok, err)
-	}
-}
-
-// TestDualStack_V1PathUnchanged — LEG 3 (classification layer). The V1
-// fixture streams must classify exactly as pre-port: every V1 fixture
-// type stays known, the suffix rule still resolves store-suffixed names
-// through the V1 map only, and no V1 name leaked into the V2 taxonomy
-// (the disjointness invariant lives in the wire package where both maps
-// are visible: TestDualStack_TaxonomiesDisjoint in wire_v2_test.go).
-func TestDualStack_V1PathUnchanged(t *testing.T) {
-	v1Fixtures := []string{
-		"testdata/sse_events_1_18_10_live.jsonl",
-		"testdata/sse_events_1_18_15_live.jsonl",
-		"testdata/sse_events_1_18_35_live.jsonl",
-		"testdata/sse_events_1_19_5_live.jsonl",
-	}
-	seen := map[string]bool{}
-	for _, fx := range v1Fixtures {
-		raw, err := os.ReadFile(fx)
-		if err != nil {
-			t.Fatalf("read %s: %v", fx, err)
-		}
-		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-			var env struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal([]byte(line), &env); err != nil || env.Type == "" {
-				continue // heartbeats
-			}
-			seen[env.Type] = true
-			if !wire.IsKnownEventType(env.Type) {
-				t.Errorf("LEG 3 REGRESSION: V1 fixture type %q no longer classifies as known", env.Type)
-			}
-		}
-	}
-	if len(seen) < 10 {
-		t.Fatalf("fixture scan found only %d types — scanner broken", len(seen))
-	}
-	// The store-suffix rule: V1-only, still resolving.
-	if !wire.IsKnownEventType("message.part.updated.1") {
-		t.Errorf("LEG 3 REGRESSION: the V1 suffix rule stopped resolving message.part.updated.1")
-	}
-	if wire.IsKnownEventType("session.step.ended.1") {
-		t.Errorf("LEG 3: suffix rule must not extend into the V2 set (2.x types are unsuffixed)")
 	}
 }
 

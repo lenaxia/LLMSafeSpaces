@@ -17,38 +17,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// --- Client.ListModels / PatchConfig tests ---
-
-func TestClient_ListModels_HappyPath(t *testing.T) {
-	var gotAuth bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		gotAuth = ok && user == "opencode" && pass == "test-pw"
-		assert.Equal(t, "/provider", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"connected":["anthropic"]}`))
-	}))
-	defer srv.Close()
-
-	c := NewClient(srv.URL, "test-pw", zap.NewNop())
-	body, err := c.ListModels(context.Background())
-	require.NoError(t, err)
-	assert.Contains(t, string(body), "anthropic")
-	assert.True(t, gotAuth, "must send Basic auth")
-}
-
-func TestClient_ListModels_ServerError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte("boom"))
-	}))
-	defer srv.Close()
-
-	c := NewClient(srv.URL, "test-pw", zap.NewNop())
-	_, err := c.ListModels(context.Background())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "500")
-}
+// --- Client.PatchConfig tests ---
 
 func TestClient_PatchConfig_HappyPath(t *testing.T) {
 	var gotBody map[string]any

@@ -49,26 +49,6 @@ type V2ModelRef struct {
 	ProviderID string `json:"providerID"`
 }
 
-type v2PromptBody struct {
-	Text string `json:"text"`
-	// Model is the per-prompt override in object form; omitted
-	// (omitempty on the pointer) when the send carries no override so the
-	// session default applies. Callers must never send a bare ID or a
-	// "provider/model" string — build it via modelOverride, which applies
-	// the Provider-authoritative split rules and rejects unexpressible
-	// shapes. The wire shape of the ref is capability-selected at send
-	// time (see modelRefWire): opencode >= 1.18.15 requires
-	// {"id","providerID"}; <= 1.18.14 used {"modelID","providerID"} and
-	// silently rejects the other shape (#1119 stress finding 5).
-	Model any `json:"model,omitempty"`
-}
-
-// v2PromptRequest is the body for POST /api/session/:sid/prompt.
-type v2PromptRequest struct {
-	Prompt   v2PromptBody `json:"prompt"`
-	Delivery V2Delivery   `json:"delivery"`
-}
-
 // V2PromptResponse is re-exported from pkg/agent.
 type V2PromptResponse = agent.V2PromptResponse
 
@@ -81,85 +61,23 @@ type V2PromptResponse = agent.V2PromptResponse
 // non-2xx; on 2xx the data payload is decoded and returned.
 //
 // F17: the caller MUST NOT supply a message id — this method omits it
-// unconditionally. F18: the prompt body is {text:"..."} (plain string),
-// not the parts-based contract shape; see the v2PromptRequest doc comment.
+// unconditionally. F18: the prompt body is the flat {text, delivery}
+// (plain string), not the parts-based contract shape; see promptV2Flat.
 func (c *Client) PromptV2(ctx context.Context, sessionID, text string, delivery V2Delivery) (*V2PromptResponse, error) {
 	return c.PromptV2WithModel(ctx, sessionID, text, delivery, nil)
 }
 
-// PromptV2WithModel is PromptV2 with an optional per-prompt model override
-// in object form (nil = session default).
-//
-// Dual-stack (the 2.4.5 port): the prompt body generation is selected by
-// the server-generation capability probe. opencode 1.18.x's revived V2
-// route takes the nested {prompt:{text, model?}, delivery} body; opencode
-// 2.x's inbox takes the FLAT {text, delivery} body and has NO per-prompt
+// PromptV2WithModel is PromptV2 with an optional per-prompt model override.
+// The 2.x inbox takes the FLAT {text, delivery} body and has NO per-prompt
 // model field at all (spike-verified on the 2.4.5 release binary: the
 // model override is silently dropped — the #1119 regression class), so a
-// non-nil model against a 2.x server is a loud error: set the session
-// model first (postModel / SetSessionModel).
+// non-nil model is a loud error: set the session model first
+// (postModel / SetSessionModel).
 func (c *Client) PromptV2WithModel(ctx context.Context, sessionID, text string, delivery V2Delivery, model *V2ModelRef) (*V2PromptResponse, error) {
-	caps, err := c.capabilitiesFor(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("probe capabilities for V2 prompt: %w", err)
+	if model != nil {
+		return nil, fmt.Errorf("V2 prompt: per-prompt model override does not exist on the opencode 2.x inbox — set the session model first (POST /api/session/%s/model), then prompt", sessionID)
 	}
-	if caps.ServerGenerationV2 {
-		if model != nil {
-			return nil, fmt.Errorf("V2 prompt: per-prompt model override does not exist on the opencode 2.x inbox — set the session model first (POST /api/session/%s/model), then prompt", sessionID)
-		}
-		return c.promptV2Flat(ctx, sessionID, text, delivery)
-	}
-	wire, err := c.modelRefWireFor(ctx, sessionID, model)
-	if err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(v2PromptRequest{
-		Prompt:   v2PromptBody{Text: text, Model: wire},
-		Delivery: delivery,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal V2 prompt body: %w", err)
-	}
-
-	url := fmt.Sprintf("%s/api/session/%s/prompt", c.baseURL, sessionID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("build V2 prompt request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("POST /api/session/%s/prompt: %w", sessionID, err)
-	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusConflict {
-		// Multi-wrap: ErrHTTPStatus keeps the outbox's definitive-
-		// rejection classification (agent PROCESSED the request); the
-		// specific sentinel stays addressable for callers that branch
-		// on it.
-		return nil, fmt.Errorf("%w: %w: session %s: HTTP 409", agent.ErrHTTPStatus, ErrV2PromptConflict, sessionID)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %w: session %s: HTTP 404", agent.ErrHTTPStatus, ErrV2SessionNotFound, sessionID)
-	}
-	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if wedgeErr := textOnlyWedgeError("POST /api/session/"+sessionID+"/prompt", resp.StatusCode, string(errBody)); wedgeErr != nil {
-			return nil, wedgeErr
-		}
-		return nil, fmt.Errorf("%w: POST /api/session/%s/prompt returned %d: %s", agent.ErrHTTPStatus, sessionID, resp.StatusCode, string(errBody))
-	}
-
-	var envelope struct {
-		Data V2PromptResponse `json:"data"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 64<<10), &envelope); err != nil {
-		return nil, fmt.Errorf("decode V2 prompt response: %w", err)
-	}
-	return &envelope.Data, nil
+	return c.promptV2Flat(ctx, sessionID, text, delivery)
 }
 
 // promptV2Flat sends the 2.x inbox prompt: POST /api/session/:sid/prompt

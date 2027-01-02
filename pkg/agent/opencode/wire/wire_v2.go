@@ -295,8 +295,8 @@ func ParseStepUsageV2(eventType string, raw []byte) (StepUsageV2, bool, error) {
 }
 
 // SessionUsageV2 is the 2.x session-level CUMULATIVE usage signal
-// (session.usage.updated). Unlike V1 SessionUsage there is no model
-// attribution on this event — on 2.x the model rides
+// (session.usage.updated). There is no model attribution on this
+// event — on 2.x the model rides
 // session.step.started's model field (ParseStepModelV2).
 type SessionUsageV2 struct {
 	SessionID    string

@@ -14,8 +14,8 @@ import (
 )
 
 // TestListModels_LargeProviderCatalog_NotTruncated guards the regression
-// fixed in worklog 0372 (C2): the /provider response from opencode contains
-// all 139+ providers from models.dev (~5 MB). The read limit must accommodate
+// fixed in worklog 0372 (C2): the model catalog response from opencode
+// (GET /api/model) covers every provider from models.dev (~5 MB). The read limit must accommodate
 // the full catalog; a 1 MiB limit silently truncates the JSON and breaks the
 // model selector. See commit 7213e32a for the original 32 MiB rationale.
 func TestListModels_LargeProviderCatalog_NotTruncated(t *testing.T) {
@@ -23,7 +23,7 @@ func TestListModels_LargeProviderCatalog_NotTruncated(t *testing.T) {
 	body := []byte("[" + strings.Repeat(`{"id":"x"},`, 1) + strings.Repeat(" ", fourMiB) + "]")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/provider" {
+		if r.URL.Path != "/api/model" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		_, _ = w.Write(body)
@@ -31,7 +31,7 @@ func TestListModels_LargeProviderCatalog_NotTruncated(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "pw", nil)
-	got, err := c.ListModels(context.Background())
+	got, err := c.ListModelsV2(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels returned error: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestListModels_SetsBasicAuth(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "pw", nil)
-	if _, err := c.ListModels(context.Background()); err != nil {
+	if _, err := c.ListModelsV2(context.Background()); err != nil {
 		t.Fatalf("ListModels returned error: %v", err)
 	}
 }
@@ -66,7 +66,7 @@ func TestListModels_ServerError_ReturnsError(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "pw", nil)
-	if _, err := c.ListModels(context.Background()); err == nil {
+	if _, err := c.ListModelsV2(context.Background()); err == nil {
 		t.Fatalf("expected error for 503 response, got nil")
 	}
 }

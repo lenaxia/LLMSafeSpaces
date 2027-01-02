@@ -29,7 +29,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -718,81 +717,6 @@ func translateSessionStatus(raw json.RawMessage) session.Status {
 		return translateStatus(s)
 	}
 	return session.StatusUnknown
-}
-
-// ParseHistoryWire is the testable boundary: bytes in, contract out.
-// Used by Adapter.GetHistory after the HTTP round-trip. Returns the
-// translated messages AND a parallel slice of changed-file path lists
-// (one entry per message; nil for messages with no patch part). The
-// caller uses the changed-files to produce FileChange parts via
-// filediff.Producer.
-//
-// Exported for the package's own test consumers (translate_test.go,
-// adapter_test.go).
-//
-// Resilience (issues #730, #737): delegates to ParseHistoryStream which
-// uses a streaming json.Decoder — no body-size cap, no buffering of the
-// full array. Each message is decoded independently; a message that
-// fails to decode (e.g. a future opencode wire-shape change in one part)
-// is downgraded to a session.MessageSystem notice rather than failing
-// the entire history. If the body is truncated mid-stream, the messages
-// decoded so far are returned with no error (graceful partial result).
-//
-// The returned `downgraded` count is the number of messages that were
-// degraded to system notices. Callers (Adapter.GetHistory) log it so
-// operators have a signal when wire-shape drift is happening (Rule 3:
-// no swallowed errors).
-func ParseHistoryWire(body []byte, workspaceID string) (msgs []session.Message, changedFilesPerMsg [][]string, downgraded int, err error) {
-	return ParseHistoryStream(bytes.NewReader(body), workspaceID)
-}
-
-// ParseHistoryStream decodes + translates an opencode history array from
-// an io.Reader using a streaming json.Decoder. It does NOT buffer the
-// whole body — peak memory is O(largest single message), not O(total
-// history size). This removes the silent-truncation failure mode that
-// affected sessions larger than the previous fixed readBody cap (issue #737).
-//
-// Resilience is identical to ParseHistoryWire (issue #730): a message
-// that fails to decode is downgraded to a session.MessageSystem notice
-// and counted in `downgraded`; the rest translate normally.
-func ParseHistoryStream(r io.Reader, workspaceID string) (msgs []session.Message, changedFilesPerMsg [][]string, downgraded int, err error) {
-	dec := json.NewDecoder(r)
-
-	// Read opening bracket.
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("opencode history: read opening token: %w", err)
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '[' {
-		return nil, nil, 0, fmt.Errorf("opencode history: expected '[' got %v", tok)
-	}
-
-	// Stream-decode each message independently.
-	for dec.More() {
-		var m ocMessage
-		if dErr := dec.Decode(&m); dErr != nil {
-			downgraded++
-			msgs = append(msgs, session.SystemMessage(
-				fmt.Sprintf("decode-failed-msg-%d", len(msgs)),
-				"This message could not be decoded (the agent history shape may have changed). "+
-					"Other messages in this conversation are unaffected.",
-				nil,
-			))
-			changedFilesPerMsg = append(changedFilesPerMsg, nil)
-			continue
-		}
-		sm, files := translateMessage(m)
-		msgs = append(msgs, sm)
-		changedFilesPerMsg = append(changedFilesPerMsg, files)
-	}
-
-	// Read closing bracket. If the body was truncated mid-stream,
-	// dec.Token() returns an error (io.EOF or unexpected EOF). We
-	// return what was decoded so far regardless — the frontend gets
-	// partial history instead of a 502.
-	_, _ = dec.Token()
-	return msgs, changedFilesPerMsg, downgraded, nil
 }
 
 // ParseSessionListWire is the testable boundary for GET /session.

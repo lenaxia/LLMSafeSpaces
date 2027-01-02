@@ -165,10 +165,6 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
 
-	caps, err := c.Capabilities(ctx)
-	require.NoError(t, err)
-	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
-
 	frames := subscribeV2Frames(t, ctx, srv.IntegrationBaseURL())
 
 	// The interactive create: no caller-supplied title.
@@ -327,10 +323,6 @@ func TestV2SessionParent_SubagentChildCarriesParentLink(t *testing.T) {
 	c := NewClient(base, "test-password", nil,
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
-	caps, err := c.Capabilities(ctx)
-	require.NoError(t, err)
-	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
-
 	// Live frames, subscribed before the child exists.
 	frames := subscribeV2Frames(t, ctx, base)
 
