@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lenaxia/llmsafespaces/pkg/testguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -188,4 +189,53 @@ func TestSeam_TriggerRotateWebhookSecretWire(t *testing.T) {
 	assert.Equal(t, "/internal/v1/automation/triggers/11111111-1111-1111-1111-111111111111/rotate-secret?workspaceID=ws-1", gotPath)
 	assert.Equal(t, "Bearer sa", gotAuth)
 	assert.Contains(t, res.Body, `"webhookSecret":"whs_new"`, "credential surfaces verbatim")
+}
+
+// guardCountingTransport records every request that reaches the transport and
+// answers 200 without touching the network.
+type guardCountingTransport struct{ hits int }
+
+func (c *guardCountingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.hits++
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       http.NoBody,
+		Header:     make(http.Header),
+		Request:    r,
+	}, nil
+}
+
+// TestSeam_AutomationCallRefusesNonLoopbackInTests pins the testguard arm
+// of automationCall (tsk-fabled-deckhand-remembers): in a test binary a
+// seam client pointed at a non-loopback platform refuses the call before
+// any request is built, and the opt-in env var re-opens it. The loopback
+// control shows hermetic httptest servers are unaffected.
+func TestSeam_AutomationCallRefusesNonLoopbackInTests(t *testing.T) {
+	t.Run("non-loopback refused with zero requests", func(t *testing.T) {
+		t.Setenv(testguard.AllowLiveEnv, "")
+		rt := &guardCountingTransport{}
+		c := NewLoopbackClient("https://platform.example.com", "pw", WithHTTPClient(&http.Client{Transport: rt}))
+		resp, err := c.TriggerList(ctx(), "sa-token", "ws-1")
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Contains(t, err.Error(), "testguard")
+		assert.Contains(t, err.Error(), "platform.example.com")
+		assert.Equal(t, 0, rt.hits, "the guard fires before any request leaves the client")
+	})
+	t.Run("opt-in reaches the transport", func(t *testing.T) {
+		t.Setenv(testguard.AllowLiveEnv, "1")
+		rt := &guardCountingTransport{}
+		c := NewLoopbackClient("https://platform.example.com", "pw", WithHTTPClient(&http.Client{Transport: rt}))
+		_, err := c.TriggerList(ctx(), "sa-token", "ws-1")
+		require.NoError(t, err)
+		assert.Equal(t, 1, rt.hits)
+	})
+	t.Run("loopback control still performs the call", func(t *testing.T) {
+		t.Setenv(testguard.AllowLiveEnv, "")
+		c, rec := newAutomationServer(t, http.StatusOK, `[]`)
+		resp, err := c.TriggerList(ctx(), "sa-token", "ws-1")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, resp.Status)
+		assert.Equal(t, "/internal/v1/automation/triggers", rec.path)
+	})
 }

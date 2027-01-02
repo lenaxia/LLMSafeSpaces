@@ -193,6 +193,17 @@ The org-core CRUD surface has the same live-API e2e script pattern (`local/test-
 
 When a test depends on an external service, provide a mock or fake — never depend on the real thing in unit/integration tests (the e2e suite is the exception, by design).
 
+## Tests run inside workspace pods
+
+Agents run the test suites inside real workspace pods, not only in CI. A workspace pod injects live platform credentials: `LLMSAFESPACE_API_URL`, `WORKSPACE_ID`, and a readable bootstrap token at `/var/run/bootstrap/token`. A test that relies on "the automation deps are unset" will, in a pod, call the live platform API and change the user's real board, triggers, workflows or sessions. This has already happened: a `cmd/workspace-agentd` test created 10 real board projects named `p1`.
+
+The rules:
+
+- **Never read automation or platform credentials from the environment in a test.** Build the deps explicitly, or `t.Setenv` them to point at an `httptest` server.
+- **`cmd/workspace-agentd` resets the pod env in `TestMain`** (`isolatePlatformEnvForTests`). It clears the API URL and workspace id, and points the bootstrap token and secrets paths at a location that does not exist. The suite then starts from the same state as CI. A new package that reaches the platform needs the same reset in its `TestMain`.
+- **Test binaries refuse non-loopback platform endpoints.** `pkg/testguard.CheckEndpoint` sits on every agentd platform call path: the env resolver, the automation transport, pod-bootstrap and workspace refresh. When `testing.Testing()` is true and the URL is not loopback, the call returns an error and no request is sent. `httptest` servers bind `127.0.0.1`, so hermetic tests are unaffected. Use a loopback URL such as `http://127.0.0.1:1` in tests that need an unreachable endpoint. If a test really needs a non-loopback endpoint, it must opt in with `t.Setenv("LLMSAFESPACES_TEST_ALLOW_LIVE_ENDPOINTS", "1")`.
+- New code that calls the platform API must go through `platformAPIURLFromEnv` (agentd) or call `testguard.CheckEndpoint` before it sends the request.
+
 ## What not to do
 
 - [ ] **No tests that don't assert anything.** A test that runs code without checking the outcome is documentation, not a test.

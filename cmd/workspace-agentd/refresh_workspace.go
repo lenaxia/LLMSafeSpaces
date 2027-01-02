@@ -40,6 +40,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/testguard"
 	"go.uber.org/zap"
 )
 
@@ -428,6 +429,10 @@ func fireWorkspaceRefresh(saToken, apiURL, workspaceID, reason string) error {
 		"reason":      reason,
 	})
 	if err != nil {
+		return err
+	}
+	// Test binaries never reach a live platform (testguard).
+	if err := testguard.CheckEndpoint(apiURL); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), refreshFireTimeout)
