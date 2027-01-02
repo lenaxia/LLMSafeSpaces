@@ -138,4 +138,4 @@ None.
 - `api/internal/workflows/orphaned_run_recovery_integration_test.go` (new)
 - `.github/workflows/secrets-integration.yml`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_workflow-orphaned-run-sweep.md` (new)
+- `worklogs/1629_2026-12-27_workflow-orphaned-run-sweep.md` (new)
